@@ -94,13 +94,24 @@ if [ -n "${WVLET_TEST_QUEUE:-}" ]; then
     cpus=6 memory=16GB
     [ "$1" != --full ] || memory=21GB
     on=()
-    # Any machine may get a task that names none, so each one must have the sources
-    if [ -n "${WVLET_TEST_MACHINE:-}" ] ||
-      ! awk -F '\t' 'NR == FNR { sent[$1]; next } !($1 in sent) { exit 1 }' "$tmp/sent" "$tmp/machines"; then
-      # The one of them with the fewest tasks. Fields: name, runner, "2 tasks", "12 of 20 CPUs"
+    # One that gets only tasks that name it ("only named") is used while it has no task: the line doesn't tell
+    # whether a task has the machine alone
+    machine=""
+    [ -n "${WVLET_TEST_MACHINE:-}" ] ||
+      machine=$(awk -F '\t' -v cpus="$cpus" -v memory="${memory%GB}" 'NR == FNR { sent[$1]; next }
+        $1 in sent && $2 == "connected" && $NF == "only named" { split($4, c, " "); split($5, m, " ")
+          if ($3 + 0 == 0 && c[3] >= cpus && m[4] >= memory) { print $1; exit } }' "$tmp/sent" "$tmp/machines")
+    if [ -n "$machine" ]; then
+      on=(-m "$machine")
+    # Any other machine may get a task that names none, so each one must have the sources
+    elif [ -n "${WVLET_TEST_MACHINE:-}" ] ||
+      ! awk -F '\t' 'NR == FNR { sent[$1]; next } $NF == "only named" { next } { n = 1 } !($1 in sent) { bad = 1; exit }
+        END { exit bad || !n }' "$tmp/sent" "$tmp/machines"; then
+      # The one of them with the fewest tasks, and one that is "only named" last. Fields: name, runner, "2 tasks", "12 of 20 CPUs"
       machine=$(awk -F '\t' -v cpus="$cpus" 'NR == FNR { sent[$1]; next }
         $1 in sent && $2 == "connected" { split($3, tasks, " "); split($4, c, " ")
-          if (c[3] >= cpus && (best == "" || tasks[1] + 0 < low)) { best = $1; low = tasks[1] + 0 } }
+          n = tasks[1] + ($NF == "only named" ? 100000 : 0)
+          if (c[3] >= cpus && (best == "" || n < low)) { best = $1; low = n } }
         END { print best }' "$tmp/sent" "$tmp/machines")
       [ -n "$machine" ] || { echo "None of these machines has $cpus CPUs:" $(cat "$tmp/sent") >&2; exit 1; }
       on=(-m "$machine")

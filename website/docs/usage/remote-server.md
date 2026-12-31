@@ -652,6 +652,7 @@ A machine has these:
 | --- | --- |
 | `cpus`, `memory` | What its commands may use together, such as `20` and `"110GB"`. Required |
 | `benchCores` | Cores for [benchmarks](#benchmark-cores), such as `"5-9,15-19"` (default: none) |
+| `onlyNamed` | `true` gives the machine only the commands that name it with `-m`, for one that is slower or lacks the data of the others (default: `false`). *Not released yet: newer than 2026.12.3.* |
 
 A pool has these:
 

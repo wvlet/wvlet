@@ -386,7 +386,9 @@ object WvletJobCommand:
       m.maxRunning.fold(s"${m.tasks} tasks")(n => s"${m.tasks} of ${n} tasks"),
       s"${m.usedCpus} of ${m.cpus} CPUs",
       s"${gigabytes(m.usedMemoryBytes)} of ${gigabytes(m.memoryBytes)}"
-    ).appendedAll(m.benchCores.map(c => s"cores ${c} as ${m.name}-bench")).mkString("\t")
+    ).appendedAll(m.benchCores.map(c => s"cores ${c} as ${m.name}-bench"))
+      .appendedAll(Option.when(m.onlyNamed)("only named"))
+      .mkString("\t")
 
   /**
     * The first `limit` jobs over the pages of `fetch`. A page may hold fewer jobs than asked for,

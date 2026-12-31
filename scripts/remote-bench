@@ -16,7 +16,7 @@ in turns: A B A B ... All sides run in one task, as times of two tasks don't com
 --time-limit <t>  stop the benchmark after this time (default: 30m). Close to what it needs, please
 --smoke           try the command once per side, beside other work. Its times say nothing
 --name <text>     what it measures, for people who look at the queue
--m <machine>      only this one, such as m1, or m1-bench for its benchmark cores (default: any)
+-m <machine>      only this one, such as m1, or m1-bench for its benchmark cores (default: any that takes tasks which name none)
 
 The command runs in the folder of a side's build, which has spec/, with engine-bench and cdp-bench
 in the PATH. $OUT is a folder for its reports, $SIDE, $COMMIT, and $ROUND tell the run, and
@@ -77,7 +77,8 @@ for s in "${sides[@]}"; do
   echo "${s%%=*} is $(git log -1 --format='%h %s' "$commit")" >&2
 done
 
-connected=$("${cli[@]}" machines "${server[@]}" | awk -F '\t' '$2 == "connected" { print $1 }')
+connected=$("${cli[@]}" machines "${server[@]}" |
+  awk -F '\t' -v named="${machine%-bench}" '$2 == "connected" && ($NF != "only named" || $1 == named) { print $1 }')
 builders=()
 for m in $machines; do
   m="${m%%=*}"

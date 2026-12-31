@@ -44,6 +44,8 @@ import java.time.Instant
   * @param maxRunning
   *   for a pool, how many tasks it runs at a time at most. `cpus` and `memoryBytes` are what so
   *   many queriers have together
+  * @param onlyNamed
+  *   whether it gets only the tasks that name it
   */
 case class MachineInfo(
     name: String,
@@ -56,7 +58,8 @@ case class MachineInfo(
     tasks: Int = 0,
     benchCores: Option[String] = None,
     launcher: Option[String] = None,
-    maxRunning: Option[Int] = None
+    maxRunning: Option[Int] = None,
+    onlyNamed: Boolean = false
 )
 
 case class MachineList(machines: Seq[MachineInfo] = Nil)

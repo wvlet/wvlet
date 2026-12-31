@@ -48,7 +48,7 @@ class MachineTasksTest extends UniTest:
   private class Env(val store: JobStore):
     val clock  = AtomicLong(1000000L)
     val access = InMemoryAccessControl(AccessPolicy(orgAdmins = Map("a" -> Set("carol"))))
-    val config = MachineConfig(
+    var config = MachineConfig(
       Map("big" -> MachineCapacity(20, 100 * GB, 10), "small" -> MachineCapacity(4, 16 * GB)),
       benchCores = Map("big" -> "5-9,15-19")
     )
@@ -118,6 +118,34 @@ class MachineTasksTest extends UniTest:
       store.close()
 
   private def codeOf(body: => Any): StatusCode = intercept[WvletLangException](body).statusCode
+
+  test("should give a machine that is only named no task that names none, also one that waited") {
+    withEnv { e =>
+      val any = e.submit(TaskSpec("make"))
+      e.config = e.config.copy(onlyNamed = Set("small"))
+      e.restart()
+      e.lease("small") shouldBe None
+      val named = e.submit(TaskSpec("test").withMachine("small"))
+      e.run("small").attempt.jobId shouldBe named
+      e.run("big").attempt.jobId shouldBe any
+      e.tasks.machines(alice).map(m => m.name -> m.onlyNamed) shouldBe
+        Seq("big" -> false, "small" -> true)
+    }
+  }
+
+  test("should let its owner cancel a task that names no machine when all are only named") {
+    withEnv { e =>
+      val any = e.submit(TaskSpec("make"))
+      e.config = e.config.copy(onlyNamed = Set("big", "small"))
+      e.restart()
+      e.lease("small") shouldBe None
+      e.reason(any) shouldBe "it names no machine, and the server has none for such tasks now"
+      codeOf(e.submit(TaskSpec("test"))) shouldBe StatusCode.INVALID_ARGUMENT
+      e.tasks.readLog(e.job(any), alice, TaskLogRequest(any)).text shouldBe ""
+      e.tasks.cancel(e.job(any), alice)
+      e.state(any) shouldBe JobState.CANCELED
+    }
+  }
 
   test("should run a task from submission to its exit code") {
     withEnv { e =>
@@ -710,6 +738,11 @@ class MachineTasksTest extends UniTest:
     (c.machines("a").benchCores, c.machines("b").benchCores) shouldBe (10, 0)
     Seq("a", "a-bench", "b-bench", "c").map(c.resolve) shouldBe
       Seq(Some(("a", false)), Some(("a", true)), None, None)
+    c.anyMachine shouldBe Seq("a", "b")
+    val named = MachineConfig.parse(
+      """{"machines": {"a": {"cpus": 1, "memory": "1GB", "onlyNamed": true}, "b": {"cpus": 1, "memory": "1GB", "onlyNamed": false}}}"""
+    )
+    (named.names, named.anyMachine) shouldBe (Seq("a", "b"), Seq("b"))
     for text <- Seq(
         "",
         "{}",
@@ -722,6 +755,7 @@ class MachineTasksTest extends UniTest:
         """{"machine": {}}""",
         """{"machines": {"a": {"cpus": 1, "memory": "1GB"}}, "logs": {"perTask": "1KB"}}""",
         """{"machines": {"a": {"cpus": 1, "memory": "1GB"}}, "leaseSeconds": 1}""",
+        """{"machines": {"a": {"cpus": 4, "memory": "1GB", "onlyNamed": "yes"}}}""",
         """{"machines": {"a": {"cpus": 4, "memory": "1GB", "benchCores": 2}}}""",
         """{"machines": {"a": {"cpus": 4, "memory": "1GB", "benchCores": ""}}}""",
         """{"machines": {"a": {"cpus": 4, "memory": "1GB", "benchCores": "3-2"}}}""",
