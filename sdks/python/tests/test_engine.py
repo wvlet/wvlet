@@ -157,3 +157,13 @@ def test_arrow_query_errors(pa, conn):
 def test_module_level_query(pa):
     t = wvlet.query("from 'nation.parquet' | agg _.count as n", base_dir=TPCH_DATA)
     assert t.to_pydict() == {"n": [25]}
+
+
+def test_text_with_a_nul_character_is_refused(tmp_path, pa):
+    # The library would run only the text before it
+    with connect(tmp_path) as conn:
+        for call in (conn.query, conn.query_arrow, conn.drop_function):
+            with pytest.raises(QueryError, match="NUL") as e:
+                call("from [[1], [2]] as t(a)\0 where a = 1")
+            assert e.value.status_code == "INVALID_ARGUMENT"
+        assert conn.query("select 1 as a").rows == [(1,)]
