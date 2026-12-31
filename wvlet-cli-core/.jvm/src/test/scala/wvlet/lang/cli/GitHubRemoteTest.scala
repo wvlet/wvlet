@@ -21,12 +21,14 @@ import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.LogWorkspaces.Upload
 import wvlet.lang.engine.catalog.lstore.git.*
 import wvlet.lang.engine.expr.Encoding
+import wvlet.uni.http.*
 import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import scala.collection.mutable
 
 /**
   * Rounds of [[GitSync]] over [[GitHubRemote]] against [[FakeGitHub]], a local server of the Git
@@ -441,6 +443,42 @@ class GitHubRemoteTest extends UniTest:
         )
         withUser.url shouldNotContain token
       }
+  }
+
+  test("should send the headers of a request to its own host only, not to one it redirects to") {
+    val seen = mutable.ArrayBuffer.empty[(String, Option[String], Option[String])]
+    def serve[A](name: String, location: => Option[String])(f: Int => A): A = Http
+      .server
+      .withHost("127.0.0.1")
+      .withPort(0)
+      .withHandler { (r: Request) =>
+        seen.synchronized(seen += ((name, r.header("Authorization"), r.header("Accept"))))
+        location match
+          case Some(l) if !r.path.startsWith("/end") =>
+            Response(HttpStatus.ofCode(302)).setHeader("Location", l)
+          case _ =>
+            Response.ok.withTextContent("done")
+      }
+      .start(s => f(s.localPort))
+    def send(port: Int): Unit =
+      seen.clear()
+      GitHubHttp(Some("own")).send(
+        HttpMethod.GET,
+        s"http://127.0.0.1:${port}/start",
+        headers = Seq("authorization" -> "action", "Accept" -> "x/y"),
+        authorize = false
+      )
+    serve("storage", None) { storage =>
+      serve("first", Some(s"http://127.0.0.1:${storage}/file")) { first =>
+        send(first)
+        seen.toSeq shouldBe
+          Seq(("first", Some("action"), Some("x/y")), ("storage", None, Some("x/y")))
+      }
+    }
+    serve("first", Some("/end")) { first =>
+      send(first)
+      seen.map(_._2).toSeq shouldBe Seq(Some("action"), Some("action"))
+    }
   }
 
   private val big   = Array.tabulate[Byte](5000)(i => (i % 251).toByte)

@@ -106,18 +106,22 @@ class GitHubHttp(
       contentType: String = "application/json",
       authorize: Boolean = true
   ): Response =
-    def attempt(n: Int, target: String, redirects: Int, auth: Boolean): Response =
+    // `trusted`: no redirect has left the origin of `url` yet, so its credentials still go along
+    def attempt(n: Int, target: String, redirects: Int, trusted: Boolean): Response =
       if isWrite(method) then
         pace()
       val base =
         val r = Request(method, target)
         body.fold(r)(b => r.withBytesContent(b).setHeader("Content-Type", contentType))
       val withAuth =
-        if auth then
+        if authorize && trusted then
           authorization.fold(base)(a => base.setHeader("Authorization", a))
         else
           base
-      val req      = headers.foldLeft(withAuth)((r, h) => r.setHeader(h._1, h._2))
+      val req =
+        headers
+          .filter(h => trusted || !GitHubHttp.isCredential(h._1))
+          .foldLeft(withAuth)((r, h) => r.setHeader(h._1, h._2))
       val response =
         try
           Right(channel.send(req, config))
@@ -134,10 +138,10 @@ class GitHubHttp(
                 .statusCode}), waiting ${w} ms"
           )
           sleep(w)
-          attempt(n + 1, target, redirects, auth)
+          attempt(n + 1, target, redirects, trusted)
         case Right(r) if isTransient(r.statusCode) && n < pacing.maxRetries.min(4) =>
           sleep(1000L << n)
-          attempt(n + 1, target, redirects, auth)
+          attempt(n + 1, target, redirects, trusted)
         case Right(r)
             if (
               r.statusCode == 301 || r.statusCode == 302 || r.statusCode == 307 ||
@@ -149,13 +153,13 @@ class GitHubHttp(
             n,
             next,
             redirects + 1,
-            auth && GitHubHttp.originOf(next) == GitHubHttp.originOf(target)
+            trusted && GitHubHttp.originOf(next) == GitHubHttp.originOf(target)
           )
         case Right(r) =>
           r
         case Left(e) if n < pacing.maxRetries.min(4) =>
           sleep(1000L << n)
-          attempt(n + 1, target, redirects, auth)
+          attempt(n + 1, target, redirects, trusted)
         case Left(e) =>
           throw StatusCode
             .UNEXPECTED_STATE
@@ -167,7 +171,7 @@ class GitHubHttp(
             )
       end match
     end attempt
-    attempt(0, url, 0, authorize)
+    attempt(0, url, 0, trusted = true)
 
   end send
 
@@ -181,6 +185,9 @@ class GitHubHttp(
 end GitHubHttp
 
 object GitHubHttp:
+  private def isCredential(header: String): Boolean =
+    header.equalsIgnoreCase("Authorization") || header.equalsIgnoreCase("Cookie")
+
   /** `Bearer <token>`, for the GitHub API */
   def bearer(token: String): String = s"Bearer ${token}"
 
