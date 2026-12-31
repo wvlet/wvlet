@@ -183,6 +183,9 @@ class PostgresFlowRunStoreTest extends FlowRunStoreSuite:
           closeOtherConnections()
           store.requestCancel("lost2")
           store.cancelRequested("lost2") shouldBe true
+          // A closed store stays closed
+          store.close()
+          intercept[java.sql.SQLException](store.list())
         }
   }
 
