@@ -78,19 +78,28 @@ class FlowRunsPage(conn: ServerConnection) extends Polling:
     selectedRun
       .get
       .foreach(d =>
-        if Workload.isLive(d.run) then
+        if Workload.isLive(d.run) && wantedRun.contains(d.run.runId) then
           showRun(d.run.runId)
       )
 
-  private def showRun(runId: String): Unit = conn
-    .rpc
-    .FlowApi
-    .getRun(FlowRunRequest(runId))
-    .map(detail => selectedRun := Some(detail))
-    .recover { case e: Throwable =>
-      loadError := Some(conn.errorMessage(e))
-    }
-    .run()
+  // The run asked for last, which an answer about another one must not replace
+  private var wantedRun = Option.empty[String]
+
+  private def showRun(runId: String): Unit =
+    wantedRun = Some(runId)
+    conn
+      .rpc
+      .FlowApi
+      .getRun(FlowRunRequest(runId))
+      .map { detail =>
+        if wantedRun.contains(runId) then
+          selectedRun := Some(detail)
+      }
+      .recover { case e: Throwable =>
+        if wantedRun.contains(runId) then
+          loadError := Some(conn.errorMessage(e))
+      }
+      .run()
 
   private def performAction(action: String, runId: String): Unit =
     val call =
@@ -100,11 +109,13 @@ class FlowRunsPage(conn: ServerConnection) extends Polling:
         case _ =>
           conn.rpc.FlowApi.resumeRun(FlowRunRequest(runId))
     pendingAction := None
+    wantedRun = Some(runId)
     call
       .map { result =>
         actionMessage := Some(result.message)
         load()
-        showRun(runId)
+        if wantedRun.contains(runId) then
+          showRun(runId)
       }
       .recover { case e: Throwable =>
         actionMessage := Some(conn.errorMessage(e))

@@ -65,6 +65,26 @@ object Attention:
   /** Failed queries looked at, by creation time */
   val RecentMillis: Long = 3600000L
 
+  /** A dismissed card may come back once its cause was gone for this long */
+  val GoneMillis: Long = 60000L
+
+  /**
+    * The dismissed cards that stay hidden, each with when it was last raised
+    *
+    * @param raised
+    *   the ids of the cards for the state at `nowMillis`
+    */
+  def stillDismissed(
+      dismissed: Map[String, Long],
+      raised: Set[String],
+      nowMillis: Long
+  ): Map[String, Long] = dismissed.collect {
+    case (id, _) if raised.contains(id) =>
+      id -> nowMillis
+    case (id, last) if nowMillis - last < GoneMillis =>
+      id -> last
+  }
+
   def of(
       queries: Seq[QuerySummary],
       cluster: Option[ClusterInfo],

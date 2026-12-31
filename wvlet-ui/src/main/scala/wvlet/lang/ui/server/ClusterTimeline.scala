@@ -138,15 +138,17 @@ object ClusterTimeline:
 
     // Workers that were there in the time shown
     val present = known.filter { w =>
-      byWorker.contains(w.id) || (
-        w.registeredAt.toEpochMilli <= a.toMillis &&
-          (w.live || w.lastHeartbeatAt.toEpochMilli >= a.fromMillis)
-      )
+      byWorker.contains(w.id) || (wasThere(w, a.fromMillis, a.toMillis))
     }
     val gone = byWorker.keySet -- known.map(_.id)
     (present.map(w => row(w.id, Some(w))) ++ gone.map(row(_, None))).sortBy(_.id)
 
   end rows
+
+  /** Whether a worker was registered at some time between the two */
+  def wasThere(w: ClusterWorker, fromMillis: Long, toMillis: Long): Boolean =
+    w.registeredAt.toEpochMilli <= toMillis &&
+      (w.live || w.lastHeartbeatAt.toEpochMilli >= fromMillis)
 
   /** The time of `s` within the time shown */
   private def clip(s: ClusterTaskSpan, a: ClusterActivity): Long =

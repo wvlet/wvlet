@@ -169,16 +169,21 @@ class AccessState(conn: ServerConnection):
       )
     loadEvents(o)
 
-  def loadEvents(o: AccessObject): Unit = conn
+  // Another object may be open by now
+  private def showEvents(o: AccessObject, events: Seq[AuditEvent]): Unit =
+    if selected.get.contains(o) then
+      objectEvents := events
+
+  private def loadEvents(o: AccessObject): Unit = conn
     .forCaller(
       conn
         .rpc
         .AccessApi
         .listAuditEvents(AuditEventListRequest(limit = 8, objectName = Some(o.policyName)))
     )
-    .map(l => objectEvents := l.events)
+    .map(l => showEvents(o, l.events))
     .recover { case _: Throwable =>
-      objectEvents := Nil
+      showEvents(o, Nil)
     }
     .run()
 
@@ -249,6 +254,9 @@ object Chips:
     extra
   )
 
+/** A revoke that waits for the user to confirm it */
+private case class PendingRevoke(obj: AccessObject, privilege: String, grantee: GranteeRef)
+
 /**
   * Access: the reach map. The catalog tree on the left, and for the selected object one row per
   * privilege with the grantees holding it, inherited grants faded with where they come from. "View
@@ -259,11 +267,11 @@ class AccessView(conn: ServerConnection, state: AccessState, initial: Option[Str
     extends RxElement:
   import AccessView.*
 
-  private val granting: RxVar[Option[AccessObject]]              = Rx.variable(None)
-  private val confirmRevoke: RxVar[Option[(String, GranteeRef)]] = Rx.variable(None)
-  private val busy: RxVar[Boolean]                               = Rx.variable(false)
-  private val result: RxVar[Option[Either[String, String]]]      = Rx.variable(None)
-  private val form                                               = GrantForm.Fields()
+  private val granting: RxVar[Option[AccessObject]]         = Rx.variable(None)
+  private val confirmRevoke: RxVar[Option[PendingRevoke]]   = Rx.variable(None)
+  private val busy: RxVar[Boolean]                          = Rx.variable(false)
+  private val result: RxVar[Option[Either[String, String]]] = Rx.variable(None)
+  private val form                                          = GrantForm.Fields()
 
   override def onMount(node: Any): Unit =
     initial.flatMap(AccessObject.fromKey) match
@@ -493,7 +501,7 @@ class AccessView(conn: ServerConnection, state: AccessState, initial: Option[Str
       o: AccessObject,
       row: PrivilegeRow,
       canGrant: Boolean,
-      confirm: Option[(String, GranteeRef)]
+      confirm: Option[PendingRevoke]
   ): RxElement = div(
     cls ->
       s"wv-priv${
@@ -521,10 +529,10 @@ class AccessView(conn: ServerConnection, state: AccessState, initial: Option[Str
               !who.serverAdmin && row.privilege == "ownership" && g == GranteeRef("user", who.user)
             if s.inherited || !canGrant || ownOwnership then
               Chips.chip(g, s.from)
-            else if confirm.contains((row.privilege, g)) then
+            else if confirm.contains(PendingRevoke(o, row.privilege, g)) then
               span(
                 cls -> "wv-confirm",
-                s"Revoke ${row.privilege} from ${g}?",
+                s"Revoke ${row.privilege} on ${o} from ${g}?",
                 Button("Revoke")
                   .withVariant(ButtonVariant.Danger)
                   .withSize(ButtonSize.Small)
@@ -544,7 +552,7 @@ class AccessView(conn: ServerConnection, state: AccessState, initial: Option[Str
                   ariaLabel -> s"Revoke ${row.privilege} from ${g}",
                   titleAttr -> s"Revoke ${row.privilege} from ${g}",
                   onclick   -> { (_: dom.MouseEvent) =>
-                    confirmRevoke := Some((row.privilege, g))
+                    confirmRevoke := Some(PendingRevoke(o, row.privilege, g))
                   },
                   "×"
                 )
@@ -889,24 +897,37 @@ class AuditView(conn: ServerConnection) extends RxElement:
     deniedOnly = deniedOnly.get
   )
 
-  private def load(before: Option[Long]): Unit = conn
-    .rpc
-    .AccessApi
-    .listAuditEvents(request(before))
-    .map { l =>
-      events := (
-        if before.isEmpty then
-          l.events
-        else
-          events.get ++ l.events
-      )
-      hasMore := l.hasMore
-      error   := None
-    }
-    .recover { case e: Throwable =>
-      error := Some(conn.errorMessage(e))
-    }
-    .run()
+  // Numbers the requests, so that an answer for an older filter doesn't replace a newer one
+  private var loadSeq        = 0L
+  private var isLoadingOlder = false
+
+  private def load(before: Option[Long]): Unit =
+    if before.isEmpty || !isLoadingOlder then
+      loadSeq += 1
+      isLoadingOlder = before.isDefined
+      val seq = loadSeq
+      conn
+        .rpc
+        .AccessApi
+        .listAuditEvents(request(before))
+        .map { l =>
+          if seq == loadSeq then
+            isLoadingOlder = false
+            events := (
+              if before.isEmpty then
+                l.events
+              else
+                events.get ++ l.events
+            )
+            hasMore := l.hasMore
+            error   := None
+        }
+        .recover { case e: Throwable =>
+          if seq == loadSeq then
+            isLoadingOlder = false
+            error := Some(conn.errorMessage(e))
+        }
+        .run()
 
   private def filterBox(label: String, v: RxVar[String], hint: String): RxElement = input(
     tpe         -> "search",
