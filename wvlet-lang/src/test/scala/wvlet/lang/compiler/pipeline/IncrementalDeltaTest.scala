@@ -13,7 +13,9 @@ import wvlet.lang.model.plan.AliasedRelation
 import wvlet.lang.model.plan.Project
 import wvlet.lang.model.plan.Query
 import wvlet.lang.model.plan.Relation
+import wvlet.lang.model.expr.FalseLiteral
 import wvlet.lang.model.expr.InRelation
+import wvlet.lang.model.plan.Filter
 import wvlet.lang.model.plan.TableRef
 import wvlet.lang.api.Span
 import wvlet.uni.test.UniTest
@@ -236,6 +238,18 @@ class IncrementalDeltaTest extends UniTest:
     // Constant rows on the other side of a union all are dropped
     termReads("from t\nconcat { from [[1, 2]] as v(x, y) }", Set("t")) shouldBe
       List(List("t_Inserted"))
+  }
+
+  test("drop the constant rows of a side without rows") {
+    def isEmptied(wv: String): Boolean =
+      IncrementalDelta.noRows(queryOf(wv), _ => None) match
+        case Filter(_, _: FalseLiteral, _) =>
+          true
+        case _ =>
+          false
+    isEmptied("from [[1, 2]] as v(x, y)") shouldBe true
+    isEmptied("select 'none' as kind, 0 as amount") shouldBe true
+    isEmptied("from t") shouldBe false
   }
 
   test("read only the left rows that a changed right side can affect") {

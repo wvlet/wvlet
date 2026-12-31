@@ -179,6 +179,17 @@ model rc_named_kinds with { materialized: 'incremental' } = {
   }
 }
 
+-- An aggregation, merged after inserts, over a union all with the constant row of a select
+model rc_kinds_or_none with { materialized: 'incremental' } = {
+  from rc_orders
+  select kind, amount
+  concat {
+    select 'none' as kind, 0 as amount
+  }
+  group by kind
+  agg _.count as n, amount.sum as total
+}
+
 -- Window functions recomputed by partition
 model rc_ranked with { materialized: 'incremental' } = {
   from rc_orders
