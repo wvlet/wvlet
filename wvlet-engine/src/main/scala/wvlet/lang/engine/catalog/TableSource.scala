@@ -18,6 +18,7 @@ import wvlet.lang.engine.udf.UserFunction
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.LayeredMap
+import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.compiler.remote.RemoteLocation
@@ -708,7 +709,7 @@ class ParquetSource(
     else if isRemote then
       RemoteFiles.isSingleFile(path)
     else
-      ParquetSource.isFilePath(path)
+      ParquetSource.isLocalFile(path)
 
   // When the folder was last listed (System.nanoTime), how long until it is listed again, its
   // listing, its files, and the ParquetSource.folderAppends it was listed at
@@ -2636,6 +2637,10 @@ object ParquetSource:
   /** Whether the local `path` names one Parquet file, rather than a folder or a glob */
   private[catalog] def isFilePath(path: String): Boolean =
     path.endsWith(".parquet") && !path.exists(c => c == '*' || c == '{')
+
+  /** Whether a local `path` names one Parquet file, and not a folder that is named like one */
+  private[catalog] def isLocalFile(path: String): Boolean =
+    isFilePath(path) && !SourceIO.isDirectory(path)
 
   private[catalog] def isIcebergPath(path: String): Boolean =
     path.endsWith(".metadata.json") || IcebergWriter.isTable(path)

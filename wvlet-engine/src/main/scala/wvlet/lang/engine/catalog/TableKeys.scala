@@ -69,28 +69,29 @@ object TableKeys extends LogSupport:
     else
       val p    = path.stripSuffix("/")
       val name = p.split("[/\\\\]").last
-      val dir  = p.dropRight(name.length).stripSuffix("/").stripSuffix("\\")
-      if p.toLowerCase.endsWith(".parquet") && !p.exists(c => c == '*' || c == '{') then
+      // With its separator, or empty for a file of the working folder
+      val dir = p.dropRight(name.length)
+      if SourceIO.isDirectory(p) then
+        val folder = s"${p}/${FolderFile}"
+        if exists(folder) then
+          read(folder).map(parse(_, folder)).getOrElse(TableKeys())
+        else
+          TableKeys()
+      else if p.toLowerCase.endsWith(".parquet") && !p.exists(c => c == '*' || c == '{') then
         val stem = name.dropRight(".parquet".length)
-        val own  = Seq(s"${dir}/${stem}${FileSuffix}", s"${p}${FileSuffix}").find(exists)
+        val own  = Seq(s"${dir}${stem}${FileSuffix}", s"${p}${FileSuffix}").find(exists)
         own match
           case Some(f) =>
             read(f).map(parse(_, f)).getOrElse(TableKeys())
           case None =>
             // The folder's keys of this table
-            val folder = s"${dir}/${FolderFile}"
+            val folder = s"${dir}${FolderFile}"
             if exists(folder) then
               read(folder)
                 .map(tablesOf(_, folder).getOrElse(stem.toLowerCase, TableKeys()))
                 .getOrElse(TableKeys())
             else
               TableKeys()
-      else if SourceIO.isDirectory(p) then
-        val folder = s"${p}/${FolderFile}"
-        if exists(folder) then
-          read(folder).map(parse(_, folder)).getOrElse(TableKeys())
-        else
-          TableKeys()
       else
         TableKeys()
 

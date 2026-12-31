@@ -15,6 +15,7 @@ package wvlet.lang.engine
 
 import wvlet.lang.engine.catalog.ForeignKey
 import wvlet.lang.engine.catalog.ParquetSource
+import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableKeys
 import wvlet.uni.json.JSON
 import wvlet.uni.test.UniTest
@@ -92,6 +93,25 @@ class EngineSidecarKeysTest extends UniTest:
     val dir = folder("folder-table", "region")
     write(dir.resolve("_keys.json"), """{"primaryKey": ["r_regionkey"]}""")
     ParquetSource("region", dir.toString).uniqueKeys shouldBe Seq(Seq("r_regionkey"))
+  }
+
+  test("read a folder whose name ends with .parquet, with its keys") {
+    val dir = folder("folder.parquet", "region")
+    write(dir.resolve("_keys.json"), """{"primaryKey": ["r_regionkey"]}""")
+    for path <- Seq(dir.toString, s"${dir}/") do
+      val s = WvletEngine().engineFileSource(path).get
+      s.uniqueKeys shouldBe Seq(Seq("r_regionkey"))
+      s.scan(ScanSpec()).map(_.size).sum shouldBe 5
+    ParquetSource("t", dir.toString).pinned().asInstanceOf[ParquetSource].isSingleFile shouldBe
+      false
+  }
+
+  test("read the keys next to a file named without a folder") {
+    val name = s"wvlet-keys-${System.nanoTime()}"
+    val keys = Paths.get(s"${name}.keys.json")
+    write(keys, """{"primaryKey": ["id"]}""")
+    try TableKeys.forPath(s"${name}.parquet").uniqueKeys shouldBe Seq(Seq("id"))
+    finally Files.delete(keys)
   }
 
   test("declare no keys for a missing or unreadable sidecar") {
