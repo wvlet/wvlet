@@ -120,13 +120,20 @@ private[engine] class IcebergRestTables(
       case e: WvletLangException if e.statusCode == StatusCode.TABLE_NOT_FOUND =>
         throw StatusCode.SCHEMA_NOT_FOUND.newException(s"Schema ${name}.${schema} is not found")
 
-  override def find(schema: String, table: String, as: String): Option[ParquetSource] =
+  override def find(schema: String, table: String, as: String): Option[ParquetSource] = load(
+    schema,
+    table
+  ).map(sourceOf(_, s"${name}.${schema}.${table}", as))
+
+  // The table as the catalog has it now; None when it doesn't exist
+  private def load(schema: String, table: String): Option[IcebergLoadedTable] =
     settings
     try
-      val tableId = IcebergTableId(namespaceOf(schema), table)
-      val full    = s"${name}.${schema}.${table}"
-      val loaded  = call(s"load table ${full}")(client.loadTable(tableId))
-      Some(sourceOf(loaded, full, as))
+      Some(
+        call(s"load table ${name}.${schema}.${table}")(
+          client.loadTable(IcebergTableId(namespaceOf(schema), table))
+        )
+      )
     catch
       case e: WvletLangException if e.statusCode == StatusCode.TABLE_NOT_FOUND =>
         None
@@ -169,7 +176,7 @@ private[engine] class IcebergRestTables(
     if !vended then
       // Signed with the process's own credentials, so an endpoint that the catalog sends, which
       // would receive them, is not used
-      val own = s3.copy(region = region)
+      val own = s3.copy(region = region, pathStyle = pathStyleOf(sent))
       ownCredentials.filterNot(_ => s3.anonymous).fold(own)(p => own.withCredentials(use(id, p)))
     else
       def none(): Throwable = StatusCode
@@ -190,8 +197,7 @@ private[engine] class IcebergRestTables(
       S3Settings(
         region = region,
         endpoint = s3.endpoint.orElse(sent.get("s3.endpoint").map(checkedEndpoint(full, _))),
-        pathStyle =
-          s3.pathStyle || sent.get("s3.path-style-access").exists(_.equalsIgnoreCase("true"))
+        pathStyle = pathStyleOf(sent)
       ).withCredentials(use(s"${id}/${t.id}", provider))
 
   end settingsOf
@@ -202,6 +208,9 @@ private[engine] class IcebergRestTables(
     .orElse(sent.get("s3.region").filter(r => vended || !signingRegion.contains(r)))
     .orElse(sent.get("client.region"))
     .orElse(signingRegion)
+
+  private def pathStyleOf(sent: Map[String, String]): Boolean =
+    s3.pathStyle || sent.get("s3.path-style-access").exists(_.equalsIgnoreCase("true"))
 
   private def use(id: String, p: AwsCredentialsProvider): String =
     credentialIds.add(id)
@@ -239,8 +248,11 @@ private[engine] class IcebergRestTables(
       current =
         (schema, table) =>
           if vended then
-            settings.get("s3.endpoint").foreach(checkedEndpoint(s"${name}.${schema}.${table}", _))
-            find(schema, table, table).isDefined
+            val full  = s"${name}.${schema}.${table}"
+            val found = load(schema, table)
+            // The table's own endpoint wins over the connector's when uni writes
+            sentFor(found).get("s3.endpoint").foreach(checkedEndpoint(full, _))
+            found.map(sourceOf(_, full, table)).isDefined
           else
             writable(schema, table).isDefined
       ,
@@ -269,21 +281,13 @@ private[engine] class IcebergRestTables(
   // except for the endpoint
   private def commitSettings(sent: Map[String, String]): S3Settings = s3.copy(
     region = sent.get("s3.region").orElse(s3.region).orElse(signingRegion),
-    pathStyle = s3.pathStyle || sent.get("s3.path-style-access").exists(_.equalsIgnoreCase("true"))
+    pathStyle = pathStyleOf(sent)
   )
 
   // The table, which the user's own credentials may write; None when it doesn't exist
   private def writable(schema: String, table: String): Option[IcebergLoadedTable] =
     val full = s"${name}.${schema}.${table}"
-    settings
-    val t =
-      try
-        Some(
-          call(s"load table ${full}")(client.loadTable(IcebergTableId(namespaceOf(schema), table)))
-        )
-      catch
-        case e: WvletLangException if e.statusCode == StatusCode.TABLE_NOT_FOUND =>
-          None
+    val t    = load(schema, table)
     val sent = sentFor(t)
     // uni would commit with these keys, at the endpoint that came with them
     if credentialsOf(sent).exists(k => !testKeys.contains(k)) then
