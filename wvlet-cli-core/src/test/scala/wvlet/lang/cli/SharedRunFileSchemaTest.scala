@@ -39,7 +39,7 @@ class SharedRunFileSchemaTest extends UniTest:
     for path <- Seq(
         "v1.2.3/t.parquet",
         "t.a.b.c.parquet",
-        "./sub/../u.parquet",
+        "./v1.2.3/../u.parquet",
         s"${dir}/v.1.2/t.csv"
       )
     do

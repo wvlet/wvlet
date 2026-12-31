@@ -80,11 +80,12 @@ class WvletEngineFileWriteTest extends UniTest:
       "a.b.c.d/x.parquet",
       "x.a.b.c.parquet",
       "./v1.2.3/x.parquet",
-      "v1/../x.parquet",
+      "sub/../x.parquet",
       s"${workDir}/v1.2.3.4/x.parquet"
     )
   do
     test(s"save and append to ${path.stripPrefix(workDir)}, whose dots separate no table names") {
+      Files.createDirectories(Path.of(workDir, "sub"))
       for statement <- Seq("save", "append") do
         run(s"from [[1]] as t(a) ${statement} to '${path}'").getError.foreach(e => throw e)
       run(s"from '${path}' test _.rows should be [[1], [1]]").getError.foreach(e => throw e)
