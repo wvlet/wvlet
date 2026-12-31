@@ -817,10 +817,9 @@ class ProjectFlowRunsTest extends UniTest with Eventually:
       val first  = env.api.startRun(FlowStartRequest("daily", Some("sales")), admin)
       val second = env.api.startRun(FlowStartRequest("daily", Some("sales")), admin)
       eventually("the start of the run")(env.job(first.runId).state == JobState.RUNNING)
+      val log = Path.of(env.workEnv.logFile)
       eventually("the wait for a slot")(
-        Files
-          .readString(Path.of(env.workEnv.logFile))
-          .contains(s"Run ${first.runId} waits: flow daily")
+        Files.exists(log) && Files.readString(log).contains(s"Run ${first.runId} waits: flow daily")
       )
       env.runs.store.get(first.runId) shouldBe None
       env.api.cancelRun(FlowRunRequest(first.runId), admin).accepted shouldBe true
