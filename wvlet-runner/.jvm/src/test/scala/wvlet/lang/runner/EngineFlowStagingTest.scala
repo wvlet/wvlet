@@ -96,15 +96,17 @@ class EngineFlowStagingTest extends UniTest:
   test("run a flow from a query on the engine, staging a table of another connector") {
     val result = run("""flow engine_staging_flow = {
         |  stage copied = from remote.remote_events
-        |  stage counted = from copied | select count(*) as cnt
+        |  stage saved = from copied | save to staged_copy
         |}
         |
         |run flow engine_staging_flow""".stripMargin)
     result.isSuccess shouldBe true
     val summary = result.toPrettyBox()
     summary shouldContain "copied"
-    summary shouldContain "counted"
+    summary shouldContain "saved"
     summary shouldNotContain "failed"
+    run("from staged_copy order by id").toTSV.linesIterator.drop(1).toList shouldBe
+      List("1\ta", "2\tb")
   }
 
   test("read a stage's filter and columns from the connector, with no staging copy") {

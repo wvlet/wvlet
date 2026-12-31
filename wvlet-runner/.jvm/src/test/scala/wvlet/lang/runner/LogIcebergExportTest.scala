@@ -91,7 +91,8 @@ class LogIcebergExportTest extends UniTest:
             stmt.execute("load iceberg")
             true
           catch
-            case NonFatal(e) =>
+            // CI must show it, since another tool then reads no export
+            case NonFatal(e) if sys.env.get("CI").forall(_.isEmpty) =>
               warn(s"DuckDB's iceberg extension is not available: ${e.getMessage}")
               false
         Option.when(loaded) {

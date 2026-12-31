@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.catalog.ConnectorConfig
@@ -151,9 +152,10 @@ class EngineFileSchemaTest extends UniTest:
   }
 
   test("report a missing file when the query runs") {
-    intercept[Exception] {
+    val e = intercept[WvletLangException] {
       run(newFolder(), "from 'missing.parquet'\nselect n.sqrt as a")
     }
+    e.statusCode shouldBe StatusCode.FILE_NOT_FOUND
   }
 
   private def compiler(dir: String): Compiler = Compiler(

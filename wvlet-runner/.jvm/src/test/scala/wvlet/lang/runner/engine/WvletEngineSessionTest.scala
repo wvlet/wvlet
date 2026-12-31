@@ -70,20 +70,22 @@ class WvletEngineSessionTest extends UniTest:
     val compiler = Compiler(
       CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = DBType.Wvlet)
     )
-    val unit = CompilationUnit.fromWvletString("""from nation
-                                                 |where n_nationkey = 0
-                                                 |delete""".stripMargin)
-    val result = compiler.compileSingleUnit(unit)
-    result.reportAllErrors
-    val ctx      = result.context.withCompilationUnit(unit).newContext(Symbol.NoSymbol)
     val provider = SqlConnectorProvider(profile)
     try
-      val e = intercept[WvletLangException] {
-        PlanExecutor(provider, profile, workEnv).execute(ExecutionPlanner.plan(unit, ctx), ctx)
-      }
-      e.getMessage shouldContain "read-only"
-    finally
-      provider.close()
+      for write <- Seq(
+          "from nation\nwhere n_nationkey = 0\ndelete",
+          "reshape nation {\n  exclude n_comment\n}"
+        )
+      do
+        val unit   = CompilationUnit.fromWvletString(write)
+        val result = compiler.compileSingleUnit(unit)
+        result.reportAllErrors
+        val ctx = result.context.withCompilationUnit(unit).newContext(Symbol.NoSymbol)
+        val e   = intercept[WvletLangException] {
+          PlanExecutor(provider, profile, workEnv).execute(ExecutionPlanner.plan(unit, ctx), ctx)
+        }
+        e.getMessage shouldContain "read-only"
+    finally provider.close()
   }
 
   test("derive table names from data file names") {

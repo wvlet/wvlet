@@ -139,6 +139,7 @@ class FlowActivityTest extends UniTest:
         |  stage targets = from [[1], [2], [3]] as t(id)
         |  stage work = from targets | for each _.id activity 'test.echo'
         |  stage after = from work
+        |  stage failures if work.failed = from work | where state != 'succeeded'
         |}""".stripMargin,
       activityExecutors = List(EchoExecutor(failKeys = Set("2")))
     )
@@ -146,6 +147,9 @@ class FlowActivityTest extends UniTest:
     result.stageResult("work").get.state shouldBe StageState.Failed
     result.stageResult("work").get.error.map(_.getMessage).getOrElse("") shouldContain "1 failed"
     result.stageResult("after").get.state shouldBe StageState.Skipped
+    val failures = stageRows(result, "failures")
+    failures.map(r => r("item_key") -> r("state")) shouldBe List("2" -> "failed")
+    failures.head("error").isEmpty shouldBe false
   }
 
   test("run a bare activity once for the stage") {

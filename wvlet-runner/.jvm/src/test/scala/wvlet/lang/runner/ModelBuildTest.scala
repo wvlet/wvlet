@@ -245,7 +245,7 @@ class ModelBuildTest extends UniTest:
     )
     val result = build(dir)
     result.hasError shouldBe true
-    result.stageResult("mb_after_broken").map(_.state) shouldNotBe Some(StageState.Success)
+    result.stageResult("mb_after_broken").map(_.state) shouldBe Some(StageState.Skipped)
   }
 
   test("reject unknown config keys") {

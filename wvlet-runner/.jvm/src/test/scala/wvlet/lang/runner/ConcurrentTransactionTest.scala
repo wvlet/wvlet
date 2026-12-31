@@ -28,6 +28,8 @@ import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
 
+import scala.collection.mutable.ListBuffer
+
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import scala.concurrent.Await
@@ -119,9 +121,8 @@ class ConcurrentTransactionTest extends UniTest:
       .map(_.toTSV.linesIterator.drop(1).filter(_.nonEmpty).toList)
       .getOrElse(Nil)
 
-    /** Runs `statement`, returning its results and the rows its last query sent to a sink */
-    def runInto(statement: String): (Seq[QueryResult], Seq[Any]) =
-      val sent             = List.newBuilder[Any]
+    /** Runs `statement`, adding the rows that its last query sends to a sink to `sent` */
+    def runInto(statement: String, sent: ListBuffer[Any]): Seq[QueryResult] =
       val sink: ResultSink =
         (_, next) =>
           var b = next()
@@ -129,7 +130,7 @@ class ConcurrentTransactionTest extends UniTest:
             (0 until b.nn.size).foreach(i => sent += b.nn.columns(0).get(i))
             b = next()
       executor.setFinalQueryOutput(PlanExecutor.FinalQueryOutput.Consumed(sink))
-      try (results(statement), sent.result())
+      try results(statement)
       finally executor.setFinalQueryOutput(PlanExecutor.FinalQueryOutput.Display)
 
     def results(statement: String): Seq[QueryResult] =
@@ -404,23 +405,24 @@ class ConcurrentTransactionTest extends UniTest:
   test("should send the rows of an OLTP block's last query once, after its commit") {
     withCounter(retries = 2) { (a, b) =>
       a.onNextResult = Some(() => b.run("from app.kv where k = 1 update n = n + 10"))
-      val (results, sent) = a.runInto(
-        s"transaction {\n  ${oltpIncrement}\n  from app.kv where k = 1 select n\n}"
+      val sent    = ListBuffer.empty[Any]
+      val results = a.runInto(
+        s"transaction {\n  ${oltpIncrement}\n  from app.kv where k = 1 select n\n}",
+        sent
       )
-      sent shouldBe Seq(11L)
+      sent.toSeq shouldBe Seq(11L)
       results.map(_.getClass.getSimpleName) shouldBe Seq("ConsumedRows")
     }
   }
 
   test("should send no rows of a block that fails") {
     withCounter(retries = 0) { (a, b) =>
-      var sent: Seq[Any] = Nil
+      val sent = ListBuffer.empty[Any]
       a.onNextResult = Some(() => b.run("from app.kv where k = 1 update n = n + 10"))
       intercept[WvletLangException] {
-        sent =
-          a.runInto(s"transaction {\n  ${oltpIncrement}\n  from app.kv where k = 1 select n\n}")._2
+        a.runInto(s"transaction {\n  ${oltpIncrement}\n  from app.kv where k = 1 select n\n}", sent)
       }.statusCode shouldBe StatusCode.COMMIT_CONFLICT
-      sent shouldBe Nil
+      sent.toSeq shouldBe Nil
     }
   }
 
@@ -428,8 +430,9 @@ class ConcurrentTransactionTest extends UniTest:
     withLStore { (a, b, _) =>
       val increment = "from orders select id, n + 1 as n save to orders"
       a.onNextResult = Some(() => b.run(increment))
-      val (results, sent) = a.runInto(s"transaction {\n  ${increment}\n  from orders select n\n}")
-      sent shouldBe Seq(12L)
+      val sent    = ListBuffer.empty[Any]
+      val results = a.runInto(s"transaction {\n  ${increment}\n  from orders select n\n}", sent)
+      sent.toSeq shouldBe Seq(12L)
       results.size shouldBe 1
     }
   }
