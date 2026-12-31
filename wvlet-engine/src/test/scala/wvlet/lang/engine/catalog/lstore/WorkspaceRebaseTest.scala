@@ -95,6 +95,53 @@ class WorkspaceRebaseTest extends UniTest:
     files("dev2") shouldBe Map("a.md" -> lines.replace("1\n", "uno\n"), "b.md" -> "b")
   }
 
+  // Branch dev with two changesets, the first in conflict with main, rebased as dev2 up to there
+  private def stoppedAtConflict(): Unit =
+    fresh()
+    put("dev", "a.md"  -> lines.replace("1\n", "uno\n"))
+    put("dev", "b.md"  -> "b")
+    put("main", "a.md" -> lines.replace("1\n", "one\n"))
+    rebaseConflicts()
+
+  private def rebaseConflicts(): Unit =
+    rebase("dev", Some("dev2")) match
+      case x: Outcome.Conflicts =>
+        x.conflicts.conflicts.map(_.path) shouldBe Seq("a.md")
+      case other =>
+        fail(s"Expected conflicts: ${other}")
+
+  test("should go on after a conflict was settled with the version of the new branch") {
+    stoppedAtConflict()
+    on("dev2").resolveConflict("docs", "a.md", ResolveUsing.Ours) shouldBe
+      StagedMerges.Outcome.UpToDate
+    rebase("dev", Some("dev2")) shouldBe Outcome.Rebased("dev2", 1)
+    files("dev2") shouldBe Map("a.md" -> lines.replace("1\n", "one\n"), "b.md" -> "b")
+    rebase("dev", Some("dev2")) shouldBe Outcome.Rebased("dev2", 0)
+  }
+
+  test("should stage a conflict again when the new branch changed after it was settled") {
+    fresh()
+    put("dev", "b.md"  -> "b")
+    put("dev", "a.md"  -> lines.replace("1\n", "uno\n"))
+    put("main", "a.md" -> lines.replace("1\n", "one\n"))
+    rebaseConflicts()
+    on("dev2").resolveConflict("docs", "a.md", ResolveUsing.Ours)
+    put("dev2", "a.md" -> lines.replace("1\n", "eins\n"))
+    rebaseConflicts()
+    on("dev2").resolveConflict("docs", "a.md", ResolveUsing.Theirs)
+    rebase("dev", Some("dev2")) shouldBe Outcome.Rebased("dev2", 0)
+    files("dev2") shouldBe Map("a.md" -> lines.replace("1\n", "uno\n"), "b.md" -> "b")
+  }
+
+  test("should stage a conflict again after its merge was aborted") {
+    stoppedAtConflict()
+    on("dev2").abortMerge()
+    rebaseConflicts()
+    on("dev2").resolveConflict("docs", "a.md", ResolveUsing.Theirs)
+    rebase("dev", Some("dev2")) shouldBe Outcome.Rebased("dev2", 1)
+    files("dev2") shouldBe Map("a.md" -> lines.replace("1\n", "uno\n"), "b.md" -> "b")
+  }
+
   test("should rebase a branch in place, and leave it as it was on a conflict") {
     fresh()
     put("dev", "b.md"  -> "b")

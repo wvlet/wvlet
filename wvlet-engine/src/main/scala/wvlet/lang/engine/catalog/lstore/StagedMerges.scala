@@ -241,7 +241,8 @@ object StagedMerges extends LogSupport:
   /**
     * Pick `p` on branch `c`: one commit, or with conflicts, a staged pick, which `resolve` and
     * `abort` settle as a merge. The same pick staged already runs again. `id` is its transaction
-    * id, a new one by default
+    * id, a new one by default; an earlier pick of that id whose conflicts were all settled, which
+    * left nothing to commit, keeps its resolutions, and one that was aborted or expired starts anew
     */
   def pick(
       c: LogCatalog,
@@ -261,16 +262,34 @@ object StagedMerges extends LogSupport:
       case Some(s) =>
         finish(c, s, message.getOrElse(s.run.message), author)
       case None =>
-        val txId = id.getOrElse(ULID.newULIDString)
-        val text = message.getOrElse(s"${p.op.label.capitalize} ${p.label}")
-        runPick(p, c, txId, text, author) match
-          case Result.UpToDate =>
-            Outcome.UpToDate
-          case Result.Merged(seq, n) =>
-            Outcome.Merged(seq, n)
-          case Result.Conflicts(plan) =>
-            c.database.put(path(c.branchId, txId, 1), encode(pickRunOf(p, plan, text, author)))
-            Outcome.Conflicts(txId, plan.conflicts, changed = true)
+        val txId    = id.getOrElse(ULID.newULIDString)
+        val text    = message.getOrElse(s"${p.op.label.capitalize} ${p.label}")
+        val earlier = id.flatMap(read(c.database, c.branchId, _))
+        val settled =
+          earlier
+            .filter(s => s.ended.isDefined && s.open.isEmpty)
+            .fold[Resolutions](Map.empty)(_.resolutions)
+
+        def run(resolutions: Resolutions): Outcome =
+          runPick(p, c, txId, text, author, resolutions) match
+            case Result.UpToDate =>
+              Outcome.UpToDate
+            case Result.Merged(seq, n) =>
+              Outcome.Merged(seq, n)
+            case Result.Conflicts(_) if resolutions.nonEmpty =>
+              // A side changed since, so its new conflicts are staged with all others
+              run(Map.empty)
+            case Result.Conflicts(plan) =>
+              // The last record first, so that a stop in between leaves the earlier pick readable
+              earlier.foreach(s =>
+                (s.last to 2L by -1L).foreach(n => c.database.delete(path(c.branchId, txId, n)))
+              )
+              c.database.put(path(c.branchId, txId, 1), encode(pickRunOf(p, plan, text, author)))
+              Outcome.Conflicts(txId, plan.conflicts, changed = true)
+        run(settled)
+    end match
+
+  end pick
 
   private def pickRunOf(p: Pick, plan: Plan, message: String, author: String): Record.Run = Record
     .Run(
