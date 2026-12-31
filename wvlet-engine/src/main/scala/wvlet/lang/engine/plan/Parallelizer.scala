@@ -907,7 +907,12 @@ object Parallelizer:
     op match
       case s: SetOpOp if convertsToJoin(s) =>
         // Cast before the distinct: values that differ can be equal in the common type
-        val left  = asSetOpColumns(setOpJoin(s.left, runner), s.schema)
+        val left =
+          setOpJoin(s.left, runner) match
+            case d: DistinctOp if d.schema.types != s.schema.types =>
+              DistinctOp(asSetOpColumns(d.child, s.schema))
+            case other =>
+              asSetOpColumns(other, s.schema)
         val right = setOpJoin(s.right, runner)
         val probe =
           left match

@@ -140,6 +140,7 @@ class EngineSetOpJoinsTest extends UniTest:
     for sql <- Seq(
         s"select x from ${ids} except select 1.5::double",
         s"select x from ${ids} intersect select 9007199254740992::double",
+        s"(select distinct x from ${ids}) except select 1.5::double",
         s"select x from ${decs} except select 1.5::double",
         s"select 1.5::double as x union all select x from ${ids} except select 1.5::double"
       )
