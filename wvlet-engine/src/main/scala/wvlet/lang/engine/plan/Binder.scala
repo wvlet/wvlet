@@ -1737,9 +1737,9 @@ class Binder(
         compare(CmpOp.Gt, c.left, c.right)
       case c: GreaterThanOrEq =>
         compare(CmpOp.Ge, c.left, c.right)
-      case b: Between if holdsBetween(b.e) =>
+      case b: Between if bindsOnce(b.e) =>
         between(b.e, b.a, b.b, negate = false)
-      case b: NotBetween if holdsBetween(b.e) =>
+      case b: NotBetween if bindsOnce(b.e) =>
         between(b.e, b.a, b.b, negate = true)
       case b: Between =>
         AndExpr(compare(CmpOp.Ge, b.e, b.a), compare(CmpOp.Le, b.e, b.b))
@@ -2197,18 +2197,26 @@ class Binder(
     val t = PType.compared(l.ptype, r.ptype)
     (comparedIn(l, t), comparedIn(r, t))
 
-  private def holdsBetween(e: Expression): Boolean =
+  /**
+    * Whether a BETWEEN needs its operand `e` bound once: `e` holds another BETWEEN, or two calls of
+    * its functions may return different values
+    */
+  private def bindsOnce(e: Expression): Boolean =
     var found = false
-    e.traverseExpressions { case _: Between | _: NotBetween =>
+    e.traverseExpressions { case _: Between | _: NotBetween | _: UserFunctionCall =>
       found = true
     }
-    found
+    found || Binder.callsVolatile(e)
 
-  /** A BETWEEN whose operand holds another one, binding the operand once ([[BetweenExpr]]) */
+  /** A BETWEEN that binds its operand once ([[BetweenExpr]]) */
   private def between(e: Expression, lo: Expression, hi: Expression, negate: Boolean): VExpr =
-    val v                                   = bind(e)
-    val l                                   = bind(lo)
-    val h                                   = bind(hi)
+    val l = comparedWith(lo, e)
+    val h = comparedWith(hi, e)
+    val v =
+      if isFloat32(lo) && isFloat32(hi) then
+        comparedWith(e, lo)
+      else
+        bind(e)
     def typeOf(bound: VExpr): Option[PType] =
       if v.ptype == PType.Null || bound.ptype == PType.Null then
         None
@@ -2224,15 +2232,19 @@ class Binder(
         else
           inside
 
-  private def compare(op: CmpOp, left: Expression, right: Expression): VExpr =
-    // FLOAT with an exact number compares as FLOAT: DuckDB casts the number to FLOAT
-    def side(e: Expression, other: Expression): VExpr =
-      val v = bind(e)
-      if isFloat32(other) && !isFloat32(e) && v.ptype.isNumeric && v.ptype != PType.Float64 then
-        float32(v)
-      else
-        v
-    compareBound(op, side(left, right), side(right, left))
+  private def compare(op: CmpOp, left: Expression, right: Expression): VExpr = compareBound(
+    op,
+    comparedWith(left, right),
+    comparedWith(right, left)
+  )
+
+  /** `e` for a comparison with `other`: DuckDB casts an exact number to FLOAT beside a FLOAT */
+  private def comparedWith(e: Expression, other: Expression): VExpr =
+    val v = bind(e)
+    if isFloat32(other) && !isFloat32(e) && v.ptype.isNumeric && v.ptype != PType.Float64 then
+      float32(v)
+    else
+      v
 
   private def compareBound(op: CmpOp, l: VExpr, r: VExpr): VExpr =
     if l.ptype == PType.Null || r.ptype == PType.Null then
