@@ -124,6 +124,7 @@ import WvletFormal.Oltp.Mirror
 import WvletFormal.Oltp.FreshRead
 import WvletFormal.Oltp.History
 import WvletFormal.Oltp.TxnFiles
+import WvletFormal.Oltp.SharedTxnFiles
 import WvletFormal.Oltp.Index
 import WvletFormal.Oltp.Epoch
 import WvletFormal.Oltp.ObjectLog
