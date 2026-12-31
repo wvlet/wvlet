@@ -72,7 +72,8 @@ object DatabaseConfig:
           .get(key)
           .map(reader.textOf(_, s"the ${key} of ${what}"))
         val folder = text("path")
-          .map(_.stripSuffix("/"))
+          // All of them: the file is written again with this path, which must not change each time
+          .map(_.replaceFirst("/+\\z", ""))
           .getOrElse(reader.fail(s"${what} needs a path"))
         val clientRole = LocationIdentity(text("role"), text("externalId"))
         LocationConfig.checkRole(reader, what, clientRole)

@@ -13,12 +13,15 @@
  */
 package wvlet.lang.server
 
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.server.auth.ApiKeyAuthenticator
 import wvlet.lang.server.job.EcsWorkerConfig
 import wvlet.lang.server.job.MachineConfig
 import wvlet.lang.server.job.QueueConfig
 import wvlet.lang.test.JsonMutator
+import wvlet.uni.log.LogLevel
+import wvlet.uni.log.Logger
 import wvlet.uni.test.UniTest
 import wvlet.uni.test.check.Gen
 
@@ -40,7 +43,17 @@ class ServerFilesFuzzTest extends UniTest:
 
   private val folder: Path = Files.createTempDirectory("server-files-fuzz")
 
+  // A line for each file that is read made a log of 400 MB
+  private val loggers = Seq(classOf[ServerFiles], QueueConfig.getClass).map(c =>
+    Logger(c.getName.stripSuffix("$"))
+  )
+
+  private val logLevels = loggers.map(_.getLogLevel)
+
+  override def beforeAll: Unit = loggers.foreach(_.setLogLevel(LogLevel.WARN))
+
   override def afterAll: Unit =
+    loggers.zip(logLevels).foreach(_.setLogLevel(_))
     Files.list(folder).forEach(f => Files.delete(f))
     Files.delete(folder)
 
@@ -53,8 +66,9 @@ class ServerFilesFuzzTest extends UniTest:
       read += 1
     catch
       case e: WvletLangException if !e.statusCode.isBug =>
-        // A URL in the settings may hold a secret
-        if names.contains(ServerFiles.Settings) then
+        // A URL in the settings may hold a secret. A change may also make it no URL (`https:/u:p@h`)
+        def isHidden(s: String) = !UrlRedaction.redact(s).contains("hunter2")
+        if names.contains(ServerFiles.Settings) && (isHidden(text) || isHidden(e.getMessage)) then
           e.getMessage shouldNotContain "hunter2"
         if !names.exists(e.getMessage.contains) then
           throw IllegalStateException(
