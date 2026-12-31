@@ -63,8 +63,13 @@ case class AccessObject(kind: String, parts: List[String]):
 
   def contains(other: AccessObject): Boolean = other.ancestors.contains(this)
 
-  /** `kind/name` for the URL hash */
-  def key: String = s"${kind}/${URIUtils.encodeURIComponent(name)}"
+  /** `kind/name` for the URL hash. The dots inside the parts of a nested name are encoded */
+  def key: String =
+    val encoded = parts.map(URIUtils.encodeURIComponent)
+    if ReachMap.nestedKinds.contains(kind) then
+      s"${kind}/${encoded.map(_.replace(".", "%2E")).mkString(".")}"
+    else
+      s"${kind}/${encoded.mkString(".")}"
 
   override def toString: String = s"${kind} ${name}"
 
@@ -82,7 +87,9 @@ object AccessObject:
   def fromKey(key: String): Option[AccessObject] =
     key.split("/", 2).toList match
       case kind :: name :: Nil if name.nonEmpty =>
-        Page.decode(name).map(of(kind, _))
+        val parts   = of(kind, name).parts
+        val decoded = parts.flatMap(Page.decode)
+        Option.when(decoded.size == parts.size)(AccessObject(ReachMap.normalizeKind(kind), decoded))
       case _ =>
         None
 
@@ -165,7 +172,10 @@ object ReachMap:
     kindsOf.get(p).exists(_.contains(kind))
   )
 
-  def objectOf(g: GrantInfo): AccessObject = AccessObject.of(g.objectKind, g.objectName)
+  def objectOf(g: GrantInfo): AccessObject = g
+    .objectParts
+    .map(AccessObject(normalizeKind(g.objectKind), _))
+    .getOrElse(AccessObject.of(g.objectKind, g.objectName))
 
   /** The rows of `obj`: its own grants, then grants inherited from enclosing objects */
   def rows(overview: AccessOverview, obj: AccessObject): List[PrivilegeRow] =

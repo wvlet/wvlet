@@ -13,7 +13,9 @@
  */
 package wvlet.lang.server
 
+import wvlet.lang.access.*
 import wvlet.lang.api.v1.access.AccessApi.AuditEventListRequest
+import wvlet.lang.api.v1.access.AccessApi.GrantInfo
 import wvlet.lang.api.v1.access.AccessApi.LoginConfig
 import wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest
 import wvlet.lang.api.v1.frontend.FrontendRPC
@@ -22,12 +24,15 @@ import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.runner.connector.WvletServerClient
 import wvlet.lang.server.auth.ApiKeyAuthenticator
 import wvlet.lang.test.WvletDITest
+import wvlet.lang.server.auth.Authenticator
 import wvlet.uni.http.Http
 import wvlet.uni.http.HttpMethod
 import wvlet.uni.http.HttpServer
 import wvlet.uni.http.Request
+import wvlet.uni.http.RequestAttributes
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
+import wvlet.uni.weaver.Weaver
 
 /**
   * [[AccessApiImpl]] on a server with API keys and a policy: who the caller is, the policy and the
@@ -152,6 +157,35 @@ class WvletServerAccessApiTest extends WvletDITest:
         (kind, "read", "wvlet.main.audited", Some("user dave@example.com"))
   }
 
+  test("send the parts of a name with dots, and go on without them") {
+    val access = InMemoryAccessControl(
+      AccessPolicy(grants =
+        List(
+          Grant(
+            Privilege.read,
+            SecurableObject.schema("wvlet", "sales.eu"),
+            Grantee.User("bob@example.com")
+          )
+        )
+      )
+    )
+    val admin = RequestAttributes.empty.updated(Authenticator.identity, Principal.admin)
+    val grant =
+      AccessApiImpl(access, dep[AccessAuditLog], dep[ProjectStore])
+        .getAccessOverview(admin)
+        .grants
+        .head
+    grant.objectParts shouldBe Some(List("wvlet", "sales.eu"))
+
+    // A client that doesn't know the field, and a server that doesn't send it
+    val json = Weaver.of[GrantInfo].toJson(grant)
+    json shouldContain "objectParts"
+    val old = Weaver.of[GrantInfoBefore].fromJson(json)
+    old shouldBe GrantInfoBefore("read", "schema", "wvlet.sales.eu", "user", "bob@example.com")
+    Weaver.of[GrantInfo].fromJson(Weaver.of[GrantInfoBefore].toJson(old)) shouldBe
+      grant.copy(objectParts = None)
+  }
+
   test("answer 404 to the login configuration without sign-in") {
     val client = Http.client.noRetry.newSyncClient
     try
@@ -164,6 +198,15 @@ class WvletServerAccessApiTest extends WvletDITest:
 end WvletServerAccessApiTest
 
 object WvletServerAccessApiTest:
+  /** GrantInfo as clients knew it before it had the parts of the name */
+  private case class GrantInfoBefore(
+      privilege: String,
+      objectKind: String,
+      objectName: String,
+      granteeKind: String,
+      grantee: String
+  )
+
   val aliceKey        = "alice-key-0123456789"
   val bobKey          = "bob-key-0123456789"
   val carolKey        = "carol-key-0123456789"

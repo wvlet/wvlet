@@ -135,7 +135,8 @@ class AccessApiImpl(access: AccessControl, audit: AccessAuditLog, projects: Proj
     objectKind = g.obj.kind,
     objectName = g.obj.fullName,
     granteeKind = g.grantee.kind,
-    grantee = g.grantee.granteeName
+    grantee = g.grantee.granteeName,
+    objectParts = Some(g.obj.nameParts)
   )
 
 end AccessApiImpl

@@ -67,6 +67,25 @@ class ReachMapTest extends UniTest:
     AccessView.privilegeHint("usage", "catalog") shouldBe "sees the object (not what's inside)"
   }
 
+  test("should keep a name with a dot in one part, in the tree, in links, and in statements") {
+    val nested = AccessObject("schema", List("lake", "sales.eu"))
+    val grant  = g("read", "schema", "lake.sales.eu", "user", "bob")
+    val sent = AccessOverview("server", grants = List(grant.copy(objectParts = Some(nested.parts))))
+    ReachMap.tree(sent, Seq(nested)).map(n => (n.obj.parts, n.depth, n.grantCount)) shouldBe
+      List((List("lake"), 0, 0), (List("lake", "sales.eu"), 1, 1))
+    ReachMap.rows(sent, nested).flatMap(_.grants).map(_.grantee.name) shouldBe List("bob")
+    AccessObject.fromKey(nested.key) shouldBe Some(nested)
+    GrantStatement.revoke(
+      "read",
+      ReachMap.objectOf(sent.grants.head),
+      GranteeRef("user", "bob")
+    ) shouldBe Right("revoke read on schema `lake`.`sales.eu` from user 'bob'")
+    // A server that sends no parts: the name is split at its dots
+    ReachMap.objectOf(grant).parts shouldBe List("lake", "sales", "eu")
+    // Links made before keep their meaning
+    AccessObject.fromKey("table/wvlet.sales.orders") shouldBe Some(orders)
+  }
+
   test("should build the tree from listings and the policy's objects") {
     val tree = ReachMap.tree(overview, Seq(hr)).map(n => (n.obj.name, n.depth, n.grantCount))
     tree shouldBe
