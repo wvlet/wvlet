@@ -26,6 +26,7 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import scala.jdk.CollectionConverters.*
+import scala.util.control.NonFatal
 
 /**
   * Starts queriers as child processes of the server.
@@ -115,11 +116,14 @@ class LocalQuerierLauncher(
       .toMap
 
   private def reasonOf(c: Child): String =
+    // Any bytes. `stop` may delete the file at any time
     val printed =
-      if FileSystem.exists(c.output) then
-        FileSystem.readString(c.output).trim.takeRight(MaxReason)
-      else
-        ""
+      try
+        String(FileSystem.readBytes(c.output), StandardCharsets.UTF_8).trim.takeRight(MaxReason)
+      catch
+        case NonFatal(e) =>
+          debug(s"No output of ${c.id}: ${e.getMessage}")
+          ""
     s"its process ended with exit code ${c.process.exitValue}" + (
       if printed.isEmpty then
         ""

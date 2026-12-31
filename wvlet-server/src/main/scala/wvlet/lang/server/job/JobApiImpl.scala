@@ -43,7 +43,8 @@ import wvlet.uni.util.ULID
 import scala.concurrent.Await
 import scala.concurrent.Promise
 import scala.concurrent.duration.Duration
-import scala.util.Try
+import scala.util.Failure
+import scala.util.Success
 
 /**
   * Reads, cancels, and retries jobs with the visibility of `listQueries`: a caller's own jobs, the
@@ -172,14 +173,17 @@ class JobApiImpl(
     if first.isEmpty then
       // Outside the lock: resuming compiles the flow
       mine.complete(
-        Try {
+        try
           val resumed = flows.resumeRun(FlowRunRequest(FlowJobs.runIdOf(job.spec)), attributes)
           resumed.jobId match
             case Some(jobId) =>
-              JobActionResult(jobId, JobState.QUEUED)
+              Success(JobActionResult(jobId, JobState.QUEUED))
             case None =>
               throw StatusCode.INVALID_ARGUMENT.newException(resumed.message)
-        }
+        catch
+          // Fatal ones too, which `Try` lets through: the same request sent again waits for this
+          case e: Throwable =>
+            Failure(e)
       )
       if mine.future.value.exists(_.isFailure) then
         flowRetries.synchronized(flowRetries.remove(key))

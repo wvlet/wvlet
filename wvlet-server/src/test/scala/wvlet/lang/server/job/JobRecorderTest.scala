@@ -33,6 +33,7 @@ import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Queries and native statements of a [[QueryService]] become jobs in the job store */
 class JobRecorderTest extends UniTest:
@@ -133,6 +134,26 @@ class JobRecorderTest extends UniTest:
       queries.close()
       full.close()
     end try
+  }
+
+  test("should go on recording after a fatal error") {
+    val failed   = AtomicBoolean()
+    val recorder =
+      new JobRecorder(store):
+        override protected def write(writes: Seq[JobWrite]): Seq[Boolean] =
+          if failed.compareAndSet(false, true) then
+            throw OutOfMemoryError("for this test")
+          super.write(writes)
+    val queries = QueryService(sessions, QueryManagerConfig(), recorder, QueryIdGenerator())
+    try
+      queries.enqueue(QueryRequest(query = "select 1 as x"))
+      recorder.flush()
+      failed.get() shouldBe true
+      val id = queries.enqueue(QueryRequest(query = "select 2 as x")).queryId
+      await(id)
+      store.get(id).map(_.state) shouldBe Some(JobState.FINISHED)
+    finally
+      queries.close()
   }
 
   test("should record a query as a job from QUEUED to FINISHED") {
