@@ -58,7 +58,8 @@ The connector takes these keys under `properties`:
 | `buffer` | The memory for data read from the `path` folder, such as `512MB` or `4GB`. The default is a quarter of the JVM's maximum heap. The data can be larger than this: Wvlet reads the rest from disk when a query needs it. |
 | `mirror` | The L-Store database to copy the tables into (default: none): a folder, or an object store URL such as `s3://bucket/lake`. A relative folder is under the work folder, as for `lstore` of the `wvlet` connector. See [Copy the tables into L-Store](#copy-the-tables-into-l-store). Needs `path`. *Not released yet: newer than 2026.12.3.* |
 | `mirrorInterval` | How long to wait between two copies of the changes, such as `500ms`, `5s` (the default), or `1m` *Not released yet: newer than 2026.12.3.* |
-| `s3Region`, `s3Endpoint`, `s3PathStyle`, `s3Anonymous` | How to reach a `mirror` on S3, with the same values and defaults as for the `wvlet` connector *Not released yet: newer than 2026.12.3.* |
+| `logNodes`, `logNode`, `sharedStorage`, `logToken`, `takeover` | Let several servers keep the tables together (default: none, the tables are on one machine): see [Survive the loss of a machine](#survive-the-loss-of-a-machine) *Not released yet: newer than 2026.12.3.* |
+| `s3Region`, `s3Endpoint`, `s3PathStyle`, `s3Anonymous` | How to reach a `mirror` or the `sharedStorage` on S3, with the same values and defaults as for the `wvlet` connector *Not released yet: newer than 2026.12.3.* |
 
 Tables are named `<connector>.<table>`, such as `app.accounts`. Wvlet can't create or drop them yet: [change the schema file](#change-the-schema-file) instead.
 
@@ -173,7 +174,7 @@ transaction {
   - **On `wvlet server`**, the server runs the block again, up to 10 times, before it answers with `COMMIT_CONFLICT`. It does this only when every statement in the block reads and writes OLTP tables or inline rows, so nothing else happens twice. You get the results of the run that committed.
   - **Everywhere else** (the CLI, the embedded API, and blocks that also use files, models, flows, or other tables), the block fails with `COMMIT_CONFLICT`. Run it again.
 - **One round trip on a server.** Send the whole block as one query, from JDBC, the CLI with `--host`, or the HTTP API: it runs, commits, and returns the rows of its last query in one request.
-- **Up to 1 GB per transaction.** A larger one fails with `RESOURCE_EXHAUSTED` and writes nothing. Load more rows with several statements.
+- **Up to 1 GB per transaction**, or 256 MB with `logNodes`. A larger one fails with `RESOURCE_EXHAUSTED` and writes nothing. Load more rows with several statements.
 - **One store per block.** A block can read any tables, but it can write to only one store: one OLTP connector or one L-Store database. A block that writes to two fails before it commits anything.
 - **Any engine.** A block that writes only OLTP tables runs whichever engine is active, DuckDB and Snowflake too. On those engines, a write to any other table in the block fails with `NOT_IMPLEMENTED` and the block writes nothing; compile such a block to SQL (`BEGIN TRANSACTION … COMMIT`) instead. Reads of the engine's tables in the block aren't part of the OLTP transaction.
 - A single statement outside a block fails with `COMMIT_CONFLICT` on a conflict, on a server too. Put it in a block to have the server run it again.
@@ -241,6 +242,75 @@ A line such as `mirror at version 120, and 3 keys changed up to version 124` mea
 - Wvlet names the store in the database after its folder (`app` for `data/app`), so keep that name, and give two stores that share a database different ones.
 - If the database already has a table of the same name that isn't a copy, Wvlet leaves it alone and copies nothing: rename one of the two.
 - Only the store can write to the copied tables. On a server, they need their own grants.
+
+## Survive the loss of a machine
+
+*Not released yet: newer than 2026.12.3.*
+
+By default, the tables live on one machine. With three `wvlet server`s, each commit is on the disks of at least two of them before the client gets its answer. When the machine that writes is lost, another server takes over by itself, with every commit that was acknowledged.
+
+You need:
+
+- Three machines, or five to survive the loss of two, each with a `wvlet server` and a disk for `path`
+- A folder in an object store that all of them can read and write, such as an S3 bucket
+- A network between them that others can't listen on: the requests between the servers aren't encrypted
+
+Set it up:
+
+1. Create one secret for the servers, and set it on each machine:
+
+   ```bash
+   export WVLET_OLTP_TOKEN=<the output of: openssl rand -hex 32>
+   ```
+
+2. On each machine, set the address of its own log node, which is one of the three in the profile:
+
+   ```bash
+   export WVLET_OLTP_NODE=http://db1:7070
+   ```
+
+3. Give all servers the same connector in their profile:
+
+   ```jsonc
+   {
+     "name": "app",
+     "type": "oltp",
+     "properties": {
+       "schema": "schema.sql",
+       "path": "data/app",
+       "logNodes": "http://db1:7070,http://db2:7070,http://db3:7070",
+       "logNode": "${WVLET_OLTP_NODE}",
+       "logToken": "${WVLET_OLTP_TOKEN}",
+       "sharedStorage": "s3://my-bucket/oltp/app"
+     }
+   }
+   ```
+
+4. Start `wvlet server` on each machine. One of them starts to write about 10 seconds after two of them run.
+
+| Property | Meaning |
+| --- | --- |
+| `logNodes` | The addresses of the servers' log nodes, 3 or 5, separated by commas. The server opens this port itself, so use one that is free, and let only the other servers reach it. |
+| `logNode` | The one of `logNodes` that this server runs |
+| `logToken` | The secret that the servers share. Whoever has it can read and change the tables. It may be left out only when all `logNodes` are on this machine. |
+| `sharedStorage` | A folder of an object store (`s3://`, `gs://`, or `az://`) that no other store uses. Wvlet keeps checkpoints of the tables and the older changes there. |
+| `takeover` | How long the writing server must be silent before another one takes over, `1s` or more (default: `10s`). With a short time, a pause of the network or a busy machine can cause a takeover. It must be the same on every server. |
+
+### What clients see
+
+- **One server at a time reads and writes the tables.** The others refuse queries on them with an error that names the log node of the server to use. Send the queries there, or try the servers in turn.
+- **During a takeover, queries on the tables fail.** It takes the `takeover` time and a few seconds. We measured 12 to 13 seconds with the default.
+- **A commit can end with `COMMIT_RESULT_UNKNOWN`** when the writing server is replaced before most log nodes answered. The rows may be there or not, and Wvlet doesn't run the statement again by itself. Read the rows before you repeat it. The same holds for a commit whose server died before it answered.
+- **Commits wait for the network** between the machines, and for the disk of a second machine.
+
+### Keep the servers running
+
+- **Two of three servers must run**, or three of five. With fewer, reads and writes stop, and go on once enough servers are back.
+- **To replace a machine**, start a server with the same `logNode` address and an empty `path` folder. It gets the log from the server that writes.
+- **A planned restart** of the writing server takes as long as its loss, so restart the other two first.
+- **When the shared storage can't be reached**, commits go on, and the log on the servers grows. No server can take over until it is back.
+- **Never delete files in `sharedStorage`** by hand or with a lifecycle rule.
+- An existing store of a single server can't be changed into one of several: start with an empty folder, and copy the rows. `mirror` doesn't work with `logNodes` yet.
 
 ## Related pages
 

@@ -171,6 +171,15 @@ private[connector] class ReplicatedStore(
   }
 
   private def run(): Unit =
+    // The first request takes seconds, which a takeover shouldn't. It also finds a wrong setting
+    try
+      archive.latestEpoch
+    catch
+      case NonFatal(e) =>
+        warn(
+          s"Can't read the shared storage of the OLTP store at ${path}, without which this server " +
+            s"can't take over: ${e.getMessage}"
+        )
     while !isClosed do
       if watch.awaitSilence(1000) then
         try
@@ -195,6 +204,8 @@ private[connector] class ReplicatedStore(
           warn(s"This server no longer writes the OLTP store at ${path}")
         stepDown(w)
       }
+
+  end run
 
   // The epoch that another server claimed but no node promised yet, and when this one saw it
   private var claimedByOther = Option.empty[(Long, Long)]
@@ -283,8 +294,8 @@ private[connector] class ReplicatedStore(
       .newException(
         other match
           case Some(o) =>
-            s"This server doesn't write the OLTP store at ${path}. The last one that did is ${o}: " +
-              s"run the query there, or try again once another server took over.${failure}"
+            s"This server doesn't write the OLTP store at ${path}. The last one that did has the " +
+              s"log node ${o}: run the query there, or try again once a server took over.${failure}"
           case None =>
             s"No server writes the OLTP store at ${path} yet. One starts about " +
               s"${replication.takeover} after most of the log nodes run: try again.${failure}"

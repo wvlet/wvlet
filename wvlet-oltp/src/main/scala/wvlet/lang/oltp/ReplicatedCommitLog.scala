@@ -167,6 +167,9 @@ class ReplicatedCommitLog private (
   // A node may have taken them, and the next writer recovers from it
   override def mayKeepFailedAppends: Boolean = true
 
+  // A node takes it in one request, and has to answer in time over a slow network, too
+  override def maxTransactionBytes: Long = 256L << 20
+
   private def deadlineOf(): Long = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
 
   /** Waits until a majority took the first `n` versions */

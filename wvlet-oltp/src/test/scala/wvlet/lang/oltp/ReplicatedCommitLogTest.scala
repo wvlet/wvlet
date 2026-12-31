@@ -150,6 +150,7 @@ class ReplicatedCommitLogTest extends UniTest:
   test("should say that a commit's result is unknown when the next writer may find it") {
     val c = Cluster()
     val a = OltpStore(OltpConfig(), c.openLog("a", timeoutMillis = 1000), LsmStore.inMemory())
+    a.maxTransactionBytes shouldBe (256L << 20)
     put(a, "k1", "v")
     c.nodes(0).kill()
     c.nodes(1).kill()

@@ -30,6 +30,9 @@ trait CommitLog extends AutoCloseable:
     */
   def mayKeepFailedAppends: Boolean = false
 
+  /** The most bytes that one transaction may have in this log, which writes it as one array */
+  def maxTransactionBytes: Long = 1L << 30
+
   /** The records with a version of at least `version`, in order */
   def readFrom(version: Long): Iterator[TxnRecord]
 
