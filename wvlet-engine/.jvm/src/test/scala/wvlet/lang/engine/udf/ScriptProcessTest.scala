@@ -15,6 +15,7 @@ package wvlet.lang.engine.udf
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.uni.test.UniTest
 
 import java.nio.charset.StandardCharsets
