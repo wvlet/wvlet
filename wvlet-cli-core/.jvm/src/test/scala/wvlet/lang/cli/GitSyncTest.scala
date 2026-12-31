@@ -689,6 +689,27 @@ class GitSyncTest extends UniTest:
     a.show("dir/new.md") shouldBe "new"
   }
 
+  test("should keep files of main whose paths don't fit those that git changed") {
+    val a = Repo("folders")
+    a.write("a", "one\n")
+    a.write("b.md", "b\n")
+    a.push(a.commit("Start"))
+    val db = Db()
+    db.sync(a)
+    // A folder in place of a file that git deletes, and a file where git has a folder of a link
+    db.on("main").catalog.createBranch("agent")
+    db.on("agent").removeFiles("src", Seq("a"), Some("Agent delete"))
+    db.agent("Agent folder", "a/new.md" -> "new\n", "vendor" -> "agent\n")
+    File(a.work, "a").delete()
+    File(a.work, "vendor").mkdir()
+    Files.createSymbolicLink(File(a.work, "vendor/lib").toPath, java.nio.file.Paths.get("../b.md"))
+    a.push(a.commit("Human delete"))
+    db.sync(a).conflicts shouldBe None
+    db.files() shouldBe Map("b.md" -> "b\n", "a/new.md" -> "new\n", "vendor" -> "agent\n")
+    a.show("a/new.md") shouldBe "new"
+    a.show("vendor") shouldBe "agent"
+  }
+
   test("should refuse unrelated histories unless allowed") {
     val a = Repo("unrelated")
     a.write("a.md", "git\n")

@@ -634,8 +634,8 @@ class GitSync(
     val skipped                    = Seq.newBuilder[String]
     // The files that the commits from `first` to `sha` changed and of which main's `view` holds
     // what the import branch had at `seq`, with what `sha` has at each: a commit also has what a
-    // workspace can't hold, such as symlinks, or holds in another form, such as LFS pointers. Files
-    // of main stay when git has a symlink or submodule at the name of their folder
+    // workspace can't hold, such as symlinks, or holds in another form, such as LFS pointers. Paths
+    // at a folder of main's files, or below one of its files, are left out: main's files stay
     def filesOf(
         first: GitSha,
         sha: GitSha,
@@ -655,8 +655,11 @@ class GitSync(
         .iterator
         .filter(p => before.get(p) != after.get(p))
         .filter(p => view.entry(wsId, p).map(keyOf) == theirs.entry(wsId, p).map(keyOf))
+        .filter(p => view.entriesUnder(wsId, s"${p}/").isEmpty)
+        .filterNot(p =>
+          p.indices.exists(i => p(i) == '/' && view.entry(wsId, p.substring(0, i)).isDefined)
+        )
         .map(p => p -> after.get(p))
-        .filterNot((p, now) => now.isDefined && view.entriesUnder(wsId, s"${p}/").nonEmpty)
         .toMap
     // `second` is the merged commit, with the files that the commit takes from it
     def emit(
