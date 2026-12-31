@@ -284,10 +284,11 @@ class WvletEngineSession private (
   private val sharedNames: ConcurrentHashMap[String, Option[String]] =
     owner.orElse(shared).fold(ConcurrentHashMap[String, Option[String]]())(_.sharedNames)
 
-  private def isAttached(alias: String): Boolean = lock.synchronized {
-    val a = alias.toLowerCase
-    attached.contains(a) || memoryDatabases(a) || sharedNames.containsKey(a)
-  }
+  private def isAttached(alias: String): Boolean =
+    StatementClock.locked(lock) {
+      val a = alias.toLowerCase
+      attached.contains(a) || memoryDatabases(a) || sharedNames.containsKey(a)
+    }
 
   private val warnedNames = ConcurrentHashMap.newKeySet[String]()
 
@@ -550,7 +551,7 @@ class WvletEngineSession private (
     schemaDatabaseRoot
       .filter(_ => isOtherSchema(schema))
       .flatMap { root =>
-        lock.synchronized {
+        StatementClock.locked(lock) {
           val name = schema.toLowerCase
           schemaDatabases
             .get(name)
@@ -604,7 +605,8 @@ class WvletEngineSession private (
 
   // Whether `schema` names a database of the `lstoreSchemas` folder other than the connector's
   private def isOtherSchema(schema: String): Boolean =
-    schemaDatabaseRoot.isDefined && !lock.synchronized(replacedSchemas(schema.toLowerCase)) &&
+    schemaDatabaseRoot.isDefined &&
+      !StatementClock.locked(lock)(replacedSchemas(schema.toLowerCase)) &&
       !Warehouse.sameName(schema, schemaName) &&
       !Warehouse.sameName(schema, WvletEngineSession.SystemSchema) && !schema.startsWith("$")
 
@@ -4612,7 +4614,7 @@ class WvletEngineSession private (
         t
       // Names without a catalog part resolve in the current database (`use <alias>`)
       case (t :: Nil, Some(db))
-          if parts.size == 1 && !lock.synchronized(temporaries(t.toLowerCase)) =>
+          if parts.size == 1 && !StatementClock.locked(lock)(temporaries(t.toLowerCase)) =>
         s"${db}.main.${t}"
       case (s :: t :: Nil, Some(db))
           if parts.size == 2 && (

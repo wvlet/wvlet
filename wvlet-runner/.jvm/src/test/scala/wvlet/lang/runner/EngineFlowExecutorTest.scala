@@ -123,6 +123,7 @@ class EngineFlowExecutorTest extends UniTest:
     try
       isOverLimit(stages.tableExists("no_such_table")) shouldBe false
       isOverLimit(session.registerTemporary(table)) shouldBe false
+      isOverLimit(stages.hasCommitted("other.t", "request1")) shouldBe false
       // The time in the lock counts
       isOverLimit(StatementClock.locked(session)(Thread.sleep(1000))) shouldBe true
       isOverLimit(session.synchronized(())) shouldBe true
