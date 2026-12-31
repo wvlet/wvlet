@@ -283,17 +283,22 @@ class ObjectCommitLogTest extends UniTest:
     val short = objectStorage()
     val end   = Seq(whole -> 1000, short -> 7).map { (storage, interval) =>
       val a = storeAt(storage, interval)
-      (1 to 40).foreach(change(a, _))
-      a.close()
-      val b = storeAt(storage, interval)
-      // The writer before is fenced also when its claim is older than the checkpoint
-      intercept[WvletLangException](change(a, 41))
       try
-        change(b, 41)
-        b.currentVersion shouldBe 41L
-        all(b)
+        (1 to 40).foreach(change(a, _))
+        HeldLog.eventually("no checkpoint is written") {
+          interval == 1000 || storage.list("roots/").nonEmpty
+        }
+        val b = storeAt(storage, interval)
+        try
+          // The writer before is fenced also when its claim is older than the checkpoint
+          codeOf(change(a, 41)) shouldBe StatusCode.LOG_FENCED
+          change(b, 41)
+          b.currentVersion shouldBe 41L
+          all(b)
+        finally
+          b.close()
       finally
-        b.close()
+        a.close()
     }
     whole.list("roots/") shouldBe Nil
     short.list("roots/").nonEmpty shouldBe true

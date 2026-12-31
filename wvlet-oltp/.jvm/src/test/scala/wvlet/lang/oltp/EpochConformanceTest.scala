@@ -73,6 +73,10 @@ class EpochConformanceTest extends UniTest:
   private def nodeJson(n: LogNode): String =
     s"""{"promised":${n.promised},"epoch":${n.epoch},"log":${logJson(n.readFrom(1))}}"""
 
+  test("should have the traces of the model") {
+    cases.size shouldBe 9
+  }
+
   for
     c        <- cases
     overHttp <- Seq(false, true)

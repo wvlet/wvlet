@@ -263,19 +263,19 @@ class VectorSegmentTest extends UniTest:
     val d    = VectorSegment.MaxDimension
     val v    = Array.tabulate(d)(i => (i % 7) - 3.0)
     val rows =
-      IndexedSeq.tabulate(9000)(i =>
+      IndexedSeq.tabulate(9200)(i =>
         if i == 5000 then
           v
         else
           null
       )
     val settings = settingsOf(VectorMetric.Euclidean)
-    Seq(100, 9000).foreach { batch =>
+    Seq(100, 9200).foreach { batch =>
       val segment = VectorSegment.open(write(rows, settings, batch = batch), path, settings).get
       segment.verify()
       // The rows before the first vector are more than a chunk of vectors may have
       segment.chunks.map(c => (c.firstRow, c.rowCount, c.dimension)) shouldBe
-        Seq((0L, 5000, 0), (5000L, 4000, d))
+        Seq((0L, 5000, 0), (5000L, 4096, d), (9096L, 104, 0))
     }
   }
 

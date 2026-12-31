@@ -19,6 +19,7 @@ import java.io.File
 import java.net.URLClassLoader
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
+import scala.jdk.CollectionConverters.*
 
 /** [[LocalLogStorage]] shared by processes, on the JVM */
 class LocalLogStorageProcessTest extends UniTest:
@@ -50,10 +51,27 @@ class LocalLogStorageProcessTest extends UniTest:
           n.toString
         ).redirectErrorStream(true).start()
       }
+      // Both start to take paths only once both are up
+      procs
+        .zipWithIndex
+        .foreach { (p, id) =>
+          val out  = StringBuilder()
+          var line = p.inputReader().readLine()
+          while line != null && line != "ready" do
+            out ++= line += '\n'
+            line = p.inputReader().readLine()
+          if line == null then
+            procs.foreach(_.destroy())
+            fail(s"Process ${id} ended before it was ready:\n${out}")
+        }
+      procs.foreach { p =>
+        p.outputWriter().write("go\n")
+        p.outputWriter().flush()
+      }
       val outputs = procs
         .zipWithIndex
         .map { (p, id) =>
-          val out = String(p.getInputStream.readAllBytes())
+          val out = p.inputReader().lines().toList.asScala.mkString("\n")
           p.waitFor(120, TimeUnit.SECONDS) shouldBe true
           if p.exitValue() != 0 then
             fail(s"Process ${id} failed:\n${out}")
@@ -76,6 +94,9 @@ object LinkRaceMain:
   def main(args: Array[String]): Unit =
     val Array(dir, id, n) = args
     val s                 = LocalLogStorage(dir)
+    println("ready")
+    System.out.flush()
+    scala.io.StdIn.readLine()
     for seq <- 0L until n.toLong do
       val bytes = LogBatchCodec.encode(LogBatch(s"${id}-${seq}", id, seq, Seq.empty))
       if s.putIfAbsent(LogStorage.logPath(seq), bytes) then

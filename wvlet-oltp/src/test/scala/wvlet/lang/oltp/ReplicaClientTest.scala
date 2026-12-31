@@ -47,12 +47,8 @@ class ReplicaClientTest extends UniTest:
 
   /** Waits until the latest checkpoint is at least `v` */
   private def checkpointAt(cs: CheckpointStore, v: Long): Checkpoint =
-    val deadline = System.currentTimeMillis() + 10000
-    var c        = cs.latest
-    while !c.exists(_.version >= v) && System.currentTimeMillis() < deadline do
-      Thread.sleep(10)
-      c = cs.latest
-    c.getOrElse(throw AssertionError(s"No checkpoint at ${v}"))
+    HeldLog.eventually(s"No checkpoint at ${v}")(cs.latest.exists(_.version >= v))
+    cs.latest.get
 
   test("should read at a version from a checkpoint without fetching the whole database") {
     val s = setup(OltpConfig().withMemtableBytes(64 << 10))

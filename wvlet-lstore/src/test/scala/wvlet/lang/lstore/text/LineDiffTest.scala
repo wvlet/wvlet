@@ -53,11 +53,12 @@ class LineDiffTest extends UniTest:
   }
 
   test("should anchor on rare lines rather than on frequent ones") {
-    // Myers aligns the blank lines; the histogram diff keeps the moved paragraph as one hunk
-    val a = lines("x\n\ny\n\nz\n")
-    val b = lines("y\n\nx\n\nz\n")
+    val a = lines("\n\nx\n\n")
+    val b = lines("x\n\n\n\n")
     applied(a, b) shouldBe b
-    LineDiff.diff(a, b).size shouldBe 2
+    LineDiff.diff(a, b) shouldBe IndexedSeq(Hunk(0, 2, 0, 0), Hunk(3, 3, 1, 3))
+    // Without anchors, Myers aligns the blank lines and moves x
+    LineDiff.diff(a, b, maxOccurrences = 0) shouldBe IndexedSeq(Hunk(0, 0, 0, 1), Hunk(2, 3, 3, 3))
   }
 
   test("should turn any text into any other") {
