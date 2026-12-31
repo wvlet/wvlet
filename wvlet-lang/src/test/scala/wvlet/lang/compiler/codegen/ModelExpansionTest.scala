@@ -160,7 +160,13 @@ class ModelExpansionTest extends UniTest:
   }
 
   test("expand a chain of models that are read through a parameter") {
-    val chain = (1 to 60).map(i => s"model m${i} = {\n  from f(m${i - 1})\n}").mkString("\n\n")
+    // Node.js and Scala Native have less stack to print the nested query
+    val length =
+      if isScalaJVM then
+        60
+      else
+        30
+    val chain = (1 to length).map(i => s"model m${i} = {\n  from f(m${i - 1})\n}").mkString("\n\n")
     val sql   = generateSQL(s"""model f(tbl: any) = {
          |  from tbl
          |}
@@ -171,7 +177,7 @@ class ModelExpansionTest extends UniTest:
          |
          |${chain}
          |
-         |from m60
+         |from m${length}
          |""".stripMargin)
     sql shouldContain "7"
   }
