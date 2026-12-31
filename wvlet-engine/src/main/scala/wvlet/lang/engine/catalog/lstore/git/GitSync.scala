@@ -128,11 +128,12 @@ class GitSync(
         main.catalog.createBranch(importBranch, fork)
       val imp = openImportBranch()
       // A round that stopped after its imports merges them first
-      mergeImports(imp) match
-        case Left(c) =>
-          return result.copy(conflicts = Some(c))
-        case Right(vs) =>
-          result = result.copy(merged = vs)
+      if chain.nonEmpty || unmergedImports(imp) then
+        mergeImports(imp) match
+          case Left(c) =>
+            return result.copy(conflicts = Some(c))
+          case Right(vs) =>
+            result = result.copy(merged = vs)
       if chain.nonEmpty then
         if stop.isDefined then
           // The import branch takes main's state first, so a merge that changes nothing on main
@@ -190,6 +191,11 @@ class GitSync(
   private def hasFiles(view: CatalogView, id: LogId): Boolean = view.entries(id).hasNext
 
   // ---- Import ----
+
+  // Whether the import branch has imports of this workspace that main hasn't merged
+  private def unmergedImports(imp: LogWarehouse): Boolean =
+    val merged = mergedBefore(main.catalog, main.catalog.head + 1, imp.catalog.branchId)
+    importsOf(imp).exists(_._1 > merged)
 
   // The import branch's imports of this workspace: (version, sha), in order
   private def importsOf(imp: LogWarehouse): Seq[(Long, GitSha)] =
@@ -278,57 +284,68 @@ class GitSync(
       e.sha,
       throw StatusCode.UNEXPECTED_STATE.newException(s"git fast-export left out commit ${e.sha}")
     )
-    after.foreach(takeGitState(imp, _, commits.map(commitOf)))
-    var base     = imp.catalog.head
-    var landed   = importedAt(imp, base)
     val imported = Seq.newBuilder[GitSha]
     val skipped  = Seq.newBuilder[String]
-    commits.foreach { e =>
-      val c    = commitOf(e)
-      var done = landed(e.sha)
-      var n    = 0
-      while !done do
-        val (puts, deletes, skips) = changesOf(imp, c, blobs)
-        val author                 = c.author.getOrElse(c.committer)
-        val row                    = Seq[Any](
-          e.sha.hex,
-          Import,
-          remote.url,
-          options.branch,
-          null,
-          null,
-          null,
-          null,
-          author.format,
-          c.committer.format,
-          skips.mkString("\n")
-        )
-        try
-          base = imp.importChangeset(
-            workspace,
-            syncKey,
-            puts,
-            deletes,
-            GitTrailers.withGitCommit(c.message, e.sha),
-            s"${author.name} <${author.email}>",
-            schema,
-            row,
-            base
-          )
-          landed += e.sha
-          imported += e.sha
-          skipped ++= skips.map(s => s"${e.sha.abbreviated(10)} ${s}")
-          skips.foreach(s => warn(s"Skipped ${s} of commit ${e.sha.abbreviated(10)}"))
-          done = true
-        catch
-          case x: WvletLangException if x.statusCode == StatusCode.COMMIT_CONFLICT && n < 3 =>
-            // Another importer wrote the sync table: read what it landed
-            base = imp.catalog.head
-            landed = importedAt(imp, base)
-            done = landed(e.sha)
-            n += 1
-      end while
-    }
+    // The version at which the import branch has the files of the parent of the next commit
+    var base   = Option.empty[Long]
+    var parent = after
+    commits
+      .indices
+      .foreach { i =>
+        val e    = commits(i)
+        val c    = commitOf(e)
+        var done = false
+        var n    = 0
+        while !done do
+          base = base.orElse(takeGitState(imp, parent, commits.drop(i).map(commitOf)))
+          base match
+            case None =>
+              // Another importer landed it
+              done = true
+            case Some(b) =>
+              val (puts, deletes, skips) = changesOf(imp, c, blobs)
+              val author                 = c.author.getOrElse(c.committer)
+              val row                    = Seq[Any](
+                e.sha.hex,
+                Import,
+                remote.url,
+                options.branch,
+                null,
+                null,
+                null,
+                null,
+                author.format,
+                c.committer.format,
+                skips.mkString("\n")
+              )
+              try
+                base = Some(
+                  imp.importChangeset(
+                    workspace,
+                    syncKey,
+                    puts,
+                    deletes,
+                    GitTrailers.withGitCommit(c.message, e.sha),
+                    s"${author.name} <${author.email}>",
+                    schema,
+                    row,
+                    b,
+                    pathsSince = Some(b)
+                  )
+                )
+                imported += e.sha
+                skipped ++= skips.map(s => s"${e.sha.abbreviated(10)} ${s}")
+                skips.foreach(s => warn(s"Skipped ${s} of commit ${e.sha.abbreviated(10)}"))
+                done = true
+              catch
+                case x: WvletLangException if x.statusCode == StatusCode.COMMIT_CONFLICT && n < 3 =>
+                  // Another round imported commits, or merged main into the import branch
+                  base = None
+                  n += 1
+          end match
+        end while
+        parent = Some(e.sha)
+      }
     (imported.result(), skipped.result())
 
   end importCommits
@@ -337,28 +354,35 @@ class GitSync(
     * Gives the paths that `commits` touch the content they have in `parent`, the commit below them,
     * on the import branch. It has main's changes, also those that git doesn't have yet, and an
     * imported commit holds whole files, so it would undo them. Main then merges that state keeping
-    * its own files, which makes it the base for the merge of the imports
+    * its own files, which makes it the base for the merge of the imports. Returns the version with
+    * that state, or None when another importer landed the first of `commits`
     */
   private def takeGitState(
       imp: LogWarehouse,
-      parent: GitSha,
+      parent: Option[GitSha],
       commits: Seq[GitStreamCommand.Commit]
-  ): Unit =
-    val shas       = commits.flatMap(_.originalOid).toSet
+  ): Option[Long] =
     val touches    = touchedBy(commits.flatMap(_.changes))
-    lazy val inGit = remote.files(parent).filter((p, _) => touches(p))
-    var done       = false
+    lazy val inGit = parent.fold(Map.empty)(p => remote.files(p).filter((f, _) => touches(f)))
+    var state      = Option.empty[Long]
+    var landed     = false
     var n          = 0
-    while !done do
+    while state.isEmpty && !landed do
       val view = imp.catalog.latest
-      if importedAt(imp, view.seq).exists(shas) then
-        // Another importer is past this step
-        done = true
+      if importedAt(imp, view.seq).exists(commits.head.originalOid.contains) then
+        landed = true
+      else if parent.isEmpty then
+        state = Some(view.seq)
       else
         val id = imp.workspaceIdAt(workspace, view.seq).get
         def isSame(p: String, mode: GitMode, sha: GitSha): Boolean = view
           .entry(id, p)
-          .exists(e => modeOf(e) == mode && GitObjects.blobSha(imp.readEntry(e)) == sha)
+          .exists { e =>
+            modeOf(e) == mode && (
+              GitObjects.blobSha(GitLfsPointer(e.sha256, e.bytes).toBytes) == sha ||
+                GitObjects.blobSha(imp.readEntry(e)) == sha
+            )
+          }
         val puts = inGit
           .toSeq
           .sortBy(_._1)
@@ -373,39 +397,45 @@ class GitSync(
             .filter(p => touches(p) && !inGit.contains(p))
             .map(GitFileChange.Delete(_))
             .toSeq
-        val state = commits
+        val tree = commits
           .head
-          .copy(from = Some(GitCommitRef.Object(parent)), changes = deletes ++ puts)
-        val (changed, gone, _) = changesOf(imp, state, Map.empty)
+          .copy(from = parent.map(GitCommitRef.Object(_)), changes = deletes ++ puts)
+        val (changed, gone, _) = changesOf(imp, tree, Map.empty)
         if changed.isEmpty && gone.isEmpty then
-          done = true
+          state = Some(view.seq)
         else
           try
-            imp.importChangeset(
-              workspace,
-              syncKey,
-              changed,
-              gone,
-              s"${GitState}${parent.abbreviated(10)} of ${remote.url}",
-              "wvlet",
-              schema,
-              Nil,
-              view.seq,
-              pathsSince = Some(view.seq)
+            state = Some(
+              imp.importChangeset(
+                workspace,
+                syncKey,
+                changed,
+                gone,
+                s"${GitState}${parent.get.abbreviated(10)} of ${remote.url}",
+                "wvlet",
+                schema,
+                Nil,
+                view.seq,
+                pathsSince = Some(view.seq)
+              )
             )
-            done = true
           catch
             case x: WvletLangException if x.statusCode == StatusCode.COMMIT_CONFLICT && n < 3 =>
               n += 1
       end if
     end while
-    mergeImports(imp)
-      .left
-      .foreach(c =>
-        throw StatusCode
-          .MERGE_CONFLICT
-          .newException(s"Merge ${c.id} of branch ${importBranch} has conflicts: settle them first")
-      )
+    // Also a state that another round of this workspace made
+    if state.isDefined && parent.isDefined then
+      mergeImports(imp)
+        .left
+        .foreach(c =>
+          throw StatusCode
+            .MERGE_CONFLICT
+            .newException(
+              s"Merge ${c.id} of branch ${importBranch} has conflicts: settle them first"
+            )
+        )
+    state
 
   end takeGitState
 
