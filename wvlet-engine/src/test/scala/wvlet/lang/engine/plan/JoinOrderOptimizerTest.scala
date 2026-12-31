@@ -34,16 +34,20 @@ class JoinOrderOptimizerTest extends UniTest:
     remaining shouldBe Nil
     tree
 
-  private def bottomJoin(t: Tree): Join =
+  /** The input whose rows go through every join, down the probe sides */
+  private def probed(t: Tree): Tree =
     t match
-      case Join(l: Join, _, _, _) =>
-        bottomJoin(l)
-      case j: Join =>
-        j
+      case Join(l, r, _, buildLeft) =>
+        probed(
+          if buildLeft then
+            r
+          else
+            l
+        )
       case Filtered(c, _) =>
-        bottomJoin(c)
+        probed(c)
       case leaf =>
-        fail(s"No join in ${leaf}")
+        leaf
 
   test("should join every input once and place every condition once") {
     val tree = plan(OptimizerOptions())
@@ -53,13 +57,7 @@ class JoinOrderOptimizerTest extends UniTest:
   }
 
   test("should start from the largest input and probe with it") {
-    val j = bottomJoin(plan(OptimizerOptions()))
-    (
-      if j.buildLeft then
-        j.right
-      else
-        j.left
-    ) shouldBe Leaf(1)
+    probed(plan(OptimizerOptions())) shouldBe Leaf(1)
   }
 
   test("should join in written order without reorder_joins") {
