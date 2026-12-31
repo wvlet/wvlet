@@ -220,6 +220,24 @@ class EngineSharedScansTest extends UniTest:
       fail(r.message)
   }
 
+  test("keep a condition that can fail behind the guards of either filter") {
+    // Fails for the customers that both filters exclude first, though in different orders
+    val number =
+      "cast(case when c_custkey < 50 or c_name like '%1' then '1' else c_name end as int) > 0"
+    val guard = "c_name like '%1'"
+    Seq(
+      s"c_custkey < 50 and ${number} and ${guard}" -> s"${guard} and ${number}",
+      s"${guard} and ${number}"                    -> s"c_custkey < 50 and ${number} and ${guard}"
+    ).foreach { (outer, inner) =>
+      val r = conformance.compareSql(s"""select c_custkey from customer
+           |where ${outer} and c_acctbal > (
+           |  select avg(c_acctbal) from customer where ${inner}
+           |)""".stripMargin)
+      if !r.matched then
+        fail(r.message)
+    }
+  }
+
   test("read a CTE with the name of a table in a nested subquery") {
     val r = conformance.compareSql("""with nation as (select 3 as n_nationkey)
         |select c_custkey from customer

@@ -367,24 +367,31 @@ private[engine] object SharedScans extends LogSupport:
 
   /**
     * The conjuncts of `common` that can't fail in the shared scan on a row that every member's
-    * filter drops before: those that never fail, and those that a member evaluates after conjuncts
-    * of `common` only
+    * filter drops before, in the order for that scan: each is one that never fails, or comes after
+    * all that some member evaluates before it
     */
   @tailrec
-  private def withGuards(common: List[VExpr], members: List[Site]): List[VExpr] =
-    def isCommon(e: VExpr) = common.exists(same(_, e))
-    val kept               = common.filter(v =>
-      Selection.isSafe(v) ||
-        members.exists(_.canon.takeWhile(!_.exists(same(_, v))).forall(_.exists(isCommon)))
+  private def withGuards(
+      common: List[VExpr],
+      members: List[Site],
+      ordered: List[VExpr] = Nil
+  ): List[VExpr] =
+    def isPlaced(e: VExpr) = ordered.exists(same(_, e))
+    val next               = common.find(v =>
+      !isPlaced(v) && (
+        Selection.isSafe(v) ||
+          members.exists(_.canon.takeWhile(!_.exists(same(_, v))).forall(_.exists(isPlaced)))
+      )
     )
-    if kept.size == common.size then
-      kept
-    else
-      withGuards(kept, members)
+    next match
+      case Some(v) =>
+        withGuards(common, members, ordered :+ v)
+      case None =>
+        ordered
 
   /**
     * The CTE of the shared scan: the table under `first`'s alias, filtered by `first`'s conjuncts
-    * in `common`, with the table's columns the query names (`names`)
+    * in `common`, in its order, with the table's columns the query names (`names`)
     */
   private def cteDef(
       name: String,
@@ -419,6 +426,7 @@ private[engine] object SharedScans extends LogSupport:
 
   end cteDef
 
+  /** The conditions of `s` in `common`, in the order of `common` */
   private def commonConds(s: Site, common: List[VExpr]): List[Expression] = s
     .conds
     .zip(s.canon)
@@ -427,6 +435,7 @@ private[engine] object SharedScans extends LogSupport:
         (c, v)
     }
     .distinctBy(c => ValueId.key(c._2))
+    .sortBy(c => common.indexWhere(same(_, c._2)))
     .map(_._1)
 
   /**
