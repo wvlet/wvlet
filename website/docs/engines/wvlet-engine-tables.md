@@ -187,7 +187,7 @@ The next session sees your tables, and each write is atomic. `main` is the defau
 :::caution
 These operations delete data permanently:
 
-- `drop table` deletes a warehouse table's folder, and `drop schema` the schema's folder, with any other files you put there. A schema that still holds tables is dropped only `with cascade: true`. Dropping a table registered from files leaves the files in place.
+- `drop table` deletes a warehouse table's folder, and `drop schema` the schema's folder, with any other files you put there. A schema that still holds tables or [workspaces](./wvlet-engine-lstore.md#workspaces), or whose own database has other [branches](./wvlet-engine-lstore.md#branches), is dropped only `with cascade: true`. Dropping a table registered from files leaves the files in place.
 - `keepSnapshots` deletes data files that only older snapshots use.
 - `rename table` on a warehouse table keeps only the current snapshot, so you can no longer read earlier ones.
 :::

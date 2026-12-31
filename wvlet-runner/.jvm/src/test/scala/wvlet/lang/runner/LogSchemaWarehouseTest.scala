@@ -57,6 +57,31 @@ class LogSchemaWarehouseTest extends WarehouseCases("lstoreSchemas"):
     e.statusCode shouldBe StatusCode.SCHEMA_NOT_FOUND
   }
 
+  test("keep a schema that holds a workspace, unless it is dropped with cascade") {
+    val w = newWarehouse()
+    run(w, "create schema docs")
+    run(w, "create workspace docs.pages")
+    val e = intercept[WvletLangException](run(w, "drop schema docs"))
+    e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    e.getMessage shouldContain "workspace"
+    LogWarehouse(s"${w}/docs").workspaceKeys.size shouldBe 1
+    run(w, "drop schema docs with cascade: true")
+    Files.exists(Path.of(w, "docs")) shouldBe false
+  }
+
+  test("keep a schema whose database has another branch, unless it is dropped with cascade") {
+    val w = newWarehouse()
+    run(w, "create schema marts")
+    // As a session does that imports the schema's folder as a database
+    LogWarehouse(s"${w}/marts").catalog.createBranch("dev")
+    val e = intercept[WvletLangException](run(w, "drop schema marts"))
+    e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    e.getMessage shouldContain "branch dev"
+    LogWarehouse.exists(s"${w}/marts") shouldBe true
+    run(w, "drop schema marts with cascade: true")
+    Files.exists(Path.of(w, "marts")) shouldBe false
+  }
+
   test("discard a failed transaction block's writes to another schema") {
     val w = newWarehouse()
     try

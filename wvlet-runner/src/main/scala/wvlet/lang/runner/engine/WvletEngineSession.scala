@@ -4843,6 +4843,13 @@ class WvletEngineSession private (
         val name   = schemaKey(d.schema.fullName)
         val prefix = s"${name.toLowerCase}."
         val tables = engine.catalog.tableNames.filter(_.toLowerCase.startsWith(prefix))
+        // What else is in the schema's own database, whose folder is deleted
+        val others = schemaDatabase(name, create = false)
+          .toList
+          .flatMap { w =>
+            w.workspaceKeys.map(k => s"workspace ${k}") ++
+              w.catalog.branches.map(b => s"branch ${b.name}")
+          }
         if !hasSchema(name) && tables.isEmpty then
           if !d.ifExists then
             throw StatusCode.SCHEMA_NOT_FOUND.newException(s"Schema not found: ${name}")
@@ -4853,6 +4860,12 @@ class WvletEngineSession private (
               s"Schema ${name} still has tables (${tables.mkString(
                   ", "
                 )}); drop it with cascade: true"
+            )
+        else if others.nonEmpty && !d.cascade then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"Schema ${name} still has: ${others.mkString(", ")}; drop it with cascade: true"
             )
         else
           schemaDatabase(name, create = false).foreach(checkMayChange(_, s"drop schema ${name}"))
