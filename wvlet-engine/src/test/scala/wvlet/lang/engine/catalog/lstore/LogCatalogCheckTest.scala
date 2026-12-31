@@ -7,6 +7,7 @@ import wvlet.lang.lstore.LogBatchCodec
 import wvlet.lang.lstore.LogFileInfo
 import wvlet.lang.lstore.LogOperation
 import wvlet.lang.lstore.LogStorage
+import wvlet.lang.lstore.LogTruncationMarks
 import wvlet.lang.lstore.LogValue.*
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
@@ -328,6 +329,11 @@ class LogCatalogCheckTest extends UniTest:
     val lost = LogCatalogCheck.run(storage).issues.filter(_.kind == "log")
     lost.map(_.path) shouldBe Seq(LogStorage.logPath(2))
     lost.head.detail shouldContain "versions 1 to 1 are missing"
+    // Without its marks, what is missing can't be told from what was truncated
+    storage.put(LogTruncationMarks.path(1), "x".getBytes("UTF-8"))
+    val marks = LogCatalogCheck.run(storage).issues
+    marks.map(_.kind) shouldBe Seq("state", "state")
+    marks.head.detail shouldContain "truncation marks can't be read"
   }
 
   test("should pass a database whose versions expire while the check reads their files") {
@@ -347,12 +353,13 @@ class LogCatalogCheckTest extends UniTest:
     var deleted = 0L
     onRead =
       () =>
+        committed(c, RetireAll(t), AddFiles(t, 1, Seq(stored(storage, "f2", 10, 2, 2))))
         deleted =
           c.expire(Some(RetentionPolicy(0, 1)), System.currentTimeMillis() + 1000).files.toLong
     LogCatalogCheck.run(storage).issues shouldBe Nil
-    deleted shouldBe 1L
-    storage.delete("data/f1.parquet")
-    LogCatalogCheck.run(storage).issues.map(_.path) shouldBe Seq("data/f1.parquet")
+    deleted shouldBe 2L
+    storage.delete("data/f2.parquet")
+    LogCatalogCheck.run(storage).issues.map(_.path) shouldBe Seq("data/f2.parquet")
   }
 
   test("should report a damaged branch or retention record, and check the rest") {

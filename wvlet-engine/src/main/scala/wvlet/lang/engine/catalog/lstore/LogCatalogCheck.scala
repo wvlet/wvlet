@@ -228,7 +228,7 @@ object LogCatalogCheck:
           None
     val results = found.result()
     if results.nonEmpty then
-      val expired = retention.fold(always(true))(expiredBy(_, replays, branchesById))
+      val expired = retention.fold(always(true))(expiredBy(database, _, replays, branchesById))
       issues ++= results.filterNot((_, isExplained) => isExplained(expired)).map(_._1).distinct
     checkWorkspaces(database, retention.map(_._2), replays, branchesById, issues)
     checkIndexes(database, files.byPath, issues)
@@ -401,6 +401,7 @@ object LogCatalogCheck:
 
   // What the latest record's floors let go of every branch (replayed by checkBranch)
   private def expiredBy(
+      database: LogStorage,
       latest: (Long, RetentionRecord),
       replays: Seq[Option[LogCatalog]],
       branchesById: Map[String, LogBranch]
@@ -409,26 +410,36 @@ object LogCatalogCheck:
     val paths                = mutable.Set.empty[String]
     val external             = mutable.Set.empty[(String, Long, Option[Long])]
     // A branch that can't be replayed is reported by checkBranch, and may read any file
+    def isDropped(c: LogCatalog) = c
+      .branchInfo
+      .exists(b => !LogBranches.read(database, b.name).exists(_.id == b.id))
     val known =
       records > 0 &&
-        replays.forall {
-          _.exists { c =>
-            try
-              val sets = PassPartitionSets(c.relations.setSource).leavingOut(ExpiredSets(c))
-              CatalogExpiry.foreachKept(c, floorOf(c, retention, branchesById), c.head, Some(sets))(
-                paths += _,
-                f =>
-                  if f.isExternal then
-                    external += entryOf(f)
-                  else
-                    paths += f.path
-              )
-              true
-            catch
-              case NonFatal(_) =>
-                false
+        replays
+          .filterNot(_.exists(isDropped))
+          .forall {
+            _.exists { c =>
+              try
+                val sets = PassPartitionSets(c.relations.setSource).leavingOut(ExpiredSets(c))
+                CatalogExpiry.foreachKept(
+                  c,
+                  floorOf(c, retention, branchesById),
+                  c.head,
+                  Some(sets)
+                )(
+                  paths += _,
+                  f =>
+                    if f.isExternal then
+                      external += entryOf(f)
+                    else
+                      paths += f.path
+                )
+                true
+              catch
+                case NonFatal(_) =>
+                  false
+            }
           }
-        }
     if !known then
       always(false)
     else
@@ -509,15 +520,11 @@ object LogCatalogCheck:
 
   // The highest horizon a truncation marked in the log of branch `name` or of its parents
   private def horizonOf(database: LogStorage, name: String): Long =
-    try
-      val own =
-        LogTruncationMarks
-          .readAfter(LogBranches.storage(database, name), LogTruncationMarks.Empty)
-          .horizon
-      LogBranches.read(database, name).fold(own)(b => own.max(horizonOf(database, b.parent)))
-    catch
-      case NonFatal(_) =>
-        0L
+    val own =
+      LogTruncationMarks
+        .readAfter(LogBranches.storage(database, name), LogTruncationMarks.Empty)
+        .horizon
+    LogBranches.read(database, name).fold(own)(b => own.max(horizonOf(database, b.parent)))
 
   // Reads every log record of the branch, collecting the files and partition sets they name; the
   // first seq, or None when a record can't be read. A truncated log has every batch from its
@@ -533,9 +540,21 @@ object LogCatalogCheck:
   ): Option[Long] =
     val paths = listAll(storage, "log/")
     // Read after the listing, since a truncation marks its horizon before it deletes batches
-    var horizon = horizonOf(database, branch)
-    var ok      = true
-    var first   = paths
+    var horizon =
+      try
+        horizonOf(database, branch)
+      catch
+        case NonFatal(e) =>
+          issues +=
+            CheckIssue(
+              "state",
+              s"branch ${branch}",
+              s"its truncation marks can't be read, so missing log batches aren't reported: ${e
+                  .getMessage}"
+            )
+          Long.MaxValue
+    var ok    = true
+    var first = paths
       .headOption
       .flatMap(p =>
         try
@@ -579,7 +598,8 @@ object LogCatalogCheck:
         def readBatch() =
           val bytes = storage.read(path)
           if bytes.isEmpty then
-            horizon = horizonOf(database, branch)
+            if seq >= horizon then
+              horizon = horizonOf(database, branch)
             if seq >= horizon then
               throw IllegalStateException("vanished while listed")
             // A truncation deleted it since the listing
@@ -629,12 +649,19 @@ object LogCatalogCheck:
     first match
       case None =>
         (BranchCheck(branch, 0L, None, rootSeqs), None)
-      case Some(start) =>
+      case Some(listed) =>
+        var start  = listed
         val replay =
           try
-            if start <= 1 then
-              Some(LogCatalog.open(database, branch = branch, maxRootSeq = 0))
-            else
+            val whole =
+              try
+                Option.when(start <= 1)(LogCatalog.open(database, branch = branch, maxRootSeq = 0))
+              catch
+                // A truncation deleted the first batches since checkLog read them
+                case NonFatal(_) if horizonOf(database, branch) > 1 =>
+                  start = horizonOf(database, branch)
+                  None
+            whole.orElse {
               // The oldest root a reader of the truncated log can open from
               val base = rootSeqs
                 .iterator
@@ -657,6 +684,7 @@ object LogCatalogCheck:
                         1} can be read"
                   )
               base
+            }
           catch
             case NonFatal(e) =>
               issues +=
