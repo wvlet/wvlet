@@ -748,8 +748,19 @@ class OltpStore(
   /** Answers what waits in a failed store: the log may or may not hold these commits */
   private def failUnacknowledged(): Unit =
     logWriter.abandon()
+    val answer =
+      if log.mayKeepFailedAppends && unacknowledged.nonEmpty then
+        StatusCode
+          .COMMIT_RESULT_UNKNOWN
+          .newException(
+            "The commit may or may not last, since the store stopped before the log confirmed it. " +
+              s"Read the rows before you repeat it: ${failure.getMessage}",
+            failure
+          )
+      else
+        failure
     while unacknowledged.nonEmpty do
-      unacknowledged.head.result.completeExceptionally(failure)
+      unacknowledged.head.result.completeExceptionally(answer)
       unacknowledged.removeHead()
     answerRejected(Long.MaxValue)
 

@@ -126,6 +126,9 @@ enum StatusCode(statusType: StatusType):
   case CORRUPTED_RESULT_BATCH extends StatusCode(StatusType.InternalError)
   // An OLTP log writer whose epoch a newer writer took; it can't acknowledge commits any more
   case LOG_FENCED extends StatusCode(StatusType.InternalError)
+  // A commit whose store lost its log before it heard whether the log has it. The next writer may
+  // find it there, so it must not be sent again without a look at the rows
+  case COMMIT_RESULT_UNKNOWN extends StatusCode(StatusType.InternalError)
   // A server job that was queued or running when the server stopped; it is not run again
   case SERVER_RESTARTED extends StatusCode(StatusType.InternalError)
   // An execution of a flow run that another one took over, or whose run was deleted; it stops

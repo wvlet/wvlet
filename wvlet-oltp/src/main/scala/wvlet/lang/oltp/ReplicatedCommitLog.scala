@@ -128,6 +128,9 @@ class ReplicatedCommitLog private (
       writer.append(records)
       sync(records.last.version, deadlineOf())
 
+  // A node may have taken them, and the next writer recovers from it
+  override def mayKeepFailedAppends: Boolean = true
+
   private def deadlineOf(): Long = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
 
   /** Waits until a majority took the first `n` versions */

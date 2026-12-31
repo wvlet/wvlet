@@ -24,6 +24,12 @@ trait CommitLog extends AutoCloseable:
   /** Appends `records`, whose versions continue the log's, and returns once they are durable */
   def append(records: IndexedSeq[TxnRecord]): Unit
 
+  /**
+    * Whether the next one to open the log may find records whose [[append]] failed, and keep them.
+    * A store then can't tell whether these commits will last
+    */
+  def mayKeepFailedAppends: Boolean = false
+
   /** The records with a version of at least `version`, in order */
   def readFrom(version: Long): Iterator[TxnRecord]
 
@@ -46,6 +52,8 @@ trait CommitLog extends AutoCloseable:
   def truncateBefore(version: Long): Unit
 
   override def close(): Unit = ()
+
+end CommitLog
 
 /**
   * A [[CommitLog]] in memory, for tests and for measuring the commit path without a disk. Its first
