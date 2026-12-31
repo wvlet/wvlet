@@ -147,7 +147,8 @@ table users has drifted from its declaration. To migrate, run:
 - Declared tables that do not exist in the database are not drift: a declared table
   materializes automatically on the first write to it.
 
-The command exits with a non-zero status when any drift is found, so it can gate CI:
+The command exits with a non-zero status when any drift is found, or when a `.wv` file has a
+syntax error so that its declarations can't be read. So it can gate CI:
 
 ```yaml
 # GitHub Actions example

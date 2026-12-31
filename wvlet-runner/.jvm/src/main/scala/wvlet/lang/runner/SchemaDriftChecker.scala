@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Profile
 import wvlet.lang.catalog.SchemaDriftDetector
 import wvlet.lang.catalog.SchemaDriftDetector.TableDrift
@@ -84,6 +85,20 @@ object SchemaDriftChecker extends LogSupport:
       phases = List(List(ParserPhase, PreprocessLocalExpr, SymbolLabeler))
     )
     val compileResult = compiler.compile()
+
+    // Their declarations can't be checked. SQL files have none
+    val unread = compiler
+      .localCompilationUnits
+      .filter(u => u.isFailed && !u.isSQL && u.unresolvedPlan.isEmpty)
+      .flatMap(_.lastError)
+    if unread.nonEmpty then
+      throw StatusCode
+        .COMPILATION_FAILURE
+        .newException(
+          s"Can't check the table declarations of files with errors:\n${unread
+              .map(_.getMessage)
+              .mkString("\n")}"
+        )
 
     var checkedTables = 0
     val missingTables = List.newBuilder[String]

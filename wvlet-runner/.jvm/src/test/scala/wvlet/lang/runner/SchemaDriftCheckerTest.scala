@@ -14,6 +14,8 @@
 package wvlet.lang.runner
 
 import wvlet.uni.test.UniTest
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Profile
 import wvlet.lang.catalog.SchemaDriftDetector
 import wvlet.lang.catalog.StaticCatalogExporter
@@ -92,6 +94,24 @@ class SchemaDriftCheckerTest extends UniTest:
         .dropWhile(line => !line.trim.startsWith("reshape"))
         .mkString("", "\n", "\n")
       ParserPhase.parseOnly(CompilationUnit.fromWvletString(migration))
+    }
+  }
+
+  test("fail for a file whose declarations can't be read") {
+    withDuckDB { (duckdb, projectDir) =>
+      duckdb.executeUpdate("create or replace table half_read (id bigint)")
+      // Not a file of queries, such as the schema of an OLTP connector
+      SourceIO.writeString(s"${projectDir}/schema.sql", "create table t (id bigint primary key,,)")
+      SourceIO.writeString(s"${projectDir}/ok.wv", "table half_read = {\n  id: long\n}\n")
+      check(duckdb, projectDir).checkedTables shouldBe 1
+      SourceIO.writeString(
+        s"${projectDir}/broken.wv",
+        "table drifted_away = {\n  id: string\n}\n\nfrom from\n"
+      )
+      val e = intercept[WvletLangException](check(duckdb, projectDir))
+      e.statusCode shouldBe StatusCode.COMPILATION_FAILURE
+      e.getMessage shouldContain "broken.wv"
+      e.getMessage shouldNotContain "schema.sql"
     }
   }
 
