@@ -51,10 +51,10 @@ private[oltp] class TransactionMemory(
 
   /** Takes `bytes`, unless less is left */
   def take(bytes: Long): Boolean =
-    val fits = taken.addAndGet(bytes) <= limit
-    if !fits then
-      taken.addAndGet(-bytes)
-    fits
+    var now = taken.get()
+    while now + bytes <= limit && !taken.compareAndSet(now, now + bytes) do
+      now = taken.get()
+    now + bytes <= limit
 
   def giveBack(bytes: Long): Unit = taken.addAndGet(-bytes)
 
@@ -85,8 +85,9 @@ class Transaction private[oltp] (
   private var writeBytes = 0L
   private var readBytes  = 0L
   private var taken      = 0L
-  // The reads needed too much memory. Only a serializable transaction that writes needs them
-  private var forgotReads = false
+  // Only a serializable transaction that writes needs its reads. It forgets them when they take too
+  // much memory before it writes
+  private var remembersReads = iso == Isolation.SSI
   // Why the transaction can't commit any more
   private var refused = Option.empty[String]
 
@@ -105,22 +106,22 @@ class Transaction private[oltp] (
       fits
     }
 
-  private def needsReads: Boolean = iso == Isolation.SSI && !buffer.isEmpty
+  private def refuseForMemory(): Unit = refuse(
+    s"The open transactions need more than the ${store.memory.limit >> 20} MB of memory that " +
+      s"they can take together, and this one has ${(writeBytes + readBytes) >> 20} MB: write " +
+      "the rows in several transactions, or give the process a larger heap"
+  )
 
   // Drops the writes at once, since other transactions wait for the memory
-  private def refuse(): Unit =
-    refused = Some(
-      s"The open transactions need more than the ${store.memory.limit >> 20} MB of memory that " +
-        s"they can take together, and this one has ${(writeBytes + readBytes) >> 20} MB: write " +
-        "the rows in several transactions, or give the process a larger heap"
-    )
+  private def refuse(reason: String): Unit =
+    refused = Some(reason)
     buffer.clear()
     writeBytes = 0
     forgetReads()
     checkOpen()
 
   private def forgetReads(): Unit =
-    forgotReads = true
+    remembersReads = false
     pointReads.clear()
     rangeReads.clear()
     readBytes = 0
@@ -130,14 +131,14 @@ class Transaction private[oltp] (
 
   /** Remembers a read, which `add` adds, for the check of the commit */
   private def remember(key: Bytes)(add: => Unit): Unit =
-    if !forgotReads then
+    if remembersReads then
       add
       readBytes += key.length + TransactionMemory.ReadOverhead
       if !hasMemory then
-        if needsReads then
-          refuse()
-        else
+        if buffer.isEmpty then
           forgetReads()
+        else
+          refuseForMemory()
 
   private def write(key: Bytes, value: Option[Bytes]): Unit =
     checkOpen()
@@ -147,8 +148,13 @@ class Transaction private[oltp] (
       writeBytes += key.length + TransactionMemory.WriteOverhead
     else
       writeBytes -= old.fold(0)(_.length)
-    if forgotReads && needsReads || !hasMemory then
-      refuse()
+    if iso == Isolation.SSI && !remembersReads then
+      refuse(
+        "A serializable transaction can't write after reads that took too much memory to check " +
+          "at its commit: read fewer rows, or write in another transaction"
+      )
+    else if !hasMemory then
+      refuseForMemory()
 
   /** The value of `key` */
   def get(key: Bytes): Option[Bytes] =

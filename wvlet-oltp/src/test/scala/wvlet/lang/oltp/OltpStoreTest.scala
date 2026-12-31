@@ -177,7 +177,8 @@ class OltpStoreTest extends UniTest:
     refused(readMany(writer))
     val snapshot = source.begin(Isolation.SI)
     readMany(snapshot)
-    snapshot.put(k("a"), k("1"))
+    // Fits only if the reads don't count
+    (0 until 2).foreach(i => snapshot.put(k(s"row${i}"), value))
     snapshot.commit() shouldBe 2L
     Seq(reader, writer).foreach(_.close())
     source.memory.used shouldBe limit - (3L << 20)
