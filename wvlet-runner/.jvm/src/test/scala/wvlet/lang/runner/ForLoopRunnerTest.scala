@@ -68,7 +68,7 @@ class ForLoopRunnerTest extends UniTest:
   test("bind arrays, NaN, and small integers to their values") {
     val result = run(
       """for p in (from sql"select [1, 2] as xs, 'nan'::double as d, 3::smallint as n") {
-        |  select p.xs[2] as x, p.d.is_nan as is_nan, p.n + 1 as m
+        |  select p.xs[2] as x, isnan(p.d) as is_nan, p.n + 1 as m
         |  save to for_loop_typed_values
         |}
         |from for_loop_typed_values""".stripMargin
