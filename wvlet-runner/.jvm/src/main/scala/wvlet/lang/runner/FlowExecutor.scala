@@ -2140,7 +2140,7 @@ class FlowExecutor(
   ): Unit =
     val rowCount = engine.stageForeignTable(
       source,
-      SourceTableStaging.qualifiedNameOf(table),
+      table.name.qName,
       stagingTable,
       table.schema.fields,
       engineName

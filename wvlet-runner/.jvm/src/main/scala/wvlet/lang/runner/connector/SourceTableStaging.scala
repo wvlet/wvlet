@@ -24,7 +24,6 @@ import wvlet.lang.engine.catalog.lstore.FreshTable
 import wvlet.lang.engine.catalog.lstore.MirroredTable
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
-import wvlet.lang.model.plan.TableScan
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogSupport
 
@@ -37,10 +36,6 @@ import java.nio.file.Files
   * on the in-process wvlet engine as a typed [[RemoteFragmentSource]]
   */
 object SourceTableStaging extends LogSupport:
-
-  /** The name of the table of a scan with its catalog and schema, as far as they are known */
-  def qualifiedNameOf(scan: TableScan): List[String] =
-    scan.name.catalog.toList ++ scan.name.schema :+ scan.name.name
 
   /** The query for all rows of a table */
   private[connector] def selectAll(db: DBConnector, qualifiedName: List[String]): String =

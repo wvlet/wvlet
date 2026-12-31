@@ -416,7 +416,7 @@ class QueryExecutor(
       case t @ TableScan(_, _, _, _, Some(sourceName), _) if sourceName != activeEngine.name =>
         // The scan is replaced here, so the check before execution no longer sees it
         AccessCheck.assertScansChecked(t)
-        val qualifiedName = SourceTableStaging.qualifiedNameOf(t)
+        val qualifiedName = t.name.qName
         val stagingTable  = staged.getOrElseUpdate(
           (sourceName, qualifiedName), {
             val source = profileEngineResolver(sourceName)
