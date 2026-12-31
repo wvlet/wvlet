@@ -151,7 +151,7 @@ object ReplicaServer extends LogSupport:
           val current = store.currentVersion
           store.tailFrom(from, max) match
             case Some(records) =>
-              val buf = ByteBuffer.allocate(18 + records.map(TxnRecordCodec.encodedSize).sum)
+              val buf = TxnRecordCodec.allocate(records, before = 18)
               buf.put(0.toByte).putLong(current).putLong(leases.leaseMillis).put(flag)
               records.foreach(TxnRecordCodec.encode(_, buf))
               Response.ok.withBytesContent(buf.array())

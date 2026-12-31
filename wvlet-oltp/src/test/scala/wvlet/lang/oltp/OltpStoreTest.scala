@@ -122,6 +122,46 @@ class OltpStoreTest extends UniTest:
     store.close()
   }
 
+  test("should refuse a transaction that is too large for the log, and go on with others") {
+    val dir   = OltpTestDirs.newDir("large-commit")
+    val store = OltpStore.open(dir)
+    store.maxTransactionBytes = 1000
+    def put(rows: Int): Long =
+      val t = store.begin()
+      (0 until rows).foreach(i => t.put(k(s"row${i}"), k("v" * 100)))
+      t.commit()
+    val e = intercept[WvletLangException](put(10))
+    e.statusCode shouldBe StatusCode.RESOURCE_EXHAUSTED
+    e.getMessage shouldContain "more than the 1000 bytes"
+    store.hasFailed shouldBe false
+    put(5) shouldBe 1L
+    store.close()
+    val reopened = OltpStore.open(dir)
+    reopened.currentVersion shouldBe 1L
+    reopened.close()
+  }
+
+  test("should append large commits in several groups") {
+    def record(v: Long, bytes: Int) = TxnRecord(
+      v,
+      IndexedSeq(Write(k("key"), Some(k("v" * bytes))))
+    )
+    val groups  = java.util.concurrent.ConcurrentLinkedQueue[Seq[Long]]()
+    val limit   = TxnRecordCodec.encodedSize(record(1, 100)) * 2
+    val log     = MemoryCommitLog()
+    val writer  = LogWriter(log, 1024, a => groups.add(a.records.map(_.version)), limit)
+    val records = Seq(100, 100, 1000, 100, 100, 100)
+      .zipWithIndex
+      .map((bytes, i) => record(i + 1, bytes))
+    // Before it starts, so that all of them wait together
+    records.foreach(writer.add)
+    writer.stop()
+    writer.start()
+    writer.join()
+    groups.toArray.toSeq shouldBe Seq(Seq(1L, 2L), Seq(3L), Seq(4L, 5L), Seq(6L))
+    log.lastVersion shouldBe 6L
+  }
+
   test("should group concurrent commits into fewer log appends") {
     val dir     = OltpTestDirs.newDir("group")
     val store   = OltpStore.open(dir)

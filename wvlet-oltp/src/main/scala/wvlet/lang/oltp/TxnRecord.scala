@@ -36,15 +36,25 @@ case class TxnRecord(version: Long, writes: IndexedSeq[Write]):
 object TxnRecordCodec:
   val headerSize = 8
 
-  def bodySize(r: TxnRecord): Int =
-    var n = 12
-    r.writes
-      .foreach { w =>
-        n += 8 + w.key.length + w.value.map(_.length).getOrElse(0)
-      }
+  /** The bytes of a framed record of `writes` */
+  def encodedSize(writes: IndexedSeq[Write]): Long =
+    var n = headerSize + 12L
+    writes.foreach { w =>
+      n += 8L + w.key.length + w.value.map(_.length).getOrElse(0)
+    }
     n
 
-  def encodedSize(r: TxnRecord): Int = headerSize + bodySize(r)
+  def encodedSize(r: TxnRecord): Long = encodedSize(r.writes)
+
+  /** An empty buffer for `records` after `before` other bytes */
+  private[oltp] def allocate(records: Seq[TxnRecord], before: Int = 0): ByteBuffer =
+    val size = before + records.iterator.map(encodedSize).sum
+    // The largest array of the JVM is a little shorter than Int.MaxValue
+    if size > Int.MaxValue - 16 then
+      throw StatusCode
+        .RESOURCE_EXHAUSTED
+        .newException(s"${records.size} records of ${size} bytes don't fit in one message")
+    ByteBuffer.allocate(size.toInt)
 
   /** Writes the framed record into `buf` at its position */
   def encode(r: TxnRecord, buf: ByteBuffer): Unit =
@@ -73,7 +83,7 @@ object TxnRecordCodec:
     buf.putInt(start + 4, crc)
 
   def encode(records: Seq[TxnRecord]): Array[Byte] =
-    val buf = ByteBuffer.allocate(records.map(encodedSize).sum)
+    val buf = allocate(records)
     records.foreach(encode(_, buf))
     buf.array()
 

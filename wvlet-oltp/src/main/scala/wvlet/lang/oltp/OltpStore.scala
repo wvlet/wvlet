@@ -241,6 +241,10 @@ class OltpStore(
   @volatile
   private[lang] var flushPatienceMillis: Long = 10000
 
+  /** The most bytes that a transaction may write to the log; tests lower it */
+  @volatile
+  private[oltp] var maxTransactionBytes: Long = OltpStore.MaxTransactionBytes
+
   /** How long [[close]] waits for each background thread; tests shorten it */
   @volatile
   private[lang] var closeWaitMillis: Long = 60000
@@ -488,6 +492,14 @@ class OltpStore(
     if !running.get() then
       throw StatusCode.UNEXPECTED_STATE.newException("The store is closed")
     HistoryMarks.checkWrites(req.writes)
+    val bytes = TxnRecordCodec.encodedSize(req.writes)
+    if bytes > maxTransactionBytes then
+      throw StatusCode
+        .RESOURCE_EXHAUSTED
+        .newException(
+          s"The transaction writes ${bytes} bytes, more than the ${maxTransactionBytes} bytes " +
+            "that one commit can take: write the rows in several transactions"
+        )
     val p = Pending(req, CompletableFuture[Long]())
     queue.put(p)
     // The sequencer may have stopped between the check above and the put
@@ -783,6 +795,9 @@ class OltpStore(
 end OltpStore
 
 object OltpStore:
+  /** The log reads and writes a transaction as one array, which holds less than 2 GB */
+  private[oltp] val MaxTransactionBytes: Long = 1L << 30
+
   /** The default memory for the resolvers' recent writes, and for the replicas' recent records */
   private def defaultRecentBytes: Long = (Runtime.getRuntime.maxMemory() / 16).max(32L << 20)
 
