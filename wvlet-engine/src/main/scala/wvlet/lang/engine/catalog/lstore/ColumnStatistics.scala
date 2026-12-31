@@ -87,6 +87,16 @@ object ColumnStatistics:
       if hi == null || less(hi, v) then
         hi = v
 
+    private def addString(s: String): Unit =
+      if lo == null then
+        lo = stored(s)
+        hi = lo
+      else
+        if storedOrder(s, lo.asInstanceOf[String]) < 0 then
+          lo = stored(s)
+        if storedOrder(s, hi.asInstanceOf[String]) > 0 then
+          hi = stored(s)
+
     def add(v: Vec): Unit =
       var i = 0
       while usable && i < v.size do
@@ -113,7 +123,7 @@ object ColumnStatistics:
             case other =>
               other.get(i) match
                 case s: String =>
-                  addValue(stored(s))
+                  addString(s)
                 case b: Boolean =>
                   addValue(b)
                 case _ =>
@@ -141,6 +151,22 @@ object ColumnStatistics:
       s
     else
       String(s.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8)
+
+  // How `stored(s)` compares with `x`, a stored string, without a look at all of `s`: the units up to
+  // the first difference decide, and only half a pair at or right before it is stored as another one
+  private def storedOrder(s: String, x: String): Int =
+    val n = math.min(s.length, x.length)
+    var i = 0
+    while i < n && s.charAt(i) == x.charAt(i) do
+      i += 1
+    if (i < s.length && Character.isSurrogate(s.charAt(i))) ||
+      (i > 0 && Character.isSurrogate(s.charAt(i - 1)))
+    then
+      stored(s).compareTo(x)
+    else if i < n then
+      s.charAt(i) - x.charAt(i)
+    else
+      s.length - x.length
 
   private def supported(t: PType): Boolean =
     t match

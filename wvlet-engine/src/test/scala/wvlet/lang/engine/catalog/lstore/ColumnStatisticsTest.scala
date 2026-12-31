@@ -52,6 +52,20 @@ class ColumnStatisticsTest extends UniTest:
     range("a", "\ud83d\ude00") shouldBe (StringValue("a"), StringValue("\ud83d\ude00"))
   }
 
+  test("should give the range of the stored strings for any order of values") {
+    val random = scala.util.Random(7)
+    val units  = "ab~\uffff\ud83d\ud83e\ude00\ude01"
+    (1 to 2000).foreach { _ =>
+      val values =
+        Seq.fill(1 + random.nextInt(4))(
+          Seq.fill(random.nextInt(4))(units(random.nextInt(units.length))).mkString
+        )
+      val stored = values.map(v => String(v.getBytes("UTF-8"), "UTF-8"))
+      val s      = statsOf(PType.Str, values).head
+      (s.min, s.max) shouldBe (StringValue(stored.min), StringValue(stored.max))
+    }
+  }
+
   test("should find a row next to a string that a file can't hold") {
     val root   = s"target/engine-lstore-statistics/${System.nanoTime()}"
     val schema = Schema(IndexedSeq(Field("s", PType.Str)))
