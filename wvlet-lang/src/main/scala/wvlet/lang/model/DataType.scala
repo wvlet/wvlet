@@ -297,6 +297,12 @@ object DataType extends LogSupport:
     * @param name
     * @param dataType
     */
+  object NamedType:
+    /** The field that `name` reads: the one with this exact name, or else one in another case */
+    def named(name: String, fields: List[NamedType]): Option[NamedType] = fields
+      .find(_.name.name == name)
+      .orElse(fields.find(_.name.name.equalsIgnoreCase(name)))
+
   case class NamedType(name: TermName, dataType: DataType) extends DataType(dataType.typeName, Nil):
     override def bind(typeArgMap: Map[TypeName, DataType]): NamedType =
       dataType.bind(typeArgMap) match
@@ -831,10 +837,15 @@ object DataType extends LogSupport:
     }
 
     /** The type of the field `name`, when known */
-    def fieldType(name: String): Option[DataType] = elems.collectFirst {
-      case f: NamedType if f.name.name == name && f.isResolved && f.dataType != AnyType =>
-        f.dataType
-    }
+    def fieldType(name: String): Option[DataType] = NamedType
+      .named(
+        name,
+        elems.collect {
+          case f: NamedType if f.isResolved && f.dataType != AnyType =>
+            f
+        }
+      )
+      .map(_.dataType)
 
     override def isResolved: Boolean                                 = elems.forall(_.isResolved)
     override def bind(typeArgMap: Map[TypeName, DataType]): DataType = RecordType(

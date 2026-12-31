@@ -174,10 +174,9 @@ object TyperRules:
         !sym.isCompleting && sym.symbolInfo.isInstanceOf[MethodSymbolInfo]
       // Direct columns of the input relation, or virtual columns resolved through
       // RelationType.find (e.g. aggregated array columns of a GroupBy input)
-      def inputColumn = ctx
-        .inputType
-        .fields
-        .find(_.name.name == id.unquotedValue)
+      def inputColumn = DataType
+        .NamedType
+        .named(id.unquotedValue, ctx.inputType.fields)
         .orElse(ctx.inputType.find(_.name == id.fullName))
       // GenSQL puts the arguments in place of the names in a model's body before the body is typed
       // again, so a name left there isn't one of them. A relation stays, as the name of its rows
@@ -625,7 +624,8 @@ object TyperRules:
             // `_.x` is the column x of the input row
             List(row.dataType, ctx.inputType)
               .collectFirst {
-                case r: RelationType if r.fields.exists(_.name.name == dotRef.name.leafName) =>
+                case r: RelationType
+                    if DataType.NamedType.named(dotRef.name.leafName, r.fields).isDefined =>
                   r
               }
               .getOrElse(row.tpe)
@@ -652,7 +652,7 @@ object TyperRules:
           case id: Identifier =>
             RelationType
               .findRelation(ctx.inputType, id.unquotedValue)
-              .flatMap(_.fields.find(_.name.name == fieldName))
+              .flatMap(r => DataType.NamedType.named(fieldName, r.fields))
               .map(_.dataType)
           case _ =>
             None
@@ -660,7 +660,7 @@ object TyperRules:
       qualifierType match
         case schema: RelationType =>
           // Look up field in schema
-          schema.fields.find(_.name.name == fieldName) match
+          DataType.NamedType.named(fieldName, schema.fields) match
             case Some(field) =>
               dotRef.tpe = field.dataType
             case None =>
