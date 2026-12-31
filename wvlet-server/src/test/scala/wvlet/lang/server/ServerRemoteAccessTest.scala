@@ -43,6 +43,7 @@ import wvlet.uni.test.UniTest
 import wvlet.uni.cli.launcher.Launcher
 
 import java.net.InetSocketAddress
+import java.nio.file.Files
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -157,6 +158,27 @@ class ServerRemoteAccessTest extends UniTest:
     "file:///etc/x.parquet"
   )
 
+  // Every place of a query that reads a file
+  private def queriesOf(path: String): Seq[String] = Seq(
+    s"from '${path}'",
+    s"from '${path}' as t agg _.count as c",
+    s"from [[1]] as x(i) where i in (from '${path}' select id)",
+    s"with t as {from '${path}'} from t",
+    s"from '${path}' save to copied"
+  )
+
+  for (name, service) <- Seq("the wvlet engine" -> engine, "DuckDB" -> duckdb) do
+    test(s"should run the queries that the tests below refuse on ${name}") {
+      RemoteAccess.setProcessPolicy(RemoteAccessPolicy.Open)
+      val file = Files.createTempDirectory("remote-access").resolve("x.json")
+      Files.writeString(file, """{"id": 1}""")
+      queriesOf(file.toString).foreach { q =>
+        val (_, info) = run(service, q)
+        if info.status != QueryStatus.FINISHED then
+          fail(s"${q}: ${info.errors.map(_.message)}")
+      }
+    }
+
   for
     (name, service) <- Seq("the wvlet engine" -> engine, "DuckDB" -> duckdb)
     path            <- remote
@@ -164,21 +186,18 @@ class ServerRemoteAccessTest extends UniTest:
     test(s"should read nothing remote by default on ${name}: ${path}") {
       RemoteAccess.setProcessPolicy(WvletServerConfig().remoteAccessPolicy)
       requests.set(0)
-      Seq(
-        s"from '${path}'",
-        s"from '${path}' as t agg _.count as c",
-        s"from [[1]] as x(i) where i in (from '${path}' select id)",
-        s"with t as {from '${path}'} from t",
-        s"from '${path}' save to copied",
-        s"""from "${path}" """
-      ).foreach { q =>
+      queriesOf(path).foreach { q =>
         val (_, info) = run(service, q)
         info.status shouldBe QueryStatus.FAILED
+        val error = info.errors.head
+        if !Set(StatusCode.PERMISSION_DENIED, StatusCode.INVALID_ARGUMENT).contains(
+            error.statusCode
+          )
+        then
+          fail(s"${q}: ${error}")
       }
-      val (_, info) = run(service, s"from '${path}'")
-      Set(StatusCode.PERMISSION_DENIED, StatusCode.INVALID_ARGUMENT).contains(
-        info.errors.head.statusCode
-      ) shouldBe true
+      // The name of a table
+      run(service, s"""from "${path}" """)._2.status shouldBe QueryStatus.FAILED
       requests.get shouldBe 0
     }
 

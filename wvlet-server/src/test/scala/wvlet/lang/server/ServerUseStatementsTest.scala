@@ -20,6 +20,8 @@ import wvlet.lang.access.InMemoryAccessControl
 import wvlet.lang.access.Principal
 import wvlet.lang.access.Privilege
 import wvlet.lang.access.SecurableObject
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.catalog.ConnectorConfig
@@ -46,6 +48,14 @@ class ServerUseStatementsTest extends UniTest:
   private given QueryProgressMonitor = QueryProgressMonitor.noOp
 
   private val carol = Principal("carol", org = Some("acme"))
+
+  // Those of an object without a grant
+  private val refusals = Set(
+    StatusCode.PERMISSION_DENIED,
+    StatusCode.TABLE_NOT_FOUND,
+    StatusCode.SCHEMA_NOT_FOUND,
+    StatusCode.CATALOG_NOT_FOUND
+  )
 
   private class Server(
       properties: Map[String, Any],
@@ -86,6 +96,13 @@ class ServerUseStatementsTest extends UniTest:
       sessions
         .runnerFor(Some(client), principal = principal)
         .runStatement(QueryRequest(query = query, querySelection = QuerySelection.All))
+
+    /** Fails for want of a grant, where an object without one may look as if it weren't there */
+    def refused(client: String, query: String, principal: Principal): Unit =
+      result(client, query, principal).getError match
+        case Some(e: WvletLangException) if refusals.contains(e.statusCode) =>
+        case other                                                          =>
+          fail(s"${query}: ${other}")
 
     /** The rows of the last statement of `query`, as text */
     def run(client: String, query: String, principal: Principal = Principal.admin): Seq[String] =
@@ -387,9 +404,9 @@ class ServerUseStatementsTest extends UniTest:
       s.run("a", "use database other")
       s.run("a", "from events") shouldBe Seq("2")
       s.run("c", "from events", carol) shouldBe Seq("1")
-      s.result("c", "from other.main.events", carol).isSuccess shouldBe false
+      s.refused("c", "from other.main.events", carol)
       // Not without usage on it
-      s.result("c", "use database other", carol).isSuccess shouldBe false
+      s.refused("c", "use database other", carol)
       s.run("a", "create branch dev\nuse branch dev")
       s.run("a", "use database wvlet\ncreate branch dev\nuse branch dev")
       s.run("a", "from [[5]] as t(id) append to events")
@@ -422,7 +439,7 @@ class ServerUseStatementsTest extends UniTest:
       s.run("a", "from [[1]] as t(id) save to events")
       s.run("a", s"create database '${tempFolder("other")}' as other")
       s.run("a", "from [[2]] as t(id) save to other.main.events")
-      s.result("c", "from events", carol).isSuccess shouldBe false
+      s.refused("c", "from events", carol)
       // The compilers of these clients didn't see the import
       s.run("c", "use other", carol)
       s.run("d", "use database other", dave)
@@ -435,15 +452,13 @@ class ServerUseStatementsTest extends UniTest:
       s.run("c", flow, carol)
       s.run("a", "from other.main.copies order by id") shouldBe Seq("2", "4")
       s.run("a", "from events") shouldBe Seq("1")
-      for q <- Seq(
-          "from events",
-          "from other.events",
-          "from main.events",
-          block,
-          "drop table events"
-        )
-      do
-        s.result("d", q, dave).isSuccess shouldBe false
+      for q <- Seq("from events", "from other.events", "from main.events") do
+        s.run("c", s"${q} order by id", carol) shouldBe Seq("2", "4")
+        s.refused("d", q, dave)
+      s.refused("d", block, dave)
+      s.refused("d", "drop table events", dave)
+      s.run("c", "from events save to dropped", carol)
+      s.run("c", "drop table dropped", carol)
       s.run("d", flow, dave).mkString shouldContain "failed"
       s.run("a", "from other.main.events order by id") shouldBe Seq("2", "4")
       s.run("a", "from other.main.copies order by id") shouldBe Seq("2", "4")
@@ -454,7 +469,7 @@ class ServerUseStatementsTest extends UniTest:
       s.run("c", "from [[5]] as t(id) append to events", carol)
       s.run("c", "from events order by id", carol) shouldBe Seq("2", "4", "5")
       s.run("a", "from other.main.events order by id") shouldBe Seq("2", "4")
-      s.result("d", "use branch dev\nfrom events", dave).isSuccess shouldBe false
+      s.refused("d", "use branch dev\nfrom events", dave)
 
       s.run("d", "use database wvlet", dave)
       s.run("d", "from events", dave) shouldBe Seq("1")
