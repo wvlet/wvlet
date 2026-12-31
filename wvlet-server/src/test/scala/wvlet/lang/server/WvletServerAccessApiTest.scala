@@ -143,12 +143,13 @@ class WvletServerAccessApiTest extends WvletDITest:
   }
 
   test("record grants and revokes") {
-    run(rootKey, "grant read on table wvlet.main.audited to user 'dave@example.com'")._2 shouldBe
-      QueryStatus.FINISHED
-    val e =
-      withRpc(rootKey)(_.AccessApi.listAuditEvents(AuditEventListRequest(limit = 1))).events.head
-    (e.kind, e.privilege, e.objectName, e.grantee) shouldBe
-      ("grant", "read", "wvlet.main.audited", Some("user dave@example.com"))
+    for (kind, to) <- Seq("grant" -> "to", "revoke" -> "from") do
+      run(rootKey, s"${kind} read on table wvlet.main.audited ${to} user 'dave@example.com'")
+        ._2 shouldBe QueryStatus.FINISHED
+      val e =
+        withRpc(rootKey)(_.AccessApi.listAuditEvents(AuditEventListRequest(limit = 1))).events.head
+      (e.kind, e.privilege, e.objectName, e.grantee) shouldBe
+        (kind, "read", "wvlet.main.audited", Some("user dave@example.com"))
   }
 
   test("answer 404 to the login configuration without sign-in") {

@@ -279,6 +279,34 @@ class PoolTasksTest extends UniTest:
     }
   }
 
+  test("should give the command of a killed querier time to stop, also after a short lease") {
+    withEnv(6) { e =>
+      val id = e.submit()
+      val a  = e.attempt(id)
+      e.start(a, "q1.1") shouldBe true
+      e.launcher.queriers(a) = LaunchedQueriers(0, Map("q1" -> "exit code 137"))
+      e.tasks.checkQueriers()
+      e.pass(14)
+      e.job(id).state shouldBe JobState.RUNNING
+      e.pass(2)
+      e.job(id).state shouldBe JobState.LOST
+    }
+  }
+
+  test("should keep running tasks when the server itself stood still") {
+    withEnv { e =>
+      val id = e.submit()
+      val a  = e.attempt(id)
+      e.start(a, "q1.1") shouldBe true
+      // As on a laptop that slept
+      e.clock.addAndGet(3600000)
+      e.tasks.tick()
+      e.job(id).state shouldBe JobState.RUNNING
+      e.beat(a)
+      e.finish(a) shouldBe true
+    }
+  }
+
   test("should stop the querier of a canceled launch, also when it is still being requested") {
     withEnv { e =>
       val id = e.submit()
