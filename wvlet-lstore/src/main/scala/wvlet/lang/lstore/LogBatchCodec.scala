@@ -15,7 +15,6 @@ package wvlet.lang.lstore
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.uni.io.CRC32
 import wvlet.uni.msgpack.spi.MessagePack
 import wvlet.uni.msgpack.spi.Packer
 import wvlet.uni.msgpack.spi.Unpacker
@@ -36,26 +35,18 @@ object LogBatchCodec:
     * The envelope version this build writes and reads. A new version comes only with a new `format`
     * in the database's protocol (`design/lstore-format.md`)
     */
-  val formatVersion: Int  = 1
-  private val trailerSize = 4
+  val formatVersion: Int = 1
 
   /** The bytes of `batch`, the same on every platform */
   def encode(batch: LogBatch): Array[Byte] =
-    val p = MessagePack.newPacker()
-    p.packInt(formatVersion)
-    p.packString(batch.batchId)
-    p.packString(batch.committerId)
-    p.packLong(batch.timeMillis)
-    p.packArrayHeader(batch.transactions.size)
-    batch.transactions.foreach(packTransaction(p, _))
-    val body = p.toByteArray
-
-    val out = new Array[Byte](magic.length + body.length + trailerSize)
-    System.arraycopy(magic, 0, out, 0, magic.length)
-    System.arraycopy(body, 0, out, magic.length, body.length)
-    val crcPos = out.length - trailerSize
-    writeInt(out, crcPos, CRC32.compute(out, 0, crcPos))
-    out
+    LogFrame.encode(magic) { p =>
+      p.packInt(formatVersion)
+      p.packString(batch.batchId)
+      p.packString(batch.committerId)
+      p.packLong(batch.timeMillis)
+      p.packArrayHeader(batch.transactions.size)
+      batch.transactions.foreach(packTransaction(p, _))
+    }
 
   /** The MessagePack bytes of one value, as a log record encodes it */
   def encodeValue(v: LogValue): Array[Byte] =
@@ -74,16 +65,7 @@ object LogBatchCodec:
     * checksum, and UNSUPPORTED_LOG_FORMAT for a format this build can't read.
     */
   def decode(bytes: Array[Byte]): LogBatch =
-    if bytes.length < magic.length + trailerSize + 1 then
-      throw corrupted(s"${bytes.length} bytes is too short for a log record")
-    val crcPos = bytes.length - trailerSize
-    if CRC32.compute(bytes, 0, crcPos) != readInt(bytes, crcPos) then
-      throw corrupted("checksum mismatch")
-    if !magic.indices.forall(i => bytes(i) == magic(i)) then
-      throw StatusCode.UNSUPPORTED_LOG_FORMAT.newException("Not a log record: bad magic")
-
-    val u = MessagePack.newUnpacker(bytes, magic.length, crcPos - magic.length)
-    try
+    LogFrame.decode(magic, "log record", bytes, StatusCode.UNSUPPORTED_LOG_FORMAT) { u =>
       val version = u.unpackInt
       if version < 1 || version > formatVersion then
         throw StatusCode
@@ -91,26 +73,13 @@ object LogBatchCodec:
           .newException(
             s"Log format version ${version} is not supported (this build reads ${formatVersion})"
           )
-      val batch = LogBatch(
+      LogBatch(
         batchId = u.unpackString,
         committerId = u.unpackString,
         timeMillis = u.unpackLong,
         transactions = unpackSeq(u)(unpackTransaction(u))
       )
-      if u.hasNext then
-        throw corrupted("trailing bytes after the batch")
-      batch
-    catch
-      case e: WvletLangException =>
-        throw e
-      case e: Exception =>
-        throw StatusCode
-          .CORRUPTED_LOG_RECORD
-          .newException(s"Malformed log record: ${e.getMessage}", e)
-    finally
-      u.close()
-
-  end decode
+    }
 
   private def corrupted(msg: String): WvletLangException = StatusCode
     .CORRUPTED_LOG_RECORD
