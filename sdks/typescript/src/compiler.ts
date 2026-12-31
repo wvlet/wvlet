@@ -26,36 +26,23 @@ export class WvletCompiler {
    * Compile a Wvlet query to SQL
    * @param query The Wvlet query string
    * @param options Override compilation options for this query
-   * @returns The compiled SQL string
+   * @returns The compiled SQL string, empty if the text has only definitions such as a model
    * @throws {CompilationError} If compilation fails
    */
   compile(query: string, options?: CompileOptions): string {
     const compileOptions = { ...this.options, ...options };
     const optionsJson = JSON.stringify(compileOptions);
     
-    try {
-      const responseJson = WvletJS.compile(query, optionsJson);
-      const response: CompileResponse = JSON.parse(responseJson);
-      
-      if (response.success && response.sql) {
-        return response.sql;
-      } else if (response.error) {
-        throw new CompilationError(
-          response.error.message,
-          response.error.statusCode,
-          response.error.location
-        );
-      } else {
-        throw new Error('Invalid response from compiler');
-      }
-    } catch (error) {
-      if (error instanceof CompilationError) {
-        throw error;
-      }
-      
-      // Re-throw original error to preserve stack trace
-      throw error;
+    const response: CompileResponse = JSON.parse(WvletJS.compile(query, optionsJson));
+    if (response.success) {
+      return response.sql ?? '';
     }
+    if (!response.error) {
+      throw new Error('Invalid response from compiler');
+    }
+    // The compiler writes a missing location as null
+    const { message, statusCode, location } = response.error;
+    throw new CompilationError(message, statusCode, location ?? undefined);
   }
 
   /**

@@ -193,9 +193,27 @@ static void test_database(const char *program) {
   wvlet_free_string(r);
 }
 
+static void test_compile(void) {
+  char *r = wvlet_compile_query_json("[\"-q\",\"select 1 as x\"]");
+  expect(contains(r, "\"success\":true") && contains(r, "1 as x"), "compile to SQL", r);
+  wvlet_free_string(r);
+
+  r = wvlet_compile_query_json("[\"-q\",\"model m = { from [[1]] as t(a) }\"]");
+  expect(contains(r, "\"success\":true") && contains(r, "\"sql\":\"\""),
+         "compile definitions to no SQL", r);
+  wvlet_free_string(r);
+
+  r = wvlet_compile_query_json("[\"-q\",\"from [[1]] as t(a)\\nselect a a a\"]");
+  expect(contains(r, "\"success\":false") && contains(r, "\"statusCode\":\"PARTIAL_QUERY_NOT_FOUND\"") &&
+             contains(r, "\"line\":2,\"column\":10"),
+         "report a compile error with its place", r);
+  wvlet_free_string(r);
+}
+
 int main(int argc, char **argv) {
   if (argc == 3 && strcmp(argv[1], "read") == 0) return read_database(argv[2]);
   if (argc == 3 && strcmp(argv[1], "record") == 0) return record_queries(argv[2]);
+  test_compile();
   int64_t engine = wvlet_engine_open("{\"baseDir\":\"../spec/tpch/data\"}");
   expect(engine > 0, "open an engine", NULL);
 
