@@ -362,6 +362,8 @@ class SequentialFlowRunner(
       finally
         lease.foreach(_.close())
 
+    end run
+
     // The run tables on the default engine are cleaned up with their run. A failed or cancelled run
     // keeps all of them, since it can be resumed
     private def dropTablesOfOtherEngines(): Unit = lowered

@@ -63,7 +63,7 @@ class SequentialFlowRunnerTest extends UniTest:
       LogWarehouse.open(folder.resolve("db").path).committedRequest(request).isDefined
 
     /** Whether the database has the run table of a successful stage */
-    def hasTable(r: FlowExecutionResult, stage: String): Boolean = 
+    def hasTable(r: FlowExecutionResult, stage: String): Boolean =
       val db = folder.resolve("db").path
       new LogWarehouse(db, LogWarehouse.open(db))
         .tableState(s"main.${r.stageResult(stage).get.table.get}")
@@ -240,7 +240,7 @@ class SequentialFlowRunnerTest extends UniTest:
   }
 
   test("should keep the tables of a cancelled run, and tell only its on_finish hooks") {
-    var project: Project = null
+    var project: Project  = null
     def flow(end: String) =
       s"""flow F with {
         |  on_success: activate('probe', kind: 'ok')
