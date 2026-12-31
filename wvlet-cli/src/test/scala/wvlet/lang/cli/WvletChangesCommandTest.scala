@@ -123,7 +123,8 @@ class WvletChangesCommandTest extends UniTest:
         override def write(b: Int): Unit = throw java.io.IOException("Broken pipe")
     intercept[WvletLangException](
       Console.withOut(closed)(
-        WvletMain.main(Array("changes", sub, "orders", "--subscription", "etl"))
+        // Unlike with an array, a failed task doesn't end the process
+        WvletMain.main(s"changes ${sub} orders --subscription etl")
       )
     ).statusCode shouldBe StatusCode.TASK_FAILED
     output("changes", sub, "orders", "--subscription", "etl") shouldContain "\"id\":2"
