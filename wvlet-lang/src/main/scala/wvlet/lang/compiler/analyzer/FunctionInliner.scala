@@ -35,6 +35,7 @@ import wvlet.lang.compiler.WvletEngineFunctionNames
 import wvlet.lang.compiler.ContextUtil.*
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.typer.ArgumentTypeCheck
+import wvlet.lang.compiler.typer.Typer
 import wvlet.lang.compiler.typer.TyperRules
 import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.ext.NativeFunction
@@ -653,21 +654,21 @@ object FunctionInliner extends ContextLogSupport:
     * still shadows the def. Engine-native defs stay plain SQL references, and members of a type
     * (which need a receiver) are never expanded
     */
-  def inlineBareFunction(id: Identifier, activeFunctions: List[Symbol] = Nil)(using
-      context: Context
-  ): Option[Expression] =
+  def inlineBareFunction(id: Identifier)(using context: Context): Option[Expression] =
+    findBareFunction(id).map(m => inlineFunctionBody(id, m, Nil))
+
+  /** The def that [[inlineBareFunction]] expands the identifier into */
+  def findBareFunction(id: Identifier)(using context: Context): Option[MethodSymbolInfo] =
     val symbolInfos = context
       .findAllSymbolsByName(id.toTermName)
       .filter(_ => TyperRules.enclosingParameterType(id.toTermName).isEmpty)
       // A symbol whose lazy completion is in progress cannot be expanded yet
       .filterNot(_.isCompleting)
       .map(_.symbolInfo)
-    selectBareMethodVariant(symbolInfos, context)
-      .filter { m =>
-        m.ft.args.isEmpty && m.body.isDefined && !isEngineNative(m) &&
-        !m.owner.symbolInfo.isInstanceOf[TypeSymbolInfo]
-      }
-      .map(m => inlineFunctionBody(id, m, Nil, activeFunctions))
+    selectBareMethodVariant(symbolInfos, context).filter { m =>
+      m.ft.args.isEmpty && m.body.isDefined && !isEngineNative(m) &&
+      !m.owner.symbolInfo.isInstanceOf[TypeSymbolInfo]
+    }
 
   /** The error of a query that the definitions it uses make too large to compile */
   def tooLarge(
@@ -797,7 +798,7 @@ object FunctionInliner extends ContextLogSupport:
               activeFunctions
             else
               fnSym :: activeFunctions
-          inlineNestedCalls(substituted, nextActive)
+          inlineNestedCalls(Typer.applyFragments(substituted, nextActive), nextActive)
         case None =>
           // If the function definition has no body expression, return the original expression
           base

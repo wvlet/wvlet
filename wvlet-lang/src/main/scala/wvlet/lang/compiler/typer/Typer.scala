@@ -755,6 +755,8 @@ object Typer extends Phase("typer") with LogSupport:
             }
           )
       }
+      // The defs without arguments that a name was inlined from, to find those that use themselves
+      val origins          = java.util.IdentityHashMap[Identifier, List[Symbol]]()
       def lambdaDepth: Int =
         var depth = 0
         current.traverseExpressions { case l: LambdaExpr =>
@@ -781,7 +783,25 @@ object Typer extends Phase("typer") with LogSupport:
           w.copy(base = t.child)
         )
         // The defs that the visited expression was inlined from in the earlier rounds
-        var inlinePath: List[Symbol] = Nil
+        var inlinePath: List[Symbol]                       = ctx.typerState.activeFunctions
+        def inlineBare(id: Identifier): Option[Expression] =
+          val path = Option(origins.get(id)).getOrElse(inlinePath)
+          FunctionInliner
+            .findBareFunction(id)
+            .map { m =>
+              val inlined = checked(id, FunctionInliner.inlineFunctionBody(id, m, Nil, path))
+              def remember(e: Expression): Unit = e.traverseExpressions { case i: Identifier =>
+                origins.put(i, m.symbol :: path)
+              }
+              remember(inlined)
+              inlined.mapOutermostPlans { plan =>
+                plan.traverse { case p =>
+                  p.childExpressions.foreach(remember)
+                }
+                plan
+              }
+              inlined
+            }
         // A bare integer or val as written is a position, but the result of a def is a value
         def inlineKey(key: Expression): Expression =
           inlineExpr(key) match
@@ -896,9 +916,7 @@ object Typer extends Phase("typer") with LogSupport:
                       if expandBareDefs &&
                         !(written.containsKey(id) && outerColumns.containsKey(id))
                       then
-                        FunctionInliner
-                          .inlineBareFunction(id, inlinePath)(using ctx)
-                          .map(checked(id, _))
+                        inlineBare(id)
                       else
                         None
                     }
@@ -931,14 +949,13 @@ object Typer extends Phase("typer") with LogSupport:
         if aggResolved eq current then
           continue = false
         else
-          val applied = applyFragments(aggResolved, scope, growth)
           // Re-type so the inlined bodies get tpe assigned for the next round. The rewrites above
           // may have read the relation types of nodes they rewrote, which keep them, untyped
           val known = java.util.IdentityHashMap[LogicalPlan, Unit]()
           current.traverse { case p =>
             known.put(p, ())
           }
-          val renewed = applied.renewed(known.containsKey(_)).asInstanceOf[Relation]
+          val renewed = aggResolved.renewed(known.containsKey(_)).asInstanceOf[Relation]
           typeRelation(renewed)
           current = renewed
       end while
@@ -948,24 +965,45 @@ object Typer extends Phase("typer") with LogSupport:
   end resolveRelation
 
   /**
-    * Apply the partial queries in the bodies of the functions that were just inlined. Those of the
-    * query itself are already applied
+    * Apply the partial queries in the body of a function that is being inlined. The names in it are
+    * those of its definition, not the ones of the query that calls it
     */
-  private def applyFragments(
-      r: Relation,
-      scope: Map[String, RelationType],
-      growth: QueryLimits.Growth
-  )(using Context): Relation =
-    def visit(plan: LogicalPlan): LogicalPlan =
+  private[compiler] def applyFragments(body: Expression, activeFunctions: List[Symbol])(using
+      context: Context
+  ): Expression =
+    given Context = context.withActiveFunctions(activeFunctions)
+    val growth    = QueryLimits.growthByDefinitions
+    def visit(plan: LogicalPlan, scope: Map[String, RelationType]): LogicalPlan =
       plan match
         case p: PartialQueryApply =>
           val applied = prepare(p, scope)
           if growth.isTooLarge(p, applied) then
             throw FunctionInliner.tooLarge(s"Partial query ${p.partialQueryRef.leafName}", p)
           applied
+        case w: WithQuery =>
+          var cteScope = scope
+          val newDefs  = w
+            .queryDefs
+            .map { d =>
+              val applied = visit(d, cteScope).asInstanceOf[AliasedRelation]
+              // The definition isn't typed yet
+              cteScope += d.alias.fullName -> DataType.UnresolvedRelationType(d.alias.fullName)
+              cteScope +=
+                d.alias.fullName.toLowerCase -> DataType.UnresolvedRelationType(d.alias.fullName)
+              applied
+            }
+          val newBody = visit(w.queryBody, cteScope).asInstanceOf[Relation]
+          if (newBody eq w.queryBody) && newDefs.lazyZip(w.queryDefs).forall(_ eq _) then
+            w
+          else
+            val applied = w.copy(queryDefs = newDefs, queryBody = newBody)
+            applied.copyMetadataFrom(w)
+            applied
         case other =>
-          other.mapChildrenOutermost(visit)
-    visit(r).asInstanceOf[Relation]
+          other.mapChildrenOutermost(visit(_, scope))
+    body.mapOutermostPlans(visit(_, Map.empty))
+
+  end applyFragments
 
   /**
     * A single bottom-up pass that resolves structural references and types each relation node's own
@@ -1015,7 +1053,13 @@ object Typer extends Phase("typer") with LogSupport:
       case ref: TableRef if localRelation(ref, scope).isDefined =>
         // A reference to a locally-defined relation (CTE alias or flow stage). The node stays a
         // TableRef so that generated SQL keeps referencing the alias; only its type is assigned
-        localRelation(ref, scope).foreach(t => ref.tpe = t)
+        localRelation(ref, scope).foreach { t =>
+          ref.tpe =
+            if t.isResolved then
+              t
+            else
+              DataType.UnresolvedRelationType(ref.name.fullName, isLocal = true)
+        }
         typeRelationNode(ref)
         ref
       case r: RunFlow =>
@@ -1363,7 +1407,7 @@ object Typer extends Phase("typer") with LogSupport:
   private def structuralResolutionRule(using
       ctx: Context
   ): PartialFunction[LogicalPlan, LogicalPlan] =
-    case ref: TableRef if !ref.relationType.isResolved =>
+    case ref: TableRef if !ref.relationType.isResolved && !ref.isLocal =>
       RelationRefResolver.resolveTableRef(ref) match
         case rows: Values =>
           resolveRowsOfVal(ref, rows)

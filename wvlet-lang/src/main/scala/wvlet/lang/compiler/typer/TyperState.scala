@@ -14,6 +14,7 @@
 package wvlet.lang.compiler.typer
 
 import wvlet.lang.api.Span
+import wvlet.lang.compiler.Symbol
 import wvlet.lang.model.DataType.EmptyRelationType
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.Type
@@ -30,6 +31,8 @@ import wvlet.lang.model.Type
   *   Columns missing where a fragment is applied, shared like the errors
   * @param importedQueries
   *   Places of references to query files, shared like the errors
+  * @param activeFunctions
+  *   The defs whose body has the query being typed, innermost first
   */
 case class TyperState(
     inputType: RelationType = EmptyRelationType,
@@ -39,7 +42,8 @@ case class TyperState(
       MissingColumnCheck.InFragment
     ] = scala.collection.mutable.ListBuffer.empty,
     private val importedQueries: scala.collection.mutable.Set[Span] =
-      scala.collection.mutable.Set.empty
+      scala.collection.mutable.Set.empty,
+    activeFunctions: List[Symbol] = Nil
 ):
 
   /**

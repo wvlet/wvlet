@@ -649,6 +649,13 @@ case class Context(
   def withInputType(tpe: Type): Context = copy(typerState = typerState.withInputType(tpe))
 
   /**
+    * Type the queries in the body of a function, given the functions being inlined
+    */
+  def withActiveFunctions(functions: List[Symbol]): Context = copy(typerState =
+    typerState.copy(activeFunctions = functions)
+  )
+
+  /**
     * Get the current input relation type
     */
   def inputType: RelationType = typerState.inputType

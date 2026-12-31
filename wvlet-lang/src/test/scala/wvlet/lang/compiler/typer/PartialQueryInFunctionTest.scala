@@ -62,13 +62,53 @@ class PartialQueryInFunctionTest extends UniTest:
     ) shouldContain "where id = 7"
   }
 
-  test("should end a function and a step that use each other") {
-    def recursive(cond: String) =
-      s"${defs}def again = where ${cond}\ndef g: int = { from ev again select count(*) }\nselect g as x"
-    // Not known as a recursion, as `g` may be a column, but it ends
-    (toSQL(recursive("id = g")).length < 10000) shouldBe true
-    val e = intercept[WvletLangException](toSQL(recursive(List.fill(5)("id = g").mkString(" or "))))
-    e.statusCode shouldBe StatusCode.INLINE_EXPANSION_LIMIT_EXCEEDED
+  for (name, wv) <- List(
+      "a function that uses itself" -> "def g: int = { from ev where id = g select count(*) }",
+      "two functions that use each other"         -> "def h: int = g + 1\ndef g: int = h + 1",
+      "a function and a step that use each other" ->
+        "def again = where id = g\ndef g: int = { from ev again select count(*) }",
+      "a function of an argument and a step that use each other" ->
+        "def again = where id = h(1)\ndef h(a: int): int = { from ev again select count(*) }\ndef g: int = h(1)",
+      "a function and a step in a with" ->
+        "def g: int = { from { with a as { from ev where id = g } from a } keep1 select count(*) }",
+      "a function and steps in and after a with" ->
+        "def g: int = { from { with a as { from ev keep1 where id = g } from a keep1 } select count(*) }"
+    )
+  do
+    test(s"should report ${name}") {
+      val e = intercept[WvletLangException](toSQL(s"${defs}${wv}\nselect g as x"))
+      e.statusCode shouldBe StatusCode.RECURSIVE_FUNCTION_REFERENCE
+    }
+
+  test("should read the with of the function rather than a model of its name") {
+    val sql = toSQL(
+      s"${defs}def f: int = { from { with ev as { from [[5]] as t(id) } from ev keep1 } select count(*) }\nselect f as x"
+    )
+    sql shouldContain "values (5)"
+    sql.contains("'a'") shouldBe false
+  }
+
+  test("should read a model rather than a name of the query that calls the function") {
+    val f    = s"${defs}def f: int = { from ev keep1 select count(*) }\n"
+    val mine = "with ev as { from [[5]] as t(id) }\n"
+    for q <- List(
+        s"${mine}with b as { select f as x }\nfrom b, ev",
+        s"${mine}from ev select f as x"
+      )
+    do
+      toSQL(f + q) shouldContain "(2, 'b')"
+  }
+
+  test("should apply a step to a long val") {
+    val rows = List.fill(40000)("[1, 'a']").mkString(", ")
+    toSQL(
+      s"${defs}val t(id, name) = [${rows}]\ndef f: int = { from t keep1 select count(*) }\nselect f as x, f as y"
+    ) shouldContain "where id = 1"
+  }
+
+  test("should apply a step to a with of unknown columns rather than to a model of its name") {
+    val q = "with ev as { from unknown_table } from ev keep1"
+    toSQL(defs + q).contains("'a'") shouldBe false
   }
 
 end PartialQueryInFunctionTest
