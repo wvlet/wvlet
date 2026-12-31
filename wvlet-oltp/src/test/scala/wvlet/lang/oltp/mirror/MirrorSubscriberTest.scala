@@ -17,11 +17,16 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.OltpMirror
 import wvlet.lang.engine.incremental.ZSet
+import wvlet.lang.oltp.Bytes
+import wvlet.lang.oltp.Isolation
 import wvlet.lang.oltp.LsmStore
+import wvlet.lang.oltp.MemoryCommitLog
 import wvlet.lang.oltp.OltpConfig
 import wvlet.lang.oltp.OltpStore
 import wvlet.lang.oltp.OltpTestDirs
 import wvlet.lang.oltp.SegmentCommitLog
+import wvlet.lang.oltp.Transaction
+import wvlet.lang.oltp.TxnRecord
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.CountDownLatch
@@ -338,6 +343,122 @@ class MirrorSubscriberTest extends UniTest:
         tries += 1
       sub.cut() shouldBe Some(20L)
       rows(w) shouldBe storeRows(store, 20)
+    finally
+      store.close()
+  }
+
+  test("should pin the log again for a mirror that is up to date") {
+    val store = OltpStore.inMemory()
+    val w     = newWarehouse("pin-again")
+    val sub   = MirrorSubscriber(store, w, config)
+    try
+      commit(store, Seq(1L -> Some(10L)))
+      sub.cut() shouldBe Some(1L)
+      // As turning the mirror off does
+      store.dropPin(sub.pinName)
+      sub.cut() shouldBe None
+      store.pinned shouldBe Map(sub.pinName -> 1L)
+    finally
+      store.close()
+  }
+
+  test("should pin the log before a rebuild copies the tables, but never move the pin up first") {
+    val store = OltpStore.inMemory()
+    val w     = newWarehouse("pin-rebuild")
+    val pins  = scala.collection.mutable.ListBuffer.empty[Map[String, Long]]
+    val seen  = odd.copy(decodeRow =
+      (pk, v) =>
+        pins += store.pinned
+        odd.decodeRow(pk, v)
+    )
+    val sub = MirrorSubscriber(store, w, config.withTables(Seq(even, seen)))
+    try
+      commit(store, Seq(1L -> Some(10L)))
+      sub.cut() shouldBe Some(1L)
+      store.dropPin(sub.pinName)
+      pins.clear()
+      sub.rebuild() shouldBe 1L
+      pins.toList.distinct shouldBe List(Map(sub.pinName -> 1L))
+
+      commit(store, Seq(1L -> Some(11L)))
+      pins.clear()
+      sub.rebuild() shouldBe 2L
+      pins.toList.distinct shouldBe List(Map(sub.pinName -> 1L))
+      store.pinned shouldBe Map(sub.pinName -> 2L)
+    finally
+      store.close()
+  }
+
+  /** A store that gets a commit and a compaction before each snapshot of a version but the first */
+  private class BusyStore extends OltpStore(OltpConfig(), MemoryCommitLog(), LsmStore.inMemory()):
+    var snapshotsOpened = 0
+
+    override def beginAt(v: Long, iso: Isolation): Transaction =
+      snapshotsOpened += 1
+      if snapshotsOpened > 1 then
+        MirrorFixture.commit(this, Nil)
+        compact()
+      super.beginAt(v, iso)
+
+  test("should copy several tables at one version while commits and compactions go on") {
+    val store = BusyStore()
+    val w     = newWarehouse("busy-seed")
+    try
+      commit(store, Seq(1L -> Some(10L), 2L -> Some(20L)))
+      MirrorSubscriber(store, w, config).cut() shouldBe Some(1L)
+      rows(w) shouldBe Seq(1L -> 10L, 2L -> 20L)
+    finally
+      store.close()
+  }
+
+  test("should add several tables to a mirror while commits and compactions go on") {
+    val store = BusyStore()
+    val w     = newWarehouse("busy-add")
+    try
+      commit(store, Seq(1L -> Some(10L), 2L -> Some(20L)))
+      MirrorSubscriber(store, w, config.withTables(Seq(odd))).cut() shouldBe Some(1L)
+      val to   = commit(store, Seq(4L -> Some(40L)))
+      val head = w.catalog.head
+      store.snapshotsOpened = 0
+      val all = config
+        .noCompactAt()
+        .withTables(Seq(odd, even, even.copy(name = "empty", prefix = Bytes("c/"))))
+      MirrorSubscriber(store, w, all).cut() shouldBe Some(to)
+      rows(w) shouldBe Seq(1L -> 10L, 2L -> 20L, 4L -> 40L)
+      w.catalog.head shouldBe head + 1
+    finally
+      store.close()
+  }
+
+  /** A log whose next read fails while `failing` */
+  private class FlakyLog extends MemoryCommitLog():
+    var failing = false
+
+    override def readFrom(version: Long): Iterator[TxnRecord] =
+      if failing then
+        failing = false
+        throw java.io.IOException("Too many open files")
+      super.readFrom(version)
+
+  test(
+    "should apply the changes after a failed read of the log, without copying the tables again"
+  ) {
+    val log   = FlakyLog()
+    val store = OltpStore(OltpConfig(), log, LsmStore.inMemory())
+    val w     = newWarehouse("read-error")
+    val sub   = MirrorSubscriber(store, w, config.noCompactAt())
+    try
+      commit(store, Seq(2L -> Some(20L), 4L -> Some(40L)))
+      sub.cut() shouldBe Some(1L)
+      commit(store, Seq(2L -> Some(21L)))
+      log.failing = true
+      intercept[java.io.IOException](sub.cut())
+      sub.version shouldBe Some(1L)
+      sub.cut() shouldBe Some(2L)
+      rows(w) shouldBe Seq(2L -> 21L, 4L -> 40L)
+      // The copy of version 1 is still there, under a delete file of the changed key
+      val view = w.catalog.latest
+      view.deleteFiles(view.tableNamed("even").get._1).size shouldBe 1
     finally
       store.close()
   }

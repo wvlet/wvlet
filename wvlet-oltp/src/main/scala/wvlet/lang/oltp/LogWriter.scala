@@ -23,11 +23,14 @@ import scala.collection.mutable
   *
   * @param onAppend
   *   called on the log thread with each finished append, in order
+  * @param maxGroupBytes
+  *   the encoded size above which a group takes no further record. One record may be larger
   */
 private[oltp] class LogWriter(
     log: CommitLog,
     maxGroupSize: Int,
-    onAppend: LogWriter.Appended => Unit
+    onAppend: LogWriter.Appended => Unit,
+    maxGroupBytes: Long = LogWriter.MaxGroupBytes
 ):
   import LogWriter.*
 
@@ -104,7 +107,17 @@ private[oltp] class LogWriter(
       released = false
       while !released && !stopped do
         wait()
-    val group = waiting.take(maxGroupSize).toIndexedSeq
+    var bytes = 0L
+    val size  =
+      waiting
+        .iterator
+        .take(maxGroupSize)
+        .takeWhile { r =>
+          bytes += TxnRecordCodec.encodedSize(r)
+          bytes <= maxGroupBytes
+        }
+        .size
+    val group = waiting.take(size.max(1)).toIndexedSeq
     waiting.dropInPlace(group.size)
     group
   }
@@ -130,5 +143,11 @@ private[oltp] class LogWriter(
 end LogWriter
 
 private[oltp] object LogWriter:
+  /**
+    * With [[OltpStore.MaxTransactionBytes]], keeps an append, and a log segment that ends with it,
+    * well below the 2 GB that one array holds
+    */
+  val MaxGroupBytes: Long = 64L << 20
+
   /** A finished append. After a failed one, the log may or may not hold the records */
   case class Appended(records: IndexedSeq[TxnRecord], failure: Option[Throwable])

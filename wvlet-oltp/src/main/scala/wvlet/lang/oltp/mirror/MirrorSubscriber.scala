@@ -226,6 +226,8 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
         if attempt > 0 then
           result = Some(to)
           onLanded
+        // The pin may be gone, as after the mirror was turned off and on again
+        if store.pinned.get(pinName).forall(_ < to) then
           store.pin(pinName, to)
         done = true
       else
@@ -286,43 +288,58 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
     val tables = readTables()
     // A mirror read at `from` is already past a cut below it, and a mirror whose every table is at
     // `to` or past it has nothing to commit
-    to >= from && !tables.forall(_._2.exists(_.version >= to)) && {
-      val changes = netChanges(store.changes(from, to))
-      commit(
-        to,
-        tables.collect {
-          case (_, Some(h)) if h.version < to =>
-            h
-        }
-      ) {
-        tables.foreach { (t, h) =>
-          h.map(_.version) match
-            case Some(v) if v >= to =>
-            // Already past this cut, as after a cut of fewer tables
-            case Some(v) if !warehouse.hasColumns(t.name, t.schema) =>
-              info(
-                s"The columns of table ${t.name} changed since version ${v} of the mirror of " +
-                  s"${config.sourceId}: copying the whole table again"
+    def seedsATable = tables.exists((t, h) =>
+      h.forall(_.version < to) && (h.isEmpty || !warehouse.hasColumns(t.name, t.schema))
+    )
+    if to < from || tables.forall(_._2.exists(_.version >= to)) then
+      false
+    else if seedsATable then
+      holding(to)(applyChanges(tables, from, to))
+    else
+      applyChanges(tables, from, to)
+
+  end applyBatch
+
+  private def applyChanges(
+      tables: Seq[(MirrorTable, Option[Held])],
+      from: Long,
+      to: Long
+  ): Boolean =
+    val changes = netChanges(store.changes(from, to))
+    commit(
+      to,
+      tables.collect {
+        case (_, Some(h)) if h.version < to =>
+          h
+      }
+    ) {
+      tables.foreach { (t, h) =>
+        h.map(_.version) match
+          case Some(v) if v >= to =>
+          // Already past this cut, as after a cut of fewer tables
+          case Some(v) if !warehouse.hasColumns(t.name, t.schema) =>
+            info(
+              s"The columns of table ${t.name} changed since version ${v} of the mirror of " +
+                s"${config.sourceId}: copying the whole table again"
+            )
+            seed(t, to)
+          case Some(_) =>
+            changes
+              .get(t.name)
+              .foreach(c =>
+                if config.copyOnWrite then
+                  rewrite(t, c)
+                else
+                  upsert(t, c)
               )
-              seed(t, to)
-            case Some(_) =>
-              changes
-                .get(t.name)
-                .foreach(c =>
-                  if config.copyOnWrite then
-                    rewrite(t, c)
-                  else
-                    upsert(t, c)
-                )
-              warehouse.setProperties(t.name, properties(to))
-              declareIndexes(t)
-            case None =>
-              seed(t, to)
-        }
+            warehouse.setProperties(t.name, properties(to))
+            declareIndexes(t)
+          case None =>
+            seed(t, to)
       }
     }
 
-  end applyBatch
+  end applyChanges
 
   // Pins first: a seed of a large table takes long, and the next cut needs the changes since `to`
   private def pinAndReseed(to: Long): Boolean =
@@ -332,7 +349,13 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
   /** Commits every mirrored table as the store's snapshot at `to`; whether it landed */
   private[mirror] def reseed(to: Long): Boolean =
     val tables = readTables()
-    commit(to, tables.flatMap(_._2))(config.tables.foreach(seed(_, to)))
+    holding(to)(commit(to, tables.flatMap(_._2))(config.tables.foreach(seed(_, to))))
+
+  // Keeps version `to` readable, or a compaction could drop it between the copies of two tables
+  private def holding[A](to: Long)(body: => A): A =
+    val snapshot = store.beginAt(to, Isolation.SI)
+    try body
+    finally snapshot.rollback()
 
   /**
     * Replaces the mirrored tables by new ones with the store's rows at its latest version, in one
@@ -347,10 +370,15 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
 
   /** Rebuilds as [[rebuild]] does, with the store's rows at `to` */
   private[mirror] def rebuildAt(to: Long): Long =
-    // Keeps version `to` readable through the retries
-    val snapshot = store.beginAt(to, Isolation.SI)
-    try dropAndSeed(to)
-    finally snapshot.rollback()
+    holding(to) {
+      // Before the pin, which would keep the log from being truncated for a mirror that isn't there
+      refresh()
+      mirrored()
+      // A lower pin stays until the copy lands, since the old tables still need its changes
+      if store.pinned.get(pinName).forall(_ > to) then
+        store.pin(pinName, to)
+      dropAndSeed(to)
+    }
     store.pin(pinName, to)
     afterCuts(landed = true)
     to
@@ -360,14 +388,8 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
     var done    = false
     while !done do
       refresh()
-      val view = warehouse.catalog.latest
-      val old  = config.tables.flatMap(t => view.tableNamed(t.name).map((id, row) => (t, id, row)))
-      old.foreach { (t, _, row) =>
-        if !OltpMirror.mirrorOf(row.properties).exists(_._1 == config.sourceId) then
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(s"Table ${t.name} is not mirrored from OLTP source ${config.sourceId}")
-      }
+      val view   = warehouse.catalog.latest
+      val old    = mirrored()
       val landed =
         commit(to, Nil) {
           old.foreach((t, _, _) => warehouse.drop(t.name))
@@ -404,6 +426,18 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
     end while
 
   end dropAndSeed
+
+  // The tables that the database has now. Fails when one isn't a mirror of this source
+  private def mirrored(): Seq[(MirrorTable, LogId, TableRow)] =
+    val view = warehouse.catalog.latest
+    val old  = config.tables.flatMap(t => view.tableNamed(t.name).map((id, row) => (t, id, row)))
+    old.foreach { (t, _, row) =>
+      if !OltpMirror.mirrorOf(row.properties).exists(_._1 == config.sourceId) then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Table ${t.name} is not mirrored from OLTP source ${config.sourceId}")
+    }
+    old
 
   private def refresh(): Unit = warehouse.refresh()
 

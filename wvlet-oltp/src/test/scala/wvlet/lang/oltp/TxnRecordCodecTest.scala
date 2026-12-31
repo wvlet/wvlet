@@ -28,7 +28,7 @@ class TxnRecordCodecTest extends UniTest:
 
   test("should report a cut record as incomplete") {
     val bytes = TxnRecordCodec.encode(records)
-    val first = TxnRecordCodec.encodedSize(records(0))
+    val first = TxnRecordCodec.encodedSize(records(0)).toInt
     TxnRecordCodec.decode(bytes, first, bytes.length - 1) shouldBe TxnRecordCodec.Decoded.Incomplete
     TxnRecordCodec.decode(bytes, first, first + 3) shouldBe TxnRecordCodec.Decoded.Incomplete
   }
@@ -36,10 +36,15 @@ class TxnRecordCodecTest extends UniTest:
   test("should detect a damaged record") {
     val bytes = TxnRecordCodec.encode(records)
     bytes(bytes.length - 1) = (bytes(bytes.length - 1) ^ 1).toByte
-    TxnRecordCodec.decode(bytes, TxnRecordCodec.encodedSize(records(0)), bytes.length) shouldMatch {
-      case TxnRecordCodec.Decoded.Corrupt(_) =>
+    TxnRecordCodec.decode(
+      bytes,
+      TxnRecordCodec.encodedSize(records(0)).toInt,
+      bytes.length
+    ) shouldMatch { case TxnRecordCodec.Decoded.Corrupt(_) =>
     }
     intercept[WvletLangException] {
       TxnRecordCodec.decodeAll(bytes)
     }
   }
+
+end TxnRecordCodecTest

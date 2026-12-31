@@ -18,6 +18,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.uni.log.LogSupport
 
 import wvlet.uni.io.IOPath
+import wvlet.uni.io.NoSuchFileException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.ExecutionException
@@ -80,7 +81,7 @@ class OltpStore(
 
   private val marker = HistoryMarker(HistoryMarks.random)
 
-  private val snapshots = SnapshotTracker()
+  private[oltp] val snapshots = SnapshotTracker()
   private val listeners = java.util.concurrent.CopyOnWriteArrayList[IndexedSeq[TxnRecord] => Unit]()
   private val publishLock = Object()
   // Put on the queue so the sequencer sees a finished append or a close without waiting for its poll
@@ -240,6 +241,10 @@ class OltpStore(
   @volatile
   private[lang] var flushPatienceMillis: Long = 10000
 
+  /** The most bytes that a transaction may write to the log; tests lower it */
+  @volatile
+  private[oltp] var maxTransactionBytes: Long = OltpStore.MaxTransactionBytes
+
   /** How long [[close]] waits for each background thread; tests shorten it */
   @volatile
   private[lang] var closeWaitMillis: Long = 60000
@@ -249,7 +254,7 @@ class OltpStore(
     * subscriber applies. A replicated log reads the versions it truncated from its archive. Fails
     * with `VERSION_EXPIRED` when neither the log nor the archive holds version `from + 1`, which a
     * [[pin]] at `from` prevents, and with `CORRUPTED_LOG_RECORD` when the archive holds it but
-    * misses a later version.
+    * misses a later version. An I/O error of the log is thrown as it is.
     */
   def changes(from: Long, to: Long): IndexedSeq[TxnRecord] =
     changesWithin(from, to, Long.MaxValue).get
@@ -280,7 +285,8 @@ class OltpStore(
             }
             .toIndexedSeq
         catch
-          case e: java.io.IOException =>
+          // A truncation removed the segment. Other errors may pass, so they don't mean that
+          case e: NoSuchFileException =>
             throw StatusCode
               .VERSION_EXPIRED
               .newException(s"The log no longer holds version ${from + 1}", e)
@@ -486,6 +492,14 @@ class OltpStore(
     if !running.get() then
       throw StatusCode.UNEXPECTED_STATE.newException("The store is closed")
     HistoryMarks.checkWrites(req.writes)
+    val bytes = TxnRecordCodec.encodedSize(req.writes)
+    if bytes > maxTransactionBytes then
+      throw StatusCode
+        .RESOURCE_EXHAUSTED
+        .newException(
+          s"The transaction writes ${bytes} bytes, more than the ${maxTransactionBytes} bytes " +
+            "that one commit can take: write the rows in several transactions"
+        )
     val p = Pending(req, CompletableFuture[Long]())
     queue.put(p)
     // The sequencer may have stopped between the check above and the put
@@ -706,11 +720,12 @@ class OltpStore(
     if lsm.needsMerge(policy) && compacting.compareAndSet(false, true) then
       submit(compactor)(compact())
 
-  private def compact(): Unit =
+  private[oltp] def compact(): Unit =
     var done = false
     try
       val minVersion = snapshots.oldest(applied)
-      horizon = minVersion
+      // A snapshot that is being refused may be older than what an earlier merge dropped
+      horizon = horizon.max(minVersion)
       lsm.mergeNext(policy, minVersion)
       done = true
     catch
@@ -780,6 +795,9 @@ class OltpStore(
 end OltpStore
 
 object OltpStore:
+  /** The log reads and writes a transaction as one array, which holds less than 2 GB */
+  private[oltp] val MaxTransactionBytes: Long = 1L << 30
+
   /** The default memory for the resolvers' recent writes, and for the replicas' recent records */
   private def defaultRecentBytes: Long = (Runtime.getRuntime.maxMemory() / 16).max(32L << 20)
 
