@@ -1896,23 +1896,19 @@ object GenSQL extends Phase("generate-sql"):
   ): Relation =
     val modelName = m.name.name
     val active    = activeModels
-    val isOpen    = active.exists(_ eq sym)
-    if isOpen || growth.isInLateBodyOf(m, sym) then
-      val path  = growth.pathWithLateBodies(active.map(_.name.name))
-      val cycle =
-        if isOpen then
-          path
-        else
-          path.drop(path.lastIndexOf(modelName))
-      throw StatusCode
-        .RECURSIVE_MODEL_REFERENCE
-        .newException(
-          s"Recursive model reference detected: ${(cycle :+ modelName).mkString(" -> ")}",
-          SourceLocator.locationOf(m)
-        )
-    if active.size + growth.numLateBodies >= maxModelExpansionDepth then
-      // A safety net distinct from RECURSIVE_MODEL_REFERENCE, for a long chain of distinct models
-      // or of arguments that differ at each level
+    growth
+      .cycleTo(m, sym, active)
+      .foreach { path =>
+        throw StatusCode
+          .RECURSIVE_MODEL_REFERENCE
+          .newException(
+            s"Recursive model reference detected: ${(path :+ modelName).mkString(" -> ")}",
+            SourceLocator.locationOf(m)
+          )
+      }
+    if active.size >= maxModelExpansionDepth then
+      // A safety net distinct from RECURSIVE_MODEL_REFERENCE: the check above already catches
+      // every cycle, so this only fires for a legitimately deep chain of distinct models
       throw StatusCode
         .MODEL_EXPANSION_LIMIT_EXCEEDED
         .newException(

@@ -130,6 +130,52 @@ class ModelExpansionTest extends UniTest:
     e.getMessage shouldContain "f -> g_0 -> h -> f -> g_0"
   }
 
+  test("report every model of a cycle that reads one of them with several arguments") {
+    val e = intercept[WvletLangException] {
+      generateSQL("""model f(id: int) = {
+          |  from s`p_${id}`
+          |}
+          |
+          |model k(id: int) = {
+          |  from s`q_${id}`
+          |}
+          |
+          |from f(1)
+          |select as p_0
+          |
+          |from k(0)
+          |select as p_1
+          |
+          |from f(2)
+          |select as q_0
+          |
+          |from f(0)
+          |select as p_2
+          |
+          |from f(0)
+          |""".stripMargin)
+    }
+    e.statusCode shouldBe StatusCode.RECURSIVE_MODEL_REFERENCE
+    e.getMessage shouldContain "detected: f -> k -> f -> f -> f"
+  }
+
+  test("expand a chain of models that are read through a parameter") {
+    val chain = (1 to 60).map(i => s"model m${i} = {\n  from f(m${i - 1})\n}").mkString("\n\n")
+    val sql   = generateSQL(s"""model f(tbl: any) = {
+         |  from tbl
+         |}
+         |
+         |model m0 = {
+         |  from [[7]] as t(x)
+         |}
+         |
+         |${chain}
+         |
+         |from m60
+         |""".stripMargin)
+    sql shouldContain "7"
+  }
+
   test("read a model again with another argument through a computed name") {
     val sql = generateSQL("""model f(id: int) = {
         |  from s`p_${id}`

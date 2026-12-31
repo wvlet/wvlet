@@ -57,8 +57,6 @@ object QueryLimits:
     private case class LateBody(scan: ModelScan, model: Symbol, depth: Int)
     private var lateBodies = List.empty[LateBody]
 
-    def numLateBodies: Int = lateBodies.size
-
     /**
       * Expands models that the body of `model` names only after its parameters are bound, when the
       * context of the model is closed already
@@ -69,20 +67,29 @@ object QueryLimits:
       try body
       finally lateBodies = outer
 
-    /**
-      * Whether the late body of `model` is being expanded with the same arguments. With others, it
-      * may read other models, so it isn't a cycle yet
-      */
-    def isInLateBodyOf(scan: ModelScan, model: Symbol): Boolean = lateBodies.exists(b =>
+    /** With other arguments, the body may read other models, so it isn't a cycle yet */
+    private def isSame(b: LateBody, scan: ModelScan, model: Symbol): Boolean =
       (b.model eq model) && b.scan.modelArgs == scan.modelArgs
-    )
 
-    /** The names of the models being expanded, with those of late bodies in between */
-    def pathWithLateBodies(active: List[String]): List[String] =
+    /**
+      * The names of the models being expanded, if `scan` closes a cycle: from the late body of the
+      * same model and arguments, or all of them when `model` is one of the `active` ones
+      */
+    def cycleTo(scan: ModelScan, model: Symbol, active: List[Symbol]): Option[List[String]] =
       val bodies = lateBodies.reverse
-      val starts = 0 :: bodies.map(_.depth)
-      bodies.zip(starts).flatMap((b, start) => active.slice(start, b.depth) :+ b.scan.name.name) ++
-        active.drop(starts.last)
+      // The models around each late body come before it, unless they are around the previous one too
+      val parts = bodies
+        .zip(0 :: bodies.map(_.depth))
+        .map((b, start) => active.slice(start, b.depth).map(_.name.name) -> b.scan.name.name)
+      val last = active.drop(bodies.lastOption.fold(0)(_.depth)).map(_.name.name)
+      if active.exists(_ eq model) then
+        Some(parts.flatMap((around, name) => around :+ name) ++ last)
+      else
+        bodies.indexWhere(isSame(_, scan, model)) match
+          case -1 =>
+            None
+          case i =>
+            Some(parts(i)._2 :: parts.drop(i + 1).flatMap((around, name) => around :+ name) ++ last)
 
     /**
       * Whether the query is too large with one more copy of the definition. Its first copy doesn't
