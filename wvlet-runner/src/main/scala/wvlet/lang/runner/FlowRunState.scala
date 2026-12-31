@@ -83,6 +83,36 @@ private[runner] case class FlowRunPlan(
       s.state == StageState.Success.stateName && s.table.isDefined && stageNames.contains(s.name)
     )
 
+  private def flowTimeout: String = s"Flow ${flowName} timed out after "
+
+  /** The error of the stages that the `timeout:` of the flow ended */
+  def flowTimeoutMessage(timeoutMillis: Long): String =
+    s"${flowTimeout}${timeoutMillis}ms (run: ${runId})"
+
+  /**
+    * The jumps of stages that succeeded in the last execution of the run being resumed, which ended
+    * before it could jump: it was cancelled, timed out, or its process died. An execution that
+    * ended by itself has jumped already
+    */
+  def openJumps(resumeFrom: Option[FlowRunRecord]): List[String] = resumeFrom
+    .filter(
+      _.stages
+        .exists { s =>
+          s.state == StageState.Cancelled.stateName ||
+          !StageState.fromString(s.state).exists(_.isTerminal) ||
+          s.error.exists(_.contains(flowTimeout))
+        }
+    )
+    .toList
+    .flatMap { record =>
+      val succeeded =
+        reusableStages(resumeFrom)
+          .filter(_.startedAtMillis.exists(_ >= record.startedAtMillis))
+          .map(_.name)
+          .toSet
+      stages.filter(ls => succeeded.contains(ls.name)).flatMap(_.jumpTargets)
+    }
+
 end FlowRunPlan
 
 private[runner] object FlowRunPlan:
@@ -489,7 +519,8 @@ private[runner] object FlowRunState:
         .toMap
     FlowRunState(
       plan,
-      plan.stages.map(ls => ls.name -> reused.getOrElse(ls.name, fresh(ls.name))).toMap
+      plan.stages.map(ls => ls.name -> reused.getOrElse(ls.name, fresh(ls.name))).toMap,
+      jumps = plan.openJumps(resumeFrom)
     )
 
   end start

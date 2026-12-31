@@ -233,4 +233,27 @@ class FlowRunStateTest extends UniTest:
     fail(succeed(run, "b"), "a").jumps shouldBe List("H")
   }
 
+  test("should jump after a resume when the last execution couldn't") {
+    val stages =
+      """  stage a = from [[1]] as t(x) -> G
+      |  stage b = from [[2]] as t(x)""".stripMargin
+    val run                          = succeed(startOf(stages).schedule(110)._1, "a")
+    def jumpsAfter(r: FlowRunRecord) =
+      FlowRunState.start(planOf(stages), resumeFrom = Some(r)).jumps
+    val timeout = StatusCode.OPERATION_TIMED_OUT.newException(run.plan.flowTimeoutMessage(10))
+
+    // Cancelled, timed out, and left behind by a process that died
+    jumpsAfter(run.endOpenStages(StageState.Cancelled).finishedRecord(300)) shouldBe List("G")
+    jumpsAfter(run.failOpenStages(timeout).finishedRecord(300)) shouldBe List("G")
+    jumpsAfter(run.runningRecord(300)) shouldBe List("G")
+    jumpsAfter(run.runningRecord(300).copy(state = FlowRunRecord.STATE_FAILED)) shouldBe List("G")
+
+    // It ended by itself, so it has jumped
+    jumpsAfter(fail(run, "b").finishedRecord(300)) shouldBe Nil
+    // An earlier execution ran `a`, and may have jumped
+    jumpsAfter(
+      run.endOpenStages(StageState.Cancelled).finishedRecord(300).copy(startedAtMillis = 250)
+    ) shouldBe Nil
+  }
+
 end FlowRunStateTest

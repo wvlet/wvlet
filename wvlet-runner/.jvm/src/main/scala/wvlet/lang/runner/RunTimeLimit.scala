@@ -54,6 +54,7 @@ private[runner] class RunTimeLimit(
       // The run has ended, and stops its stages by itself
   }
 
+  /** Stops the time, which the next start sets back to zero */
   override def pause(): Unit = synchronized {
     task.foreach(_.cancel(false))
     task = None

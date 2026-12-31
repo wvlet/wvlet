@@ -403,10 +403,7 @@ class SequentialFlowRunner(
 
     private def endByTimeout(): Unit =
       timedOut = true
-      val message =
-        s"Flow ${plan.flowName} timed out after ${schedule
-            .timeoutMillis
-            .getOrElse(0L)}ms (run: ${plan.runId})"
+      val message = plan.flowTimeoutMessage(schedule.timeoutMillis.getOrElse(0L))
       workEnv.error(message)
       state = state.failOpenStages(StatusCode.OPERATION_TIMED_OUT.newException(message))
 
