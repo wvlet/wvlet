@@ -70,10 +70,7 @@ class EditorState(val state: ConsoleState):
   /** Load the text of query `id` and open the editor */
   def openQuery(id: String): Unit = state
     .conn
-    .rpc
-    .FrontendApi
-    .getQueryDetail(QueryDetailRequest(id))
-    .filter(state.conn.isSameCaller)
+    .forCaller(state.conn.rpc.FrontendApi.getQueryDetail(QueryDetailRequest(id)))
     .map { d =>
       if !hasEdits ||
         dom.window.confirm(s"Replace the editor text with ${id}? Your edits will be lost.")

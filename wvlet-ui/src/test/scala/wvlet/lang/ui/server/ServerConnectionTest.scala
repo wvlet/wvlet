@@ -91,8 +91,9 @@ class ServerConnectionTest extends UniTest:
     renewalWaitMillis(60 * minute, 0) shouldBe 59 * minute
     renewalWaitMillis(60 * minute, 10 * minute) shouldBe 49 * minute
     renewalWaitMillis(minute, 0) shouldBe minute / 2
-    // Reloaded after its end, or a token that is dead on arrival
-    renewalWaitMillis(minute, 5 * minute) shouldBe 5000
+    // Reloaded after its end
+    renewalWaitMillis(minute, 5 * minute) shouldBe 0
+    // Dead on arrival
     renewalWaitMillis(0, 0) shouldBe 5000
     renewalWaitMillis(30L * 24 * 60 * minute, 0) shouldBe ServerConnection.MaxWaitMillis
   }

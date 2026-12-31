@@ -15,6 +15,7 @@ package wvlet.lang.ui.server
 
 import org.scalajs.dom
 import wvlet.uni.dom.DomRenderer
+import wvlet.uni.rx.Rx
 import wvlet.uni.test.UniTest
 
 import scala.concurrent.Future
@@ -73,21 +74,32 @@ class CallerStateTest extends UniTest:
     }
   }
 
-  test("should drop a reply that arrives after another caller has signed in") {
-    withServer("""{"queries":[],"total":0}""") {
-      val conn = ServerConnection()
-      var n    = 0
-      wvlet.uni.rx.Rx.future(after(50)).filter(conn.isSameCaller).map(_ => n += 1).run()
+  test("should drop an answer that arrives after another caller has signed in") {
+    withServer("{}") {
+      val conn                             = ServerConnection()
+      var n                                = 0
+      def call(answer: Future[Unit]): Unit = conn
+        .forCaller(Rx.future(answer))
+        .map(_ => n += 1)
+        .recover { case _: Throwable =>
+          n += 10
+        }
+        .run()
+      def calls(): Unit =
+        call(after(50))
+        call(after(50).map(_ => throw IllegalStateException("refused")))
+
+      calls()
       after(100)
         .flatMap { _ =>
-          n shouldBe 1
-          wvlet.uni.rx.Rx.future(after(50)).filter(conn.isSameCaller).map(_ => n += 1).run()
+          n shouldBe 11
+          calls()
           conn.setToken("another")
           after(100)
         }
         .map { _ =>
           conn.signOut()
-          n shouldBe 1
+          n shouldBe 11
         }
     }
   }

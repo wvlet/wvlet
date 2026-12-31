@@ -89,10 +89,7 @@ class Notebook(conn: ServerConnection):
 
   /** Add a cell with the text of a kept query, e.g. from a Pulse card or a signature */
   def addFromQuery(queryId: String): Unit = conn
-    .rpc
-    .FrontendApi
-    .getQueryDetail(QueryDetailRequest(queryId))
-    .filter(conn.isSameCaller)
+    .forCaller(conn.rpc.FrontendApi.getQueryDetail(QueryDetailRequest(queryId)))
     .map { d =>
       val from = d.summary.sessionId.map(s => s" by ${s}").getOrElse("")
       add(CellKind.Query, d.query, s"from query ${queryId}${from}")
