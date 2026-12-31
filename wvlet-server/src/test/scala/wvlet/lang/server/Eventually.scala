@@ -21,8 +21,11 @@ trait Eventually extends UniTest:
   ): A =
     val deadline = System.nanoTime() + seconds * 1000000000L
     var found    = find
+    // Longer waits check less often, as a check may open a client whose threads outlive it
+    var pause = 10L
     while found.isEmpty && System.nanoTime() < deadline do
-      Thread.sleep(20)
+      Thread.sleep(pause)
+      pause = (pause * 2).min(100L)
       found = find
     found.getOrElse(fail(s"Timed out waiting for ${what}. ${details}".trim))
 
