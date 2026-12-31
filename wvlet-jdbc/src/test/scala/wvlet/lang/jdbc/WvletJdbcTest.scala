@@ -674,6 +674,11 @@ class WvletJdbcTest extends UniTest:
       rs.getInt(1) shouldBe 2
       rs.close()
       s.isClosed shouldBe true
+
+      val noColumns = c.createStatement()
+      noColumns.closeOnCompletion()
+      noColumns.executeQuery("from [[1]] as t(x) save to closed_with_result").close()
+      noColumns.isClosed shouldBe true
     }
   }
 

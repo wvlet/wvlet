@@ -143,12 +143,21 @@ class WvletREPLTest extends UniTest:
       "from \"data/sales.json\"",
       "-- don't\nfrom ",
       "-- it's",
-      "from `it's` "
+      "from `it's` ",
+      "/* don't */ from ",
+      "/* don't",
+      "---\n it's\n---\nfrom ",
+      "select \"\"\"a \" b\"\"\", "
     ).foreach { q =>
       completer.complete(q, q.length).candidates shouldBe Nil
     }
     // A quote inside the string is part of the name
-    Seq("from 'it''s/", "-- don't\nfrom 'it''s/").foreach { q =>
+    Seq(
+      "from 'it''s/",
+      "-- don't\nfrom 'it''s/",
+      "/* don't */ from 'it''s/",
+      "---\n it's\n---\nfrom 'it''s/"
+    ).foreach { q =>
       completer.complete(q, q.length).candidates.map(_.value) shouldBe Seq("it''s/a.csv'")
     }
 

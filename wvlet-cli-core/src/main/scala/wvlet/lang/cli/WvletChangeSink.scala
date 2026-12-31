@@ -51,9 +51,7 @@ object WvletChangeSink:
     if !uri.contains("://") then
       throw StatusCode
         .INVALID_ARGUMENT
-        .newException(
-          s"wvlet changes --sink takes an http(s):// or kafka:// URI: ${uri.takeWhile(_ != '?')}"
-        )
+        .newException("wvlet changes --sink takes an http(s):// or kafka:// URI")
     scheme match
       case "http" | "https" if WvletChangeSinkCompat.canBlock =>
         WebhookChangeSink(uri)

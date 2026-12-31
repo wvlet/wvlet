@@ -6,6 +6,7 @@ import wvlet.uni.cli.Completer
 import wvlet.uni.cli.Completion
 import wvlet.uni.io.IO
 
+import scala.annotation.tailrec
 import scala.util.control.NonFatal
 
 /**
@@ -16,39 +17,56 @@ import scala.util.control.NonFatal
   */
 case class LocalFileCompleter(workEnv: WorkEnv) extends Completer:
 
-  // The position and the character of the quote that is open at the cursor. Quotes in comments and
-  // in backquoted names open nothing
+  // The position and the character of the quote that is open at the cursor. Quotes in comments, in
+  // backquoted names, and in triple-quoted strings open nothing
   private def openQuote(input: String, cursor: Int): Option[(Int, Char)] =
-    val end                       = cursor.min(input.length)
-    var open: Option[(Int, Char)] = None
-    var i                         = 0
-    def next: Char                =
-      if i + 1 < end then
-        input(i + 1)
+    val text = input.take(cursor)
+
+    // The position after `close`, or the end of the text
+    def after(close: String, from: Int): Int =
+      text.indexOf(close, from) match
+        case -1 =>
+          text.length
+        case i =>
+          i + close.length
+
+    // The position after the string that opens at `start`; None when it is still open
+    def endOfString(start: Int): Option[Int] =
+      val quote  = text(start)
+      var i      = start + 1
+      var closed = false
+      while !closed && i < text.length do
+        if (quote == '"' && text(i) == '\\') || (quote == '\'' && text.startsWith("''", i)) then
+          i += 2
+        else
+          closed = text(i) == quote
+          i += 1
+      Option.when(closed)(i)
+
+    @tailrec
+    def scan(i: Int): Option[(Int, Char)] =
+      if i >= text.length then
+        None
+      else if text.startsWith("---", i) then
+        scan(after("---", i + 3))
+      else if text.startsWith("--", i) then
+        scan(after("\n", i))
+      else if text.startsWith("/*", i) then
+        scan(after("*/", i + 2))
+      else if text.startsWith("\"\"\"", i) then
+        scan(after("\"\"\"", i + 3))
+      else if text(i) == '`' then
+        scan(after("`", i + 1))
+      else if text(i) == '\'' || text(i) == '"' then
+        endOfString(i) match
+          case Some(end) =>
+            scan(end)
+          case None =>
+            Some((i, text(i)))
       else
-        '\u0000'
-    while i < end do
-      val c = input(i)
-      open match
-        case Some((_, '"')) if c == '\\' =>
-          i += 1
-        case Some((_, '\'')) if c == '\'' && next == '\'' =>
-          i += 1
-        case Some((_, q)) =>
-          if c == q then
-            open = None
-        case None =>
-          if c == '-' && next == '-' then
-            val newLine = input.indexOf('\n', i)
-            i =
-              if newLine < 0 then
-                end
-              else
-                newLine
-          else if c == '\'' || c == '"' || c == '`' then
-            open = Some((i, c))
-      i += 1
-    open.filter(_._2 != '`')
+        scan(i + 1)
+
+    scan(0)
 
   end openQuote
 
