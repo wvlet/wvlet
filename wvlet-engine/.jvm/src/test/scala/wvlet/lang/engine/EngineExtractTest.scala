@@ -17,10 +17,47 @@ import wvlet.lang.engine.generated.DifferentialRunner
 import wvlet.lang.engine.generated.KnownDifferences
 import wvlet.uni.test.UniTest
 
-/** EXTRACT(EPOCH FROM x), compared with DuckDB */
-class EngineExtractEpochTest extends UniTest:
+/** EXTRACT(field FROM x), compared with DuckDB */
+class EngineExtractTest extends UniTest:
   private val runner          = DifferentialRunner()
   override def afterAll: Unit = runner.close()
+
+  private def results(engine: String, duckdb: String) = runner.results(
+    KnownDifferences.Entry(
+      engine,
+      "",
+      KnownDifferences.Language.Sql,
+      engine,
+      "",
+      "",
+      oracle = Some(duckdb)
+    )
+  )
+
+  private val dates =
+    "(values (date '1993-08-14'), (date '2024-02-29'), (date '2024-03-03'), (date '2024-12-30'), (null)) t(d)"
+
+  test("should read the day of the year and the year of the week, also by Trino's names") {
+    for
+      (field, name) <- Seq(
+        "doy"          -> "doy",
+        "day_of_year"  -> "doy",
+        "yow"          -> "isoyear",
+        "year_of_week" -> "isoyear"
+      )
+      x <- Seq("d", "cast(d as timestamp)", "date '2024-12-30'")
+    do
+      val (d, e) = results(
+        s"select extract(${field} from ${x}) as x from ${dates}",
+        s"select extract(${name} from ${x}) as x from ${dates}"
+      )
+      (field, x, e) shouldBe (field, x, d)
+  }
+
+  test("should name a field that isn't supported") {
+    val q = s"select extract(timezone_hour from cast(d as timestamp)) as x from ${dates}"
+    results(q, q)._2 shouldContain "Unsupported extract field"
+  }
 
   test("should read EXTRACT(EPOCH FROM x) as seconds since 1970, as DuckDB does") {
     Seq(
@@ -37,4 +74,4 @@ class EngineExtractEpochTest extends UniTest:
     }
   }
 
-end EngineExtractEpochTest
+end EngineExtractTest
