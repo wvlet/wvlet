@@ -122,7 +122,12 @@ class RunFile private (
 
   override protected def fetch(offset: Long, length: Int): Array[Byte] =
     if current == null then
-      shared.get.read(offset, length)
+      try
+        shared.get.read(offset, length)
+      catch
+        // Once the folder has the file, the store may merge it and delete the object
+        case NonFatal(_) if isInFolder =>
+          fetchFromFolder(offset, length)
     else
       fetchFromFolder(offset, length)
 
@@ -177,6 +182,9 @@ class SharedRun(val ref: RunRef, checkpoints: CheckpointStore):
 object RunFile:
   val suffix = ".run"
 
+  /** The suffix of the files that a transaction writes, whose entries have no version yet */
+  val txnSuffix = ".txn"
+
   /** The bytes of one request that copies a file from the shared storage */
   private val copiedBytes: Long = 8L << 20
 
@@ -206,7 +214,9 @@ object RunFile:
       dir: IOPath,
       cache: BlockCache,
       maxBytes: Long = defaultMaxBytes,
-      fs: FileSystemBase = FileSystem
+      fs: FileSystemBase = FileSystem,
+      suffix: String = suffix,
+      sync: Boolean = true
   ): Vector[RunFile] =
     val in     = entries.buffered
     var out    = Vector.empty[RunFile]
@@ -224,7 +234,8 @@ object RunFile:
             w.add(in.next())
           w.finish()
           buffer.flush()
-          h.datasync()
+          if sync then
+            h.datasync()
         finally
           h.close()
         // Run names are unique, so an existing one means a bug, not a retry
@@ -233,7 +244,8 @@ object RunFile:
         unused = Some(dir / name)
         out :+= RunFile(dir / name, cache, fs, None)
         unused = None
-      fs.syncDirectory(dir)
+      if sync then
+        fs.syncDirectory(dir)
       out
     catch
       case e: Throwable =>
@@ -271,13 +283,50 @@ end RunFile
   * A run in local files that hold consecutive key ranges. Each LSM state that lists the run holds
   * it ([[retain]], [[release]]). When the last one lets go, the files are closed, and deleted if
   * the run was [[retire]]d.
+  *
+  * The files of a large transaction were written before it had a version. [[commitAt]] gives the
+  * version to all entries.
   */
-final class FileRun(override val files: Vector[RunFile], override val maxVersion: Long)
+final class FileRun(override val files: Vector[RunFile], newestVersion: Long)
     extends Run
+    with Frozen
     with LogSupport:
   private val holders = AtomicInteger(0)
   @volatile
   private var retired = false
+
+  // The version of all entries, for the files of a transaction
+  @volatile
+  private var committedAt = Option.empty[Long]
+
+  override def maxVersion: Long = committedAt.getOrElse(newestVersion)
+
+  /** The version of the large transaction that wrote the files, if one did */
+  def txnVersion: Option[Long] = committedAt
+
+  private[oltp] def commitAt(version: Long): Unit = committedAt = Some(version)
+
+  /** Whether the run has an entry of `key`, also a delete */
+  def hasKey(key: Bytes): Boolean = get(key, Long.MaxValue).nonEmpty
+
+  def hasKeyIn(range: KeyRange): Boolean =
+    range.until.forall(_ > range.from) && scan(range.from, range.until, Long.MaxValue).hasNext
+
+  // The names of the files' objects on shared storage, once a commit uploaded them
+  @volatile
+  private var sharedNames = Vector.empty[String]
+
+  private[oltp] def uploadedAs(names: Vector[String]): Unit = sharedNames = names
+
+  /** The files as a log record names them */
+  def asTxnFiles: Vector[TxnFile] =
+    val shared = sharedNames
+    files
+      .zipWithIndex
+      .map((f, i) => TxnFile(shared.applyOrElse(i, _ => f.name), f.firstKey, f.lastKey))
+
+  private def versioned(it: Iterator[Versioned]): Iterator[Versioned] =
+    committedAt.fold(it)(v => it.map(_.copy(version = v)))
 
   override val size: Long  = files.map(_.size).sum
   override val bytes: Long = files.map(_.bytes).sum
@@ -296,16 +345,23 @@ final class FileRun(override val files: Vector[RunFile], override val maxVersion
 
   override def get(key: Bytes, v: Long): Option[Versioned] =
     val i = fileOf(key)
-    if i < 0 || files(i).lastKey < key then
+    if i < 0 || files(i).lastKey < key || committedAt.exists(_ > v) then
       None
     else
-      files(i).get(key, v)
+      val e = files(i).get(key, v)
+      committedAt.fold(e)(c => e.map(_.copy(version = c)))
 
-  override def scan(from: Bytes, until: Option[Bytes], v: Long): Iterator[Versioned] = files
-    .iterator
-    .drop(fileOf(from).max(0))
-    .takeWhile(f => until.forall(f.firstKey < _))
-    .flatMap(_.scan(from, until, v))
+  override def scan(from: Bytes, until: Option[Bytes], v: Long): Iterator[Versioned] =
+    if committedAt.exists(_ > v) then
+      Iterator.empty
+    else
+      versioned(
+        files
+          .iterator
+          .drop(fileOf(from).max(0))
+          .takeWhile(f => until.forall(f.firstKey < _))
+          .flatMap(_.scan(from, until, v))
+      )
 
   override def readsToScan(from: Bytes, until: Option[Bytes]): Boolean =
     // A merge that leaves no entry makes a run without files
@@ -314,7 +370,7 @@ final class FileRun(override val files: Vector[RunFile], override val maxVersion
       from <= files.last.lastKey && until.forall(f.firstKey < _) && f.readsToScan(from, until)
     }
 
-  override def entries: Iterator[Versioned] = files.iterator.flatMap(_.entries)
+  override def entries: Iterator[Versioned] = versioned(files.iterator.flatMap(_.entries))
 
   private[oltp] def retain(): Unit = holders.incrementAndGet()
 

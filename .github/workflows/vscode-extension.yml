@@ -8,9 +8,10 @@ on:
   workflow_call:
   push:
     # Release tags publish the extension together with the other artifacts (npm, Maven), at the
-    # tag's version; a -rc/-pre suffix publishes a pre-release.
+    # tag's version. A dispatch publishes a pre-release.
     tags:
       - 'v*.*.*'
+      - '!v*-*'
   workflow_dispatch:
     inputs:
       version:
@@ -50,10 +51,12 @@ jobs:
               - 'wvlet-lang/**'
               - 'wvlet-engine/**'
               - 'wvlet-runner/**'
+              - 'wvlet-lstore/**'
               - 'wvlet-stdlib/**'
               - 'sdks/typescript/**'
               - 'build.sbt'
               - 'project/**'
+              - 'SCALA_VERSION'
               - 'package.json'
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'

@@ -55,7 +55,7 @@ class SharedRunsTest extends UniTest:
     // Each read fetches its blocks again
     BlockCache(0),
     maxFileBytes = 200,
-    shared = cs.latest.map(c => (cs, c))
+    shared = Some(cs)
   )
 
   test("should open an empty folder from a checkpoint, before and after its files are copied") {

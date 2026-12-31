@@ -276,33 +276,22 @@ abstract class FlowRunStoreSuite extends UniTest:
 
   test("round-trip stage timings and row counts") {
     withStore { store =>
-      store.save(
-        record("run1", "FlowA", FlowRunRecord.STATE_SUCCESS, 100L).copy(stages =
-          List(
-            StageRunRecord(
-              "src",
-              "success",
-              1,
-              table = Some("t"),
-              startedAtMillis = Some(110L),
-              finishedAtMillis = Some(180L),
-              rows = Some(12345L),
-              version = Some(67L),
-              request = Some("01hzzzzzzzzzzzzzzzzzzzzzzz")
-            ),
-            StageRunRecord("out", "running", 1, startedAtMillis = Some(185L))
-          )
-        )
+      val stages = List(
+        StageRunRecord(
+          "src",
+          "success",
+          1,
+          table = Some("t"),
+          startedAtMillis = Some(110L),
+          finishedAtMillis = Some(180L),
+          rows = Some(12345L),
+          version = Some(67L),
+          request = Some("01hzzzzzzzzzzzzzzzzzzzzzzz")
+        ),
+        StageRunRecord("out", "running", 1, startedAtMillis = Some(185L))
       )
-      val r   = store.get("run1").getOrElse(fail("run1 not found"))
-      val src = r.stages.head
-      src.startedAtMillis shouldBe Some(110L)
-      src.finishedAtMillis shouldBe Some(180L)
-      src.rows shouldBe Some(12345L)
-      val out = r.stages.last
-      out.startedAtMillis shouldBe Some(185L)
-      out.finishedAtMillis shouldBe None
-      out.rows shouldBe None
+      store.save(record("run1", "FlowA", FlowRunRecord.STATE_SUCCESS, 100L).copy(stages = stages))
+      store.get("run1").map(_.stages) shouldBe Some(stages)
     }
   }
 

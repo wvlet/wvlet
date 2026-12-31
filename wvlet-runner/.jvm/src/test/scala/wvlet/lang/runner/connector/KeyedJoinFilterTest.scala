@@ -112,6 +112,8 @@ class KeyedJoinFilterTest extends UniTest:
         override def scan(table: String, bounds: KeyBounds) = counted(t.scan(table, bounds))
         override def get(table: String, key: Seq[Any])      = counted(t.get(table, key).iterator)
           .nextOption()
+        override def hasWrites: Boolean                                = false
+        override def hasWritten(table: String, key: Seq[Any]): Boolean = false
         override def storedKey(table: String, key: Seq[Any]): Seq[Any] = key
         override def lookup(table: String, column: String, value: Any) = counted(
           t.lookup(table, column, value)

@@ -55,7 +55,7 @@ class WvletCompiler(
   private def createCompiler(parseOnly: Boolean = false): Compiler =
     val dbType = compilerOption
       .targetDBType
-      .map(DBType.fromString)
+      .map(DBType.ofTarget)
       .getOrElse(currentProfile.defaultEngine.dbType)
 
     val options = CompilerOptions(

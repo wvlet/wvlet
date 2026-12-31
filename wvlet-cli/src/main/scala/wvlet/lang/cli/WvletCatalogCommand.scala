@@ -185,7 +185,6 @@ class WvletCatalogCommand(opts: WvletCliGlobalOption)
     "Check table declarations against the connected catalog and print reshape migrations on drift"
   )
   def diff(diffOpts: WvletCatalogDiffOption): Unit = handleError {
-    val workEnv = WorkEnv(diffOpts.workFolder)
     // Default to the DuckDB profile: the generic profile carries no catalog, which would leave
     // nothing to diff against, and the wvlet engine is not a catalog-backed SQL connector.
     // Without the DuckDB connector module, this reports how to install it
@@ -195,6 +194,11 @@ class WvletCatalogCommand(opts: WvletCliGlobalOption)
       diffOpts.schema,
       default = Profile.defaultDuckDBProfile
     )
+    diff(profile, diffOpts)
+  }
+
+  private[cli] def diff(profile: Profile, diffOpts: WvletCatalogDiffOption): Unit =
+    val workEnv    = WorkEnv(diffOpts.workFolder)
     val engine     = profile.defaultEngine
     val schemaName = diffOpts.schema.orElse(engine.schema).getOrElse("main")
 
@@ -263,6 +267,7 @@ class WvletCatalogCommand(opts: WvletCliGlobalOption)
           )
       end if
     }
-  }
+
+  end diff
 
 end WvletCatalogCommand

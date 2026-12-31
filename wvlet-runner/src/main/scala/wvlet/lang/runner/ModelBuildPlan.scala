@@ -318,7 +318,7 @@ case class ModelBuildPlan(
             action.map(m.name -> _)
           }
           .toMap
-      finally sessions.values.foreach(_.close())
+      finally CloseAll(sessions.values.toSeq*)
       end try
     end if
 
@@ -810,7 +810,7 @@ object ModelBuildPlan extends LogSupport:
             throw StatusCode
               .INVALID_ARGUMENT
               .newException("Specify either -t (--target) or --profile")
-          Profile.defaultProfileFor(DBType.fromString(target)).withEngineOverrides(catalog, schema)
+          Profile.defaultProfileFor(DBType.ofTarget(target)).withEngineOverrides(catalog, schema)
         case None =>
           Profile.getProfile(profile, catalog, schema, default = Profile.defaultWvletProfile)
     withBuildStorage(resolved, workFolder)

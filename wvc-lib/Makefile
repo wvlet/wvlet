@@ -60,12 +60,6 @@ c: $(TARGET)/test-c
 $(TARGET)/test-c: src/test/c/test.c $(LIB_SHARED) | $(TARGET)
 	gcc $(LINKER_OPTS) $< $(LIBS) -o $@
 
-c-json: $(TARGET)/test-c-json
-	$(RUN_OPTS) $<
-
-$(TARGET)/test-c-json: src/test/c/test_json.c $(LIB_SHARED) | $(TARGET)
-	gcc $(LINKER_OPTS) $< $(LIBS) -o $@
-
 # Engine API tests; they read ../spec/tpch/data
 c-engine: $(TARGET)/test-c-engine
 	$(RUN_OPTS) $<

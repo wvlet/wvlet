@@ -20,6 +20,7 @@ import wvlet.uni.io.FileSystemBase
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.OpenMode
 import wvlet.uni.io.OpenOptions
+import wvlet.uni.io.WriteOptions
 import wvlet.uni.log.LogSupport
 
 /**
@@ -142,6 +143,8 @@ class SegmentCommitLog(
     if closed then
       throw StatusCode.UNEXPECTED_STATE.newException(s"The commit log at ${dir} is closed")
     if records.nonEmpty then
+      if !filesAllowed && records.exists(_.isLarge) then
+        allowFiles()
       val bytes = TxnRecordCodec.encode(records)
       if segments.isEmpty || handle == null || segments.last.end >= segmentBytes then
         val path  = dir / segmentName(records.head.version)
@@ -207,6 +210,18 @@ class SegmentCommitLog(
     else
       super.readFrom(version, until)
 
+  override def takesFiles: Boolean = true
+
+  private var filesAllowed = false
+
+  /** Makes builds that don't know records with files refuse the log from now on */
+  private def allowFiles(): Unit =
+    val path = dir / filesMarker
+    if !fs.exists(path) then
+      fs.writeBytes(path, Array.emptyByteArray, WriteOptions.default.withSync(true))
+    fs.syncDirectory(dir)
+    filesAllowed = true
+
   override def lastVersion: Long = synchronized(last)
 
   override def truncateBefore(version: Long): Unit = synchronized {
@@ -257,6 +272,13 @@ end SegmentCommitLog
 object SegmentCommitLog:
   private val suffix = ".log"
 
+  /**
+    * A file that says that the log may have records with files. Builds that don't know them would
+    * cut such a record as a torn tail. They take this name for a segment's, and fail to open the
+    * log because it isn't a version, before they change anything
+    */
+  private[oltp] val filesMarker = s"files${suffix}"
+
   /** A segment file, its first version, and the end of its records */
   private case class Segment(first: Long, path: IOPath, end: Long)
 
@@ -289,7 +311,7 @@ object SegmentCommitLog:
 
   private def listSegments(fs: FileSystemBase, dir: IOPath): Vector[(Long, IOPath)] = fs
     .list(dir)
-    .filter(_.fileName.endsWith(suffix))
+    .filter(p => p.fileName.endsWith(suffix) && p.fileName != filesMarker)
     .map { p =>
       val first = p
         .fileName

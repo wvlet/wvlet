@@ -80,4 +80,3 @@ export interface WvletJSType {
 }
 
 export const WvletJS: WvletJSType;
-export const log: any;

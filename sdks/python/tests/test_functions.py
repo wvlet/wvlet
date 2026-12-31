@@ -15,6 +15,7 @@
 """User-defined functions registered on a connection."""
 
 import datetime
+import math
 import os
 
 import pytest
@@ -79,6 +80,7 @@ def test_values_of_each_type(conn):
     assert seen == [(datetime.date(2026, 12, 12), datetime.datetime(2026, 12, 12, 10, 30),
                      1.5, True)]
     assert r.rows[0][:2] == ("ok", "2027-01-01")
+    assert math.isnan(r.rows[0][2])
 
 
 def test_decorated_function(conn):

@@ -21,6 +21,8 @@ Compile a Wvlet query to SQL.
   - `"hive"` - Hive SQL dialect
   - `None` - Use default SQL dialect
 
+  An unknown name raises `CompilationError`.
+
 **Returns:**
 - str: The compiled SQL query string
 

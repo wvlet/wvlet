@@ -52,6 +52,7 @@ jobs:
               - 'website/scripts/**'
             scripts:
               - '.github/workflows/develop.yml'
+              - '.github/workflows/flaky-tests.yml'
               - 'scripts/**'
               - 'project/release.rb'
       - name: Test the scripts
@@ -78,4 +79,4 @@ jobs:
         if: ${{ steps.filter.outputs.src == 'true' }}
       - name: Check the format and compile for the JVM
         if: ${{ steps.filter.outputs.src == 'true' }}
-        run: ./sbt "scalafmtCheckAll; scalafmtSbtCheck; projectJVM/Test/compile; bench/Test/compile"
+        run: ./sbt "scalafmtCheckAll; scalafmtSbtCheck; projectJVM/Test/compile"

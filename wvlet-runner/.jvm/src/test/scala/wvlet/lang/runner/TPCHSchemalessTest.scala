@@ -68,7 +68,7 @@ class TPCHSchemalessTest extends UniTest:
   private val units = compiler.localCompilationUnits
 
   test("cover every TPC-H query") {
-    units.size shouldBe queryFiles.size
+    units.size shouldBe 22
   }
 
   for unit <- units do

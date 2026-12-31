@@ -47,6 +47,19 @@ class EngineGuardedErrorsTest extends UniTest:
     )
   }
 
+  test("an aggregate of a CASE evaluates the value only on the rows that take it") {
+    val text = "(values ('num', '1.5'), ('txt', 'abc'), ('num', '2')) t(kind, v)"
+    val d    = "(values (6::bigint, 2::bigint), (1::bigint, 0::bigint)) t(a, b)"
+    check(
+      s"select sum(case when b <> 0 then a + ${big} end)::varchar as x from ${t}",
+      s"select sum(case when kind = 'num' then cast(v as double) end) as x from ${text}",
+      s"select kind, max(case when kind = 'num' then cast(v as double) end) as x from ${text} group by kind order by kind",
+      s"select sum(case when b <> 0 then a // b end)::varchar as x from ${d}",
+      // Shared by two aggregates
+      s"select min(case when b <> 0 then a // b end) as x, max(case when b <> 0 then a // b end) as y from ${d}"
+    )
+  }
+
   test("AND and OR evaluate the right side only where the left doesn't decide") {
     check(
       s"select a from ${t} where b <> 0 and a + ${big} > 0",
@@ -86,6 +99,7 @@ class EngineGuardedErrorsTest extends UniTest:
       s"select case when b = 0 then a + ${big} else 0 end as x from ${t}",
       s"select case when b = 0 then 0 when a < 0 then a else a + ${big} end as x from (values (1::bigint, 1)) t(a, b)",
       s"select coalesce(nullif(b, 0), a + ${big}) as x from ${t}",
+      s"select max(case when b = 0 then a + ${big} end) as x from ${t}",
       // DuckDB folds `a + c > 0` into `a > -c`, so the guarded part reads the sum as text
       s"select b = 0 and (a + ${big})::varchar <> '' as x from ${t}",
       s"select b <> 0 or (a + ${big})::varchar <> '' as x from ${t}"

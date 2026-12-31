@@ -15,8 +15,8 @@ Baseline for the GPU executor plan in [`plans/2026-11-24-gpu-engine-executor.md`
 - Data: `gen_tpch.py` runs DuckDB's `dbgen` once and writes `~/wvlet-gpu-bench/tpch-sf<SF>/<table>.parquet`.
 - `bench_duckdb.py` runs each mode in its own process: `cpu` with `SIRIUS_DISABLE=1`, `sirius` with `LOAD sirius` and [`sirius.yaml`](sirius.yaml).
 - Timing covers `execute()` only, as in Sirius's own benchmark. The first iteration is cold; the report shows it and the best hot iteration.
-- After the timed runs, each query runs once more with `enable_duckdb_fallback = false`. The `on GPU` column shows whether the whole query ran on the GPU.
-- `match` compares order-insensitive result digests (floats rounded to 4 places) between CPU and GPU.
+- After the timed runs, each query runs once more with `enable_duckdb_fallback = false`. A `*` after a time in the report means that the query fell back to the CPU.
+- A `!` after a time means that the result differs from the CPU's, by order-insensitive digests (floats rounded to 4 places).
 - Output: `~/wvlet-gpu-bench/results/sf<SF>-<timestamp>/report.md`, plus the per-run CSVs and logs.
 
 ## Results: SF10 on one DGX Spark (2026-11-24)

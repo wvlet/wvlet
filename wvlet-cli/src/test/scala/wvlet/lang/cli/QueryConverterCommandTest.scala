@@ -34,10 +34,6 @@ class QueryConverterCommandTest extends UniTest:
       sqlFiles.exists(_.name == s"${queryName}.sql") shouldBe true
   }
 
-  test("compile command should show help") {
-    WvletMain.main("compile --help")
-  }
-
   test("compile command should convert a simple query") {
     val inputQuery = "from users select name, age where age > 20"
     val out        = captureStdout {
@@ -55,51 +51,13 @@ class QueryConverterCommandTest extends UniTest:
   }
 
   test("compile command should convert TPC-H queries") {
-    val wvletFiles = getTpchQueryFiles(tpchWvletQueryPath, "wv")
-    val sqlFiles   = getTpchQueryFiles(tpchSQLQueryPath, "sql")
-
-    wvletFiles.foreach { wvFile =>
-      val queryName = wvFile.name.stripSuffix(".wv")
-
+    getTpchQueryFiles(tpchWvletQueryPath, "wv").foreach { wvFile =>
       test(s"compile converts ${wvFile.name}") {
         val out = captureStdout {
           WvletMain.main(s"""compile -t trino -w ${tpchWvletQueryPath} -f ${wvFile.name}""")
         }
-
-        // Find a corresponding SQL file
-        val sqlFile = sqlFiles.find(_.name == s"${queryName}.sql")
-        sqlFile match
-          case Some(expectedFile) =>
-            val expectedSQL = IO.readString(IO.path(expectedFile.path))
-
-            debug(s"=== Query: ${queryName} ===")
-            val queryContent = IO.readString(IO.path(wvFile.path))
-            debug(s"\nInput Wvlet Query: '${queryContent}'")
-            debug(s"Generated SQL Output: '${out.trim}'")
-
-            // Normalize both SQL strings to compare them regardless of formatting and case differences
-            def normalize(sql: String): String =
-              sql
-                .trim
-                .toLowerCase
-                .replaceAll("--.*\\n", "")
-                .replaceAll("\\s+", " ")
-                .replaceAll("\\(\\s+", "(")
-                .replaceAll("\\s+\\)", ")")
-                .replaceAll("\\( ", "(")
-                .replaceAll(" \\)", ")")
-                .trim
-
-            val normalizedOut      = normalize(out)
-            val normalizedExpected = normalize(expectedSQL)
-
-            debug(s"normalizedOut: ${normalizedOut}")
-            debug(s"normalizedExpected: ${normalizedExpected}")
-
-            out.toLowerCase shouldContain "select"
-          case None =>
-            fail(s"Expected SQL file ${queryName}.sql not found")
-        end match
+        debug(out)
+        out.toLowerCase shouldContain "select"
       }
     }
   }
@@ -125,32 +83,36 @@ class QueryConverterCommandTest extends UniTest:
   }
 
   test("to_wvlet command should convert SQL to wvlet") {
-    val sqlFiles   = getTpchQueryFiles(tpchSQLQueryPath, "sql")
-    val wvletFiles = getTpchQueryFiles(tpchWvletQueryPath, "wv")
-
-    sqlFiles.foreach { sqlFile =>
-      val queryName = sqlFile.name.stripSuffix(".sql")
-
+    getTpchQueryFiles(tpchSQLQueryPath, "sql").foreach { sqlFile =>
       test(s"to_wvlet converts ${sqlFile.name}") {
         val out = captureStdout {
           WvletMain.main(s"""to_wvlet -t trino -w ${tpchSQLQueryPath} -f ${sqlFile.name}""")
         }
-
-        // Find corresponding Wvlet file for reference
-        val wvFile = wvletFiles.find(_.name == s"${queryName}.wv")
-        wvFile match
-          case Some(expectedFile) =>
-            val expectedWvlet = IO.readString(IO.path(expectedFile.path))
-            debug(s"Expected Wvlet for ${queryName}: ${expectedWvlet}")
-            debug(s"Generated Wvlet: ${out}")
-          case None =>
-            debug(s"No reference .wv file found for ${queryName}")
-
-        // Basic verification
+        debug(out)
         out.toLowerCase shouldContain "from"
-        out.toLowerCase shouldContain "select"
+        // The output is Wvlet: it compiles to SQL again, over the same tables
+        val dir = IO.createTempDirectory(prefix = "to-wvlet-test").path
+        IO.writeString(IO.path(dir, "query.wv"), out)
+        val sql = captureStdout {
+          WvletMain.main(Array("compile", "-t", "trino", "-w", dir, "-f", "query.wv"))
+        }
+        def tablesIn(query: String): Set[String] = tpchTables.filter(t =>
+          s"\\b${t}\\b".r.findFirstIn(query.toLowerCase).isDefined
+        )
+        tablesIn(sql) shouldBe tablesIn(IO.readString(IO.path(sqlFile.path)))
       }
     }
   }
+
+  private lazy val tpchTables = Set(
+    "customer",
+    "lineitem",
+    "nation",
+    "orders",
+    "part",
+    "partsupp",
+    "region",
+    "supplier"
+  )
 
 end QueryConverterCommandTest

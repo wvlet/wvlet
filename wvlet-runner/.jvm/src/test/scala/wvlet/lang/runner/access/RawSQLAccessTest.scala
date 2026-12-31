@@ -124,16 +124,17 @@ class RawSQLAccessTest extends UniTest:
   test("should not read a table through raw SQL that the user may not send") {
     withRunner { run =>
       run(alice, "from acl_orders") shouldBe Seq(Seq("mine"))
+      intercept[WvletLangException](run(alice, s"from acl_orders select zz\"${hidden}\" as m"))
+        .statusCode shouldBe StatusCode.SYNTAX_ERROR
       for q <- Seq(
           s"from acl_orders select sql\"${hidden}\" as m",
-          s"from acl_orders select zz\"${hidden}\" as m",
           "from json\"(select * from acl_hidden)\"",
           s"def leak: string = sql\"${hidden}\"\nfrom acl_orders select leak as m",
           s"type string = {\n  def trim: string = sql\"${hidden}\"\n}\nfrom acl_orders select v.trim as m"
         )
       do
-        val code = intercept[WvletLangException](run(alice, q)).statusCode
-        (code == StatusCode.PERMISSION_DENIED || code == StatusCode.SYNTAX_ERROR) shouldBe true
+        intercept[WvletLangException](run(alice, q)).statusCode shouldBe
+          StatusCode.PERMISSION_DENIED
       run(
         Principal.admin,
         s"def leak: string = sql\"${hidden}\"\nfrom acl_orders select leak as m"

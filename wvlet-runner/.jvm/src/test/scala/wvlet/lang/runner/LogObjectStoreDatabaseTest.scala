@@ -56,7 +56,8 @@ class LogObjectStoreDatabaseTest extends UniTest:
   private def ids(e: WvletEmbed, q: String): Seq[Any] = e.query(q).rows.map(_.head)
 
   test("create, write, read, and reopen a database on S3") {
-    val db = s"s3://wvlet-test/${newPrefix()}"
+    val db     = s"s3://wvlet-test/${newPrefix()}"
+    val before = s3.keys.toSet
     withEmbed { e =>
       e.query(s"create database '${db}' as prod")
       e.query("from [[3, 'c']] as t(id, name)\nsave to prod.main.events")
@@ -67,7 +68,8 @@ class LogObjectStoreDatabaseTest extends UniTest:
       e.query("from prod.main.events\nwhere id = 2\ndelete")
       ids(e, "from prod.main.events\nselect id\norder by id") shouldBe Seq(1L, 3L)
     }
-    // Everything is under the database's prefix, and nothing is written locally
+    // Everything is under the database's prefix
+    (s3.keys.toSet -- before).filterNot(_.startsWith(s"${db}/")) shouldBe Set.empty
     val keys = s3.keys.filter(_.startsWith(s"${db}/"))
     keys shouldContain s"${db}/${LogProtocol.path(1)}"
     keys.exists(_.startsWith(s"${db}/log/")) shouldBe true
@@ -101,6 +103,12 @@ class LogObjectStoreDatabaseTest extends UniTest:
       // The manifest names the data files by their S3 URIs
       val files = exportedFiles(text("iceberg/events/export.json"))
       files.size shouldBe 3
+      val n        = text("iceberg/events/metadata/version-hint.text").trim
+      val manifest = String(
+        s3.get(ObjectUri.parse(s"${db}/iceberg/events/metadata/${n}-m0.avro")),
+        "ISO-8859-1"
+      )
+      files.foreach(f => manifest shouldContain s"${db}/${f}")
       // Expiry keeps the exported files; a dropped export releases them
       e.query("from [[9, 'z']] as t(id, name)\nsave to prod.main.events")
       e.query("call prod.drop_iceberg_export('events')")

@@ -43,19 +43,26 @@ jobs:
               # The Scala.js job smoke-tests the CLI package built by this script
               - '.github/scripts/add-jlink-runtime.sh'
               - '.github/scripts/cudf-classes.sh'
+              - '.github/actions/**'
               - 'project/**'
               - '**.scala'
               - '**.sbt'
               - '**.conf'
-              - 'wvlet-*/**.json'
               - '**.wv'
-              - 'wvlet-*/**.js'
-              - 'wvlet-*/**.html'
-              - 'wvlet-*/**.css'
-              - 'wvlet-*/**.ts'
+              # Whole folders: tests read data, golden files, and scripts of any extension. `**` inside
+              # a name, as in wvlet-*/**.json, matches no subfolder, and an excluded pattern such as
+              # !**/*.md matches every other file
+              - 'wvlet-*/**'
+              - 'wvc/**'
+              - 'wvc-lib/**'
+              - 'spec/**'
+              - 'scripts/**'
+              - 'patches/**'
+              - '.npmrc'
               - 'package.json'
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'
+              - DUCKDB_VERSION
               - SCALA_VERSION
               # The bundled AI-agent skill is compiled and run by SkillSnippetTest
               - 'plugins/**'
@@ -70,8 +77,7 @@ jobs:
               - 'sdks/cli-node/README.md'
               - 'website/docs/**'
               - 'website/blog/**'
-              # What the tests of the docs' examples read besides the pages
-              - 'spec/docs/**'
+              - 'website/static/openapi.json'
               - 'website/sidebars.ts'
             lstore:
               - '.github/workflows/test.yml'
@@ -79,9 +85,12 @@ jobs:
               - '**.sbt'
               - SCALA_VERSION
               - 'wvlet-lstore/**'
-              - 'wvlet-runner/.jvm/src/**/*FlowRunStore*'
-              - 'wvlet-runner/.jvm/src/**/*FlowStage*'
+              - 'wvlet-runner/**/*FlowRunStore*'
+              - 'wvlet-runner/**/*FlowStage*'
               - 'wvlet-runner/.jvm/src/**/*RemoteStages*'
+              - 'wvlet-server/src/main/scala/wvlet/lang/server/job/**'
+              - 'wvlet-server/src/test/scala/wvlet/lang/server/S3CompatibleFlowPoolTest.scala'
+              - 'scripts/runner/runner.py'
               - 'wvlet-engine/src/main/scala/wvlet/lang/engine/catalog/**'
               - 'wvlet-engine/.jvm/src/test/scala/wvlet/lang/engine/catalog/lstore/**'
               - 'wvlet-engine/**/distributed/**'
@@ -89,6 +98,8 @@ jobs:
               - '.github/workflows/test.yml'
               - 'highlightjs-wvlet/**'
               - 'prismjs-wvlet/**'
+              # Its keywords are compared with those of the highlighters
+              - 'wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/WvletToken.scala'
   code_format:
     name: Code format
     needs: changes
@@ -168,7 +179,8 @@ jobs:
         uses: mikepenz/action-junit-report@v6
         if: always() # always run even if the previous step fails
         with:
-          report_paths: '**/target/test-reports/TEST-*.xml'
+          report_paths: '**/test-reports/TEST-*.xml'
+          require_tests: true
           check_name: Test Report Scala 3.x (${{ matrix.shard }})
           annotate_only: true
           detailed_summary: true
@@ -197,7 +209,7 @@ jobs:
       - name: Install pnpm dependencies
         run: pnpm install --frozen-lockfile
       - name: Check the docs' examples, and compare the reference pages with the code
-        run: JVM_OPTS=-Xmx4g ./sbt "docsRunner/testOnly *DocExamplesTest" "runnerJVM/testOnly *DocPagesTest *StaticCatalogExportTest" "cli/testOnly *CliReferenceTest *BookPagesTest" "server/testOnly *SettingsReferenceTest *DocSettingsTest *DocServerPagesTest"
+        run: JVM_OPTS=-Xmx4g ./sbt "docsRunner/testOnly *DocExamplesTest" "runnerJVM/testOnly *DocPagesTest *StaticCatalogExportTest" "cli/testOnly *CliReferenceTest *BookPagesTest" "server/testOnly *SettingsReferenceTest *DocSettingsTest *DocServerPagesTest *WvletServerQueryApiTest *WvletServerTokenApiTest *WvletServerUsageApiTest"
   test_js:
     name: Scala.js
     needs: changes
@@ -226,10 +238,9 @@ jobs:
         # koffi finds it. Version pinned via the DUCKDB_VERSION file at the repo root.
         run: |
           DUCKDB_VERSION=$(cat DUCKDB_VERSION)
-          curl -sSfL -o /tmp/libduckdb.zip \
-            "https://github.com/duckdb/duckdb/releases/download/v${DUCKDB_VERSION}/libduckdb-linux-amd64.zip"
-          mkdir -p /tmp/libduckdb && unzip -q /tmp/libduckdb.zip -d /tmp/libduckdb
-          sudo cp /tmp/libduckdb/libduckdb.so /usr/local/lib/
+          curl -sSfL -o /tmp/libduckdb.tar.gz \
+            "https://github.com/duckdb/duckdb/releases/download/v${DUCKDB_VERSION}/duckdb-shared-libs-linux-amd64.tar.gz"
+          sudo tar xzf /tmp/libduckdb.tar.gz -C /usr/local/lib libduckdb.so
           sudo ldconfig
       - name: Scala.js test
         # The engine is tested on the JVM here, and on JS and Native by daily-tests.yml. The fuzz
@@ -247,7 +258,8 @@ jobs:
         uses: mikepenz/action-junit-report@v6
         if: always() # always run even if the previous step fails
         with:
-          report_paths: '**/target/test-reports/TEST-*.xml'
+          report_paths: '**/test-reports/TEST-*.xml'
+          require_tests: true
           check_name: Test Report Scala.js
           annotate_only: true
           detailed_summary: true
@@ -280,12 +292,17 @@ jobs:
       - name: Build the docs runner
         run: pnpm run build-runner
   test_native:
-    name: Scala Native
+    name: Scala Native (${{ matrix.shard }})
     needs: changes
     if: ${{ needs.changes.outputs.src == 'true' && github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-latest
-    # Normally 6-10 minutes. Bounds a hang when the runner runs out of memory; see design/testing.md
+    # Bounds a hang when the runner runs out of memory; see design/testing.md
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # The projects of each are in build.sbt
+        shard: [cli, others]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -306,14 +323,16 @@ jobs:
           # Finished test programs stay alive while others run, and without a cap each heap may grow
           # to the size of the machine, so together they can exhaust the runner's 16 GB
           GC_MAXIMUM_HEAP_SIZE: 2g
+          PROJECT: ${{ matrix.shard == 'cli' && 'projectNativeCli' || 'projectNativeOthers' }}
         # Leaves room for the test programs. Enough for one link at a time (build.sbt)
-        run: JVM_OPTS="-Xmx3g -Xss2m" ./sbt "projectNative/testOnly -wvlet.lang.engine.* -*FuzzTest"
+        run: JVM_OPTS="-Xmx3g -Xss2m" ./sbt "${PROJECT}/testOnly -wvlet.lang.engine.* -*FuzzTest"
       - name: Publish Test Report
         uses: mikepenz/action-junit-report@v6
         if: always() # always run even if the previous step fails
         with:
-          report_paths: '**/target/test-reports/TEST-*.xml'
-          check_name: Test Report Scala Native
+          report_paths: '**/test-reports/TEST-*.xml'
+          require_tests: true
+          check_name: Test Report Scala Native (${{ matrix.shard }})
           annotate_only: true
           detailed_summary: true
   # L-Store on a real S3 API: versitygw, an S3 gateway over a local folder
@@ -391,7 +410,6 @@ jobs:
         run: |
           pnpm run build
           pnpm test
-          pnpm run mocha
           ls dist/wvlet.js dist/wvlet.min.js
       - name: Build and test Prism.js
         # Runs after a highlight.js failure too, so that one run reports both

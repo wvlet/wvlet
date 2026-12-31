@@ -35,10 +35,10 @@ object KeyedWrites:
       txn: KeyedTransaction,
       table: KeyedTable,
       names: Seq[String],
-      rows: Seq[IndexedSeq[Any]],
+      rows: IterableOnce[IndexedSeq[Any]],
       columns: Seq[String],
       keys: Seq[String]
-  ): Int =
+  ): Long =
     val target = table.columns.map(_._1)
     if keys.nonEmpty && !sameColumns(keys, table.key) then
       throw StatusCode
@@ -86,32 +86,41 @@ object KeyedWrites:
           .newException(s"The appended rows have no value for key column ${target(i)}")
       )
     val partial = sourceOf.contains(-1)
-    val seen    = scala.collection.mutable.Set.empty[Seq[Any]]
-    rows.foreach { r =>
-      val row =
-        Array.tabulate[Any](target.size) { i =>
-          if sourceOf(i) < 0 then
-            null
-          else
-            r(sourceOf(i))
-        }
-      val key = keyIdx.map(row(_))
-      if keys.isEmpty then
-        if txn.get(table.name, key).isDefined then
-          throw duplicateKey(table, key)
-      else if !seen.add(txn.storedKey(table.name, key)) then
-        throw StatusCode
-          .INVALID_ARGUMENT
-          .newException(
-            s"Several incoming rows match one row of ${table.name} on key (${key.mkString(", ")})"
+    // The keys of this statement. The transaction knows them itself if it has no others, and keeps
+    // those of a large load in files
+    val seen  = Option.when(txn.hasWrites)(scala.collection.mutable.Set.empty[Seq[Any]])
+    var count = 0L
+    rows
+      .iterator
+      .foreach { r =>
+        val row =
+          Array.tabulate[Any](target.size) { i =>
+            if sourceOf(i) < 0 then
+              null
+            else
+              r(sourceOf(i))
+          }
+        val key = keyIdx.map(row(_))
+        if keys.isEmpty then
+          if txn.get(table.name, key).isDefined then
+            throw duplicateKey(table, key)
+        else if seen.fold(txn.hasWritten(table.name, key))(s =>
+            !s.add(txn.storedKey(table.name, key))
           )
-      else if partial then
-        txn
-          .get(table.name, key)
-          .foreach(old => sourceOf.indices.filter(sourceOf(_) < 0).foreach(i => row(i) = old(i)))
-      txn.put(table.name, row)
-    }
-    rows.size
+        then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"Several incoming rows match one row of ${table.name} on key (${key.mkString(", ")})"
+            )
+        else if partial then
+          txn
+            .get(table.name, key)
+            .foreach(old => sourceOf.indices.filter(sourceOf(_) < 0).foreach(i => row(i) = old(i)))
+        txn.put(table.name, row)
+        count += 1
+      }
+    count
 
   end append
 
@@ -239,12 +248,18 @@ object KeyedWrites:
       txn: KeyedTransaction,
       table: KeyedTable,
       names: Seq[String],
-      rows: Seq[IndexedSeq[Any]]
-  ): Int =
+      rows: IterableOnce[IndexedSeq[Any]]
+  ): Long =
     val oldOf = columnsOf(table, names)
     val keyOf = table.key.map(k => oldOf(indexOf(table.columns.map(_._1), k)))
-    rows.foreach(r => txn.delete(table.name, keyOf.map(r(_))))
-    rows.size
+    var count = 0L
+    rows
+      .iterator
+      .foreach { r =>
+        txn.delete(table.name, keyOf.map(r(_)))
+        count += 1
+      }
+    count
 
   // The index in `names` of each column of the table
   private def columnsOf(table: KeyedTable, names: Seq[String]): IndexedSeq[Int] =

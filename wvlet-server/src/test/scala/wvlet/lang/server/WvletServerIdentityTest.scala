@@ -61,6 +61,16 @@ class WvletServerIdentityTest extends WvletDITest:
       info.status
     }
 
+  /** Wait until the query runs, failing if it ended before */
+  private def awaitRunning(key: String, queryId: String): Unit =
+    withRpc(Some(key)) { rpc =>
+      var status = rpc.FrontendApi.getQueryInfo(QueryInfoRequest(queryId, "0")).status
+      while status != QueryStatus.RUNNING && !status.isFinished do
+        Thread.sleep(5)
+        status = rpc.FrontendApi.getQueryInfo(QueryInfoRequest(queryId, "0")).status
+      status shouldBe QueryStatus.RUNNING
+    }
+
   test("run queries as the user of the API key") {
     val id = submit(aliceKey)
     awaitStatus(aliceKey, id) shouldBe QueryStatus.FINISHED
@@ -92,15 +102,25 @@ class WvletServerIdentityTest extends WvletDITest:
     }
     awaitStatus(carolKey, id) shouldBe QueryStatus.FINISHED
 
-    // Runs for minutes unless it is cancelled
-    val long = submit(
-      aliceKey,
-      """from unnest(range(0, 200000)) as a(i)
-        |join unnest(range(0, 200000)) as b(j) on i % 1000 < j % 999
-        |agg _.count as n""".stripMargin
-    )
+    val long = submit(aliceKey, longQuery)
+    awaitRunning(aliceKey, long)
     withRpc(Some(carolKey))(_.FrontendApi.cancelQuery(QueryCancelRequest(long)))
     awaitStatus(aliceKey, long) shouldBe QueryStatus.CANCELED
+  }
+
+  test("keep a query that was refused as failed when it is cancelled later") {
+    // Org globex has no usage on the connection, which range() needs
+    val id = submit(daveKey, longQuery)
+    awaitStatus(daveKey, id) shouldBe QueryStatus.FAILED
+    withRpc(Some(daveKey)) { rpc =>
+      rpc.FrontendApi.cancelQuery(QueryCancelRequest(id)).status shouldBe QueryStatus.FAILED
+      rpc
+        .FrontendApi
+        .getQueryDetail(QueryDetailRequest(id))
+        .errors
+        .map(_.message)
+        .mkString shouldContain "no usage privilege on connection"
+    }
   }
 
   test("keep the admin principal's queries from a user named admin") {
@@ -203,6 +223,12 @@ class WvletServerIdentityTest extends WvletDITest:
 end WvletServerIdentityTest
 
 object WvletServerIdentityTest:
+  // Runs for minutes unless it is cancelled
+  private val longQuery =
+    """from unnest(range(0, 200000)) as a(i)
+      |join unnest(range(0, 200000)) as b(j) on i % 1000 < j % 999
+      |agg _.count as n""".stripMargin
+
   val aliceKey = "alice-key-0123456789"
   val bobKey   = "bob-key-0123456789"
   val carolKey = "carol-key-0123456789"
@@ -238,7 +264,8 @@ object WvletServerIdentityTest:
     "access.json",
     """{"orgAdmins": {"acme": ["carol@example.com"]}, "grants": [
       {"privilege": "run_job", "on": "org acme", "to": "org acme"},
-      {"privilege": "run_job", "on": "org globex", "to": "org globex"}
+      {"privilege": "run_job", "on": "org globex", "to": "org globex"},
+      {"privilege": "usage", "on": "connection wvlet", "to": "org acme"}
     ]}"""
   )
 

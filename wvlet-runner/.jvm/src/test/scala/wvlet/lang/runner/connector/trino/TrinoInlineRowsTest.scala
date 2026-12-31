@@ -49,8 +49,8 @@ class TrinoInlineRowsTest extends WvletDITest:
     DataType.BooleanType
   )
 
-  private def read(sql: String): List[List[Option[String]]] =
-    val names = (1 to types.size).map(i => s"c${i}")
+  private def read(sql: String, columns: Int = types.size): List[List[Option[String]]] =
+    val names = (1 to columns).map(i => s"c${i}")
     val trino = dep[TrinoConnector].asSqlConnector
     trino
       .execute(
@@ -91,6 +91,33 @@ class TrinoInlineRowsTest extends WvletDITest:
       )
     // A typed empty relation has no rows
     read(FederationShipping.render(DBType.Trino, types, Nil).get) shouldBe Nil
+  }
+
+  test("should round-trip numbers of each type through inline VALUES on Trino") {
+    val numbers = Seq(
+      DataType.DoubleType,
+      DataType.RealType,
+      DataType.IntType,
+      DataType.ShortType,
+      DataType.ByteType
+    )
+    val rows = Seq(
+      IndexedSeq[Any](1.5, 1.5f, -42, 300, -7),
+      IndexedSeq[Any](1.0e10, 1.0e10f, 0, 0, 0),
+      IndexedSeq[Any](-0.0, -0.0f, Int.MaxValue, Short.MaxValue, Byte.MaxValue),
+      IndexedSeq[Any](Double.NaN, Float.NaN, null, null, null),
+      IndexedSeq[Any](Double.PositiveInfinity, Float.PositiveInfinity, null, null, null),
+      IndexedSeq[Any](Double.NegativeInfinity, Float.NegativeInfinity, null, null, null)
+    )
+    read(FederationShipping.render(DBType.Trino, numbers, rows).get, numbers.size) shouldBe
+      List(
+        List("1.5E0", "1.5E0", "-42", "300", "-7").map(Some(_)),
+        List("1.0E10", "1.0E10", "0", "0", "0").map(Some(_)),
+        List("-0E0", "-0E0", "2147483647", "32767", "127").map(Some(_)),
+        List(Some("NaN"), Some("NaN"), None, None, None),
+        List(Some("Infinity"), Some("Infinity"), None, None, None),
+        List(Some("-Infinity"), Some("-Infinity"), None, None, None)
+      )
   }
 
 end TrinoInlineRowsTest

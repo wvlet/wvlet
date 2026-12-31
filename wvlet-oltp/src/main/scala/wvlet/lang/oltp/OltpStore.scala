@@ -192,6 +192,7 @@ class OltpStore(
     // Flushes on the way, so that a long log doesn't have to fit in memory
     def replay(r: TxnRecord): Unit =
       lsm.apply(Seq(r))
+      keepTxnFiles(r)
       applied = r.version
       if lsm.freezeIfAbove(config.memtableBytes) then
         try
@@ -212,6 +213,7 @@ class OltpStore(
             .newException(s"The log continues at ${r.version}, but the runs end at ${applied}")
         replay(r)
       }
+    lsm.deleteUnusedTxnFiles()
     // Runs may have been compacted before the restart, and a checkpoint holds one version
     horizon = base
     marks = HistoryMarks.read(lsm.scan(HistoryMarks.keys.from, HistoryMarks.keys.until, applied))
@@ -287,6 +289,12 @@ class OltpStore(
   /** The newest version given to a commit, which may not be durable yet */
   private[oltp] def checkedVersion: Long = checked
 
+  override private[oltp] def txnFiles: Option[LsmStore] =
+    Option.when(lsm.hasFolder && log.takesFiles)(lsm)
+
+  // The files of the large commits that are checked and not applied yet. The sequencer's
+  private val largeRuns = mutable.LongMap.empty[FileRun]
+
   /** What waits for the sequencer: commits, and wake-ups of finished appends */
   private[oltp] def queuedCommits: Int = queue.size
 
@@ -313,8 +321,14 @@ class OltpStore(
     * [[pin]] at `from` prevents, and with `CORRUPTED_LOG_RECORD` when the archive holds it but
     * misses a later version. An I/O error of the log is thrown as it is.
     */
-  def changes(from: Long, to: Long): IndexedSeq[TxnRecord] =
-    changesWithin(from, to, Long.MaxValue).get
+  def changes(from: Long, to: Long): IndexedSeq[TxnRecord] = changesWithin(from, to, Long.MaxValue)
+    .getOrElse {
+      throw StatusCode
+        .VERSION_EXPIRED
+        .newException(
+          s"The log holds a large transaction after version ${from}, whose writes it can't list"
+        )
+    }
 
   /**
     * [[changes]], or None when they take more than `maxBytes` of memory, without reading the log
@@ -337,7 +351,12 @@ class OltpStore(
           log
             .readFrom(from + 1, to)
             .takeWhile { r =>
-              left -= r.sizeBytes
+              // The files of a large transaction may be merged already, so its writes are gone
+              left =
+                if r.isLarge then
+                  -1
+                else
+                  left - r.sizeBytes
               left >= 0
             }
             .toIndexedSeq
@@ -353,6 +372,7 @@ class OltpStore(
         throw expired
       else
         Some(records.map(HistoryMarks.hide))
+    end if
 
   end changesWithin
 
@@ -387,7 +407,15 @@ class OltpStore(
   def pinned: Map[String, Long] = pins.all
 
   // The log keeps the records a sorted run doesn't hold yet, and those after the lowest pin
-  private def truncationPoint(v: Long): Long = pins.lowest.fold(v)(p => v.min(p + 1))
+  private def truncationPoint(v: Long): Long =
+    // An open transaction may become large, and is then compared with all commits since it began.
+    // A log with an archive has them there, and would keep them on the heap here
+    val kept =
+      if txnFiles.isEmpty || log.archives then
+        v
+      else
+        v.min(snapshots.oldest(v) + 1)
+    pins.lowest.fold(kept)(p => kept.min(p + 1))
 
   private def truncateLog(): Unit =
     try
@@ -548,10 +576,122 @@ class OltpStore(
 
   /** Commits `req` and returns its version; blocks until the version is durable and readable */
   override private[oltp] def commit(req: CommitRequest): Long =
+    checkTakesCommits()
+    val result = CompletableFuture[Long]()
+    send(req, result)
+    await(result)
+
+  /**
+    * Commits a transaction whose writes are in the files of `run`, which the store deletes if the
+    * commit certainly isn't in the log (`submitted_must_stay`)
+    */
+  override private[oltp] def commitFiles(req: CommitRequest, run: FileRun): Long =
+    // The sequencer needs the files also when the client stops waiting for the answer
+    run.retain()
+    val result = CompletableFuture[Long]()
+    val answer = result.whenComplete { (_, _) =>
+      // The sequencer gives an accepted commit its version before the log gets it
+      if run.txnVersion.isEmpty then
+        run.retire()
+        checkpoints.foreach(_.dropTxnFiles(run.asTxnFiles.map(_.name)))
+      run.release()
+    }
+    try
+      checkTakesCommits()
+      val checked = prepareLarge(req, run)
+      val next    =
+        checkpoints.fold(checked) { c =>
+          run.uploadedAs(c.publishTxnFiles(run.files))
+          // The upload takes a while, too
+          prepareLarge(checked, run)
+        }
+      send(next, result)
+    catch
+      case e: Throwable =>
+        // It didn't reach the sequencer
+        result.completeExceptionally(e)
+        throw e
+    await(answer)
+
+  private def checkTakesCommits(): Unit =
     if hasFailed then
       throw StatusCode.INTERNAL_ERROR.newException("The store failed", failure)
     if !running.get() then
       throw StatusCode.UNEXPECTED_STATE.newException("The store is closed")
+
+  /**
+    * Does what takes long for a commit with files on the caller's thread: compares the files with
+    * the commits since the read version, and moves the read version past them (`check_in_parts`).
+    * The sequencer then checks only the last few
+    */
+  private def prepareLarge(req: CommitRequest, run: FileRun): CommitRequest =
+    HistoryMarks.checkFiles(run)
+    // The first commit of an open store writes its mark, which a record with files has no place for
+    if !marker.isMarked then
+      commit(
+        CommitRequest(Isolation.SI, applied, IndexedSeq.empty, IndexedSeq.empty, IndexedSeq.empty)
+      )
+    var from                  = req.readVersion
+    var rounds                = 0
+    val files                 = run.asTxnFiles
+    def conflict(why: String) = StatusCode.COMMIT_CONFLICT.newException(why)
+    while applied - from > OltpStore.fewCommits && rounds < 10 || rounds == 0 && applied > from do
+      val to                                  = applied
+      var next                                = from + 1
+      val isPoint                             = req.pointReads.toSet
+      def isInConflict(r: TxnRecord): Boolean =
+        r.files
+          .exists(f =>
+            files.exists(_.overlaps(f)) ||
+              req.iso == Isolation.SSI && (
+                req
+                  .pointReads
+                  .exists(k => f.overlaps(KeyRange(k, Some(k ++ Bytes.wrap(Array[Byte](0)))))) ||
+                  req.rangeReads.exists(f.overlaps)
+              )
+          ) ||
+          r.writes
+            .exists(w =>
+              run.hasKey(w.key) ||
+                req.iso == Isolation.SSI &&
+                (isPoint.contains(w.key) || req.rangeReads.exists(_.contains(w.key)))
+            )
+      val records =
+        try
+          log.readFrom(next, to)
+        catch
+          case e: NoSuchFileException =>
+            Iterator.empty
+          case e: WvletLangException if e.statusCode == StatusCode.VERSION_EXPIRED =>
+            Iterator.empty
+      try
+        records.foreach { r =>
+          if r.version == next then
+            if isInConflict(HistoryMarks.hide(r)) then
+              throw conflict(
+                s"A key of the transaction was written after version ${req.readVersion}"
+              )
+            next += 1
+        }
+      catch
+        case e: NoSuchFileException =>
+          debug(s"The log was truncated during the check of a large commit: ${e.getMessage}")
+        case e: WvletLangException if e.statusCode == StatusCode.VERSION_EXPIRED =>
+          debug(s"The archive was cut during the check of a large commit: ${e.getMessage}")
+      if next <= to then
+        throw conflict(
+          s"The log no longer holds version ${next}, which a large transaction that read version " +
+            s"${req.readVersion} has to be compared with"
+        )
+      from = to
+      rounds += 1
+    end while
+    req.copy(readVersion = from)
+
+  end prepareLarge
+
+  /** Gives `req` to the sequencer, which completes `result`. If it throws, it did not */
+  private def send(req: CommitRequest, result: CompletableFuture[Long]): Unit =
     HistoryMarks.checkWrites(req.writes)
     val bytes = TxnRecordCodec.encodedSize(req.writes)
     if bytes > maxTransactionBytes then
@@ -561,13 +701,15 @@ class OltpStore(
           s"The transaction writes ${bytes} bytes, more than the ${maxTransactionBytes} bytes " +
             "that one commit can take: write the rows in several transactions"
         )
-    val p = Pending(req, CompletableFuture[Long]())
+    val p = Pending(req, result)
     queue.put(p)
     // The sequencer may have stopped between the check above and the put
     if !running.get() && queue.remove(p) then
       throw StatusCode.UNEXPECTED_STATE.newException("The store is closed")
+
+  private def await(result: CompletableFuture[Long]): Long =
     try
-      p.result.get()
+      result.get()
     catch
       case e: ExecutionException =>
         throw e.getCause
@@ -683,13 +825,19 @@ class OltpStore(
           case None =>
             unacknowledged += p
             checked += 1
-            val writes =
-              marker(checked, p.req.writes) { mark =>
-                // Before the log has it, so that no older build opens a store with a mark
-                lsm.requireMarks()
-                marks = marks.added(checked, mark)
-              }
-            logWriter.add(TxnRecord(checked, writes))
+            p.req.files match
+              case Some(run) =>
+                run.commitAt(checked)
+                largeRuns(checked) = run
+                logWriter.add(TxnRecord(checked, IndexedSeq.empty, run.asTxnFiles))
+              case None =>
+                val writes =
+                  marker(checked, p.req.writes) { mark =>
+                    // Before the log has it, so that no older build opens a store with a mark
+                    lsm.requireMarks()
+                    marks = marks.added(checked, mark)
+                  }
+                logWriter.add(TxnRecord(checked, writes))
           case Some(reason) =>
             abortCount.incrementAndGet()
             // Answered once the versions it was checked against are readable: a retry before that
@@ -718,7 +866,7 @@ class OltpStore(
 
   /** Applies durable records, makes them readable, and acknowledges them */
   private def publish(records: IndexedSeq[TxnRecord]): Unit =
-    lsm.apply(records)
+    lsm.apply(records, largeRuns.get)
     if checkpoints.nonEmpty then
       tail.synchronized {
         records.foreach { r =>
@@ -733,7 +881,16 @@ class OltpStore(
         applied = records.last.version
         progress.notifyAll()
       }
-      listeners.forEach(_(records))
+      if !listeners.isEmpty then
+        // A replica in this process copies all rows to the heap anyway
+        val withWrites = records.map(r =>
+          largeRuns
+            .get(r.version)
+            .fold(r)(run =>
+              TxnRecord(r.version, run.entries.map(e => Write(e.key, e.value)).toIndexedSeq)
+            )
+        )
+        listeners.forEach(_(withWrites))
     }
     groupCount.incrementAndGet()
     commitCount.addAndGet(records.size)
@@ -742,8 +899,21 @@ class OltpStore(
       unacknowledged.removeHead()
     }
     answerRejected(applied)
-    if lsm.freezeIfAbove(config.memtableBytes) then
+    val hasLarge = records.exists(_.isLarge)
+    records.foreach { r =>
+      largeRuns -= r.version
+      keepTxnFiles(r)
+    }
+    commitCheck.forgetFiles(snapshots.oldest(applied))
+    if lsm.freezeIfAbove(config.memtableBytes) || hasLarge then
       submit(background)(flush())
+
+  end publish
+
+  /** Keeps the files of `r` on shared storage until a checkpoint has its version */
+  private def keepTxnFiles(r: TxnRecord): Unit =
+    if r.isLarge then
+      checkpoints.foreach(_.keepTxnFiles(r.files.map(_.name), r.version))
 
   /** Answers what waits in a failed store: the log may or may not hold these commits */
   private def failUnacknowledged(): Unit =
@@ -821,7 +991,7 @@ class OltpStore(
   private def publishCheckpoint(): Unit = publisher.foreach { p =>
     try
       lsm.holding(s => p.publish(s, horizon.min(s.flushedVersion)))
-      collector.foreach(_.collect())
+      collector.foreach(_.collect(snapshots.oldest(applied)))
     catch
       case e: Throwable =>
         // The next flush publishes and collects again
@@ -855,6 +1025,7 @@ class OltpStore(
         _.result
           .completeExceptionally(StatusCode.UNEXPECTED_STATE.newException("The store is closed"))
       )
+      commitCheck.forgetFiles(Long.MaxValue)
       lsm.stopCompaction()
       background.shutdown()
       uninterruptibly(background.awaitTermination(closeWaitMillis, TimeUnit.MILLISECONDS))
@@ -870,6 +1041,9 @@ end OltpStore
 object OltpStore:
   /** The default memory for the resolvers' recent writes, and for the replicas' recent records */
   private def defaultRecentBytes: Long = (Runtime.getRuntime.maxMemory() / 16).max(32L << 20)
+
+  // As many commits as the sequencer compares with the files of a large one itself
+  private val fewCommits = 100
 
   private val minCopyPauseMillis = 100L
   private val maxCopyPauseMillis = 30000L
@@ -960,7 +1134,7 @@ object OltpStore:
       val runs        = LsmStore.open(
         dir.resolve("runs"),
         BlockCache(config.bufferBytes.getOrElse(BlockCache.defaultStoreBytes)),
-        shared = checkpoints.latest.map(c => (checkpoints, c))
+        shared = Some(checkpoints)
       )
       lsm = Some(runs)
       OltpStore(config, log, runs, check, LogPins.shared(log.claims), Some(checkpoints))

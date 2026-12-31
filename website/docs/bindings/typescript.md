@@ -222,7 +222,7 @@ new WvletCompiler(options?: CompileOptions)
 ```
 
 **Options:**
-- `target`: Target SQL dialect (`'duckdb'` | `'trino'`). Default: `'duckdb'`
+- `target`: Target SQL dialect (`'duckdb'` | `'trino'`). Default: `'duckdb'`. Any other value is an error
 - `profile`: Accepted, but the compiler doesn't use it
 
 #### Methods

@@ -66,7 +66,7 @@ object StdLibTrinoFunctionCatalogGenerator extends LogSupport:
     s"package wvlet.standard\n\n${source}"
 
   def main(args: Array[String]): Unit =
-    val server = TestTrinoServer().withCustomMemoryPlugin
+    val server = TestTrinoServer().withMemoryPlugin
     val trino  = newTrinoConnector(server)
     try
       SourceIO.writeString(targetPath, generateCatalogSource(trino))

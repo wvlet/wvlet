@@ -966,6 +966,27 @@ class AccessCheckTest extends UniTest:
     }
   }
 
+  test("should check the whole path of a file to save to, whatever dots it has") {
+    withLocations {
+      val ac = ownerPolicy()
+      ac.grant(grantOf("write on location eu to user alice"))
+      codeOf(ac, "from daily save to 's3://lake/eu/v1.2.3/x.a.b.parquet'") shouldBe None
+      for
+        path <- Seq(
+          "s3://lake/eu/../us/x.parquet",
+          "s3://lake/eu/%2e%2e/us/x.parquet",
+          "s3://lake/us/v1.2.3/x.a.b.parquet",
+          "../x.parquet",
+          "./v1.2.3/x.parquet",
+          "/data/v1.2.3.4/x.parquet"
+        )
+        statement <- Seq("save", "append")
+      do
+        (path, codeOf(ac, s"from daily ${statement} to '${path}'")) shouldBe
+          (path, Some(StatusCode.PERMISSION_DENIED))
+    }
+  }
+
   test("should write to a location only with write on it") {
     withLocations {
       val ac     = ownerPolicy()

@@ -132,8 +132,8 @@ class EditorSessionTest extends UniTest:
   test("link an error of a val to the val") {
     withFolder() { (s, _) =>
       val r = s.all("from [[1]] as t(a)\n\nval x = nosuch(1)\n\nfrom [[x]] as t(a)\n")
-      if r.status == "error" then
-        (r.outputs.last.line >= 3) shouldBe true
+      r.status shouldBe "error"
+      r.outputs.last.line shouldBe 3
     }
   }
 

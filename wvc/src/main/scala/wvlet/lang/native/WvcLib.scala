@@ -3,13 +3,9 @@ package wvlet.lang.native
 import wvlet.uni.log.LogSupport
 import wvlet.uni.weaver.Weaver
 import wvlet.uni.weaver.codec.PrimitiveWeaver.given
-import wvlet.lang.api.WvletLangException
-import wvlet.lang.api.SourceLocation
-import wvlet.lang.api.LinePosition
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.v1.compile.CompileResponse
 import wvlet.lang.api.v1.compile.CompileError
-import wvlet.lang.api.v1.compile.ErrorLocation
 
 import java.nio.charset.StandardCharsets
 import scala.scalanative.unsafe.*
@@ -48,34 +44,9 @@ object WvcLib extends LogSupport:
       case _: Throwable =>
         ()
 
-  /** The error object of libwvlet's JSON responses, with the source location when known */
-  private[native] def compileErrorOf(e: Throwable): CompileError =
-    e match
-      case e: WvletLangException =>
-        val loc         = e.sourceLocation
-        val locationOpt =
-          if loc != SourceLocation.NoSourceLocation then
-            Some(
-              ErrorLocation(
-                path = loc.path,
-                fileName = loc.fileName,
-                line = loc.position.line,
-                column = loc.position.column,
-                lineContent = Option(loc.codeLineAt).filter(_.nonEmpty)
-              )
-            )
-          else
-            None
-        CompileError(statusCode = e.statusCode, message = e.getMessage, location = locationOpt)
-      case e: Throwable =>
-        CompileError(
-          statusCode = StatusCode.INTERNAL_ERROR,
-          message = Option(e.getMessage).getOrElse(e.getClass.getName)
-        )
-
   /** `{"success":false,"error":{...}}` for the given failure */
   private[native] def errorJson(e: Throwable): String =
-    s"""{"success":false,"error":${Weaver.of[CompileError].toJson(compileErrorOf(e))}}"""
+    s"""{"success":false,"error":${Weaver.of[CompileError].toJson(CompileError.of(e))}}"""
 
   /**
     * Run WvcMain with the given arguments
@@ -100,7 +71,7 @@ object WvcLib extends LogSupport:
     * @param argJson
     *   json string representing command line arguments ["arg1", "arg2", ...]
     * @return
-    *   generated SQL as a CString (allocated on heap, managed by GC)
+    *   generated SQL, or an empty string on an error. The host frees it with `wvlet_free_string`
     */
   @exported("wvlet_internal_compile_query")
   def compile_query(argJson: CString): CString =
@@ -120,9 +91,10 @@ object WvcLib extends LogSupport:
     * @param argJson
     *   json string representing command line arguments ["arg1", "arg2", ...]
     * @return
-    *   JSON string with compilation result: Success: {"success": true, "sql": "..."} Error:
-    *   {"success": false, "error": {"code": "...", "statusType": "...", "message": "...",
-    *   "location": {...}}} Status types: Success, UserError, InternalError, ResourceExhausted
+    *   the `CompileResponse` as JSON, with `null` for a missing field:
+    *   `{"success":true,"sql":"...", "error":null}`, or
+    *   `{"success":false,"sql":null,"error":{"statusCode":"...","message":"...",
+    *   "location":{...}}}`. The host frees it with `wvlet_free_string`
     */
   @exported("wvlet_internal_compile_query_json")
   def compile_query_json(argJson: CString): CString =
@@ -136,7 +108,7 @@ object WvcLib extends LogSupport:
           CompileResponse(success = true, sql = Some(sql))
         catch
           case e: Throwable =>
-            CompileResponse(success = false, error = Some(compileErrorOf(e)))
+            CompileResponse(success = false, error = Some(CompileError.of(e)))
 
       // Convert response to JSON
       val responseJson = Weaver.of[CompileResponse].toJson(response)

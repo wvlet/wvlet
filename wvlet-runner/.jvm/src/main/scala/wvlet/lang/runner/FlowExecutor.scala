@@ -154,7 +154,7 @@ trait FlowStageRunner:
   * are flattened, route cases become filter predicates on the target stages' reads, wait becomes a
   * pre-materialization delay, and end is a pass-through. Activate operators deliver the
   * materialized stage output to the [[ActivationSink]] registered for the target name (local file
-  * export is built in), falling back to a logging stub for unknown targets; a sink failure fails
+  * export is built in), and an unknown target fails the flow before it starts; a sink failure fails
   * the attempt and follows the stage's retry policy.
   *
   * A `-> Flow` jump transfers control only: when the jumping stage succeeds, the target flow is
@@ -245,7 +245,10 @@ class FlowExecutor(
     remoteStages: Option[RemoteStages] = None,
     // Which rows a stage may write into another connector's queries. By default none
     dataBoundary: DataBoundary = DataBoundary(Nil),
-    maxStatementTime: Option[FiniteDuration] = None
+    maxStatementTime: Option[FiniteDuration] = None,
+    // An interrupt of the thread that runs the flow cancels the run. By default it stays recorded as
+    // running, so that it can be resumed after a server stopped
+    cancelsOnInterrupt: Boolean = false
 ) extends LogSupport:
 
   // Activity items share the task queue's store, so queue dispatch and batch admission see the
@@ -309,10 +312,14 @@ class FlowExecutor(
   import FlowExecutor.FlowEvent
   import FlowExecutor.FlowEvent.*
 
+  // Every run of this executor stops: the current one, and those it would jump to
   @volatile
   private var cancelled = false
 
-  private val eventQueue = LinkedBlockingQueue[FlowEvent]()
+  // The events of the current run. A run that was jumped to or a later window has its own, so it
+  // never sees a late event of the one before
+  @volatile
+  private var currentEvents = LinkedBlockingQueue[FlowEvent]()
 
   // The batch of each running activity attempt, so a cancellation can drain it
   private val activeBatches = ConcurrentHashMap[(String, Int), BatchExecutor]()
@@ -337,7 +344,7 @@ class FlowExecutor(
     */
   def cancel(): Unit =
     cancelled = true
-    eventQueue.put(CancelRequested)
+    currentEvents.put(CancelRequested)
 
   /**
     * Execute the given flow. When `resumeFrom` holds the record of a previous failed or cancelled
@@ -443,17 +450,24 @@ class FlowExecutor(
   )(using ctx: Context): FlowExecutionResult =
     val startedAt = System.currentTimeMillis()
     workEnv.info(s"Executing flow ${flow.name.name} (run: ${runId})")
+    val eventQueue = LinkedBlockingQueue[FlowEvent]()
+    // Before the first look at `cancelled`, so that a cancel wakes this run or is seen by it
+    currentEvents = eventQueue
+    // A request to cancel this run only
+    @volatile
+    var runCancelled         = false
+    def isCancelled: Boolean = cancelled || runCancelled
     // The run store takes changes of the run only from its latest execution
     val owner = Some(ULID.newULIDString)
     // What this execution starts from: the store refuses it if the run changed since then
     val seen = resumeFrom.orElse(registry.flatMap(_.get(runId)))
 
-    // Such a run passed its flow's dependency and concurrency limit, and may have written since
-    val hasStarted = resumeFrom.isDefined || seen.exists(_.mayHaveRun)
+    // Such a run passed its flow's concurrency limit, and may have written since
+    val hasStarted = seen.exists(_.mayHaveRun)
 
     // Evaluate cross-flow dependencies against the run registry before scheduling any stage
     val unmet =
-      if !hasStarted then
+      if !hasStarted && resumeFrom.isEmpty then
         FlowRunState.unmetDependency(
           flow,
           runId,
@@ -785,10 +799,10 @@ class FlowExecutor(
               val target =
                 ls.body match
                   case Some(save: Save) =>
-                    GenSQL.bindSaveTarget(save).targetName
+                    Some(GenSQL.bindSaveTarget(save)).filter(_.isForTable).map(_.targetName)
                   case _ =>
-                    table
-              defaultEngine.hasCommitted(target, id)
+                    Some(table)
+              target.exists(defaultEngine.hasCommitted(_, id))
             }
             // The rows of an earlier attempt, which this one won't write again
             val committedBefore = ctx.global.isAccessControlled && hasCommitted
@@ -981,30 +995,24 @@ class FlowExecutor(
             ls.activateTargets
               .foreach { spec =>
                 beat(attemptKey)
-                activationSinks.find(_.name == spec.target) match
-                  case Some(sink) =>
-                    workEnv.info(
-                      s"[activate] stage ${ls
-                          .name}: delivering materialized output ${table} to '${spec.target}'"
+                val sink = FlowPreflight.sinkOf(spec.target, activationSinks)
+                workEnv.info(
+                  s"[activate] stage ${ls.name}: delivering materialized output ${table} to '${spec
+                      .target}'"
+                )
+                withinRunTime(attemptKey, ls)(
+                  busy(attemptKey) {
+                    sink.activate(
+                      ActivationRequest(
+                        spec.target,
+                        spec.params,
+                        ls.name,
+                        table,
+                        engineFor(ls).activationSource
+                      )
                     )
-                    withinRunTime(attemptKey, ls)(
-                      busy(attemptKey) {
-                        sink.activate(
-                          ActivationRequest(
-                            spec.target,
-                            spec.params,
-                            ls.name,
-                            table,
-                            engineFor(ls).activationSource
-                          )
-                        )
-                      }
-                    )
-                  case None =>
-                    workEnv.info(
-                      s"[activate] stage ${ls.name}: sending materialized output ${table} to '${spec
-                          .target}'"
-                    )
+                  }
+                )
               }
 
     // Stages recorded as successful in the resumed run keep their materialized tables and are
@@ -1065,23 +1073,22 @@ class FlowExecutor(
           countPool.submit(
             QueryAudit.inherit(
               new Runnable:
-                override def run(): Unit = eventQueue.put(RowsCounted(runId, ls.name, rowsOf(ls)))
+                override def run(): Unit = eventQueue.put(RowsCounted(ls.name, rowsOf(ls)))
             )
           )
 
-    def rowsCounted(countedRun: String, stage: String, rows: Option[Long]): Unit =
-      if countedRun == runId then
-        pendingCounts -= 1
-        flowRun = flowRun.rowsCounted(stage, rows)
+    def rowsCounted(stage: String, rows: Option[Long]): Unit =
+      pendingCounts -= 1
+      flowRun = flowRun.rowsCounted(stage, rows)
 
     // Wait briefly for the counts of the last stages, so the final record has them
     def awaitCounts(): Unit =
       val deadline  = System.currentTimeMillis() + FlowExecutor.RowCountGraceMillis
       var remaining = FlowExecutor.RowCountGraceMillis
-      while pendingCounts > 0 && remaining > 0 && !cancelled do
+      while pendingCounts > 0 && remaining > 0 && !isCancelled do
         eventQueue.poll(remaining, TimeUnit.MILLISECONDS) match
-          case RowsCounted(countedRun, stage, rows) =>
-            rowsCounted(countedRun, stage, rows)
+          case RowsCounted(stage, rows) =>
+            rowsCounted(stage, rows)
           case _ =>
         // Other events (late attempts, deadlines) no longer matter: every stage has ended
         remaining = deadline - System.currentTimeMillis()
@@ -1094,9 +1101,15 @@ class FlowExecutor(
     // A transient store failure neither ends the periodic check nor fails the run
     def checkCancelRequest(reg: FlowRunStore): Unit =
       try
-        if !cancelled && (isCancelRequested() || reg.cancelRequested(runId)) then
+        // The caller cancels the runs that this one jumps to, too
+        val stopsAll = isCancelRequested()
+        if !isCancelled && (stopsAll || reg.cancelRequested(runId)) then
           workEnv.info(s"Cancellation of run ${runId} was requested; cancelling")
-          cancel()
+          if stopsAll then
+            cancelled = true
+          else
+            runCancelled = true
+          eventQueue.put(CancelRequested)
       catch
         case NonFatal(e) =>
           warn(s"Failed to check for a cancellation of run ${runId}: ${e.getMessage}")
@@ -1121,7 +1134,7 @@ class FlowExecutor(
             try
               val lease = System.currentTimeMillis() + config.leaseTimeoutMillis
               if recorded && !reg.refreshLease(runId, owner, lease) then
-                eventQueue.put(RunLost(runId))
+                eventQueue.put(RunLost)
             catch
               case NonFatal(e) =>
                 warn(s"Failed to refresh the lease of run ${runId}: ${e.getMessage}")
@@ -1143,7 +1156,7 @@ class FlowExecutor(
 
     // When the last stage ended, so waiting for row counts doesn't add to the run time
     var runFinishedAt: Option[Long] = None
-    // Set when the caller was interrupted while waiting for row counts
+    // Set when the caller was interrupted in a cancellable run, or while waiting for row counts
     var interrupted = false
     var isPublished = false
 
@@ -1357,10 +1370,10 @@ class FlowExecutor(
               workEnv.info(
                 s"Run ${runId} waits: flow ${flow.name.name} is at its concurrency limit"
               )
-              while !claimed && !cancelled do
+              while !claimed && !isCancelled do
                 // A cancellation is an event, so it ends the wait at once
                 eventQueue.poll(config.cancelPollIntervalMillis.max(1L) * 4, TimeUnit.MILLISECONDS)
-                if !cancelled then
+                if !isCancelled then
                   try
                     claimed = claim()
                   catch
@@ -1377,6 +1390,14 @@ class FlowExecutor(
           stopPools()
           throw e
     recorded = slotClaimed
+    if !slotClaimed && !waitForRunSlot && resumeFrom.isDefined then
+      stopPools()
+      // Recorded as skipped, it could never be resumed
+      throw StatusCode
+        .RESOURCE_EXHAUSTED
+        .newException(
+          s"Flow ${flow.name.name} is at its concurrency limit; resume run ${runId} later"
+        )
     if !slotClaimed then
       stopPools()
       val (stageState, runState) =
@@ -1415,10 +1436,24 @@ class FlowExecutor(
         )
       }
 
+    def cancelByInterrupt(): Unit =
+      interrupted = true
+      runCancelled = true
+
+    def nextEvent(): FlowEvent =
+      try
+        eventQueue.take()
+      catch
+        case _: InterruptedException if cancelsOnInterrupt =>
+          cancelByInterrupt()
+          CancelRequested
+
     try
       var done = false
       while !done do
-        if cancelled then
+        if cancelsOnInterrupt && Thread.interrupted() then
+          cancelByInterrupt()
+        if isCancelled then
           handleCancellation()
         else
           launchReadyStages()
@@ -1433,9 +1468,9 @@ class FlowExecutor(
           flowRun = flowRun.endOpenStages(StageState.Skipped)
           done = true
         else
-          eventQueue.take() match
+          nextEvent() match
             case CancelRequested =>
-            // handled at the top of the loop via the cancelled flag
+            // handled at the top of the loop
             case FlowDeadlineExceeded =>
               handleFlowTimeout(scheduleConfig.timeoutMillis.getOrElse(0L))
             case SensorWaiting(stage, since, lastPoll) =>
@@ -1449,12 +1484,10 @@ class FlowExecutor(
                   flowRun = next
                   submitAttempt(s, attempt)
                 }
-            case RowsCounted(countedRun, stage, rows) =>
-              rowsCounted(countedRun, stage, rows)
-            // A jumped flow shares the queue
-            case RunLost(lostRun) =>
-              if lostRun == runId then
-                stopLostRun()
+            case RowsCounted(stage, rows) =>
+              rowsCounted(stage, rows)
+            case RunLost =>
+              stopLostRun()
             case AttemptResult(s, attempt, error, timedOut, finishedAtMillis) =>
               val name = s.name
               if flowRun.isOpen(name, attempt) then
@@ -1469,7 +1502,7 @@ class FlowExecutor(
                     case None =>
                       flowRun.attemptSucceeded(s, attempt, finishedAtMillis)
                     case Some(e) =>
-                      flowRun.attemptFailed(s, attempt, e, cancelled)
+                      flowRun.attemptFailed(s, attempt, e, isCancelled)
                 flowRun = next
                 outcome match
                   case AttemptOutcome.Succeeded =>
@@ -1505,7 +1538,7 @@ class FlowExecutor(
       // late to stop it, still cancels the build
       if forBuild then
         registry.foreach(checkCancelRequest)
-        if cancelled && flowRun.isAllSuccess then
+        if isCancelled && flowRun.isAllSuccess then
           flowRun = flowRun.cancelLastStage
         if flowRun.isAllSuccess then
           // Fails if the run was taken over or cleaned up while this process stood still
@@ -1526,6 +1559,16 @@ class FlowExecutor(
               throw e
     catch
       case e: Throwable =>
+        // An interrupt of its worker doesn't stop every statement
+        activeStatements
+          .values()
+          .forEach { stmt =>
+            try
+              stmt.cancel()
+            catch
+              case NonFatal(suppressed) =>
+                e.addSuppressed(suppressed)
+          }
         if interrupted then
           Thread.currentThread().interrupt()
         throw e
@@ -1542,7 +1585,7 @@ class FlowExecutor(
       case NonFatal(e) if isPublished =>
         warn(s"The build ${runId} is published, but its run wasn't recorded: ${e.getMessage}")
     finally
-      if interrupted then
+      if interrupted && !cancelsOnInterrupt then
         Thread.currentThread().interrupt()
 
     val result = flowRun.result
@@ -1553,7 +1596,7 @@ class FlowExecutor(
     // succeeded. Failed and cancelled runs keep them so that a resume can reuse successful stages
     if finishedRecord.state == FlowRunRecord.STATE_SUCCESS then
       flowStages
-        .filter(_.stage.engine.isDefined)
+        .filter(engineNameFor(_) != defaultEngineName)
         .foreach { ls =>
           try
             engineFor(ls).dropTable(tableFor(ls.name))
@@ -1572,10 +1615,14 @@ class FlowExecutor(
       FlowExecutor.timestampOf(_, zone)
     )
 
+    // The run is recorded and its hooks were told: now the interrupted caller stops, too
+    if interrupted && cancelsOnInterrupt then
+      throw InterruptedException(s"Flow ${flow.name.name} was interrupted (run: ${runId})")
+
     // Trigger the control-only jumps recorded by successful stages, each as a new run of the
     // target flow. Jump chains are bounded by maxJumpDepth to terminate cycles (A -> B -> A).
     // A timed-out run does not jump: its deadline already expired
-    if !cancelled && !flowTimeoutDone then
+    if !isCancelled && !flowTimeoutDone then
       flowRun
         .jumps
         .distinct
@@ -1588,11 +1635,11 @@ class FlowExecutor(
             workEnv.info(s"Jumping from flow ${flow.name.name} to flow ${target}")
             // A jump carries no arguments, so the target flow runs with its parameter defaults
             // and the current wall clock as its run time
-            val targetFlow    = jumpTargetFlows(target)
-            val jumpRunTime   = ZonedDateTime.now(FlowScheduleConfig.fromFlow(targetFlow).zoneId)
-            val paramBindings = FlowParams.bind(targetFlow, Nil)
-            val bindings      = FlowExecutor.runTimeBindings(jumpRunTime) ++ paramBindings
+            val targetFlow  = jumpTargetFlows(target)
+            val jumpRunTime = ZonedDateTime.now(FlowScheduleConfig.fromFlow(targetFlow).zoneId)
             try
+              val paramBindings = FlowParams.bind(targetFlow, Nil)
+              val bindings      = FlowExecutor.runTimeBindings(jumpRunTime) ++ paramBindings
               executeInternal(
                 FlowParams.substitute(targetFlow, bindings),
                 targetFlow,
@@ -1605,7 +1652,7 @@ class FlowExecutor(
               )
             catch
               // Like a failure of the target, it doesn't change the result of this run
-              case NonFatal(e) if FlowExecutor.isRunLost(e) =>
+              case NonFatal(e) =>
                 workEnv.warn(s"Jump to flow ${target}: ${e.getMessage}")
         }
     end if
@@ -2263,14 +2310,13 @@ object FlowExecutor:
         finishedAtMillis: Long = 0L
     )
 
-    // The row count of a succeeded stage arrived (None when it is unknown). A jumped flow shares the
-    // queue, so a late count names its run
-    case RowsCounted(runId: String, stage: String, rows: Option[Long])
+    // The row count of a succeeded stage arrived (None when it is unknown)
+    case RowsCounted(stage: String, rows: Option[Long])
 
     case RetryDue(stage: FlowLowering.LoweredStage, attempt: Int)
     case CancelRequested
     // A lease refresh found that the run has another owner or was deleted
-    case RunLost(runId: String)
+    case RunLost
     // The flow-level timeout: deadline expired; the run fails with all non-terminal stages
     case FlowDeadlineExceeded
     // A polling `wait until` stage reports when it started waiting and its latest poll time,

@@ -95,6 +95,23 @@ class Clock:
         return False
 
 
+class JobPagesTest(unittest.TestCase):
+    def test_reads_every_page_and_waits_for_the_last_job(self):
+        jobs = [job(i, 3, "completed", "success") for i in range(100)] + [job(100, 3, "in_progress")]
+        clock, server = Clock(self, 99), FakeServer()
+        api = mock.Mock(json=lambda path, again: {"total_count": len(jobs),
+                                                  "jobs": jobs[100:] if path.endswith("&page=2") else jobs[:100]})
+        ci = github.GitHub({"repository": "o/r"}, server, clock, api)
+        row = {"run_id": 3, "workflow": "CI", "state": "ended", "conclusion": "failure", "updated_at": NOW}
+        ci.record_jobs_of(row)
+        text = "\n".join(server.statements)
+        self.assertEqual({i for i in range(101) if f"[{i}, " in text}, set(range(101)))
+        self.assertNotIn("jobs_recorded_at", text)
+        jobs[100] = job(100, 3, "completed", "success")
+        ci.record_jobs_of(row)
+        self.assertIn("jobs_recorded_at", server.statements[-1])
+
+
 class LimitsTest(unittest.TestCase):
     """GitHubApi with a fake `gh`"""
 

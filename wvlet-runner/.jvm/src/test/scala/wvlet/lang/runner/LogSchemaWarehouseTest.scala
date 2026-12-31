@@ -14,10 +14,12 @@
 package wvlet.lang.runner
 
 import wvlet.lang.api.StatusCode
-import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.Warehouse
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.runner.engine.SharedDatabase
+import wvlet.lang.runner.engine.SharedDatabases
+import wvlet.lang.runner.engine.WvletEngineSession
 
 import java.nio.file.Files
 import java.nio.file.Path
@@ -57,6 +59,63 @@ class LogSchemaWarehouseTest extends WarehouseCases("lstoreSchemas"):
     e.statusCode shouldBe StatusCode.SCHEMA_NOT_FOUND
   }
 
+  test("replace a schema that is only read once a database takes its name, not before") {
+    val w = newWarehouse()
+    run(w, "from [[1]] as t(id)\nsave to marts.k")
+    val other = s"${newWarehouse()}/other"
+    val props = Map("lstoreSchemasReadOnly" -> true)
+    val read  = "from marts.k\ntest _.rows should be [[1]]"
+
+    val session = WvletEngineSession(profileOf(w, props).defaultEngine, ".")
+    session.canBeDatabaseAlias("marts") shouldBe true
+    session.rowCount("marts.k") shouldBe Some(1L)
+
+    inSession(w, props) { query =>
+      query(s"create database '${other}' as o")
+      query("from [[2]] as t(id)\nsave to o.main.k")
+      // The folder holds a database already
+      intercept[WvletLangException](query(s"create database '${other}' as marts"))
+      query(read)
+      query(s"import database '${other}' as marts")
+      query("from marts.main.k\ntest _.rows should be [[2]]")
+      intercept[WvletLangException](query(read))
+    }
+    inSession(w, props) { query =>
+      query("import database ':memory:' as marts")
+      intercept[WvletLangException](query(read))
+    }
+    // The schema's own database stays as it was
+    run(w, read)
+  }
+
+  test("give the name of a schema that is only read to a shared database that isn't open yet") {
+    val w = newWarehouse()
+    run(w, "from [[1]] as t(id)\nsave to marts.k")
+    val session = WvletEngineSession(
+      profileOf(w, Map("lstoreSchemasReadOnly" -> true)).defaultEngine,
+      "."
+    )
+    SharedDatabases.attach(
+      Seq(SharedDatabase("marts", "s3://lake/marts", Left("the server is opening it"))),
+      Seq(session),
+      Set.empty
+    ) shouldBe Seq("marts")
+    // The table isn't readable as marts.k any more
+    intercept[WvletLangException](session.rowCount("marts.k"))
+  }
+
+  test("keep the name of a schema that the session made") {
+    val w = newWarehouse()
+    run(w, "from [[1]] as t(id)\nsave to marts.k")
+    inSession(w, Map("lstoreSchemasReadOnly" -> true)) { query =>
+      query("create schema marts if not exists")
+      intercept[WvletLangException] {
+        query("import database ':memory:' as marts")
+      }.getMessage shouldContain "it names a schema"
+      query("from marts.k\ntest _.rows should be [[1]]")
+    }
+  }
+
   test("keep a schema that holds a workspace, unless it is dropped with cascade") {
     val w = newWarehouse()
     run(w, "create schema docs")
@@ -84,14 +143,13 @@ class LogSchemaWarehouseTest extends WarehouseCases("lstoreSchemas"):
 
   test("discard a failed transaction block's writes to another schema") {
     val w = newWarehouse()
-    try
+    intercept[WvletLangException](
       run(
         w,
         "transaction {\n  from [[1]] as t(id)\n  save to sales.r\n  from sales.r\n" +
-          "  test _.size should be 0\n}"
+          "  test _.size should be 1\n  test _.size should be 0\n}"
       )
-    catch
-      case _: Throwable =>
+    ).statusCode shouldBe StatusCode.TEST_FAILED
     run(w, "from [[1]] as t(id)\nsave to sales.other")
     val e = intercept[WvletLangException] {
       run(w, "from sales.r")

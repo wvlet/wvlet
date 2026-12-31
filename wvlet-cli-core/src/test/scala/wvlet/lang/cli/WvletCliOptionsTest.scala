@@ -80,12 +80,15 @@ class WvletCliOptionsTest extends UniTest:
   test("compile with --catalog and --strict") {
     val sql = runCli("compile", "--catalog", "c1", "--strict", "from [[1, 'a']] as t(id, name)")
     sql shouldContain "select"
+    val query = "from [[1]] as t(id) select no_such_column"
+    runCli("compile", query) shouldContain "no_such_column"
+    intercept[WvletLangException](runCli("compile", "--strict", query)).getMessage shouldContain
+      "no_such_column"
   }
 
   test("print the last result as CSV") {
     val csv = runCli("run", "--format", "csv", "from [[1, 'a']] as t(id, name) select name")
-    csv shouldContain "name"
-    csv shouldContain "a"
+    csv.trim shouldBe "name\na"
   }
 
   test("print lists, maps, and structs as JSON in CSV") {
@@ -216,6 +219,26 @@ class WvletCliOptionsTest extends UniTest:
       )
     }
     e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+  }
+
+  test("fail on an unknown target instead of using another dialect") {
+    def check(resolve: => Profile): Unit =
+      val e = intercept[WvletLangException](resolve)
+      e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      e.getMessage shouldContain "Unknown target 'trnio'"
+      e.getMessage shouldContain "duckdb, trino"
+
+    val target = Some("trnio")
+    check(WvletCliCompileOption(targetDBType = target).resolveProfile(Profile.defaultWvletProfile))
+    check(WvletREPLOption(targetDBType = target).resolveProfile)
+    check(WvletBuildOption(targetDBType = target).resolveProfile)
+  }
+
+  test("accept a target in any case") {
+    WvletCliCompileOption(targetDBType = Some("Trino"))
+      .resolveProfile(Profile.defaultWvletProfile)
+      .defaultEngine
+      .`type` shouldBe "trino"
   }
 
 end WvletCliOptionsTest

@@ -251,7 +251,9 @@ class LogTransactionTest extends UniTest:
     err.statusCode shouldBe StatusCode.COMMIT_CONFLICT
     attempts shouldBe 1 + WvletEngineSession.TransactionRetries
     // The table shows the other session's last commit
-    s.rowCount("t") shouldBe Some(1L)
+    val rows = s.engine.catalog.find("t").get.scan(ScanSpec()).toList
+    rows.flatMap(b => (0 until b.size).map(b.column(0).get(_).toString.toLong)) shouldBe
+      List(10L + attempts)
   }
 
   test("read the tables of a build at the version its writes are checked against") {

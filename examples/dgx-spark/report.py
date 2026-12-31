@@ -4,7 +4,8 @@ Usage: python report.py <result dir>
 Modes: cpu (the baseline), then every other CSV in the directory (sirius, sirius-pin-gpu, ...).
 The first table has the best hot runtime per query and mode, with the speedup over cpu. A mark
 after a GPU mode's time flags a problem: `*` means the query fell back to the CPU, `!` means its
-result differs from cpu's. The second table has the first (cold) runs.
+result differs from cpu's. The total speedup compares the queries that both modes finished, and says
+how many when some are missing. The second table has the first (cold) runs.
 """
 
 import csv
@@ -49,6 +50,7 @@ def main():
         print("| " + " | ".join(header) + " |")
         print("|---|" + "---:|" * (len(header) - 1))
         total = defaultdict(float)
+        both = defaultdict(list)  # mode -> (cpu, mode) of each query that both finished
         for q in queries:
             t = {m: pick(times(runs[m].get(q, []))) for m in modes}
             cells = [f"q{q}"]
@@ -68,11 +70,15 @@ def main():
                 if m != "cpu" and "cpu" in runs:
                     ok = math.isfinite(t["cpu"]) and math.isfinite(t[m]) and t[m] > 0
                     cells.append(f"{t['cpu'] / t[m]:.2f}x" if ok else "—")
+                    if ok:
+                        both[m].append((t["cpu"], t[m]))
             print("| " + " | ".join(cells) + " |")
         cells = ["**total**"] + [f"{total[m]:.2f}" for m in modes]
         for m in modes:
             if m != "cpu" and "cpu" in runs:
-                cells.append(f"**{total['cpu'] / total[m]:.2f}x**" if total[m] > 0 else "—")
+                cpu, mode = map(sum, zip(*both[m])) if both[m] else (0, 0)
+                part = "" if len(both[m]) == len(queries) else f" ({len(both[m])} of {len(queries)} queries)"
+                cells.append(f"**{cpu / mode:.2f}x**{part}" if mode > 0 else "—")
         print("| " + " | ".join(cells) + " |\n")
 
     table("Hot (best of iterations 2..n)", lambda t: t[1])

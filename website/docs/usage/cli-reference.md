@@ -38,7 +38,7 @@ The usage lines below name the options of each command. `[options]` stands for t
 |--------|-------------|
 | `-w <folder>` | Working folder (default: current folder) |
 | `-f, --file <path>` | Read the query from a file |
-| `-t, --target <engine>` | Engine: `wvlet` (the in-process [wvlet engine](../engines/wvlet-engine.md), default for `run` without `--profile`), `duckdb` (default dialect for `compile`), `trino`, `snowflake`, ... |
+| `-t, --target <engine>` | Engine: `wvlet` (the in-process [wvlet engine](../engines/wvlet-engine.md), default for `run` without `--profile`), `duckdb` (default dialect for `compile`), `trino`, `snowflake`, ... An unknown name is an error |
 | `-p, --profile <name>` | Use a connection profile from `~/.wvlet/profiles.json`. A name that isn't there is an error |
 | `--catalog <name>`, `--schema <name>` | Override the default engine's catalog and schema |
 | `--strict` | Fail compilation on typing errors and on columns that the input is known not to have |

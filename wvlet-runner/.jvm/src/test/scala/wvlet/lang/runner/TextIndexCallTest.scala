@@ -127,14 +127,15 @@ class TextIndexCallTest extends UniTest:
         "call build_text_index('articles')"                 -> "has no text index",
         "call create_text_index('articles')"                -> "needs columns",
         "call create_text_index('articles', columns: 'id')" -> "string columns",
-        "call create_text_index('articles', columns: 'title', tokenizer: 'x')" -> "x",
-        "call create_text_index('nope', columns: 'title')"                     -> "nope"
+        "call create_text_index('articles', columns: 'title', tokenizer: 'x')" ->
+          "Unknown text analyzer 'x'",
+        "call create_text_index('nope', columns: 'title')" -> "nope"
       ).foreach { (q, message) =>
         intercept[WvletLangException](e.query(q)).getMessage shouldContain message
       }
       intercept[WvletLangException](
         e.query("transaction {\n  call create_text_index('articles', columns: 'title')\n}")
-      )
+      ).getMessage shouldContain "can't run inside a transaction block"
     }
   }
 

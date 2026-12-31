@@ -22,19 +22,44 @@ import wvlet.uni.io.CRC32
 case class Write(key: Bytes, value: Option[Bytes]):
   def isDelete: Boolean = value.isEmpty
 
-/** A committed transaction as the log holds it: its commit version and its writes */
-case class TxnRecord(version: Long, writes: IndexedSeq[Write]):
+/** A file with writes of a large transaction, and its first and last keys */
+case class TxnFile(name: String, firstKey: Bytes, lastKey: Bytes):
+  def overlaps(range: KeyRange): Boolean = lastKey >= range.from && range.until.forall(firstKey < _)
+
+  def overlaps(o: TxnFile): Boolean = firstKey <= o.lastKey && o.firstKey <= lastKey
+
+/**
+  * A committed transaction as the log holds it: its commit version and its writes, or for a large
+  * one the `files` that hold them. Only the replay of a store opens these files, which are gone
+  * once a merge replaced them (`TxnFiles.lean`)
+  */
+case class TxnRecord(
+    version: Long,
+    writes: IndexedSeq[Write],
+    files: IndexedSeq[TxnFile] = IndexedSeq.empty
+):
+  /** Whether the writes are in files */
+  def isLarge: Boolean = files.nonEmpty
+
   /** The memory that the record takes, about */
   def sizeBytes: Long =
-    writes.iterator.map(w => w.key.length + w.value.fold(0)(_.length) + 96L).sum + 64
+    writes.iterator.map(w => w.key.length + w.value.fold(0)(_.length) + 96L).sum + 64 +
+      files.size * 256L
 
 /**
   * The log's framing of a [[TxnRecord]]: the body's length and CRC32 (4 bytes each), then the body:
   * the version (8 bytes), the write count (4), and per write the key length and key, then the value
   * length (-1 for a delete) and value. Integers are big-endian.
+  *
+  * A large transaction has -1 for the write count, then the number of its files (4), and per file
+  * its name, first key, and last key, each after its length. Older builds take such a record for a
+  * torn write, so a log folder that may hold one keeps them out ([[SegmentCommitLog]]).
   */
 object TxnRecordCodec:
   val headerSize = 8
+
+  // In place of the write count, before the files of a large transaction
+  private val filesInstead = -1
 
   /** The bytes of a framed record of `writes` */
   def encodedSize(writes: IndexedSeq[Write]): Long =
@@ -44,7 +69,19 @@ object TxnRecordCodec:
     }
     n
 
-  def encodedSize(r: TxnRecord): Long = encodedSize(r.writes)
+  def encodedSize(r: TxnRecord): Long =
+    if r.isLarge then
+      headerSize + 16L +
+        r.files
+          .iterator
+          .map(f => 12L + nameBytes(f).length + f.firstKey.length + f.lastKey.length)
+          .sum
+    else
+      encodedSize(r.writes)
+
+  private def nameBytes(f: TxnFile): Array[Byte] = f
+    .name
+    .getBytes(java.nio.charset.StandardCharsets.UTF_8)
 
   /** An empty buffer for `records` after `before` other bytes */
   private[oltp] def allocate(records: Seq[TxnRecord], before: Int = 0): ByteBuffer =
@@ -61,7 +98,19 @@ object TxnRecordCodec:
     val start = buf.position()
     buf.position(start + headerSize)
     buf.putLong(r.version)
-    buf.putInt(r.writes.size)
+    if r.isLarge then
+      require(r.writes.isEmpty, "A record has writes or files, not both")
+      buf.putInt(filesInstead)
+      buf.putInt(r.files.size)
+      r.files
+        .foreach { f =>
+          Seq(nameBytes(f), f.firstKey.unsafeArray, f.lastKey.unsafeArray).foreach { b =>
+            buf.putInt(b.length)
+            buf.put(b)
+          }
+        }
+    else
+      buf.putInt(r.writes.size)
     r.writes
       .foreach { w =>
         buf.putInt(w.key.length)
@@ -81,6 +130,8 @@ object TxnRecordCodec:
     )
     buf.putInt(start, end - start - headerSize)
     buf.putInt(start + 4, crc)
+
+  end encode
 
   def encode(records: Seq[TxnRecord]): Array[Byte] =
     val buf = allocate(records)
@@ -127,7 +178,18 @@ object TxnRecordCodec:
           val version = buf.getLong()
           val n       = buf.getInt()
           val writes  = IndexedSeq.newBuilder[Write]
+          val files   = IndexedSeq.newBuilder[TxnFile]
           var i       = 0
+          if n == filesInstead then
+            val count = readCount(buf, 12)
+            while i < count do
+              files +=
+                TxnFile(
+                  String(readBytes(buf), java.nio.charset.StandardCharsets.UTF_8),
+                  Bytes.wrap(readBytes(buf)),
+                  Bytes.wrap(readBytes(buf))
+                )
+              i += 1
           while i < n do
             val k    = readBytes(buf)
             val vLen = buf.getInt()
@@ -141,7 +203,10 @@ object TxnRecordCodec:
           if buf.position() - offset != headerSize + bodyLen then
             Decoded.Corrupt("body length does not match its writes")
           else
-            Decoded.Record(TxnRecord(version, writes.result()), headerSize + bodyLen)
+            Decoded.Record(
+              TxnRecord(version, writes.result(), files.result()),
+              headerSize + bodyLen
+            )
         catch
           case e: java.nio.BufferUnderflowException =>
             Decoded.Corrupt(e.toString)
