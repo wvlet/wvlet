@@ -99,7 +99,7 @@ object KeyedWrites:
       if keys.isEmpty then
         if txn.get(table.name, key).isDefined then
           throw duplicateKey(table, key)
-      else if !seen.add(key) then
+      else if !seen.add(txn.storedKey(table.name, key)) then
         throw StatusCode
           .INVALID_ARGUMENT
           .newException(

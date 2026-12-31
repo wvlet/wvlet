@@ -392,6 +392,7 @@ class MirrorHistoryTest extends UniTest:
       plain.create("even", schema, Map.empty, replace = false)
       intercept[WvletLangException](MirrorSubscriber(s, plain, config).rebuild())
         .statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      s.pinned.contains(MirrorSubscriber(s, plain, config).pinName) shouldBe false
     }
   }
 

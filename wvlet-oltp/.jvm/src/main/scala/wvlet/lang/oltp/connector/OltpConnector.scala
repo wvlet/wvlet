@@ -533,14 +533,20 @@ class OltpConnector(
       t.table.delete(tx, keyOf(t, key))
     }
 
-    private def keyOf(t: OltpTable, key: Seq[Any]) =
+    override def storedKey(table: String, key: Seq[Any]): Seq[Any] = OltpConnector.checked(
+      coerceKey(oltpTable(table), key)
+    )
+
+    private def keyOf(t: OltpTable, key: Seq[Any]) = t.encodeKey(coerceKey(t, key))
+
+    private def coerceKey(t: OltpTable, key: Seq[Any]): Seq[Any] =
       if key.size != t.keyTypes.size then
         throw StatusCode
           .INVALID_ARGUMENT
           .newException(
             s"${t.name} has ${t.keyTypes.size} key columns, but the key has ${key.size}"
           )
-      t.encodeKey(t.keyTypes.zip(key).map((tpe, v) => tpe.coerce(v)))
+      t.keyTypes.zip(key).map((tpe, v) => tpe.coerce(v))
 
     override def commit(): Long = tx.commit()
 

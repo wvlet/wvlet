@@ -371,6 +371,9 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
   /** Rebuilds as [[rebuild]] does, with the store's rows at `to` */
   private[mirror] def rebuildAt(to: Long): Long =
     holding(to) {
+      // Before the pin, which would keep the log from being truncated for a mirror that isn't there
+      refresh()
+      mirrored()
       // A lower pin stays until the copy lands, since the old tables still need its changes
       if store.pinned.get(pinName).forall(_ > to) then
         store.pin(pinName, to)
@@ -385,14 +388,8 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
     var done    = false
     while !done do
       refresh()
-      val view = warehouse.catalog.latest
-      val old  = config.tables.flatMap(t => view.tableNamed(t.name).map((id, row) => (t, id, row)))
-      old.foreach { (t, _, row) =>
-        if !OltpMirror.mirrorOf(row.properties).exists(_._1 == config.sourceId) then
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(s"Table ${t.name} is not mirrored from OLTP source ${config.sourceId}")
-      }
+      val view   = warehouse.catalog.latest
+      val old    = mirrored()
       val landed =
         commit(to, Nil) {
           old.foreach((t, _, _) => warehouse.drop(t.name))
@@ -429,6 +426,18 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
     end while
 
   end dropAndSeed
+
+  // The tables that the database has now. Fails when one isn't a mirror of this source
+  private def mirrored(): Seq[(MirrorTable, LogId, TableRow)] =
+    val view = warehouse.catalog.latest
+    val old  = config.tables.flatMap(t => view.tableNamed(t.name).map((id, row) => (t, id, row)))
+    old.foreach { (t, _, row) =>
+      if !OltpMirror.mirrorOf(row.properties).exists(_._1 == config.sourceId) then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Table ${t.name} is not mirrored from OLTP source ${config.sourceId}")
+    }
+    old
 
   private def refresh(): Unit = warehouse.refresh()
 

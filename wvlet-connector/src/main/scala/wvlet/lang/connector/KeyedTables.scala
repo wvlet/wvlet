@@ -105,6 +105,12 @@ trait KeyedTransaction extends AutoCloseable:
   /** The row with key `key`, given in key order, if any. Records a read of that key only */
   def get(table: String, key: Seq[Any]): Option[Array[Any]]
 
+  /**
+    * `key` as the table stores it: values that differ may be one key, such as 1.2 and 1.4 of an
+    * integer column
+    */
+  def storedKey(table: String, key: Seq[Any]): Seq[Any]
+
   /** The rows whose indexed `column` equals `value` */
   def lookup(table: String, column: String, value: Any): Iterator[Array[Any]]
 

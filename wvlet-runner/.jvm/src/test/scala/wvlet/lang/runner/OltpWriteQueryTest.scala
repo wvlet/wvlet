@@ -195,6 +195,8 @@ class OltpWriteQueryTest extends UniTest:
       "Duplicate key (71"
     run("from app.kv where k between 7100 and 7110 select k order by k") shouldBe
       Seq("7100", "7110")
+    error("append to app.kv on k { from [[7120.2, 'c'], [7120.4, 'd']] as t(k, v) }")
+      .getMessage shouldContain "Several incoming rows"
     run("from app.accounts where id = 70 delete")
     run("from app.stock where w_id = 70 delete")
   }
