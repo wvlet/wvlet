@@ -151,8 +151,19 @@ trait PlannerAggregations:
           def selectItem(i: Int): Option[Attribute] = items.flatMap(_.lift(i))
           val e: Expression                         =
             k.child match
-              case l: LongLiteral if items.isDefined =>
-                selectItem(l.value.toInt - 1).getOrElse(k.child)
+              case LongLiteral(i, _, _) if items.isDefined =>
+                val n    = items.map(_.size).getOrElse(0)
+                val item =
+                  if i >= 1 && i <= n then
+                    selectItem(i.toInt - 1)
+                  else
+                    None
+                if item.isEmpty && sqlNames && !items.exists(_.exists(_.isInstanceOf[AllColumns]))
+                then
+                  throw StatusCode
+                    .SYNTAX_ERROR
+                    .newException(s"GROUP BY term out of range - should be between 1 and ${n}")
+                item.getOrElse(k.child)
               case other =>
                 other
           val bound =
