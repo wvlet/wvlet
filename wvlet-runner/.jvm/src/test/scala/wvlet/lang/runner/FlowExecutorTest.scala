@@ -1890,6 +1890,48 @@ class FlowExecutorTest extends UniTest:
     countStageRows(result, "delayed") shouldBe 2L
   }
 
+  test("treat a slow delivery to a sink as alive under a heartbeat config") {
+    val calls = java.util.concurrent.atomic.AtomicInteger()
+    val sink  =
+      new ActivationSink:
+        override def name: String                               = "slow_sink"
+        override def activate(request: ActivationRequest): Unit =
+          calls.incrementAndGet()
+          Thread.sleep(600)
+    val (flow, ctx) = compileFlow("""flow SlowSinkFlow = {
+        |  stage send with { heartbeat: 100ms, retries: 1, retry_delay: 1ms } = from [[1]] as t(id) | activate('slow_sink')
+        |}""".stripMargin)
+    val result =
+      FlowExecutor(connector, workEnv, activationSinks = List(sink)).execute(flow)(using ctx)
+    result.stageResult("send").get.state shouldBe StageState.Success
+    calls.get shouldBe 1
+  }
+
+  test("stop asking the store about a run that it couldn't start") {
+    val folder = java.nio.file.Files.createTempDirectory("wv-flow-reg")
+    val asked  = java.util.concurrent.atomic.AtomicInteger()
+    val store  =
+      new FileFlowRunStore(folder.toString):
+        override def start(record: FlowRunRecord, seen: Option[FlowRunRecord]): Boolean =
+          throw IllegalStateException("disk full")
+        override def cancelRequested(runId: String): Boolean =
+          asked.incrementAndGet()
+          false
+    val e = intercept[IllegalStateException] {
+      runFlow(
+        "flow UnrecordedFlow = {\n  stage a = from [[1]] as t(id)\n}",
+        config = FlowExecutorConfig(cancelPollIntervalMillis = 5L),
+        registry = Some(store)
+      )
+    }
+    e.getMessage shouldBe "disk full"
+    // A check that was running may still end
+    Thread.sleep(100)
+    val before = asked.get
+    Thread.sleep(200)
+    asked.get shouldBe before
+  }
+
   test("deliver activated stage outputs to a matching sink with parameters") {
     val requests = ListBuffer.empty[ActivationRequest]
     val sink     =
