@@ -26,7 +26,9 @@ private[runner] trait StatementClock:
 
 private[runner] object StatementClock:
   // Those of the statement, and of the stage around it
-  private val current = ThreadLocal.withInitial[List[StatementClock]](() => Nil)
+  private val current =
+    new ThreadLocal[List[StatementClock]]:
+      override def initialValue(): List[StatementClock] = Nil
 
   /** Runs `body` of this thread on `clock`, besides the clocks around it */
   def run[A](clock: StatementClock)(body: => A): A =
