@@ -27,7 +27,6 @@ import wvlet.uni.http.Response
 import wvlet.uni.http.RxHttpHandler
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.*
-import wvlet.uni.log.LogSupport
 import wvlet.uni.rx.Rx
 
 import scala.util.control.NonFatal
@@ -39,7 +38,7 @@ import scala.util.control.NonFatal
   * Runs behind the server's authentication, which sets the caller's [[Principal]] on POST requests
   * only, so any other method is refused here before the request is read
   */
-trait JsonHttpApi extends RxHttpHandler with LogSupport:
+trait JsonHttpApi extends RxHttpHandler:
   import JsonHttpApi.*
 
   protected def route(request: Request, principal: Principal): Response
@@ -63,14 +62,14 @@ trait JsonHttpApi extends RxHttpHandler with LogSupport:
             route(request, principal)
           catch
             case e: WvletLangException =>
+              ErrorLog.ofServer(s"HTTP API error on ${request.path}", e)
               errorResponse(
                 httpStatusOf(e.statusCode),
                 e.statusCode,
                 UrlRedaction.redact(e.getMessage)
               )
             case NonFatal(e) =>
-              val msg = UrlRedaction.redact(Option(e.getMessage).getOrElse(e.toString))
-              warn(s"HTTP API error on ${request.path}: ${msg}", e)
+              ErrorLog.ofServer(s"HTTP API error on ${request.path}", e)
               errorResponse(
                 HttpStatus.InternalServerError_500,
                 StatusCode.NON_RETRYABLE_INTERNAL_ERROR,

@@ -54,8 +54,8 @@ final class NativeResult(
   private var truncated    = false
   // Files being written. The last writer of a dropped result deletes the folder, not drop()
   private var writing = 0
-  // Why the result was dropped, when fetches should answer that instead of "expired"
-  private var dropCause: Option[(StatusCode, String)] = None
+  // What fetches answer once the result is dropped
+  private var answerOfDropped: Answer = Answer.Expired
 
   @volatile
   private var lastAccessMillis = System.currentTimeMillis()
@@ -159,12 +159,15 @@ final class NativeResult(
       notifyAll()
   }
 
-  /** Drop the batches, their memory, and their files; later fetches answer "expired" */
-  def drop(cause: Option[(StatusCode, String)] = None): Unit =
+  /**
+    * Drop the batches, their memory, and their files; later fetches get `answer`, which holds no
+    * rows
+    */
+  def drop(answer: Answer.End | Answer.Failed | Answer.Expired.type = Answer.Expired): Unit =
     val deletes = synchronized {
       val was = state == State.Dropped
       if !was then
-        dropCause = cause
+        answerOfDropped = answer
       state = State.Dropped
       batches.clear()
       release(memoryBytes)
@@ -214,7 +217,7 @@ final class NativeResult(
             case State.Failed(code, message) =>
               Answer.Failed(code, message)
             case State.Dropped =>
-              dropCause.fold(Answer.Expired)(Answer.Failed(_, _))
+              answerOfDropped
         (None, a)
     }
     stored match

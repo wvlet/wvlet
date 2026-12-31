@@ -685,32 +685,23 @@ object WvletServer extends LogSupport:
           case rx: Rx[?] =>
             rx.map(v => successResponse(v, route))
               .recover { case e =>
-                errorResponse(e)
+                RpcStatus.responseOf(e)
               }
           case value =>
             Rx.single(successResponse(value, route))
       catch
         case NonFatal(e) =>
-          val msg = s"RPC error on ${request.path}: ${UrlRedaction.redact(e.getMessage)}"
+          val what = s"RPC error on ${request.path}"
           if RpcStatus.of(e).httpStatus.isClientError then
-            debug(msg)
-          else if UrlRedaction.quotesSecret(e) then
-            warn(msg)
+            debug(s"${what}: ${ErrorLog.messageOf(e)}")
           else
-            warn(msg, e)
-          Rx.single(errorResponse(e))
+            ErrorLog.warnOf(what, e)
+          Rx.single(RpcStatus.responseOf(e))
 
     private def successResponse(value: Any, route: RPCRoute): Response = Response
       .ok
       .addHeader(HttpHeader.XRPCStatus, ServiceStatus.SUCCESS_S0.code.toString)
       .withJsonContent(route.codec.encodeResult(value))
-
-    private def errorResponse(e: Throwable): Response =
-      e match
-        case rpc: ServiceException =>
-          rpc.toResponse
-        case _ =>
-          RpcStatus.of(e).newException(e.getMessage, e).toResponse
 
     private def isAdmin(request: Request): Boolean = request
       .attribute(Authenticator.identity)
