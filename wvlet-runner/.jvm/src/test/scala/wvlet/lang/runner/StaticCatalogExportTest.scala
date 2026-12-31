@@ -24,6 +24,8 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.model.DataType
 import wvlet.lang.connector.duckdb.DuckDBConnector
+import wvlet.lang.model.DataType.TimestampField
+import wvlet.lang.test.DocBlock
 
 import java.nio.file.Files
 import java.nio.file.Path
@@ -100,6 +102,76 @@ class StaticCatalogExportTest extends UniTest:
       result.hasFailures shouldBe false
       val sql = GenSQL.generateSQL(queryUnit)(using result.context)
       sql shouldContain "memory.sales.orders"
+    finally
+      duckdb.close()
+    end try
+  }
+
+  test("write the files that usage:catalog-import.md shows, and compile its queries offline") {
+    val blocks = DocBlock
+      .extract(Files.readString(DocBlock.docs.resolve("usage/catalog-import.md")))
+      .filter(_.lang == "wvlet")
+    val (files, queries) = blocks.partition(_.title.isDefined)
+    files.flatMap(_.title) shouldBe List("catalog/mydb/sales.wv", "catalog/mydb/functions.wv")
+    val project = Files.createTempDirectory("static-catalog-docs")
+    val target  = project.resolve("catalog").toString
+    val duckdb  = DuckDBConnector(WorkEnv(project.toString))
+    try
+      duckdb.executeUpdate("attach ':memory:' as mydb")
+      duckdb.executeUpdate("create schema mydb.sales")
+      duckdb.executeUpdate(
+        "create table mydb.sales.customers as select 1::bigint as customer_id, 'Ann' as name"
+      )
+      duckdb.executeUpdate("""create table mydb.sales.orders as
+          |select 7::bigint as order_id, 'completed' as status, 9.5::decimal(10,2) as price
+          |""".stripMargin)
+      StaticCatalogExporter.exportSchemas(
+        "mydb",
+        List("sales"),
+        schema => duckdb.listTableDefs("mydb", schema),
+        target
+      )
+      // The import skips these two, since Wvlet has them. The page shows only their form
+      val functions = StaticCatalogExporter.generateFunctionsSource(
+        "duckdb",
+        Seq(
+          SQLFunction(
+            "date_trunc",
+            SQLFunction.FunctionType.SCALAR,
+            Seq(DataType.StringType, DataType.TimestampType(TimestampField.TIMESTAMP, false)),
+            DataType.TimestampType(TimestampField.TIMESTAMP, false)
+          ),
+          SQLFunction(
+            "regexp_extract",
+            SQLFunction.FunctionType.SCALAR,
+            Seq(DataType.StringType, DataType.StringType),
+            DataType.StringType
+          )
+        ),
+        excludedNames = Set.empty
+      )
+      s"${files(0).code}\n" shouldBe Files.readString(project.resolve(files(0).title.get))
+      s"${files(1).code}\n" shouldBe functions
+      Files.writeString(project.resolve(files(1).title.get), functions)
+
+      val answers = queries.map { q =>
+        val unit   = CompilationUnit.fromWvletString(q.code)
+        val result = Compiler(
+          CompilerOptions(
+            sourceFolders = List(project.toString),
+            workEnv = WorkEnv(project.toString)
+          )
+        ).compileSingleUnit(unit)
+        result.hasFailures shouldBe false
+        // The saved schema gives the types, without a database
+        unit.resolvedPlan.relationType.isResolved shouldBe true
+        val sql = GenSQL.generateSQL(unit)(using result.context)
+        duckdb.runQuery(sql) { rs =>
+          rs.next() shouldBe true
+          rs.getString(1)
+        }
+      }
+      answers shouldBe List("7", "completed")
     finally
       duckdb.close()
     end try

@@ -6,6 +6,14 @@ import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.compiler.udf.UdfPolicy
+import wvlet.lang.connector.Connector
+import wvlet.lang.connector.ConnectorFactory
+import wvlet.lang.connector.slack.SlackApiClient
+import wvlet.lang.connector.slack.SlackChannel
+import wvlet.lang.connector.slack.SlackConnector
+import wvlet.lang.connector.slack.SlackMessage
+import wvlet.lang.connector.slack.SlackUser
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.test.DocBlock
 import wvlet.lang.test.DocSetup
@@ -24,6 +32,9 @@ import scala.util.control.NonFatal
   * a session of its own. What follows a line `-- before: <text>` in it runs right before the first
   * block that has the text, and `-- in a new session before: <text>` starts another session there.
   * The files of the folder `spec/docs/<page>/` are copied into the work folder.
+  *
+  * The connectors `td`, `sf`, and `local` of the pages about federated queries are DuckDB databases
+  * here, and `slack` has fixed answers.
   */
 class DocPagesTest extends UniTest:
   import DocPagesTest.*
@@ -57,6 +68,8 @@ class DocPagesTest extends UniTest:
       val file = folder.resolve(name)
       Files.createDirectories(file.getParent)
       Files.writeString(file, b.code + "\n")
+      if b.code.startsWith("#!") then
+        file.toFile.setExecutable(true)
 
     val schema  = Option(folder.resolve("schema.sql")).filter(Files.exists(_))
     val profile = Profile(
@@ -75,7 +88,11 @@ class DocPagesTest extends UniTest:
                 properties = Map("schema" -> f.toString)
               )
             )
-            .toList
+            .toList ::: otherConnectors.filter(_ => page.startsWith("usage/federated-queries"))
+    )
+    // As `--allow-udf-dir udf` does
+    UdfPolicy.resetProcessPolicyForTest(
+      UdfPolicy.default.withAllowedDirs(Seq(folder.resolve("udf").toString))
     )
     var session = Session(workEnv, profile)
 
@@ -91,7 +108,7 @@ class DocPagesTest extends UniTest:
             .runStatement(QueryRequest(query = code, querySelection = QuerySelection.All))(using
               QueryProgressMonitor.noOp
             )
-        r.getAllErrors.headOption.map(_.getMessage).toLeft(r)
+        r.getAllErrors.headOption.map(_.getMessage).orElse(failedStage(r)).toLeft(r)
       catch
         case NonFatal(e) =>
           Left(s"${e}")
@@ -142,8 +159,23 @@ class DocPagesTest extends UniTest:
       failures.result()
     finally
       session.close()
+      UdfPolicy.resetProcessPolicyForTest()
 
   end failuresOf
+
+  /** `run flow` returns a row for each stage, and a failed stage is no error of the query */
+  private def failedStage(result: QueryResult): Option[String] =
+    result match
+      case PlanResult(_, r) =>
+        failedStage(r)
+      case QueryResultList(list) =>
+        list.flatMap(failedStage).headOption
+      case t: TableRows =>
+        t.rows
+          .find(row => row.contains("stage") && row.get("state").contains("failed"))
+          .map(row => s"Stage ${row("stage")} failed: ${row.getOrElse("error", "")}")
+      case _ =>
+        None
 
   /** Compares a listing of the page with the result. One with times has other rows in each run */
   private def difference(listing: String, result: QueryResult): Option[String] =
@@ -202,9 +234,15 @@ end DocPagesTest
 object DocPagesTest:
   /** What a new process of the CLI has: its own connectors, and no definitions */
   private class Session(workEnv: WorkEnv, profile: Profile) extends AutoCloseable:
-    private val provider = ConnectorProvider(workEnv)
-    private val threads  = ThreadManager()
-    val runner           = WvletScriptRunner(
+    private val provider = ConnectorProvider(
+      workEnv,
+      factories =
+        ConnectorProvider.defaultFactories.filterNot(_.connectorType == "slack") :+
+          FixedSlackFactory
+    )
+
+    private val threads = ThreadManager()
+    val runner          = WvletScriptRunner(
       workEnv,
       WvletScriptRunnerConfig(
         interactive = false,
@@ -221,24 +259,50 @@ object DocPagesTest:
       threads.close()
       provider.close()
 
+  private val otherConnectors: List[ConnectorConfig] =
+    List("td", "sf", "local").map(name =>
+      ConnectorConfig(
+        name = name,
+        `type` = "duckdb",
+        catalog = Some("memory"),
+        schema = Some("main")
+      )
+    ) :+ ConnectorConfig(name = "slack", `type` = "slack")
+
+  private object FixedSlackFactory extends ConnectorFactory:
+    override def connectorType: String                                        = "slack"
+    override def isEngine: Boolean                                            = false
+    override def create(config: ConnectorConfig, workEnv: WorkEnv): Connector = SlackConnector(
+      config.name,
+      new SlackApiClient:
+        override def listChannels(): List[SlackChannel] = List(
+          SlackChannel("C1", "general", isPrivate = false, numMembers = 1, topic = "")
+        )
+        override def listUsers(): List[SlackUser] = List(
+          SlackUser("U1", "ann", "Ann", isBot = false)
+        )
+        override def channelHistory(channelId: String, limit: Int): List[SlackMessage] = List(
+          SlackMessage(channelId, "U1", "Hello", "1751692800.000100", None)
+        )
+        override def postMessage(channel: String, text: String): Unit = ()
+    )
+
   private val modelName = """(?m)^model (\w+)(?!\w*\()""".r
 
   /** Pages or folders whose plain blocks don't run here, and why */
   private val notRunPages: List[(String, String)] = List(
-    "book/"                                -> "Its steps are commands on files",
-    "syntax/flow.md"                       -> "FlowDocExamples runs it",
-    "development/"                         -> "Not examples for users",
-    "connectors/iceberg-rest.md"           -> "Needs an Iceberg REST catalog",
-    "connectors/unity-catalog.md"          -> "Needs Unity Catalog",
-    "engines/hive.md"                      -> "Needs Hive",
-    "engines/snowflake.md"                 -> "Needs Snowflake",
-    "engines/wvlet-engine-cluster.md"      -> "Needs a cluster",
-    "usage/catalog-import.md"              -> "Shows generated files",
-    "usage/federated-queries.md"           -> "Needs other databases",
-    "usage/federated-queries-reference.md" -> "Needs other databases",
-    "usage/playground.md"                  -> "Reads files of the site",
-    "usage/remote-server.md"               -> "Needs a server with access control",
-    "usage/team-server.md"                 -> "Needs a server with access control"
+    "book/"                           -> "Its steps are commands on files",
+    "syntax/flow.md"                  -> "FlowDocExamples runs it",
+    "development/"                    -> "Not examples for users",
+    "connectors/iceberg-rest.md"      -> "Needs an Iceberg REST catalog",
+    "connectors/unity-catalog.md"     -> "Needs Unity Catalog",
+    "engines/hive.md"                 -> "Needs Hive",
+    "engines/snowflake.md"            -> "Needs Snowflake",
+    "engines/wvlet-engine-cluster.md" -> "Needs a cluster",
+    "usage/catalog-import.md"         -> "StaticCatalogExportTest runs it",
+    "usage/playground.md"             -> "Reads files of the site",
+    "usage/remote-server.md"          -> "DocServerPagesTest runs it",
+    "usage/team-server.md"            -> "DocServerPagesTest runs it"
   )
 
   /** Blocks that don't run here: the page, a text in the block, and why */
@@ -260,7 +324,8 @@ object DocPagesTest:
     ("syntax/table-management.md", "created_at: timestamp = now()", "Needs a SQL engine"),
     ("syntax/table-management.md", "save as view", "Needs a SQL engine for a stored view"),
     ("syntax/types.md", "ip_to_country", "Calls a function that an engine may not have"),
-    ("syntax/user-defined-functions.md", "native", "Needs --allow-udf-dir"),
+    ("usage/federated-queries.md", "tablesample bernoulli", "Has the SQL of Trino"),
+    ("usage/federated-queries.md", "td_time_string", "Calls a function of one Trino service"),
     ("usage/connectors.md", "td.www_access", "Needs Trino"),
     ("syntax/table-management.md", "archive.duckdb", "Needs DuckDB and PostgreSQL"),
     ("syntax/rows-and-columns.md", "s3://my-bucket", "Reads the network"),

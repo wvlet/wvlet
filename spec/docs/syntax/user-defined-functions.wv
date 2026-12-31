@@ -1,0 +1,4 @@
+from [['good'], ['very good'], [null]] as t(text)
+save to reviews
+from [[1, 'to be'], [2, null]] as t(id, text)
+save to docs
