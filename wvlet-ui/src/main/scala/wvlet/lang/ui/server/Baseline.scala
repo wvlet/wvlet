@@ -13,6 +13,8 @@
  */
 package wvlet.lang.ui.server
 
+import scala.util.matching.Regex
+
 /** How far a value is from its usual range */
 enum Deviation(val cssName: String, val label: String):
   /** Within one MAD of the median, or faster than usual */
@@ -58,6 +60,10 @@ case class Baseline(median: Double, mad: Double, count: Int):
       else
         Deviation.Usual
 
+  /** Whether a run time is so far above the usual ones that a person should look */
+  def isFarOver(millis: Double): Boolean =
+    deviation(millis) == Deviation.Anomalous && millis - median >= ClusterFinding.MinExtraMillis
+
   /** Whether there are enough earlier values to compare against */
   def isUsable: Boolean = count >= Baseline.MinCount
 
@@ -99,17 +105,34 @@ end Baseline
   * the resolved plan, the UI derives them from the query text
   */
 object Signature:
-  private val stringLiteral = """'(?:[^']|'')*'""".r
-  private val number        = """\b\d+(?:\.\d+)?\b""".r
-  private val space         = """\s+""".r
-  private val comment       = """--[^\n]*""".r
+  private val number = """\b\d+(?:\.\d+)?\b""".r
+  private val space  = """\s+""".r
+
+  // Strings (group 1), comments (group 2), and quoted names or texts, which are kept. The server cuts
+  // long texts, maybe inside of one of these, which then ends with the text
+  private val token =
+    List(
+      """('(?:[^']|'')*(?:'|$))""",
+      """(--[^\n]*)""",
+      "\"{3}[\\s\\S]*?(?:\"{3}|$)",
+      """"(?:[^"\\]|\\.)*(?:"|$)""",
+      """`[^`]*(?:`|$)"""
+    ).mkString("|").r
 
   /** The signature of a query text: comments dropped, literals as `?`, whitespace collapsed */
   def of(query: String): String =
-    // Mask strings first, so `--` inside a string literal is not read as a comment
-    val noStrings  = stringLiteral.replaceAllIn(query, "?")
-    val noComments = comment.replaceAllIn(noStrings, "")
-    val noNumbers  = number.replaceAllIn(noComments, "?")
+    // In one pass, since a quote in a comment opens no string, nor does a `--` in one a comment
+    val noStrings = token.replaceAllIn(
+      query,
+      m =>
+        if m.group(1) != null then
+          "?"
+        else if m.group(2) != null then
+          ""
+        else
+          Regex.quoteReplacement(m.matched)
+    )
+    val noNumbers = number.replaceAllIn(noStrings, "?")
     space.replaceAllIn(noNumbers, " ").trim
 
 end Signature
