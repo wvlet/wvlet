@@ -632,16 +632,8 @@ trait PlannerSubqueries:
     val ob         = Binder(this, BindScope(outerSchema))
     val keyNames   = pairs.indices.map(_ => hiddenName("k"))
     // Rows whose keys are equal once compared ('1' and '01' with a number) are one group
-    val (outerKeys, innerKeys) =
-      pairs
-        .map { (i, o) =>
-          val (outerKey, innerKey) = (ob.bind(o), ib.bind(i))
-          val t                    = PType.compared(outerKey.ptype, innerKey.ptype)
-          (comparedIn(outerKey, t), comparedIn(innerKey, t))
-        }
-        .toIndexedSeq
-        .unzip
-    val aggCtx = AggContext(innerScope, keyNames, innerKeys, singleRow = true)
+    val (outerKeys, innerKeys) = joinKeys(ob, ib, pairs.map(_.swap))
+    val aggCtx                 = AggContext(innerScope, keyNames, innerKeys, singleRow = true)
     items.foreach(its => requireOneColumn(its.size))
     val item = items
       .flatMap(_.headOption)
