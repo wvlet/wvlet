@@ -360,7 +360,27 @@ object FlowLowering:
       longLiteral(100),
       NoSpan
     )
-    mod100(ArithmeticBinaryExpr(BinaryExprType.Add, mod100(byExpr), longLiteral(100), NoSpan))
+    mod100(
+      ArithmeticBinaryExpr(
+        BinaryExprType.Add,
+        mod100(hashOfNullAsNull(byExpr)),
+        longLiteral(100),
+        NoSpan
+      )
+    )
+
+  /**
+    * `hash` has a value for NULL too, so that a NULL key would get a bucket. Make each call NULL
+    * when one of its arguments is
+    */
+  private def hashOfNullAsNull(key: Expression): Expression = key.transformUpExpression {
+    case f @ FunctionApply(i: Identifier, args, _, _, _, _)
+        if i.fullName.toLowerCase == "hash" && args.nonEmpty =>
+      val hasKeys = args
+        .map(a => IsNotNull(a.value, NoSpan): Expression)
+        .reduceLeft(And(_, _, NoSpan))
+      CaseExpr(None, List(WhenClause(hasKeys, f, NoSpan)), None, NoSpan)
+  }
 
   private def bucketRange(bucket: Expression, start: Long, end: Long): Expression =
     val upper = LessThan(bucket, longLiteral(end), NoSpan)
