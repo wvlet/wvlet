@@ -205,6 +205,14 @@ class IcebergRestTablesTest extends UniTest:
     }
   }
 
+  test("should read with own credentials by the path style that the catalog names, as it writes") {
+    fresh()
+    fake.vend = false
+    withCatalog("storageCredentials" -> "aws")(c => orders(c).s3.pathStyle shouldBe false)
+    fake.tableConfig = Map("s3.path-style-access" -> "true")
+    withCatalog("storageCredentials" -> "aws")(c => orders(c).s3.pathStyle shouldBe true)
+  }
+
   test("should reject a plain http endpoint of another machine") {
     fresh()
     fake.endpoint = "http://storage.example.com"

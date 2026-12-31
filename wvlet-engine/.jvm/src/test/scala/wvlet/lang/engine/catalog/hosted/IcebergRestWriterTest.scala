@@ -260,6 +260,12 @@ class IcebergRestWriterTest extends UniTest:
         c.writer.replace("sales", "t", columns, rows(2L -> "b"))
       ) shouldContain "https"
     )
+    // Also when the connector names an endpoint, which the one that comes with the keys replaces
+    withCatalog("s3Endpoint" -> fake.s3.url)(c =>
+      fails(StatusCode.NOT_IMPLEMENTED)(
+        c.writer.replace("sales", "t", columns, rows(2L -> "b"))
+      ) shouldContain "https"
+    )
     fake.s3.count("PUT") shouldBe puts
     withCatalog("uri" -> s"${fake.uri}/wrong") { c =>
       fails(StatusCode.CATALOG_NOT_FOUND)(c.writer.drop("sales", "t"))
