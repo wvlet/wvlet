@@ -339,12 +339,9 @@ object FederationAggregation:
       columns = input.relationType.fields.map(_.name.name)
       ofInput =
         (rs: Set[FederationPushdown.Ref]) =>
-          rs.collect {
-            case FederationPushdown.Ref(Some(`qualifier`), n) if columns.contains(n) =>
-              n
-            case FederationPushdown.Ref(None, n) if columns.contains(n) =>
-              n
-          }
+          // Engines match names in any case
+          rs.filter(_.qualifier.forall(_.equalsIgnoreCase(qualifier)))
+            .flatMap(r => columns.find(_.equalsIgnoreCase(r.name)))
       keyRefs <-
         g.groupingKeys
           .foldLeft(Option(itemRefs)) { (acc, k) =>
@@ -374,7 +371,7 @@ object FederationAggregation:
     yield Eager(input, site, qualifier, columns.filter(keys.contains).toList)
 
   private def nested(qualifier: String, refs: Set[FederationPushdown.Ref]): Boolean = refs.exists(
-    _.qualifier.exists(_.startsWith(s"${qualifier}."))
+    _.qualifier.exists(_.toLowerCase.startsWith(s"${qualifier.toLowerCase}."))
   )
 
   /** The inputs on SQL connectors under inner joins and filters, and the conditions above them */

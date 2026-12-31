@@ -26,6 +26,7 @@ import wvlet.lang.model.expr.DotRef
 import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.expr.Identifier
 import wvlet.lang.model.expr.NameExpr
+import wvlet.lang.model.expr.NaturalJoin
 import wvlet.lang.model.expr.SingleColumn
 import wvlet.lang.model.expr.UnquotedIdentifier
 import wvlet.lang.model.expr.UnresolvedGroupingKey
@@ -65,6 +66,12 @@ case class FederationPart(site: String, body: Relation, fields: Seq[NamedType])
   * references above it are rewritten to read them from the part.
   */
 object FederationParts:
+
+  /** Engines match names in any case, unlike the typer, which leaves them as written */
+  private def fold(name: String): String = name.toLowerCase
+
+  private def refKey(qualifier: String, name: String): (String, String) =
+    (fold(qualifier), fold(name))
 
   /**
     * The split rules of statements and flow stages: a part carries what is portable to its
@@ -111,12 +118,12 @@ object FederationParts:
       declared.clear()
       p.traverse {
         case a: AliasedRelation =>
-          declared(a.alias.leafName) += 1
+          declared(fold(a.alias.leafName)) += 1
         case t: TableScan =>
-          declared(t.name.name) += 1
+          declared(fold(t.name.name)) += 1
       }
     def joinable(j: Join): Boolean =
-      FederationPushdown.sources(j).exists(_.forall((q, _) => declared(q) == 1)) &&
+      FederationPushdown.sources(j).exists(_.forall((q, _) => declared(fold(q)) == 1)) &&
         List(j.left, j.right).forall(joinInput(_).isDefined)
 
     val rules = sites.copy(
@@ -166,9 +173,9 @@ object FederationParts:
     if options.isEnabled(FederationOption.ColumnPruning) then
       cut.traverseExpressions {
         case i: Identifier =>
-          names += i.leafName
+          names += fold(i.leafName)
         case d: DotRef =>
-          names += d.name.leafName
+          names += fold(d.name.leafName)
       }
       markWholeParts(cut, all = true, fragments, wholeParts)
     else
@@ -188,7 +195,7 @@ object FederationParts:
 
     def renamed(e: Expression): Option[String] =
       e match
-        case DotRef(q: NameExpr, n, _, _) if renames.contains((q.fullName, n.leafName)) =>
+        case DotRef(q: NameExpr, n, _, _) if renames.contains(refKey(q.fullName, n.leafName)) =>
           Some(n.leafName)
         case k: UnresolvedGroupingKey =>
           renamed(k.child)
@@ -205,8 +212,9 @@ object FederationParts:
             renamed(k.child).fold(k)(n => k.copy(name = UnquotedIdentifier(n, k.span)))
         }
         .transformUpExpressions {
-          case d @ DotRef(q: NameExpr, n, _, _) if renames.contains((q.fullName, n.leafName)) =>
-            val (alias, name) = renames((q.fullName, n.leafName))
+          case d @ DotRef(q: NameExpr, n, _, _)
+              if renames.contains(refKey(q.fullName, n.leafName)) =>
+            val (alias, name) = renames(refKey(q.fullName, n.leafName))
             d.copy(
               qualifier = UnquotedIdentifier(alias, q.span),
               name = UnquotedIdentifier(name, n.span)
@@ -274,6 +282,12 @@ object FederationParts:
             all
           case _: Project | _: Agg =>
             false
+          // The names of the alias stand for the columns by their position
+          case a: AliasedRelation if a.columnNames.isDefined =>
+            true
+          // Joins on the columns that both inputs have, which nothing names
+          case j: Join if j.cond.isInstanceOf[NaturalJoin] =>
+            true
           case _: Filter | _: Join | _: AliasedRelation | _: Sort | _: Limit | _: GroupBy =>
             all
           case _ =>
@@ -327,7 +341,7 @@ object FederationParts:
       if all then
         fields
       else
-        fields.filter(f => needed.contains(f.name.name)) match
+        fields.filter(f => needed.contains(fold(f.name.name))) match
           case Nil =>
             // A part read only for its row count still returns one column
             fields.take(1)
@@ -360,29 +374,29 @@ object FederationParts:
         )
       case Some(sources) =>
         val qualified = sources.flatMap((q, r) => r.relationType.fields.map(f => (q, f)))
-        val counts    = qualified.groupBy(_._2.name.name).view.mapValues(_.size).toMap
+        val counts    = qualified.groupBy((_, f) => fold(f.name.name)).view.mapValues(_.size).toMap
         // A generated name never takes the name of a column that keeps its own
         val used = scala
           .collection
           .mutable
           .Set
-          .from(qualified.map(_._2.name.name).filter(counts(_) == 1))
+          .from(qualified.map((_, f) => fold(f.name.name)).filter(counts(_) == 1))
         val named = qualified.map { (q, f) =>
           val base =
-            if counts(f.name.name) == 1 then
+            if counts(fold(f.name.name)) == 1 then
               f.name.name
             else
               s"${q}_${f.name.name}"
           var name = base
           var i    = 1
-          while counts(f.name.name) > 1 && used.contains(name) do
+          while counts(fold(f.name.name)) > 1 && used.contains(fold(name)) do
             name = s"${base}_${i}"
             i += 1
-          used += name
+          used += fold(name)
           (q, f, name)
         }
         val kept =
-          named.filter((_, f, _) => all || needed.contains(f.name.name)) match
+          named.filter((_, f, _) => all || needed.contains(fold(f.name.name))) match
             case Nil =>
               named.take(1)
             case k =>
@@ -405,7 +419,10 @@ object FederationParts:
         )
         val fields = kept.map((_, f, name) => NamedType(Name.termName(name), f.dataType))
         if outerAlias.isEmpty then
-          named.foreach((q, f, name) => renames((q, f.name.name)) = (partAlias, name))
+          // Engines read the first of the columns whose names differ only in case
+          named.foreach((q, f, name) =>
+            renames.getOrElseUpdate(refKey(q, f.name.name), (partAlias, name))
+          )
         aliased(
           read(FederationPart(site, projected, fields)),
           outerAlias.getOrElse(UnquotedIdentifier(partAlias, span))

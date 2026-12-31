@@ -321,6 +321,20 @@ object FederationSplit:
   /** The label of a plan's root */
   def label(p: LogicalPlan, sites: Sites): Label = Labeling(sites)(p)
 
+  /** Whether the rows of `r` are still groups, which an aggregation above it reads */
+  private def isGrouping(r: Relation): Boolean =
+    r match
+      case _: GroupBy =>
+        true
+      case f: Filter =>
+        isGrouping(f.child)
+      case l: Limit =>
+        isGrouping(l.child)
+      case a: AliasedRelation =>
+        isGrouping(a.child)
+      case _ =>
+        false
+
   /**
     * Replace every maximal subtree whose site is a SQL connector with `remote(site, subtree)`. A
     * subtree on the engine's site stays as it is
@@ -334,8 +348,8 @@ object FederationSplit:
         case Label.Site(s) =>
           t match
             // Without its aggregation, a grouping has no SQL of its own
-            case g: GroupBy =>
-              g.mapChildren(loop)
+            case r: Relation if isGrouping(r) =>
+              r.mapChildren(loop)
             case r: Relation =>
               val replaced = remote(s, r)
               labels.markEngine(replaced)
