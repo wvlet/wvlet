@@ -21,8 +21,14 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.connector.trino.TrinoConfig
 import wvlet.lang.connector.trino.TrinoConnector
-import wvlet.lang.runner.PlanScriptRunner
+import wvlet.lang.runner.QueryExecutor
+import wvlet.lang.runner.ThreadManager
+import wvlet.lang.runner.WvletScriptRunner
+import wvlet.lang.runner.WvletScriptRunnerConfig
+import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.uni.test.UniTest
+
+import java.nio.file.Files
 
 /** Names of a catalog other than the one of the session */
 class TrinoOtherCatalogTest extends UniTest:
@@ -79,12 +85,24 @@ class TrinoOtherCatalogTest extends UniTest:
     )
 
     def rowsOn(connectors: ConnectorConfig*)(queries: String*): List[List[String]] =
-      val runner = PlanScriptRunner(
-        WorkEnv(java.nio.file.Files.createTempDirectory("trino-other-catalog").toString),
-        Profile("test", connectors),
-        interactive = false
+      val workEnv  = WorkEnv(Files.createTempDirectory("trino-other-catalog").toString)
+      val profile  = Profile("test", connectors)
+      val provider = ConnectorProvider(workEnv)
+      val threads  = ThreadManager()
+      val runner   = WvletScriptRunner(
+        workEnv,
+        WvletScriptRunnerConfig(
+          interactive = false,
+          profile = profile,
+          catalog = profile.defaultEngine.catalog,
+          schema = profile.defaultEngine.schema,
+          precompileSourcePaths = false
+        ),
+        QueryExecutor(provider, profile, workEnv),
+        threads
       )
-      try queries
+      try
+        queries
           .toList
           .map { q =>
             val r = runner.runStatement(
@@ -93,7 +111,11 @@ class TrinoOtherCatalogTest extends UniTest:
             r.getError.foreach(e => throw e)
             r.toTSV.linesIterator.drop(1).toList.sorted
           }
-      finally runner.close()
+      finally
+        runner.close()
+        threads.close()
+        provider.close()
+    end rowsOn
 
     // On Trino itself
     val List(tables, schemas, columns) =
@@ -113,7 +135,7 @@ class TrinoOtherCatalogTest extends UniTest:
     )(
       "from trino.other.sales.orders select note, id agg _.count",
       "show tables in trino.other.sales"
-    ).head shouldBe List("0")
+    ) shouldBe List(List("0"), List("orders"))
   }
 
 end TrinoOtherCatalogTest
