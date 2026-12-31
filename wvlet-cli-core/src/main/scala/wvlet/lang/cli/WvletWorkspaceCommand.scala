@@ -274,6 +274,9 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
           println(
             s"Updated ${r.updated.size} paths that others changed: ${r.updated.mkString(", ")}"
           )
+        if r.merged.nonEmpty then
+          println(s"Merged ${r.merged.mkString(", ")}, edited while the commit ran")
+        printConflicts(r.conflicts)
 
   @command(description = "Bring a branch's new commits into a workspace folder, merging text")
   def pull(
@@ -1028,8 +1031,11 @@ object WvletWorkspaceCommand:
     println(
       s"${what} version ${r.version}: ${r.updated.size} updated, ${r.merged.size} merged by lines"
     )
-    r.conflicts.foreach(c => println(s"CONFLICT (${c.reason.toString.toLowerCase}): ${c.path}"))
-    if r.conflicts.nonEmpty then
+    printConflicts(r.conflicts)
+
+  private def printConflicts(conflicts: Seq[WorkingCopy.Conflict]): Unit =
+    conflicts.foreach(c => println(s"CONFLICT (${c.reason.toString.toLowerCase}): ${c.path}"))
+    if conflicts.nonEmpty then
       println(
         "Fix the files, then run wvlet workspace resolve <path> (or resolve --theirs <path>) and commit"
       )
