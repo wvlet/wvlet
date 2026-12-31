@@ -556,6 +556,10 @@ class GitSyncTest extends UniTest:
   test("should drop credentials from remote URLs and resolve local paths") {
     LocalGitRemote.redact("https://user:token@github.com/org/repo.git") shouldBe
       "https://github.com/org/repo.git"
+    LocalGitRemote.redact("https://user:p@ss@github.com/org/repo.git") shouldBe
+      "https://github.com/org/repo.git"
+    LocalGitRemote.redact("https://github.com/org/repo@v1.git") shouldBe
+      "https://github.com/org/repo@v1.git"
     LocalGitRemote.redact("/tmp/repo.git") shouldBe "/tmp/repo.git"
     LocalGitRemote.redact("git@github.com:org/repo.git") shouldBe "git@github.com:org/repo.git"
     LocalGitRemote.resolve("git@github.com:org/repo.git") shouldBe "git@github.com:org/repo.git"

@@ -70,14 +70,15 @@ object GitRemote:
       url
     else
       val rest = url.substring(scheme + 3)
-      val at   = rest.indexOf('@')
       val end  =
         rest.indexOf('/') match
           case -1 =>
             rest.length
           case i =>
             i
-      if at >= 0 && at < end then
+      // A password may hold an @ itself
+      val at = rest.lastIndexOf('@', end - 1)
+      if at >= 0 then
         url.substring(0, scheme + 3) + rest.substring(at + 1)
       else
         url
