@@ -243,6 +243,17 @@ class LogSubscriptionsTest extends UniTest:
     LogSubscriptions.live(c, "etl")._2.version shouldBe c.head
   }
 
+  test("should follow a subscription created again after its records were collected") {
+    val (storage, c, t, u) = setup()
+    LogSubscriptions.create(c, "etl", Seq(t))
+    val folder = LogSubscriptions.folderOf(c.branchId)
+    val known  = LogSubscriptions.latest(storage, folder, "etl")
+    LogSubscriptions.drop(c, "etl")
+    c.removeOrphans(now = System.currentTimeMillis() + 2 * grace)
+    LogSubscriptions.create(c, "etl", Seq(u))
+    LogSubscriptions.latest(storage, folder, "etl", known).map(_._2.tables) shouldBe Some(Seq(u))
+  }
+
   test("should keep the versions an incremental model recorded until it lags past max_lag") {
     val (storage, c, t, u) = setup()
     val base               = c.head

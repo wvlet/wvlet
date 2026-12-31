@@ -102,6 +102,20 @@ class LogCatalogBranchTest extends UniTest:
     committed(main.onBranch("exp").commit(Seq(CreateTable("u", cols)))) shouldBe 1L
   }
 
+  test("should refuse a branch of a branch that was dropped and created again meanwhile") {
+    val storage = newStorage()
+    val main    = LogCatalog.create(storage)
+    main.createBranch("exp")
+    val exp = main.onBranch("exp")
+    committed(exp.commit(Seq(CreateTable("t", cols))))
+    val other = LogCatalog.open(storage)
+    other.dropBranch("exp")
+    other.createBranch("exp")
+    intercept[WvletLangException](exp.createBranch("child")).getMessage shouldContain
+      "dropped and created again"
+    main.branches.map(_.name) shouldBe Seq("exp")
+  }
+
   test("should stage and resume changes on their own branch") {
     val storage = newStorage()
     val main    = LogCatalog.create(storage)
