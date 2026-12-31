@@ -497,17 +497,6 @@ object WvletREPL extends LogSupport:
       | ! (command): Run a shell command, e.g., ! ls
       |""".stripMargin
 
-  object Keys:
-    val Alt: String = "\u001b"
-    val ShiftUp     = Alt + "[1;2A"
-    val ShiftDown   = Alt + "[1;2B"
-    val ShiftRight  = Alt + "[1;2C"
-    val ShiftLeft   = Alt + "[1;2D"
-    val AltUp       = Alt * 2 + "[A"
-    val AltDown     = Alt * 2 + "[B"
-    val AltRight    = Alt * 2 + "[C"
-    val AltLeft     = Alt * 2 + "[D"
-
   object Color extends AnsiColorPalette
 
   private def countTripleQuotes(s: String): Int =

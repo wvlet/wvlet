@@ -14,67 +14,17 @@
 package wvlet.lang.http.server.static
 
 import java.io.{File, IOException}
-import java.net.URL
-import wvlet.uni.control.{Control, IO}
 import wvlet.uni.http.{ContentType, HttpContent, HttpHeader, HttpStatus, Response}
 import wvlet.uni.log.LogSupport
 
-import java.nio.file.Paths
+import java.nio.file.{Files, Paths}
 import scala.annotation.tailrec
 import scala.util.Try
 
 /**
   * Helper for returning static contents
   */
-object StaticContent extends LogSupport:
-
-  trait ResourceType:
-    def basePath: String
-    def find(relativePath: String): Option[URL]
-
-    private val canonicalBasePath: Try[String] = Try(new File(basePath).getCanonicalPath)
-
-    // Helper to check if a potential resource path is truly within the base path
-    protected def isPathInsideBase(resourceFile: File): Boolean = canonicalBasePath
-      .flatMap { cbPath =>
-        Try(resourceFile.getCanonicalPath).map { rcPath =>
-          // Check if the resource's canonical path starts with the base's canonical path,
-          // ensuring it's truly contained within. Handle the separator correctly.
-          rcPath.startsWith(cbPath) && (
-            rcPath.length == cbPath.length || // Exactly the base path itself
-              rcPath.charAt(cbPath.length) ==
-              File.separatorChar || // Starts with base path + separator
-              cbPath == "/"
-          ) // Special case for root base path
-        }
-      }
-      .recover { case e: IOException =>
-        // Error getting canonical paths likely indicates issues (permissions, non-existent?)
-        logger.warn(s"Failed to get canonical path for comparison: ${e.getMessage}", e)
-        false
-      }
-      .getOrElse(false) // Default to false if any Try failed
-
-  case class FileResource(basePath: String) extends ResourceType:
-    override def find(relativePath: String): Option[URL] =
-      val f = new File(s"${basePath}/${relativePath}")
-      if f.exists() && f.isFile() && isPathInsideBase(f) then
-        Some(f.toURI.toURL)
-      else
-        None
-
-  case class ClasspathResource(basePath: String) extends ResourceType:
-    override def find(relativePath: String): Option[URL] =
-      // Match airframe Resource.find: callers may pass leading slashes ("/static"),
-      // trailing slashes ("static/"), or an empty basePath. ClassLoader.getResource
-      // rejects leading slashes and many loaders mishandle "//", so collapse the
-      // joined path into a clean "a/b/c" before lookup.
-      val resourcePath = s"${basePath}/${relativePath}".split("/").filter(_.nonEmpty).mkString("/")
-      val tccl         = Option(Thread.currentThread().getContextClassLoader)
-      val ownLoader    = Option(getClass.getClassLoader)
-      tccl
-        .flatMap(cl => Option(cl.getResource(resourcePath)))
-        .orElse(ownLoader.flatMap(cl => Option(cl.getResource(resourcePath))))
+object StaticContent:
 
   private def isSafeRelativePath(path: String): Boolean =
     @tailrec
@@ -143,77 +93,41 @@ object StaticContent extends LogSupport:
 
   end findContentType
 
-  def fromResource(basePath: String, relativePath: String): Response = StaticContent()
-    .fromResource(basePath)
-    .apply(relativePath)
-
-  def fromResource(basePaths: List[String], relativePath: String): Response =
-    val sc =
-      basePaths.foldLeft(StaticContent()) { (sc, x) =>
-        sc.fromResource(x)
-      }
-    sc.apply(relativePath)
-
-  def fromDirectory(dirPath: String, relativePath: String): Response = StaticContent()
-    .fromDirectory(dirPath)
-    .apply(relativePath)
-
-  def fromDirectory(dirPaths: List[String], relativePath: String): Response =
-    val sc =
-      dirPaths.foldLeft(StaticContent()) { (sc, x) =>
-        sc.fromDirectory(x)
-      }
-    sc.apply(relativePath)
-
-  def fromResource(basePath: String): StaticContent  = StaticContent().fromResource(basePath)
-  def fromDirectory(basePath: String): StaticContent = StaticContent().fromDirectory(basePath)
+  /** The files in a folder, by their paths relative to it */
+  def fromDirectory(folder: String): StaticContent = StaticContent(File(folder))
 
 end StaticContent
 
 import wvlet.lang.http.server.static.StaticContent.*
 
-case class StaticContent(resourcePaths: List[StaticContent.ResourceType] = List.empty)
-    extends LogSupport:
+/** Serves the files in a folder, but none outside it, also when a symbolic link leads there */
+class StaticContent(folder: File) extends LogSupport:
 
-  def fromDirectory(basePath: String): StaticContent = this.copy(resourcePaths =
-    FileResource(basePath) :: resourcePaths
-  )
+  private def find(relativePath: String): Option[File] = Some(File(folder, relativePath)).filter {
+    f =>
+      f.isFile && isInFolder(f)
+  }
 
-  def fromResource(basePath: String): StaticContent = this.copy(resourcePaths =
-    ClasspathResource(basePath) :: resourcePaths
-  )
-
-  def find(relativePath: String): Option[URL] =
-    @tailrec
-    def loop(lst: List[ResourceType]): Option[URL] =
-      lst match
-        case Nil =>
-          None
-        case resource :: tail =>
-          resource.find(relativePath) match
-            case url @ Some(x) =>
-              url
-            case None =>
-              loop(tail)
-    loop(resourcePaths)
+  private def isInFolder(f: File): Boolean =
+    try
+      f.getCanonicalFile.toPath.startsWith(folder.getCanonicalFile.toPath)
+    catch
+      case e: IOException =>
+        warn(s"Failed to resolve ${f}", e)
+        false
 
   def apply(relativePath: String): Response =
     if !isSafeRelativePath(relativePath) then
       Response(HttpStatus.Forbidden_403)
     else
       find(relativePath)
-        .map { uri =>
+        .map { file =>
           val mediaType = findContentType(relativePath)
-          // Read the resource file as binary
-          Control.withResource(uri.openStream()) { in =>
-            val content = IO.readFully(in)
-            // TODO cache control (e.g., max-age, last-updated)
-            // The content carries the type: the server writes the content's type over a
-            // Content-Type header, and browsers refuse module scripts sent as octet-stream
-            Response(HttpStatus.Ok_200)
-              .withContent(HttpContent.bytes(content, ContentType(mediaType)))
-              .setHeader(HttpHeader.ContentType, mediaType)
-          }
+          // The content carries the type: the server writes the content's type over a
+          // Content-Type header, and browsers refuse module scripts sent as octet-stream
+          Response(HttpStatus.Ok_200)
+            .withContent(HttpContent.bytes(Files.readAllBytes(file.toPath), ContentType(mediaType)))
+            .setHeader(HttpHeader.ContentType, mediaType)
         }
         .getOrElse {
           Response(HttpStatus.NotFound_404)

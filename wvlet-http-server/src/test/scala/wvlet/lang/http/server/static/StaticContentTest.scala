@@ -18,22 +18,19 @@ import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 
-/**
-  * Smoke test for the static-content helper. Exercises the StaticContent helper directly via
-  * classpath lookup, without an HTTP server.
-  */
 class StaticContentTest extends UniTest:
 
-  // Resolve via classpath so the test runs from any working directory and
-  // doesn't fail on Windows checkouts where text fixtures may be CRLF-converted.
-  private val content = StaticContent.fromResource("static")
+  private val folder  = Files.createTempDirectory("static-content-test")
+  private val content = StaticContent.fromDirectory(folder.toString)
+  Seq("hello.txt" -> "hello\n", "icon.svg" -> "<svg/>", "app.js" -> "export {}").foreach {
+    (name, text) =>
+      Files.writeString(folder.resolve(name), text)
+  }
 
   test("serve a known file") {
     val resp = content("hello.txt")
     resp.status shouldBe HttpStatus.Ok_200
-    // Normalize line endings so a Windows checkout with autocrlf doesn't break the assertion.
-    val body = resp.contentAsString.getOrElse("").replace("\r\n", "\n")
-    body shouldBe "hello\n"
+    resp.contentAsString shouldBe Some("hello\n")
     resp.header("Content-Type") shouldBe Some("text/plain")
   }
 
@@ -84,18 +81,6 @@ class StaticContentTest extends UniTest:
   test("403 on path with embedded NUL byte") {
     val nul = 0.toChar.toString
     content(s"hello${nul}.txt").status shouldBe HttpStatus.Forbidden_403
-  }
-
-  // Match airframe Resource.find semantics: leading slashes on the basePath
-  // and empty basePath should still resolve files relative to the classpath
-  // root. ClassLoader.getResource rejects leading slashes, so the helper has
-  // to normalize.
-  test("normalize basePath with leading slash") {
-    StaticContent.fromResource("/static")("hello.txt").status shouldBe HttpStatus.Ok_200
-  }
-
-  test("empty basePath resolves classpath-rooted relative path") {
-    StaticContent.fromResource("")("static/hello.txt").status shouldBe HttpStatus.Ok_200
   }
 
 end StaticContentTest

@@ -94,8 +94,6 @@ class ConnectorCatalog(
 
   override def dbType: DBType = dbConnector.dbType
 
-  def clearCache(): Unit = tablesInSchemaCache.invalidateAll()
-
   // implement Catalog interface
   override def listSchemaNames: Seq[String] = dbConnector.listSchemaNames(catalogName)
 
