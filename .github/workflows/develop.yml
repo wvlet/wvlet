@@ -45,14 +45,14 @@ jobs:
               - '**.scala'
               - '**.sbt'
               - SCALA_VERSION
-            scripts:
-              - '.github/workflows/develop.yml'
-              - 'scripts/**'
             docs:
               - '.github/workflows/develop.yml'
               - 'README.md'
               - 'website/docs/**'
               - 'website/scripts/**'
+            scripts:
+              - '.github/workflows/develop.yml'
+              - 'scripts/**'
       - name: Test the scripts
         if: ${{ steps.filter.outputs.scripts == 'true' }}
         run: |
