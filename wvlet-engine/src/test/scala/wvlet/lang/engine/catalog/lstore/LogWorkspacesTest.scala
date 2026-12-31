@@ -19,6 +19,8 @@ import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.lstore.LogWorkspaces.Upload
 import wvlet.lang.lstore.MemoryLogStorage
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 import java.nio.charset.StandardCharsets
@@ -232,6 +234,29 @@ class LogWorkspacesTest extends UniTest:
     intercept[WvletLangException] {
       w.putFiles("docs", Seq(text("a.md", "1")))
     }.statusCode shouldBe StatusCode.TABLE_NOT_FOUND
+  }
+
+  test("should find the files of a glob in the folder that it names") {
+    val dir = FileSystem.createTempDirectory("wv-put")
+    FileSystem.writeString(IOPath.parse(s"${dir.path}/a.txt"), "a")
+    FileSystem.createDirectory(IOPath.parse(s"${dir.path}/sub"))
+    FileSystem.writeString(IOPath.parse(s"${dir.path}/sub/b.txt"), "b")
+    def uploads(source: String): (String, Seq[String]) =
+      var asked = ""
+      val files = LogWorkspaces.localUploads(
+        source,
+        "",
+        d =>
+          asked = d
+          dir.path
+      )
+      (asked, files.map(_.path))
+    // The root folder, not the working folder
+    uploads("/*.txt") shouldBe ("/", Seq("a.txt"))
+    uploads("/x/*.txt") shouldBe ("/x", Seq("a.txt"))
+    uploads("*.txt") shouldBe (".", Seq("a.txt"))
+    uploads("/x/**.txt") shouldBe ("/x", Seq("a.txt", "sub/b.txt"))
+    uploads("/x/s*/b.txt") shouldBe ("/x", Seq("sub/b.txt"))
   }
 
   test("should match globs by path segment") {

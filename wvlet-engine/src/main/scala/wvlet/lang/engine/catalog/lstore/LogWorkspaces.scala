@@ -646,8 +646,12 @@ object LogWorkspaces:
         s"${target}${rel}"
       else
         s"${target}/${rel}"
-    def filesUnder(dir: IOPath, matches: String => Boolean): Seq[Upload] = FileSystem
-      .list(dir, ListOptions(recursive = true))
+    def filesUnder(
+        dir: IOPath,
+        matches: String => Boolean,
+        recursive: Boolean = true
+    ): Seq[Upload] = FileSystem
+      .list(dir, ListOptions(recursive = recursive))
       .filter(FileSystem.isFile)
       .map(f => (f.relativeTo(dir).posixPath, f))
       .filter((rel, _) => matches(rel))
@@ -660,9 +664,16 @@ object LogWorkspaces:
         val dir =
           if cut < 0 then
             "."
+          else if cut == 0 then
+            "/"
           else
             source.substring(0, cut)
-        filesUnder(IOPath.parse(resolve(dir)), glob(source.substring(cut + 1)))
+        val pattern = source.substring(cut + 1)
+        filesUnder(
+          IOPath.parse(resolve(dir)),
+          glob(pattern),
+          recursive = pattern.contains("/") || pattern.contains("**")
+        )
       else
         val path = IOPath.parse(resolve(source))
         if FileSystem.isDirectory(path) then

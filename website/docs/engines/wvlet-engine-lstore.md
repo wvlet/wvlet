@@ -692,7 +692,7 @@ call prod.add_files('events', files: '/data/plazma/2026-12/*.mpc1')
 from prod.main.events
 ```
 
-- `files:` is one file, a folder (the files directly in it), or a path with `*` in its last part, on the local disk or on `s3://`. A relative path starts at the folder you run Wvlet in. A database on an object store can add only files on S3, and `gs://` and `az://` files aren't supported.
+- `files:` is one file, a folder (the files directly in it), or a path with `*` in its last part, on the local disk or on `s3://`. A folder or a `*` leaves out files whose names start with `.` or `_`: name such a file in full. A relative path starts at the folder you run Wvlet in. A database on an object store can add only files on S3, and `gs://` and `az://` files aren't supported.
 - A column of the table takes the values of the file's column with exactly the same name, and is NULL where the file has none. Renaming the column later keeps the values.
 - Columns can be `int`, `long`, `double`, `boolean`, `string`, or `binary`. MPC1 has no dates or decimals. Keep such values as they are stored, and convert them in a query.
 - `add_files` reads each file once. It fails, and adds nothing, when a value doesn't fit its column or when a file has a column that the table lacks. Pass `ignore_extra_columns: true` to leave those columns out.
