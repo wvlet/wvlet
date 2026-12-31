@@ -2633,16 +2633,60 @@ object ParquetSource:
   private[catalog] def isIcebergPath(path: String): Boolean =
     path.endsWith(".metadata.json") || IcebergWriter.isTable(path)
 
-  def closing[A](it: Iterator[A], close: () => Unit): Iterator[A] =
-    new Iterator[A]:
-      private var closed   = false
-      def hasNext: Boolean =
-        val h = it.hasNext
-        if !h && !closed then
-          closed = true
+  /** `it`, running `release` once: at its end, when it fails, or when a reader closes it earlier */
+  def closing[A](it: Iterator[A], release: () => Unit): ClosingIterator[A] = ClosingIterator(
+    it,
+    release
+  )
+
+  final class ClosingIterator[A](it: Iterator[A], release: () => Unit)
+      extends Iterator[A]
+      with AutoCloseable:
+    private var closed = false
+
+    override def hasNext: Boolean =
+      !closed && {
+        val h = orClose(it.hasNext)
+        if !h then
           close()
         h
-      def next(): A = it.next()
+      }
+
+    override def next(): A = orClose(it.next())
+
+    override def close(): Unit =
+      if !closed then
+        closed = true
+        release()
+
+    private def orClose[B](body: => B): B =
+      try
+        body
+      catch
+        case e: Throwable =>
+          try
+            close()
+          catch
+            case NonFatal(x) =>
+              e.addSuppressed(x)
+          throw e
+
+  end ClosingIterator
+
+  /** The rows of `scans`, one after another. Closing it closes the scan that it is in */
+  def concatenated[A](scans: Iterator[Iterator[A]]): ClosingIterator[A] =
+    var current = Iterator.empty[A]
+    closing(
+      scans.flatMap { s =>
+        current = s
+        s
+      },
+      () =>
+        current match
+          case c: AutoCloseable =>
+            c.close()
+          case _ =>
+    )
 
   /** `schema` with its binary columns and fields without an annotation as strings */
   private def withStringBinaries(schema: ParquetSchema): ParquetSchema =

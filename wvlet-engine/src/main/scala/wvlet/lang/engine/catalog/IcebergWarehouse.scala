@@ -114,10 +114,21 @@ private[engine] class DataFilePart(
   // Iceberg has no unsigned integers, so statistics order every column as the engine does
   override def supportsFilter: Boolean = true
 
+  // The scans that weren't read to their end yet
+  private var opened = List.empty[AutoCloseable]
+
+  override def close(): Unit =
+    val scans = synchronized {
+      val o = opened
+      opened = Nil
+      o
+    }
+    scans.foreach(_.close())
+
   def scan(spec: ScanSpec): Iterator[Batch] =
     val (cols, types, options) = ParquetSource.readOptions(schema, spec, binaryAsString = false)
     val one                    = dataset.withFiles(Seq(file))
-    ParquetSource.closing(
+    val rows                   = ParquetSource.closing(
       one
         .readBatches(options)
         .map(b =>
@@ -131,6 +142,14 @@ private[engine] class DataFilePart(
         ),
       () => one.close()
     )
+    synchronized {
+      opened = rows :: opened
+    }
+    rows
+
+  end scan
+
+end DataFilePart
 
 /**
   * A folder of persistent tables: each table is a Hadoop Apache Iceberg table at

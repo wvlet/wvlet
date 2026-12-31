@@ -223,7 +223,7 @@ private[catalog] final class ParquetFolder(
             Iterator.empty
       )
     else if !listing.isPartitioned && !evolved then
-      Some(files.iterator.flatMap(_.scan(spec)))
+      Some(ParquetSource.concatenated(files.iterator.map(_.scan(spec))))
     else if partitionRowFilters && spec.rowFilter.isDefined then
       Some(
         partitionSplits(spec) match

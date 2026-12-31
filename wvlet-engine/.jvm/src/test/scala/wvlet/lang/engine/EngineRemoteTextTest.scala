@@ -301,6 +301,26 @@ class EngineRemoteTextTest extends UniTest:
     pool.reservedBytes shouldBe 0L
   }
 
+  test("should count the text that a source keeps after it is read") {
+    fresh()
+    val pad = "x" * 1000000
+    Seq("kept.csv" -> s"a,b\n1,${pad}\n", "kept.json" -> s"""[{"a":1,"b":"${pad}"}]""").foreach {
+      (name, text) =>
+        server.put(s"/d/${name}", text.getBytes, None)
+        val pool   = MemoryPool()
+        val memory = pool.newQuery()
+        try
+          val source =
+            MemoryContext.withCurrent(memory)(RemoteText.source("t", url(name), s3).forQuery)
+          val batches = source.scan(ScanSpec()).toList
+          val held    = batches.map(MemoryContext.estimatedBytes).sum
+          pool.reservedBytes >= held + text.length shouldBe true
+        finally
+          memory.close()
+        pool.reservedBytes shouldBe 0L
+    }
+  }
+
   // Small files whose rows and columns multiply, or whose parsing holds far more than their bytes
   private val amplifying: Seq[(String, String)] = Seq(
     "wide.csv"     -> ((1 to 300).map(i => s"c${i}").mkString(",") + "\n" + "1\n" * 20000),
