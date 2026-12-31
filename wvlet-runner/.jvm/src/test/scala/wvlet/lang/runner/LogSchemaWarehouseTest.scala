@@ -84,14 +84,13 @@ class LogSchemaWarehouseTest extends WarehouseCases("lstoreSchemas"):
 
   test("discard a failed transaction block's writes to another schema") {
     val w = newWarehouse()
-    try
+    intercept[WvletLangException](
       run(
         w,
         "transaction {\n  from [[1]] as t(id)\n  save to sales.r\n  from sales.r\n" +
-          "  test _.size should be 0\n}"
+          "  test _.size should be 1\n  test _.size should be 0\n}"
       )
-    catch
-      case _: Throwable =>
+    ).statusCode shouldBe StatusCode.TEST_FAILED
     run(w, "from [[1]] as t(id)\nsave to sales.other")
     val e = intercept[WvletLangException] {
       run(w, "from sales.r")
