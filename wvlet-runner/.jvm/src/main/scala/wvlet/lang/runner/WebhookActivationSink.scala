@@ -16,6 +16,7 @@ package wvlet.lang.runner
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.UrlRedaction
 
+import java.io.IOException
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -40,7 +41,11 @@ class WebhookActivationSink(httpClient: => HttpClient = WebhookActivationSink.de
       .header("Content-Type", contentType)
       .POST(HttpRequest.BodyPublishers.ofString(body))
       .build()
-    httpClient.send(request, HttpResponse.BodyHandlers.ofString()).statusCode()
+    try
+      httpClient.send(request, HttpResponse.BodyHandlers.ofString()).statusCode()
+    catch
+      case e: IOException =>
+        throw unreachable(url, e)
 
 object WebhookActivationSink:
   private lazy val defaultHttpClient: HttpClient = HttpClient

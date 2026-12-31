@@ -43,6 +43,15 @@ abstract class WebhookSink extends ActivationSink with LogSupport:
     */
   protected def post(url: String, contentType: String, body: String): Int
 
+  protected def unreachable(url: String, e: Throwable): Throwable = StatusCode
+    .ACTIVATION_FAILED
+    .newException(
+      s"Can't reach ${UrlRedaction.redactUrl(url)}: ${Option(e.getMessage)
+          .flatMap(_.linesIterator.nextOption())
+          .getOrElse(e.toString)}",
+      e
+    )
+
   override def activate(request: ActivationRequest): Unit =
     val requested = request
       .params
@@ -65,7 +74,23 @@ abstract class WebhookSink extends ActivationSink with LogSupport:
           s"activate('webhook') of stage ${request
               .stageName}: unsupported format '${format}'. Use json or ndjson"
         )
-    val maxRows = request.params.get("max_rows").map(_.toInt).getOrElse(1000)
+    val maxRows =
+      request
+        .params
+        .get("max_rows")
+        .fold(1000) { n =>
+          // One more is read
+          n.toIntOption
+            .filter(i => i >= 0 && i < Int.MaxValue)
+            .getOrElse(
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException(
+                  s"activate('webhook') of stage ${request
+                      .stageName}: max_rows must be a number of rows, not '${n}'"
+                )
+            )
+        }
 
     val (rows, truncated) = readRows(request, maxRows)
     if truncated then
@@ -127,16 +152,7 @@ private[runner] class UniWebhookSink extends WebhookSink:
             case h: HttpException if h.statusCode.isDefined =>
               h.statusCode.get
           }
-          .getOrElse(
-            throw StatusCode
-              .ACTIVATION_FAILED
-              .newException(
-                s"Can't reach ${UrlRedaction.redactUrl(url)}: ${Option(e.getMessage)
-                    .flatMap(_.linesIterator.nextOption())
-                    .getOrElse(e.toString)}",
-                e
-              )
-          )
+          .getOrElse(throw unreachable(url, e))
     finally
       client.close()
 

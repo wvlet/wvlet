@@ -52,13 +52,18 @@ abstract class SqlFlowRunStore extends FlowRunStore with LogSupport:
     try
       val result = body
       conn.commit()
+      conn.setAutoCommit(true)
       result
     catch
-      case NonFatal(e) =>
-        conn.rollback()
+      case e: Throwable =>
+        // Changing the mode commits, so only after the rollback
+        try
+          conn.rollback()
+          conn.setAutoCommit(true)
+        catch
+          case NonFatal(e2) =>
+            e.addSuppressed(e2)
         throw e
-    finally
-      conn.setAutoCommit(true)
 
   override def save(record: FlowRunRecord): Boolean = synchronized {
     inTransaction {

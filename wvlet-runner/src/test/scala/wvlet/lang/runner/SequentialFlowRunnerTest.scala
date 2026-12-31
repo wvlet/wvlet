@@ -149,6 +149,20 @@ class SequentialFlowRunnerTest extends UniTest:
     }
   }
 
+  test("should end a wait at the timeout of its stage while another stage runs") {
+    withProject(
+      """flow F = {
+        |  stage late with { timeout: 300ms } = from [[1]] as t(id) | wait(1m)
+        |  stage slow = from [[2]] as t(id) | activate('probe')
+        |}""".stripMargin,
+      onDelivery = _ => wvlet.lang.runner.compat.Sleep.sleepMillis(600)
+    ) { p =>
+      val r = p.run("F")
+      states(r) shouldBe List("late: failed 1", "slow: success 1")
+      r.getAllErrors.head.getMessage shouldContain "Stage late timed out after 300ms"
+    }
+  }
+
   test("should not repeat a delivery that ended after the timeout") {
     withProject(
       """flow F = {
@@ -317,11 +331,29 @@ class SequentialFlowRunnerTest extends UniTest:
     }
   }
 
+  private val source =
+    new ActivationSource:
+      override def jsonRows(table: String, limit: Int): List[String]               = List("{}")
+      override def exportToFile(table: String, path: String, format: String): Unit = ()
+
+  test("should refuse a webhook's max_rows that is no number of rows") {
+    for n <- Seq("all", "-1", "2147483647") do
+      val e = intercept[WvletLangException] {
+        UniWebhookSink().activate(
+          ActivationRequest(
+            "webhook",
+            Map("url" -> "http://127.0.0.1:1/none", "max_rows" -> n),
+            "send",
+            "t",
+            source
+          )
+        )
+      }
+      e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      e.getMessage shouldContain s"stage send: max_rows must be a number of rows, not '${n}'"
+  }
+
   test("should fail with one line when a webhook can't be reached") {
-    val source =
-      new ActivationSource:
-        override def jsonRows(table: String, limit: Int): List[String]               = List("{}")
-        override def exportToFile(table: String, path: String, format: String): Unit = ()
     val e = intercept[WvletLangException] {
       UniWebhookSink().activate(
         ActivationRequest("webhook", Map("url" -> "http://127.0.0.1:1/none"), "a", "t", source)
