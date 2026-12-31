@@ -22,7 +22,8 @@ Prism.languages.wvlet = {
 		},
 		{
 			// Line comments
-			pattern: /--.*$/m
+			pattern: /--.*$/m,
+			greedy: true
 		}
 	],
 

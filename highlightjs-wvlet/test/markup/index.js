@@ -21,6 +21,11 @@ for (const build of builds) {
         '<span class="hljs-comment">/* it&#x27;s */</span> <span class="hljs-keyword">from</span> t');
     });
 
+    it('should not start a block comment inside a line comment', () => {
+      highlight('-- data/*.json\nfrom').should.equal(
+        '<span class="hljs-comment">-- data/*.json</span>\n<span class="hljs-keyword">from</span>');
+    });
+
     it('should not take a keyword before a parenthesis for a function', () => {
       highlight('x in (1)').should.equal('x <span class="hljs-keyword">in</span> (<span class="hljs-number">1</span>)');
       highlight('concat(a)').should.equal('<span class="hljs-built_in">concat</span>(a)');

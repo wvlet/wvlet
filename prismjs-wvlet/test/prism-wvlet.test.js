@@ -176,6 +176,15 @@ model Test = {}`;
     expect(tokens.map(t => t.type || t)).toEqual(['comment', ' ', 'keyword', ' t']);
   });
 
+  test('should not start a comment inside another one or a string', () => {
+    const typesOf = code => Prism.tokenize(code, Prism.languages.wvlet).filter(t => t.type).map(t => [t.type, t.content]);
+
+    expect(typesOf('-- data/*.json\nfrom t\n/* -- a */')).toEqual(
+      [['comment', '-- data/*.json'], ['keyword', 'from'], ['comment', '/* -- a */']]);
+    expect(typesOf("'a--b' -- it's /* x */ y")).toEqual([['string', "'a--b'"], ['comment', "-- it's /* x */ y"]]);
+    expect(typesOf("'a/*b' /* c */")).toEqual([['string', "'a/*b'"], ['comment', '/* c */']]);
+  });
+
   test('should recognize every keyword of the language', () => {
     const source = fs.readFileSync(
       path.join(__dirname, '../../wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/WvletToken.scala'), 'utf8');
