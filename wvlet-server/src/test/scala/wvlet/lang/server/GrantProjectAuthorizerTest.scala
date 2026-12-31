@@ -21,6 +21,7 @@ import wvlet.uni.http.ServiceException
 import wvlet.uni.http.ServiceStatus
 import wvlet.uni.test.UniTest
 
+import java.io.IOException
 import java.nio.file.Files
 
 class GrantProjectAuthorizerTest extends UniTest:
@@ -36,7 +37,9 @@ class GrantProjectAuthorizerTest extends UniTest:
     Grantee.parse(to)
   )
 
-  private def newStore(): (ProjectStore, InMemoryAccessControl) =
+  private def newStore(
+      storage: Option[ProjectRecords] = None
+  ): (ProjectStore, InMemoryAccessControl) =
     val access = InMemoryAccessControl(
       AccessPolicy(
         admins = Set("root"),
@@ -54,7 +57,7 @@ class GrantProjectAuthorizerTest extends UniTest:
         key("frank", None)
       )
     )
-    (ProjectStore(dir, ProjectAuthorizer.of(access, keys.orgsOf)), access)
+    (ProjectStore(dir, ProjectAuthorizer.of(access, keys.orgsOf), storage = storage), access)
 
   private def key(user: String, org: Option[String]): ApiKeyEntry = ApiKeyEntry(
     ApiKeyAuthenticator.sha256Hex(s"${user} of ${org}"),
@@ -89,6 +92,27 @@ class GrantProjectAuthorizerTest extends UniTest:
     access.check(alice, SecurableObject.project("etl"), Privilege.ownership) shouldBe true
     store.listProjects(alice).map(_.name) shouldBe List("etl")
     store.listProjects(bob) shouldBe Nil
+  }
+
+  test("should give nobody a project whose first revision could not be stored") {
+    val records = FailingProjectRecords(
+      Files.createTempDirectory("wvlet-project-grants-records").toString
+    )
+    val (store, access)          = newStore(Some(records))
+    val owns                     = grantOf("ownership", "project etl", "user alice")
+    def deployFails(): Exception =
+      records.addsToFail.set(1)
+      intercept[IOException](deployAs(store, alice))
+    deployFails().getMessage shouldContain "the storage is away"
+    access.listGrants() shouldNotContain owns
+    // An owner that an operator named before stays
+    access.grant(owns)
+    deployFails()
+    access.listGrants() shouldContain owns
+    deployAs(store, alice).revision shouldBe 1
+    // A later revision that fails takes nothing away
+    deployFails()
+    access.listGrants() shouldContain owns
   }
 
   test("should need deploy to push a revision or roll back, and any grant to list it") {

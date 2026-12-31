@@ -276,9 +276,23 @@ class ProjectStore(
           WriteMode.Create
         )
         // Before the revision is stored: a project stored without an owner couldn't be deployed again
-        if isNew then
-          authorizer.projectCreated(deploy.project, principal)
-        records.add(stored, deploy.stagingDir)
+        val undo =
+          if isNew then
+            authorizer.projectCreated(deploy.project, principal)
+          else
+            () => ()
+        try
+          records.add(stored, deploy.stagingDir)
+        catch
+          case NonFatal(e) =>
+            try
+              // It may be stored despite the error
+              if latestRevision(deploy.project).isEmpty then
+                undo()
+            catch
+              case NonFatal(e2) =>
+                e.addSuppressed(e2)
+            throw e
         (revision, stored)
       catch
         case e: Throwable =>

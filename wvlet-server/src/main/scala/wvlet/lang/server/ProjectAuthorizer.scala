@@ -73,8 +73,11 @@ case class ProjectAccess(
 trait ProjectAuthorizer:
   def authorize(access: ProjectAccess): Unit
 
-  /** Called once the first revision of a project is stored, with the principal that deployed it */
-  def projectCreated(project: String, principal: Principal): Unit = ()
+  /**
+    * Called before the first revision of a project is stored, with the principal that deploys it.
+    * Returns what takes the effect back, for when it could not be stored
+    */
+  def projectCreated(project: String, principal: Principal): () => Unit = () => ()
 
 object ProjectAuthorizer:
   /** Allows every call: the server has no access policy */
@@ -176,14 +179,22 @@ class GrantProjectAuthorizer(
 
   end authorize
 
-  override def projectCreated(project: String, principal: Principal): Unit =
-    if !access.isAdmin(principal) then
-      val g = Grant(
-        Privilege.ownership,
-        SecurableObject.project(project),
-        Grantee.User(principal.user)
-      )
+  override def projectCreated(project: String, principal: Principal): () => Unit =
+    val g = Grant(
+      Privilege.ownership,
+      SecurableObject.project(project),
+      Grantee.User(principal.user)
+    )
+    if access.isAdmin(principal) then
+      () => ()
+    else
+      val isKnown = access.listGrants(Some(g.obj)).contains(g)
+      // Also a known one: the file that has it may lose it later
       access.grant(g)
       info(s"Granted ${g}")
+      () =>
+        if !isKnown then
+          access.revoke(g)
+          info(s"Revoked ${g}")
 
 end GrantProjectAuthorizer
