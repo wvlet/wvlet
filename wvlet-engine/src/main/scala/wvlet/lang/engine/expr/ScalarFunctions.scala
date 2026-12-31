@@ -1744,7 +1744,12 @@ object ScalarFunctions:
         else
           args(1)
       // DuckDB returns a timestamp for date inputs truncated to a sub-day unit
-      fn("date_trunc", Seq(in), t)(DateBucket(unit)(a => dateTrunc(unit, t, a(0))))
+      val out =
+        if t == PType.Date && !DateTimeFunctions.isDateUnit(unit) then
+          PType.Timestamp
+        else
+          t
+      fn("date_trunc", Seq(in), out)(DateBucket(unit)(a => dateTrunc(unit, t, a(0))))
     }
     reg("date_diff", "datediff")(exactly(3)) { args =>
       val unit = Const
