@@ -971,7 +971,7 @@ class QueryExecutor(
   private def skipsSave(save: Save): Boolean =
     save match
       case s: SaveTo =>
-        s.ifNotExists && activeEngineSession.exists(_.hasTable(s.targetName))
+        s.ifNotExists && s.isForTable && activeEngineSession.exists(_.hasTable(s.targetName))
       case _ =>
         false
 
