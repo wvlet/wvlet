@@ -421,7 +421,7 @@ object WvletJobCommand:
 
   /** Run `body` with an RPC client of the server the options name */
   def withClient[U](server: WvletProjectServerOption)(body: FrontendRPC.RPCSyncClient => U): U =
-    val (url, token) = server.endpoint
+    val (url, token) = server.lastingEndpoint
     val client       = WvletServerClient.newRPCClient(url, token)
     try body(client)
     finally client.close()

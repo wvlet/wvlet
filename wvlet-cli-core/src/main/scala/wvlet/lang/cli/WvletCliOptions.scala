@@ -544,6 +544,11 @@ case class WvletProjectServerOption(
     val (url, token) = configured
     (url, token.orElse(ServerLogin.savedToken(url)))
 
+  /** Like [[endpoint]], for a command that may run longer than the token of a saved sign-in */
+  def lastingEndpoint: (String, () => Option[String]) =
+    val (url, token) = configured
+    (url, token.map(t => () => Some(t)).getOrElse(ServerLogin.tokenSource(url)))
+
   /** The server's URL */
   def baseUri: String = configured._1
 

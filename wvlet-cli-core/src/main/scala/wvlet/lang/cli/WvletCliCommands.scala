@@ -576,13 +576,11 @@ object WvletCliCommands:
   ): QueryResult =
     val source  = opt.inputUnit().sourceFile
     val baseUri = serverBaseUri(engine)
+    val token   = engine.properties.get("token").map(_.toString)
     val client  = WvletStatementClient(
       baseUri = baseUri,
-      token = engine
-        .properties
-        .get("token")
-        .map(_.toString)
-        .orElse(ServerLogin.savedToken(baseUri)),
+      token = token,
+      tokenSource = Option.when(token.isEmpty)(ServerLogin.tokenSource(baseUri)),
       // The server resolves this name in ITS profiles.json; unset runs on the server default
       profile = engine.properties.get("remoteProfile").map(_.toString),
       queue = queue,
