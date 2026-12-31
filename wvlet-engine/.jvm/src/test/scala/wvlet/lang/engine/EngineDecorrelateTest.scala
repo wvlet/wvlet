@@ -413,6 +413,30 @@ class EngineDecorrelateTest extends UniTest:
     leftJoins(withQuery(query)(engine.withOptimizer(o).runtimePlan(_))) shouldBe 1
   }
 
+  test("group a correlated scalar subquery by its key in the type it is compared in") {
+    // Two keys of the subquery equal one outer key once compared: one row per outer row
+    def sum(outer: String, inner: String): String =
+      s"""select o.id, (select sum(t.v) from (values ${inner}) t(k, v) where t.k = o.id) as s
+         |from (values ${outer}) o(id)""".stripMargin
+    sameRows(sum("(1), (2)", "('1', 10), ('01', 5), ('3', 1)")) shouldBe Seq("1|15", "2|null")
+    sameRows(sum("(9007199254740992::double)", "(9007199254740992, 10), (9007199254740993, 5)"))
+      .size shouldBe 1
+    sameRows(sum("(date '2024-01-01')", "('2024-01-01', 10), ('2024-1-1', 5)")).size shouldBe 1
+    sameRows(
+      """select o.id from (values (1), (2)) o(id)
+        |where 2 = (select count(*) from (values ('1'), ('01')) t(k) where t.k = o.id)"""
+        .stripMargin
+    ) shouldBe Seq("1")
+    // Without an aggregate, the two rows are too many
+    val e = intercept[Exception] {
+      rows(
+        engine,
+        "select (select t.v from (values ('1', 10), ('01', 5)) t(k, v) where t.k = o.id) as v from (values (1)) o(id)"
+      )
+    }
+    e.getMessage shouldContain "more than one row"
+  }
+
   test("give NULL for a constant of a correlated group without rows") {
     def query(item: String, condition: String) =
       s"""select n_name from nation

@@ -198,6 +198,30 @@ class EngineSharedCTEFiltersTest extends UniTest:
     rows(engine, query) shouldBe rows(throughDisabled, query)
   }
 
+  test("keep a reader's condition that another of its conditions guards out of the body") {
+    val rows    = "(values ('n', '7'), ('s', 'x'), ('s', 'y')) v(kind, s)"
+    val numbers = "select s from t where kind = 'n' and cast(s as int) > 3"
+    val texts   = "select s from t where kind = 's' and s = 'x'"
+    val large   = "select s from t where kind = 'n' and cast(s as int) > 3 and s <> '9'"
+    val inTexts = "select s from t where s <> 'y' and s <> 'x' and cast(s as int) > 3"
+    Seq(
+      s"with t as (select * from ${rows}) ${numbers} union all ${texts}" -> 2L,
+      s"with t as (select * from ${rows}) ${texts} union all ${numbers}" -> 2L,
+      // Every reader has the cast, each behind its own guard
+      s"with t as (select * from ${rows}) ${large} union all ${inTexts}" -> 2L,
+      // A guard that every reader has, but that can throw and isn't applied itself
+      """with t as (select * from (values (0, 'q', 'a'), (5, '7', 'a')) v(n, s, k))
+        |select s from t where n + 1 > 1 and cast(s as int) > 3 and s <> 'q'
+        |union all
+        |select s from t where s <> 'q' and cast(s as int) > 3 and k = 'a' and n + 1 > 1"""
+        .stripMargin -> 2L
+    ).foreach { (query, expected) =>
+      Seq(engine, disabled).foreach { e =>
+        withQuery(query)(q => e.execute(q).batches.map(_.size.toLong).sum) shouldBe expected
+      }
+    }
+  }
+
   test("keep the body unfiltered when a reader has no filter") {
     val query =
       s"""${cte}select a.l_linestatus, a.q, b.q

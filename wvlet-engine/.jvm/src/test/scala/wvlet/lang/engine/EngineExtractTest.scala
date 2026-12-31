@@ -59,19 +59,31 @@ class EngineExtractTest extends UniTest:
     results(q, q)._2 shouldContain "Unsupported extract field"
   }
 
+  private def checkAll(queries: String*): Unit = queries.foreach { q =>
+    val (d, e) = runner.results(
+      KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
+    )
+    e shouldBe d
+  }
+
+  test("should turn a date or timestamp into milliseconds with epoch_ms, and back") {
+    checkAll(
+      "SELECT epoch_ms(TIMESTAMP '2024-01-01 00:00:00.123456')",
+      "SELECT epoch_ms(DATE '2024-01-01')",
+      "SELECT epoch_ms(TIMESTAMPTZ '2024-01-01 00:00:00.123+00')",
+      "SELECT epoch_ms(x) FROM (VALUES (TIMESTAMP '1969-12-31 23:59:59.9995'), (NULL)) t(x)",
+      "SELECT epoch_ms(1704067200123)"
+    )
+  }
+
   test("should read EXTRACT(EPOCH FROM x) as seconds since 1970, as DuckDB does") {
-    Seq(
+    checkAll(
       "SELECT extract(epoch FROM TIMESTAMP '1969-12-31 23:59:59.125')",
       "SELECT extract(EPOCH FROM DATE '2020-01-02')",
       "SELECT extract(epoch FROM INTERVAL 26 HOUR)",
       "SELECT extract(epoch FROM x) FROM (VALUES (TIMESTAMP '2001-02-03 04:05:06'), (NULL)) t(x)",
       "SELECT extract(year FROM DATE '2020-01-02')"
-    ).foreach { q =>
-      val (d, e) = runner.results(
-        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-      )
-      e shouldBe d
-    }
+    )
   }
 
 end EngineExtractTest

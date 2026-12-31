@@ -335,6 +335,13 @@ object ScalarFunctions:
     s"${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h
         .substring(20)}"
 
+  private def elementType(list: PType): PType =
+    list match
+      case PType.ListT(e) =>
+        e
+      case _ =>
+        PType.AnyT
+
   private[expr] def toLong(e: VExpr): VExpr =
     if e.ptype == PType.Int64 then
       e
@@ -471,20 +478,12 @@ object ScalarFunctions:
       case "doy" | "dayofyear" =>
         day - ValueOps.daysFromCivil(ymd._1, 1, 1) + 1L
       case "week" | "weeks" | "w" | "weekofyear" =>
-        isoWeek(day)
+        DateTimeFunctions.isoWeek(day)
       case other =>
         throw StatusCode.INVALID_ARGUMENT.newException(s"Unsupported date part: ${other}")
     end match
 
   end datePart
-
-  private def isoWeek(day: Int): Long =
-    // Thursday of the same ISO week decides the year
-    val isoDow    = Math.floorMod(day + 3, 7) + 1
-    val thursday  = day - isoDow + 4
-    val (y, _, _) = ValueOps.civilFromDays(thursday)
-    val jan1      = ValueOps.daysFromCivil(y, 1, 1)
-    ((thursday - jan1) / 7 + 1).toLong
 
   def dateTrunc(part: String, ptype: PType, v: Any): Any =
     val micros: Long =
@@ -608,73 +607,6 @@ object ScalarFunctions:
         v.asInstanceOf[Long]
       case _ =>
         ValueOps.parseTimestamp(ValueOps.toStr(v))
-
-  private def strftime(micros: Long, format: String): String =
-    val day         = Math.floorDiv(micros, ValueOps.MicrosPerDay).toInt
-    val rest        = Math.floorMod(micros, ValueOps.MicrosPerDay)
-    val (y, m, d)   = ValueOps.civilFromDays(day)
-    val secs        = rest / ValueOps.MicrosPerSecond
-    def p2(x: Long) =
-      if x < 10 then
-        s"0${x}"
-      else
-        x.toString
-    val sb = StringBuilder()
-    var i  = 0
-    while i < format.length do
-      val c = format.charAt(i)
-      if c == '%' && i + 1 < format.length then
-        format.charAt(i + 1) match
-          case 'Y' =>
-            sb.append(y)
-          case 'm' =>
-            sb.append(p2(m))
-          case 'd' =>
-            sb.append(p2(d))
-          case 'H' =>
-            sb.append(p2(secs / 3600))
-          case 'M' =>
-            sb.append(p2((secs % 3600) / 60))
-          case 'S' =>
-            sb.append(p2(secs % 60))
-          case 'y' =>
-            sb.append(p2(y % 100))
-          case 'j' =>
-            val doy = day - ValueOps.daysFromCivil(y, 1, 1) + 1
-            sb.append(f"${doy}%03d")
-          case 'I' =>
-            sb.append(p2((secs / 3600 + 11) % 12 + 1))
-          case 'p' =>
-            sb.append(
-              if secs < 43200 then
-                "AM"
-              else
-                "PM"
-            )
-          case 'f' =>
-            sb.append(f"${rest % ValueOps.MicrosPerSecond}%06d")
-          case 'B' =>
-            sb.append(DateTimeFunctions.monthName(micros))
-          case 'b' =>
-            sb.append(DateTimeFunctions.monthName(micros).take(3))
-          case 'A' =>
-            sb.append(DateTimeFunctions.dayName(micros))
-          case 'a' =>
-            sb.append(DateTimeFunctions.dayName(micros).take(3))
-          case '%' =>
-            sb.append('%')
-          case other =>
-            sb.append('%').append(other)
-        end match
-        i += 2
-      else
-        sb.append(c)
-        i += 1
-      end if
-    end while
-    sb.toString
-
-  end strftime
 
   // String.codePoints() returns a java.util.stream.IntStream, which Scala.js doesn't provide
   private def codePointArray(s: String): Array[Int] =
@@ -967,27 +899,31 @@ object ScalarFunctions:
               else
                 str(a)
             )
+      val types = values.map(_.ptype)
       nullSafeFn("concat_ws", values, PType.Str) { a =>
         if a(0) == null then
           null
         else
           a.iterator
+            .zip(types)
             .drop(1)
             .flatMap {
-              case xs if isList(xs) =>
-                listOf(xs).map {
-                  case e if isList(e) =>
-                    throw StatusCode
-                      .INVALID_ARGUMENT
-                      .newException("concat_ws() does not support nested lists")
-                  case e =>
-                    e
-                }
-              case x =>
-                Seq(x)
+              case (xs, t) if isList(xs) =>
+                listOf(xs)
+                  .filter(_ != null)
+                  .map {
+                    case e if isList(e) =>
+                      throw StatusCode
+                        .INVALID_ARGUMENT
+                        .newException("concat_ws() does not support nested lists")
+                    case e =>
+                      ValueOps.joinedText(e, elementType(t))
+                  }
+              case (null, _) =>
+                Nil
+              case (x, t) =>
+                Seq(ValueOps.joinedText(x, t))
             }
-            .filter(_ != null)
-            .map(ValueOps.untypedText)
             .mkString(a(0).toString)
       }
     }
@@ -1824,8 +1760,14 @@ object ScalarFunctions:
     }
     reg("strftime")(exactly(2)) { args =>
       val t = args.head.ptype
+      // As DuckDB, a constant format fails also when there are no rows
+      Const.textOf(args(1)).foreach(DateTimeFunctions.strftime(0L, _, zoned = false))
       fn("strftime", Seq(args(0), str(args(1))), PType.Str)(a =>
-        strftime(toMicros(t, a(0)), a(1).asInstanceOf[String])
+        DateTimeFunctions.strftime(
+          toMicros(t, a(0)),
+          a(1).asInstanceOf[String],
+          zoned = t == PType.TimestampTz
+        )
       )
     }
     reg("make_date")(exactly(3)) { args =>
@@ -1851,8 +1793,15 @@ object ScalarFunctions:
         Math.rint(a(0).asInstanceOf[Double] * ValueOps.MicrosPerSecond).toLong
       )
     }
+    // Milliseconds to a timestamp, or a date or timestamp to its milliseconds
     reg("epoch_ms")(exactly(1)) { args =>
-      fn("epoch_ms", Seq(toLong(args.head)), PType.Timestamp)(a => a(0).asInstanceOf[Long] * 1000L)
+      args.head.ptype match
+        case t @ (PType.Date | PType.Timestamp | PType.TimestampTz) =>
+          fn("epoch_ms", args, PType.Int64)(a => Math.floorDiv(toMicros(t, a(0)), 1000L))
+        case _ =>
+          fn("epoch_ms", Seq(toLong(args.head)), PType.Timestamp)(a =>
+            a(0).asInstanceOf[Long] * 1000L
+          )
     }
 
     // ---- lists ----
@@ -1947,6 +1896,7 @@ object ScalarFunctions:
       }
     }
     reg("array_to_string", "list_aggr_string", "array_join")(exactly(2)) { args =>
+      val element = elementType(args.head.ptype)
       // A NULL separator joins with ',', as DuckDB's string_agg does
       nullSafeFn("array_to_string", Seq(args(0), str(args(1))), PType.Str)(a =>
         if a(0) == null then
@@ -1955,7 +1905,7 @@ object ScalarFunctions:
           CollectionArguments
             .list("array_to_string", args.head, a(0))
             .filter(_ != null)
-            .map(ValueOps.toStr)
+            .map(ValueOps.joinedText(_, element))
             .mkString(Option(a(1)).fold(",")(_.asInstanceOf[String]))
       )
     }
@@ -2407,7 +2357,8 @@ object JsonPath:
           .toList
           .map(s => Left(s.replace("~1", "/").replace("~0", "~")))
       else
-        "." + path
+        // As in DuckDB, other text is one key, dots and brackets included
+        return List(Left(path))
     val out = List.newBuilder[Either[String, Int]]
     var i   = 0
     while i < p.length do

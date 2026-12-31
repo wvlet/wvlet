@@ -40,6 +40,36 @@ class EngineStrptimeTest extends UniTest:
     }
   }
 
+  test("should format dates and timestamps with the codes of DuckDB, and fail for others") {
+    val codes =
+      "aAwuUWVGdbBmyYHIpMSfgnjzZxXcT%".map(c => s"%${c}") ++ "dmyHIMSj".map(c => s"%-${c}")
+    val times = Seq(
+      "TIMESTAMP '2024-01-01 03:04:05.006007'",
+      "TIMESTAMP '2021-01-03 13:00:00'",
+      "TIMESTAMP '0099-12-31 00:00:00'",
+      "TIMESTAMP '1969-12-28 23:59:59.999999'",
+      "DATE '2024-12-30'",
+      "DATE '2023-01-01'",
+      "DATE '2020-12-31'"
+    )
+    for t <- times do
+      val (d, e) = results(s"SELECT strftime(${t}, '${codes.mkString("|")}')")
+      d shouldContain "string: ("
+      e shouldBe d
+    Seq("%F", "%-Y", "%-", "x%").foreach { f =>
+      val (d, e) = results(s"SELECT strftime(DATE '2024-01-05', '${f}')")
+      d shouldContain "error"
+      e shouldContain "unknown format code"
+    }
+    // Also when no row reaches the function
+    results(
+      "SELECT strftime(d, '%F') FROM (VALUES (DATE '2024-01-01')) t(d) WHERE d > DATE '2025-01-01'"
+    )._2 shouldContain "unknown format code"
+    // The engine's time zone is UTC
+    results("SELECT strftime(TIMESTAMPTZ '2024-01-01 03:04:05+00', '%Z %z')")._2 shouldContain
+      "(UTC +00)"
+  }
+
   test("should fail an empty format, also for NULL input") {
     Seq("SELECT strptime('', '')", "SELECT strptime(NULL, '')", "SELECT try_strptime(NULL, '')")
       .foreach { q =>

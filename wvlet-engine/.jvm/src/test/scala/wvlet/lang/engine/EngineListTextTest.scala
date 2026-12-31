@@ -56,6 +56,23 @@ class EngineListTextTest extends UniTest:
     )
   }
 
+  test("should join the elements of a list as text of their type") {
+    check(
+      "select array_to_string([date '2024-01-01', null, date '1969-12-31'], ',') as x",
+      "select array_to_string([timestamp '2024-01-01 00:00:01.5'], ',') as x",
+      "select array_to_string([time '01:02:03'], ',') as x",
+      "select array_to_string([1.50, 2.25], ',') as x",
+      "select array_to_string([true, false], ',') as x",
+      "select array_to_string([1, 2], ',') as x",
+      "select array_to_string([1.0::double, 2.5], ',') as x",
+      "select array_to_string([[date '2024-01-01'], [null]], ',') as x",
+      "select array_to_string(['a b', ''], ',') as x",
+      "select array_to_string(array_agg(d order by d), ' ') as x from (values (date '2024-01-02'), (date '2024-01-01')) t(d)",
+      "select concat_ws(',', [date '2024-01-01', null], 'x') as x",
+      "select concat_ws(',', [timestamp '2024-01-01 00:00:01.5'], date '2024-01-02') as x"
+    )
+  }
+
   test("should concatenate and repeat lists") {
     checkValues(
       "select concat([42], [43], [], [44]) as x",

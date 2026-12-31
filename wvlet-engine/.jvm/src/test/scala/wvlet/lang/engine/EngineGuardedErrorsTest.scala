@@ -71,6 +71,21 @@ class EngineGuardedErrorsTest extends UniTest:
     )
   }
 
+  test("a BETWEEN over another BETWEEN reads the rows that its guard selects") {
+    val people =
+      "(values (1, '', 0), (2, '10.00', 999), (3, '10.00', 40), (4, '10.00', 20)) t(id, amount, age)"
+    val bucket =
+      "case when (case when age between 0 and 120 then age else 0 end) between 18 and 25 then 0.9 else 1.0 end"
+    val texts = "(values (0, 'x'), (1, '5'), (9, '5'), (4, '5')) t(x, s)"
+    val inner = "(case when x between 0 and 9 then x else 0 end) between 3 and 5"
+    check(
+      s"select id, case when amount <> '' then cast(amount as decimal(10, 2)) * (${bucket}) end as price from ${people} order by id",
+      s"select id, case when amount <> '' then cast(amount as decimal(10, 2)) * (case when age between 18 and 25 then 0.9 else 1.0 end) end as price from ${people} order by id",
+      s"select x, case when s <> 'x' then cast(s as decimal(10, 2)) + (case when ${inner} then 1 else 0 end) end as y from ${texts} order by x",
+      s"select x, case when s <> 'x' then cast(s as decimal(10, 2)) + (case when not (${inner}) then 1 else 0 end) end as y from ${texts} order by x"
+    )
+  }
+
   test("COALESCE and if() evaluate an argument only where it is needed") {
     check(
       s"select coalesce(b, a + ${big}) as x from ${t}",

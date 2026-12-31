@@ -35,11 +35,13 @@ class SliceRangeJoinProbesTest extends UniTest:
   private def col(i: Int): VExpr = ColRef(i, PType.Int64, s"c${i}")
 
   /** A source of one part per group, as a Parquet file has one per row group, in two batches */
-  private class RowGroups(val schema: Schema, groups: Seq[Batch]) extends TableSource:
-    private def read(b: Batch): Iterator[Batch] = Iterator(
-      b.slice(0, b.size / 2),
-      b.slice(b.size / 2, b.size)
-    )
+  private class RowGroups(val schema: Schema, groups: Seq[Batch], found: Boolean)
+      extends TableSource:
+    private def read(b: Batch): Iterator[Batch] =
+      if found then
+        Iterator(b.slice(0, b.size / 2), b.slice(b.size / 2, b.size))
+      else
+        Iterator(b.slice(0, 0))
 
     def name: String                          = "groups"
     def scan(spec: ScanSpec): Iterator[Batch] = groups.iterator.flatMap(read)
@@ -57,7 +59,7 @@ class SliceRangeJoinProbesTest extends UniTest:
       )
 
   /** A table of one column, `f` of each row number, in batches of the given sizes */
-  private def table(name: String, sizes: Seq[Int])(f: Long => Long): ScanOp =
+  private def table(name: String, sizes: Seq[Int], found: Boolean = true)(f: Long => Long): ScanOp =
     val schema = Schema(IndexedSeq(Field(name, PType.Int64)))
     val starts = sizes.scanLeft(0L)(_ + _)
     val data   = sizes
@@ -65,7 +67,7 @@ class SliceRangeJoinProbesTest extends UniTest:
       .map { (n, from) =>
         Batch(Array[Vec](LongVec(PType.Int64, Array.tabulate(n)(i => f(from + i)), null)), n)
       }
-    ScanOp(RowGroups(schema, data), schema, None, None)
+    ScanOp(RowGroups(schema, data, found), schema, None, None)
 
   /** How often each row of `op` occurs, which partial aggregates count per part */
   private def counted(op: Operator): Operator =
@@ -82,8 +84,8 @@ class SliceRangeJoinProbesTest extends UniTest:
   )
 
   /** The probe values joined with the build values up to 2 above them, except multiples of 5 */
-  private def join(probe: Seq[Int], build: Int, kind: JoinKind): Operator =
-    val left  = table("a", probe)(i => (i * 7919) % 10007)
+  private def join(probe: Seq[Int], build: Int, kind: JoinKind, found: Boolean = true): Operator =
+    val left  = table("a", probe, found)(i => (i * 7919) % 10007)
     val right = table("b", Seq(build))(i => (i * 104729) % 10007)
     val cond  = AndExpr(
       Compare(CmpOp.Le, col(0), col(1)),
@@ -147,6 +149,19 @@ class SliceRangeJoinProbesTest extends UniTest:
     out shouldBe rows(plan(Seq(2000, 4000), 6000, JoinKind.Inner))
     run(plan(Seq(2000, 2000, 2000), 6000, JoinKind.Inner))._2 shouldBe 0
   }
+
+  for kind <- Seq(JoinKind.Inner, JoinKind.Left, JoinKind.Semi, JoinKind.Anti) do
+    test(s"count 0 rows when the probe scan returns none of its rows: ${kind}") {
+      def count(op: Operator): Operator = HashAggOp(
+        op,
+        IndexedSeq.empty,
+        IndexedSeq(AggCall("count_star", Nil, false, None, PType.Int64)),
+        Schema(IndexedSeq(Field("n", PType.Int64)))
+      )
+      // As a filter pushed into the scan that no row passes
+      run(count(join(Seq(6000), 6000, kind, found = false)))._1 shouldBe Seq("0")
+      run(count(join(Seq(2000, 4000), 6000, kind, found = false)))._1 shouldBe Seq("0")
+    }
 
   test("not read a small input or one with few build rows first") {
     run(plan(Seq(100), 6000, JoinKind.Inner))._2 shouldBe 0
