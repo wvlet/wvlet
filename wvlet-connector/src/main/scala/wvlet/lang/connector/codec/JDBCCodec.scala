@@ -34,7 +34,11 @@ object JDBCCodec extends LogSupport:
     private lazy val md                                        = rs.getMetaData
     private lazy val columnCount                               = md.getColumnCount
     private lazy val columnCodecs: IndexedSeq[JDBCColumnCodec] = (1 to columnCount)
-      .map(i => toJDBCColumnCodec(md.getColumnType(i), md.getColumnTypeName(i)))
+      .map { i =>
+        duckDBColumnCodec(md.getColumnType(i))
+          .filter(_ => DuckDBValueText.reads(rs))
+          .getOrElse(toJDBCColumnCodec(md.getColumnType(i), md.getColumnTypeName(i)))
+      }
       .toIndexedSeq
 
     private lazy val columnNames = (1 to columnCount).map(i => md.getColumnName(i))
@@ -95,6 +99,8 @@ object JDBCCodec extends LogSupport:
             x
 
       override def next(): A =
+        if !hasNext then
+          throw NoSuchElementException("No more rows")
         val p = MessagePack.newPacker()
         packer(p)
         hasNextElem = None
@@ -103,6 +109,16 @@ object JDBCCodec extends LogSupport:
     end RStoMsgPackIterator
 
   end ResultSetCodec
+
+  // For the types that java.sql can't hold
+  private def duckDBColumnCodec(sqlType: Int): Option[JDBCColumnCodec] =
+    sqlType match
+      case Types.TIMESTAMP =>
+        Some(DuckDBTimestampCodec)
+      case Types.DATE | Types.TIME | Types.TIME_WITH_TIMEZONE | Types.BIT =>
+        Some(DuckDBTextCodec)
+      case _ =>
+        None
 
   def toJDBCColumnCodec(sqlType: Int, typeName: String): JDBCColumnCodec =
     typeName match
@@ -113,7 +129,7 @@ object JDBCCodec extends LogSupport:
         JDBCTimeCodec
       case "TIMESTAMP" | "TIMESTAMP WITH TIME ZONE" =>
         JDBCTimestampCodec
-      case x if x.startsWith("DECIMAL") =>
+      case x if x.startsWith("DECIMAL") && !x.endsWith("]") =>
         JDBCDecimalCodec
       case "BIT" =>
         JDBCBooleanCodec
@@ -266,6 +282,26 @@ object JDBCCodec extends LogSupport:
       else
         p.packString(v.toString)
 
+  /** A timestamp without a zone */
+  object DuckDBTimestampCodec extends JDBCColumnCodec:
+    def pack(p: Packer, rs: ResultSet, colIndex: Int): Unit = packText(
+      p,
+      DuckDBValueText.timestampAt(rs, colIndex)
+    )
+
+  /** A date, a time, or a string of bits */
+  object DuckDBTextCodec extends JDBCColumnCodec:
+    def pack(p: Packer, rs: ResultSet, colIndex: Int): Unit = packText(
+      p,
+      DuckDBValueText.textAt(rs, colIndex)
+    )
+
+  private def packText(p: Packer, text: String): Unit =
+    if text == null then
+      p.packNil
+    else
+      p.packString(text)
+
   object JDBCArrayCodec extends JDBCColumnCodec with LogSupport:
     def pack(p: Packer, rs: ResultSet, colIndex: Int): Unit =
       val v = rs.getArray(colIndex)
@@ -358,6 +394,8 @@ object JDBCCodec extends LogSupport:
         case bs: Array[Byte] =>
           p.packBinaryHeader(bs.length)
           p.writePayload(bs)
+        case t: java.time.temporal.Temporal =>
+          p.packString(DuckDBValueText.textOf(t))
         case other =>
           // Last-resort: stringify. Matches airframe's JDBCJavaObjectCodec behaviour.
           p.packString(other.toString)

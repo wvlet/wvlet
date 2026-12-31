@@ -20,8 +20,12 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.analyzer.duckdb.DuckDBSqlConnector
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.connector.DBConnector
+import wvlet.lang.engine.catalog.StringRows
 import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.runner.connector.ResultSetBatches
 import wvlet.uni.test.UniTest
+
+import java.util.TimeZone
 
 /** An activation sends the same rows with and without JDBC */
 class StageEngineRowsTest extends UniTest:
@@ -69,7 +73,21 @@ class StageEngineRowsTest extends UniTest:
         "[9007199254740993, 1]",
         "[170141183460469231731687303715884105727::hugeint]",
         "map { 'a': 1.50 }",
-        "map { 'a': [timestamp '2026-01-02 03:04:05'] }"
+        "map { 'a': [timestamp '2026-01-02 03:04:05'] }",
+        "[1.5, 2.50, null]",
+        "[[1.5], [2.5]]",
+        "timetz '03:04:05.12+05:30'",
+        "timetz '03:04:05+09'",
+        "[time '03:04:00', time '03:04:05.12']",
+        "date '12024-03-15'",
+        "date '0044-03-15 (BC)'",
+        "date 'infinity'",
+        "date '-infinity'",
+        "timestamp 'infinity'",
+        "timestamp '-infinity'",
+        "timestamp '12024-01-02 03:04:05'",
+        "time '24:00:00'",
+        "'10101'::bit"
       )
       val columns = values.zipWithIndex.map((v, i) => s"${v} as \"c ${i}\"").mkString(", ")
       val ddl     = s"create table __rows as select ${columns}"
@@ -90,15 +108,44 @@ class StageEngineRowsTest extends UniTest:
       rows.valueRows shouldBe typed.valueRows
       rows.schema shouldBe typed.schema
       rows.totalRows shouldBe typed.totalRows
-
-      // JDBCCodec can't read a list of decimals
-      SqlConnectorStageEngine(DBType.DuckDB, connector)
-        .queryRows("select [1.5, 2.50, null] as xs", 10)(using QueryProgressMonitor.noOp)
-        .valueRows shouldBe Seq(IndexedSeq(Seq("1.50", "2.50", null)))
+      val row                       = typed.valueRows.head
+      def valueOf(sql: String): Any = row(values.indexOf(sql))
+      valueOf("[1.5, 2.50, null]") shouldBe Seq("1.50", "2.50", null)
+      valueOf("time '03:04:05.12'") shouldBe "03:04:05.12"
+      valueOf("timetz '03:04:05+09'") shouldBe "03:04:05+09"
+      valueOf("date '0044-03-15 (BC)'") shouldBe "0044-03-15 (BC)"
+      valueOf("date 'infinity'") shouldBe "infinity"
+      valueOf("'10101'::bit") shouldBe "10101"
     finally
       connector.close()
       provider.close()
     end try
+  }
+
+  test("keep a timestamp that the zone of the JVM skips") {
+    val zone     = TimeZone.getDefault
+    val provider = ConnectorProvider(WorkEnv("."))
+    try
+      TimeZone.setDefault(TimeZone.getTimeZone("America/New_York"))
+      val db   = provider.getConnector(Profile.defaultDuckDBProfile)
+      val text = "2024-03-10 02:30:00"
+      val sql  = Seq("timestamp", "timestamp_s", "timestamp_ns")
+        .zipWithIndex
+        .map((t, i) => s"${t} '${text}' as c${i}")
+        .mkString("select ", ", ", "")
+      SqlTableRows.query(db, sql, 10)(using QueryProgressMonitor.noOp).valueRows shouldBe
+        Seq(IndexedSeq.fill(3)(s"${text}.0"))
+      // As a part of a federated query reads it
+      val (schema, values) =
+        db.runQuery(sql) { rs =>
+          val schema = ResultSetBatches.schemaOf(rs)
+          (schema, ResultSetBatches.batchesOf(rs, schema).map(_.row(0).toSeq).toList)
+        }
+      val expected = StringRows.toBatch(schema, IndexedSeq(Seq.fill(3)(Some(text))))
+      values shouldBe List(expected.row(0).toSeq)
+    finally
+      TimeZone.setDefault(zone)
+      provider.close()
   }
 
 end StageEngineRowsTest

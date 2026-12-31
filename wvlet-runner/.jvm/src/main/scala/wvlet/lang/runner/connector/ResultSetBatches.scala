@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner.connector
 
+import wvlet.lang.connector.codec.DuckDBValueText
 import wvlet.lang.engine.catalog.StringRows
 import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.Schema
@@ -74,13 +75,25 @@ object ResultSetBatches:
     * columns in order. Reads `batchSize` rows per batch as the iterator advances
     */
   def batchesOf(rs: ResultSet, schema: Schema): Iterator[Batch] =
-    val n = schema.size
+    // Those that java.sql.Timestamp may move to another hour
+    val timestamps =
+      if DuckDBValueText.reads(rs) then
+        val md = rs.getMetaData
+        (1 to schema.size).filter(md.getColumnType(_) == Types.TIMESTAMP).toSet
+      else
+        Set.empty[Int]
+    def textAt(i: Int): String =
+      if timestamps(i) then
+        DuckDBValueText.timestampAt(rs, i)
+      else
+        rs.getString(i)
+    val columns = 1 to schema.size
     Iterator
       .continually {
         val rows = IndexedSeq.newBuilder[Seq[Option[String]]]
         var k    = 0
         while k < batchSize && rs.next() do
-          rows += (1 to n).map(i => Option(rs.getString(i)))
+          rows += columns.map(i => Option(textAt(i)))
           k += 1
         rows.result()
       }

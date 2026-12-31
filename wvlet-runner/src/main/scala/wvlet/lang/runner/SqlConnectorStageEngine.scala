@@ -188,9 +188,6 @@ private[runner] case class DuckDBColumn(name: String, typeName: String):
         text.toDouble
       case t if t.startsWith("TIMESTAMP") =>
         timestampOf(text)
-      case "TIME" =>
-        // java.sql.Time has no fraction
-        text.takeWhile(_ != '.')
       case _ =>
         text
 
@@ -216,10 +213,13 @@ private[runner] object DuckDBColumn:
 
   // As java.sql.Timestamp prints it
   private def timestampOf(text: String): String =
-    if text.contains('.') then
+    // None in infinity
+    val end = text.lastIndexWhere(_.isDigit) + 1
+    if text.contains('.') || end == 0 then
       text
     else
-      s"${text}.0"
+      // Before the era of a year BC
+      s"${text.take(end)}.0${text.drop(end)}"
 
   private def elementTypeOf(typeName: String): String =
     if typeName.endsWith("]") then
