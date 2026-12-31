@@ -2357,7 +2357,8 @@ object JsonPath:
           .toList
           .map(s => Left(s.replace("~1", "/").replace("~0", "~")))
       else
-        "." + path
+        // As in DuckDB, other text is one key, dots and brackets included
+        return List(Left(path))
     val out = List.newBuilder[Either[String, Int]]
     var i   = 0
     while i < p.length do
