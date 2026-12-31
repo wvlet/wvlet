@@ -340,8 +340,10 @@ class SharedStoreTest extends UniTest:
 
   test("should put the file of the writer before into a checkpoint without another upload") {
     withCluster { c =>
-      val a    = c.open("a")
-      val base = commitLarge(a, "base", 1000)
+      val a = c.open("a")
+      awaitFirstMerge(a, commitLarge(a, "first", 1000))
+      // Its checkpoint has the merged rows, so the next writer doesn't merge them again
+      val base = commitLarge(a, "base", 100)
       eventually("a checkpoint")(c.checkpoint == base)
       val before = c.txnFiles
       holdFlushes(c)
