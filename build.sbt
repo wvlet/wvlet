@@ -200,6 +200,16 @@ lazy val projectJVM    = project.settings(noPublish).aggregate(jvmProjects*)
 lazy val projectJS     = project.settings(noPublish).aggregate(jsProjects*)
 lazy val projectNative = project.settings(noPublish).aggregate(nativeProjects*)
 
+// The shards of the "Scala Native" job in test.yml. Without the engine: daily-tests.yml runs its
+// tests, and here its test program would be linked to run none
+lazy val nativeCliProjects: Seq[ProjectReference] = Seq(lang.native, cliCore.native, wvc)
+lazy val nativeOtherProjects                      = nativeProjects.diff(
+  nativeCliProjects :+ (engine.native: ProjectReference)
+)
+
+lazy val projectNativeCli    = project.settings(noPublish).aggregate(nativeCliProjects*)
+lazy val projectNativeOthers = project.settings(noPublish).aggregate(nativeOtherProjects*)
+
 // The library modules published to repo.wvlet.org on every v* tag (JVM only). The Release workflow
 // runs `projectPublish/publishSigned`, so only the modules listed here are ever published.
 lazy val publishedProjects: Seq[ProjectReference] = Seq(
