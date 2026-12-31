@@ -14,7 +14,6 @@
 package wvlet.lang.oltp
 
 import wvlet.lang.api.StatusCode
-import wvlet.lang.api.WvletLangException
 
 import java.util.concurrent.atomic.AtomicLong
 import scala.collection.mutable
@@ -28,6 +27,10 @@ private[oltp] trait TransactionSource:
   def scan(range: KeyRange, v: Long): SnapshotScan
   private[oltp] def commit(req: CommitRequest): Long
   private[oltp] def closeSnapshot(v: Long): Unit
+
+  /** Commits the writes in the files of `run`. Only a store with `txnFiles` gets such a commit */
+  private[oltp] def commitFiles(req: CommitRequest, run: FileRun): Long =
+    throw StatusCode.NOT_IMPLEMENTED.newException("This store takes no transactions in files")
 
   /** Where a large transaction puts its writes, or None to keep all in memory */
   private[oltp] def txnFiles: Option[LsmStore] = None
@@ -301,10 +304,8 @@ class Transaction private[oltp] (
     checkOpen()
     try
       if !spilled.isEmpty then
-        // Taken back only when the commit certainly isn't in the log (`submitted_must_stay`)
         val run = spilled.finish(store.txnFiles.get, buffered)
-        try
-          store.commit(
+        try store.commitFiles(
             CommitRequest(
               iso,
               readVersion,
@@ -312,16 +313,10 @@ class Transaction private[oltp] (
               rangeReads.toIndexedSeq,
               IndexedSeq.empty,
               Some(run)
-            )
+            ),
+            run
           )
-        catch
-          case e: WvletLangException
-              if e.statusCode == StatusCode.COMMIT_CONFLICT ||
-                e.statusCode == StatusCode.RESOURCE_EXHAUSTED =>
-            run.retire()
-            throw e
-        finally
-          run.release()
+        finally run.release()
       else if buffer.isEmpty then
         readVersion
       else

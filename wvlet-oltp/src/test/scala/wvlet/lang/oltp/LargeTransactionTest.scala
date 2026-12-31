@@ -19,6 +19,8 @@ import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
+import java.util.concurrent.CountDownLatch
+
 import scala.collection.mutable
 import scala.util.Random
 
@@ -253,6 +255,76 @@ class LargeTransactionTest extends UniTest:
       Thread.sleep(1)
     load.commit()
     rows(store).count(_._2 == "large") shouldBe 200
+    store.close()
+  }
+
+  test("should finish a large commit whose client stopped waiting") {
+    Seq(true, false).foreach { accepts =>
+      val dir   = OltpTestDirs.newDir("large-txn-canceled")
+      val gate  = CountDownLatch(1)
+      val check =
+        new CommitCheck:
+          override def check(req: CommitRequest, version: Long): Option[String] =
+            if req.files.isEmpty then
+              None
+            else
+              gate.await()
+              Option.when(!accepts)("rejected")
+      val store = OltpStore.open(dir, check = Some(check))
+      store.memory.spillBytes = 4000
+      commit(store)(_.put(k(0), v("a")))
+      val client = Thread(() =>
+        try
+          commit(store)(t => (0 until 200).foreach(i => t.put(k(i), v("large"))))
+          ()
+        catch
+          case _: InterruptedException =>
+            ()
+      )
+      client.start()
+      while client.getState != Thread.State.WAITING do
+        Thread.sleep(1)
+      client.interrupt()
+      client.join()
+      gate.countDown()
+      // Answered after the large one
+      commit(store)(_.put(k(500), v("b")))
+      rows(store).count(_._2 == "large") shouldBe (
+        if accepts then
+          200
+        else
+          0
+      )
+      store.close()
+      txnFiles(dir).isEmpty shouldBe !accepts
+      val reopened = open(dir)
+      rows(reopened).size shouldBe (
+        if accepts then
+          201
+        else
+          2
+      )
+      reopened.close()
+    }
+  }
+
+  test("should delete the files of a commit that fails before the store takes it") {
+    val dir   = OltpTestDirs.newDir("large-txn-refused")
+    val store = open(dir)
+    val t     = store.begin()
+    (0 until 200).foreach(i => t.put(k(i), v("a")))
+    t.put(HistoryMarks.keys.from, v("x"))
+    failure(t.commit()) shouldBe StatusCode.INVALID_ARGUMENT
+    txnFiles(dir) shouldBe Nil
+    store.close()
+  }
+
+  test("should not take the store's own mark for a conflict") {
+    val store = open(OltpTestDirs.newDir("large-txn-own-mark"))
+    commit(store, Isolation.SSI) { t =>
+      t.scan(Bytes.empty) shouldBe IndexedSeq.empty
+      (0 until 200).foreach(i => t.put(k(i), v("a")))
+    } shouldBe 2L
     store.close()
   }
 

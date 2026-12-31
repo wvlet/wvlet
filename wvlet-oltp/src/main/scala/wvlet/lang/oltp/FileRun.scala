@@ -210,7 +210,8 @@ object RunFile:
       cache: BlockCache,
       maxBytes: Long = defaultMaxBytes,
       fs: FileSystemBase = FileSystem,
-      suffix: String = suffix
+      suffix: String = suffix,
+      sync: Boolean = true
   ): Vector[RunFile] =
     val in     = entries.buffered
     var out    = Vector.empty[RunFile]
@@ -228,7 +229,8 @@ object RunFile:
             w.add(in.next())
           w.finish()
           buffer.flush()
-          h.datasync()
+          if sync then
+            h.datasync()
         finally
           h.close()
         // Run names are unique, so an existing one means a bug, not a retry
@@ -237,7 +239,8 @@ object RunFile:
         unused = Some(dir / name)
         out :+= RunFile(dir / name, cache, fs, None)
         unused = None
-      fs.syncDirectory(dir)
+      if sync then
+        fs.syncDirectory(dir)
       out
     catch
       case e: Throwable =>

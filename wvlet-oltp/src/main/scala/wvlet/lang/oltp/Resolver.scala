@@ -1,6 +1,9 @@
 package wvlet.lang.oltp
 
+import wvlet.uni.log.LogSupport
+
 import scala.collection.mutable
+import scala.util.control.NonFatal
 
 /** The isolation level a transaction commits under */
 enum Isolation:
@@ -26,7 +29,8 @@ enum Isolation:
   * versions before their first check, such as those before a restart, whose writes they never saw.
   */
 class Resolver(splits: IndexedSeq[Bytes], window: Option[Long], maxBytes: Option[Long] = None)
-    extends CommitCheck:
+    extends CommitCheck
+    with LogSupport:
   require(splits == splits.sorted && splits.distinct == splits, s"splits must increase: ${splits}")
 
   private val ranges: IndexedSeq[KeyRange] =
@@ -41,6 +45,15 @@ class Resolver(splits: IndexedSeq[Bytes], window: Option[Long], maxBytes: Option
 
   // The committed large transactions after `floor`, newest first, whose keys aren't in `parts`
   private var large = List.empty[(Long, FileRun)]
+
+  private def conflictsInFiles(req: CommitRequest, rv: Long): Boolean =
+    try
+      conflictsWithLarge(req, rv) || req.files.exists(f => parts.exists(_.wroteAfter(rv)(f.hasKey)))
+    catch
+      case NonFatal(e) =>
+        // Rejecting more is safe (`extra_rejections`), and an error here would stop the store
+        warn(s"Rejected a commit that can't be compared with the files of a large one", e)
+        true
 
   // Whether a large transaction after `rv` wrote what `req` read or, under SI, writes
   private def conflictsWithLarge(req: CommitRequest, rv: Long): Boolean = large
@@ -92,9 +105,7 @@ class Resolver(splits: IndexedSeq[Bytes], window: Option[Long], maxBytes: Option
           case Isolation.SI =>
             parts.exists(_.writeConflict(req.writes, rv))
       // The files are compared with every write, also under SSI, as their reads were (`check_more`)
-      if conflict || conflictsWithLarge(req, rv) ||
-        req.files.exists(f => parts.exists(_.wroteAfter(rv)(f.hasKey)))
-      then
+      if conflict || conflictsInFiles(req, rv) then
         val what =
           if req.iso == Isolation.SSI then
             "read"

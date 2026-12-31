@@ -27,24 +27,24 @@ private[oltp] class TxnSpills:
 
   /** Adds newer writes, in key order */
   def add(lsm: LsmStore, entries: Iterator[Versioned]): Unit =
-    runs = Spill(0, lsm.writeTxnRun(entries)) :: runs
+    runs = Spill(0, lsm.writeTxnRun(entries, sync = false)) :: runs
     var same = runs.takeWhile(_.level == runs.head.level)
     while same.size >= FanIn do
-      merge(lsm, same.size, same.head.level + 1)
+      merge(lsm, same.size, same.head.level + 1, sync = false)
       same = runs.takeWhile(_.level == runs.head.level)
 
-  private def merge(lsm: LsmStore, n: Int, level: Int): Unit =
+  private def merge(lsm: LsmStore, n: Int, level: Int, sync: Boolean): Unit =
     val (old, rest) = runs.splitAt(n)
-    val merged      = lsm.writeTxnRun(LsmStore.mergeNewest(old.map(_.run.entries)))
+    val merged      = lsm.writeTxnRun(LsmStore.mergeNewest(old.map(_.run.entries)), sync)
     runs = Spill(level, merged) :: rest
     old.foreach(_.drop())
 
-  /** All writes with the newer `entries` as one run, which the caller holds from now on */
+  /** All writes with the newer `entries` as one synced run, which the caller holds from now on */
   def finish(lsm: LsmStore, entries: Iterator[Versioned]): FileRun =
     if entries.hasNext then
-      runs = Spill(0, lsm.writeTxnRun(entries)) :: runs
-    if runs.size > 1 then
-      merge(lsm, runs.size, runs.last.level + 1)
+      runs = Spill(0, lsm.writeTxnRun(entries, sync = false)) :: runs
+    // Also a single one, which isn't synced
+    merge(lsm, runs.size, runs.last.level + 1, sync = true)
     val run = runs.head.run
     runs = Nil
     run

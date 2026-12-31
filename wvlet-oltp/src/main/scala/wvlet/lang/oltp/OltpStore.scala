@@ -575,15 +575,40 @@ class OltpStore(
 
   /** Commits `req` and returns its version; blocks until the version is durable and readable */
   override private[oltp] def commit(req: CommitRequest): Long =
+    checkTakesCommits()
+    val result = CompletableFuture[Long]()
+    send(req, result)
+    await(result)
+
+  /**
+    * Commits a transaction whose writes are in the files of `run`, which the store deletes if the
+    * commit certainly isn't in the log (`submitted_must_stay`)
+    */
+  override private[oltp] def commitFiles(req: CommitRequest, run: FileRun): Long =
+    // The sequencer needs the files also when the client stops waiting for the answer
+    run.retain()
+    val result = CompletableFuture[Long]()
+    val answer = result.whenComplete { (_, _) =>
+      // The sequencer gives an accepted commit its version before the log gets it
+      if run.txnVersion.isEmpty then
+        run.retire()
+      run.release()
+    }
+    try
+      checkTakesCommits()
+      send(prepareLarge(req, run), result)
+    catch
+      case e: Throwable =>
+        // It didn't reach the sequencer
+        result.completeExceptionally(e)
+        throw e
+    await(answer)
+
+  private def checkTakesCommits(): Unit =
     if hasFailed then
       throw StatusCode.INTERNAL_ERROR.newException("The store failed", failure)
     if !running.get() then
       throw StatusCode.UNEXPECTED_STATE.newException("The store is closed")
-    req.files match
-      case Some(run) =>
-        send(prepareLarge(req, run))
-      case None =>
-        send(req)
 
   /**
     * Does what takes long for a commit with files on the caller's thread: compares the files with
@@ -594,7 +619,7 @@ class OltpStore(
     HistoryMarks.checkFiles(run)
     // The first commit of an open store writes its mark, which a record with files has no place for
     if !marker.isMarked then
-      send(
+      commit(
         CommitRequest(Isolation.SI, applied, IndexedSeq.empty, IndexedSeq.empty, IndexedSeq.empty)
       )
     log.allowFiles()
@@ -632,7 +657,7 @@ class OltpStore(
       try
         records.foreach { r =>
           if r.version == next then
-            if isInConflict(r) then
+            if isInConflict(HistoryMarks.hide(r)) then
               throw conflict(
                 s"A key of the transaction was written after version ${req.readVersion}"
               )
@@ -653,7 +678,8 @@ class OltpStore(
 
   end prepareLarge
 
-  private def send(req: CommitRequest): Long =
+  /** Gives `req` to the sequencer, which completes `result`. If it throws, it did not */
+  private def send(req: CommitRequest, result: CompletableFuture[Long]): Unit =
     HistoryMarks.checkWrites(req.writes)
     val bytes = TxnRecordCodec.encodedSize(req.writes)
     if bytes > maxTransactionBytes then
@@ -663,13 +689,15 @@ class OltpStore(
           s"The transaction writes ${bytes} bytes, more than the ${maxTransactionBytes} bytes " +
             "that one commit can take: write the rows in several transactions"
         )
-    val p = Pending(req, CompletableFuture[Long]())
+    val p = Pending(req, result)
     queue.put(p)
     // The sequencer may have stopped between the check above and the put
     if !running.get() && queue.remove(p) then
       throw StatusCode.UNEXPECTED_STATE.newException("The store is closed")
+
+  private def await(result: CompletableFuture[Long]): Long =
     try
-      p.result.get()
+      result.get()
     catch
       case e: ExecutionException =>
         throw e.getCause

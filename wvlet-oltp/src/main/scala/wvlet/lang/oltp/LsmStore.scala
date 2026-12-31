@@ -165,11 +165,21 @@ class LsmStore private (
 
   /**
     * Writes `entries` of a transaction, in key order, to files that no one lists yet. The caller
-    * holds the run, and retires it if the transaction doesn't commit
+    * holds the run, and retires it if the transaction doesn't commit. Files that aren't synced must
+    * not be committed
     */
-  private[oltp] def writeTxnRun(entries: Iterator[Versioned]): FileRun =
+  private[oltp] def writeTxnRun(entries: Iterator[Versioned], sync: Boolean = true): FileRun =
     val run = FileRun(
-      RunFile.write(entries, 0, dir.get, cache, maxFileBytes, fs, suffix = RunFile.txnSuffix),
+      RunFile.write(
+        entries,
+        0,
+        dir.get,
+        cache,
+        maxFileBytes,
+        fs,
+        suffix = RunFile.txnSuffix,
+        sync = sync
+      ),
       0
     )
     run.retain()
