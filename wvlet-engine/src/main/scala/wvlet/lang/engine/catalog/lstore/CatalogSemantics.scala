@@ -1578,8 +1578,8 @@ private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApp
   // leaves the batch to apply again, one that fails while applying doesn't
   override def prepare(batch: LogBatch, seq: Long): Unit =
     if relations.root.exists(_.columnar) then
-      val before                                   = CatalogView(relations, seq - 1)
-      def preload(t: LogId, fs: Seq[FileId]): Unit =
+      def preload(t: LogId, fs: Seq[FileId], at: Long): Unit =
+        val before = CatalogView(relations, at)
         fs.filter(_.seq > 0).foreach(before.liveFile(t, _))
         // Retiring a delete file checks the dates of the files it may hide rows of
         val named = fs.toSet
@@ -1591,16 +1591,32 @@ private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApp
           .foreach(d => before.preloadBefore(t, d.seq))
       batch
         .transactions
-        .flatMap(_.operations)
-        .filter(CatalogCodec.isRetire)
-        .map(CatalogCodec.decode)
-        .foreach {
-          case RetireFiles(t, fs) if !t.isRelative =>
-            preload(t, fs)
-          case RewriteFiles(t, fs, _, _) if !t.isRelative =>
-            preload(t, fs)
-          case _ =>
+        .foreach { tx =>
+          // A clone of the same transaction reads its parent's files at the fork
+          def preloadAll(t: LogId, fs: Seq[FileId]): Unit =
+            if t.isRelative then
+              tx.operations
+                .lift(t.ord)
+                .map(CatalogCodec.decode)
+                .foreach {
+                  case CloneTable(_, parent, forkSeq, _) if !parent.isRelative =>
+                    preload(parent, fs, forkSeq)
+                  case _ =>
+                }
+            else
+              preload(t, fs, seq - 1)
+          tx.operations
+            .filter(CatalogCodec.isRetire)
+            .map(CatalogCodec.decode)
+            .foreach {
+              case RetireFiles(t, fs) =>
+                preloadAll(t, fs)
+              case RewriteFiles(t, fs, _, _) =>
+                preloadAll(t, fs)
+              case _ =>
+            }
         }
+    end if
     if relations.workspaceFiles.unloadedRanges.hasNext then
       batch
         .transactions
