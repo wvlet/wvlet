@@ -31,7 +31,7 @@ import wvlet.uni.util.ULID
   * A server with per-user API keys and an access policy: each user's queries and sessions are their
   * own, org admins see their org's queries, and server-only APIs need an admin
   */
-class WvletServerIdentityTest extends WvletDITest:
+class WvletServerIdentityTest extends WvletDITest with Eventually:
   import WvletServerIdentityTest.*
 
   initDesign:
@@ -54,10 +54,12 @@ class WvletServerIdentityTest extends WvletDITest:
 
   private def awaitStatus(key: String, queryId: String): QueryStatus =
     withRpc(Some(key)) { rpc =>
-      var info = rpc.FrontendApi.getQueryInfo(QueryInfoRequest(queryId, "0"))
-      while !info.status.isFinished do
-        Thread.sleep(20)
-        info = rpc.FrontendApi.getQueryInfo(QueryInfoRequest(queryId, info.pageToken))
+      val info =
+        eventuallyFound(s"the end of query ${queryId}") {
+          Some(rpc.FrontendApi.getQueryInfo(QueryInfoRequest(queryId, "0"))).filter(
+            _.status.isFinished
+          )
+        }
       info.status
     }
 

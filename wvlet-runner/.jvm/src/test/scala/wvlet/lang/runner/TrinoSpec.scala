@@ -34,8 +34,8 @@ import scala.util.control.NonFatal
   * Runs the .wv specs of a folder through a database connector, one test per file. Subclasses build
   * the connection, then call [[runSpecs]] from their constructor
   */
-trait ConnectorSpecRunner(specPath: String, specFilter: String => Boolean) extends UniTest:
-  protected val workEnv: WorkEnv = WorkEnv(path = specPath, logLevel = logger.getLogLevel)
+trait ConnectorSpecRunner(specPath: String, specFilter: String => Boolean) extends SpecResults:
+  override protected val workEnv: WorkEnv = WorkEnv(path = specPath, logLevel = logger.getLogLevel)
   private var resources: Seq[AutoCloseable] = Nil
 
   /** The tests of these files run in this tier, see design/testing.md */
@@ -80,6 +80,16 @@ trait ConnectorSpecRunner(specPath: String, specFilter: String => Boolean) exten
       dbConnectorProvider.getConnector(profile).getCatalog(catalog, schema)
     )
 
+    def pathOf(unit: CompilationUnit): String = unit
+      .sourceFile
+      .relativeFilePath
+      .stripPrefix(s"${specPath}/")
+
+    if unsupported.nonEmpty then
+      test("every unsupported spec names a spec file", tags*) {
+        unsupported.keySet -- compiler.localCompilationUnits.map(pathOf) shouldBe Set.empty
+      }
+
     for
       unit <- compiler.localCompilationUnits
       if specFilter(unit.sourceFile.fileName)
@@ -98,7 +108,7 @@ trait ConnectorSpecRunner(specPath: String, specFilter: String => Boolean) exten
         catch
           case NonFatal(e) =>
             handleError(e)
-      val path = unit.sourceFile.relativeFilePath.stripPrefix(s"${specPath}/")
+      val path = pathOf(unit)
       test(unit.sourceFile.relativeFilePath.replaceAll("/", ":"), tags*) {
         unsupported.get(path) match
           case None =>
@@ -111,25 +121,6 @@ trait ConnectorSpecRunner(specPath: String, specFilter: String => Boolean) exten
       }
 
   end runSpecs
-
-  protected def handleResult(result: QueryResult): Unit =
-    result
-      .getWarning
-      .foreach { w =>
-        warn(w)
-      }
-    result.getError match
-      case Some(e) =>
-        throw e
-      case None =>
-      // ok
-
-  protected def handleError: Throwable => Unit =
-    case e: WvletLangException if e.statusCode.isUserError =>
-      workEnv.errorLogger.error(e)
-      fail(e.getMessage)
-    case e: Throwable =>
-      throw e
 
 end ConnectorSpecRunner
 

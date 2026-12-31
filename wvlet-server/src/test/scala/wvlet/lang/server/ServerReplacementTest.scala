@@ -26,7 +26,7 @@ import java.time.Duration
 import java.util.concurrent.TimeUnit
 
 /** Servers whose state is in a bucket (`stateStore`), each on a host with a disk of its own */
-class ServerReplacementTest extends UniTest:
+class ServerReplacementTest extends UniTest with Eventually:
   private val (alice, root) = ("alice-key", "root-key")
   private val orders        = File("spec/tpch/data/orders.parquet").getAbsolutePath
   private val http          = HttpClient.newHttpClient()
@@ -202,13 +202,6 @@ class ServerReplacementTest extends UniTest:
         throw e
     finally
       h.close()
-
-  private def eventually(what: String)(cond: => Boolean): Unit =
-    val deadline = System.currentTimeMillis() + 60_000
-    while !cond && System.currentTimeMillis() < deadline do
-      Thread.sleep(100)
-    if !cond then
-      fail(s"Timed out waiting for ${what}")
 
   private val read     = "from orders select o_orderkey limit 1"
   private val finished = "\"status\":\"FINISHED\""

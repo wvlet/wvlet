@@ -37,6 +37,7 @@ import wvlet.lang.runner.FlowStageTask
 import wvlet.lang.runner.ThreadManager
 import wvlet.lang.runner.activity.ItemStores
 import wvlet.lang.runner.activity.TaskQueue
+import wvlet.lang.server.Eventually
 import wvlet.lang.server.GrantProjectAuthorizer
 import wvlet.lang.server.ProjectFlowRuns
 import wvlet.lang.server.ProjectStore
@@ -55,7 +56,7 @@ import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 
 /** Flow runs of a queue that targets a pool, whose queriers are threads of this test */
-class StagePoolsTest extends UniTest:
+class StagePoolsTest extends UniTest with Eventually:
   LogDatabases.setStore("s3://stage-pools", MemoryObjectStore())
 
   private val alice = Principal("alice", isAdmin = true)
@@ -285,15 +286,10 @@ class StagePoolsTest extends UniTest:
     def record(runId: String): FlowRunRecord =
       runs.get(runId).orElse(server.projectRuns.store.get(runId)).get
 
-    def await(what: String)(cond: => Boolean): Unit =
-      val until = System.nanoTime() + 60000000000L
-      while !cond do
-        if System.nanoTime() > until then
-          fail(s"waited too long for ${what}")
-        Thread.sleep(20)
-
     def awaitRun(runId: String): FlowRunRecord =
-      await("the end of the run")(server.store.latestJobOfRun(runId).exists(_.state.isFinished))
+      eventually("the end of the run")(
+        server.store.latestJobOfRun(runId).exists(_.state.isFinished)
+      )
       record(runId)
 
     def tasksOf(runId: String): Seq[JobInfo] = record(runId)
@@ -341,7 +337,7 @@ class StagePoolsTest extends UniTest:
       (1 to 8).foreach(i => e.fates.put(s"s${i}", List(Fate.Waits)))
       e.fates.put("s3", List(Fate.Dies, Fate.Waits))
       val id = e.start()
-      e.await("as many queriers as the pool may have")(e.running.get == Env.Queriers)
+      eventually("as many queriers as the pool may have")(e.running.get == Env.Queriers)
       e.goOn.countDown()
       val r = e.awaitRun(id)
       r.stages.flatMap(_.error) shouldBe Nil
@@ -382,13 +378,13 @@ class StagePoolsTest extends UniTest:
     withEnv(one) { e =>
       e.fates.put("a", List(Fate.Waits))
       val id = e.start()
-      e.await("the querier")(e.launched.size == 1)
+      eventually("the querier")(e.launched.size == 1)
       e.restart()
       // The lease of the stopped run ends
       val stopped = e.runs.get(id).get.owner
       e.runs.refreshLease(id, stopped, System.currentTimeMillis() - 1)
       e.server.flows.resumeRun(e.runs.get(id).get, alice)
-      e.await("the resumed run to take over")(e.runs.get(id).exists(_.owner != stopped))
+      eventually("the resumed run to take over")(e.runs.get(id).exists(_.owner != stopped))
       // Its stage finds the task, which the record doesn't show
       Thread.sleep(300)
       e.goOn.countDown()
@@ -405,16 +401,16 @@ class StagePoolsTest extends UniTest:
     withEnv(one) { e =>
       e.fates.put("a", List(Fate.Waits))
       val id = e.start()
-      e.await("the querier")(e.launched.size == 1)
+      eventually("the querier")(e.launched.size == 1)
       e.server.requestCancel(id)
       e.awaitRun(id).state shouldBe FlowRunRecord.STATE_CANCELLED
-      e.await("the cancel")(e.tasksOf(id).forall(_.cancelRequestedAt.isDefined))
+      eventually("the cancel")(e.tasksOf(id).forall(_.cancelRequestedAt.isDefined))
     }
     withEnv("flow f = {\n  stage a with { timeout: 1s } = from [[1]] as t(id)\n}") { e =>
       e.fates.put("a", List(Fate.Waits))
       val id = e.start()
       e.awaitRun(id).stages.head.error.get shouldContain "timed out"
-      e.await("the cancel")(e.tasksOf(id).forall(_.cancelRequestedAt.isDefined))
+      eventually("the cancel")(e.tasksOf(id).forall(_.cancelRequestedAt.isDefined))
     }
   }
 
@@ -423,7 +419,7 @@ class StagePoolsTest extends UniTest:
       e.fates.put("a", List(Fate.Waits))
       val id = e.start()
       e.awaitRun(id).stages.head.error.get shouldContain "longer than the limit of 1 second"
-      e.await("the cancel")(e.tasksOf(id).forall(_.cancelRequestedAt.isDefined))
+      eventually("the cancel")(e.tasksOf(id).forall(_.cancelRequestedAt.isDefined))
     }
     withEnv(one, maxStatementTime = Some(5.seconds)) { e =>
       e.fates.put("a", List(Fate.StartsLate))
@@ -435,7 +431,7 @@ class StagePoolsTest extends UniTest:
     withEnv(one) { e =>
       e.fates.put("a", List(Fate.Waits))
       val id = e.start()
-      e.await("the querier")(e.launched.size == 1)
+      eventually("the querier")(e.launched.size == 1)
       e.restart()
       e.tasksOf(id).map(_.cancelRequestedAt.isDefined) shouldBe Seq(false)
       e.server.flows.stopCommands(e.runs.get(id).get, alice)
@@ -449,8 +445,8 @@ class StagePoolsTest extends UniTest:
     withEnv(s"flow f = {\n${stages.mkString("\n")}\n}") { e =>
       (1 to 7).foreach(i => e.fates.put(s"s${i}", List(Fate.Waits)))
       val id = e.start()
-      e.await("the queriers")(e.running.get == Env.Queriers)
-      e.await("the stage that waits")(e.files.size == 7)
+      eventually("the queriers")(e.running.get == Env.Queriers)
+      eventually("the stage that waits")(e.files.size == 7)
       e.restart()
       e.server.flows.stopCommands(e.record(id), alice)
       e.files shouldBe Nil
@@ -461,7 +457,7 @@ class StagePoolsTest extends UniTest:
     val local = Some(Files.createTempDirectory("lstore").toString)
     withEnv(one, lstore = local) { e =>
       val job = e.server.flows.startRun("f", alice)
-      e.await("the end of the run")(e.server.store.get(job.jobId).exists(_.state.isFinished))
+      eventually("the end of the run")(e.server.store.get(job.jobId).exists(_.state.isFinished))
       e.server.store.get(job.jobId).get.error.get shouldContain "Stage a can't run on pool small"
       e.server.store.get(job.jobId).get.error.get shouldContain "set its lstore property"
     }
@@ -541,7 +537,7 @@ class StagePoolsTest extends UniTest:
     withEnv(one, queues = Some(queues("bob"))) { e =>
       e.fates.put("a", List(Fate.Waits))
       e.startOfBob()
-      e.await("the first run")(e.launched.size == 1)
+      eventually("the first run")(e.launched.size == 1)
       val id = e.startOfBob()
       e.server.store.latestJobOfRun(id).get.state shouldBe JobState.QUEUED
       e.restart(Some(queues("carol")))
@@ -557,13 +553,13 @@ class StagePoolsTest extends UniTest:
     withEnv(s"flow f = {\n${stages.mkString("\n")}\n}") { e =>
       (1 to 8).foreach(i => e.fates.put(s"s${i}", List(Fate.Waits)))
       val id = e.startOfBob()
-      e.await("the queriers")(e.running.get == Env.Queriers)
+      eventually("the queriers")(e.running.get == Env.Queriers)
       def waiting = e
         .server
         .store
         .active()
         .filter(j => j.kind == JobKind.TASK && j.state == JobState.QUEUED)
-      e.await("the stages that wait")(waiting.size == 2)
+      eventually("the stages that wait")(waiting.size == 2)
       val left = waiting.map(_.jobId)
       e.restart()
       left.map(e.server.tasks.find(_).get.state).distinct shouldBe Seq(JobState.CANCELED)
@@ -571,9 +567,9 @@ class StagePoolsTest extends UniTest:
       store.refreshLease(id, e.record(id).owner, System.currentTimeMillis() - 1)
       val job = e.server.projectRuns.resumeRun(e.record(id), bob)._2
       // Their queriers start when others end, so these wait for the ones left
-      e.await("the stages again")(waiting.size == 2)
+      eventually("the stages again")(waiting.size == 2)
       e.goOn.countDown()
-      e.await("the resumed run")(e.server.store.get(job.jobId).exists(_.state.isFinished))
+      eventually("the resumed run")(e.server.store.get(job.jobId).exists(_.state.isFinished))
       val r = e.record(id)
       (r.state, r.stages.flatMap(_.error)) shouldBe (FlowRunRecord.STATE_SUCCESS, Nil)
       e.launched.size shouldBe 8

@@ -26,7 +26,7 @@ import java.time.Duration
 import scala.jdk.CollectionConverters.*
 
 /** `scripts/runner/runner.py` against a server: a process on this host is the machine */
-class MachineRunnerTest extends UniTest:
+class MachineRunnerTest extends UniTest with Eventually:
   private val Token  = "test-token"
   private val script =
     Iterator
@@ -138,11 +138,7 @@ class MachineRunnerTest extends UniTest:
     )
 
     def await(what: String, seconds: Int = 40)(isDone: => Boolean): Unit =
-      val until = System.nanoTime() + seconds * 1000000000L
-      while !isDone do
-        if System.nanoTime() > until then
-          fail(s"${what} didn't happen. ${Files.readString(dir.resolve("runner.out"))}")
-        Thread.sleep(50)
+      eventually(what, seconds, Files.readString(dir.resolve("runner.out")))(isDone)
 
     def awaitState(id: String, state: JobState): JobInfo =
       await(s"${state} of ${id}")(job(id).state == state)

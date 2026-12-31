@@ -64,7 +64,7 @@ class DurableServerMain(options: WvletServerOptions):
     )
 
 /** Durable queries of a server process that is stopped in the middle of them and started again */
-class DurableRestartTest extends UniTest:
+class DurableRestartTest extends UniTest with Eventually:
   private val lineitem           = File("spec/tpch/data/lineitem.parquet").getAbsoluteFile.toPath
   private val orders             = File("spec/tpch/data/orders.parquet").getAbsoluteFile.toPath
   private val token              = "durable-restart-token"
@@ -74,13 +74,6 @@ class DurableRestartTest extends UniTest:
     val sockets = Seq.fill(n)(ServerSocket(0))
     try sockets.map(_.getLocalPort)
     finally sockets.foreach(_.close())
-
-  private def eventually(what: String)(cond: => Boolean): Unit =
-    val deadline = System.currentTimeMillis() + 60_000
-    while !cond && System.currentTimeMillis() < deadline do
-      Thread.sleep(50)
-    if !cond then
-      fail(s"Timed out waiting for ${what}")
 
   /**
     * A server and two workers as processes, over the exchange location `s3` serves. Tables are in a

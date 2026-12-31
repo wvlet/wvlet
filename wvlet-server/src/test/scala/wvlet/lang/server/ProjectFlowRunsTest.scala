@@ -50,7 +50,7 @@ import scala.collection.mutable
 import scala.jdk.CollectionConverters.*
 
 /** Runs and schedules of deployed projects' flows, from the revisions they compile */
-class ProjectFlowRunsTest extends UniTest:
+class ProjectFlowRunsTest extends UniTest with Eventually:
 
   private val admin = RequestAttributes.empty.updated(Authenticator.identity, Principal.admin)
 
@@ -195,25 +195,15 @@ class ProjectFlowRunsTest extends UniTest:
   ) = ProjectTestDeploy.deploy(env.projects, manifest, files, principal = principal)
 
   private def awaitTerminal(env: Env, runId: String): FlowRunDetail =
-    val deadline = System.currentTimeMillis() + 60000
-    var detail   = Option.empty[FlowRunDetail]
-    while detail.forall(d => d.run.state == FlowRunRecord.STATE_RUNNING) &&
-      System.currentTimeMillis() < deadline
-    do
-      detail =
-        try
-          Some(env.api.getRun(FlowRunRequest(runId), admin))
-        catch
-          case _: ServiceException =>
-            None
-      Thread.sleep(50)
-    detail.getOrElse(fail(s"Run ${runId} was not recorded"))
-
-  private def awaitCondition(cond: => Boolean): Unit =
-    val deadline = System.currentTimeMillis() + 60000
-    while !cond && System.currentTimeMillis() < deadline do
-      Thread.sleep(50)
-    cond shouldBe true
+    eventuallyFound(s"the end of run ${runId}") {
+      try
+        Some(env.api.getRun(FlowRunRequest(runId), admin)).filter(
+          _.run.state != FlowRunRecord.STATE_RUNNING
+        )
+      catch
+        case _: ServiceException =>
+          None
+    }
 
   test("start a flow of the active revision and record the project and revision") {
     withEnv { env =>
@@ -276,7 +266,7 @@ class ProjectFlowRunsTest extends UniTest:
       val resumed = env.api.resumeRun(FlowRunRequest("01failedrun"), admin)
       resumed.accepted shouldBe true
       resumed.message shouldContain "sales revision 1"
-      awaitCondition(
+      eventually("the resumed run")(
         env.runs.store.get("01failedrun").exists(_.state == FlowRunRecord.STATE_SUCCESS)
       )
       env.runs.store.get("01failedrun").get.revision shouldBe Some(1)
@@ -313,17 +303,17 @@ class ProjectFlowRunsTest extends UniTest:
     withEnv { env =>
       deploy(env, Map("orders.wv" -> (orders + flowFile("daily", Some("0 2 * * *")))))
       env.runs.start()
-      awaitCondition(env.runs.scheduledFlows.get("sales").contains(List("daily")))
+      eventually("the schedule")(env.runs.scheduledFlows.get("sales").contains(List("daily")))
       deploy(
         env,
         Map("orders.wv" -> (orders + flowFile("hourly", Some("0 * * * *")) + flowFile("daily")))
       )
-      awaitCondition(env.runs.scheduledFlows.get("sales").contains(List("hourly")))
+      eventually("the schedule")(env.runs.scheduledFlows.get("sales").contains(List("hourly")))
       env.projects.activateRevision("sales", 1)
-      awaitCondition(env.runs.scheduledFlows.get("sales").contains(List("daily")))
+      eventually("the schedule")(env.runs.scheduledFlows.get("sales").contains(List("daily")))
       // A revision that doesn't compile schedules nothing
       deploy(env, Map("orders.wv" -> "flow broken = {"))
-      awaitCondition(env.runs.scheduledFlows.get("sales").contains(Nil))
+      eventually("the schedule")(env.runs.scheduledFlows.get("sales").contains(Nil))
     }
   }
 
@@ -337,7 +327,7 @@ class ProjectFlowRunsTest extends UniTest:
       records.listsToFail.set(1)
       records.foldersToFail.set(2)
       env.runs.start()
-      awaitCondition(scheduled.contains(List("daily")))
+      eventually("the schedule")(scheduled.contains(List("daily")))
       records.foldersToFail.get() shouldBe 0
       // The same revision again
       records.foldersToFail.set(Int.MaxValue)
@@ -350,9 +340,9 @@ class ProjectFlowRunsTest extends UniTest:
       records.activesToFail.set(0)
       // Not the schedules of another revision
       deploy(env, Map("orders.wv" -> (orders + flowFile("hourly", Some("0 * * * *")))))
-      awaitCondition(scheduled.contains(Nil))
+      eventually("the schedule")(scheduled.contains(Nil))
       records.foldersToFail.set(0)
-      awaitCondition(scheduled.contains(List("hourly")))
+      eventually("the schedule")(scheduled.contains(List("hourly")))
     }
   }
 
@@ -419,7 +409,7 @@ class ProjectFlowRunsTest extends UniTest:
       val started = env.api.startRun(FlowStartRequest(flow, Some("sales")), admin)
       val detail  = awaitTerminal(env, started.runId)
       // The job ends after the hooks of its run
-      awaitCondition(env.job(started.runId).state.isFinished)
+      eventually("the end of the run")(env.job(started.runId).state.isFinished)
       detail
     try
       withPolicyEnv(acmePolicy) { env =>
@@ -518,7 +508,7 @@ class ProjectFlowRunsTest extends UniTest:
       // A scheduled fire uses that of the active revision
       env.runs.reloadNow("sales")
       env.runs.fire("sales", "daily", ZonedDateTime.now())
-      awaitCondition(
+      eventually("the job of the resumed run")(
         env
           .store
           .list(JobListRequest(), _ => true)
@@ -732,7 +722,7 @@ class ProjectFlowRunsTest extends UniTest:
   }
 
   private def awaitJob(env: Env, jobId: String): JobInfo =
-    awaitCondition(env.job(jobId).state.isFinished)
+    eventually(s"the end of job ${jobId}")(env.job(jobId).state.isFinished)
     env.job(jobId)
 
   test("record a run as a job that starts at once without a queues file") {
@@ -824,7 +814,7 @@ class ProjectFlowRunsTest extends UniTest:
       env.runs.store.save(runningRecord("elsewhere"))
       val first  = env.api.startRun(FlowStartRequest("daily", Some("sales")), admin)
       val second = env.api.startRun(FlowStartRequest("daily", Some("sales")), admin)
-      awaitCondition(env.job(first.runId).state == JobState.RUNNING)
+      eventually("the start of the run")(env.job(first.runId).state == JobState.RUNNING)
       Thread.sleep(700)
       env.runs.store.get(first.runId) shouldBe None
       env.api.cancelRun(FlowRunRequest(first.runId), admin).accepted shouldBe true

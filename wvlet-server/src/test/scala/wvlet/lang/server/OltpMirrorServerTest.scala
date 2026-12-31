@@ -28,7 +28,7 @@ import java.net.Socket
 import java.nio.file.Files
 
 /** The mirrors of a server's `oltp` connectors */
-class OltpMirrorServerTest extends UniTest:
+class OltpMirrorServerTest extends UniTest with Eventually:
 
   test("should go on with a mirror when the server starts, before any query") {
     val dir  = Files.createTempDirectory("oltp-mirror-server").toRealPath()
@@ -82,10 +82,7 @@ class OltpMirrorServerTest extends UniTest:
       .bindInstance[Profile](profile)
       .withSession { session =>
         session.build[HttpServer]
-        val deadline = System.currentTimeMillis() + 60000
-        while rows < 3 && System.currentTimeMillis() < deadline do
-          Thread.sleep(20)
-        rows shouldBe 3L
+        eventually("the mirrored rows")(rows == 3L)
       }
   }
 

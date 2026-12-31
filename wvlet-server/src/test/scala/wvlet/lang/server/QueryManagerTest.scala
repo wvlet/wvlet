@@ -46,7 +46,7 @@ import scala.jdk.CollectionConverters.*
   * Queries are held in their slot by a listener that blocks their STARTED event, so tests don't
   * depend on query run times.
   */
-class QueryManagerTest extends UniTest:
+class QueryManagerTest extends UniTest with Eventually:
 
   private val workDir = new java.io.File("target/query-manager-test")
   workDir.mkdirs()
@@ -131,26 +131,20 @@ class QueryManagerTest extends UniTest:
   private def statusOf(service: QueryService, queryId: String): QueryStatus =
     service.fetchNext(QueryInfoRequest(queryId, pageToken = "0")).status
 
-  private def eventually(cond: => Boolean, timeoutMillis: Long = 30000): Unit =
-    val deadline = System.currentTimeMillis() + timeoutMillis
-    while !cond && System.currentTimeMillis() < deadline do
-      Thread.sleep(20)
-    cond shouldBe true
-
   private def awaitFinished(service: QueryService, queryId: String): QueryInfo =
-    eventually(statusOf(service, queryId).isFinished)
+    eventually(s"the end of ${queryId}")(statusOf(service, queryId).isFinished)
     service.fetchNext(QueryInfoRequest(queryId, pageToken = "2"))
 
   test("keep a query queued until a running slot frees") {
     withService(QueryManagerConfig().withMaxRunningQueries(1)) { (service, listener) =>
       val first  = service.enqueue(QueryRequest(query = "select 1", sessionId = Some("s1")))
       val second = service.enqueue(QueryRequest(query = "select 2", sessionId = Some("s2")))
-      eventually(listener.started(first.queryId))
+      eventually(s"the start of ${first.queryId}")(listener.started(first.queryId))
       statusOf(service, second.queryId) shouldBe QueryStatus.QUEUED
       service.stats shouldBe QueryServiceStats(running = 1, queued = 1, finished = 0)
 
       listener.release(first.queryId)
-      eventually(listener.started(second.queryId))
+      eventually(s"the start of ${second.queryId}")(listener.started(second.queryId))
       listener.release(second.queryId)
       awaitFinished(service, second.queryId).status shouldBe QueryStatus.FINISHED
     }
@@ -164,7 +158,7 @@ class QueryManagerTest extends UniTest:
       val first  = service.enqueue(QueryRequest(query = "select 1", sessionId = Some("s1")))
       val second = service.enqueue(QueryRequest(query = "select 2", sessionId = Some("long-wait")))
       val third  = service.enqueue(QueryRequest(query = "select 3", sessionId = Some("canceled")))
-      eventually(listener.started(first.queryId))
+      eventually(s"the start of ${first.queryId}")(listener.started(first.queryId))
 
       clockOffset += ScriptRunnerSessions.DefaultIdleTimeout.toMillis + 60000
       sessions.evictIdleSessions()
@@ -173,10 +167,10 @@ class QueryManagerTest extends UniTest:
 
       service.cancel(third.queryId)
       listener.release(first.queryId)
-      eventually(listener.started(second.queryId))
+      eventually(s"the start of ${second.queryId}")(listener.started(second.queryId))
       listener.release(second.queryId)
       awaitFinished(service, second.queryId).status shouldBe QueryStatus.FINISHED
-      eventually(service.stats.running == 0)
+      eventually("the queries to stop")(service.stats.running == 0)
 
       // They end like others once nothing waits or runs in them
       clockOffset += ScriptRunnerSessions.DefaultIdleTimeout.toMillis + 60000
@@ -193,7 +187,7 @@ class QueryManagerTest extends UniTest:
       held.reserve(200)
       // With nothing running, a query starts anyway: only running queries release memory
       val first = service.enqueue(QueryRequest(query = "select 1", sessionId = Some("s1")))
-      eventually(listener.started(first.queryId))
+      eventually(s"the start of ${first.queryId}")(listener.started(first.queryId))
       // A free slot, but the pool is over its capacity
       val second = service.enqueue(QueryRequest(query = "select 2", sessionId = Some("s2")))
       statusOf(service, second.queryId) shouldBe QueryStatus.QUEUED
@@ -202,7 +196,7 @@ class QueryManagerTest extends UniTest:
       // The memory is released, and the first query's completion dispatches the second
       held.close()
       listener.release(first.queryId)
-      eventually(listener.started(second.queryId))
+      eventually(s"the start of ${second.queryId}")(listener.started(second.queryId))
       listener.release(second.queryId)
       awaitFinished(service, second.queryId).status shouldBe QueryStatus.FINISHED
     }
@@ -221,7 +215,7 @@ class QueryManagerTest extends UniTest:
     big.reserve(150)
     big.isKilled shouldBe false
     withService(QueryManagerConfig(), pool) { (_, _) =>
-      eventually(big.isKilled)
+      eventually("the stop of the big query")(big.isKilled)
       small.isKilled shouldBe false
       pool.killedQueries shouldBe 1L
     }
@@ -274,7 +268,7 @@ class QueryManagerTest extends UniTest:
     withService(QueryManagerConfig().withMaxRunningQueries(1).withMaxQueuedQueries(1)) {
       (service, listener) =>
         val first = service.enqueue(QueryRequest(query = "select 1", sessionId = Some("s1")))
-        eventually(listener.started(first.queryId))
+        eventually(s"the start of ${first.queryId}")(listener.started(first.queryId))
         service.enqueue(QueryRequest(query = "select 2", sessionId = Some("s2")))
         intercept[WvletLangException] {
           service.enqueue(QueryRequest(query = "select 3", sessionId = Some("s3")))
@@ -307,11 +301,11 @@ class QueryManagerTest extends UniTest:
           )
         val nightly = Some("nightly")
         val b1      = submit("b1", nightly)
-        eventually(listener.started(b1.queryId))
+        eventually(s"the start of ${b1.queryId}")(listener.started(b1.queryId))
         val b2 = submit("b2", nightly)
         // batch runs one query, so its second waits while a later one starts
         val other = submit("s1")
-        eventually(listener.started(other.queryId))
+        eventually(s"the start of ${other.queryId}")(listener.started(other.queryId))
         statusOf(service, b2.queryId) shouldBe QueryStatus.QUEUED
 
         val full = intercept[WvletLangException](submit("b3", nightly))
@@ -326,7 +320,7 @@ class QueryManagerTest extends UniTest:
           Some("default")
 
         listener.release(b1.queryId)
-        eventually(listener.started(b2.queryId))
+        eventually(s"the start of ${b2.queryId}")(listener.started(b2.queryId))
         listener.releaseAll()
         Seq(b2, other).foreach(r =>
           awaitFinished(service, r.queryId).status shouldBe QueryStatus.FINISHED
@@ -339,7 +333,7 @@ class QueryManagerTest extends UniTest:
       (service, listener) =>
         val alice = Principal("alice", org = Some("acme"))
         val q     = service.enqueue(QueryRequest(query = "select 1"), alice)
-        eventually(listener.started(q.queryId))
+        eventually(s"the start of ${q.queryId}")(listener.started(q.queryId))
         val api                = QueueApiImpl(service, limits = null, AccessControl.allowAll)
         def as(p: Principal)   = RequestAttributes.empty.updated(Authenticator.identity, p)
         def seen(p: Principal) = api.listQueues(as(p)).queues.map(i => i.path -> i.running)
@@ -371,11 +365,11 @@ class QueryManagerTest extends UniTest:
       val a2 = service.enqueue(QueryRequest(query = "select 2", sessionId = Some("a")))
       val b1 = service.enqueue(QueryRequest(query = "select 3", sessionId = Some("b")))
       // a2 waits for a1 without holding the second slot, which b1 takes
-      eventually(listener.started(a1.queryId) && listener.started(b1.queryId))
+      eventually("the start of both")(listener.started(a1.queryId) && listener.started(b1.queryId))
       statusOf(service, a2.queryId) shouldBe QueryStatus.QUEUED
 
       listener.release(a1.queryId)
-      eventually(listener.started(a2.queryId))
+      eventually(s"the start of ${a2.queryId}")(listener.started(a2.queryId))
       listener.releaseAll()
       Seq(a1, a2, b1).foreach(r =>
         awaitFinished(service, r.queryId).status shouldBe QueryStatus.FINISHED
@@ -411,7 +405,7 @@ class QueryManagerTest extends UniTest:
     val limits = QueryManagerConfig().withMaxRunningQueries(1).withMaxQueryRunTime(2.seconds)
     withService(limits) { (service, listener) =>
       val long = service.enqueue(QueryRequest(query = "select 1", sessionId = Some("s1")))
-      eventually(listener.started(long.queryId))
+      eventually(s"the start of ${long.queryId}")(listener.started(long.queryId))
       val next = service.enqueue(QueryRequest(query = "select 2", sessionId = Some("s2")))
       listener.release(next.queryId)
       shouldBeTimedOut(awaitFinished(service, long.queryId))
@@ -443,7 +437,7 @@ class QueryManagerTest extends UniTest:
         listener.release(id)
         shouldBeTimedOut(awaitFinished(service, id))
         // The worker returned, so the statement no longer runs
-        eventually(service.stats.running == 0, timeoutMillis = 10000)
+        eventually("the queries to stop")(service.stats.running == 0)
         (engine, service.stats.running) shouldBe (engine, 0)
         // The error of the stopped statement didn't replace the limit's
         shouldBeTimedOut(service.fetchNext(QueryInfoRequest(id, "0")))
@@ -451,14 +445,14 @@ class QueryManagerTest extends UniTest:
       withService(QueryManagerConfig()) { (service, listener) =>
         val id = service.enqueue(request).queryId
         listener.release(id)
-        eventually(listener.started(id))
+        eventually(s"the start of ${id}")(listener.started(id))
         // The statement is planned and goes to the engine
-        eventually {
+        eventually("the details of the query") {
           val d = service.detail(id)
           d.sql.nonEmpty || d.enginePlans.nonEmpty
         }
         service.cancel(id).status shouldBe QueryStatus.CANCELED
-        eventually(service.stats.running == 0, timeoutMillis = 10000)
+        eventually("the queries to stop")(service.stats.running == 0)
         (engine, service.stats.running) shouldBe (engine, 0)
       }
     }
@@ -534,7 +528,7 @@ class QueryManagerTest extends UniTest:
     withService(QueryManagerConfig().withMaxRunningQueries(1)) { (service, listener) =>
       val first  = service.enqueue(QueryRequest(query = "select 1", sessionId = Some("s1")))
       val second = service.enqueue(QueryRequest(query = "select 2", sessionId = Some("s2")))
-      eventually(listener.started(first.queryId))
+      eventually(s"the start of ${first.queryId}")(listener.started(first.queryId))
 
       service.cancel(second.queryId).status shouldBe QueryStatus.CANCELED
       service.stats.queued shouldBe 0
@@ -551,10 +545,10 @@ class QueryManagerTest extends UniTest:
     withService(QueryManagerConfig().withMaxRunningQueries(1)) { (service, listener) =>
       val first  = service.enqueue(QueryRequest(query = "select 1", sessionId = Some("s1")))
       val second = service.enqueue(QueryRequest(query = "select 2", sessionId = Some("s2")))
-      eventually(listener.started(first.queryId))
+      eventually(s"the start of ${first.queryId}")(listener.started(first.queryId))
       service.cancel(first.queryId).status shouldBe QueryStatus.CANCELED
       // The interrupt ends the blocked STARTED event, so the worker returns and frees the slot
-      eventually(listener.started(second.queryId))
+      eventually(s"the start of ${second.queryId}")(listener.started(second.queryId))
       listener.release(second.queryId)
       awaitFinished(service, second.queryId).status shouldBe QueryStatus.FINISHED
       statusOf(service, first.queryId) shouldBe QueryStatus.CANCELED
@@ -566,7 +560,7 @@ class QueryManagerTest extends UniTest:
       val ok = service.enqueue(QueryRequest(query = "select 1 as x"))
       listener.release(ok.queryId)
       awaitFinished(service, ok.queryId)
-      eventually(listener.eventsOf(ok.queryId).size == 3)
+      eventually("the events")(listener.eventsOf(ok.queryId).size == 3)
       listener.eventsOf(ok.queryId) shouldBe
         List(QueryEventType.CREATED, QueryEventType.STARTED, QueryEventType.COMPLETED)
 
@@ -583,7 +577,7 @@ class QueryManagerTest extends UniTest:
       val bad = service.enqueue(QueryRequest(query = "from table_that_does_not_exist_xyz"))
       listener.release(bad.queryId)
       awaitFinished(service, bad.queryId)
-      eventually(listener.eventsOf(bad.queryId).size == 3)
+      eventually("the events")(listener.eventsOf(bad.queryId).size == 3)
       val failed = listener.events.asScala.filter(_.queryId == bad.queryId).last
       failed.status shouldBe QueryStatus.FAILED
       failed.errorMessage.isDefined shouldBe true
@@ -596,7 +590,7 @@ class QueryManagerTest extends UniTest:
         val id =
           service.enqueue(QueryRequest(query = q, querySelection = QuerySelection.All)).queryId
         listener.release(id)
-        eventually(listener.eventsOf(id).size == 3)
+        eventually("the events")(listener.eventsOf(id).size == 3)
         val events = listener.events.asScala.filter(_.queryId == id).toList
         events.init.flatMap(_.usage) shouldBe Nil
         events.last.usage.get
@@ -625,11 +619,11 @@ class QueryManagerTest extends UniTest:
     withService(QueryManagerConfig().withMaxFinishedQueries(1)) { (service, listener) =>
       val first = service.enqueue(QueryRequest(query = "select 1"))
       listener.release(first.queryId)
-      eventually(service.stats.finished == 1)
+      eventually("the end of the query")(service.stats.finished == 1)
 
       val second = service.enqueue(QueryRequest(query = "select 2"))
       listener.release(second.queryId)
-      eventually(service.liveStatusOf(first.queryId).isEmpty)
+      eventually("the end of the first query")(service.liveStatusOf(first.queryId).isEmpty)
       service.stats.finished shouldBe 1
       statusOf(service, second.queryId) shouldBe QueryStatus.FINISHED
 
@@ -643,7 +637,7 @@ class QueryManagerTest extends UniTest:
     withService(QueryManagerConfig().withFinishedQueryRetention(1.millis)) { (service, listener) =>
       val q = service.enqueue(QueryRequest(query = "select 1"))
       listener.release(q.queryId)
-      eventually(service.stats.finished == 1)
+      eventually("the end of the query")(service.stats.finished == 1)
       // Past the retention
       Thread.sleep(10)
       // Eviction runs on the next submission

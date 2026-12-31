@@ -63,7 +63,7 @@ import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 
 /** Queries of a server that coordinates a cluster (`--cluster-port`) of worker processes */
-class WvletServerClusterTest extends UniTest:
+class WvletServerClusterTest extends UniTest with Eventually:
   private val token    = "server-cluster-token"
   private val logDir   = File("target/server-cluster")
   private val lineitem = File("spec/tpch/data/lineitem.parquet").getAbsolutePath
@@ -119,13 +119,6 @@ class WvletServerClusterTest extends UniTest:
     default.copy(connectors =
       default.connectors.map(c => c.copy(properties = c.properties + ("warehouse" -> s"${dir}")))
     )
-
-  private def eventually(what: String)(cond: => Boolean): Unit =
-    val deadline = System.currentTimeMillis() + 30_000
-    while !cond && System.currentTimeMillis() < deadline do
-      Thread.sleep(20)
-    if !cond then
-      fail(s"Timed out waiting for ${what}")
 
   private def run(service: QueryService, q: String, sessionId: Option[String] = None): QueryDetail =
     val id =
