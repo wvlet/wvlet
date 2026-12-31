@@ -247,6 +247,13 @@ class IcebergWarehouse(
   override def createSchema(name: String): Unit =
     if name.contains('.') then
       throw StatusCode.INVALID_ARGUMENT.newException(s"Invalid schema name: ${name}")
+    if name.startsWith("_") && !hasSchema(name) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Invalid schema name: ${name}. A folder whose name starts with _ isn't a schema of an " +
+            "Iceberg warehouse"
+        )
     FileSystem.createDirectoryIfNotExists(dir(schemaPath(name)))
 
   /** Removes the folder of a schema that holds no tables */

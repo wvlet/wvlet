@@ -68,6 +68,15 @@ class CsvTypesTest extends UniTest:
     rows("a\tb\n\"1\t2\"\t3\n", "x.tsv") shouldBe List(List("1\t2", 3L))
   }
 
+  test("read a file as tab-separated by its extension, not by a folder's name") {
+    val expected = List("a" -> PType.Int64, "b" -> PType.Int64)
+    columns("a,b\n1,2\n", "x.tsv.d/o.csv") shouldBe expected
+    columns("a,b\n1,2\n", "https://example.com/o.csv?from=x.tsv") shouldBe expected
+    columns("a\tb\n1\t2\n", "o.TSV") shouldBe expected
+    columns("a\tb\n1\t2\n", "https://example.com/o.tsv?v=1") shouldBe expected
+    CsvLayout.delimiterOf("o.tsv.gz") shouldBe '\t'.toByte
+  }
+
   test("skip blank lines and a byte order mark") {
     columns("﻿\na,b\n\n1,2\n\n") shouldBe List("a" -> PType.Int64, "b" -> PType.Int64)
     rows("a\n1\n\n\"\"\n2\n") shouldBe List(List(1L), List(2L))
