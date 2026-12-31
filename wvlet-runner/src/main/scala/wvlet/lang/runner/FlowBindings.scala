@@ -16,14 +16,10 @@ package wvlet.lang.runner
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.codegen.WvletGenerator
-import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.FlowDef
-import wvlet.lang.model.plan.Query
-import wvlet.lang.model.plan.RunFlow
 
 import scala.util.control.NonFatal
 
@@ -95,16 +91,7 @@ private[runner] object FlowBindings:
     else
       val call = s"${NameExpr.quotedInWvlet(flow.name.name)}(${recorded.mkString(", ")})"
       try
-        val unit                    = CompilationUnit.fromWvletString(s"run flow ${call}")
-        val plan                    = ParserPhase.parseOnly(unit, isContextUnit = false)
-        var args: List[FunctionArg] = Nil
-        plan.traverse { case q: Query =>
-          q.child match
-            case r: RunFlow =>
-              args = r.args
-            case _ =>
-        }
-        args
+        FlowLoader.parseFlowCall(call)._2
       catch
         case NonFatal(e) =>
           throw StatusCode

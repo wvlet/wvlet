@@ -15,7 +15,6 @@ package wvlet.lang.runner
 
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.catalog.Profile
-import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.embedded.QueryLanguage
 import wvlet.lang.compiler.Compiler

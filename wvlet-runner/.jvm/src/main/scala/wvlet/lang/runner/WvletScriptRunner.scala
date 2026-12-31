@@ -30,13 +30,11 @@ import wvlet.lang.compiler.*
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.runner.*
 import wvlet.uni.log.LogSupport
-import wvlet.uni.log.Logger
 
 import java.io.BufferedWriter
 import java.io.FilterOutputStream
 import java.io.IOException
 import java.io.OutputStreamWriter
-import java.sql.SQLException
 import java.util.concurrent.ConcurrentLinkedQueue
 import scala.util.control.NonFatal
 

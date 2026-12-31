@@ -14,14 +14,12 @@
 package wvlet.lang.runner
 
 import wvlet.lang.api.v1.query.QueryEngine
-import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.InMemoryCatalog
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.Context
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.model.DataType.SchemaType
-import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.connector.SqlConnector
@@ -67,46 +65,39 @@ class PlanExecutor(
 
   override protected def executeFinalQuery(plan: LogicalPlan)(using context: Context): QueryResult =
     import PlanExecutor.FinalQueryOutput
+    def onEngine[R <: QueryResult](session: WvletEngineSession, q: Relation)(
+        read: Relation => R
+    ): R =
+      workEnv.info(s"Executing on the wvlet engine:\n${context.hideSecrets(q.pp)}")
+      sending(TestedError.Sent.Engine)(session.withProcedureResults(q)(read))
+
+    // The caller closes these rows once it has read them
+    def lent(rows: QueryResult & AutoCloseable): QueryResult =
+      spooledResults += rows
+      rows
+
     (finalQueryOutput, plan, engineSessionOf(activeConfig)) match
       // A statement with tests reads its rows in memory
-      case (FinalQueryOutput.Spooled(budget, dir), q: Relation, Some(session))
-          if !needsExactTotal =>
-        workEnv.info(s"Executing on the wvlet engine:\n${context.hideSecrets(q.pp)}")
-        sending(TestedError.Sent.Engine) {
-          val rows = session.withProcedureResults(q)(session.executeSpooled(_, budget, dir))
-          spooledResults += rows
-          rows
-        }
-      case (FinalQueryOutput.Streamed, q: Relation, Some(session)) if !needsExactTotal =>
-        workEnv.info(s"Executing on the wvlet engine:\n${context.hideSecrets(q.pp)}")
-        sending(TestedError.Sent.Engine) {
-          val rows = session.withProcedureResults(q)(session.openStream)
-          spooledResults += rows
-          rows
-        }
-      case (FinalQueryOutput.Consumed(_), q: Relation, Some(session))
-          if !needsExactTotal && holdsFinalRows =>
-        workEnv.info(s"Executing on the wvlet engine:\n${context.hideSecrets(q.pp)}")
-        sending(TestedError.Sent.Engine) {
-          val rows =
-            session.withProcedureResults(q)(
-              session.executeSpooled(_, BasePlanExecutor.HeldRowsMemoryBytes, None)
-            )
-          spooledResults += rows
-          rows
-        }
-      case (FinalQueryOutput.Consumed(sink), q: Relation, Some(session)) if !needsExactTotal =>
-        workEnv.info(s"Executing on the wvlet engine:\n${context.hideSecrets(q.pp)}")
-        sending(TestedError.Sent.Engine) {
-          session.withProcedureResults(q)(session.executeInto(_, sink))
-        }
-      case (FinalQueryOutput.Consumed(_), _, _) if !needsExactTotal =>
+      case _ if needsExactTotal =>
+        executeQueryAllRows(plan)
+      case (FinalQueryOutput.Spooled(budget, dir), q: Relation, Some(session)) =>
+        lent(onEngine(session, q)(session.executeSpooled(_, budget, dir)))
+      case (FinalQueryOutput.Streamed, q: Relation, Some(session)) =>
+        lent(onEngine(session, q)(session.openStream))
+      case (FinalQueryOutput.Consumed(_), q: Relation, Some(session)) if holdsFinalRows =>
+        lent(
+          onEngine(session, q)(
+            session.executeSpooled(_, BasePlanExecutor.HeldRowsMemoryBytes, None)
+          )
+        )
+      case (FinalQueryOutput.Consumed(sink), q: Relation, Some(session)) =>
+        onEngine(session, q)(session.executeInto(_, sink))
+      case (FinalQueryOutput.Consumed(_), _, _) =>
         executeQuery(plan)
-      case (FinalQueryOutput.Head(n), _, _) if !needsExactTotal =>
+      case (FinalQueryOutput.Head(n), _, _) =>
         executeQuery(plan, n)
       case _ =>
         executeQueryAllRows(plan)
-    end match
 
   end executeFinalQuery
 

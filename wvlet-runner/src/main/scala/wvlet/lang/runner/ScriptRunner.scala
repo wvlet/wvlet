@@ -13,9 +13,9 @@
  */
 package wvlet.lang.runner
 
-import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.compiler.QueryPlacement
+import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.lsp.CompletionItem
 import wvlet.lang.compiler.query.QueryProgressMonitor
 

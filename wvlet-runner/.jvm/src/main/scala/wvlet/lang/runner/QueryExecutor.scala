@@ -19,7 +19,6 @@ import wvlet.lang.api.v1.query.QueryOutcome
 import wvlet.lang.compiler.PinnedModels
 import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.udf.UdfCalls
-import wvlet.lang.connector.codec.JDBCCodec
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
@@ -27,20 +26,14 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.compiler.codegen.SqlGenerator
-import wvlet.lang.compiler.parser.SqlParser
-import wvlet.lang.compiler.parser.DataTypeParser
 import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.compiler.remote.RemoteAccess
-import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.catalog.Catalog.TableName
-import wvlet.lang.model.DataType.UnresolvedType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 import wvlet.lang.compiler.dispatch.EngineEligibility
@@ -91,9 +84,6 @@ import wvlet.lang.runner.engine.SharedDatabases
 import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.json.JSON
-import wvlet.uni.log.LogLevel
-import wvlet.uni.log.LogSupport
-import wvlet.uni.weaver.Weaver
 import wvlet.uni.weaver.codec.PrimitiveWeaver.given
 
 import java.nio.file.Path
@@ -468,17 +458,6 @@ class QueryExecutor(
         debug(s"Failed to drop staging table ${staging}: ${e.getMessage}")
   }
 
-  def executeSingleSpec(sourceFolder: String, file: String): QueryResult =
-    val compiler = Compiler(
-      CompilerOptions(sourceFolders = List(sourceFolder), workEnv = WorkEnv(sourceFolder))
-    )
-    compiler.compilationUnitsInSourcePaths.find(_.sourceFile.fileName == file) match
-      case Some(unit) =>
-        val result = compiler.compileSingleUnit(unit)
-        executeSingle(unit, result.context)
-      case None =>
-        throw StatusCode.FILE_NOT_FOUND.newException(s"File not found: ${file}")
-
   def executeSingle(u: CompilationUnit, rootContext: Context): QueryResult =
     workEnv.info(s"Executing ${u.sourceFile.fileName}")
     val ctx = rootContext.withCompilationUnit(u).newContext(Symbol.NoSymbol)
@@ -809,11 +788,16 @@ class QueryExecutor(
 
   override protected def executeFlow(flow: FlowDef)(using context: Context): QueryResult =
     checkOnlyKeyedWrites("a flow")
+    runFlow(flow)
+
+  private def runFlow(flow: FlowDef, args: List[FunctionArg] = Nil)(using
+      Context
+  ): FlowExecutionResult =
     scala
       .util
       .Using
       .resource(FlowRunStore.forWorkEnv(workEnv)) { store =>
-        val flowExecutor = FlowExecutor(
+        FlowExecutor(
           activeConnector,
           workEnv,
           registry = Some(store),
@@ -825,8 +809,7 @@ class QueryExecutor(
           commandRunner = config.commandRunner,
           dataBoundary = dataBoundary,
           cancelsOnInterrupt = true
-        )
-        flowExecutor.execute(flow)
+        ).execute(flow, args = args)
       }
 
   override protected def activeConnectorName: String = activeEngine.name
@@ -1217,12 +1200,16 @@ class QueryExecutor(
     val inlined = withModelsInlined(input)
     onEngineOf(inlined) {
       checkPinned(inlined)
-      withRegisteredParts(shipPinnedInputs(inlined), shipper = None) { (plan, _) =>
-        onSite(FederationSplit.engine) {
-          val (staged, tables) = stageSourceTables(plan)
-          try run(staged.asInstanceOf[Relation])
-          finally tables.foreach(t => Try(engineSession.dropTemporary(t)))
-        }
+      onEngineWithParts(shipPinnedInputs(inlined))(run)
+    }
+
+  /** Runs `run` for `input` on the engine, together with its remote parts */
+  private def onEngineWithParts[A](input: LogicalPlan)(run: Relation => A)(using Context): A =
+    withRegisteredParts(input, shipper = None) { (plan, _) =>
+      onSite(FederationSplit.engine) {
+        val (staged, tables) = stageSourceTables(plan)
+        try run(staged.asInstanceOf[Relation])
+        finally tables.foreach(t => Try(engineSession.dropTemporary(t)))
       }
     }
 
@@ -1290,27 +1277,7 @@ class QueryExecutor(
   ): Relation = q
     .transformUp { case rf: RunFlow =>
       requireSummaryTables("run flow")
-      val flow       = resolveFlow(rf)
-      val connector  = activeConnector
-      val flowResult =
-        scala
-          .util
-          .Using
-          .resource(FlowRunStore.forWorkEnv(workEnv)) { store =>
-            FlowExecutor(
-              connector,
-              workEnv,
-              registry = Some(store),
-              engineResolver = Some(profileEngineResolver),
-              defaultEngineName = activeEngine.name,
-              activationSinks = profileActivationSinks,
-              taskQueue = config.taskQueue,
-              itemStore = config.itemStore,
-              commandRunner = config.commandRunner,
-              dataBoundary = dataBoundary,
-              cancelsOnInterrupt = true
-            ).execute(flow, args = rf.args)
-          }
+      val flowResult = runFlow(resolveFlow(rf), rf.args)
 
       val summaryTable = s"${AccessCheck.FlowTablePrefix}run_${flowResult.runId.toLowerCase}"
       created(summaryTable)
@@ -2264,20 +2231,12 @@ class QueryExecutor(
     */
   private def engineRows(input: Relation, keep: Int)(using Context): Option[Seq[IndexedSeq[Any]]] =
     val columns = input.relationType.fields.size
-    withRegisteredParts(input, shipper = None) { (plan, _) =>
-      onSite(FederationSplit.engine) {
-        val (staged, tables) = stageSourceTables(plan)
-        try
-          val result = engineSession.head(staged.asInstanceOf[Relation], keep + 1)
-          Option.when(result.rowCount <= keep && result.schema.names.size == columns)(
-            result.toExternalRows()
-          )
-        finally
-          tables.foreach(t => Try(engineSession.dropTemporary(t)))
-      }
+    onEngineWithParts(input) { r =>
+      val result = engineSession.head(r, keep + 1)
+      Option.when(result.rowCount <= keep && result.schema.names.size == columns)(
+        result.toExternalRows()
+      )
     }
-
-  end engineRows
 
   private def inputName(r: Relation): String =
     r match

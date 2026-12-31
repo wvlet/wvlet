@@ -13,15 +13,15 @@
  */
 package wvlet.lang.runner
 
-import wvlet.lang.catalog.Catalog
-import wvlet.lang.catalog.Profile
 import wvlet.lang.access.AccessControl
 import wvlet.lang.access.Grant
 import wvlet.lang.api.LinePosition
 import wvlet.lang.api.StatusCode
+import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.api.v1.query.QuerySelection
+import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.analyzer.QualifyTableNames
 import wvlet.lang.compiler.analyzer.EngineFunctionValidator
@@ -38,7 +38,6 @@ import wvlet.lang.compiler.typer.Typer
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.expr.Expression
-import wvlet.lang.model.expr.Identifier
 import wvlet.lang.model.expr.LongLiteral
 import wvlet.lang.model.expr.SubQueryExpression
 import wvlet.lang.model.plan.*
