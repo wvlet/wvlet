@@ -77,13 +77,13 @@ class CsvSourceTest extends UniTest:
         TSV.quoted
       else
         CSV
+    def isBlank(r: Seq[String]) = r.size == 1 && r.head.isEmpty
+    val all     = format.withLenient().withRaggedRows().parse(text).toList.dropWhile(isBlank)
     val records =
-      format
-        .withLenient()
-        .withRaggedRows()
-        .parse(text)
-        .filterNot(r => r.size == 1 && r.head.isEmpty)
-        .toList
+      if all.headOption.exists(_.size == 1) then
+        all
+      else
+        all.filterNot(isBlank)
     if records.isEmpty then
       (Nil, Nil)
     else
