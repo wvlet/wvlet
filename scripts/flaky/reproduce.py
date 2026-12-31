@@ -70,8 +70,12 @@ def run_sbt(commands, limit, log):
         try:
             process.wait(limit)
         except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
+            pass
+        finally:
+            # Also after Ctrl-C, which doesn't reach another session
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
     return process.returncode, log.read_text(errors="replace")
 
 

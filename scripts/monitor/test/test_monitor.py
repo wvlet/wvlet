@@ -162,6 +162,17 @@ class SamplerTest(unittest.TestCase):
         tasks = self.proc.tasks("/home/test")
         self.assertEqual([len(tasks.sample()) for _ in range(3)], [sampler.MAX_FINISHED, 5, 0])
 
+    def test_a_finished_run_waits_for_room_in_a_sample(self):
+        self.status("100-1000100", state="ended", result="passed", queued_at=1, started_at=2, ended_at=3)
+        for i in range(sampler.MAX_TASKS):
+            self.proc.lock(200 + i, waiting=True)
+        tasks = self.proc.tasks("/home/test")
+        self.assertEqual({t["kind"] for t in tasks.sample()}, {"lock"})
+        self.proc.lock_lines.clear()
+        self.proc.write("proc/locks", "")
+        self.assertEqual([t["id"] for t in tasks.sample()], ["m1/test-100-1000100"])
+        self.assertEqual(tasks.sample(), [])
+
     def test_secrets_are_removed(self):
         for argv in (["env", "GH_TOKEN=s3cret", "make"], ["x", "--password", "s3cret"], ["x", "--api-key=s3cret"],
                      ["bash", "-c", "export MY_SECRET='s3cret s3cret'; run"], ["git", "clone", "https://me:s3cret@host/x"],
