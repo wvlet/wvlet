@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -37,18 +38,34 @@ def full_tests():
     return found
 
 
+def run_group(command, limit):
+    """Runs a command, and past the time limit ends it with the ssh clients that it started"""
+    p = subprocess.Popen(command, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True)
+    try:
+        out, _ = p.communicate(timeout=limit)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGTERM)
+        try:
+            out, _ = p.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            out, _ = p.communicate()
+        raise subprocess.TimeoutExpired(command, limit, output=out)
+    return subprocess.CompletedProcess(command, p.returncode, out)
+
+
 def run(test, limit):
     """Runs one test: "passed", "failed", or "didn't finish", the lines that say why, and the output"""
     clazz, name = test
     try:
-        p = subprocess.run(
+        p = run_group(
             [ROOT / "scripts/remote-test", 'set bench / Test / envVars += "WVLET_CDP_BENCH_FULL" -> "1"',
              f'bench/testOnly *.{clazz} -- "{name}"'],
-            cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, errors="replace", timeout=limit)
+            limit)
         out = p.stdout
     except subprocess.TimeoutExpired as e:
-        return "didn't finish", ["no result in time"], (e.stdout or b"").decode(errors="replace")
+        return "didn't finish", ["no result in time"], e.stdout
     summary = re.search(r"^\S+ (PASSED|FAILED) (\d+) tests, (\d+) skipped", out, re.M)
     if not summary:  # the host was down, or the connection broke
         return "didn't finish", ["no test result; see the log of the run"], out

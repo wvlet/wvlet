@@ -448,7 +448,6 @@ def agent(a):
     """Take the host's lock, say READY, read one job from stdin, and run it. Ends with its driver, also while it
     waits for the lock: stdin closes, or the driver's heartbeat (an empty line) stops coming"""
     kit, jdk = Path(a.kit), json.loads(a.host)
-    digest = kit_hash(kit)
     lines, children = queue.Queue(), []
 
     def follow_driver():
@@ -474,6 +473,8 @@ def agent(a):
     if others:
         print(f"FOREIGN {' '.join(others)}", flush=True)
         os._exit(BUSY)
+    # Not before the lock: another agent may be measuring on this host
+    digest = kit_hash(kit)
     print(f"READY {digest}", flush=True)
     job = json.loads(lines.get())
     cell = Cell(job["line"], job["screen"])
@@ -677,7 +678,7 @@ class Driver:
                                               "jvm": jvm}) + "\n")
                     p.stdin.flush()
                 p.stdout.read()
-            except OSError as e:
+            except (OSError, ValueError) as e:  # ValueError: the heartbeat closed the pipe just before
                 self.log(f"{host['name']}: {e}")
             hang_up(p, writing)
             self.pull(host)
@@ -759,8 +760,9 @@ def submit(a):
     conf = hosts_file()
     hosts = [h for h in conf["hosts"] if not a.hosts or h["name"] in a.hosts.split(",")]
     # The driver runs on the first host, and every cell may run on any of those listed
-    if not hosts:
-        sys.exit("no such host")
+    unknown = set(a.hosts.split(",") if a.hosts else []) - {h["name"] for h in hosts}
+    if unknown or not hosts:
+        sys.exit(f"no such host: {', '.join(sorted(unknown))}")
     cells = Path(a.cells)
     read_cells(cells, a.screen)
     kit = Path(a.kit).resolve()
