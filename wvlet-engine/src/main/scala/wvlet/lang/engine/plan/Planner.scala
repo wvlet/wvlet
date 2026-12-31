@@ -736,8 +736,18 @@ class Planner(
             // Each subquery is planned and evaluated on its own instead
             debug(s"Could not merge scalar subqueries: ${e.getMessage}")
             None
-      op.foreach { op =>
-        val b = Operator.materialize(op)
+      val rows =
+        try
+          op.map(Operator.materialize)
+        catch
+          case e if failsOnValues(e) =>
+            // A cast or an overflow on a row that only another subquery reads
+            debug(s"Could not evaluate merged scalar subqueries: ${e.getMessage}")
+            None
+      for
+        op <- op
+        b  <- rows
+      do
         if b.size <= 1 then
           ps.indices
             .foreach { i =>
@@ -748,10 +758,20 @@ class Planner(
                   b.columns(i).get(0)
               scalarResults.put(ps(i), Const(v, op.schema(i).ptype))
             }
-      }
     }
 
   end prefetchScalarSubqueries
+
+  /** Whether the values of a query's rows may have caused `e`, and not its end or its resources */
+  private def failsOnValues(e: Throwable): Boolean =
+    e match
+      case _: ArithmeticException | _: NumberFormatException =>
+        true
+      case w: WvletLangException =>
+        w.statusCode.isUserError && w.statusCode != StatusCode.QUERY_CANCELLED &&
+        w.statusCode != StatusCode.OPERATION_TIMED_OUT
+      case _ =>
+        false
 
   // --- relations ------------------------------------------------------------------------
 
