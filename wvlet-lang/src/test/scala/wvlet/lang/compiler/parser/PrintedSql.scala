@@ -79,7 +79,7 @@ object PrintedSql:
 
   /**
     * GROUP BY over expressions instead of the names that the SELECT gives them, which Trino can't
-    * read. GroupByNameQueries checks the rows
+    * read. TrinoPrintedQueryTest checks the rows
     */
   private def withoutAliasKeys(plan: LogicalPlan): LogicalPlan =
     def writeOut(r: Relation, items: List[Attribute]): Relation =
@@ -93,8 +93,8 @@ object PrintedSql:
                     if columns.isResolved && columns.fields.nonEmpty &&
                       !columns.fields.exists(_.name.name.equalsIgnoreCase(id.leafName)) =>
                   items.collect {
-                    case SingleColumn(name, e, _)
-                        if !name.isEmpty && name.leafName.equalsIgnoreCase(id.leafName) =>
+                    case item @ SingleColumn(_, e, _)
+                        if SqlGenerator.outputName(item).exists(_.equalsIgnoreCase(id.leafName)) =>
                       e
                   } match
                     case List(e) =>
