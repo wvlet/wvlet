@@ -45,7 +45,10 @@ def gen(step):
     c = duckdb.connect()
     c.execute("set threads=1")
     c.execute("set enable_progress_bar=false")
-    for f in sorted(glob.glob(f"{tmp}/*.dat")):
+    files = sorted(glob.glob(f"{tmp}/*.dat"))
+    if not files:
+        raise Exception(f"dsdgen wrote no files for step {step}")
+    for f in files:
         t = os.path.basename(f)[: -len(f"_{step}_{CHILDREN}.dat")]
         if t not in SCHEMA:
             if t == "dbgen_version":
