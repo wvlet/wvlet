@@ -49,8 +49,11 @@ case class Checkpoint(version: Long, horizon: Long, runs: IndexedSeq[RunRef])
 class CheckpointStore(val store: ObjectStore, val root: ObjectUri):
   import CheckpointStore.*
 
-  private def checkpointUri(v: Long): ObjectUri = root.resolve(f"checkpoints/${v}%020d")
-  private val latestUri: ObjectUri              = root.resolve("checkpoints/latest")
+  private def checkpointUri(v: Long): ObjectUri        = checkpointUri(f"${v}%020d")
+  protected def checkpointUri(name: String): ObjectUri = root.resolve(s"checkpoints/${name}")
+  private val latestUri: ObjectUri                     = root.resolve("checkpoints/latest")
+
+  protected def newRunName(): String = s"${ULID.newULIDString}.run"
 
   /** The object of the run named `name` */
   def runUri(name: String): ObjectUri = root.resolve(s"runs/${name}")
@@ -66,7 +69,7 @@ class CheckpointStore(val store: ObjectStore, val root: ObjectUri):
       name: Option[String] = None
   ): RunRef =
     val run = BlockRun.encode(entries, maxVersion, blockBytes)
-    val n   = name.getOrElse(s"${ULID.newULIDString}.run")
+    val n   = name.getOrElse(newRunName())
     if store.putIfAbsent(runUri(n), run.bytes).isEmpty && name.isEmpty then
       throw StatusCode.UNEXPECTED_STATE.newException(s"Published run ${n} already exists")
     RunRef(n, run.bytes.length, maxVersion, run.firstKey, run.lastKey)
