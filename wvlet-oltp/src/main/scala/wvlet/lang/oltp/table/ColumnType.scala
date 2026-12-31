@@ -13,6 +13,9 @@
  */
 package wvlet.lang.oltp.table
 
+import java.math.BigDecimal as JBigDecimal
+import java.math.RoundingMode
+
 /**
   * A column type, named as in PostgreSQL DDL. Values are Scala `Long`, `Int`, `Double`, `Boolean`,
   * and `String`, with null for SQL NULL.
@@ -72,7 +75,10 @@ enum ColumnType(val sqlName: String):
       case _ =>
         v.toString
 
-  /** `v` as a value of this type, as an assignment to a column of this type converts it */
+  /**
+    * `v` as a value of this type, as an assignment to a column of this type converts it. Besides
+    * the column types' own values, `v` can be a `java.math.BigDecimal`
+    */
   def coerce(v: Any): Any =
     def mismatch = TableError(
       SqlState.DatatypeMismatch,
@@ -90,6 +96,8 @@ enum ColumnType(val sqlName: String):
               i.toLong
             case d: Double =>
               ColumnType.roundToLong(d)
+            case d: JBigDecimal =>
+              ColumnType.roundToLong(d)
             case s: String =>
               parseText(s)
             case _ =>
@@ -101,6 +109,8 @@ enum ColumnType(val sqlName: String):
             case l: Long =>
               ColumnType.toInt(l)
             case d: Double =>
+              ColumnType.toInt(ColumnType.roundToLong(d))
+            case d: JBigDecimal =>
               ColumnType.toInt(ColumnType.roundToLong(d))
             case s: String =>
               parseText(s)
@@ -114,6 +124,8 @@ enum ColumnType(val sqlName: String):
               l.toDouble
             case i: Int =>
               i.toDouble
+            case d: JBigDecimal =>
+              d.doubleValue
             case s: String =>
               parseText(s)
             case _ =>
@@ -130,6 +142,8 @@ enum ColumnType(val sqlName: String):
           v match
             case s: String =>
               s
+            case d: JBigDecimal =>
+              d.toPlainString
             case other =>
               ColumnType.ofValue(other).formatText(other)
     end if
@@ -169,17 +183,32 @@ object ColumnType:
       case _ =>
         Text
 
-  private def typeNameOf(v: Any): String = ofValue(v).sqlName
+  private def typeNameOf(v: Any): String =
+    v match
+      case _: JBigDecimal =>
+        "numeric"
+      case _ =>
+        ofValue(v).sqlName
 
   private[table] def toInt(l: Long): Int =
     if l < Int.MinValue || l > Int.MaxValue then
       throw TableError(SqlState.NumericValueOutOfRange, "integer out of range")
     l.toInt
 
+  private def outOfRange = TableError(SqlState.NumericValueOutOfRange, "bigint out of range")
+
   private[table] def roundToLong(d: Double): Long =
     if d.isNaN || d.isInfinite || math.abs(d) >= 9.223372036854775807e18 then
-      throw TableError(SqlState.NumericValueOutOfRange, "bigint out of range")
+      throw outOfRange
     math.rint(d).toLong
+
+  /** Rounds a half away from zero, as PostgreSQL does for numeric but not for double precision */
+  private[table] def roundToLong(d: JBigDecimal): Long =
+    try
+      d.setScale(0, RoundingMode.HALF_UP).longValueExact
+    catch
+      case _: ArithmeticException =>
+        throw outOfRange
 
   /** The shortest decimal that reads back as `d`, in PostgreSQL's notation (`1e+300`, `0.5`) */
   private[table] def formatDouble(d: Double): String =
@@ -196,7 +225,7 @@ object ColumnType:
       else
         "0"
     else
-      val b   = java.math.BigDecimal(java.lang.Double.toString(d)).stripTrailingZeros()
+      val b   = JBigDecimal(java.lang.Double.toString(d)).stripTrailingZeros()
       val exp = b.precision() - b.scale() - 1
       if exp >= -4 && exp < 15 then
         b.toPlainString

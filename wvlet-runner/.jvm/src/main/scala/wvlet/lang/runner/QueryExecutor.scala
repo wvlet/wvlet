@@ -83,6 +83,8 @@ import wvlet.lang.engine.catalog.lstore.MirroredTable
 import wvlet.lang.engine.catalog.lstore.MirroredTables
 import wvlet.lang.engine.catalog.lstore.MirrorSnapshot
 import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.vector.PType
+import wvlet.lang.engine.vector.ValueOps
 import wvlet.lang.runner.engine.NewSharedDatabase
 import wvlet.lang.runner.engine.SharedDatabases
 import wvlet.lang.runner.engine.WvletEngineConnector
@@ -1224,7 +1226,21 @@ class QueryExecutor(
         val (staged, tables) = stageSourceTables(plan)
         try
           val result = engineSession.head(staged.asInstanceOf[Relation], Int.MaxValue)
-          (result.schema.names, result.toExternalRows())
+          val types  = result.schema.types
+          val rows   = result
+            .rows
+            .map { r =>
+              r.indices
+                .map { i =>
+                  types(i) match
+                    // Kept as a number, since a table's integer column takes no text with a fraction
+                    case _: PType.Decimal =>
+                      r(i)
+                    case t =>
+                      ValueOps.toExternal(r(i), t)
+                }
+            }
+          (result.schema.names, rows.toSeq)
         finally
           tables.foreach(t => Try(engineSession.dropTemporary(t)))
       }

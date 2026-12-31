@@ -71,6 +71,23 @@ class TableCodecTest extends UniTest:
       SqlState.NumericValueOutOfRange
   }
 
+  test("should round decimals to integers as PostgreSQL does") {
+    def dec(s: String) = java.math.BigDecimal(s)
+    Seq("150.0" -> 150L, "2.5" -> 3L, "-2.5" -> -3L, "2.49" -> 2L).foreach { (d, n) =>
+      ColumnType.Int8.coerce(dec(d)) shouldBe n
+      ColumnType.Int4.coerce(dec(d)) shouldBe n.toInt
+    }
+    ColumnType.Int8.coerce(dec("9223372036854775807.4")) shouldBe Long.MaxValue
+    ColumnType.Float8.coerce(dec("0.1")) shouldBe 0.1
+    ColumnType.Text.coerce(dec("0.00000010")) shouldBe "0.00000010"
+    Seq(ColumnType.Int8 -> "9223372036854775807.5", ColumnType.Int4 -> "2147483647.5").foreach {
+      (t, d) =>
+        intercept[TableError](t.coerce(dec(d))).state shouldBe SqlState.NumericValueOutOfRange
+    }
+    val e = intercept[TableError](ColumnType.Bool.coerce(dec("1.0")))
+    e.getMessage shouldContain "numeric can't be assigned to type boolean"
+  }
+
   test("should keep index entries in step with rows") {
     val store = OltpStore.inMemory()
     try

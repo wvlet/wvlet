@@ -183,6 +183,22 @@ class OltpWriteQueryTest extends UniTest:
       "Duplicate key (1)"
   }
 
+  test("should round decimals written to integer columns") {
+    run("append to app.accounts on id { from [[70, 'dan', 100]] as t(id, name, balance) }")
+    run("from app.accounts where id = 70 update balance = balance * 1.5")
+    run("from app.accounts where id = 70 select balance") shouldBe Seq("150")
+    run("append to app.stock on w_id, item { from [[70, 'a', 2.5]] as t(w_id, item, qty) }")
+    run("from app.stock where w_id = 70 select qty") shouldBe Seq("3")
+    // Two new keys that differ only before they are rounded
+    run("append to app.kv on k { from [[7100, 'a'], [7110, 'b']] as t(k, v) }")
+    error("from app.kv where k between 7100 and 7110 update k = k * 0.01").getMessage shouldContain
+      "Duplicate key (71"
+    run("from app.kv where k between 7100 and 7110 select k order by k") shouldBe
+      Seq("7100", "7110")
+    run("from app.accounts where id = 70 delete")
+    run("from app.stock where w_id = 70 delete")
+  }
+
   test("should delete rows by key and by any filter") {
     run(
       "append to app.accounts on id { from [[50, 'p', 1], [51, 'q', 2], [52, 'r', 3]] as t(id, name, balance) }"

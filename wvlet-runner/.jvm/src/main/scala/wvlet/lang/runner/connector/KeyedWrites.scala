@@ -148,15 +148,16 @@ object KeyedWrites:
     }
     // Rows moving to a new key leave their old keys first, so rows can shift keys among
     // themselves (k = k + 1) in any order
-    val moved = changes.filter((old, row) => keyIdx.map(row(_)) != old)
+    val (moved, kept) = changes.partition((old, row) => keyIdx.map(row(_)) != old)
     moved.foreach((old, _) => txn.delete(table.name, old))
-    val taken = scala.collection.mutable.Set.empty[Seq[Any]]
     moved.foreach { (_, row) =>
       val key = keyIdx.map(row(_))
-      if !taken.add(key) || txn.get(table.name, key).isDefined then
+      // Sees the rows put before it, whose keys may be equal only as stored, such as 1.2 and 1.4
+      if txn.get(table.name, key).isDefined then
         throw duplicateKey(table, key)
+      txn.put(table.name, row)
     }
-    changes.foreach((_, row) => txn.put(table.name, row))
+    kept.foreach((_, row) => txn.put(table.name, row))
     rows.size
 
   end update
