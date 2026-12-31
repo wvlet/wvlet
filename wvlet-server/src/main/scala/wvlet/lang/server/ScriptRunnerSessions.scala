@@ -34,6 +34,7 @@ import wvlet.uni.log.LogSupport
 import java.util.concurrent.ConcurrentHashMap
 import scala.concurrent.duration.Duration
 import scala.jdk.CollectionConverters.*
+import scala.util.Using
 import scala.util.control.NonFatal
 
 /**
@@ -46,8 +47,8 @@ import scala.util.control.NonFatal
   *
   * Sessions belong to a principal: the key includes it, so two users sending the same session id
   * get separate runners, each compiling as its own principal. Requests without a session id share
-  * their principal's default session. Sessions idle longer than the timeout are evicted on access;
-  * growth is bounded by the timeout since every live client keeps touching its own session.
+  * their principal's default session. Sessions in which no statement ran or waited for longer than
+  * the timeout are evicted on access, which bounds their number.
   */
 class ScriptRunnerSessions(
     workEnv: WorkEnv,
@@ -56,40 +57,73 @@ class ScriptRunnerSessions(
     threadManager: ThreadManager,
     taskQueue: TaskQueue,
     idleTimeout: Duration,
-    commands: Principal => Option[CommandRunner] = _ => None
+    commands: Principal => Option[CommandRunner] = _ => None,
+    clock: () => Long = () => System.currentTimeMillis()
 ) extends AutoCloseable
     with LogSupport:
 
   private class Entry(val runner: WvletScriptRunner, connectors: ConnectorProvider):
     @volatile
-    var lastAccessMillis: Long = System.currentTimeMillis()
-
-    def touch(): Unit = lastAccessMillis = System.currentTimeMillis()
+    var lastUsedMillis: Long = clock()
 
     def close(): Unit =
       try runner.close()
       finally connectors.close()
 
   private val sessions = ConcurrentHashMap[SessionKey, Entry]()
+  // How many statements run or wait in each session. Its runner may not be there yet
+  private val holds = ConcurrentHashMap[SessionKey, Integer]()
 
   override def close(): Unit =
     sessions.values().asScala.foreach(_.close())
     sessions.clear()
 
   /**
-    * The runner of the given session, creating it on first use. Requests without a session id share
-    * the default session. A request naming a profile other than the server's default gets a runner
-    * bound to that profile, isolated under a profile-qualified session key.
+    * Keeps the given session from eviction until the result is closed, once: a statement that waits
+    * or runs for longer than the idle timeout must find the session as the ones before it left it
     */
-  def runnerFor(
+  def hold(
+      sessionId: Option[String],
+      profileName: Option[String],
+      principal: Principal
+  ): AutoCloseable = holdKey(keyOf(sessionId, profileName, principal))
+
+  private def holdKey(key: SessionKey): AutoCloseable =
+    holds.merge(key, 1, _ + _)
+    () =>
+      // In this order, or an eviction in between sees an unused session with its old time
+      Option(sessions.get(key)).foreach(_.lastUsedMillis = clock())
+      holds.computeIfPresent(
+        key,
+        (_, n) =>
+          if n > 1 then
+            n - 1
+          else
+            null
+      )
+
+  // The server's default profile is the same session as no profile
+  private def keyOf(
+      sessionId: Option[String],
+      profileName: Option[String],
+      principal: Principal
+  ): SessionKey = SessionKey.of(principal, sessionId, profileName.filter(_ != config.profile.name))
+
+  /**
+    * Runs `body` with the runner of the given session, creating it on first use. The session isn't
+    * evicted while `body` runs. Requests without a session id share the default session. A request
+    * naming a profile other than the server's default gets a runner bound to that profile, isolated
+    * under a profile-qualified session key.
+    */
+  def withRunner[A](
       sessionId: Option[String],
       profileName: Option[String] = None,
       principal: Principal = Principal.admin
-  ): WvletScriptRunner =
+  )(body: WvletScriptRunner => A): A =
     evictIdleSessions()
-    val requestedProfile = profileName.filter(_ != config.profile.name)
-    val profile          =
-      requestedProfile match
+    val key     = keyOf(sessionId, profileName, principal)
+    val profile =
+      key.profile match
         case None =>
           config.profile
         case Some(name) =>
@@ -103,36 +137,32 @@ class ScriptRunnerSessions(
             .getOrElse {
               throw StatusCode.INVALID_ARGUMENT.newException(s"Unknown profile: ${name}")
             }
-    val key = SessionKey.of(principal, sessionId, requestedProfile)
-    // Create-or-touch atomically: compute and the eviction's computeIfPresent serialize on the
-    // same key, so an entry can never be touched after eviction closed it
-    val entry = sessions.compute(
-      key,
-      (k, existing) =>
-        if existing == null then
+    // Before the lookup: an eviction either sees the hold, or has removed the entry by then
+    Using.resource(holdKey(key)) { _ =>
+      val entry = sessions.computeIfAbsent(
+        key,
+        k =>
           debug(s"Creating a new script-runner session: ${k}")
           val connectors = connectorProvider.forClient(
             Some(LocationCredentials(principal, config.accessControl))
           )
           Entry(newRunner(profile, principal, connectors), connectors)
-        else
-          existing.touch()
-          existing
-    )
-    entry.runner
+      )
+      body(entry.runner)
+    }
 
-  end runnerFor
+  end withRunner
 
   /**
     * The connector that queries of `principal` choosing `profileName` start on, or None for a
-    * profile that `runnerFor` will refuse
+    * profile that `withRunner` will refuse
     */
   def connectorOf(profileName: Option[String], principal: Principal): Option[ConnectorConfig] =
     profileName.filter(_ != config.profile.name) match
       case None =>
         Some(config.profile.defaultEngine)
       case Some(name) if config.accessControl.isAdmin(principal) =>
-        // `runnerFor` reports a profile that can't be read, as the failure of the query
+        // `withRunner` reports a profile that can't be read, as the failure of the query
         try
           Profile.getProfile(name).map(_.defaultEngine)
         catch
@@ -204,8 +234,9 @@ class ScriptRunnerSessions(
 
   end newRunner
 
-  private def evictIdleSessions(): Unit =
-    val cutoff = System.currentTimeMillis() - idleTimeout.toMillis
+  /** Closes the sessions that were idle for longer than the timeout */
+  def evictIdleSessions(): Unit =
+    val cutoff = clock() - idleTimeout.toMillis
     sessions
       .keySet()
       .asScala
@@ -213,15 +244,12 @@ class ScriptRunnerSessions(
         // The admin's default session stays: it is the compatibility path for id-less clients.
         // Users' default sessions are evicted like others, so they don't pile up
         if key != SessionKey.adminDefault then
-          // Re-check the idle time inside computeIfPresent: it serializes with runnerFor's
-          // compute on the same key, so a session touched concurrently is not evicted
+          // Checked inside computeIfPresent, which serializes with withRunner's lookup of the key
           sessions.computeIfPresent(
             key,
             (k, entry) =>
-              if entry.lastAccessMillis < cutoff then
+              if !holds.containsKey(k) && entry.lastUsedMillis < cutoff then
                 debug(s"Evicting idle script-runner session: ${k}")
-                // Closing the runner is safe for in-flight queries: the underlying database
-                // connections belong to the shared ConnectorProvider and stay open
                 entry.close()
                 null
               else

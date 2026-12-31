@@ -50,7 +50,8 @@ class ServerUseStatementsTest extends UniTest:
   private class Server(
       properties: Map[String, Any],
       policy: Option[AccessPolicy] = None,
-      idleTimeout: Duration = ScriptRunnerSessions.DefaultIdleTimeout
+      idleTimeout: Duration = ScriptRunnerSessions.DefaultIdleTimeout,
+      clock: () => Long = () => System.currentTimeMillis()
   ) extends AutoCloseable:
     private val workEnv = WorkEnv(path = Files.createTempDirectory("wv-use").toString)
     private val engine  = ConnectorConfig(
@@ -71,13 +72,14 @@ class ServerUseStatementsTest extends UniTest:
       )
       policy.fold(c)(p => c.withAccessControl(InMemoryAccessControl(p)))
 
-    private val sessions = ScriptRunnerSessions(
+    val sessions = ScriptRunnerSessions(
       workEnv,
       config,
       provider,
       threadManager,
       TaskQueue(InMemoryItemStore()),
-      idleTimeout
+      idleTimeout,
+      clock = clock
     )
 
     def result(client: String, query: String, principal: Principal = Principal.admin): QueryResult =
@@ -250,11 +252,37 @@ class ServerUseStatementsTest extends UniTest:
   }
 
   test("should drop the branch of a client that ended") {
-    val s = Server(Map("lstore" -> tempFolder("own")), idleTimeout = Duration(200, "ms"))
+    var now = 0L
+    val s   = Server(
+      Map("lstore" -> tempFolder("own")),
+      idleTimeout = Duration(200, "ms"),
+      clock = () => now
+    )
     try
       s.run("a", "from [[1]] as t(id) save to events\ncreate branch dev\nuse branch dev")
-      Thread.sleep(300)
+      now += 300
       s.run("b", "drop branch dev")
+      s.run("b", "from events") shouldBe Seq("1")
+    finally
+      s.close()
+  }
+
+  test("should keep the branch of a client while its statement runs longer than the idle time") {
+    var now = 0L
+    val s   = Server(
+      Map("lstore" -> tempFolder("own")),
+      idleTimeout = Duration(200, "ms"),
+      clock = () => now
+    )
+    try
+      s.run("a", "from [[1]] as t(id) save to events\ncreate branch dev\nuse branch dev")
+      s.sessions
+        .withRunner(Some("a")) { _ =>
+          now += 300
+          s.result("b", "drop branch dev").isSuccess shouldBe false
+        }
+      s.run("a", "from [[2]] as t(id) append to events")
+      s.run("a", "from events order by id") shouldBe Seq("1", "2")
       s.run("b", "from events") shouldBe Seq("1")
     finally
       s.close()

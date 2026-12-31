@@ -1040,7 +1040,7 @@ object WvletServer extends LogSupport:
         profile = profile,
         catalog = profile.defaultEngine.catalog,
         schema = profile.defaultEngine.schema,
-        // Each session runs as the principal of its requests (ScriptRunnerSessions.runnerFor)
+        // Each session runs as the principal of its requests (ScriptRunnerSessions.withRunner)
         principal = Principal.admin,
         accessControl = access,
         accessAudit = audit

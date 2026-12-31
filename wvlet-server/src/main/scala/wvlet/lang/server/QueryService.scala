@@ -150,6 +150,8 @@ class QueryService(
       createdAt: Instant,
       recorder: QueryRecorder,
       meter: UsageTracker#Meter,
+      // Keeps its session while it waits and runs
+      session: AutoCloseable,
       // The result of a query submitted over the native protocol
       native: Option[NativeResult],
       // What an earlier run of the server left of it
@@ -450,7 +452,8 @@ class QueryService(
     val requestKey = (principal, request.requestId)
     // Reads the profile file, so not under the lock
     val connector = connectorOf(request.profile, principal)
-    val admitted  = lock.synchronized {
+    sessions.evictIdleSessions()
+    val admitted = lock.synchronized {
       evictFinished(now)
       requestIndex.get(requestKey) match
         case Some(existing) =>
@@ -508,6 +511,7 @@ class QueryService(
               meter = meter
             ),
             meter,
+            sessions.hold(request.sessionId, request.profile, principal),
             Option.when(native)(
               NativeResult(
                 NativeResult.newSlug(),
@@ -662,6 +666,7 @@ class QueryService(
           meter = meter
         ),
         meter,
+        sessions.hold(q.request.sessionId, q.request.profile, q.principal),
         native,
         Some(left)
       )
@@ -702,6 +707,7 @@ class QueryService(
   // The last step of a query. One that goes on after a restart of the server hasn't ended when it
   // fails because the server stops
   private def completed(s: Submitted, now: Instant): Unit =
+    s.session.close()
     val failed = queryMap.get(s.queryId).status == QueryStatus.FAILED && !s.isAtLimit
     if !(closing && s.isKept && failed) then
       emit(event(QueryEventType.COMPLETED, s, queryMap.get(s.queryId)))
@@ -1092,7 +1098,7 @@ class QueryService(
     errors = errors
   )
 
-  // Same key as ScriptRunnerSessions.runnerFor, except a profile equal to the server default stays
+  // Same key as ScriptRunnerSessions.withRunner, except a profile equal to the server default stays
   // explicit: both keys then share one runner, which `runner.synchronized` still serializes
   private def sessionKeyOf(request: QueryRequest, principal: Principal): SessionKey = SessionKey.of(
     principal,
@@ -1280,30 +1286,32 @@ class QueryService(
     // `use` statements switch the engine/catalog only for that session. The dispatcher already
     // runs one query per session at a time; the lock also covers two session keys that resolve
     // to the same runner
-    val runner      = sessions.runnerFor(request.sessionId, request.profile, s.principal)
-    val queryResult = runner.synchronized {
-      // The recorder collects the SQL, engine plans, and memory of the query's statements;
-      // statements sent to Snowflake and Trino carry the user and query id, and access
-      // decisions are attributed to this query in the audit log
-      QueryAudit.withCurrent(Some(QueryAudit(s.principal.user, queryId))) {
-        val run =
-          () =>
-            s.native match
-              case Some(n) =>
-                runner.runStatementInto(
-                  request,
-                  n.sink(config.resultBatchBytes),
-                  queueConfig.placementOf(s.queue)
-                )(using s.recorder)
+    val queryResult =
+      sessions.withRunner(request.sessionId, request.profile, s.principal) { runner =>
+        runner.synchronized {
+          // The recorder collects the SQL, engine plans, and memory of the query's statements;
+          // statements sent to Snowflake and Trino carry the user and query id, and access
+          // decisions are attributed to this query in the audit log
+          QueryAudit.withCurrent(Some(QueryAudit(s.principal.user, queryId))) {
+            val run =
+              () =>
+                s.native match
+                  case Some(n) =>
+                    runner.runStatementInto(
+                      request,
+                      n.sink(config.resultBatchBytes),
+                      queueConfig.placementOf(s.queue)
+                    )(using s.recorder)
+                  case None =>
+                    runner.runStatement(request, queueConfig.placementOf(s.queue))(using s.recorder)
+            audit match
+              case Some(log) =>
+                log.withQuery(queryId)(run())
               case None =>
-                runner.runStatement(request, queueConfig.placementOf(s.queue))(using s.recorder)
-        audit match
-          case Some(log) =>
-            log.withQuery(queryId)(run())
-          case None =>
-            run()
+                run()
+          }
+        }
       }
-    }
     finishQuery(s, queryResult)
 
   end runStatement
