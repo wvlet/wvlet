@@ -34,6 +34,25 @@ class MergeResolverCommandTest extends UniTest:
     statusOf("sleep 30 & echo x", 200) shouldBe StatusCode.OPERATION_TIMED_OUT
   }
 
+  test("should stop a command that runs over its time") {
+    val pid = java.nio.file.Files.createTempFile("resolver", ".pid")
+    try
+      statusOf(s"exec sh -c 'echo $$$$ > ${pid}; exec sleep 30'", 1000) shouldBe
+        StatusCode.OPERATION_TIMED_OUT
+      val alive = s"kill -0 $$(cat ${pid}) 2>/dev/null && echo alive || echo gone"
+      MergeResolver.runCommand(alive, Nil, 60000) shouldBe Seq("gone")
+    finally
+      java.nio.file.Files.delete(pid)
+  }
+
+  test("should fail with the exit code and the error output of a command") {
+    val e = intercept[WvletLangException](
+      MergeResolver.runCommand("echo why >&2; exit 7", Nil, 60000)
+    )
+    e.getMessage shouldContain "exited with 7"
+    e.getMessage shouldContain "why"
+  }
+
   test("should fail when a command writes without end") {
     statusOf("yes", 60000) shouldBe StatusCode.INVALID_ARGUMENT
   }
