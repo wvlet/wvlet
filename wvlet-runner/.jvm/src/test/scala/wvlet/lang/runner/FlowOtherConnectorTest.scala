@@ -175,4 +175,16 @@ class FlowOtherConnectorTest extends UniTest:
     r.stageResults.flatMap(_.error).head.getMessage shouldContain "nope"
   }
 
+  test("should deliver the rows of a stage that runs on another connector") {
+    val p = Project(Map.empty)
+    Files.writeString(
+      p.dir.resolve("f.wv"),
+      s"""flow Send = {
+         |  stage sent in duck = from [[1, 'a'], [2, 'b']] as t(id, name) | ${p.out("out.csv")}
+         |}""".stripMargin
+    )
+    check(p.run("Send"))
+    p.rows("out.csv") shouldBe List("id,name", "1,a", "2,b")
+  }
+
 end FlowOtherConnectorTest

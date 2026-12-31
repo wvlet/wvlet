@@ -973,7 +973,7 @@ class FlowExecutor(
                           spec.params,
                           ls.name,
                           table,
-                          defaultEngine.activationSource
+                          engineFor(ls).activationSource
                         )
                       )
                     }
