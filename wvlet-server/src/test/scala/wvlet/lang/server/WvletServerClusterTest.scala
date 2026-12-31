@@ -687,8 +687,9 @@ class WvletServerClusterTest extends UniTest with Eventually:
         waiting.stages.head.status shouldBe ClusterTaskStatus.QUEUED
         (cluster.status.get.queuedTasks > 0) shouldBe true
         service.cancel(id)
-        // The worker slot is held until the statement returns
-        eventually("the query to stop")(service.stats.running == 0)
+        // The worker slot is held until the statement returns, which it does by itself after a minute
+        // without workers
+        eventually("the query to stop", seconds = 30)(service.stats.running == 0)
         service.detail(id).summary.status shouldBe QueryStatus.CANCELED
         eventually("the job history")(jobs.clusterQueries(id).nonEmpty)
         val stopped = jobs.clusterQueries(id).head

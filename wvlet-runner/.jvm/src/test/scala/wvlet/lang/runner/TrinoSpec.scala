@@ -15,8 +15,6 @@ package wvlet.lang.runner
 
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.uni.test.TestTag
-import wvlet.uni.test.UniTest
-import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.uni.control.Control
