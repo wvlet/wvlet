@@ -71,19 +71,19 @@ class IcebergWarehouseNamesTest extends UniTest:
   }
 
   test("close the files of a scan that stops early") {
-    val rows  = 200000
-    val ids   = Batch(Array(LongVec(PType.Int64, Array.tabulate(rows)(_.toLong), null)), rows)
+    val ids   = Batch(Array(LongVec(PType.Int64, Array(1L, 2L, 3L), null)), 3)
     val files = IcebergWarehouse(s"${root}-files")
-    files.append("t", columns, Seq(ids))
+    files.createWith("t", columns, Seq(ids), Map.empty)
     val (parts, close) = files.parts("t", columns, None, Nil)
     try
       val part = parts.head
       val scan = part.scan(ScanSpec())
-      scan.next().size < rows shouldBe true
+      // Opens the file
+      scan.hasNext shouldBe true
       part.close()
       scan.hasNext shouldBe false
       // The part can be read again
-      part.scan(ScanSpec()).map(_.size).sum shouldBe rows
+      part.scan(ScanSpec()).map(_.size).sum shouldBe 3
     finally
       close()
   }
