@@ -264,8 +264,10 @@ class FederationShippingTest extends UniTest:
   test("should append more rows to an OLTP table than maxRemoteRows, which is for queries") {
     run("from capped.facts where id < 500 select id + 100 as id, 'x' as v append to app.kept")
     run("from app.kept where v = 'x' agg _.count as n").toTSV shouldContain "500"
-    intercept[WvletLangException](run("from capped.facts where id < 500 select id"))
-      .statusCode shouldBe StatusCode.RESOURCE_EXHAUSTED
+    // A query of the same rows that needs them here is still limited
+    intercept[WvletLangException](
+      run("from capped.facts as f join duck.facts as d on f.id = d.id where f.id < 500 select f.id")
+    ).statusCode shouldBe StatusCode.RESOURCE_EXHAUSTED
   }
 
   test("should not ship for a save that has nothing to save") {
