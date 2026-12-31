@@ -59,6 +59,8 @@ Every `wvlet` runs queries on the Wvlet engine as installed. Add a driver only t
 
 ### Adding DuckDB, Snowflake, or Hive {#adding-duckdb-or-snowflake}
 
+*Not released yet: newer than 2026.12.3 (Hive).*
+
 The [DuckDB](../engines/duckdb.md), [Snowflake](../engines/snowflake.md), and [Hive](../engines/hive.md) connectors need a JDBC driver that `wvlet` does not bundle. The first time a query uses one (`-t duckdb`, a profile connector, or `use connector`), `wvlet` downloads its driver from Maven Central, checks it against the SHA-256 that this `wvlet` version pins, and prints one line:
 
 ```
