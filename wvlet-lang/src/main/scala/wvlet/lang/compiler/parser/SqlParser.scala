@@ -4746,6 +4746,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
                   d.copy()
                 case b: BackQuotedIdentifier =>
                   b.copy()
+                case d: DigitIdentifier =>
+                  d.copy()
                 case other =>
                   other
             keys
