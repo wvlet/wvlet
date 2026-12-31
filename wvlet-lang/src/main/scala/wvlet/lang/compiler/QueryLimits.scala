@@ -18,6 +18,7 @@ import wvlet.lang.model.SyntaxTreeNode
 import wvlet.lang.model.expr.ArrayConstructor
 import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.expr.Literal
+import wvlet.lang.model.plan.ModelScan
 import wvlet.lang.model.plan.Values
 
 import scala.collection.mutable
@@ -52,6 +53,37 @@ object QueryLimits:
     private var added = 0L
     private val used  = mutable.Set.empty[Symbol]
 
+    /** `depth` is the number of models that were being expanded around `scan` */
+    private case class LateBody(scan: ModelScan, model: Symbol, depth: Int)
+    private var lateBodies = List.empty[LateBody]
+
+    def numLateBodies: Int = lateBodies.size
+
+    /**
+      * Expands models that the body of `model` names only after its parameters are bound, when the
+      * context of the model is closed already
+      */
+    def withLateBody[A](scan: ModelScan, model: Symbol, depth: Int)(body: => A): A =
+      val outer = lateBodies
+      lateBodies = LateBody(scan, model, depth) :: outer
+      try body
+      finally lateBodies = outer
+
+    /**
+      * Whether the late body of `model` is being expanded with the same arguments. With others, it
+      * may read other models, so it isn't a cycle yet
+      */
+    def isInLateBodyOf(scan: ModelScan, model: Symbol): Boolean = lateBodies.exists(b =>
+      (b.model eq model) && b.scan.modelArgs == scan.modelArgs
+    )
+
+    /** The names of the models being expanded, with those of late bodies in between */
+    def pathWithLateBodies(active: List[String]): List[String] =
+      val bodies = lateBodies.reverse
+      val starts = 0 :: bodies.map(_.depth)
+      bodies.zip(starts).flatMap((b, start) => active.slice(start, b.depth) :+ b.scan.name.name) ++
+        active.drop(starts.last)
+
     /**
       * Whether the query is too large with one more copy of the definition. Its first copy doesn't
       * count, however long the author wrote it
@@ -67,6 +99,8 @@ object QueryLimits:
         val before = nodesOf(written, Int.MaxValue, nodesOfRowsPerNode)
         added += nodesOf(expanded, before + maxAdded + 1, nodesOfRowsPerNode) - before
       added > maxAdded
+
+  end Growth
 
   def growthByDefinitions: Growth = Growth(maxAddedNodes, nodesOfRowsPerNode = 10)
 

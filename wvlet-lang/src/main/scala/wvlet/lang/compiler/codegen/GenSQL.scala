@@ -1533,7 +1533,7 @@ object GenSQL extends Phase("generate-sql"):
                 }
                 val body =
                   if hasScan then
-                    expandAllModels(typed, growth)
+                    growth.withLateBody(m, sym, activeModels.size)(expandAllModels(typed, growth))
                   else
                     typed
                 Some(
@@ -1881,6 +1881,13 @@ object GenSQL extends Phase("generate-sql"):
     .getOrElse(ctx)
 
   /**
+    * The models whose bodies are being expanded, in the order they were entered. Only
+    * expandModelScan pushes model-owned contexts, so this reflects the current expansion stack
+    */
+  private def activeModels(using ctx: Context): List[Symbol] =
+    ctx.outersIterator.map(_.owner).filter(_.isModelDef).toList.reverse
+
+  /**
     * Inline the body of the model referenced by the given ModelScan, binding the model arguments in
     * a new child context
     */
@@ -1888,20 +1895,24 @@ object GenSQL extends Phase("generate-sql"):
       ctx: Context
   ): Relation =
     val modelName = m.name.name
-    // Models on the active expansion path, in the order they were entered. Only expandModelScan
-    // pushes model-owned contexts, so this reflects the current expansion stack.
-    val activeModels = ctx.outersIterator.map(_.owner).filter(_.isModelDef).toList.reverse
-    if activeModels.exists(_ eq sym) then
-      val cyclePath = (activeModels.map(_.name.name) :+ modelName).mkString(" -> ")
+    val active    = activeModels
+    val isOpen    = active.exists(_ eq sym)
+    if isOpen || growth.isInLateBodyOf(m, sym) then
+      val path  = growth.pathWithLateBodies(active.map(_.name.name))
+      val cycle =
+        if isOpen then
+          path
+        else
+          path.drop(path.lastIndexOf(modelName))
       throw StatusCode
         .RECURSIVE_MODEL_REFERENCE
         .newException(
-          s"Recursive model reference detected: ${cyclePath}",
+          s"Recursive model reference detected: ${(cycle :+ modelName).mkString(" -> ")}",
           SourceLocator.locationOf(m)
         )
-    if activeModels.size >= maxModelExpansionDepth then
-      // A safety net distinct from RECURSIVE_MODEL_REFERENCE: the eq-based check above already
-      // catches every cycle, so this only fires for a legitimately deep chain of distinct models
+    if active.size + growth.numLateBodies >= maxModelExpansionDepth then
+      // A safety net distinct from RECURSIVE_MODEL_REFERENCE, for a long chain of distinct models
+      // or of arguments that differ at each level
       throw StatusCode
         .MODEL_EXPANSION_LIMIT_EXCEEDED
         .newException(
