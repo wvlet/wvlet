@@ -271,30 +271,8 @@ class QueueTimeline(
           .onClick(() => show(range.get, None))
       )
     },
-    div(
-      cls       -> "wv-segment",
-      role      -> "group",
-      ariaLabel -> "Time range",
-      HistoryRange
-        .values
-        .toSeq
-        .map { r =>
-          button(
-            tpe -> "button",
-            cls ->
-              range.map(c =>
-                if c == r then
-                  "wv-segment__item wv-segment__item--on"
-                else
-                  "wv-segment__item"
-              ),
-            aria("pressed") -> range.map(c => (c == r).toString),
-            onclick         -> { (_: dom.MouseEvent) =>
-              show(r, end.get)
-            },
-            r.label
-          )
-        }
+    Widgets.segments("Time range", HistoryRange.values.toSeq.map(r => r -> r.label), range)(r =>
+      show(r, end.get)
     )
   )
 
@@ -331,8 +309,6 @@ class QueueTimeline(
     }
 
   // ---- drawing ----
-
-  private def percent(x: Double): String = f"${x * 100}%.3f%%"
 
   private def summary(b: QueueBand): String = Seq(
     b.queue.map(QueueBoard.limitText),
@@ -383,13 +359,14 @@ class QueueTimeline(
       titleAttr   -> text,
       ariaLabel   -> text.replace("\n", ", "),
       styleAttr   ->
-        s"left: ${percent(b.sent)}; width: ${percent(b.end - b.sent)}; top: ${b.row * RowHeight}px",
+        s"left: ${Fmt.cssPercent(b.sent)}; width: ${Fmt.cssPercent(b.end - b.sent)}; top: ${b.row *
+            RowHeight}px",
       onclick -> { (_: dom.MouseEvent) =>
         open(j)
       },
       span(
         cls       -> "wv-time__wait",
-        styleAttr -> s"width: ${percent(ratio(b.began - b.sent, b.end - b.sent))}"
+        styleAttr -> s"width: ${Fmt.cssPercent(ratio(b.began - b.sent, b.end - b.sent))}"
       ),
       if j.state == JobState.CANCELED && j.startedAt.isEmpty then
         span(cls -> "wv-time__cross", "×")
@@ -446,7 +423,7 @@ class QueueTimeline(
     // A limit far above the load would flatten it
     val line      = limit.filter(m => m > 0 && m <= peak * 2)
     val top       = line.fold(peak)(_.max(peak)).toDouble
-    def h(n: Int) = s"height: ${percent(n / top)}"
+    def h(n: Int) = s"height: ${Fmt.cssPercent(n / top)}"
     div(
       cls       -> "wv-time__columns",
       onkeydown -> onArrow,
@@ -486,7 +463,7 @@ class QueueTimeline(
         .map(m =>
           div(
             cls       -> "wv-time__limit",
-            styleAttr -> s"bottom: ${percent(m / top)}",
+            styleAttr -> s"bottom: ${Fmt.cssPercent(m / top)}",
             span(s"${m} at once")
           )
         )
@@ -522,7 +499,7 @@ class QueueTimeline(
         .map(t =>
           div(
             cls       -> "wv-time__missing",
-            styleAttr -> s"width: ${percent(d.window.at(t))}",
+            styleAttr -> s"width: ${Fmt.cssPercent(d.window.at(t))}",
             span("not loaded")
           )
         )
@@ -535,7 +512,7 @@ class QueueTimeline(
       .map(t =>
         span(
           cls       -> "wv-time__tick",
-          styleAttr -> s"left: ${percent(d.window.at(t))}",
+          styleAttr -> s"left: ${Fmt.cssPercent(d.window.at(t))}",
           span(Fmt.hhmm(t))
         )
       ),

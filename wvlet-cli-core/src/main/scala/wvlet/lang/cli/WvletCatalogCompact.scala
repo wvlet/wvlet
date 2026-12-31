@@ -143,16 +143,11 @@ object WvletCatalogCompactCommand:
               s"rewrote ${result.tables.mkString(", ")}"
           s"Compacted ${path} at version ${seq}: ${tables}\n"
     val schema = LogSystemTables.schemas("roots")
-    val names  = schema.fields.map(_.name).toList
-    val rows   = LogSystemTables
-      .rootRows(w.catalog.root, w.catalog.latest)
-      .map(r => ListMap.from(names.zip(r)))
-    val relationType = DataType.SchemaType(
-      None,
-      Name.NoTypeName,
-      schema.fields.map(f => NamedType(Name.termName(f.name), f.ptype.toDataType)).toList
-    )
-    header + TableRows(relationType, rows, rows.size).toPrettyBox() + "\n"
+    header +
+      reportTable(
+        schema.fields.map(f => f.name -> f.ptype.toDataType),
+        LogSystemTables.rootRows(w.catalog.root, w.catalog.latest)
+      )
 
   end compact
 
@@ -187,32 +182,36 @@ object WvletCatalogCompactCommand:
       "bytes_before",
       "bytes_after",
       "files_merged"
-    )
+    ).map(_ -> DataType.StringType)
     val rows = result
       .tables
-      .map { r =>
-        ListMap.from(
-          columns.zip(
-            List(
-              r.table,
-              r.version.map(_.toString).getOrElse(""),
-              r.filesBefore.toString,
-              r.filesAfter.toString,
-              r.bytesBefore.toString,
-              r.bytesAfter.toString,
-              r.filesMerged.toString
-            )
-          )
+      .map(r =>
+        List(
+          r.table,
+          r.version.map(_.toString).getOrElse(""),
+          r.filesBefore.toString,
+          r.filesAfter.toString,
+          r.bytesBefore.toString,
+          r.bytesAfter.toString,
+          r.filesMerged.toString
         )
-      }
-    val relationType = DataType.SchemaType(
-      None,
-      Name.NoTypeName,
-      columns.map(c => NamedType(Name.termName(c), DataType.StringType))
-    )
-    header + TableRows(relationType, rows, rows.size).toPrettyBox() + "\n"
+      )
+    header + reportTable(columns, rows)
 
   end rewriteFiles
+
+  /** The rows of a report as a box, which ends with a line break */
+  private[cli] def reportTable(columns: Seq[(String, DataType)], rows: Seq[Seq[Any]]): String =
+    val names = columns.map(_._1)
+    TableRows(
+      DataType.SchemaType(
+        None,
+        Name.NoTypeName,
+        columns.map((n, t) => NamedType(Name.termName(n), t)).toList
+      ),
+      rows.map(r => ListMap.from(names.zip(r))),
+      rows.size
+    ).toPrettyBox() + "\n"
 
   /**
     * Exports `table` of the L-Store database at `path` at version `at` (the latest when None) as

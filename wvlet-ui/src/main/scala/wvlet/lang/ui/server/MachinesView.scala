@@ -73,9 +73,15 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
   private var ciSince       = Option.empty[Long]
   private var queueSince    = Option.empty[Long]
 
-  // The action of the open task: whether it runs, and what came of it, an error on the left
-  private val busy    = Rx.variable(false)
-  private val outcome = Rx.variable(Option.empty[Either[String, String]])
+  // The actions of the open task
+  private val action =
+    ViewAction(selection, () => isMounted, conn.errorMessage) {
+      queueSince = None
+      loadQueue(withHistory = true)
+    }
+
+  import action.busy
+  import action.outcome
 
   override protected def refresh(): Unit =
     if ticks % MachinesEveryTicks == 0 then
@@ -256,34 +262,12 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
     loadQueue(withHistory = true)
     loadCi()
 
-  /** Runs an action of the open task. Its outcome shows only there, not on one opened since */
-  private def act[A](call: Rx[A])(done: A => Unit): Unit =
-    if !busy.get then
-      val from = selection.get
-      busy    := true
-      outcome := None
-      call
-        .map { r =>
-          busy := false
-          // The user may have opened another page, which must stay
-          if isMounted && selection.get == from then
-            done(r)
-          queueSince = None
-          loadQueue(withHistory = true)
-        }
-        .recover { case e: Throwable =>
-          busy := false
-          if selection.get == from then
-            outcome := Some(Left(conn.errorMessage(e)))
-        }
-        .run()
-
   private def cancel(j: JobInfo): Unit =
     // The task itself shows what came of it
-    act(conn.rpc.JobApi.cancelJob(JobRequest(j.jobId)))(_ => ())
+    action.run(conn.rpc.JobApi.cancelJob(JobRequest(j.jobId)))(_ => ())
 
   private def retry(j: JobInfo): Unit =
-    act(conn.rpc.JobApi.retryJob(JobRetryRequest(j.jobId))) { r =>
+    action.run(conn.rpc.JobApi.retryJob(JobRetryRequest(j.jobId))) { r =>
       select(Some(MonitorSelection.Task(r.jobId)))
       outcome := Some(Right("Runs again as this task."))
     }
@@ -298,11 +282,9 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
 
   // ---- shared pieces ----
 
-  private def percent(x: Double): String = f"${x * 100}%.3f%%"
-
   private def place(d: Drawing, from: Long, to: Long): String =
     val left = d.window.at(from)
-    s"left: ${percent(left)}; width: ${percent((d.window.at(to) - left).max(0))}"
+    s"left: ${Fmt.cssPercent(left)}; width: ${Fmt.cssPercent((d.window.at(to) - left).max(0))}"
 
   private def opener(
       s: MonitorSelection,
@@ -411,7 +393,7 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
     JobTimeline
       .ticks(d.window, range.get.tick, Fmt.zoneOffset(d.now))
       .filter(t => d.window.at(t) > 0.02 && d.window.at(t) < 0.94)
-      .map(t => span(styleAttr -> s"left: ${percent(d.window.at(t))}", Fmt.hhmm(t))),
+      .map(t => span(styleAttr -> s"left: ${Fmt.cssPercent(d.window.at(t))}", Fmt.hhmm(t))),
     span(styleAttr -> "left: 100%", "now")
   )
 
@@ -580,7 +562,7 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
             cls -> ("wv-track__row" +: faded(t).toSeq).mkString(" "),
             div(
               cls       -> "wv-track__wait",
-              styleAttr -> s"left: ${percent(d.window.at(t.queuedAt.getOrElse(d.now)))}"
+              styleAttr -> s"left: ${Fmt.cssPercent(d.window.at(t.queuedAt.getOrElse(d.now)))}"
             )
           )
         ),
@@ -1053,28 +1035,8 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
 
   // ---- page ----
 
-  private def ranges: RxElement = div(
-    cls       -> "wv-segment",
-    role      -> "group",
-    ariaLabel -> "Time range",
-    Ranges.map { r =>
-      button(
-        tpe -> "button",
-        cls ->
-          range.map(c =>
-            if c == r then
-              "wv-segment__item wv-segment__item--on"
-            else
-              "wv-segment__item"
-          ),
-        aria("pressed") -> range.map(c => (c == r).toString),
-        onclick         -> { (_: dom.MouseEvent) =>
-          show(r)
-        },
-        r.label
-      )
-    }
-  )
+  private def ranges: RxElement =
+    Widgets.segments("Time range", Ranges.map(r => r -> r.label), range)(show)
 
   private def finder: RxElement = div(
     cls -> "wv-machines__find",

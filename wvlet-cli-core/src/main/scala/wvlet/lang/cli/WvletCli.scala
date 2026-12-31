@@ -116,11 +116,7 @@ class WvletCli(opts: WvletCliGlobalOption) extends WvletCliCommands:
 
   // Without -l or --debug, keep the per-model progress logs out of the output: on Node.js they
   // print to the console instead of a log file
-  override protected def buildLogLevel: wvlet.uni.log.LogLevel =
-    if opts.debugMode || opts.logLevelName.isDefined || !FileSystem.isNode then
-      opts.logLevel
-    else
-      wvlet.uni.log.LogLevel.WARN
+  override protected def buildLogLevel: wvlet.uni.log.LogLevel = opts.consoleLogLevel
 
   /**
     * The REPL over the cross-platform [[PlanScriptRunner]]. On Node.js this returns while the REPL
@@ -163,10 +159,15 @@ object WvletCli:
   /**
     * The launcher of the npm and Native CLIs: the shared commands, `catalog`, and `flow`
     */
-  def launcher: Launcher = Launcher
-    .of[WvletCli]
-    .addModule[WvletCatalogCoreCommand]("catalog", "Compact L-Store databases")
-    .addModule[WvletFlowCoreCommand]("flow", "Run flows and show their runs")
+  def launcher: Launcher = addSharedCommands(
+    Launcher
+      .of[WvletCli]
+      .addModule[WvletCatalogCoreCommand]("catalog", "Compact L-Store databases")
+      .addModule[WvletFlowCoreCommand]("flow", "Run flows and show their runs")
+  )
+
+  /** Adds the groups of commands that are the same in every CLI */
+  private[cli] def addSharedCommands(launcher: Launcher): Launcher = launcher
     .addModule[WvletWorkspaceCommand](
       "workspace",
       "List, read, and change the files of an L-Store workspace"

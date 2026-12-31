@@ -22,7 +22,6 @@ import wvlet.lang.runner.SequentialFlowRunner
 import wvlet.lang.skill.SkillEnv
 import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.command
-import wvlet.uni.io.FileSystem
 import wvlet.uni.log.LogLevel
 
 /**
@@ -31,12 +30,7 @@ import wvlet.uni.log.LogLevel
   */
 class WvletFlowCoreCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands:
 
-  // On Node.js, logs print to the console instead of a log file
-  override protected def flowLogLevel: LogLevel =
-    if opts.debugMode || opts.logLevelName.isDefined || !FileSystem.isNode then
-      opts.logLevel
-    else
-      LogLevel.WARN
+  override protected def flowLogLevel: LogLevel = opts.consoleLogLevel
 
   @command(description = "Show the usage of flow commands", isDefault = true)
   def help: Unit = println(

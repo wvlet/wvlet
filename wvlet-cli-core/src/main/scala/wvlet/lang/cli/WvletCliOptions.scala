@@ -43,6 +43,16 @@ case class WvletCliGlobalOption(
     else
       logLevelName.map(LogLevel(_)).getOrElse(LogLevel.INFO)
 
+  /**
+    * The log level of commands whose logs would print among their output: on Node.js, logs go to
+    * the console instead of a log file, so only `-l` or `--debug` shows more than warnings there
+    */
+  def consoleLogLevel: LogLevel =
+    if debugMode || logLevelName.isDefined || !FileSystem.isNode then
+      logLevel
+    else
+      LogLevel.WARN
+
   def withDisplayVersion(display: Boolean): WvletCliGlobalOption = copy(displayVersion = display)
   def withDebugMode(debug: Boolean): WvletCliGlobalOption        = copy(debugMode = debug)
   def withLogLevelName(level: String): WvletCliGlobalOption      = copy(logLevelName = Some(level))
