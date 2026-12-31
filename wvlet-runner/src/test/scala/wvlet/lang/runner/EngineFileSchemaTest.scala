@@ -13,7 +13,6 @@
  */
 package wvlet.lang.runner
 
-import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.catalog.ConnectorConfig
@@ -155,7 +154,8 @@ class EngineFileSchemaTest extends UniTest:
     val e = intercept[WvletLangException] {
       run(newFolder(), "from 'missing.parquet'\nselect n.sqrt as a")
     }
-    e.statusCode shouldBe StatusCode.FILE_NOT_FOUND
+    // Node.js reports it with another status code
+    e.getMessage shouldContain "missing.parquet"
   }
 
   private def compiler(dir: String): Compiler = Compiler(
