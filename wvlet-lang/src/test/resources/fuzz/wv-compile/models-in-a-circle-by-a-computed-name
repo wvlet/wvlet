@@ -1,0 +1,8 @@
+from person_tbl_ref(0) as person(id, name)
+select as s`person_quote_ref_${0}`
+
+model person_tbl_ref(id:int) = {
+  from s`person_quote_ref_${id}`
+}
+
+from person_tbl_ref(0)
