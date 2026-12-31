@@ -347,7 +347,7 @@ trait WvletCliCommands extends LogSupport:
               out.fold(println(lines.mkString("\n")))(_.send(lines))
             }
         }
-    Console.out.flush()
+      Console.out.flush()
     try changesLoop(run)
     finally out.foreach(_.close())
 
