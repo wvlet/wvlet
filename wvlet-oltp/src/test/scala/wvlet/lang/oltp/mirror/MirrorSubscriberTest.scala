@@ -25,6 +25,7 @@ import wvlet.lang.oltp.OltpStore
 import wvlet.lang.oltp.OltpTestDirs
 import wvlet.lang.oltp.SegmentCommitLog
 import wvlet.lang.oltp.Transaction
+import wvlet.lang.oltp.TxnRecord
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.CountDownLatch
@@ -422,6 +423,39 @@ class MirrorSubscriberTest extends UniTest:
       MirrorSubscriber(store, w, all).cut() shouldBe Some(to)
       rows(w) shouldBe Seq(1L -> 10L, 2L -> 20L, 4L -> 40L)
       w.catalog.head shouldBe head + 1
+    finally
+      store.close()
+  }
+
+  /** A log whose next read fails while `failing` */
+  private class FlakyLog extends MemoryCommitLog():
+    var failing = false
+
+    override def readFrom(version: Long): Iterator[TxnRecord] =
+      if failing then
+        failing = false
+        throw java.io.IOException("Too many open files")
+      super.readFrom(version)
+
+  test(
+    "should apply the changes after a failed read of the log, without copying the tables again"
+  ) {
+    val log   = FlakyLog()
+    val store = OltpStore(OltpConfig(), log, LsmStore.inMemory())
+    val w     = newWarehouse("read-error")
+    val sub   = MirrorSubscriber(store, w, config.noCompactAt())
+    try
+      commit(store, Seq(2L -> Some(20L), 4L -> Some(40L)))
+      sub.cut() shouldBe Some(1L)
+      commit(store, Seq(2L -> Some(21L)))
+      log.failing = true
+      intercept[java.io.IOException](sub.cut())
+      sub.version shouldBe Some(1L)
+      sub.cut() shouldBe Some(2L)
+      rows(w) shouldBe Seq(2L -> 21L, 4L -> 40L)
+      // The copy of version 1 is still there, under a delete file of the changed key
+      val view = w.catalog.latest
+      view.deleteFiles(view.tableNamed("even").get._1).size shouldBe 1
     finally
       store.close()
   }

@@ -18,6 +18,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.uni.log.LogSupport
 
 import wvlet.uni.io.IOPath
+import wvlet.uni.io.NoSuchFileException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.ExecutionException
@@ -249,7 +250,7 @@ class OltpStore(
     * subscriber applies. A replicated log reads the versions it truncated from its archive. Fails
     * with `VERSION_EXPIRED` when neither the log nor the archive holds version `from + 1`, which a
     * [[pin]] at `from` prevents, and with `CORRUPTED_LOG_RECORD` when the archive holds it but
-    * misses a later version.
+    * misses a later version. An I/O error of the log is thrown as it is.
     */
   def changes(from: Long, to: Long): IndexedSeq[TxnRecord] =
     changesWithin(from, to, Long.MaxValue).get
@@ -280,7 +281,8 @@ class OltpStore(
             }
             .toIndexedSeq
         catch
-          case e: java.io.IOException =>
+          // A truncation removed the segment. Other errors may pass, so they don't mean that
+          case e: NoSuchFileException =>
             throw StatusCode
               .VERSION_EXPIRED
               .newException(s"The log no longer holds version ${from + 1}", e)
