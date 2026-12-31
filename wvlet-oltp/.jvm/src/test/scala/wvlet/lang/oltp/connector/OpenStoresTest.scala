@@ -73,7 +73,7 @@ class OpenStoresTest extends UniTest:
 
     def connect(): OltpConnector =
       val use = stores.acquire(path, setup)
-      OltpConnector("app", () => use.store, setup.tables, () => use.release())
+      OltpConnector("app", () => use.store.begin(), setup.tables, () => use.release())
 
   end Fixture
 
@@ -182,7 +182,7 @@ class OpenStoresTest extends UniTest:
       config
     )
     val use = stores.acquire(path, setup)
-    put(OltpConnector("app", () => use.store, setup.tables, () => use.release()), 1L)
+    put(OltpConnector("app", () => use.store.begin(), setup.tables, () => use.release()), 1L)
     HeldLog.eventually("nothing is flushed")(log.get.reached)
     use.release()
     intercept[WvletLangException](StoreLock.acquire(path)).getMessage shouldContain "already open"

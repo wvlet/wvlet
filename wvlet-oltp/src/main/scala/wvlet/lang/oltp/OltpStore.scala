@@ -300,7 +300,7 @@ class OltpStore(
 
   /** The most bytes that a transaction may write to the log; tests lower it */
   @volatile
-  private[oltp] var maxTransactionBytes: Long = OltpStore.MaxTransactionBytes
+  private[oltp] var maxTransactionBytes: Long = log.maxTransactionBytes
 
   /** How long [[close]] waits for each background thread; tests shorten it */
   @volatile
@@ -748,8 +748,19 @@ class OltpStore(
   /** Answers what waits in a failed store: the log may or may not hold these commits */
   private def failUnacknowledged(): Unit =
     logWriter.abandon()
+    val answer =
+      if log.mayKeepFailedAppends && unacknowledged.nonEmpty then
+        StatusCode
+          .COMMIT_RESULT_UNKNOWN
+          .newException(
+            "The commit may or may not last, since the store stopped before the log confirmed it. " +
+              s"Read the rows before you repeat it: ${failure.getMessage}",
+            failure
+          )
+      else
+        failure
     while unacknowledged.nonEmpty do
-      unacknowledged.head.result.completeExceptionally(failure)
+      unacknowledged.head.result.completeExceptionally(answer)
       unacknowledged.removeHead()
     answerRejected(Long.MaxValue)
 
@@ -857,9 +868,6 @@ class OltpStore(
 end OltpStore
 
 object OltpStore:
-  /** The log reads and writes a transaction as one array, which holds less than 2 GB */
-  private[oltp] val MaxTransactionBytes: Long = 1L << 30
-
   /** The default memory for the resolvers' recent writes, and for the replicas' recent records */
   private def defaultRecentBytes: Long = (Runtime.getRuntime.maxMemory() / 16).max(32L << 20)
 

@@ -570,7 +570,8 @@ Statements in the block read its own writes. A conflicting concurrent commit re-
 Tables of an `oltp` profile connector (`"type": "oltp"`, `"properties": {"schema": "schema.sql"}`, a
 file of `create table` statements) take the same statements. A key filter (`=`, `in (…)`, a range) is a key lookup, and each statement or block is one
 transaction; a conflict fails it with `COMMIT_CONFLICT`, except that `wvlet server` re-runs a block of only OLTP
-statements (up to 10 times). A block that writes only OLTP tables runs
+statements (up to 10 times). `COMMIT_RESULT_UNKNOWN`, from a store that several servers keep, means that the rows may be
+stored or not: read them before running the statement again. A block that writes only OLTP tables runs
 on any engine; on DuckDB or Snowflake, a write to another table in it fails with `NOT_IMPLEMENTED`:
 
 ```wvlet

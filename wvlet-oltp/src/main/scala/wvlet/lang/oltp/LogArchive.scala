@@ -36,6 +36,8 @@ import java.nio.charset.StandardCharsets
   *   the names of the checkpoints that are kept, oldest first. A store opens from the last one
   * @param pins
   *   the store's pins by name: the archive keeps the records after each of them
+  * @param epoch
+  *   the epoch that the writer writes in, which is the number of its first claim
   */
 case class EpochClaim(
     group: String,
@@ -43,11 +45,13 @@ case class EpochClaim(
     token: String,
     members: IndexedSeq[String],
     checkpoints: IndexedSeq[String] = IndexedSeq.empty,
-    pins: Map[String, Long] = Map.empty
+    pins: Map[String, Long] = Map.empty,
+    epoch: Long = 0
 ):
   def withMembers(m: IndexedSeq[String]): EpochClaim     = copy(members = m)
   def withCheckpoints(c: IndexedSeq[String]): EpochClaim = copy(checkpoints = c)
   def withPins(p: Map[String, Long]): EpochClaim         = copy(pins = p)
+  def withEpoch(e: Long): EpochClaim                     = copy(epoch = e)
 
 /**
   * The claims of one writer, which are the only way to change what a claim names. The first one,
@@ -203,8 +207,10 @@ class LogArchive(val store: ObjectStore, val root: ObjectUri, segmentBytes: Long
     *
     * @param firstMembers
     *   the members of a log that has no claim yet
+    * @param after
+    *   take only the number after this one, and fail with `LOG_FENCED` when another claim has it
     */
-  def claimNext(writer: String, maxTries: Int = 100)(
+  def claimNext(writer: String, maxTries: Int = 100, after: Option[Long] = None)(
       firstMembers: => IndexedSeq[String]
   ): (Long, EpochClaim) =
     val token = LogNode.randomId()
@@ -212,20 +218,32 @@ class LogArchive(val store: ObjectStore, val root: ObjectUri, segmentBytes: Long
       .continually {
         val latest = latestEpoch
         val before = Option.when(latest > 0)(claimOf(latest))
-        val c      =
-          before.fold(EpochClaim(LogNode.randomId(), writer, token, firstMembers))(
+        val c      = before
+          .fold(EpochClaim(LogNode.randomId(), writer, token, firstMembers))(
             _.copy(writer = writer, token = token)
           )
-        Option.when(claim(latest + 1, c, before))((latest + 1, c))
+          .withEpoch(latest + 1)
+        Option.when(after.forall(_ == latest) && claim(latest + 1, c, before))((latest + 1, c))
       }
-      .take(maxTries)
+      .take(
+        if after.isDefined then
+          1
+        else
+          maxTries
+      )
       .collectFirst { case Some(taken) =>
         taken
       }
       .getOrElse {
         throw StatusCode
           .LOG_FENCED
-          .newException(s"Could not take an epoch at ${root} after ${maxTries} tries")
+          .newException(
+            after match
+              case Some(e) =>
+                s"Another claim followed number ${e}"
+              case None =>
+                s"Could not take an epoch at ${root} after ${maxTries} tries"
+          )
       }
 
   end claimNext
@@ -324,8 +342,12 @@ object LogArchive:
 
   private def encodeClaim(c: EpochClaim): Array[Byte] =
     val fields =
-      Seq("group" -> c.group, "writer" -> c.writer.replaceAll("\\s", " "), "token" -> c.token) ++
-        c.members.map("member" -> _) ++ c.checkpoints.map("checkpoint" -> _) ++
+      Seq(
+        "group"  -> c.group,
+        "writer" -> c.writer.replaceAll("\\s", " "),
+        "token"  -> c.token,
+        "epoch"  -> c.epoch.toString
+      ) ++ c.members.map("member" -> _) ++ c.checkpoints.map("checkpoint" -> _) ++
         c.pins.toSeq.sorted.map((n, v) => "pin" -> s"${n} ${v}")
     (claimHeader +: fields.map((k, v) => s"${k} ${v}"))
       .mkString("", "\n", "\n")
@@ -342,11 +364,20 @@ object LogArchive:
     def damaged = StatusCode
       .CORRUPTED_LOG_RECORD
       .newException(s"${uri} is damaged, or a later version of Wvlet wrote it")
-    def pins = of("pin").map(p => LogPins.parse(p).getOrElse(throw damaged)).toMap
-    (lines.headOption, of("group"), of("writer"), of("token"), of("member")) match
-      case (Some(`claimHeader`), Seq(group), Seq(writer), Seq(token), members)
+    def pins  = of("pin").map(p => LogPins.parse(p).getOrElse(throw damaged)).toMap
+    val epoch = of("epoch").flatMap(_.toLongOption)
+    (lines.headOption, of("group"), of("writer"), of("token"), epoch, of("member")) match
+      case (Some(`claimHeader`), Seq(group), Seq(writer), Seq(token), Seq(e), members)
           if members.nonEmpty =>
-        EpochClaim(group, writer, token, members.toIndexedSeq, of("checkpoint").toIndexedSeq, pins)
+        EpochClaim(
+          group,
+          writer,
+          token,
+          members.toIndexedSeq,
+          of("checkpoint").toIndexedSeq,
+          pins,
+          e
+        )
       case _ =>
         throw damaged
 

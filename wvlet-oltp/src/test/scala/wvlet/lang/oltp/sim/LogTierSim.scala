@@ -126,10 +126,10 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
 
   private val stubs: IndexedSeq[LogNodeClient] = (0 until nodeCount).map { i =>
     new LogNodeClient:
-      private def simulated: Nothing   = throw UnsupportedOperationException("simulated")
-      override def id: Int             = i
-      override def info(): LogNodeInfo = simulated
-      override def seal(to: LogEpoch)  = simulated
+      private def simulated: Nothing = throw UnsupportedOperationException("simulated")
+      override def id: Int           = i
+      override def info(by: Option[LogEpoch]): LogNodeInfo           = simulated
+      override def seal(to: LogEpoch)                                = simulated
       override def read(to: LogEpoch, version: Long, maxBytes: Long) = simulated
       override def deliver(to: LogEpoch, part: LogPart)              = simulated
       override def truncateBefore(to: LogEpoch, version: Long)       = simulated

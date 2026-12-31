@@ -98,7 +98,8 @@ class SharedStoreTest extends UniTest:
       val b = c.open("b")
       b.currentVersion shouldBe version
       rows(b) shouldBe expected
-      intercept[WvletLangException](commit(a, 1)).statusCode shouldBe StatusCode.LOG_FENCED
+      intercept[WvletLangException](commit(a, 1)).statusCode shouldBe
+        StatusCode.COMMIT_RESULT_UNKNOWN
 
       (100 until 200).foreach(commit(b, _))
       eventually("the files")(b.stats.lsm.runs.forall(_.files.forall(_.isInFolder)))

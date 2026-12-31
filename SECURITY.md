@@ -29,6 +29,7 @@ A query is code. What it may do depends on how Wvlet runs:
 - **A project from someone else is a program from someone else.** Read it before you run it, or run it in a container or as a user with few rights. Its script functions stay off [until you allow their folder](website/docs/syntax/udf-security.md#allow-script-folders).
 - **Some grants pass trust on.** `usage` on a connection reaches [all that the connection's credential does](website/docs/usage/remote-server.md#snowflake-and-trino-connections). `run_task` runs commands as [the account of the machine's runner](website/docs/usage/remote-server.md#commands-on-machines). `deploy` runs code as [the identity of the project](website/docs/usage/remote-server.md#access-control).
 - **Cluster processes trust each other.** They share one token, workers see the rows they process, and access is checked [before a plan reaches them](design/server.md#cluster). Whoever holds the token can act as a worker, and so read those rows and change results.
+- **Servers that keep one OLTP store trust each other.** They share [a token](website/docs/connectors/oltp.md#survive-the-loss-of-a-machine), and whoever holds it can read and replace the store's log. Their requests aren't encrypted, so keep them on a private network.
 - **Whoever can write a table's storage can change its rows.** The checksums of L-Store find damage, not tampering. A local table can also [name files outside its folder](design/lstore-format.md#files-outside-the-database), so open only those of people you trust.
 
 ### What is a vulnerability

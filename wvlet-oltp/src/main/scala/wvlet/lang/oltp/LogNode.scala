@@ -30,15 +30,37 @@ import scala.util.control.NonFatal
 /** The log that a request is for, and the epoch of the writer that sends it */
 case class LogEpoch(group: String, epoch: Long)
 
-/** The disk of a log node, and the log it is part of, or None for one that never took a request */
-case class LogNodeInfo(disk: String, group: Option[String])
+/**
+  * The disk of a log node, and the log it is part of, or None for one that never took a request
+  *
+  * @param silentMillis
+  *   how long the node hasn't heard from the writer it promised its log to, or since it started
+  * @param promised
+  *   the epoch of that writer
+  */
+case class LogNodeInfo(
+    disk: String,
+    group: Option[String],
+    silentMillis: Long = 0,
+    promised: Long = 0
+)
 
 /**
   * A node's answer to a seal: its disk, the epoch of the log it holds, the version before its first
   * local record (the archive holds the versions up to it), and the log's length, which is its last
   * version since versions are dense
+  *
+  * @param silentMillis
+  *   how long the node hadn't heard from the writer before (`ReadLease.lean`)
   */
-case class SealReply(node: Int, disk: String, epoch: Long, start: Long, length: Long)
+case class SealReply(
+    node: Int,
+    disk: String,
+    epoch: Long,
+    start: Long,
+    length: Long,
+    silentMillis: Long = 0
+)
 
 /**
   * A part of a writer's log: the versions after `start`.
@@ -81,7 +103,11 @@ case class DeliveryReply(disk: String, delivery: Delivery)
 trait LogNodeClient:
   def id: Int
 
-  def info(): LogNodeInfo
+  /**
+    * @param by
+    *   the epoch of the writer that asks, which tells the node that it is alive, or None for others
+    */
+  def info(by: Option[LogEpoch] = None): LogNodeInfo
 
   /** Promises to reject every epoch below `to`'s, or None when the node promised a later one */
   def seal(to: LogEpoch): Option[SealReply]
@@ -141,6 +167,8 @@ class LogNode(
   // Whether a change failed since the folder was opened
   private var isUnsure = false
   private var closed   = false
+  // When the writer with the node's promise was last heard of, by `nanoTime`
+  private var heardAt = System.nanoTime()
 
   open()
 
@@ -182,6 +210,7 @@ class LogNode(
     try
       val a = body
       done = true
+      hear(to)
       a
     finally
       isUnsure = !done
@@ -206,7 +235,17 @@ class LogNode(
     log.readFrom(version.max(meta.start + 1)).toIndexedSeq
   }
 
-  override def info(): LogNodeInfo = checked(LogNodeInfo(meta.disk, meta.group))
+  override def info(by: Option[LogEpoch]): LogNodeInfo = checked {
+    by.foreach(hear)
+    LogNodeInfo(meta.disk, meta.group, silentMillis, meta.promised)
+  }
+
+  private def silentMillis: Long = (System.nanoTime() - heardAt) / 1000000
+
+  // A writer that was replaced doesn't count, or it would keep a dead one's place
+  private def hear(from: LogEpoch): Unit =
+    if meta.group.contains(from.group) && from.epoch == meta.promised then
+      heardAt = System.nanoTime()
 
   /** Fails for another log's request. A new node becomes part of the log that asks first */
   private def checkGroup(to: LogEpoch): Unit = meta
@@ -225,7 +264,7 @@ class LogNode(
       else
         if meta.promised < to.epoch || meta.group.isEmpty then
           writeMeta(meta.copy(group = Some(to.group), promised = to.epoch))
-        Some(SealReply(id, meta.disk, meta.epoch, meta.start, lengthOf))
+        Some(SealReply(id, meta.disk, meta.epoch, meta.start, lengthOf, silentMillis))
     }
 
   override def read(to: LogEpoch, version: Long, maxBytes: Long): IndexedSeq[TxnRecord] = checked {

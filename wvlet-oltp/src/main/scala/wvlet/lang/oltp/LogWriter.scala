@@ -144,7 +144,7 @@ end LogWriter
 
 private[oltp] object LogWriter:
   /**
-    * With [[OltpStore.MaxTransactionBytes]], keeps an append, and a log segment that ends with it,
+    * With [[CommitLog.maxTransactionBytes]], keeps an append, and a log segment that ends with it,
     * well below the 2 GB that one array holds
     */
   val MaxGroupBytes: Long = 64L << 20
