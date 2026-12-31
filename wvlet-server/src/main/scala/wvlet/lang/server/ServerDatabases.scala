@@ -18,6 +18,7 @@ import wvlet.lang.access.Grantee
 import wvlet.lang.access.Privilege
 import wvlet.lang.access.SecurableObject
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.remote.LocationIdentity
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.engine.catalog.S3Settings
@@ -31,9 +32,12 @@ import wvlet.lang.server.job.StageCluster
 import wvlet.uni.json.JSON
 import wvlet.uni.log.LogSupport
 
+import java.io.IOException
+import java.nio.charset.CharacterCodingException
 import java.nio.file.Files
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
+import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileTime
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -188,14 +192,24 @@ class ServerDatabases(
   @volatile
   private var seen: Stamp = stampNow
 
+  // Whether the file as `seen` could not be read, which may pass
+  @volatile
+  private var isUnread = false
+
   @volatile
   private var closed = false
 
   // Held to change the list, and by `create` during its requests to the storage
   private val changes = Object()
 
+  // In one call, since the file may go away at any time
   private def stampNow: Stamp =
-    Option.when(Files.exists(path))((Files.getLastModifiedTime(path), Files.size(path)))
+    try
+      val a = Files.readAttributes(path, classOf[BasicFileAttributes])
+      Some((a.lastModifiedTime(), a.size()))
+    catch
+      case _: IOException =>
+        None
 
   private def read(): ListMap[String, DatabaseEntry] =
     val file             = DatabaseConfig.read(path)
@@ -222,6 +236,9 @@ class ServerDatabases(
       try
         while !closed do
           Thread.sleep(retryMillis)
+          if isUnread then
+            seen = None
+            current()
           openAll(retryMillis)
       catch
         case _: InterruptedException =>
@@ -299,6 +316,7 @@ class ServerDatabases(
         val stamp = stampNow
         if stamp != seen then
           seen = stamp
+          isUnread = false
           try
             val known = databases.keySet()
             val fresh = read()
@@ -308,9 +326,20 @@ class ServerDatabases(
               Thread.ofVirtual().start(() => openAll(retryMillis))
           catch
             case NonFatal(e) =>
+              isUnread = isPassing(e)
               error(s"Keeping the last list of databases: ${e.getMessage}")
       }
     list
+
+  // Text that isn't UTF-8 stays so until the next edit
+  private def isPassing(e: Throwable): Boolean =
+    e match
+      case _: CharacterCodingException =>
+        false
+      case _: IOException =>
+        true
+      case _ =>
+        false
 
   override def create(db: NewSharedDatabase): Unit = changes.synchronized {
     val access  = db.accessControl
@@ -339,19 +368,39 @@ class ServerDatabases(
           .newException("Only an admin may share a database that exists already")
       else
         LogWarehouse.create(db.root, s3 = s3)
-    val forget = store(db.name, db.root, entries)
+    val owns = Grant(
+      Privilege.ownership,
+      SecurableObject.catalog(db.name),
+      Grantee.User(db.principal.user)
+    )
+    try
+      val forget = store(db.name, db.root, entries)
+      if !isAdmin then
+        try
+          access.grant(owns)
+        catch
+          case NonFatal(e) =>
+            try
+              forget()
+            catch
+              case NonFatal(e2) =>
+                e.addSuppressed(e2)
+            throw e
+    catch
+      case NonFatal(e) =>
+        val code =
+          e match
+            case w: WvletLangException =>
+              w.statusCode
+            case _ =>
+              StatusCode.INTERNAL_ERROR
+        throw code.newException(
+          s"Database ${db.name} isn't shared: ${e.getMessage}. Its folder ${db.root} holds a " +
+            "database now, so use another folder, or let an admin run the statement with " +
+            "`if not exists`",
+          e
+        )
     if !isAdmin then
-      val owns = Grant(
-        Privilege.ownership,
-        SecurableObject.catalog(db.name),
-        Grantee.User(db.principal.user)
-      )
-      try
-        access.grant(owns)
-      catch
-        case NonFatal(e) =>
-          forget()
-          throw e
       db.accessAudit.changed(db.principal, isGrant = true, Seq(owns))
     databases.put(db.name, SharedDatabase(db.name, db.root, Right(catalog)))
     // `current` reads the file again, with what else an operator added to it
