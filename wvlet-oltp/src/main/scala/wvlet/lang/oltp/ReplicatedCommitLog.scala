@@ -273,7 +273,7 @@ class ReplicatedCommitLog private (
           truncated(i) = v
         }
       case Work.Check =>
-        writer.observe(i, node.info().disk)
+        writer.observe(i, node.info(Some(to)).disk)
         startAdmitter()
       case Work.Wait | Work.Stop =>
 

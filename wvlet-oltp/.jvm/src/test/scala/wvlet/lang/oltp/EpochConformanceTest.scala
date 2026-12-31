@@ -116,7 +116,7 @@ class EpochConformanceTest extends UniTest:
         new LogNodeClient:
           private def now                                                = clientOf(current(i))
           override def id: Int                                           = i
-          override def info()                                            = now.info()
+          override def info(by: Option[LogEpoch])                        = now.info(by)
           override def seal(to: LogEpoch)                                = now.seal(to)
           override def read(to: LogEpoch, version: Long, maxBytes: Long) = now.read(
             to,

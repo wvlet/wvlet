@@ -64,7 +64,7 @@ class ReplicatedCommitLogTest extends UniTest:
     @volatile
     var beforeRead: () => Unit = () => ()
 
-    override def info() = up.info()
+    override def info(by: Option[LogEpoch]) = up.info(by)
 
     override def seal(to: LogEpoch) = up.seal(to)
 

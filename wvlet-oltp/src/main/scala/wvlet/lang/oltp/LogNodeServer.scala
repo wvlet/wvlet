@@ -33,7 +33,9 @@ import java.nio.charset.StandardCharsets.UTF_8
   * and ids are in the query, with the log's `group` and the writer's `epoch` in all but the first,
   * and records are in the body, framed as in [[TxnRecordCodec]]:
   *
-  *   - `/log/info`: the answer is the node's disk and its log's group, or an empty one.
+  *   - `/log/info`: the answer is the node's disk, its log's group, or an empty one, and for how
+  *     many milliseconds it hasn't heard from the writer (8 bytes). The writer sends its `group`
+  *     and `epoch`, and others don't.
   *   - `/log/seal`: the answer is 0 for a node that promised a later epoch, or 1, the node's id (4
   *     bytes), its log's epoch, start, and length (8 bytes each), and its disk.
   *   - `/log/read?version=v&bytes=n`: the answer is records from v on.
@@ -59,14 +61,14 @@ object LogNodeWire:
   def encodeInfo(i: LogNodeInfo): Array[Byte] =
     val disk  = i.disk.getBytes(UTF_8)
     val group = i.group.getOrElse("").getBytes(UTF_8)
-    val b     = ByteBuffer.allocate(8 + disk.length + group.length)
-    putText(putText(b, disk), group).array()
+    val b     = ByteBuffer.allocate(16 + disk.length + group.length)
+    putText(putText(b, disk), group).putLong(i.silentMillis).array()
 
   def decodeInfo(a: Array[Byte]): LogNodeInfo =
     TxnRecordCodec.reading("The answer of a log node") {
       val b    = ByteBuffer.wrap(a)
       val disk = readText(b)
-      LogNodeInfo(disk, Some(readText(b)).filter(_.nonEmpty))
+      LogNodeInfo(disk, Some(readText(b)).filter(_.nonEmpty), b.getLong())
     }
 
   def encodeSeal(r: Option[SealReply]): Array[Byte] =
@@ -195,7 +197,11 @@ object LogNodeServer extends LogSupport:
     try
       req.path.stripPrefix(LogNodeWire.prefix) match
         case "/info" =>
-          Response.ok.withBytesContent(LogNodeWire.encodeInfo(node.info()))
+          Response
+            .ok
+            .withBytesContent(
+              LogNodeWire.encodeInfo(node.info(req.getQueryParam("epoch").map(_ => to)))
+            )
         case "/seal" =>
           Response.ok.withBytesContent(LogNodeWire.encodeSeal(node.seal(to)))
         case "/read" =>
@@ -253,7 +259,9 @@ class RemoteLogNode(
 
   private def query(to: LogEpoch): String = s"group=${to.group}&epoch=${to.epoch}"
 
-  override def info(): LogNodeInfo = LogNodeWire.decodeInfo(post("/info"))
+  override def info(by: Option[LogEpoch]): LogNodeInfo = LogNodeWire.decodeInfo(
+    post(by.fold("/info")(to => s"/info?${query(to)}"))
+  )
 
   override def seal(to: LogEpoch): Option[SealReply] = LogNodeWire.decodeSeal(
     post(s"/seal?${query(to)}")

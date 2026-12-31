@@ -30,8 +30,13 @@ import scala.util.control.NonFatal
 /** The log that a request is for, and the epoch of the writer that sends it */
 case class LogEpoch(group: String, epoch: Long)
 
-/** The disk of a log node, and the log it is part of, or None for one that never took a request */
-case class LogNodeInfo(disk: String, group: Option[String])
+/**
+  * The disk of a log node, and the log it is part of, or None for one that never took a request
+  *
+  * @param silentMillis
+  *   how long the node hasn't heard from the writer it promised its log to, or since it started
+  */
+case class LogNodeInfo(disk: String, group: Option[String], silentMillis: Long = 0)
 
 /**
   * A node's answer to a seal: its disk, the epoch of the log it holds, the version before its first
@@ -81,7 +86,11 @@ case class DeliveryReply(disk: String, delivery: Delivery)
 trait LogNodeClient:
   def id: Int
 
-  def info(): LogNodeInfo
+  /**
+    * @param by
+    *   the epoch of the writer that asks, which tells the node that it is alive, or None for others
+    */
+  def info(by: Option[LogEpoch] = None): LogNodeInfo
 
   /** Promises to reject every epoch below `to`'s, or None when the node promised a later one */
   def seal(to: LogEpoch): Option[SealReply]
@@ -141,6 +150,8 @@ class LogNode(
   // Whether a change failed since the folder was opened
   private var isUnsure = false
   private var closed   = false
+  // When the writer with the node's promise was last heard of, by `nanoTime`
+  private var heardAt = System.nanoTime()
 
   open()
 
@@ -182,6 +193,7 @@ class LogNode(
     try
       val a = body
       done = true
+      hear(to)
       a
     finally
       isUnsure = !done
@@ -206,7 +218,16 @@ class LogNode(
     log.readFrom(version.max(meta.start + 1)).toIndexedSeq
   }
 
-  override def info(): LogNodeInfo = checked(LogNodeInfo(meta.disk, meta.group))
+  override def info(by: Option[LogEpoch]): LogNodeInfo = checked {
+    by.foreach(hear)
+    val silent = (System.nanoTime() - heardAt) / 1000000
+    LogNodeInfo(meta.disk, meta.group, silent)
+  }
+
+  // A writer that was replaced doesn't count, or it would keep a dead one's place
+  private def hear(from: LogEpoch): Unit =
+    if meta.group.contains(from.group) && from.epoch == meta.promised then
+      heardAt = System.nanoTime()
 
   /** Fails for another log's request. A new node becomes part of the log that asks first */
   private def checkGroup(to: LogEpoch): Unit = meta
