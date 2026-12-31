@@ -34,6 +34,10 @@ object LineDiff:
   /** A line occurring more often than this in a region is not an anchor, as in git */
   val MaxOccurrences = 64
 
+  // How many edits from each end the Myers diff follows before it splits a region where it is. The
+  // shortest edit of long files with few distinct lines would take time quadratic in their length
+  private val MaxEdits = 256
+
   /** The hunks that turn `a` into `b`, in order, each separated from the next by a common line */
   def diff(a: IndexedSeq[String], b: IndexedSeq[String]): IndexedSeq[Hunk] = diff(
     a,
@@ -41,11 +45,15 @@ object LineDiff:
     MaxOccurrences
   )
 
-  /** [[diff]] with lines occurring more than `maxOccurrences` times in a region never anchors */
+  /**
+    * [[diff]] with lines occurring more than `maxOccurrences` times in a region never anchors, and
+    * at most `maxEdits` edits followed from each end of a region
+    */
   private[text] def diff(
       a: IndexedSeq[String],
       b: IndexedSeq[String],
-      maxOccurrences: Int
+      maxOccurrences: Int,
+      maxEdits: Int = MaxEdits
   ): IndexedSeq[Hunk] =
     // Lines as ints, so comparisons don't compare strings
     val ids                           = mutable.HashMap.empty[String, Int]
@@ -57,7 +65,7 @@ object LineDiff:
     def matched(i: Int, j: Int): Unit =
       matchOfA(i) = j
       matchedB(j) = true
-    Regions(ai, bi, matched, maxOccurrences).run()
+    Regions(ai, bi, matched, maxOccurrences, maxEdits).run()
     hunksOf(matchOfA, matchedB)
 
   /** The hunks between the matched lines: `matchOfA(i)` is the line of b that line i matches */
@@ -87,7 +95,8 @@ object LineDiff:
       a: Array[Int],
       b: Array[Int],
       matched: (Int, Int) => Unit,
-      maxOccurrences: Int
+      maxOccurrences: Int,
+      maxEdits: Int
   ):
     // Each region: a0, a1, b0, b1, and whether it falls back to Myers
     private val work = mutable.Stack.empty[(Int, Int, Int, Int, Boolean)]
@@ -189,19 +198,22 @@ object LineDiff:
 
     /**
       * Myers' linear-space diff: finds the middle snake of an optimal edit path and splits the
-      * region there (E. Myers, "An O(ND) difference algorithm and its variations", 1986)
+      * region there (E. Myers, "An O(ND) difference algorithm and its variations", 1986). When the
+      * path has more than twice `maxEdits` edits, it splits where the edits from the start came
+      * furthest
       */
     private def middleSnake(a0: Int, a1: Int, b0: Int, b1: Int): Unit =
       val n      = a1 - a0
       val m      = b1 - b0
       val delta  = n - m
       val odd    = (delta & 1) != 0
-      val max    = (n + m + 1) / 2
-      val offset = max + delta.abs + 2
-      val vf     = Array.fill(2 * offset + 1)(0)
-      val vb     = Array.fill(2 * offset + 1)(0)
+      val max    = ((n + m + 1) / 2).min(maxEdits)
+      val offset = max + 1
+      // By diagonal, those of vb counted from the one of the end
+      val vf = Array.fill(2 * offset + 1)(0)
+      val vb = Array.fill(2 * offset + 1)(0)
       vf(offset + 1) = 0
-      vb(offset + delta - 1) = n
+      vb(offset - 1) = n
       // The snake found: (x, y) to (u, v), relative to a0 and b0
       var snake = Option.empty[(Int, Int, Int, Int)]
       var d     = 0
@@ -220,29 +232,35 @@ object LineDiff:
             x += 1
             y += 1
           vf(offset + k) = x
-          if odd && k >= delta - (d - 1) && k <= delta + (d - 1) && x >= vb(offset + k) then
+          if odd && k >= delta - (d - 1) && k <= delta + (d - 1) && x >= vb(offset + k - delta) then
             snake = Some((sx, sy, x, y))
           k += 2
         k = -d
         while snake.isEmpty && k <= d do
           val kk = k + delta
           var x  =
-            if k == d || (k != -d && vb(offset + kk - 1) < vb(offset + kk + 1) - 1) then
-              vb(offset + kk - 1)
+            if k == d || (k != -d && vb(offset + k - 1) < vb(offset + k + 1) - 1) then
+              vb(offset + k - 1)
             else
-              vb(offset + kk + 1) - 1
+              vb(offset + k + 1) - 1
           var y  = x - kk
           val ex = x
           val ey = y
           while x > 0 && y > 0 && a(a0 + x - 1) == b(b0 + y - 1) do
             x -= 1
             y -= 1
-          vb(offset + kk) = x
+          vb(offset + k) = x
           if !odd && kk >= -d && kk <= d && vf(offset + kk) >= x then
             snake = Some((x, y, ex, ey))
           k += 2
         d += 1
       end while
+      if snake.isEmpty && max == maxEdits then
+        snake = (-max to max by 2)
+          .map(k => (vf(offset + k), vf(offset + k) - k))
+          .filter((x, y) => x <= n && y <= m)
+          .maxByOption(_ + _)
+          .map((x, y) => (x, y, x, y))
       snake match
         case Some((x, y, u, v)) if !(x == 0 && y == 0 && u == 0 && v == 0) && !(x == n && y == m) =>
           var k = 0
