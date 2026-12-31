@@ -87,6 +87,8 @@ case class FederationPart(site: String, body: Relation, fields: Seq[NamedType]):
         }
         .toMap
 
+end FederationPart
+
 /**
   * Splits a federated statement into remote parts and the plan the wvlet engine runs over them:
   * filter movement ([[FederationPushdown]]), small-side shipping ([[FederationShipping]]), partial
