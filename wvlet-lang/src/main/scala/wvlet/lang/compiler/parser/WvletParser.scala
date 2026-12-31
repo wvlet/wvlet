@@ -4246,7 +4246,11 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         case WvletToken.PARTITION =>
           consume(WvletToken.PARTITION)
           consume(WvletToken.BY)
-          partitionKeys()
+          val first = scanner.lookAhead()
+          val keys  = partitionKeys()
+          if keys.isEmpty then
+            expected("a partition key", first)
+          keys
         case _ =>
           Nil
 

@@ -363,4 +363,18 @@ class SqlParserDuckDBTest extends UniTest:
     sameAsDuckDB(s"select ${(1 to 500).mkString(" + ")} as x")
   }
 
+  test("need a key after partition by, and commas between keys") {
+    def windowOf(spec: String): String =
+      s"${lr}select a, x, count(*) over (${spec}) from l order by a, x"
+    sameAsDuckDB(windowOf("partition by a, x"))
+    sameAsDuckDB(windowOf("partition by a,"))
+    sameAsDuckDB(windowOf("partition by a, order by x"))
+    sameAsDuckDB(windowOf("partition by a order by x rows between 1 preceding and current row"))
+    rejected(windowOf("partition by"), "Expected a partition key")
+    rejected(windowOf("partition by order by x"), "Expected a partition key")
+    rejected(windowOf("partition by rows between 1 preceding and current row"), "partition key")
+    rejected(windowOf("partition by , a"), "Expected a value")
+    rejected(windowOf("partition by a x"), "Expected ','")
+  }
+
 end SqlParserDuckDBTest
