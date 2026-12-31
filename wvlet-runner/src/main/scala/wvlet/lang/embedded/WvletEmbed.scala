@@ -34,6 +34,7 @@ import wvlet.lang.compiler.parser.WvletParser
 import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.api.Span
 import wvlet.lang.model.RelationType
+import wvlet.lang.model.plan.DefContext
 import wvlet.lang.model.plan.ExtendDef
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.LogicalPlan
@@ -167,7 +168,9 @@ class WvletEmbed private (config: WvletEmbedConfig, history: Option[QueryHistory
         .INVALID_ARGUMENT
         .newException(s"Function ${f.name} is a built-in function: register it under another name")
     functions.remove(f.name).foreach(compiler.releaseUnit)
-    functions(f.name) = CompilationUnit.ofHostFunctions(f.declaration)
+    val declared = CompilationUnit.ofHostFunctions(f.declaration)
+    functions(f.name) = declared
+    typeUsersAgain(Seq(declared))
     session.engine.catalog.registerFunction(f)
     backend.clearPlans()
   }
@@ -175,7 +178,12 @@ class WvletEmbed private (config: WvletEmbedConfig, history: Option[QueryHistory
   /** Remove a user-defined function registered with [[registerFunction]]; nothing if none */
   def unregisterFunction(name: String): Unit = synchronized {
     checkOpen()
-    functions.remove(name).foreach(compiler.releaseUnit)
+    functions
+      .remove(name)
+      .foreach { declared =>
+        compiler.releaseUnit(declared)
+        typeUsersAgain(Seq(declared))
+      }
     session.engine.catalog.dropFunction(name)
     backend.clearPlans()
   }
@@ -558,17 +566,28 @@ class WvletEmbed private (config: WvletEmbedConfig, history: Option[QueryHistory
       language: QueryLanguage,
       output: PlanExecutor.FinalQueryOutput
   ): WvletEmbedCursor =
-    val (unit, plan) = WvletEmbed.parse(text, language)
-    val newDefs      =
-      if unit.sourceFile.isSQL then
+    val (parsed, plan) = WvletEmbed.parse(text, language)
+    val newDefs        =
+      if parsed.sourceFile.isSQL then
         Nil
       else
         WvletEmbed.definitionsOf(plan, text)
-    val replaced = newDefs.flatMap((key, _) => definitions.remove(key).map(key -> _))
+    val replaced = newDefs.flatMap(d => definitions.remove(d.key).map(d.key -> _))
     // Released before compiling, so the new definitions take effect within this call too
     replaced.foreach((_, u) => compiler.releaseUnit(u))
-    val newUnits = newDefs.map((_, defText) => CompilationUnit.fromWvletString(defText))
+    val newUnits = newDefs.map(d => CompilationUnit.fromWvletString(d.text))
     typeUsersAgain(newUnits)
+    val earlier = replaced.toMap.flatMap((k, u) => WvletEmbed.definitionIn(u).map(k -> _))
+    val kept    = newDefs.map(d => earlier.get(d.key).fold(d)(d.over))
+    // The variants of a `def` must be in one unit, so the earlier ones follow the text of the call
+    val otherVariants = kept
+      .zip(newDefs)
+      .flatMap((k, d) => k.variants.dropRight(d.variants.size).map(_._2))
+    val unit =
+      if otherVariants.isEmpty then
+        parsed
+      else
+        WvletEmbed.parse((text +: otherVariants).mkString("\n"), language)._1
     try
       val compileResult = compileWithDefinitions(unit)
       // A broken earlier definition fails only the queries that use it
@@ -589,10 +608,10 @@ class WvletEmbed private (config: WvletEmbedConfig, history: Option[QueryHistory
           output,
           onSuccess =
             () =>
-              newDefs.foreach((key, defText) =>
-                definitions(key) = CompilationUnit.fromWvletString(defText)
+              kept.foreach { d =>
+                definitions(d.key) = CompilationUnit.fromWvletString(d.text)
                 definitionVersion += 1
-              )
+              }
               updateViews(compileResult.typedPlans)
         )
       catch
@@ -656,11 +675,20 @@ class WvletEmbed private (config: WvletEmbedConfig, history: Option[QueryHistory
     try
       WvletEmbed.firstError(result).foreach(throw _)
       onSuccess()
-      cursorOf(last)
+      cursorOf(
+        (last, output) match
+          // A test read every row
+          case (Some(t: TableRows), PlanExecutor.FinalQueryOutput.Head(n)) =>
+            Some(t.take(n))
+          case _ =>
+            last
+      )
     catch
       case e: Throwable =>
         spooled.foreach(_.close())
         throw e
+
+  end executeUnit
 
   private def cursorOf(rows: Option[QueryResult]): WvletEmbedCursor =
     rows match
@@ -967,11 +995,34 @@ object WvletEmbed:
     }
 
   /**
-    * The definitions of a parsed text that the engine keeps for later calls, as (key, source text)
-    * pairs. Queries, other statements, and imports (which apply to their own text only) are not
-    * kept. A definition in a `package` keeps its package.
+    * The definitions of one name that the engine keeps for later calls. A `def` may have several: a
+    * variant for each engine (`in trino`), and overloads
+    *
+    * @param variants
+    *   the engines and the source text of each
     */
-  private def definitionsOf(plan: LogicalPlan, text: String): Seq[(String, String)] =
+  private case class KeptDefinition(
+      key: String,
+      header: String,
+      variants: Seq[(Set[String], String)]
+  ):
+    def text: String = header + variants.map(_._2).mkString("\n")
+
+    /** With the variants of an earlier call for engines that this one doesn't define first */
+    def over(earlier: KeptDefinition): KeptDefinition =
+      val engines = variants.map(_._1).toSet
+      copy(variants = earlier.variants.filterNot(v => engines.contains(v._1)) ++ variants)
+
+  private def definitionIn(unit: CompilationUnit): Option[KeptDefinition] =
+    val text = unit.sourceFile.getContentAsString
+    definitionsOf(parse(text, QueryLanguage.Wvlet)._2, text).headOption
+
+  /**
+    * The definitions of a parsed text that the engine keeps for later calls. Queries, other
+    * statements, and imports (which apply to their own text only) are not kept. A definition in a
+    * `package` keeps its package. Of several definitions of one name, only a `def` keeps all
+    */
+  private def definitionsOf(plan: LogicalPlan, text: String): Seq[KeptDefinition] =
     val (pkg, statements) =
       plan match
         case p: PackageDef if p.name.nonEmpty =>
@@ -985,9 +1036,20 @@ object WvletEmbed:
         ""
       else
         s"package ${pkg.stripSuffix(".")}\n"
-    def entry(kind: String, name: String, span: Span): (String, String) =
-      s"${kind}:${pkg}${name}" -> (header + text.substring(span.start, span.end))
-    statements.collect {
+    def entry(
+        kind: String,
+        name: String,
+        span: Span,
+        contexts: List[DefContext] = Nil
+    ): KeptDefinition = KeptDefinition(
+      s"${kind}:${pkg}${name}",
+      header,
+      Seq(
+        contexts.map(_.contextType.fullName.toLowerCase).toSet ->
+          text.substring(span.start, span.end)
+      )
+    )
+    val all = statements.collect {
       case m: ModelDef =>
         entry("model", m.name.fullName, m.span)
       case t: TypeDef =>
@@ -995,16 +1057,26 @@ object WvletEmbed:
       case a: TypeAlias =>
         entry("type", a.alias.fullName, a.span)
       case e: ExtendDef =>
-        entry("type", e.name.fullName, e.span)
+        entry("extend", s"${e.name.fullName}:${e.traitName.fullName}", e.span)
       case v: ValDef =>
         entry("val", v.name.name, v.span)
       case f: TopLevelFunctionDef =>
-        entry("def", f.functionDef.name.name, f.span)
+        entry("def", f.functionDef.name.name, f.span, f.functionDef.defContexts)
       case d: PartialQueryDef =>
-        entry("def", d.name.name, d.span)
+        entry("def", d.name.name, d.span, d.defContexts)
       case f: FlowDef =>
         entry("flow", f.name.name, f.span)
     }
+    all
+      .groupBy(_.key)
+      .toSeq
+      .map { (key, defs) =>
+        if key.startsWith("def:") then
+          defs.head.copy(variants = defs.flatMap(_.variants))
+        else
+          defs.last
+      }
+      .sortBy(d => all.indexWhere(_.key == d.key))
 
   end definitionsOf
 

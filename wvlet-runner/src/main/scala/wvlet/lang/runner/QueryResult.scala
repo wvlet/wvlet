@@ -329,12 +329,21 @@ object SpooledRows:
   * ([[EngineQueryStream]]). [[spool]] moves the remaining rows to a [[SpooledResult]], e.g. before
   * the engine runs another query. Calls must not run concurrently, except [[cancel]]
   */
-class StreamedRows(val schema: RelationType, stream: EngineQueryStream)
-    extends QueryResult
+class StreamedRows(
+    val schema: RelationType,
+    stream: EngineQueryStream,
+    onQueryEnd: () => Unit = () => ()
+) extends QueryResult
     with AutoCloseable:
   private var spooled: SpooledResult | Null          = null
   private var spooledBatches: Iterator[Batch] | Null = null
   private var spoolError: Throwable | Null           = null
+  private var queryEnded                             = false
+
+  private def endQuery(): Unit =
+    if !queryEnded then
+      queryEnded = true
+      onQueryEnd()
 
   @volatile
   private var cancelled = false
@@ -348,7 +357,10 @@ class StreamedRows(val schema: RelationType, stream: EngineQueryStream)
       throw spoolError.nn
     val b: Batch | Null =
       if spooledBatches == null then
-        stream.next()
+        val next = stream.next()
+        if next == null then
+          endQuery()
+        next
       else if spooledBatches.nn.hasNext then
         spooledBatches.nn.next()
       else
@@ -371,6 +383,8 @@ class StreamedRows(val schema: RelationType, stream: EngineQueryStream)
       catch
         case e: Throwable =>
           spoolError = e
+      finally
+        endQuery()
 
   /** Mark the query cancelled by its reader, who then closes it */
   def cancel(): Unit = cancelled = true
@@ -380,6 +394,7 @@ class StreamedRows(val schema: RelationType, stream: EngineQueryStream)
     if spooled != null then
       spooled.nn.close()
     stream.close()
+    endQuery()
 
   // Printing must not read the rows, which only the reader reads
   override def toString: String = "rows (streamed)"

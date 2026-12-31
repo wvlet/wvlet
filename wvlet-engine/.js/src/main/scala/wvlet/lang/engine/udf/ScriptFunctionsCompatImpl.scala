@@ -30,4 +30,5 @@ trait ScriptFunctionsCompatImpl extends ScriptFunctionsCompat:
           .NOT_IMPLEMENTED
           .newException(s"Script function ${name} can't run here: this platform starts no process")
 
-      def close(): Unit = ()
+      def stopIdle(): Unit = ()
+      def close(): Unit    = ()

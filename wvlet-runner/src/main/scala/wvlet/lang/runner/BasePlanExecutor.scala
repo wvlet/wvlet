@@ -784,6 +784,16 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
       countsRows = outerCounts
       finalQuery = outerFinal
       executing = nested
+      // A streamed result stops them when its query ends
+      if !nested && !spooledResults.exists(_.isInstanceOf[StreamedRows]) then
+        try
+          stopScriptFunctions()
+        catch
+          case NonFatal(e) =>
+            debug(s"Failed to stop script functions: ${e.getMessage}")
+
+  /** Stop the processes of script functions that the ended statements started */
+  protected def stopScriptFunctions(): Unit
 
   private def executePlan(
       executionPlan: ExecutionPlan,

@@ -850,8 +850,10 @@ class WvletEngineSession private (
     hosted.values
   )
 
-  /** Close the clients of the hosted catalogs */
-  def close(): Unit = hosted.values.foreach(_.close())
+  /** Close the clients of the hosted catalogs, and stop the processes of script functions */
+  def close(): Unit =
+    try hosted.values.foreach(_.close())
+    finally engine.catalog.scriptFunctions.close()
 
   /** Resolve a relative path against `baseDir` */
   def resolvePath(path: String): String =
@@ -3323,8 +3325,8 @@ class WvletEngineSession private (
         .foreach(n => LogSubscriptions.drop(l.catalog, n))
     }
 
-  /** Stop the processes of script functions, which a statement starts as it calls them */
-  def stopScriptFunctions(): Unit = engine.catalog.scriptFunctions.close()
+  /** Stop the processes of script functions, except those that another statement is using */
+  def stopScriptFunctions(): Unit = engine.catalog.scriptFunctions.stopIdle()
 
   /** Names of the registered tables */
   def tableNames: Seq[String] = engine.catalog.tableNames
@@ -3371,7 +3373,7 @@ class WvletEngineSession private (
     */
   def openStream(r: Relation)(using ctx: Context): StreamedRows =
     val stream = guarded(queryEngine.openStream(pinReads(r)))
-    StreamedRows(EngineTableRows.schemaOf(stream.schema), stream)
+    StreamedRows(EngineTableRows.schemaOf(stream.schema), stream, () => stopScriptFunctions())
 
   /**
     * The first `keep` rows of a query as engine values; its `rowCount` counts rows up to `keep`, so

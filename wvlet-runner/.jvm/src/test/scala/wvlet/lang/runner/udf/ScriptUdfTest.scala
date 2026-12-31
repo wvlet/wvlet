@@ -76,6 +76,7 @@ class ScriptUdfTest extends UniTest:
       "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)\nsys.exit(3)\n"
   )
 
+  script("pid_of.py", perLine("os.getpid()"))
   script("slow.py", perLine("(time.sleep(5), 1)[1]"))
 
   private val outside = Files.createDirectories(dir.resolve("outside"))
@@ -90,6 +91,8 @@ class ScriptUdfTest extends UniTest:
       |def crash(text: string): long = native 'udf/crash.py'
       |def late_error(text: string): long = native 'udf/late_error.py'
       |def slow(text: string): long = native 'udf/slow.py'
+      |def pid_of(text: string): long = native 'udf/pid_of.py'
+      |model pids = { from [['a']] as t(text) select pid_of(text) as pid }
       |def via_link(text: string): long = native 'udf/link.py'
       |""".stripMargin
 
@@ -288,6 +291,38 @@ class ScriptUdfTest extends UniTest:
     val e = failure(s"${texts} select late_error(text)")
     e.getMessage shouldContain "exited with code 3"
     e.getMessage shouldContain "late: bad input"
+  }
+
+  // The process is killed when the statement ends, which takes a moment
+  private def shouldHaveEnded(pid: Long): Unit =
+    val deadline = System.nanoTime() + 10_000_000_000L
+    def isAlive  = ProcessHandle.of(pid).map(_.isAlive).orElse(false)
+    while isAlive && System.nanoTime() < deadline do
+      Thread.sleep(20)
+    isAlive shouldBe false
+
+  test("should stop the processes when a save or a query of a model that calls a script ends") {
+    shouldHaveEnded(lines(run("from pids"))(1).toLong)
+    run("from [['a']] as t(text) select pid_of(text) as pid save to saved_pids")
+    shouldHaveEnded(lines(run("from saved_pids"))(1).toLong)
+  }
+
+  test("should stop the processes of an embedded engine") {
+    import wvlet.lang.embedded.WvletEmbed
+    scala
+      .util
+      .Using
+      .resource(WvletEmbed.open(dir.toString)) { engine =>
+        engine.query("def pid_of(text: string): long = native 'udf/pid_of.py'")
+        val q = "from [['a']] as t(text) select pid_of(text) as pid"
+        shouldHaveEnded(engine.query(q).rows.head.head.toString.toLong)
+        val cursor = engine.openQuery(q)
+        val pid    = cursor.next().head.toString.toLong
+        // At the end of the rows, before the cursor is closed
+        cursor.hasNext shouldBe false
+        shouldHaveEnded(pid)
+        cursor.close()
+      }
   }
 
 end ScriptUdfTest
