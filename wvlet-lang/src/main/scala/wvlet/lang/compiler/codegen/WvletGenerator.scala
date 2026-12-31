@@ -1770,6 +1770,9 @@ class WvletGenerator(
       // The escape character would go on with the next operator
       case l: LikeExpression if l.escape.isDefined =>
         paren(expr(l))
+      // The inlined body of a def
+      case t: TypedExpression if SqlPrecedence.of(t) < SqlPrecedence.Atom =>
+        paren(expr(t))
       case _ =>
         expr(e)
 
