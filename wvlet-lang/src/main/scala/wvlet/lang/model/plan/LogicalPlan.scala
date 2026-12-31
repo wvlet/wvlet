@@ -528,6 +528,15 @@ trait LogicalPlan extends SyntaxTreeNode:
     )
     l.result()
 
+  /**
+    * Applies the rule to the expressions of every operator, also of those inside subqueries, of
+    * which [[traverseExpressions]] visits only the top operator. An expression may be visited twice
+    */
+  def traverseAllExpressions[U](rule: PartialFunction[Expression, U]): Unit = traverse {
+    case p: LogicalPlan =>
+      p.childExpressions.foreach(_.traverseExpressions(rule))
+  }
+
   def traverseExpressions[U](rule: PartialFunction[Expression, U]): Unit =
     def recursiveTraverse(arg: Any): Unit =
       arg match

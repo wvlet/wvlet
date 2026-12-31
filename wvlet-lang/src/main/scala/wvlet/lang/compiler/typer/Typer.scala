@@ -285,7 +285,7 @@ object Typer extends Phase("typer") with LogSupport:
     // (`xs.list_sum()` on DuckDB), called with the method syntax of its SQL
     val calls = java.util.IdentityHashMap[Expression, Expression]()
     if !ctx.dbType.checksFunctionNames then
-      plan.traverseExpressions { case f: FunctionApply =>
+      plan.traverseAllExpressions { case f: FunctionApply =>
         calls.put(f.base, f.base)
       }
     lazy val grouped =
@@ -295,7 +295,7 @@ object Typer extends Phase("typer") with LogSupport:
       }
       found
 
-    plan.traverseExpressions {
+    plan.traverseAllExpressions {
       case d: DotRef
           if d.tpe.isInstanceOf[Type.ErrorType] && hasNoMembers(d.qualifier.tpe) &&
             !calls.containsKey(d) && !isAlias(d.qualifier) &&

@@ -64,4 +64,12 @@ class DateStringOperandTest extends UniTest:
     sql(dates + "select s + 'x' as v") shouldContain "'x'"
   }
 
+  test("reject a string added to a date below the last operator of a subquery") {
+    val e = error(
+      dates + "where s in (from [['2024-01-01']] as u(d) | where d::date + '1' > '2024' | select d)"
+    )
+    e.statusCode shouldBe StatusCode.TYPE_ERROR
+    e.getMessage shouldContain "1.days"
+  }
+
 end DateStringOperandTest
