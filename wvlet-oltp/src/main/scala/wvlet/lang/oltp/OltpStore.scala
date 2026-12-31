@@ -746,9 +746,10 @@ class OltpStore(
       while flushed.nonEmpty do
         flushes.synchronized(flushes.notifyAll())
         log.truncateBefore(truncationPoint(flushed.get + 1))
+        // Not after the loop, which goes on as long as commits fill memtables
+        scheduleCompaction()
+        schedulePublish()
         flushed = flushOldest()
-      scheduleCompaction()
-      schedulePublish()
     catch
       case e: Throwable =>
         // Frozen memtables stay readable and are retried after the next freeze
