@@ -448,7 +448,8 @@ class PlaygroundState extends LogSupport:
         LinePosition(local.line + offset, local.column),
         selection,
         PlaygroundEngine.defaultRowLimit,
-        disabledOptimizations.get
+        disabledOptimizations.get,
+        firstLine = offset + 1
       )
       // While an edit doesn't compile, or its files download, keep the last checks: the markers
       // would otherwise blink out on every half-typed line
@@ -663,10 +664,13 @@ class PlaygroundState extends LogSupport:
   // The SQL of a query depends on the column types of its files
   private def downloadAndConvert(request: Int, tried: Set[String] = Set.empty): Unit =
     // A failed file may have been released for another cell. It isn't tried again
-    val missing = cells
-      .get
-      .filter(_.hasCode)
-      .flatMap(c => engine.missingFiles(c.text.get))
+    val cs      = cells.get
+    val missing = cs
+      .zipWithIndex
+      .filter(_._1.hasCode)
+      .flatMap((_, i) =>
+        engine.missingFiles(NotebookText.upToCell(FunctionPage.compiledWith(cs, i), i)._1)
+      )
       .distinct
       .filterNot(tried)
     isSwitching = missing.nonEmpty
@@ -687,10 +691,22 @@ class PlaygroundState extends LogSupport:
 
   private def convertTo(m: InputMode): Unit =
     if m != mode.get then
-      cells
-        .get
-        .filter(_.isCode)
-        .foreach { c =>
+      val cs = cells.get
+      // Before any text changes, since a cell reads the names of the cells above it
+      val sqls =
+        m match
+          case InputMode.SQL =>
+            cs.indices
+              .map(i =>
+                Option
+                  .when(cs(i).hasCode)(engine.sqlOf(FunctionPage.compiledWith(cs, i), i))
+                  .flatten
+              )
+          case InputMode.Wvlet =>
+            Nil
+      cs.zipWithIndex
+        .filter(_._1.isCode)
+        .foreach { (c, i) =>
           val current = c.text.get
           // An unchanged example comes back as it was
           val asIs      = c.example.filter(_ => c.isExampleAsIs)
@@ -701,8 +717,7 @@ class PlaygroundState extends LogSupport:
               case InputMode.Wvlet =>
                 Try(engine.toWvlet(current)).toOption
               case InputMode.SQL =>
-                val out = engine.run(current, InputMode.Wvlet, SqlDialect.DuckDB)
-                Option.when(!out.hasError && out.sql.nonEmpty)(out.sql)
+                sqls(i)
           if asIs.isDefined then
             c.convertedExample = converted
             // Not an edit: it waits for its run in the new language

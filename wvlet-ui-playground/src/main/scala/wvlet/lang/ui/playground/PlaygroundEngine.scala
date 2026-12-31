@@ -244,6 +244,9 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
   /**
     * Compile `text` and run the statement at `position` (the last one when empty) on the engine.
     *
+    * @param firstLine
+    *   the 1-origin line where the cell starts. The text above it only defines names: a position
+    *   selects a statement of the cell, and the tests above don't run
     * @param selection
     *   which part of the statement at `position` to run: the statement, the innermost subquery, or
     *   its schema (describe)
@@ -255,7 +258,8 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
       position: LinePosition = LinePosition.NoPosition,
       selection: QuerySelection = QuerySelection.Single,
       rowLimit: Int = PlaygroundEngine.defaultRowLimit,
-      disabled: Set[Optimization] = Set.empty
+      disabled: Set[Optimization] = Set.empty,
+      firstLine: Int = 1
   ): RunOutput =
     val start   = System.nanoTime()
     def elapsed = (System.nanoTime() - start) / 1e6
@@ -275,7 +279,7 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
         .newContext(Symbol.NoSymbol)
       if missingFiles.nonEmpty then
         return RunOutput(missingFiles = missingFiles)
-      val selected = QuerySelector.selectQuery(unit, position, selection)
+      val selected = select(unit, position, selection, firstLine)
       out = out.copy(
         statement = statementText(unit, selected),
         statementLine = statementLine(unit, selected),
@@ -291,7 +295,7 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
       // A dialect that can't express the query (e.g., asof join on Trino) only affects the SQL view
       val sql =
         try
-          translate(text, mode, dialect, position, selection)
+          translate(text, mode, dialect, position, selection, firstLine)
         catch
           case e: WvletLangException =>
             s"-- Cannot generate ${dialect.label} SQL: ${e
@@ -307,7 +311,7 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
           out.copy(
             result = Some(ResultTable(Nil, IndexedSeq.empty, 0)),
             elapsedMillis = elapsed,
-            checks = checksOf(unit, target, rowLimit, Map.empty)
+            checks = checksOf(unit, target, rowLimit, Map.empty, firstLine)
           )
         case Some(rel) =>
           // Planning evaluates constants, so it may fail with an error that a test expects
@@ -337,7 +341,7 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
           val runMillis  = elapsed
           // Checks run after the timed run, and reuse its result for tests of the same query
           out = out.copy(checks =
-            checksOf(unit, target, rowLimit, res.toOption.map(rel -> _).toMap)
+            checksOf(unit, target, rowLimit, res.toOption.map(rel -> _).toMap, firstLine)
           )
           res match
             case Left(e)
@@ -370,6 +374,57 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
     end try
 
   end run
+
+  /**
+    * The statement of the cell at a position: on a comment or a blank line, the one above it in the
+    * cell, or else the cell's first one. A plan without statements when the cell has none
+    */
+  private def select(
+      unit: CompilationUnit,
+      position: LinePosition,
+      selection: QuerySelection,
+      firstLine: Int
+  ): LogicalPlan =
+    if position.isEmpty then
+      QuerySelector.selectQuery(unit, position, selection)
+    else
+      val offset     = unit.sourceFile.offsetAt(position)
+      val start      = unit.sourceFile.offsetAt(LinePosition(firstLine, 1))
+      val statements = QuerySelector.statements(unit.unresolvedPlan).filter(_._2.start >= start)
+      statements.takeWhile(_._2.start <= offset).lastOption.orElse(statements.headOption) match
+        case Some((s, _)) =>
+          def selectIn(selection: QuerySelection) = QuerySelector.selectQuery(
+            unit.resolvedPlan,
+            offset.max(s.span.start).min(s.span.end),
+            selection
+          )
+          selectIn(selection) match
+            case _: PackageDef =>
+              // A definition has no query to describe
+              selectIn(QuerySelection.Single)
+            case selected =>
+              selected
+        case None =>
+          unit.resolvedPlan match
+            case p: PackageDef =>
+              p.copy(statements = Nil)
+            case p =>
+              p
+
+  end select
+
+  /**
+    * The SQL that the query cell `i` of a Wvlet notebook runs, with the names it reads from the
+    * cells above filled in. None when the cell fails or has no query
+    */
+  def sqlOf(cells: Seq[CellSource], i: Int): Option[String] =
+    val (text, above) = NotebookText.upToCell(cells, i)
+    val out           = run(
+      text,
+      position = LinePosition(above + cells(i).lastLine, 1),
+      firstLine = above + 1
+    )
+    Option.when(!out.hasError && out.sql.nonEmpty)(out.sql)
 
   /**
     * The definitions of a Wvlet text that the cells below it can use (`val`, `model`, `def`,
@@ -426,7 +481,8 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
       mode: InputMode,
       dialect: SqlDialect,
       position: LinePosition,
-      selection: QuerySelection
+      selection: QuerySelection,
+      firstLine: Int
   ): String =
     val unit     = newUnit(text, mode)
     val compiler = compilerFor(dialect.dbType)
@@ -439,7 +495,7 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
         .withCompilationUnit(unit)
         .withDebugRun(false)
         .newContext(Symbol.NoSymbol)
-      val selected = QuerySelector.selectQuery(unit, position, selection)
+      val selected = select(unit, position, selection, firstLine)
       // Drop the `-- wvlet version=..., src=...` header line of each statement
       GenSQL
         .generateSQL(unit, targetPlan = Some(selected))
@@ -538,7 +594,8 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
       unit: CompilationUnit,
       target: WvletEngine,
       rowLimit: Int,
-      known: Map[Relation, EngineResult]
+      known: Map[Relation, EngineResult],
+      firstLine: Int
   )(using ctx: Context): Seq[Check] =
     val checks = PlaygroundChecks(
       unit,
@@ -546,7 +603,8 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
       // Plans are case classes: an equal relation is the same query
       r => known.getOrElse(r, target.execute(r)),
       res => toTable(res, rowLimit),
-      rowLimit
+      rowLimit,
+      firstLine
     )
     checks.run()(using ctx.withDebugRun(true))
 

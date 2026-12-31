@@ -28,11 +28,16 @@ object QuerySelector:
     * @param plan
     *   the unresolved plan, since a resolved one can hold spans of other files
     */
-  def runnableStatements(plan: LogicalPlan): List[(LogicalPlan, Span)] =
+  def runnableStatements(plan: LogicalPlan): List[(LogicalPlan, Span)] = statements(plan).filter(
+    (s, _) => isRunnable(s)
+  )
+
+  /** Like [[runnableStatements]], with the definitions */
+  def statements(plan: LogicalPlan): List[(LogicalPlan, Span)] =
     plan match
       case p: PackageDef =>
         p.statements
-          .filter(s => isRunnable(s) && s.span.exists)
+          .filter(_.span.exists)
           .map { s =>
             var range = s.span
             s.traverse {
