@@ -26,6 +26,12 @@ describe('WvletCompiler', () => {
     expect(compiler.compile(query, { target: 'duckdb' })).not.toContain('ARRAY');
   });
 
+  it('should refuse a target that it cannot compile for', () => {
+    const compiler = new WvletCompiler({ target: 'snowflake' as 'trino' });
+
+    expect(() => compiler.compile('select 1')).toThrow("Unknown target 'snowflake'. Use one of duckdb, trino");
+  });
+
   it('should handle compilation errors', () => {
     const compiler = new WvletCompiler();
     

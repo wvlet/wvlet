@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.SQLDialect.MapSyntax.KeyValue
 import wvlet.lang.model.expr.IdentifierQuote
 import wvlet.lang.model.expr.NameExpr
@@ -275,6 +276,19 @@ object DBType:
       case None =>
         // Fallback to generic
         Generic
+
+  /**
+    * The database that a user names as the target of a query. Unlike the type of a connector, an
+    * unknown name is an error, since the SQL would be in a dialect that nobody asked for
+    */
+  def ofTarget(name: String): DBType = dbTypeMap.getOrElse(
+    name.toLowerCase,
+    throw StatusCode
+      .INVALID_ARGUMENT
+      .newException(
+        s"Unknown target '${name}'. Use one of ${values.map(_.toString.toLowerCase).mkString(", ")}"
+      )
+  )
 
 end DBType
 

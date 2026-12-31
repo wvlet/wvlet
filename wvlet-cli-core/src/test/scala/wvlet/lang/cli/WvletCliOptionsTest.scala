@@ -221,4 +221,24 @@ class WvletCliOptionsTest extends UniTest:
     e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
   }
 
+  test("fail on an unknown target instead of using another dialect") {
+    def check(resolve: => Profile): Unit =
+      val e = intercept[WvletLangException](resolve)
+      e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      e.getMessage shouldContain "Unknown target 'trnio'"
+      e.getMessage shouldContain "duckdb, trino"
+
+    val target = Some("trnio")
+    check(WvletCliCompileOption(targetDBType = target).resolveProfile(Profile.defaultWvletProfile))
+    check(WvletREPLOption(targetDBType = target).resolveProfile)
+    check(WvletBuildOption(targetDBType = target).resolveProfile)
+  }
+
+  test("accept a target in any case") {
+    WvletCliCompileOption(targetDBType = Some("Trino"))
+      .resolveProfile(Profile.defaultWvletProfile)
+      .defaultEngine
+      .`type` shouldBe "trino"
+  }
+
 end WvletCliOptionsTest
