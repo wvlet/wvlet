@@ -705,7 +705,8 @@ end SubstringInLists
   * q02's `sum(case when d_day_name = 'Sunday' then sales_price else null end)`, aggregates the THEN
   * value with the condition as its FILTER, so the rows the condition drops are never folded. The
   * aggregates here skip NULL inputs, so the rows the CASE would set to NULL are the rows the FILTER
-  * drops
+  * drops. A filtered aggregate evaluates its argument on those rows too, so a value that can fail
+  * stays in the CASE
   */
 object CaseAggFilters:
   private val names: Set[String] = Set("sum", "count", "min", "max", "avg", "mean")
@@ -721,7 +722,10 @@ object CaseAggFilters:
               value
             else
               CastExpr(value, ptype)
-          c.copy(args = Seq(arg), filter = Some(c.filter.map(AndExpr(_, cond)).getOrElse(cond)))
+          if Selection.isSafe(arg) then
+            c.copy(args = Seq(arg), filter = Some(c.filter.map(AndExpr(_, cond)).getOrElse(cond)))
+          else
+            c
         case _ =>
           c
 
