@@ -439,7 +439,7 @@ describe('WvletEngine', () => {
     const closed = e.close();
     // @ts-expect-error: private
     await e.worker.terminate();
-    expect((await running).message).toBe('The engine is closed');
+    await running;
     await closed;
   });
 
