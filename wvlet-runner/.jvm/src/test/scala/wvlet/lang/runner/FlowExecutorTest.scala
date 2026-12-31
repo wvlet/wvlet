@@ -2148,12 +2148,12 @@ class FlowExecutorTest extends UniTest:
   test("resume a parameterized flow re-binding its recorded arguments and run time") {
     val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
     val wv       =
-      """flow ResumeParamFlow(target_name: string) with {
+      """flow ResumeParamFlow(target_name: string, above: int = -1) with {
         |  timezone: 'UTC'
         |} = {
         |  stage src = from [[1, 'a'], [2, 'b'], [3, 'a']] as t(id, name)
         |  stage out = from src cross join __wv_resume_param_dep as d
-        |    | where name = target_name
+        |    | where name = target_name and id > above
         |    | select id, run_date as rd
         |}""".stripMargin
     connector.execute("drop table if exists __wv_resume_param_dep")
@@ -2173,7 +2173,7 @@ class FlowExecutorTest extends UniTest:
     try
       connector.execute("create or replace table __wv_resume_param_dep as select 10 as x")
       val record = registry.get(first.runId).get
-      record.args shouldBe Map("target_name" -> "'a'")
+      record.args shouldBe Map("target_name" -> "'a'", "above" -> "-1")
 
       // Resume passes no arguments and no run time: both are re-bound from the record
       val (flow, ctx) = compileFlow(wv)

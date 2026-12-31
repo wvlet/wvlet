@@ -7,6 +7,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.Span
 import wvlet.lang.api.search.TextAnalyzer
 import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.QueryLimits
 import wvlet.lang.compiler.codegen.SyntaxContext.*
 import wvlet.lang.compiler.codegen.CodeFormatter
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
@@ -28,9 +29,12 @@ import wvlet.uni.log.LogSupport
   *   whether the plan is of a SQL text, whose operators can mean something else. This is known
   *   without it when the context has the text
   */
-class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQL: Boolean = false)(
-    using ctx: Context = Context.NoContext
-) extends QueryPrinter(CodeFormatter(config))
+class WvletGenerator(
+    config: CodeFormatterConfig = CodeFormatterConfig(),
+    fromSQL: Boolean = false,
+    withComments: Boolean = true
+)(using ctx: Context = Context.NoContext)
+    extends QueryPrinter(CodeFormatter(config))
     with LogSupport:
 
   import CodeFormatter.*
@@ -79,6 +83,10 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
     else
       val (keys, values) = entries.unzip
       mapCall(bracket(cl(keys.map(expr))), bracket(cl(values.map(expr))))
+
+  /** The text of one expression, on one line unless it has a query or comments in it */
+  def printExpression(e: Expression): String =
+    QueryLimits.withinStack("print")(formatter.render(0, expr(e)(using InStatement).flatten))
 
   override def render(l: LogicalPlan): Doc =
     def concatStmts(lst: List[LogicalPlan]): Doc =
@@ -304,11 +312,14 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
     * before the node
     */
   private def code(n: SyntaxTreeNode)(d: Doc): Doc =
-    concat(
-      (
-        n.postComments.reverse ++ n.comments.reverse
-      ).map(comment)
-    ) + d
+    if withComments then
+      concat(
+        (
+          n.postComments.reverse ++ n.comments.reverse
+        ).map(comment)
+      ) + d
+    else
+      d
 
   private def comment(c: TokenData[?]): Doc =
     val s = c.str.trim
@@ -335,7 +346,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
       .flatMap(n => n.comments ++ n.postComments)
       .distinctBy(_.span)
       .sortBy(_.span.start)
-    if comments.isEmpty then
+    if comments.isEmpty || !withComments then
       d
     else
       val lost = comments.map(comment).diff(commentsIn(d))

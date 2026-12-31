@@ -732,12 +732,16 @@ class ProjectFlowRunsTest extends UniTest:
   test("record a run as a job that starts at once without a queues file") {
     withEnv { env =>
       val flow =
-        """flow daily(segment: string = 'x') with { concurrency: 1 } = {
-          |  stage raw = from orders | add segment as s
+        """flow daily(segment: string = 'x', days: int = -1, since: date = '2026-01-01'::date) with {
+          |  concurrency: 1
+          |} = {
+          |  stage raw = from orders | add segment as s, days as d, since as f
           |}
           |""".stripMargin
       deploy(env, Map("orders.wv" -> (orders + flow)))
-      val started = env.api.startRun(FlowStartRequest("daily(segment = 'a')", Some("sales")), admin)
+      val started = env
+        .api
+        .startRun(FlowStartRequest("daily(segment = 'a', days = -5)", Some("sales")), admin)
       started.message shouldContain "Started sales revision 1"
       started.jobId shouldBe Some(started.runId)
       val job = awaitJob(env, started.runId)
@@ -745,7 +749,8 @@ class ProjectFlowRunsTest extends UniTest:
       job.kind shouldBe JobKind.FLOW_RUN
       job.spec.project shouldBe Some("sales")
       job.spec.revision shouldBe Some(1)
-      job.spec.flowArgs shouldBe Map("segment" -> "'a'")
+      job.spec.flowArgs shouldBe
+        Map("segment" -> "'a'", "days" -> "-5", "since" -> "'2026-01-01'::date")
       val run = env.api.getRun(FlowRunRequest(started.runId), admin).run
       (run.state, run.jobId, run.queue) shouldBe
         (FlowRunRecord.STATE_SUCCESS, Some(started.runId), Some("default"))
