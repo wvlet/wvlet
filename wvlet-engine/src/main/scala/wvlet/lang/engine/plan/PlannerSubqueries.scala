@@ -627,31 +627,43 @@ trait PlannerSubqueries:
               .names
               .mkString(",")})"
         )
-    val innerScope = BindScope(innerSchema)
-    val ib         = Binder(this, innerScope)
-    val ob         = Binder(this, BindScope(outerSchema))
-    val keyNames   = pairs.indices.map(_ => hiddenName("k"))
+    val ib       = Binder(this, BindScope(innerSchema))
+    val ob       = Binder(this, BindScope(outerSchema))
+    val keyNames = pairs.indices.map(_ => hiddenName("k"))
     // Rows whose keys are equal once compared ('1' and '01' with a number) are one group
-    val (outerKeys, innerKeys) = joinKeys(ob, ib, pairs.map(_.swap))
-    val aggCtx                 = AggContext(innerScope, keyNames, innerKeys, singleRow = true)
+    val (outerKeys, bodyKeys) = joinKeys(ob, ib, pairs.map(_.swap))
     items.foreach(its => requireOneColumn(its.size))
-    val item = items
+    val bodyItem = items
       .flatMap(_.headOption)
       .getOrElse {
         throw StatusCode.NOT_IMPLEMENTED.newException("A scalar subquery needs a select item")
       }
-    val value = Binder(this, BindScope(aggCtx.outputSchema), Some(aggCtx)).bind(item)
-    // An item without an aggregate call reads the group's only row, and SQL fails for an outer
-    // row whose group has several: the groups' row counts are checked above the join. Not for
-    // `select distinct`, whose rows are the group's distinct values
     val distinct =
       stripWrappers(sub) match
         case _: Distinct =>
-          true
+          !Binder.containsAggregate(bodyItem)
         case _ =>
           false
+    val (rows, innerKeys, item) =
+      if distinct then
+        // The distinct values of each group, NULL among them, are its rows
+        val v      = ib.bind(bodyItem)
+        val name   = hiddenName("v")
+        val schema = Schema(
+          keyNames.zip(bodyKeys).map((n, k) => Field(n, k.ptype)) :+ Field(name, v.ptype)
+        )
+        val values = b.aggregate(inner, bodyKeys :+ v, IndexedSeq.empty, schema)
+        val refs   = bodyKeys.indices.map(i => ColRef(i, bodyKeys(i).ptype, keyNames(i)))
+        (values, refs, UnquotedIdentifier(name, bodyItem.span))
+      else
+        (inner, bodyKeys, bodyItem)
+    val rowsSchema = b.op(rows).schema
+    val aggCtx     = AggContext(BindScope(rowsSchema), keyNames, innerKeys, singleRow = true)
+    val value      = Binder(this, BindScope(aggCtx.outputSchema), Some(aggCtx)).bind(item)
+    // An item without an aggregate call reads the group's only row, and SQL fails for an outer
+    // row whose group has several: the groups' row counts are checked above the join
     val rowCount =
-      Option.unless(aggCtx.callsAggregate || distinct)(
+      Option.unless(aggCtx.callsAggregate)(
         aggCtx.addCall(
           AggCall(
             "count_star",
@@ -663,7 +675,7 @@ trait PlannerSubqueries:
         )
       )
     val calls     = aggCtx.calls.toIndexedSeq
-    val agg       = b.aggregate(inner, innerKeys, calls, aggCtx.outputSchema)
+    val agg       = b.aggregate(rows, innerKeys, calls, aggCtx.outputSchema)
     val valueName = hiddenName("sq")
     val proj      = b.project(
       agg,
@@ -686,7 +698,7 @@ trait PlannerSubqueries:
     val empty =
       if aggCtx.callsAggregate then
         emptyGroupValue(
-          innerSchema,
+          rowsSchema,
           innerKeys,
           calls,
           aggCtx.outputSchema,

@@ -285,6 +285,24 @@ class ScalarSubqueryConformanceTest extends UniTest:
     check(query, expected)
   }
 
+  test("fail for an outer row with several values of select distinct") {
+    def query(rows: String): String =
+      s"""select o.k, (select distinct v from (values ${rows}) t(k, v) where t.k = o.k) as s
+         |from (values (1), (2)) o(k)""".stripMargin
+    for rows <- Seq("(1, 10), (1, 20)", "(1, 10), (1, null)", "(1, null), (1, 10), (1, 10)") do
+      for e <- Seq(engine, noDecorrelate) do
+        intercept[Exception](rowsOf(e, query(rows))).getMessage shouldContain "more than one row"
+      val duckdb = intercept[AssertionError](
+        compiled(query(rows))(conformance.assertMatches(query(rows), _))
+      )
+      duckdb.getMessage shouldContain "More than one row returned by a subquery"
+    check(query("(1, null), (1, null)"), List(List("1", "null"), List("2", "null")))
+    check(query("(1, 10), (1, 10), (2, 5)"), List(List("1", "10"), List("2", "5")))
+    // An aggregate gives one row
+    val counted = query("(1, 10), (1, 20)").replace("distinct v", "distinct count(*)")
+    check(counted, List(List("1", "2"), List("2", "0")))
+  }
+
   /** The model's rows grouped by `key` (outer columns), with the value and the group's row count */
   private def grouped(
       rs: List[List[String]],
