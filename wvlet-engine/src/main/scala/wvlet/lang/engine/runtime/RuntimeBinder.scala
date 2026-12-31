@@ -850,7 +850,8 @@ class RuntimeBinder(planner: Planner):
         val leftSchema     = bindWithKeys(j.left).schema
         lazy val right     = bindWithKeys(j.right).schema
         val (pushed, rest) = conds.partition(c =>
-          !planner.hasSubquery(c) && planner.bindsBeside(c, leftSchema, right)
+          !planner.hasSubquery(c) && !Binder.callsVolatile(c) &&
+            planner.bindsBeside(c, leftSchema, right)
         )
         if pushed.isEmpty then
           conjunctsOver(bindWithKeys(j), conds)
@@ -1046,6 +1047,9 @@ class RuntimeBinder(planner: Planner):
     * reading one input over a subquery no larger than it (estimated, or counted at plan time),
     * which join that input ([[placedSemiJoin]]).
     *
+    * A volatile condition (`random() < rate`) filters the joined rows, also when it reads one
+    * input.
+    *
     * Conditions bind in a fixed order, as they may evaluate scalar subqueries: the single-input
     * ones input by input, then the others. They bind unfactored: the Normalize pass factors their
     * `or`s, except for conditions with subqueries, which are factored as they are applied
@@ -1132,10 +1136,13 @@ class RuntimeBinder(planner: Planner):
           }
           .foldLeft(inputs(i))((p, s) => placedSemiJoin(p, s._1, s._2))
       )
-    val node = RuntimePlan.InnerJoins(
-      joined,
-      conds.indices.map(k => JoinCondition(bound(k), literalCounts(conds(k)._1, bound(k).expr)))
-    )
+    val (movable, perRow) = conds
+      .indices
+      .map(k => JoinCondition(bound(k), literalCounts(conds(k)._1, bound(k).expr)))
+      .partition(c => PushDownFilters.isDeterministic(c.cond.expr))
+    val joins = RuntimePlan.InnerJoins(joined, movable)
+    val node  =
+      perRow.foldLeft[RuntimePlan](joins)((p, c) => RuntimePlan.Filter(p, c.cond, c.literalCounts))
     val overTree = lifted.result()
     val others   = above.result()
     if overTree.isEmpty && others.isEmpty then

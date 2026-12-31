@@ -160,6 +160,29 @@ class EnginePushDownFiltersTest extends UniTest:
     o.firedRules shouldBe Map.empty
   }
 
+  test("keep a volatile condition over an inner join above the joined rows") {
+    Seq(
+      "from nation join region on n_regionkey = r_regionkey where random() < r_regionkey",
+      "from nation join region on n_regionkey = r_regionkey and random() < r_regionkey"
+    ).foreach { query =>
+      val (p, _) = pushed(bound(query))
+      p shouldMatch { case Filter(j: InnerJoins, cond, _) =>
+        cond.toString shouldContain "random"
+        j.conds.size shouldBe 1
+      }
+    }
+  }
+
+  test("keep a left join with a volatile ON condition, and don't join on its values") {
+    val (p, _) = pushed(bound("""from nation
+          |left join region on n_regionkey = r_regionkey + floor(random())
+          |where r_name = 'ASIA'""".stripMargin))
+    find(p) { case j: Join =>
+      j.kind shouldBe JoinKind.Left
+      j.leftKeys.size shouldBe 0
+    } shouldNotBe None
+  }
+
   test("push conjuncts over the preserved input of a left join, and extract its keys") {
     val query =
       """from orders
