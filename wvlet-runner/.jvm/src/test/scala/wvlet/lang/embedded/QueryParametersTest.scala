@@ -92,6 +92,7 @@ class QueryParametersTest extends UniTest:
       ("", "string", ""),
       (-5, "int", -5L),
       (Long.MaxValue, "long", Long.MaxValue),
+      (Long.MinValue, "long", Long.MinValue),
       (0.5, "double", 0.5),
       (-1e300, "double", -1e300),
       (BigDecimal("12.30"), "decimal[4,2]", "12.30"),

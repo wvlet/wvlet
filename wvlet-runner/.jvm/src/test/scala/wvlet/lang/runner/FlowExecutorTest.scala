@@ -1140,6 +1140,15 @@ class FlowExecutorTest extends UniTest:
         t.rows.map(_("state")) shouldBe Seq("success", "success")
       case other =>
         fail(s"Expected TableRows summary, but got: ${other}")
+    // The summary is a table only while the statement runs
+    queryExecutor
+      .getDBConnector(profile)
+      .runQuery(
+        "select count(*) from duckdb_tables() where table_name like '\\_\\_wv\\_flow\\_run\\_%' escape '\\'"
+      ) { rs =>
+        rs.next()
+        rs.getInt(1)
+      } shouldBe 0
   }
 
   test("report an error when running an undefined flow") {
