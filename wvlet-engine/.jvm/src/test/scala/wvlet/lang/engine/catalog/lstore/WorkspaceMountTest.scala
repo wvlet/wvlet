@@ -166,6 +166,19 @@ class WorkspaceMountTest extends UniTest:
     intercept[WvletLangException](mount(root, pinned)).getMessage shouldContain "read-only mount"
   }
 
+  test("should refuse to mount a folder of another workspace or database") {
+    val root = database()
+    writer(root).createWorkspace("notes", Map.empty, ifNotExists = false)
+    val dir = folder()
+    mount(root, dir).stop()
+    val e = intercept[WvletLangException](mount(root, dir, _.copy(workspace = "notes")))
+    e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    e.getMessage shouldContain "workspace docs, not notes"
+    intercept[WvletLangException](mount(database(), dir)).getMessage shouldContain "of database"
+    // The same database under another path
+    mount(s"./${root}", dir).stop()
+  }
+
   test("should follow a branch read-only") {
     val root = database()
     val dir  = folder()

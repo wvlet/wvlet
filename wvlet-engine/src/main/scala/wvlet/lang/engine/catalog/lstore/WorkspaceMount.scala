@@ -332,6 +332,13 @@ object WorkspaceMount:
         def mismatch(what: String) = StatusCode
           .INVALID_ARGUMENT
           .newException(s"${spec.dir} holds ${what}: mount it as it was, or into a new folder")
+        val root = spec.database.stripSuffix("/")
+        // The warehouse at `root`, which may be the copy's under another path
+        lazy val named = new LogWarehouse(root, LogWarehouse.open(root, storeOptions(spec.profile)))
+        if wc.workspace != spec.workspace then
+          throw mismatch(s"workspace ${wc.workspace}, not ${spec.workspace}")
+        if wc.database != root && wc.databaseId != named.catalog.protocol.id then
+          throw mismatch(s"workspace ${wc.workspace} of database ${wc.database}, not of ${root}")
         if wc.branch != want && (spec.fork.isDefined || spec.branch.isDefined || !pinned) then
           throw mismatch(s"branch ${wc.branch}, not ${want}")
         if wc.isPinned != pinned || wc.isReadOnly != (spec.readOnly || pinned) then
@@ -344,11 +351,9 @@ object WorkspaceMount:
               "a read-write working copy"
           )
         if pinned then
-          val root = spec.database.stripSuffix("/")
-          val w    = new LogWarehouse(root, LogWarehouse.open(root, storeOptions(spec.profile)))
           if wc.branch != LogBranches.Main then
-            w.useBranch(wc.branch)
-          val at = versionOf(w, spec)
+            named.useBranch(wc.branch)
+          val at = versionOf(named, spec)
           if !at.contains(wc.base) then
             throw mismatch(s"version ${wc.base}, not ${at.getOrElse("?")}")
         wc
