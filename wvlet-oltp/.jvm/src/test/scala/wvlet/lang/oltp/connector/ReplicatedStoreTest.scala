@@ -43,17 +43,11 @@ class ReplicatedStoreTest extends UniTest:
     private val objects = MemoryObjectStore(beforeRequest =
       (name, uri) =>
         Thread.sleep(storeMillis)
-        if slowClaims && name == "get" && uri.key.contains("/epochs/") then
-          Thread.sleep(400)
+        beforeRequest(name, uri)
     )
 
     @volatile
-    var slowClaims = false
-
-    /** The epochs that writers took so far */
-    def writers: Set[Long] =
-      slowClaims = false
-      (1L to archive.latestEpoch).map(archive.claimOf(_).epoch).toSet
+    var beforeRequest: (String, ObjectUri) => Unit = (_, _) => ()
 
     val archive = LogArchive(objects, ObjectUri("test", "app/log"))
     val urls    = freePorts(3).map(p => s"http://127.0.0.1:${p}")
@@ -163,13 +157,37 @@ class ReplicatedStoreTest extends UniTest:
     val servers = (0 to 2).map(c.start)
     val first   = writerOf(servers)
     put(first, 1L, "v1")
-    // The next claims are read slowly, so that the new writer reaches the nodes meanwhile
-    c.slowClaims = true
+    val nodes = c.urls.zipWithIndex.map((u, i) => RemoteLogNode(i, u, token = Some("secret")))
+    val lock  = Object()
+    // The claim of the other server, and when the nodes heard of it
+    @volatile
+    var other = Option.empty[(Long, Long)]
+    @volatile
+    var claimedAt = 0L
+    // It takes over right after a standby saw the silence, before that one looks for claims
+    c.beforeRequest =
+      (name, uri) =>
+        if name == "list" && uri.key.contains("/epochs") then
+          lock.synchronized {
+            if other.isEmpty then
+              other = Some((0L, 0L))
+              val (epoch, claim) = c.archive.claimNext("other")(IndexedSeq.empty)
+              nodes.foreach(n => scala.util.Try(n.seal(LogEpoch(claim.group, epoch))))
+              other = Some((epoch, System.nanoTime()))
+              // The standbys' watches hear of the epoch
+              Thread.sleep(300)
+          }
+        else if name == "putIfAbsent" && uri.key.contains("/epochs/") then
+          other.filter(_._2 > 0 && claimedAt == 0).foreach(_ => claimedAt = System.nanoTime())
     first.close()
-    val rest = servers.filterNot(_ eq first)
-    writerOf(rest)
-    Thread.sleep(1500)
-    c.writers.size shouldBe 2
+    val rest   = servers.filterNot(_ eq first)
+    val second = writerOf(rest)
+    c.beforeRequest = (_, _) => ()
+    c.epoch shouldBe other.get._1 + 1
+    // The other one had its time before anyone claimed the next epoch
+    (claimedAt - other.get._2).nanos >= 900.millis shouldBe true
+    rows(second) shouldBe Seq((1L, "v1"))
+    nodes.foreach(_.close())
     rest.foreach(_.close())
   }
 
