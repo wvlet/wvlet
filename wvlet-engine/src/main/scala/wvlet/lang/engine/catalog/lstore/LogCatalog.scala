@@ -643,15 +643,7 @@ class LogCatalog private (
         .INVALID_ARGUMENT
         .newException(s"Version ${at} of branch ${branch} doesn't exist (the latest is ${headSeq})")
     checkForkable(floor, at)
-    val created = LogBranches.create(database, name, branch, at)
-    if created.parentId != branchId then
-      LogBranches.discard(database, created)
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(
-          s"Branch ${name} can't be created: branch ${branch} was dropped and created again " +
-            "meanwhile. Open it again"
-        )
+    val created = LogBranches.create(database, name, branch, at, openedId = Some(branchId))
     // Check again now that expiry passes find the branch: one that didn't has recorded its floors
     // (`Reuse.lean`)
     val f = floor
