@@ -97,6 +97,8 @@ class FlowRunsPage(conn: ServerConnection) extends Polling:
       }
       .recover { case e: Throwable =>
         if wantedRun.contains(runId) then
+          // The page still shows the run before
+          wantedRun = selectedRun.get.map(_.run.runId)
           loadError := Some(conn.errorMessage(e))
       }
       .run()
@@ -109,12 +111,13 @@ class FlowRunsPage(conn: ServerConnection) extends Polling:
         case _ =>
           conn.rpc.FlowApi.resumeRun(FlowRunRequest(runId))
     pendingAction := None
-    wantedRun = Some(runId)
+    val wanted = wantedRun
     call
       .map { result =>
         actionMessage := Some(result.message)
         load()
-        if wantedRun.contains(runId) then
+        // Unless the user picked another run meanwhile
+        if wantedRun == wanted then
           showRun(runId)
       }
       .recover { case e: Throwable =>
