@@ -121,8 +121,8 @@ trait LogStorage:
   /**
     * [[put]] for a new file: only this call writes `path`, now or later. So a storage may send the
     * bytes again after a lost connection, whether the first ones landed or not. Never call it for a
-    * name that another process, attempt, or later write may use, unless each of them writes the same
-    * bytes and a put that lands after the file was deleted does no harm
+    * name that another process, attempt, or later write may use, unless each of them writes the
+    * same bytes and a put that lands after the file was deleted does no harm
     */
   def putNew(path: String, bytes: Array[Byte]): Unit = put(path, bytes)
 

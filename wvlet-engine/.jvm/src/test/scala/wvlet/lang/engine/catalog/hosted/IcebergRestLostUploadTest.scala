@@ -202,7 +202,8 @@ class IcebergRestLostUploadTest extends UniTest:
               // The other one commits and deletes the marker before this one is sent again
               other.set(
                 Some(
-                  try Right(coordinate(c, attempt = 1)())
+                  try
+                    Right(coordinate(c, attempt = 1)())
                   catch
                     case e: Throwable =>
                       Left(e)
@@ -221,6 +222,8 @@ class IcebergRestLostUploadTest extends UniTest:
         markers shouldBe Nil
       }
     }
+
+  end for
 
   test("should not mind a marker that lands after its write ended") {
     withCatalog(vended = false) { c =>
