@@ -31,6 +31,7 @@ import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.exec.JoinKind
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.expr.AndExpr
+import wvlet.lang.engine.expr.CastExpr
 import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.OrExpr
 import wvlet.lang.engine.expr.VExpr
@@ -319,7 +320,7 @@ end DecimalSum
   * An aggregation split for streamed input: `partial` aggregates each range, `merge` aggregates the
   * concatenated partial results (keys first, then one column per partial call), and [[finish]]
   * turns the merged columns into the aggregation's output. avg is a sum and a count until
-  * [[finish]] divides them, so that the partial sums stay exact.
+  * [[finish]] divides them, so that the partial sums of decimals stay exact.
   */
 private[gpu] final class PartialAgg(a: RuntimePlan.Aggregate):
   import GpuPlans.using
@@ -329,13 +330,21 @@ private[gpu] final class PartialAgg(a: RuntimePlan.Aggregate):
     val n = c.name.toLowerCase
     n == "avg" || n == "mean"
 
+  // Integers sum as doubles, as a local avg does: their sum may overflow
+  private def asSummed(arg: BExpr): BExpr =
+    arg.ptype match
+      case PType.Int32 | PType.Int64 =>
+        BExpr(CastExpr(arg.expr, PType.Float64))
+      case _ =>
+        arg
+
   /** The partial calls of each call, with their result types */
   private val parts: IndexedSeq[Seq[(AggregateCall, PType)]] = a
     .calls
     .zip(a.columns.drop(nk))
     .map { (c, col) =>
       if isAvg(c) then
-        val sum = c.copy(name = "sum")
+        val sum = c.copy(name = "sum", args = c.args.map(asSummed))
         val t   = GpuPlans.aggInputType(sum).get
         Seq((sum.copy(ptype = t), t), (c.copy(name = "count", ptype = PType.Int64), PType.Int64))
       else
