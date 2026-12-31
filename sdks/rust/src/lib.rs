@@ -30,7 +30,7 @@
 //!
 //! The crate loads the native library `libwvlet` when the first connection opens: the file that
 //! `WVLET_LIBRARY_PATH` names, the one next to the program, or the one in `~/.wvlet/lib`. See
-//! [the guide](https://wvlet.org/docs/bindings/rust) for how to install it.
+//! [the guide](https://wvlet.org/wvlet/docs/bindings/rust) for how to install it.
 
 mod library;
 mod param;

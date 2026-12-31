@@ -2,7 +2,7 @@ AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
   A network for Wvlet: two private subnets that reach the internet through a NAT gateway, and S3
   through an endpoint. Nothing on the internet can connect to them. Use your own VPC instead if you
-  have one. https://wvlet.org/docs/usage/aws
+  have one. https://wvlet.org/wvlet/docs/usage/aws
 
 Parameters:
   Cidr:

@@ -3,7 +3,7 @@
 # with benchmarks on a DGX Spark. Failures, with the command that replays each, go to
 # target/oltp-sim/sweep-<from>-<to>.log.
 #
-#   wvlet-oltp/scripts/sim-sweep.sh 0 1000000 [chunk] [--records]
+#   wvlet-oltp/scripts/sim-sweep.sh 0 1000000 [<chunk> [--records]]
 set -euo pipefail
 from=${1:?from seed}
 to=${2:?to seed}

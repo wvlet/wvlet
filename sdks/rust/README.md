@@ -22,7 +22,7 @@ fn main() -> wvlet::Result<()> {
 }
 ```
 
-The crate isn't on crates.io yet. See [the guide](https://wvlet.org/docs/bindings/rust) for how to add it and install its native library.
+The crate isn't on crates.io yet. See [the guide](https://wvlet.org/wvlet/docs/bindings/rust) for how to add it and install its native library.
 
 ## Development
 

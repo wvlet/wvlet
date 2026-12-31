@@ -63,4 +63,4 @@ Licensed under the Apache License, Version 2.0. See the main Wvlet repository fo
 
 - [Wvlet Project](https://wvlet.org)
 - [GitHub Repository](https://github.com/wvlet/wvlet)
-- [Documentation](https://wvlet.org/docs)
+- [Documentation](https://wvlet.org/wvlet/docs)
