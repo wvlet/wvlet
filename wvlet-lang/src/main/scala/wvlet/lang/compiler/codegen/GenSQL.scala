@@ -1369,14 +1369,7 @@ object GenSQL extends Phase("generate-sql"):
     // subqueries first, the innermost ones before those around them. Inlined bodies come later, and
     // have theirs expanded in a context of their own
     val subqueriesExpanded = substituted
-      .transformUpExpressions { case e: Expression =>
-        e.mapPlans {
-          case r: Relation =>
-            expandModels(r, growth)
-          case other =>
-            other
-        }
-      }
+      .mapSubqueries(expandModels(_, growth))
       .asInstanceOf[Relation]
     expandModels(subqueriesExpanded, growth)
 

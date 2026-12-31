@@ -486,7 +486,13 @@ object ModelBuildPlanner:
     * model's name, so that its columns can be qualified by it (`stg_orders.customer_id`)
     */
   def readPersisted(q: Relation, graph: ModelGraph): Relation =
-    def loop(r: Relation, inlining: Set[String]): Relation =
+    def loop(r: Relation, inlining: Set[String]): Relation = replace(
+      r.mapSubqueries(replace(_, inlining)).asInstanceOf[Relation],
+      inlining
+    )
+
+    // Other than in subqueries
+    def replace(r: Relation, inlining: Set[String]): Relation =
       val repeated = GenSQL.repeatedModelScans(r)
 
       def replaced(s: ModelScan): Option[Relation] =
@@ -517,7 +523,7 @@ object ModelBuildPlanner:
         }
         .asInstanceOf[Relation]
 
-    end loop
+    end replace
     loop(q, Set.empty)
 
   end readPersisted
