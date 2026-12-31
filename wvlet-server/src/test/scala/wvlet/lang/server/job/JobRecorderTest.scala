@@ -20,6 +20,7 @@ import wvlet.lang.runner.WvletScriptRunnerConfig
 import wvlet.lang.runner.activity.InMemoryItemStore
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.server.Eventually
 import wvlet.lang.server.QueryIdGenerator
 import wvlet.lang.server.QueryManagerConfig
 import wvlet.lang.server.QueryService
@@ -42,7 +43,7 @@ import java.time.Instant
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Queries and native statements of a [[QueryService]] become jobs in the job store */
-class JobRecorderTest extends UniTest:
+class JobRecorderTest extends UniTest with Eventually:
   private val workDir = new java.io.File("target/job-recorder-test")
   workDir.mkdirs()
   private val workEnv = WorkEnv(path = workDir.getPath)
@@ -83,10 +84,8 @@ class JobRecorderTest extends UniTest:
     provider.close()
 
   private def await(queryId: String): Unit =
-    val deadline = System.currentTimeMillis() + 30000
     // The query's status changes before the event the job is recorded from
-    while !store.get(queryId).exists(_.state.isFinished) && System.currentTimeMillis() < deadline do
-      Thread.sleep(20)
+    eventually(s"the job of ${queryId}")(store.get(queryId).exists(_.state.isFinished))
 
   test("should keep the changes that the store refuses while its flushes fail") {
     val dir    = FileSystem.createTempDirectory("full", Some(base))
@@ -131,9 +130,7 @@ class JobRecorderTest extends UniTest:
       full.get(id) shouldBe None
       FileSystem.delete(runs)
       FileSystem.move(dir / "away", runs)
-      val deadline = System.currentTimeMillis() + 30000
-      while !full.get(id).exists(_.state.isFinished) && System.currentTimeMillis() < deadline do
-        Thread.sleep(20)
+      eventually("the recorded job")(full.get(id).exists(_.state.isFinished))
       full.events(id).map(_.state) shouldBe
         Seq(JobState.QUEUED, JobState.RUNNING, JobState.FINISHED)
     finally
@@ -209,10 +206,8 @@ class JobRecorderTest extends UniTest:
       answer("/health").status.code shouldBe 200
 
       val id = queries.enqueue(QueryRequest(query = "select 1 as x"), Principal("alice")).queryId
-      val deadline = System.currentTimeMillis() + 30000
-      def status   = queries.fetchNext(QueryInfoRequest(id, "1")).status
-      while !status.isFinished && System.currentTimeMillis() < deadline do
-        Thread.sleep(20)
+      def status = queries.fetchNext(QueryInfoRequest(id, "1")).status
+      eventually("the end of the query")(status.isFinished)
       status shouldBe QueryStatus.FINISHED
     finally
       queries.close()

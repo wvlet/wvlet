@@ -46,7 +46,7 @@ import scala.util.Using
   * only a real S3 API with the server. Runs only with `WVLET_LSTORE_S3_TEST` and
   * `WVLET_LSTORE_S3_ENDPOINT` (`design/testing.md`)
   */
-class S3CompatibleFlowPoolTest extends UniTest:
+class S3CompatibleFlowPoolTest extends UniTest with Eventually:
   private val Token  = "test-token"
   private val script =
     Iterator
@@ -55,13 +55,6 @@ class S3CompatibleFlowPoolTest extends UniTest:
       .map(_.resolve("scripts/runner/runner.py"))
       .find(Files.exists(_))
       .get
-
-  private def await(what: String)(isDone: => Boolean): Unit =
-    val until = System.nanoTime() + 120 * 1000000000L
-    while !isDone do
-      if System.nanoTime() > until then
-        fail(s"${what} didn't happen")
-      Thread.sleep(50)
 
   // The processes of the queriers, which wrote their ids when they started
   private def queriers(dir: Path): Seq[ProcessHandle] = Files
@@ -203,7 +196,7 @@ class S3CompatibleFlowPoolTest extends UniTest:
           def detail(id: String): FlowRunDetail = rpc(_.FlowApi.getRun(FlowRunRequest(id)))
           def start(flow: String): String = rpc(_.FlowApi.startRun(FlowStartRequest(flow))).runId
           def awaitEnd(id: String): FlowRunDetail =
-            await(s"the end of ${id}")(
+            eventually(s"the end of ${id}", seconds = 120)(
               Set("success", "failed", "cancelled").contains(detail(id).run.state)
             )
             detail(id)
@@ -219,7 +212,7 @@ class S3CompatibleFlowPoolTest extends UniTest:
           // Kills the querier of `stage` after its commit, before it can answer
           def kill(stage: String): Unit =
             val held = dir.resolve(s"held-${stage}")
-            await(s"the commit of ${stage}") {
+            eventually(s"the commit of ${stage}", seconds = 120) {
               most = most max runningTasks
               val now = detail(id)
               (now.run.state, now.stages.flatMap(_.error)) shouldBe ("running", Nil)

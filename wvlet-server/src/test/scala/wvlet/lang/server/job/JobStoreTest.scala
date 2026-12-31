@@ -39,6 +39,7 @@ import wvlet.lang.oltp.OltpStore
 import wvlet.lang.oltp.SegmentCommitLog
 import wvlet.lang.oltp.StoreLock
 import wvlet.lang.oltp.TxnRecord
+import wvlet.lang.server.Eventually
 import wvlet.lang.server.auth.Authenticator
 import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.ServiceException
@@ -69,7 +70,7 @@ private class ResumeOnly(resume: () => FlowRunActionResult) extends FlowApi:
   override def startRun(r: FlowStartRequest, a: RequestAttributes): FlowRunActionResult    = ???
   override def getFlowGraph(r: FlowGraphRequest, a: RequestAttributes): FlowGraph          = ???
 
-class JobStoreTest extends UniTest:
+class JobStoreTest extends UniTest with Eventually:
   private val base = IOPath.of("target", "job-store-test")
   FileSystem.createDirectoryIfNotExists(base)
 
@@ -1328,7 +1329,7 @@ class JobStoreTest extends UniTest:
     // The flush still writes to the folder
     intercept[WvletLangException](StoreLock.acquire(config.dir))
     held.resume.countDown()
-    eventually(Try(StoreLock.acquire(config.dir)).toOption).release()
+    eventuallyFound("the lock")(Try(StoreLock.acquire(config.dir)).toOption).release()
     opened.get.hasStopped shouldBe true
   }
 
@@ -1338,7 +1339,7 @@ class JobStoreTest extends UniTest:
     val store  = JobStore.openLocal(config, OltpStore.open(_, OltpConfig().withMemtableBytes(1)))
     store.write(Seq(JobWrite.Create(job("q1")))) shouldBe Seq(true)
     val runs = IOPath.parse(config.dir) / "store" / "runs"
-    eventually(FileSystem.list(runs).find(_.fileName.endsWith(".run")))
+    eventuallyFound("a run")(FileSystem.list(runs).find(_.fileName.endsWith(".run")))
     store.close()
     config
 
@@ -1440,14 +1441,6 @@ class JobStoreTest extends UniTest:
     FileSystem.info(format).lastModified shouldBe before
   }
 
-  private def eventually[A](find: => Option[A]): A =
-    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
-    var found    = find
-    while found.isEmpty && System.nanoTime() < deadline do
-      Thread.sleep(10)
-      found = find
-    found.getOrElse(fail("Nothing within 20 seconds"))
-
   /** Opens stores whose first flush waits for `resume`, and whose close waits only 50 ms for it */
   private class HeldFlushes:
     val flushing = CountDownLatch(1)
@@ -1479,12 +1472,8 @@ class JobStoreTest extends UniTest:
     intercept[WvletLangException](JobStore.open(config)).statusCode shouldBe
       StatusCode.INVALID_ARGUMENT
     end
-    var reopened = Option.empty[JobStore]
-    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
-    while reopened.isEmpty && System.nanoTime() < deadline do
-      reopened = Try(JobStore.open(config)).toOption
-      Thread.sleep(10)
-    reopened.flatMap(_.get("q1")).map(_.jobId) shouldBe Some("q1")
-    reopened.foreach(_.close())
+    val reopened = eventuallyFound("the lock to go")(Try(JobStore.open(config)).toOption)
+    try reopened.get("q1").map(_.jobId) shouldBe Some("q1")
+    finally reopened.close()
 
 end JobStoreTest

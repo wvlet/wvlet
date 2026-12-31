@@ -28,7 +28,7 @@ import wvlet.uni.io.{FileSystem, IOPath}
   * runs of projects it holds grants on (or administers the org of), and the server's own work
   * folder stays with server admins
   */
-class WvletServerFlowAccessTest extends WvletDITest:
+class WvletServerFlowAccessTest extends WvletDITest with Eventually:
   import WvletServerFlowAccessTest.*
 
   initDesign:
@@ -63,10 +63,8 @@ class WvletServerFlowAccessTest extends WvletDITest:
     val client = ProjectClient(url, Some(aliceKey))
     try
       client.deploy(WvletProject.of(root.toString))
-      val id       = client.startRun("acme_etl", "daily").runId
-      val deadline = System.currentTimeMillis() + 60000
-      while !runIds(aliceKey).contains(id) && System.currentTimeMillis() < deadline do
-        Thread.sleep(50)
+      val id = client.startRun("acme_etl", "daily").runId
+      eventually("the run in the list")(runIds(aliceKey).contains(id))
       id
     finally
       client.close()
@@ -121,11 +119,9 @@ class WvletServerFlowAccessTest extends WvletDITest:
     withRpc(carolKey) { rpc =>
       rpc.FlowApi.cancelRun(FlowRunRequest(id)).runId shouldBe id
       // A running run can't be resumed, so wait for the cancel or the run to finish
-      val deadline = System.currentTimeMillis() + 60000
-      while rpc.FlowApi.getRun(FlowRunRequest(id)).run.state == "running" &&
-        System.currentTimeMillis() < deadline
-      do
-        Thread.sleep(50)
+      eventually("the end of the run") {
+        rpc.FlowApi.getRun(FlowRunRequest(id)).run.state != "running"
+      }
       rpc.FlowApi.resumeRun(FlowRunRequest(id)).runId shouldBe id
     }
   }

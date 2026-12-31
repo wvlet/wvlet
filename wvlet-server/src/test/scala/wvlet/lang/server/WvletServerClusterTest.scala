@@ -63,7 +63,7 @@ import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 
 /** Queries of a server that coordinates a cluster (`--cluster-port`) of worker processes */
-class WvletServerClusterTest extends UniTest:
+class WvletServerClusterTest extends UniTest with Eventually:
   private val token    = "server-cluster-token"
   private val logDir   = File("target/server-cluster")
   private val lineitem = File("spec/tpch/data/lineitem.parquet").getAbsolutePath
@@ -119,13 +119,6 @@ class WvletServerClusterTest extends UniTest:
     default.copy(connectors =
       default.connectors.map(c => c.copy(properties = c.properties + ("warehouse" -> s"${dir}")))
     )
-
-  private def eventually(what: String)(cond: => Boolean): Unit =
-    val deadline = System.currentTimeMillis() + 30_000
-    while !cond && System.currentTimeMillis() < deadline do
-      Thread.sleep(20)
-    if !cond then
-      fail(s"Timed out waiting for ${what}")
 
   private def run(service: QueryService, q: String, sessionId: Option[String] = None): QueryDetail =
     val id =
@@ -694,8 +687,9 @@ class WvletServerClusterTest extends UniTest:
         waiting.stages.head.status shouldBe ClusterTaskStatus.QUEUED
         (cluster.status.get.queuedTasks > 0) shouldBe true
         service.cancel(id)
-        // The worker slot is held until the statement returns
-        eventually("the query to stop")(service.stats.running == 0)
+        // The worker slot is held until the statement returns, which it does by itself after a minute
+        // without workers
+        eventually("the query to stop", seconds = 30)(service.stats.running == 0)
         service.detail(id).summary.status shouldBe QueryStatus.CANCELED
         eventually("the job history")(jobs.clusterQueries(id).nonEmpty)
         val stopped = jobs.clusterQueries(id).head

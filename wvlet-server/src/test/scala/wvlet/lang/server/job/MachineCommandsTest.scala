@@ -32,6 +32,7 @@ import wvlet.lang.runner.ThreadManager
 import wvlet.lang.runner.activity.CommandOrigin
 import wvlet.lang.runner.activity.ItemStores
 import wvlet.lang.runner.activity.TaskQueue
+import wvlet.lang.server.Eventually
 import wvlet.lang.server.WorkFolderFlowRuns
 import wvlet.uni.test.UniTest
 
@@ -39,7 +40,7 @@ import java.nio.file.Files
 import java.time.Instant
 
 /** Flow runs whose `sh"..."` stages run on the machines of a server */
-class MachineCommandsTest extends UniTest:
+class MachineCommandsTest extends UniTest with Eventually:
   private val alice  = Principal("alice", isAdmin = true)
   private val runner = Principal("runner", isAdmin = true)
 
@@ -111,15 +112,10 @@ class MachineCommandsTest extends UniTest:
           TaskFinishRequest("m1", l.attempt, TaskOutcome.EXITED, Some(code))
         ) shouldBe true
 
-    def await(what: String)(cond: => Boolean): Unit =
-      val until = System.nanoTime() + 30000000000L
-      while !cond do
-        if System.nanoTime() > until then
-          fail(s"waited too long for ${what}")
-        Thread.sleep(20)
-
     def awaitRun(runId: String): FlowRunRecord =
-      await("the end of the run")(server.store.latestJobOfRun(runId).exists(_.state.isFinished))
+      eventually("the end of the run")(
+        server.store.latestJobOfRun(runId).exists(_.state.isFinished)
+      )
       runs.get(runId).get
 
   end Env
@@ -192,7 +188,7 @@ class MachineCommandsTest extends UniTest:
         .server
         .tasks
         .heartbeat(runner, TaskHeartbeatRequest("m1", Seq(a.attempt, b.attempt)))
-      e.await("the cancellation")(beat.cancel.size == 2)
+      eventually("the cancellation")(beat.cancel.size == 2)
       for l <- Seq(a, b) do
         e.server
           .tasks

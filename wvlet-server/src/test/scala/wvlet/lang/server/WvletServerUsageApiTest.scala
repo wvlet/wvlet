@@ -26,7 +26,7 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 
 /** `/v1/usage` on a server with two orgs */
-class WvletServerUsageApiTest extends WvletDITest:
+class WvletServerUsageApiTest extends WvletDITest with Eventually:
   import WvletServerIdentityTest.*
 
   initDesign:
@@ -79,9 +79,7 @@ class WvletServerUsageApiTest extends WvletDITest:
     val query = """{"query":"from [[1], [2]] as t(a) select a","waitMillis":30000}"""
     Seq(aliceKey, bobKey, daveKey).foreach(post("/v1/queries", query, _))
     // A query's end is recorded right after its rows are there
-    val deadline = System.currentTimeMillis() + 10000
-    while usersSeenBy(rootKey).size < 3 && System.currentTimeMillis() < deadline do
-      Thread.sleep(10)
+    eventually("the usage of all three")(usersSeenBy(rootKey).size == 3)
     usersSeenBy(aliceKey) shouldBe Set("alice@example.com")
     usersSeenBy(daveKey) shouldBe Set("dave@example.com")
     usersSeenBy(carolKey) shouldBe Set("alice@example.com", "bob@example.com")

@@ -16,7 +16,9 @@ import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.concurrent.Callable
+import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
   * Rounds of [[GitSync]] over [[LocalGitRemote]] against bare repositories under target/, with git
@@ -624,6 +626,15 @@ class GitSyncTest extends UniTest:
       a.commit(s"Commit ${i}")
     }
     a.push()
+    // Both rounds have read what is imported already before either writes
+    val read                     = CyclicBarrier(2)
+    def meetingRemote: GitRemote =
+      new GitRemote:
+        private val r = a.remote
+        export r.{fetch as _, *}
+        override def fetch(after: Option[GitSha], tip: GitSha) =
+          read.await(60, TimeUnit.SECONDS)
+          r.fetch(after, tip)
     val pool = Executors.newFixedThreadPool(2)
     try
       val runs = (1 to 2).map(_ =>
@@ -631,7 +642,7 @@ class GitSyncTest extends UniTest:
           new Callable[Either[Throwable, GitSync.Result]]:
             def call() =
               try
-                Right(db.sync(a))
+                Right(GitSync(db.on("main"), "src", meetingRemote).round())
               catch
                 case e: Throwable =>
                   Left(e)

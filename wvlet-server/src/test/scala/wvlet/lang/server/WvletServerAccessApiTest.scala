@@ -38,7 +38,7 @@ import wvlet.uni.weaver.Weaver
   * [[AccessApiImpl]] on a server with API keys and a policy: who the caller is, the policy and the
   * audit log in each caller's scope, and the audit records of queries and grants
   */
-class WvletServerAccessApiTest extends WvletDITest:
+class WvletServerAccessApiTest extends WvletDITest with Eventually:
   import WvletServerAccessApiTest.*
 
   initDesign:
@@ -58,10 +58,10 @@ class WvletServerAccessApiTest extends WvletDITest:
   private def run(key: String, query: String): (String, QueryStatus) =
     withRpc(key) { rpc =>
       val id   = rpc.FrontendApi.submitQuery(QueryRequest(query = query)).queryId
-      var info = rpc.FrontendApi.getQueryInfo(QueryInfoRequest(id, "0"))
-      while !info.status.isFinished do
-        Thread.sleep(20)
-        info = rpc.FrontendApi.getQueryInfo(QueryInfoRequest(id, info.pageToken))
+      val info =
+        eventuallyFound(s"the end of query ${id}") {
+          Some(rpc.FrontendApi.getQueryInfo(QueryInfoRequest(id, "0"))).filter(_.status.isFinished)
+        }
       if info.status == QueryStatus.FAILED then
         debug(s"${query}: ${info.errors.map(_.message).mkString("; ")}")
       (id, info.status)

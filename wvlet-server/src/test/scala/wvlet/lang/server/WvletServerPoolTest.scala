@@ -36,7 +36,7 @@ import scala.util.Try
 import scala.util.Using
 
 /** A pool of local queriers: real processes of `runner.py`, launched by a server */
-class WvletServerPoolTest extends UniTest:
+class WvletServerPoolTest extends UniTest with Eventually:
   private val Token  = "test-token"
   private val script =
     Iterator
@@ -160,11 +160,7 @@ class WvletServerPoolTest extends UniTest:
     )
 
     def await(what: String, seconds: Int = 40)(isDone: => Boolean): Unit =
-      val until = System.nanoTime() + seconds * 1000000000L
-      while !isDone do
-        if System.nanoTime() > until then
-          fail(s"${what} didn't happen. ${read("out")}")
-        Thread.sleep(50)
+      eventually(what, seconds, read("out"))(isDone)
 
     def awaitState(id: String, state: JobState): JobInfo =
       await(s"${state} of ${id}")(job(id).state == state)

@@ -232,7 +232,7 @@ class SharedDatabasesTest extends SharedDatabasesFixture:
       s.run(root, "from e1.t") shouldBe Seq("database row")
       Files.writeString(file, list)
       LogWarehouse.create("s3://lake/ops/later", s3 = S3Settings.of(engine))
-      awaited("the database opens") {
+      eventuallyFound("the database to open") {
         try
           Some(s.run(root, "from [['late row']] as r(v) save to later.main.t"))
         catch
@@ -266,7 +266,7 @@ class SharedDatabasesTest extends SharedDatabasesFixture:
         names shouldNotContain "r2"
       finally
         Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"))
-      awaited("the list is read")(Option.when(names.contains("r2"))(true))
+      eventually("the list to be read")(names.contains("r2"))
     }
   }
 
@@ -335,7 +335,7 @@ class SharedDatabasesTest extends SharedDatabasesFixture:
         .create(
           NewSharedDatabase("o3", "s3://lake/ops/o3", false, root, s.access, AccessAudit.none)
         )
-      awaited("all are open") {
+      eventuallyFound("all to be open") {
         Option.when(s.databases.get.current().count(_.catalog.isRight) == 3)(())
       }
     }

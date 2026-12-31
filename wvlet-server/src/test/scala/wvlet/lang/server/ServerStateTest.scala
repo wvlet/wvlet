@@ -30,7 +30,7 @@ import java.time.Instant
 import scala.jdk.CollectionConverters.*
 
 /** Where a server process keeps what it runs and records, and what it reads at its start */
-class ServerStateTest extends UniTest:
+class ServerStateTest extends UniTest with Eventually:
 
   private class Env:
     private val base = Files.createTempDirectory("server-state").toRealPath()
@@ -121,15 +121,6 @@ class ServerStateTest extends UniTest:
     try body(client)
     finally client.close()
 
-  private def eventually(what: String, server: ServerProcess, seconds: Int)(
-      cond: => Boolean
-  ): Unit =
-    val deadline = System.currentTimeMillis() + seconds * 1000L
-    while !cond && System.currentTimeMillis() < deadline do
-      Thread.sleep(100)
-    if !cond then
-      fail(s"Timed out waiting for ${what}:\n${server.output}")
-
   test("keep projects, jobs, and activities in the base folder, and read none in the work folder") {
     val env = Env()
     // The target/ folder of a project is in it
@@ -166,8 +157,8 @@ class ServerStateTest extends UniTest:
       withClient(server2) { c =>
         c.ProjectApi.listProjects.map(_.name) shouldBe List("etl")
         c.TaskApi.poll(poll).hasTask shouldBe true
-        eventually("the waiting run", server2, 30)(Files.exists(env2.output))
-        eventually("the schedule", server2, 30)(
+        eventually("the waiting run", 30, server2.output)(Files.exists(env2.output))
+        eventually("the schedule", 30, server2.output)(
           server2.output.contains("Scheduled 1 flow(s) of etl")
         )
         c.JobApi.listJobs(JobListRequest()).jobs.map(_.spec.flow) shouldContain Some("waiting")
@@ -192,7 +183,7 @@ class ServerStateTest extends UniTest:
     try
       withClient(second) { c =>
         val restarted = System.currentTimeMillis()
-        eventually("a scheduled run", second, 90) {
+        eventually("a scheduled run", 90, second.output) {
           c.FlowApi
             .listRuns(FlowRunListRequest())
             .exists(r =>

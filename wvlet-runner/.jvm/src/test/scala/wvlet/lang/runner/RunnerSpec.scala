@@ -24,22 +24,60 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.engine.WvletEngineSession
-import wvlet.lang.connector.duckdb.DuckDBConnector
 
 import scala.util.control.NonFatal
 
+/** What the result of a spec file means for its test */
+trait SpecResults extends UniTest:
+  protected def workEnv: WorkEnv
+
+  protected def handleResult(result: QueryResult): Unit =
+    result
+      .getWarning
+      .foreach { w =>
+        warn(w)
+      }
+    result.getError match
+      case Some(e) =>
+        throw e
+      case None =>
+      // ok
+
+  protected def handleError: Throwable => Unit =
+    case e: WvletLangException if e.statusCode.isUserError =>
+      workEnv.errorLogger.error(e)
+      fail(e.getMessage)
+    case e: Throwable =>
+      throw e
+
+end SpecResults
+
+/**
+  * A spec that can't run on an engine. It must fail with the error stated here, so that an entry
+  * goes away once the spec runs
+  *
+  * @param reason
+  *   the missing feature, or why the spec is only for another engine
+  * @param error
+  *   a part of the error that the engine fails with
+  */
+case class KnownGap(reason: String, error: String)
+
 trait RunnerSpec(
     specPath: String,
+    // Specs that must not run, by file name, with the reason
     ignoredSpec: Map[String, String] = Map.empty,
+    // Specs that fail on the engine, by file name
+    knownGaps: Map[String, KnownGap] = Map.empty,
     parseOnly: Boolean = false,
     prepareTPCH: Boolean = false,
     prepareTPCDS: Boolean = false,
     // The profile to run specs on; DuckDB when unset
     engineProfile: Option[Profile] = None,
     tags: Seq[TestTag] = Nil
-) extends UniTest:
-  private val workEnv = WorkEnv(path = specPath, logLevel = logger.getLogLevel)
-  private val profile = engineProfile.getOrElse(
+) extends SpecResults:
+  override protected val workEnv = WorkEnv(path = specPath, logLevel = logger.getLogLevel)
+  private val profile            = engineProfile.getOrElse(
     Profile
       .defaultDuckDBProfile
       .withProperty("prepareTPCH", prepareTPCH)
@@ -104,15 +142,40 @@ trait RunnerSpec(
   for unit <- compiler.localCompilationUnits do
     test(unit.sourceFile.relativeFilePath.replaceAll("/", ":"), tags*) {
       ignoredSpec.get(unit.sourceFile.fileName).foreach(reason => ignore(reason))
-      try
-        handleResult(runSpec(unit))
-      catch
-        case NonFatal(e) =>
-          handleError(e)
+      knownGaps.get(unit.sourceFile.fileName) match
+        case Some(gap) =>
+          checkGap(unit, gap)
+        case None =>
+          try
+            handleResult(runSpec(unit))
+          catch
+            case NonFatal(e) =>
+              handleError(e)
     }
 
-  protected def specFileNames: Set[String] =
-    compiler.localCompilationUnits.map(_.sourceFile.fileName).toSet
+  if ignoredSpec.nonEmpty || knownGaps.nonEmpty then
+    test("every ignored spec and known gap names a spec file") {
+      ignoredSpec.keySet ++
+        knownGaps.keySet -- compiler.localCompilationUnits.map(_.sourceFile.fileName) shouldBe
+        Set.empty
+    }
+
+  /** The error of a spec, whether it was thrown or is in the result */
+  protected def errorOf(run: => QueryResult): Option[Throwable] =
+    try
+      run.getError
+    catch
+      case NonFatal(e) =>
+        Some(e)
+
+  private def checkGap(unit: CompilationUnit, gap: KnownGap): Unit =
+    errorOf(runSpec(unit)) match
+      case Some(e) if e.getMessage.contains(gap.error) =>
+        ignore(gap.reason)
+      case Some(e) =>
+        fail(s"Expected an error with '${gap.error}', but got: ${e.getMessage}")
+      case None =>
+        fail("This spec runs now: remove it from the known gaps")
 
   protected def runSpec(unit: CompilationUnit): QueryResult =
     trace(s"compiling: ${unit.sourceFile}")
@@ -121,25 +184,6 @@ trait RunnerSpec(
     val result = queryExecutor.executeSingle(unit, compileResult.context.withDebugRun(true))
     debug(result.toPrettyBox(maxWidth = Some(120)))
     result
-
-  protected def handleResult(result: QueryResult): Unit =
-    result
-      .getWarning
-      .foreach { w =>
-        warn(w)
-      }
-    result.getError match
-      case Some(e) =>
-        throw e
-      case None =>
-      // ok
-
-  protected def handleError: Throwable => Unit =
-    case e: WvletLangException if e.statusCode.isUserError =>
-      workEnv.errorLogger.error(e)
-      fail(e.getMessage)
-    case e: Throwable =>
-      throw e
 
 end RunnerSpec
 
@@ -155,12 +199,7 @@ class RunnerSpecTPCDS extends RunnerSpec("spec/tpcds", prepareTPCDS = true)
   */
 trait NegativeSpec extends RunnerSpec:
   override protected def runSpec(unit: CompilationUnit): QueryResult =
-    val actual =
-      try
-        super.runSpec(unit).getError
-      catch
-        case NonFatal(e) =>
-          Some(e)
+    val actual = errorOf(super.runSpec(unit))
     RunnerSpecNeg.mismatch(unit.sourceFile.getContentAsString, actual).foreach(m => fail(m))
     QueryResult.empty
 
@@ -198,16 +237,33 @@ class RunnerSpecCDPBehavior extends RunnerSpec("spec/cdp_behavior")
 class RunnerSpecSqlBasic
     extends RunnerSpec(
       "spec/sql/basic",
-      ignoredSpec = Map(
-        "at-alias.sql"                -> "Testing parser for AT as an alias - DuckDB reserves AT",
-        "create-table-with-trino.sql" -> "DuckDB has no properties of tables",
-        "json-object-trino.sql" -> "DuckDB's JSON_OBJECT has no ABSENT ON NULL or UNIQUE KEYS",
-        "show-create-view.sql"  -> "SHOW CREATE VIEW execution not yet fully supported",
+      knownGaps = Map(
+        "at-alias.sql" ->
+          KnownGap(
+            "Checks only that AT parses as an alias: it reads columns that no table names",
+            "does not have a column named \"id\""
+          ),
+        "create-table-with-trino.sql" ->
+          KnownGap(
+            "DuckDB has no properties of tables",
+            "WITH clause is not supported for tables in a duckdb catalog"
+          ),
+        "json-object-trino.sql" ->
+          KnownGap(
+            "DuckDB's JSON_OBJECT has no ABSENT ON NULL or UNIQUE KEYS",
+            "JSON_OBJECT with WITH UNIQUE KEYS is not supported for DuckDB"
+          ),
+        "show-create-view.sql" ->
+          KnownGap("DuckDB has no SHOW CREATE VIEW", "syntax error at or near \"create\""),
         "date-time-function-calls.sql" ->
-          "Testing parser for date/time/timestamp functions - DuckDB lacks these functions",
-        "nested-parentheses-tablesample.sql" -> "Handle engine specific samplign percentage",
-        "tablesample.sql"                    -> "Handle engine specific samplign percentage",
-        "tablesample-unsupported.sql"        -> "Sampling forms that are not parsed yet"
+          KnownGap("DuckDB has no time(...) function", "syntax error at or near \"as\""),
+        "tablesample.sql" ->
+          KnownGap(
+            "DuckDB takes no typed literal as a sampling percentage",
+            "syntax error at or near \"DECIMAL\""
+          ),
+        "tablesample-unsupported.sql" ->
+          KnownGap("Sampling forms that are not parsed yet", "Unexpected 'USING' after 'tables'")
       )
     )
 

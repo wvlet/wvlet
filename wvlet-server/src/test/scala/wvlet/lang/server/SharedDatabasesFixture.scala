@@ -40,7 +40,7 @@ import java.nio.file.Path
   * The query sessions of a server with databases on an S3 API, for two orgs that share it. `Server`
   * can be closed and made again over the same files, as a restart does
   */
-abstract class SharedDatabasesFixture extends UniTest:
+abstract class SharedDatabasesFixture extends UniTest with Eventually:
   protected given QueryProgressMonitor = QueryProgressMonitor.noOp
 
   protected val s3: FakeS3Server = FakeS3Server()
@@ -135,14 +135,6 @@ abstract class SharedDatabasesFixture extends UniTest:
     val s = Server(grants)
     try body(s)
     finally s.close()
-
-  protected def awaited[A](what: String)(body: => Option[A]): A =
-    val end    = System.currentTimeMillis() + 20000
-    var result = body
-    while result.isEmpty && System.currentTimeMillis() < end do
-      Thread.sleep(20)
-      result = body
-    result.getOrElse(fail(s"Timed out: ${what}"))
 
   override def before: Unit =
     RemoteAccess.setProcessPolicy(

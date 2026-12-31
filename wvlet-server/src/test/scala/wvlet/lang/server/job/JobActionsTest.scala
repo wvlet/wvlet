@@ -24,6 +24,7 @@ import wvlet.lang.api.v1.job.QueueRequest
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.runner.connector.WvletServerClient
 import wvlet.lang.runner.connector.WvletStatementClient
+import wvlet.lang.server.Eventually
 import wvlet.lang.server.WvletServer
 import wvlet.lang.server.WvletServerConfig
 import wvlet.lang.server.WvletServerIdentityTest.*
@@ -33,7 +34,7 @@ import wvlet.uni.http.HttpServer
 import scala.util.Try
 
 /** Cancelling and retrying jobs, and listing queues, over RPC as several users */
-class JobActionsTest extends WvletDITest:
+class JobActionsTest extends WvletDITest with Eventually:
 
   initDesign:
     _.add(
@@ -67,17 +68,9 @@ class JobActionsTest extends WvletDITest:
 
   private def awaitJob(key: String)(cond: JobInfo => Boolean): JobInfo =
     withRpc(key) { rpc =>
-      def find() = rpc
-        .JobApi
-        .listJobs(JobListRequest())
-        .jobs
-        .find(j => j.state.isFinished && cond(j))
-      val deadline = System.currentTimeMillis() + 30000
-      var job      = find()
-      while job.isEmpty && System.currentTimeMillis() < deadline do
-        Thread.sleep(50)
-        job = find()
-      job.getOrElse(fail("The job didn't finish in the job history"))
+      eventuallyFound("the end of the job in the job history") {
+        rpc.JobApi.listJobs(JobListRequest()).jobs.find(j => j.state.isFinished && cond(j))
+      }
     }
 
   test("should run a failed statement again in its own language, as the caller") {

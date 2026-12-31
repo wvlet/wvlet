@@ -15,9 +15,6 @@ package wvlet.lang.runner
 
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
-import wvlet.lang.compiler.CompilationUnit
-
-import scala.util.control.NonFatal
 
 /** Profiles running specs on the in-process wvlet engine (connector type `wvlet`) */
 object WvletEngineProfiles:
@@ -94,71 +91,35 @@ class RunnerSpecWvletEngineNeg
     extends RunnerSpec("spec/engine-neg", engineProfile = Some(WvletEngineProfiles.of()))
     with NegativeSpec
 
-/**
-  * spec/basic on the wvlet engine. The specs of [[RunnerSpecWvletEngineBasic.knownGaps]] must fail
-  * with the error stated there, so that an entry goes away once the engine runs its spec
-  */
+/** spec/basic on the wvlet engine. The list of known gaps must only shrink */
 class RunnerSpecWvletEngineBasic
-    extends RunnerSpec("spec/basic", engineProfile = Some(WvletEngineProfiles.of())):
-  import RunnerSpecWvletEngineBasic.*
-
-  override protected def runSpec(unit: CompilationUnit): QueryResult =
-    knownGaps.get(unit.sourceFile.fileName) match
-      case None =>
-        super.runSpec(unit)
-      case Some(gap) =>
-        val error =
-          try
-            super.runSpec(unit).getError
-          catch
-            case NonFatal(e) =>
-              Some(e)
-        error match
-          case Some(e) if e.getMessage.contains(gap.error) =>
-            ignore(gap.reason)
-          case Some(e) =>
-            fail(s"Expected an error with '${gap.error}', but got: ${e.getMessage}")
-          case None =>
-            fail("This spec runs on the wvlet engine now: remove it from knownGaps")
-
-  test("every known gap names a spec file") {
-    knownGaps.keySet -- specFileNames shouldBe Set.empty
-  }
-
-end RunnerSpecWvletEngineBasic
-
-object RunnerSpecWvletEngineBasic:
-  /**
-    * @param reason
-    *   the missing feature, or why the spec is only for another engine
-    * @param error
-    *   a part of the error that the engine fails with
-    */
-  case class Gap(reason: String, error: String)
-
-  /** Specs that the engine doesn't run. This list must only shrink */
-  val knownGaps: Map[String, Gap] = Map(
-    // Specs of DuckDB's own features
-    "execute.wv" ->
-      Gap(
-        "DuckDB's extensions and inet type",
-        "SQL statements are not supported by the wvlet engine"
+    extends RunnerSpec(
+      "spec/basic",
+      knownGaps = Map(
+        // Specs of DuckDB's own features
+        "execute.wv" ->
+          KnownGap(
+            "DuckDB's extensions and inet type",
+            "SQL statements are not supported by the wvlet engine"
+          ),
+        "from_table_function.wv" ->
+          KnownGap(
+            "DuckDB's list of its functions",
+            "does not support the table function duckdb_functions"
+          ),
+        "save-with-options.wv" ->
+          KnownGap(
+            "DuckDB's parquet_metadata function, which checks the file that the engine wrote",
+            "does not support the table function parquet_metadata"
+          ),
+        "use-connector.wv" ->
+          KnownGap(
+            "Switches to a connector that only the DuckDB profile has",
+            "Connector 'duckdb' is not defined"
+          )
       ),
-    "from_table_function.wv" ->
-      Gap("DuckDB's list of its functions", "does not support the table function duckdb_functions"),
-    "save-with-options.wv" ->
-      Gap(
-        "DuckDB's parquet_metadata function, which checks the file that the engine wrote",
-        "does not support the table function parquet_metadata"
-      ),
-    "use-connector.wv" ->
-      Gap(
-        "Switches to a connector that only the DuckDB profile has",
-        "Connector 'duckdb' is not defined"
-      )
-  )
-
-end RunnerSpecWvletEngineBasic
+      engineProfile = Some(WvletEngineProfiles.of())
+    )
 
 /**
   * The built-in `tpch` and `tpcds` catalogs (`from tpch.tiny.nation`) on the wvlet engine with no

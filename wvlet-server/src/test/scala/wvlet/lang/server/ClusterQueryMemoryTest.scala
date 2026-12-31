@@ -29,22 +29,15 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 /** Large queries that run alone on a cluster worker with a small heap and default settings */
-class ClusterQueryMemoryTest extends UniTest:
+class ClusterQueryMemoryTest extends UniTest with Eventually:
   private val logDir = File("target/cluster-query-memory")
-
-  private def eventually(what: String)(cond: => Boolean): Unit =
-    val deadline = System.currentTimeMillis() + 120_000
-    while !cond && System.currentTimeMillis() < deadline do
-      Thread.sleep(20)
-    if !cond then
-      fail(s"Timed out waiting for ${what}")
 
   private def run(service: QueryService, q: String, language: Option[String] = None): QueryDetail =
     val id =
       service
         .enqueue(QueryRequest(query = q, querySelection = QuerySelection.All, language = language))
         .queryId
-    eventually(q)(service.detail(id).summary.status.isFinished)
+    eventually(q, seconds = 120)(service.detail(id).summary.status.isFinished)
     service.detail(id)
 
   test("should fail a query over the default limit before a worker's heap runs out") {

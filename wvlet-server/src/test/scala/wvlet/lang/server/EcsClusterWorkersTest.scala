@@ -50,19 +50,12 @@ import scala.util.Try
   * A server whose cluster workers are containers of [[FakeEcs]]. Each container is a real worker
   * process, with what ECS and the task definition give it
   */
-class EcsClusterWorkersTest extends UniTest:
+class EcsClusterWorkersTest extends UniTest with Eventually:
   private val token    = "ecs-cluster-token"
   private val logDir   = File("target/ecs-cluster-workers")
   private val lineitem = File("spec/tpch/data/lineitem.parquet").getAbsolutePath
   private val query    =
     s"from '${lineitem}' group by l_returnflag agg l_quantity.sum as q order by l_returnflag"
-
-  private def eventually(what: String, seconds: Int = 60)(cond: => Boolean): Unit =
-    val deadline = System.currentTimeMillis() + seconds * 1000L
-    while !cond && System.currentTimeMillis() < deadline do
-      Thread.sleep(20)
-    if !cond then
-      fail(s"Timed out waiting for ${what}")
 
   /** Runs a process for each container, until it ends or ECS stops it */
   private class Containers(ecs: FakeEcs) extends AutoCloseable:

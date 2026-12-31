@@ -61,8 +61,8 @@ class CsvTextCastRunTest extends UniTest with IncrementalBuildSupport:
     val dir   = files("c.csv" -> "code,zip\nUS,007\n")
     val group = "from 'c.csv' where zip::string = '007' group by"
     Seq("", "duckdb")
-      // The Node.js reader of DuckDB can't decode lists
-      .filter(t => t.isEmpty || (DuckDB.canExecute && !isScalaJS))
+      // The readers of DuckDB on Node.js and Native can't decode lists
+      .filter(t => t.isEmpty || (DuckDB.canExecute && isScalaJVM))
       .foreach { target =>
         val args = Seq("-t", target).filter(_ => target.nonEmpty)
         Seq(s"${group} code", s"${group} zip::string", s"${group} code agg _ as items").foreach {
