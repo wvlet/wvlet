@@ -474,18 +474,6 @@ class BatchExecutor(
       cancelDeadline = Some(System.currentTimeMillis() + config.cancelGraceMillis)
       // The work of these runs already, so it must be stopped as well
       pending.dequeueAll(r => resumable.contains(r.itemId)).foreach(submitItem)
-      // Cancel queued items
-      while pending.nonEmpty do
-        val item = pending.dequeue()
-        despiteErrors(item)(
-          settle(
-            item.copy(
-              state = ItemState.Cancelled.stateName,
-              finishedAtMillis = Some(System.currentTimeMillis())
-            )
-          )
-        )
-
       // Cancel running items. Conditional store updates keep fields other writers (e.g. a task
       // queue recording the claiming worker) intact
       runningItems
@@ -511,6 +499,19 @@ class BatchExecutor(
                 ()
           )
         }
+
+      // Cancel queued items, after the running ones, which would work on while the store is slow
+      while pending.nonEmpty do
+        val item = pending.dequeue()
+        despiteErrors(item)(
+          settle(
+            item.copy(
+              state = ItemState.Cancelled.stateName,
+              finishedAtMillis = Some(System.currentTimeMillis())
+            )
+          )
+        )
+
     end handleCancellation
 
     // The other items are still to be cancelled
