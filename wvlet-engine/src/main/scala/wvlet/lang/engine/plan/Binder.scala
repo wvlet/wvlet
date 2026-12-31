@@ -2213,10 +2213,11 @@ class Binder(
     * operand that only one of the bounds rounds to FLOAT
     */
   private def between(e: Expression, lo: Expression, hi: Expression, negate: Boolean): VExpr =
-    val l                                   = comparedWith(lo, e)
-    val h                                   = comparedWith(hi, e)
-    val v                                   = comparedWith(e, lo)
-    val vh                                  = comparedWith(e, hi)
+    val l                                   = comparedWith(bind(lo), lo, e)
+    val h                                   = comparedWith(bind(hi), hi, e)
+    val once                                = bind(e)
+    val v                                   = comparedWith(once, e, lo)
+    val vh                                  = comparedWith(once, e, hi)
     def typeOf(bound: VExpr): Option[PType] =
       if v.ptype == PType.Null || bound.ptype == PType.Null then
         None
@@ -2234,13 +2235,12 @@ class Binder(
 
   private def compare(op: CmpOp, left: Expression, right: Expression): VExpr = compareBound(
     op,
-    comparedWith(left, right),
-    comparedWith(right, left)
+    comparedWith(bind(left), left, right),
+    comparedWith(bind(right), right, left)
   )
 
-  /** `e` for a comparison with `other`: DuckDB casts an exact number to FLOAT beside a FLOAT */
-  private def comparedWith(e: Expression, other: Expression): VExpr =
-    val v = bind(e)
+  /** `v`, bound of `e`, compared with `other`: DuckDB casts an exact number to FLOAT beside one */
+  private def comparedWith(v: VExpr, e: Expression, other: Expression): VExpr =
     if isFloat32(other) && !isFloat32(e) && v.ptype.isNumeric && v.ptype != PType.Float64 then
       float32(v)
     else
