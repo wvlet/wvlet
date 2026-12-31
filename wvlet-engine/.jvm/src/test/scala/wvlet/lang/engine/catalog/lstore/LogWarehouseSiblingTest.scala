@@ -65,4 +65,26 @@ class LogWarehouseSiblingTest extends UniTest:
     valuesOf(blockTables(w)("a")) shouldBe Seq(3L)
   }
 
+  test("should finish schema and snapshot statements of an imported database another one changed") {
+    val root =
+      s"target/engine-lstore-sibling/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
+    val log                         = LogWarehouse.openOrCreate(root)
+    val w                           = new LogWarehouse(root, log, alias = Some("db"))
+    val other                       = new LogWarehouse(root, log)
+    var n                           = 0
+    def behind[A](command: => A): A =
+      n += 1
+      other.replace(s"t${n}", schema, row(n))
+      command
+    behind(w.createSnapshot("month_close"))
+    behind(w.createSchema("a"))
+    behind(w.renameSchema("a", "b"))
+    w.hasSchema("b") shouldBe true
+    behind(w.dropSchema("b"))
+    w.hasSchema("b") shouldBe false
+    w.catalog.latest.snapshot("month_close").isDefined shouldBe true
+    w.refresh()
+    w.tables.map(_.name) shouldBe (1 to 4).map(i => s"db.main.t${i}")
+  }
+
 end LogWarehouseSiblingTest
