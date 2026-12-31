@@ -1370,7 +1370,7 @@ class ClusterCoordinator(
       val open = run.exists(_.tasks(attempt.stage)(attempt.task).committed < 0)
       (run.isDefined, open, open && run.exists(_.writesFiles(attempt.stage)))
     }
-    val winner: Option[(Int, IndexedSeq[BucketStats], Map[Int, KeyStats])] =
+    def stored: Option[(Int, IndexedSeq[BucketStats], Map[Int, KeyStats])] =
       if !durable then
         None
       else
@@ -1387,7 +1387,28 @@ class ClusterCoordinator(
             Some((w, index.stats, winnerKeys))
           case _ =>
             None
-    val written = winner.filter(_ => writes).map((w, _, _) => filesOf(attempt.producer, w))
+    val (winner, written) =
+      try
+        val w = stored
+        (w, w.filter(_ => writes).map((n, _, _) => filesOf(attempt.producer, n)))
+      catch
+        case NonFatal(e) =>
+          // The task runs again, and finds the marker if this attempt committed
+          lock.synchronized {
+            workers.get(worker).filter(!_.gone).foreach(_.contacted())
+            runs
+              .find(_.id == attempt.query)
+              .filter(!_.isDone)
+              .foreach { run =>
+                run
+                  .tasks(attempt.stage)(attempt.task)
+                  .attemptOf(attempt.attempt)
+                  .foreach(_.reports(used))
+                run.taskFailed(attempt, e, TaskFailure.LostInput, None, elsewhere = false)
+              }
+            lock.notifyAll()
+          }
+          return
     lock.synchronized {
       workers.get(worker).filter(!_.gone).foreach(_.contacted())
       runs
@@ -1510,6 +1531,7 @@ class ClusterCoordinator(
             if !endsHere(run) then
               w.commit.leave()
           }
+        forget(run)
         throw e
     run
 
@@ -1540,23 +1562,24 @@ class ClusterCoordinator(
 
   // Whether nobody else can go on with the run
   private def finish(run: QueryRun): Boolean =
-    lock.synchronized {
-      if options.taskTimings && run.resultWasRead then
-        timings = Some(run.timings(liveStates.map(_.slots).sum))
-      if !run.isDone then
-        run.fail(StatusCode.QUERY_CANCELLED.newException(s"Query ${run.id} ended"), retry = false)
-      run
-        .tasks
-        .foreach(_.foreach(ts => Option(ts.current).foreach(_.end(ClusterTaskStatus.STOPPED))))
-      runs -= run
-      workers.values.foreach(_.forgetLeases(run.id))
-      queue.filterInPlace(_.run ne run)
-      ended += run.id
-      while ended.size > ClusterCoordinator.EndedQueriesKept do
-        ended -= ended.head
-      lock.notifyAll()
-    }
+    forget(run)
     endsHere(run)
+
+  // The run gets no more workers, and they drop what they hold of it
+  private def forget(run: QueryRun): Unit = lock.synchronized {
+    if options.taskTimings && run.resultWasRead then
+      timings = Some(run.timings(liveStates.map(_.slots).sum))
+    if !run.isDone then
+      run.fail(StatusCode.QUERY_CANCELLED.newException(s"Query ${run.id} ended"), retry = false)
+    run.tasks.foreach(_.foreach(ts => Option(ts.current).foreach(_.end(ClusterTaskStatus.STOPPED))))
+    runs -= run
+    workers.values.foreach(_.forgetLeases(run.id))
+    queue.filterInPlace(_.run ne run)
+    ended += run.id
+    while ended.size > ClusterCoordinator.EndedQueriesKept do
+      ended -= ended.head
+    lock.notifyAll()
+  }
 
   private def endsHere(run: QueryRun): Boolean = run
     .ending
@@ -2843,7 +2866,7 @@ class ClusterCoordinator(
         !byStage && stages.stages(attempt.stage).inputs.nonEmpty && consumersLeased(attempt.stage)
       // A task that fails on a second worker too is at fault itself
       val moves = elsewhere && ts.failedOn.isEmpty
-      if durable && current.isEmpty then
+      if current.isEmpty then
         // Another attempt took its place, or the task committed
         ()
       else if durable && (moves || cause == TaskFailure.LostInput) &&
@@ -2867,8 +2890,9 @@ class ClusterCoordinator(
 
     def fail(e: Throwable, retry: Boolean): Unit = lock.synchronized {
       if failure == null then
-        failure = e
+        // First, as `check` reads both without the lock
         this.retry = retry
+        failure = e
         queue.filterInPlace(_.run ne this)
         lock.notifyAll()
     }

@@ -738,7 +738,12 @@ class ClusterWorker(
       case e: Throwable if rt.stopped || !alive =>
         debug(s"Task ${a} stopped: ${e}")
       case e: Throwable =>
-        report(rt)(coordinator.fail(info.id, a, e, TaskFailure.of(e)))
+        try
+          report(rt)(coordinator.fail(info.id, a, e, TaskFailure.of(e)))
+        catch
+          // Not thrown on: a waiting task of another query may run this one
+          case _: TaskStopped =>
+            ()
         // Its query may go on with another attempt, which this one's readers have to find
         if durable then
           dropAttempt(a)
