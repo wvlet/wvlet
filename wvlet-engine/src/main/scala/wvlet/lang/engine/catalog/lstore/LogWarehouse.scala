@@ -3191,7 +3191,6 @@ class LogWarehouse(
     val c       = catalog
     val view    = c.at(version.getOrElse(c.head))
     val (id, _) = require(view, key)
-    checkExportable(view, id, key)
     IcebergExport.write(c, root, id, version.map(_ => view.seq))
 
   /** The schemas of the latest version, `main` first, with the names of their tables */
@@ -3214,21 +3213,12 @@ class LogWarehouse(
     val c       = catalog
     val view    = c.latest
     val (id, _) = require(view, key)
-    checkExportable(view, id, key)
+    // `serve` gives the metadata it has when only delete files were added since
+    IcebergExport.checkNoDeletes(view, id, key)
     IcebergExport.serve(c, root, id, view.seq, key)
 
   /** The data files of this database, by the write that made them */
   def writePrefixes: WritePrefixes = WritePrefixes(root, catalog.database)
-
-  // An export can't hold delete files
-  private def checkExportable(view: CatalogView, id: LogId, key: String): Unit =
-    if view.deleteFiles(id).nonEmpty then
-      throw StatusCode
-        .NOT_IMPLEMENTED
-        .newException(
-          s"${key} has delete files at version ${view.seq}, which an Iceberg export can't hold " +
-            "yet: compact it with rewrite_files first"
-        )
 
   /**
     * Removes the Iceberg export in the folder of table `key`'s name on this branch; false when it

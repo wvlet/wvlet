@@ -205,6 +205,11 @@ class LogDeleteFilesTest extends UniTest:
       StatusCode.NOT_IMPLEMENTED
     // A refresh of the following export stays at its version
     w.refreshIcebergExport("t") shouldBe Nil
+    // The version that an export reads is newer than the one its caller checked, when the deletes
+    // commit in between
+    val id = w.catalog.latest.tableId("t").get
+    intercept[WvletLangException](IcebergExport.write(w.catalog, w.root, id, into = Some("t")))
+      .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
   }
 
   // The rows of table `t` in versions after `from`, from the rows at `from` and the changes
