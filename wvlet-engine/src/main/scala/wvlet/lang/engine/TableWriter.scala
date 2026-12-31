@@ -1563,7 +1563,7 @@ class TableWriter private (
       numbered
         .zip(starts)
         .map((b, start) =>
-          Batch(b.columns :+ Vec.fromValues(PType.Int64, (0 until b.size).map(start + _)), b.size)
+          Batch(b.columns :+ LongVec(PType.Int64, Array.tabulate(b.size)(start + _), null), b.size)
         )
     )
     val matches = Project(
@@ -1571,7 +1571,7 @@ class TableWriter private (
       List(SingleColumn(NameExpr.EmptyName, UnquotedIdentifier(pos, NoSpan), NoSpan)),
       NoSpan
     )
-    val deleted = mutable.HashSet.empty[Long]
+    val deleted = mutable.TreeSet.empty[Long]
     engine
       .withCatalog(catalog.overlay(PartName, all))
       .execute(matches)
@@ -1581,14 +1581,15 @@ class TableWriter private (
     parts
       .zip(batches)
       .flatMap { (part, bs) =>
-        var touched = false
-        val kept    = bs.map { b =>
+        val masks = bs.map { b =>
           val start = startOf.next()
-          val keep  = Array.tabulate(b.size)(i => !deleted.contains(start + i))
-          touched ||= keep.contains(false)
-          b.filter(keep)
+          val keep  = Array.fill(b.size)(true)
+          deleted.range(start, start + b.size).foreach(p => keep((p - start).toInt) = false)
+          keep
         }
-        Option.when(touched)(part.filePath -> kept)
+        Option.when(masks.exists(_.contains(false)))(
+          part.filePath -> bs.zip(masks).map(_.filter(_))
+        )
       }
 
   end filesWithoutMatches
