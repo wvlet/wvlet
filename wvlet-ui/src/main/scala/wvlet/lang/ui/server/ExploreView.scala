@@ -92,6 +92,7 @@ class Notebook(conn: ServerConnection):
     .rpc
     .FrontendApi
     .getQueryDetail(QueryDetailRequest(queryId))
+    .filter(conn.isSameCaller)
     .map { d =>
       val from = d.summary.sessionId.map(s => s" by ${s}").getOrElse("")
       add(CellKind.Query, d.query, s"from query ${queryId}${from}")
@@ -152,6 +153,33 @@ class Notebook(conn: ServerConnection):
         }
         .run()
 
+  /** Forget the runs of the cells and their results, keeping the text */
+  def clearRuns(): Unit = cells
+    .get
+    .foreach { c =>
+      stopPolling(c)
+      c.runSeq += 1
+      c.run := None
+    }
+
+  /**
+    * Take over the cells that another tab saved, so that this tab's next [[save]] doesn't drop
+    * them. A cell with the same text keeps its result
+    */
+  def readOtherTab(e: dom.StorageEvent): Unit =
+    if e.key == StorageKey && e.newValue != null then
+      var kept = cells.get
+      cells :=
+        parse(e.newValue).map { (kind, text, origin) =>
+          kept.find(c => c.kind == kind && c.text.get == text && c.origin == origin) match
+            case Some(c) =>
+              kept = kept.filterNot(_.id == c.id)
+              c
+            case None =>
+              newCell(kind, text, origin)
+        }
+      kept.foreach(stopPolling)
+
   private def stopPolling(c: NotebookCell): Unit =
     c.poll.foreach(js.timers.clearInterval)
     c.poll = None
@@ -178,25 +206,27 @@ object Notebook:
     (CellKind.Query, "show tables\n")
   )
 
+  private def parse(json: String): Seq[(CellKind, String, String)] = Try {
+    js.JSON
+      .parse(json)
+      .asInstanceOf[js.Array[js.Dynamic]]
+      .toSeq
+      .map { d =>
+        val kind = Try(CellKind.valueOf(d.kind.asInstanceOf[String])).getOrElse(CellKind.Text)
+        (
+          kind,
+          d.text.asInstanceOf[js.UndefOr[String]].getOrElse(""),
+          d.origin.asInstanceOf[js.UndefOr[String]].getOrElse("")
+        )
+      }
+  }.getOrElse(Nil)
+
   private def load(): Seq[NotebookCell] =
-    val saved: Seq[(CellKind, String, String)] = Try {
-      Option(dom.window.localStorage.getItem(StorageKey))
-        .toSeq
-        .flatMap { s =>
-          js.JSON
-            .parse(s)
-            .asInstanceOf[js.Array[js.Dynamic]]
-            .toSeq
-            .map { d =>
-              val kind = Try(CellKind.valueOf(d.kind.asInstanceOf[String])).getOrElse(CellKind.Text)
-              (
-                kind,
-                d.text.asInstanceOf[js.UndefOr[String]].getOrElse(""),
-                d.origin.asInstanceOf[js.UndefOr[String]].getOrElse("")
-              )
-            }
-        }
-    }.getOrElse(Nil)
+    val saved = Try(Option(dom.window.localStorage.getItem(StorageKey)))
+      .toOption
+      .flatten
+      .toSeq
+      .flatMap(parse)
     val source =
       if saved.isEmpty then
         starter.map((k, t) => (k, t, ""))

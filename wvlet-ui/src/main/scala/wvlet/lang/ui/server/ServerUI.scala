@@ -27,6 +27,7 @@ import wvlet.uni.ui.ColorScheme
 import wvlet.uni.ui.Input
 import wvlet.uni.ui.Tooltip
 
+import scala.scalajs.js
 import scala.util.Try
 
 /**
@@ -39,15 +40,19 @@ class ServerUI(conn: ServerConnection) extends Polling:
   private val tokenInput = Rx.variable("")
 
   private val live                      = LiveData(conn)
-  private val state                     = ConsoleState(conn)
+  private[server] val state             = ConsoleState(conn)
   private val editor                    = EditorState(state)
-  private val notebook                  = Notebook(conn)
+  private[server] val notebook          = Notebook(conn)
   private val actions                   = UiActions(live, state, notebook)
   private val access                    = AccessState(conn)
   private val useTokenInstead           = Rx.variable(false)
   private val theme: RxVar[ColorScheme] = Rx.variable(ServerUI.savedTheme)
   private var themeBinding              = Cancelable.empty
   private var sessionWatch              = Cancelable.empty
+  // The session whose replies the states above hold
+  private var caller = conn.session.get
+
+  private val onStorage: js.Function1[dom.StorageEvent, Unit] = e => notebook.readOtherTab(e)
 
   override protected def refresh(): Unit = live.refresh(full =
     Page.current.get match
@@ -60,12 +65,25 @@ class ServerUI(conn: ServerConnection) extends Polling:
   override def onMount(node: Any): Unit =
     themeBinding = ColorScheme.bind(theme)
     conn.start()
-    sessionWatch = conn.session.subscribe(_ => live.findMonitor())
+    sessionWatch = conn
+      .session
+      .subscribe { s =>
+        if s != caller then
+          caller = s
+          live.clear()
+          state.clear()
+          editor.clearRun()
+          notebook.clearRuns()
+          access.clearForNewCaller()
+        live.findMonitor()
+      }
+    dom.window.addEventListener("storage", onStorage)
     super.onMount(node)
 
   override def beforeUnmount: Unit =
     themeBinding.cancel
     sessionWatch.cancel
+    dom.window.removeEventListener("storage", onStorage)
     super.beforeUnmount
 
   private def selected(target: Page, current: Page): Boolean =

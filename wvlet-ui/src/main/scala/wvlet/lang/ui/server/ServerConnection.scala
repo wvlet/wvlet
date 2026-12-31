@@ -63,6 +63,14 @@ class ServerConnection:
   /** Counts token changes, so views re-read what the new caller may see */
   val session: RxVar[Int] = Rx.variable(0)
 
+  /**
+    * A filter for the replies of a call made now: false once another caller has signed in, who may
+    * not see them
+    */
+  def isSameCaller: Any => Boolean =
+    val caller = session.get
+    _ => session.get == caller
+
   /** An error of the last sign-in attempt */
   val signInError: RxVar[Option[String]] = Rx.variable(None)
 

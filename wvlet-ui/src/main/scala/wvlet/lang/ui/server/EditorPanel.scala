@@ -73,6 +73,7 @@ class EditorState(val state: ConsoleState):
     .rpc
     .FrontendApi
     .getQueryDetail(QueryDetailRequest(id))
+    .filter(state.conn.isSameCaller)
     .map { d =>
       if !hasEdits ||
         dom.window.confirm(s"Replace the editor text with ${id}? Your edits will be lost.")
@@ -153,6 +154,12 @@ class EditorState(val state: ConsoleState):
       .run()
     check()
     poll = Some(js.timers.setInterval(EditorState.PollMillis.toDouble)(check()))
+
+  /** Forget the last run and its result, keeping the text */
+  def clearRun(): Unit =
+    stopPolling()
+    runSeq += 1
+    run := None
 
   private def stopPolling(): Unit =
     poll.foreach(js.timers.clearInterval)
