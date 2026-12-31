@@ -250,9 +250,13 @@ class ApiTokensTest extends UniTest:
     val failing = FailingStore()
     val tokens  = f.open(failing)
     tokens.authenticateAny("alice-jwt").await
-    f.provider.signIns = Map("alice-jwt" -> f.alice.copy(groups = Set.empty))
+    val (token, _) = tokens.create(f.alice, Credential.SignIn, "ci", 1.day, None, None)
+    val less       = f.alice.copy(groups = Set.empty)
+    f.provider.signIns = Map("alice-jwt" -> less)
     failing.isFull = true
     tokens.authenticateAny("alice-jwt").await
+    // Lost rights count at once, stored or not
+    tokens.authenticateAny(token).await shouldBe less
     failing.isFull = false
     failing.data.users.map(_.groups) shouldBe Seq(Seq("eng"))
     f.now += 1.minute.toMillis

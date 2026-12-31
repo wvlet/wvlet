@@ -112,8 +112,9 @@ class WvletServerPoolTest extends UniTest:
           )
           .newSession
       session.start
-      session.build[HttpServer]
       stopServer = () => session.shutdown
+      // Another process may have taken the port meanwhile
+      session.build[HttpServer].localPort shouldBe port
 
     def stop(): Unit =
       stopServer()

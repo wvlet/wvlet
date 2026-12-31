@@ -39,6 +39,17 @@ class JobAdmissionTest extends UniTest:
       .usage
       .get(batch / JobAdmission.flowQueue(flow))
 
+  /** Wait until a queue has these stages, running and waiting */
+  private def awaitStages(
+      admission: JobAdmission,
+      queue: QueuePath,
+      expected: Option[(Int, Int)]
+  ): Unit =
+    val deadline = System.currentTimeMillis() + 10000
+    while admission.stageUsage.get(queue) != expected && System.currentTimeMillis() < deadline do
+      Thread.sleep(5)
+    admission.stageUsage.get(queue) shouldBe expected
+
   test("should run only as many runs of a flow as it allows, beside the queue's other jobs") {
     val e = Env()
     e.submit("daily-1", Some("sales.daily" -> 1))
@@ -69,13 +80,7 @@ class JobAdmissionTest extends UniTest:
       slot.close()
     )
     waiter.start()
-    def awaitUsage(expected: Option[(Int, Int)]): Unit =
-      val deadline = System.currentTimeMillis() + 10000
-      while e.admission.stageUsage.get(batch) != expected && System.currentTimeMillis() < deadline
-      do
-        Thread.sleep(5)
-      e.admission.stageUsage.get(batch) shouldBe expected
-    awaitUsage(Some((3, 1)))
+    awaitStages(e.admission, batch, Some((3, 1)))
     entered.getCount shouldBe 1L
     // Closing twice frees one slot
     held.head.close()
@@ -93,7 +98,7 @@ class JobAdmissionTest extends UniTest:
           ()
     )
     interrupted.start()
-    awaitUsage(Some((3, 1)))
+    awaitStages(e.admission, batch, Some((3, 1)))
     interrupted.interrupt()
     interrupted.join()
     (again +: held.tail).foreach(_.close())
@@ -272,8 +277,7 @@ class JobAdmissionTest extends UniTest:
     // A stage that names a connector counts on its engine: local-1 runs, so this one waits
     val waiter = Thread(() => admission.acquireStage(QueuePath.default, Some("duckdb")).close())
     waiter.start()
-    waiter.join(200)
-    waiter.isAlive shouldBe true
+    awaitStages(admission, QueuePath.default, Some((0, 1)))
     admission.finish("local-1")
     waiter.join(10000)
     waiter.isAlive shouldBe false
@@ -313,8 +317,7 @@ class JobAdmissionTest extends UniTest:
     lacks = Map(JobResource.WorkerMemory -> "workers are full")
     val stage = Thread(() => admission.acquireStage(batch, jobId = Some("run")).close())
     stage.start()
-    stage.join(200)
-    stage.isAlive shouldBe true
+    awaitStages(admission, batch, Some((0, 1)))
     admission.waitingReason("run") shouldBe Some("a stage waits: workers are full")
     admission.waitingReasons(_ => true)(batch) shouldBe "a stage waits: workers are full"
     admission.finish("c1")
@@ -363,6 +366,47 @@ class JobAdmissionTest extends UniTest:
     e.admission.close()
     e.admission.finish("c")
     e.started.toList shouldBe List("a", "c")
+  }
+
+  test("should give a freed engine to a waiting stage before a job, also once closed") {
+    val trino     = JobEngine.Remote("trino")
+    val admission = JobAdmission(
+      QueueLimits(Some(10)),
+      QueueConfig.parse("""{"engines": {"trino": {"maxRunning": 1}}}"""),
+      stageEngine = (_, _) => trino
+    )
+    val started            = mutable.ListBuffer.empty[String]
+    def submit(id: String) =
+      admission.submit(id, QueuePath.default, id, engine = trino)(() => started += id)
+      admission.ready(id)
+    def waitingStage(): (Thread, CountDownLatch) =
+      val end    = CountDownLatch(1)
+      val thread = Thread { () =>
+        val slot = admission.acquireStage(QueuePath.default)
+        end.await(30, TimeUnit.SECONDS)
+        slot.close()
+      }
+      thread.start()
+      thread -> end
+
+    submit("a")
+    submit("b")
+    val (first, endFirst) = waitingStage()
+    awaitStages(admission, QueuePath.default, Some((0, 1)))
+    admission.finish("a")
+    awaitStages(admission, QueuePath.default, Some((1, 0)))
+    started.toList shouldBe List("a")
+
+    // The runs that go on after a close need their stages
+    val (second, endSecond) = waitingStage()
+    awaitStages(admission, QueuePath.default, Some((1, 1)))
+    admission.close()
+    endFirst.countDown()
+    first.join(10000)
+    awaitStages(admission, QueuePath.default, Some((1, 0)))
+    endSecond.countDown()
+    second.join(10000)
+    started.toList shouldBe List("a")
   }
 
   test("should let a running query move to another engine only below that engine's limit") {

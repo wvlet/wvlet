@@ -18,6 +18,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.frontend.FileApi.FileRequest
 import wvlet.lang.api.v1.frontend.FrontendApi.{QueryCancelRequest, QueryInfoRequest}
 import wvlet.lang.api.v1.frontend.FrontendRPC
+import wvlet.lang.api.v1.task.TaskApi.PollRequest
 import wvlet.lang.api.v1.query.{QueryDetailRequest, QueryListRequest, QueryRequest, QueryStatus}
 import wvlet.lang.runner.connector.WvletServerClient
 import wvlet.lang.server.auth.ApiKeyAuthenticator
@@ -90,6 +91,16 @@ class WvletServerIdentityTest extends WvletDITest:
         .getMessage shouldContain "not found"
     }
     awaitStatus(carolKey, id) shouldBe QueryStatus.FINISHED
+
+    // Runs for minutes unless it is cancelled
+    val long = submit(
+      aliceKey,
+      """from unnest(range(0, 200000)) as a(i)
+        |join unnest(range(0, 200000)) as b(j) on i % 1000 < j % 999
+        |agg _.count as n""".stripMargin
+    )
+    withRpc(Some(carolKey))(_.FrontendApi.cancelQuery(QueryCancelRequest(long)))
+    awaitStatus(aliceKey, long) shouldBe QueryStatus.CANCELED
   }
 
   test("keep the admin principal's queries from a user named admin") {
@@ -139,13 +150,18 @@ class WvletServerIdentityTest extends WvletDITest:
       .mkString shouldContain "Only server admins"
   }
 
-  test("keep server files, flows, and workers to server admins, and list only granted projects") {
+  test("keep server files and workers to server admins, and list only granted projects") {
+    val poll = PollRequest(List("no-queue"), "worker1")
     withRpc(Some(aliceKey)) { rpc =>
       intercept[Exception](rpc.FileApi.listFiles(FileRequest("."))).getMessage shouldContain
         "server admins"
+      intercept[Exception](rpc.TaskApi.poll(poll)).getMessage shouldContain "server admins"
       rpc.ProjectApi.listProjects shouldBe Nil
     }
-    withRpc(Some(rootKey))(_.FileApi.listFiles(FileRequest(".")))
+    withRpc(Some(rootKey)) { rpc =>
+      rpc.FileApi.listFiles(FileRequest("."))
+      rpc.TaskApi.poll(poll).hasTask shouldBe false
+    }
   }
 
   test("answer probes without a token, and metrics to signed-in callers only") {

@@ -179,7 +179,7 @@ class StatementHandlerTest extends UniTest:
   test("should report a failed query with its status code") {
     val r = submit("from table_that_does_not_exist")
     r.statusCode shouldBe 400
-    r.header(P.ErrorCodeHeader).isDefined shouldBe true
+    r.header(P.ErrorCodeHeader) shouldBe Some("TABLE_NOT_FOUND")
     r.contentAsString.get shouldContain "table_that_does_not_exist"
   }
 
@@ -202,6 +202,24 @@ class StatementHandlerTest extends UniTest:
     val r = fetch(id, slug, 1)
     r.statusCode shouldBe 400
     r.header(P.ErrorCodeHeader) shouldBe Some("QUERY_CANCELLED")
+  }
+
+  test("should cancel a running query when its client cancels it or closes its result") {
+    // Runs for minutes unless it is cancelled
+    val slow =
+      """from unnest(range(0, 200000)) as a(i)
+        |join unnest(range(0, 200000)) as b(j) on i % 1000 < j % 999
+        |agg _.count as n""".stripMargin
+    for path <- Seq(P.cancelPath, P.closePath) do
+      val (id, slug) = idAndSlug(
+        post(P.BasePath, requestCodec.toJson(StatementRequest(slow, waitMillis = Some(10L))))
+      )
+      engineService.statusOf(id).isFinished shouldBe false
+      post(path(id, slug)).statusCode shouldBe 204
+      val deadline = System.currentTimeMillis() + 30000
+      while !engineService.statusOf(id).isFinished && System.currentTimeMillis() < deadline do
+        Thread.sleep(10)
+      engineService.statusOf(id) shouldBe QueryStatus.CANCELED
   }
 
   test("should refuse other methods and requests without an identity") {
@@ -250,9 +268,10 @@ class StatementHandlerTest extends UniTest:
           )
       )
       val (id, slug) = idAndSlug(first)
-      ask(Request.post(P.batchPath(id, slug, 1))).statusCode shouldBe 200
-      // The sweeper runs every 500 ms
-      Thread.sleep(2000)
+      val result     = service.nativeResult(id, slug, alice).get
+      val deadline   = System.currentTimeMillis() + 30000
+      while !result.isDropped && System.currentTimeMillis() < deadline do
+        Thread.sleep(10)
       ask(Request.post(P.batchPath(id, slug, 1))).statusCode shouldBe 410
     finally
       service.close()

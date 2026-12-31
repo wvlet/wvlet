@@ -74,6 +74,8 @@ class StagePoolsTest extends UniTest:
     case Dies
     // It starts, and goes on when the test says so
     case Waits
+    // It takes 6 seconds until it starts
+    case StartsLate
 
   private object Env:
     // More than the stages that a run executes at once on the server
@@ -145,6 +147,14 @@ class StagePoolsTest extends UniTest:
 
       override def stop(attempt: TaskAttempt, hasReported: Boolean): Unit = ()
 
+    private def stageOf(leased: LeasedTask): FlowStageTask =
+      val json = leased.task.command.stripPrefix("wvlet flow stage '").stripSuffix("'")
+      FlowStageFile.fromJson(json).read()
+
+    private def fateOf(task: FlowStageTask): Fate = Option(fates.get(task.stage))
+      .flatMap(_.headOption)
+      .getOrElse(Fate.Runs)
+
     // As `runner.py` does
     private def serve(launch: QuerierLaunch, dead: ConcurrentHashMap[TaskAttempt, String]): Unit =
       val a       = launch.attempt
@@ -153,14 +163,17 @@ class StagePoolsTest extends UniTest:
         .tasks
         .fetch(querier, TaskFetchRequest("small", a))
         .task
+        .tapEach { leased =>
+          if fateOf(stageOf(leased)) == Fate.StartsLate then
+            Thread.sleep(6000)
+        }
         .filter(_ => server.tasks.started(querier, "small", a, Some(s"${launch.id}.1")))
         .foreach { leased =>
-          val json = leased.task.command.stripPrefix("wvlet flow stage '").stripSuffix("'")
-          val task = FlowStageFile.fromJson(json).read()
+          val task = stageOf(leased)
           launched.add(task.stage)
           received.add(task)
           most.accumulateAndGet(running.incrementAndGet(), _ max _)
-          val fate = Option(fates.get(task.stage)).flatMap(_.headOption).getOrElse(Fate.Runs)
+          val fate = fateOf(task)
           fates.computeIfPresent(task.stage, (_, f) => f.drop(1))
           if fate == Fate.Dies then
             running.decrementAndGet()
@@ -372,10 +385,12 @@ class StagePoolsTest extends UniTest:
       e.await("the querier")(e.launched.size == 1)
       e.restart()
       // The lease of the stopped run ends
-      e.runs.refreshLease(id, e.runs.get(id).get.owner, System.currentTimeMillis() - 1)
-      val job = e.server.flows.resumeRun(e.runs.get(id).get, alice)
-      e.await("the resumed run")(e.server.store.get(job.jobId).exists(_.state == JobState.RUNNING))
-      Thread.sleep(300)
+      val stopped = e.runs.get(id).get.owner
+      e.runs.refreshLease(id, stopped, System.currentTimeMillis() - 1)
+      e.server.flows.resumeRun(e.runs.get(id).get, alice)
+      e.await("the resumed run to reach its stage")(
+        e.runs.get(id).exists(r => r.owner != stopped && r.stages.exists(_.state == "running"))
+      )
       e.goOn.countDown()
       val r = e.awaitRun(id)
       states(r) shouldBe Seq("a success")
@@ -409,6 +424,10 @@ class StagePoolsTest extends UniTest:
       val id = e.start()
       e.awaitRun(id).stages.head.error.get shouldContain "longer than the limit of 1 second"
       e.await("the cancel")(e.tasksOf(id).forall(_.cancelRequestedAt.isDefined))
+    }
+    withEnv(one, maxStatementTime = Some(5.seconds)) { e =>
+      e.fates.put("a", List(Fate.StartsLate))
+      states(e.awaitRun(e.start())) shouldBe Seq("a success")
     }
   }
 
