@@ -1590,17 +1590,6 @@ class Binder(
         bindStruct(s)
       case m: MapValue =>
         bindMap(m)
-      case x: Extract if x.interval == IntervalField.Epoch =>
-        bind(
-          FunctionApply(
-            UnquotedIdentifier("epoch", x.span),
-            List(FunctionArg(None, x.expr, isDistinct = false, orderBy = Nil, x.expr.span)),
-            None,
-            None,
-            None,
-            x.span
-          )
-        )
       case x: Extract =>
         bindExtract(x)
       case _: CurrentDate =>
@@ -2060,13 +2049,33 @@ class Binder(
     ScalarFunctions.typedMap(ks, vs)
 
   private def bindExtract(x: Extract): VExpr =
-    val child = bind(x.expr)
-    RowFns(s"extract_${x.interval.name}", Seq(child), PType.Int64)(
-      "extract",
-      x.interval.name,
-      child.ptype,
-      x.interval == IntervalField.Year
+    def call(function: String): VExpr = bind(
+      FunctionApply(
+        UnquotedIdentifier(function, x.span),
+        List(FunctionArg(None, x.expr, isDistinct = false, orderBy = Nil, x.expr.span)),
+        None,
+        None,
+        None,
+        x.span
+      )
     )
+    x.interval match
+      case IntervalField.Epoch =>
+        call("epoch")
+      case IntervalField.DayOfYear =>
+        call("dayofyear")
+      case IntervalField.YearOfWeek =>
+        call("isoyear")
+      case field @ (IntervalField.TimezoneHour | IntervalField.TimezoneMinute) =>
+        error(s"Unsupported extract field in the engine: ${field.name}", x)
+      case field =>
+        val child = bind(x.expr)
+        RowFns(s"extract_${field.name}", Seq(child), PType.Int64)(
+          "extract",
+          field.name,
+          child.ptype,
+          field == IntervalField.Year
+        )
 
   /** A call of a user-defined scalar function, with its arguments cast to the parameter types */
   private def bindUserFunction(u: UserFunctionCall): VExpr =
