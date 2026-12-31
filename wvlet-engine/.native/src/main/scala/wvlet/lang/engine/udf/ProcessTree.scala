@@ -15,4 +15,9 @@ package wvlet.lang.engine.udf
 
 /** Stops a process. Scala Native can't list a process's children, so only the script stops */
 private[engine] object ProcessTree:
+  /**
+    * Runs `command` with a shell. No process may stand between them, since `kill` wouldn't reach it
+    */
+  def shell(command: String): ProcessBuilder = ProcessBuilder("sh", "-c", command)
+
   def kill(p: Process): Unit = p.destroyForcibly()
