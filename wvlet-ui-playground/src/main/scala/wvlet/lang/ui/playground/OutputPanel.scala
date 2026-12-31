@@ -26,8 +26,6 @@ import wvlet.uni.ui.TabList
 import org.scalajs.dom
 import wvlet.lang.engine.plan.Optimization
 
-import scala.scalajs.js
-
 /**
   * The panels beside the editor, any number of them open and stacked: the translation of the query
   * (Wvlet to SQL in a chosen dialect, or SQL to Wvlet), its logical plan, the engine's physical
@@ -63,16 +61,9 @@ class OutputPanel(state: PlaygroundState) extends RxElement:
     .withVariant(ButtonVariant.Ghost)
     .withSize(ButtonSize.Small)
     .withLabel("Copy to clipboard")
-    .onClick(() => js.Dynamic.global.navigator.clipboard.writeText(text))
+    .onClick(() => state.copy(text))
 
-  override def onMount(node: Any): Unit =
-    // Keep the last successful translation while the query has errors
-    state
-      .output
-      .run { out =>
-        if !out.hasError || translated(out).nonEmpty then
-          translationText := translated(out)
-      }
+  override def onMount(node: Any): Unit = state.followOutput(translationText, "")(translated)
 
   private def titleOf(t: OutputTab): Rx[String] = state
     .mode
@@ -224,15 +215,16 @@ class OutputPanel(state: PlaygroundState) extends RxElement:
     "Columns"
   )
 
-  private def enginePlanText: String =
-    val out = state.output.get
-    state.engineStage.get match
+  private def planOf(out: RunOutput, stage: EngineStage): String =
+    stage match
       case EngineStage.Optimized =>
         out.runtimePlan
       case EngineStage.Bound =>
         out.boundPlan
       case EngineStage.Operators =>
         out.physicalPlan
+
+  private def enginePlanText: String = planOf(state.output.get, state.engineStage.get)
 
   // The engine's planning stages, the rules that fired, and switches for its optimizations
   private def enginePanel: RxElement =
@@ -246,16 +238,7 @@ class OutputPanel(state: PlaygroundState) extends RxElement:
       div(cls -> "pg-engine-stages", stages),
       div(cls -> "pg-plan__caption", state.engineStage.map(_.description)),
       PlanView(
-        Rx.join(state.output, state.engineStage)
-          .map { (out, stage) =>
-            stage match
-              case EngineStage.Optimized =>
-                out.runtimePlan
-              case EngineStage.Bound =>
-                out.boundPlan
-              case EngineStage.Operators =>
-                out.physicalPlan
-          },
+        Rx.join(state.output, state.engineStage).map(planOf),
         "No engine plan: fix the query errors first.",
         showOutputs = state.showPlanColumns
       ),

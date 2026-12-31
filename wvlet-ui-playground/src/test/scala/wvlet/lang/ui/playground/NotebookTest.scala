@@ -49,6 +49,30 @@ class NotebookTest extends UniTest:
     NotebookText.parse(l.text) shouldBe cells
   }
 
+  test("should keep a text line that looks like a marker in its cell") {
+    val cells = Seq(CellSource(Markdown, "a\n%% b\n%% [markdown]"), CellSource(Code, "from nation"))
+    val text  = NotebookText.render(cells).text
+    val read  = NotebookText.parse(text)
+    read shouldBe
+      Seq(CellSource(Markdown, "a\n %% b\n %% [markdown]"), CellSource(Code, "from nation"))
+    NotebookText.render(read).text shouldBe text
+  }
+
+  test("should quote only the copied values that would break the rows") {
+    val columns = List("s", "t").map(ResultColumn(_, "string"))
+    ResultPanel.toTsv(
+      ResultTable(
+        columns,
+        IndexedSeq(
+          IndexedSeq(Some("a\tb"), Some("5\" pipe")),
+          IndexedSeq(Some("x\ny"), None),
+          IndexedSeq(Some("\"q\" z"), Some("plain"))
+        ),
+        3
+      )
+    ) shouldBe "s\tt\n\"a\tb\"\t5\" pipe\n\"x\ny\"\t\n\"\"\"q\"\" z\"\tplain"
+  }
+
   test("should keep a commented query cell a query cell through its text") {
     val cells = Seq(CellSource(Code, "-- my note\nfrom nation"))
     NotebookText.parse(NotebookText.render(cells).text) shouldBe cells

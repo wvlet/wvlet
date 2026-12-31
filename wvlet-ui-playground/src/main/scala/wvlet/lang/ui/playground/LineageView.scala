@@ -114,22 +114,12 @@ class LineageView(state: PlaygroundState) extends RxElement:
   private var subscription: Option[Cancelable] = None
 
   override def onMount(node: Any): Unit =
-    subscription = Some(
-      state
-        .output
-        .run { out =>
-          if !out.hasError || out.lineage.nonEmpty then
-            lineage := out.lineage
-        }
-    )
+    subscription = Some(state.followOutput(lineage, ModelLineage())(_.lineage))
 
   // The panel makes a new view each time the tab opens: release the old one's subscription
   override def beforeUnmount: Unit =
     subscription.foreach(_.cancel)
     subscription = None
-
-  extension (l: ModelLineage)
-    private def nonEmpty: Boolean = !l.isEmpty
 
   override def render: RxElement = div(
     cls -> "pg-plan pg-lineage",

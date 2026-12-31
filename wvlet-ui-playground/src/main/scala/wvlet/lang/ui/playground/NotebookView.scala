@@ -102,7 +102,6 @@ end NotebookView
 /** A query cell: the editor, its run count, and the result of its last run */
 class CodeCellView(state: PlaygroundState, c: Cell) extends RxElement:
   private val results = ResultPanel(
-    state,
     // The value of an example stays in view on a phone, under its long generated column name
     maxColumnWidth =
       if c.example.isDefined then
@@ -237,7 +236,7 @@ class CodeCellView(state: PlaygroundState, c: Cell) extends RxElement:
           cls       -> "pg-cell__link",
           titleAttr -> "Copy the rows as tab-separated text",
           onclick   -> { () =>
-            js.Dynamic.global.navigator.clipboard.writeText(ResultPanel.toTsv(r))
+            state.copy(ResultPanel.toTsv(r))
           },
           "Copy"
         )

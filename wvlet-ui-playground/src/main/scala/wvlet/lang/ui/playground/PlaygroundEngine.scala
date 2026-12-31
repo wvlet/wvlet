@@ -96,8 +96,6 @@ case class RunOutput(
     result: Option[ResultTable] = None,
     error: Option[String] = None,
     elapsedMillis: Double = 0,
-    // Planning and running on the engine only, without compilation
-    executionMillis: Double = 0,
     statement: String = "",
     // The 1-origin line of the statement that ran
     statementLine: Option[Int] = None,
@@ -330,11 +328,9 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
                 physicalPlan = stages.physical.explain()
               )
             finally stages.close()
-          var execStart = System.nanoTime()
-          val res       =
+          val res =
             try
               plan()
-              execStart = System.nanoTime()
               Right(target.execute(rel))
             catch
               // Planning throws this as it is, and execution as the error below
@@ -342,8 +338,7 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
                 Left(NumberOutOfRange(e))
               case NonFatal(e) =>
                 Left(e)
-          val execMillis = (System.nanoTime() - execStart) / 1e6
-          val runMillis  = elapsed
+          val runMillis = elapsed
           // Checks run after the timed run, and reuse its result for tests of the same query
           out = out.copy(checks =
             checksOf(unit, target, rowLimit, res.toOption.map(rel -> _).toMap, firstLine)
@@ -359,11 +354,7 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
             case Left(e) =>
               throw e
             case Right(r) =>
-              out.copy(
-                result = Some(toTable(r, rowLimit)),
-                elapsedMillis = runMillis,
-                executionMillis = execMillis
-              )
+              out.copy(result = Some(toTable(r, rowLimit)), elapsedMillis = runMillis)
       end match
     catch
       // A compile error, or a column the engine can't bind, is a mistake in the query

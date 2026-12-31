@@ -38,10 +38,11 @@ let sentBytes = 0
 const server = http
   .createServer((request, response) => {
     const url = decodeURIComponent(new URL(request.url, 'http://localhost').pathname)
-    const file = url.startsWith('/tpch/')
-      ? path.join(tpch, url.slice('/tpch/'.length))
-      : path.join(dist, url === '/' ? 'index.html' : url)
-    if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+    const [folder, name] = url.startsWith('/tpch/')
+      ? [tpch, url.slice('/tpch/'.length)]
+      : [dist, url === '/' ? 'index.html' : url]
+    const file = path.join(folder, name)
+    if (!file.startsWith(path.join(folder, path.sep)) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
       response.writeHead(404).end()
       return
     }
@@ -55,8 +56,8 @@ const server = http
     sentBytes += body.length
     response.writeHead(200, { ...headers, 'content-length': body.length }).end(body)
   })
-  .listen(0)
-const base = `http://localhost:${server.address().port}/`
+  .listen(0, '127.0.0.1')
+const base = `http://127.0.0.1:${server.address().port}/`
 
 const queries = {
   'generated TPC-H lineitem':

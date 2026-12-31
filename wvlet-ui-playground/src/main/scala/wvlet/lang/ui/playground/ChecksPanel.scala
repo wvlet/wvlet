@@ -22,7 +22,7 @@ import wvlet.uni.dom.all.{*, given}
   * block's line is a button that selects it in the editor.
   */
 class DebugPanel(state: PlaygroundState) extends RxElement:
-  private val rows = ResultPanel(state)
+  private val rows = ResultPanel()
 
   private def entry(d: Check.Debug): RxElement = div(
     cls          -> "pg-run-check pg-run-check--debug",
@@ -89,12 +89,14 @@ object ChecksPanel:
       f"${n}%,d rows"
 
   /** A button that selects a 1-origin line in the editor */
-  def lineButton(state: PlaygroundState, n: Int): RxElement = button(
+  def lineButton(state: PlaygroundState, n: Int): RxElement = lineButton(n, state.revealLine)
+
+  def lineButton(n: Int, onClick: Int => Unit): RxElement = button(
     tpe       -> "button",
     cls       -> "pg-plan-line",
     titleAttr -> s"Select line ${n} in the editor",
     onclick   -> { () =>
-      state.revealLine(n)
+      onClick(n)
     },
     s"line ${n}"
   )

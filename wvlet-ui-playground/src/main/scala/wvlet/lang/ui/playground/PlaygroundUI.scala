@@ -42,6 +42,9 @@ import wvlet.uni.ui.TabList
 import wvlet.uni.ui.Toaster
 
 import scala.scalajs.js
+import scala.scalajs.concurrent.JSExecutionContext
+import scala.util.Failure
+import scala.util.Success
 
 object PlaygroundUI extends LogSupport:
   def main(args: Array[String]): Unit =
@@ -231,8 +234,16 @@ class PlaygroundUI(state: PlaygroundState) extends RxElement:
         .withVariant(ButtonVariant.Ghost)
         .withLabel("Copy a link to this notebook")
         .onClick { () =>
-          js.Dynamic.global.navigator.clipboard.writeText(state.shareUrl)
-          toasts.success("Link copied")
+          val url = state.shareUrl
+          Clipboard
+            .writeText(url)
+            .onComplete {
+              case Success(_) =>
+                toasts.success("Link copied")
+              case Failure(_) =>
+                // The link is the reader's only copy of the notebook
+                toasts.error(s"The browser didn't copy the link: ${url}")
+            }(using JSExecutionContext.queue)
         },
       a(
         cls    -> "pg-link",
