@@ -66,6 +66,17 @@ class LogSubscriptionsTest extends UniTest:
     e.statusCode shouldBe code
     e
 
+  test("should list what a subscription follows by the names that statements take") {
+    val (_, c, t, u) = setup()
+    committed(c.commit(Seq(CreateSchema("s"), CreateWorkspace("docs", Map.empty))))
+    committed(c.commit(Seq(RenameTable(u, "u", c.latest.schemaRows.headOption.map(_._1)))))
+    val docs = c.latest.workspaces.toSeq.head._1
+    LogSubscriptions.create(c, "etl", Seq(t, u, docs))
+    LogSystemTables.subscriptionRows(c).map(_(1)) shouldBe Seq("t, s.u, docs")
+    committed(c.commit(Seq(DropTable(t))))
+    LogSystemTables.subscriptionRows(c).map(_(1)) shouldBe Seq(s"${t}, s.u, docs")
+  }
+
   test("should create, advance, drop, and create a subscription again") {
     val (storage, c, t, _) = setup()
     val s                  = LogSubscriptions.create(c, "etl", Seq(t))

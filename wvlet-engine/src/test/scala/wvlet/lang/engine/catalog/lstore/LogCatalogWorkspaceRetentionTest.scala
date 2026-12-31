@@ -295,15 +295,19 @@ class LogCatalogWorkspaceRetentionTest extends UniTest:
   }
 
   test("should show no restorable_until for a dropped table kept forever") {
-    val storage = MemoryLogStorage()
-    val c       = LogCatalog.create(storage)
-    commit(c, "t0", Seq(CreateTable("t", Seq(ColumnDef("id", "long")))))
-    val t = c.latest.tableId("t").get
-    commit(c, "t1", Seq(SetProperties(t, Map(RetentionPolicy.DaysProperty -> "inf"))))
-    commit(c, "t2", Seq(DropTable(t)))
-    val rows = LogSystemTables.droppedRows(c, c.head)
-    rows.size shouldBe 1
-    rows.head.last shouldBe null
+    Seq(RetentionPolicy.DaysProperty -> "inf", RetentionPolicy.VersionsProperty -> "2").foreach {
+      property =>
+        val c = LogCatalog.create(MemoryLogStorage())
+        commit(c, "t0", Seq(CreateTable("t", Seq(ColumnDef("id", "long")))))
+        val t = c.latest.tableId("t").get
+        commit(c, "t1", Seq(SetProperties(t, Map(property))))
+        commit(c, "t2", Seq(DropTable(t)))
+        // Years later, the table is still there to restore
+        c.expire(Some(RetentionPolicy(0, 1)), now = System.currentTimeMillis() + 3000 * day)
+        val rows = LogSystemTables.droppedRows(c, c.head)
+        rows.size shouldBe 1
+        rows.head.last shouldBe null
+    }
   }
 
 end LogCatalogWorkspaceRetentionTest

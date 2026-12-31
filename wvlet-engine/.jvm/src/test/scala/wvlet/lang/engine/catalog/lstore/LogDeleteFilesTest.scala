@@ -22,6 +22,7 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.DataFileWriter
+import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.ScanSplits
@@ -100,6 +101,24 @@ class LogDeleteFilesTest extends UniTest:
     w.upsertByKey("t", schema, Seq("id"), keys(1), rows((1, 12), (4, 40)))
     w.refresh()
     scanned(w.table("t")) shouldBe Seq((1L, 12L), (2L, 20L), (4L, 40L))
+  }
+
+  test("give no row count while delete files may hide rows") {
+    val w                             = upserted()
+    def counts(t: MemTable, col: Int) =
+      t.scan(ScanSpec()).flatMap(b => (0 until b.size).map(b.column(col).get(_))).toSeq
+    def versions = counts(w.versionsTable("t", "v"), 3)
+    def tables   = counts(w.systemTable("tables", w.catalog.head, "s").get, 7)
+    versions shouldBe Seq(null, 3L)
+    tables shouldBe Seq(null)
+    w.rewriteFiles("t")
+    w.refresh()
+    versions shouldBe Seq(2L, null, 3L)
+    tables shouldBe Seq(2L)
+    // No row of a file has the key that this upsert writes
+    w.upsertByKey("t", schema, Seq("id"), keys(9), rows((9, 90)))
+    w.refresh()
+    versions.head shouldBe 3L
   }
 
   test("give the same rows with lstore_delete_pruning off") {
