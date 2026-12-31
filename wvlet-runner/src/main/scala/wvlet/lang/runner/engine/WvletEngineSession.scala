@@ -2008,14 +2008,6 @@ class WvletEngineSession private (
 
   private def checkAlias(alias: String): Unit =
     val name = alias.toLowerCase
-    if readsSchemasOnly then
-      schemaDatabase(name, create = false).foreach { w =>
-        w.tables.foreach(t => engine.catalog.drop(t.name))
-        lock.synchronized {
-          schemaDatabases.remove(name)
-          replacedSchemas += name
-        }
-      }
     if name == catalogName.toLowerCase || name == "system" || name == "tpch" || name == "tpcds" then
       throw StatusCode
         .INVALID_ARGUMENT
@@ -2042,8 +2034,14 @@ class WvletEngineSession private (
         .newException(
           s"${alias} can't be a database alias: it names a catalog of the profile. ${anotherAlias}"
         )
-    if name == schemaName.toLowerCase || hasSchema(name) ||
-      engine.catalog.tableNames.exists(_.toLowerCase.startsWith(s"${name}."))
+    val replaced = replaceableSchema(name).toSeq.flatMap(_.tables).map(_.name.toLowerCase).toSet
+    if name == schemaName.toLowerCase ||
+      (hasSchema(name) && replaceableSchema(name).isEmpty) ||
+      engine
+        .catalog
+        .tableNames
+        .map(_.toLowerCase)
+        .exists(t => t.startsWith(s"${name}.") && !replaced(t))
     then
       throw StatusCode
         .INVALID_ARGUMENT
@@ -2054,6 +2052,21 @@ class WvletEngineSession private (
 
   end checkAlias
 
+  // The database of a schema that is only read here, which gives its name to an attached database
+  private def replaceableSchema(name: String): Option[LogWarehouse] =
+    if readsSchemasOnly then
+      schemaDatabase(name, create = false)
+    else
+      None
+
+  private def replaceSchema(name: String): Unit = replaceableSchema(name).foreach { w =>
+    w.tables.foreach(t => engine.catalog.drop(t.name))
+    lock.synchronized {
+      schemaDatabases.remove(name)
+      replacedSchemas += name
+    }
+  }
+
   private def attachAt(root: String, alias: String, catalog: LogCatalog): Unit =
     checkAlias(alias)
     installAt(root, alias, catalog)
@@ -2061,6 +2074,7 @@ class WvletEngineSession private (
   private def installAt(root: String, alias: String, catalog: LogCatalog): Unit =
     val name   = alias.toLowerCase
     val shared = lock.synchronized(openCatalogs.getOrElseUpdate(catalog.id, catalog))
+    replaceSchema(name)
     install(
       name,
       new LogWarehouse(
@@ -2752,6 +2766,7 @@ class WvletEngineSession private (
           )
       }
     checkAlias(alias)
+    replaceSchema(alias.toLowerCase)
     lock.synchronized(memoryDatabases += alias.toLowerCase)
     addCompileSchema(s"${alias.toLowerCase}.main")
 

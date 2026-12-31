@@ -14,10 +14,10 @@
 package wvlet.lang.runner
 
 import wvlet.lang.api.StatusCode
-import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.Warehouse
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.runner.engine.WvletEngineSession
 
 import java.nio.file.Files
 import java.nio.file.Path
@@ -55,6 +55,35 @@ class LogSchemaWarehouseTest extends WarehouseCases("lstoreSchemas"):
       run(w, "drop schema marts")
     }
     e.statusCode shouldBe StatusCode.SCHEMA_NOT_FOUND
+  }
+
+  test("replace a schema that is only read once a database takes its name, not before") {
+    val w = newWarehouse()
+    run(w, "from [[1]] as t(id)\nsave to marts.k")
+    val other = s"${newWarehouse()}/other"
+    val props = Map("lstoreSchemasReadOnly" -> true)
+    val read  = "from marts.k\ntest _.rows should be [[1]]"
+
+    val session = WvletEngineSession(profileOf(w, props).defaultEngine, ".")
+    session.canBeDatabaseAlias("marts") shouldBe true
+    session.rowCount("marts.k") shouldBe Some(1L)
+
+    inSession(w, props) { query =>
+      query(s"create database '${other}' as o")
+      query("from [[2]] as t(id)\nsave to o.main.k")
+      // The folder holds a database already
+      intercept[WvletLangException](query(s"create database '${other}' as marts"))
+      query(read)
+      query(s"import database '${other}' as marts")
+      query("from marts.main.k\ntest _.rows should be [[2]]")
+      intercept[WvletLangException](query(read))
+    }
+    inSession(w, props) { query =>
+      query("import database ':memory:' as marts")
+      intercept[WvletLangException](query(read))
+    }
+    // The schema's own database stays as it was
+    run(w, read)
   }
 
   test("keep a schema that holds a workspace, unless it is dropped with cascade") {
