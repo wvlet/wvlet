@@ -14,7 +14,6 @@ import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
-import java.util.concurrent.TimeUnit
 
 class ServerFilesTest extends UniTest:
 
@@ -401,12 +400,8 @@ class ServerFilesTest extends UniTest:
 
   private def outputOf(env: Env, home: Path, args: String*): String =
     val server = start(env, home, args*)
-    try
-      if !server.process.waitFor(60, TimeUnit.SECONDS) then
-        fail(s"The command didn't end:\n${server.output}")
-      server.output
-    finally
-      server.process.destroyForcibly()
+    server.awaitExit()
+    server.output
 
   test("stop when WVLET_HOME names a folder that doesn't exist") {
     val env = Env()

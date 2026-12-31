@@ -70,8 +70,9 @@ class MonitorApiTest extends WvletDITest:
     if info.status != QueryStatus.FINISHED then
       throw IllegalStateException(s"${info.errors.map(_.message).mkString(", ")}: ${statement}")
 
-  private val now           = System.currentTimeMillis()
-  private val lastHour      = MonitorRequest(now - 3_600_000L)
+  // Read once the server runs, since the latest load is that of the last minute
+  private lazy val now      = System.currentTimeMillis()
+  private lazy val lastHour = MonitorRequest(now - 3_600_000L)
   private def ago(s: Int)   = now - s * 1000L
   private lazy val recorded = withRpc(rootKey)(rpc => rows.foreach(run(rpc, _)))
 
@@ -164,7 +165,12 @@ class MonitorApiTest extends WvletDITest:
     val m = withRpc(rootKey)(_.MonitorApi.getMachines(MonitorRequest(0L)))
     (m.nowMillis - m.sinceMillis) shouldBe MonitorApi.MaxWindowMillis
     // The two latest samples share a point, unless a new one starts between them
-    m.points.size shouldBe Seq(9000, 20, 5).map(ago(_) / m.pointMillis).distinct.size
+    m.points.map(p => p.at -> p.cpuPercent.get) shouldBe
+      Seq(9000 -> 90.0, 20 -> 10.0, 5 -> 30.0)
+        .groupMap((s, _) => ago(s) / m.pointMillis * m.pointMillis)(_._2)
+        .toSeq
+        .sortBy(_._1)
+        .map((at, loads) => at -> loads.sum / loads.size)
     m.points.last.at + m.pointMillis > ago(5) shouldBe true
     m.tasks.size shouldBe 4
   }
@@ -254,6 +260,41 @@ class MonitorApiTest extends WvletDITest:
       audited > 0 shouldBe true
       withRpc(aliceKey)(_.MonitorApi.getMachines(lastHour))
       (queries, reads) shouldBe (before, audited)
+    }
+  }
+
+  // The last test, since the others would see its tasks
+  test("should keep the newest of too many tasks, and the end of a long log") {
+    recorded
+    withRpc(rootKey) { rpc =>
+      run(
+        rpc,
+        s"""append to monitor.tasks on id {
+           |  from unnest(range(0, 2001)) as t(i)
+           |  select concat('many/', i::string) as id, 'm3' as host, 'ended' as state,
+           |    ${ago(50)} - i as ended_at
+           |}""".stripMargin
+      )
+      val m     = rpc.MonitorApi.getMachines(lastHour)
+      val ended = m.tasks.filter(_.state == "ended").map(_.id)
+      (ended.size, m.truncated) shouldBe (2000, true)
+      ended.contains("many/0") shouldBe true
+      ended.contains("many/2000") shouldBe false
+
+      run(
+        rpc,
+        append("ci_logs", "job_id", "job_id, state, parts, truncated")("[40, 'stored', 2, false]")
+      )
+      run(
+        rpc,
+        s"""append to monitor.ci_log_parts on job_id, part {
+           |  from [[40, 0, 'a'], [40, 1, 'z']] as t(job_id, part, c)
+           |  select job_id, part, repeat(c, ${MonitorApi.MaxLogChars / 2 + 1}) as text
+           |}""".stripMargin
+      )
+      val log = rpc.MonitorApi.getLog(MonitorLogRequest(jobId = Some(40L)))
+      (log.text.length, log.truncated) shouldBe (MonitorApi.MaxLogChars, true)
+      log.text.count(_ == 'z') shouldBe MonitorApi.MaxLogChars / 2 + 1
     }
   }
 

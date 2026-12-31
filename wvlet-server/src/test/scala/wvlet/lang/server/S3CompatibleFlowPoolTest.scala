@@ -21,6 +21,7 @@ import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.lstore.LogDatabases
+import wvlet.lang.engine.distributed.WorkerLauncher
 import wvlet.lang.runner.FlowStageFile
 import wvlet.lang.runner.FlowStageTask
 import wvlet.lang.runner.connector.WvletServerClient
@@ -33,7 +34,6 @@ import wvlet.uni.util.ULID
 
 import java.io.File
 import java.net.ServerSocket
-import java.net.URLClassLoader
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.Path
@@ -55,18 +55,6 @@ class S3CompatibleFlowPoolTest extends UniTest:
       .map(_.resolve("scripts/runner/runner.py"))
       .find(Files.exists(_))
       .get
-
-  // sbt loads test classes through a URLClassLoader, so java.class.path alone misses them
-  private def testClassPath: String =
-    val urls =
-      Iterator
-        .iterate(getClass.getClassLoader)(_.getParent)
-        .takeWhile(_ != null)
-        .collect { case u: URLClassLoader =>
-          u.getURLs.toSeq.map(url => Path.of(url.toURI).toString)
-        }
-        .flatten
-    (urls.toSeq :+ sys.props("java.class.path")).mkString(File.pathSeparator)
 
   private def await(what: String)(isDone: => Boolean): Unit =
     val until = System.nanoTime() + 120 * 1000000000L
@@ -144,7 +132,7 @@ class S3CompatibleFlowPoolTest extends UniTest:
             .flatMap(k => sys.env.get(k).map(v => s"export ${k}='${v}'\n"))
             .mkString
         )
-        write("bin/cp", testClassPath)
+        write("bin/cp", WorkerLauncher.LocalProcess.currentClasspath)
         write(
           "bin/launch.sh",
           s"""cd '${dir}'

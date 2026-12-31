@@ -137,6 +137,8 @@ class StatementHandlerTest extends UniTest:
       val f = fetch(id, slug, i)
       if f.statusCode == 204 then
         count = f.header(P.BatchCountHeader).map(_.toInt)
+      else
+        f.statusCode shouldBe 200
       i += 1
     count.get > 4 shouldBe true
     FileSystem.exists(resultFolder / id) shouldBe true

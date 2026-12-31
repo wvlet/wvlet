@@ -178,12 +178,15 @@ class ScriptRunnerSessionsTest extends UniTest:
     try
       val defaultRunner = shortLived.runnerFor(None)
       val r1            = shortLived.runnerFor(Some("ephemeral"))
-      shortLived.sessionCount shouldBe 2
+      // Only the admin's default session stays, so that those of users don't pile up
+      val alice        = Principal("alice")
+      val aliceDefault = shortLived.runnerFor(None, principal = alice)
       // Let the zero idle timeout elapse, then access again: the ephemeral session is rebuilt
       // while the default session survives
       Thread.sleep(10)
       val r2 = shortLived.runnerFor(Some("ephemeral"))
       (r1 eq r2) shouldBe false
+      (shortLived.runnerFor(None, principal = alice) eq aliceDefault) shouldBe false
       shortLived.runnerFor(None) shouldBeTheSameInstanceAs defaultRunner
     finally
       shortLived.close()

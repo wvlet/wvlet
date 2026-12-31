@@ -1,5 +1,6 @@
 package wvlet.lang.server
 
+import wvlet.lang.access.Principal
 import wvlet.lang.api.v1.project.ProjectApi.*
 import wvlet.lang.engine.expr.Encoding
 import wvlet.uni.test.UniTest
@@ -103,6 +104,7 @@ class ProjectStoreTest extends UniTest:
       "m/target/t.wv",
       "data.csv",
       "a\\b.wv",
+      "a:b.wv",
       ""
     ).foreach { p =>
       intercept[ServiceException](ProjectStore.validatePath(p))
@@ -139,6 +141,75 @@ class ProjectStoreTest extends UniTest:
         DeployChunkRequest(started.deployId, "a.wv", 0, Base64.encodeToString("abcd"))
       )
     ) shouldBe ServiceStatus.INVALID_REQUEST_U1
+  }
+
+  test("refuse a deploy over a limit, and take one at it") {
+    def files(sizes: Int*) =
+      sizes.zipWithIndex.map((n, i) => DeployFile(s"f${i}.wv", n, Encoding.sha256("x" * n))).toList
+    val limits = ProjectStoreLimits()
+      .withMaxFileBytes(10)
+      .withMaxRevisionBytes(15)
+      .withMaxFiles(3)
+      .withMaxOpenDeploys(2)
+    val store = ProjectStore(newDir, limits = limits)
+    def start(name: String, sizes: Int*): DeployStartResponse = store.startDeploy(
+      DeployStartRequest(manifest(name), files(sizes*))
+    )
+    for sizes <- Seq(Seq(11), Seq(10, 6), Seq(1, 1, 1, 1)) do
+      statusOf(start("sales", sizes*)) shouldBe ServiceStatus.INVALID_REQUEST_U1
+    // A refused deploy isn't counted as unfinished
+    val first = start("sales", 10, 5)
+    start("other", 1, 1, 1)
+    statusOf(start("third", 1)) shouldBe ServiceStatus.RESOURCE_EXHAUSTED_R0
+    for (n, i) <- Seq(10, 5).zipWithIndex do
+      store.uploadChunk(
+        DeployChunkRequest(first.deployId, s"f${i}.wv", 0, Base64.encodeToString("x" * n))
+      )
+    store.finishDeploy(DeployFinishRequest(first.deployId)).revision shouldBe 1
+    start("third", 1).project shouldBe "third"
+  }
+
+  test("refuse a chunk over the limit") {
+    val store   = ProjectStore(newDir)
+    val text    = "x" * (MaxChunkBytes + 1)
+    val started = store.startDeploy(
+      DeployStartRequest(
+        manifest("sales"),
+        List(DeployFile("a.wv", text.length, Encoding.sha256(text)))
+      )
+    )
+    def upload(chunk: String) = store.uploadChunk(
+      DeployChunkRequest(started.deployId, "a.wv", 0, Base64.encodeToString(chunk))
+    )
+    statusOf(upload(text)) shouldBe ServiceStatus.INVALID_REQUEST_U1
+    upload(text.drop(1)).received shouldBe MaxChunkBytes.toLong
+  }
+
+  test("drop unfinished deploys when the store opens again") {
+    val dir     = newDir
+    val started = ProjectStore(dir).startDeploy(DeployStartRequest(manifest("sales"), Nil))
+    val staged  = IOPath.of(dir, ".staging").resolve(started.deployId)
+    FileSystem.exists(staged) shouldBe true
+    val reopened = ProjectStore(dir)
+    FileSystem.exists(staged) shouldBe false
+    statusOf(reopened.finishDeploy(DeployFinishRequest(started.deployId))) shouldBe
+      ServiceStatus.NOT_FOUND_U5
+  }
+
+  test("store nothing when the owner of a new project can't be named") {
+    var isAway = true
+    val auth   =
+      new ProjectAuthorizer:
+        override def authorize(access: ProjectAccess): Unit                     = ()
+        override def projectCreated(project: String, by: Principal): () => Unit =
+          if isAway then
+            throw IllegalStateException("the grants are away")
+          () => ()
+    val store = ProjectStore(newDir, auth)
+    intercept[IllegalStateException](deploy(store, manifest("sales"), Map("a.wv" -> "x")))
+    store.listProjects() shouldBe Nil
+    isAway = false
+    deploy(store, manifest("sales"), Map("a.wv" -> "x")).revision shouldBe 1
   }
 
   test("drop deploys left unfinished past their time limit") {

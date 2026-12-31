@@ -21,11 +21,13 @@ import wvlet.lang.compiler.WvletProject
 import wvlet.lang.compiler.dispatch.EngineEligibility
 import wvlet.lang.engine.catalog.hosted.IcebergRestTables
 import wvlet.lang.engine.catalog.hosted.UnityTables
+import wvlet.lang.engine.distributed.ScalingPolicy
 import wvlet.lang.runner.EngineRouter
 import wvlet.lang.runner.federation.DataBoundary
 import wvlet.lang.server.auth.ApiKeyEntry
 import wvlet.lang.server.auth.ApiKeyFile
 import wvlet.lang.server.job.EcsWorkerConfig
+import wvlet.lang.server.job.JobStoreConfig
 import wvlet.lang.server.job.MachineConfig
 import wvlet.lang.server.job.PoolConfig
 import wvlet.lang.server.job.QueueConfig
@@ -174,7 +176,8 @@ class SettingsReferenceTest extends UniTest:
       (serverSettings, "maxTokenDays", fields.maxTokenDays),
       (serverSettings, "clusterHost", fields.clusterHost),
       (serverSettings, "clusterMode", fields.clusterMode),
-      (serverSettings, "clusterLearning", fields.clusterLearning)
+      (serverSettings, "clusterLearning", fields.clusterLearning),
+      (serverSettings, "maxQueuedQueries", QueryManagerConfig().maxQueuedQueries)
     )
     reportAll(
       expected.collect {
@@ -187,6 +190,24 @@ class SettingsReferenceTest extends UniTest:
           s"${section} doesn't say the default ${value} of ${key}"
       }
     )
+  }
+
+  test("default durations are those of the code") {
+    val code                            = QueryManagerConfig()
+    val value                           = "default: `([^`]+)`".r.unanchored
+    def documented(key: String): String =
+      serverSettings.rowOf(key).map(_.text) match
+        case Some(value(v)) =>
+          v
+        case other =>
+          fail(s"No default of ${key}: ${other}")
+    QueryManagerConfig.parseKillerDelay(documented("lowMemoryKillerDelay")) shouldBe
+      code.lowMemoryKillerDelay
+    QueryManagerConfig.parseRunTime(documented("maxQueryRunTime")) shouldBe code.maxQueryRunTime
+    WvletServerConfig.parseRetention(documented("jobRetention")) shouldBe
+      JobStoreConfig.DefaultRetention
+    WvletServerConfig.parseWorkerIdle(documented("clusterWorkerIdle")).toMillis shouldBe
+      ScalingPolicy(1).idleMillis
   }
 
 end SettingsReferenceTest

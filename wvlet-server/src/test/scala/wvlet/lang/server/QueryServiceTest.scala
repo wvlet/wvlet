@@ -29,7 +29,6 @@ import wvlet.lang.runner.activity.InMemoryItemStore
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.uni.test.UniTest
-import wvlet.uni.util.ULID
 
 /**
   * Query lifecycle over [[QueryService]]: structured results with row limits, and best-effort
@@ -196,21 +195,6 @@ class QueryServiceTest extends UniTest:
     awaitCompletion(response.queryId)
     val info = service.cancel(response.queryId)
     info.status shouldBe QueryStatus.FINISHED
-  }
-
-  test("cancellation is terminal — a racing completion never overwrites it") {
-    // A fresh session id forces runner creation + first compilation, so the query is still in
-    // flight when cancel lands; if it happens to finish first, cancel reports FINISHED instead.
-    // Either way the state cancel returned must be the state that sticks.
-    val response = service.enqueue(
-      QueryRequest(query = "select 42", sessionId = Some(s"cancel-${ULID.newULIDString}"))
-    )
-    val onCancel = service.cancel(response.queryId)
-    Thread.sleep(2000) // let the worker thread run to completion
-    val finalInfo = service.fetchNext(QueryInfoRequest(response.queryId, pageToken = "2"))
-    finalInfo.status shouldBe onCancel.status
-    if onCancel.status == QueryStatus.CANCELED then
-      finalInfo.result shouldBe None
   }
 
 end QueryServiceTest

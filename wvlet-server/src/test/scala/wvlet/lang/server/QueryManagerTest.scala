@@ -196,7 +196,6 @@ class QueryManagerTest extends UniTest:
       eventually(listener.started(first.queryId))
       // A free slot, but the pool is over its capacity
       val second = service.enqueue(QueryRequest(query = "select 2", sessionId = Some("s2")))
-      Thread.sleep(200)
       statusOf(service, second.queryId) shouldBe QueryStatus.QUEUED
       service.stats shouldBe QueryServiceStats(running = 1, queued = 1, finished = 0)
 
@@ -453,8 +452,11 @@ class QueryManagerTest extends UniTest:
         val id = service.enqueue(request).queryId
         listener.release(id)
         eventually(listener.started(id))
-        // Let the statement start
-        Thread.sleep(500)
+        // The statement is planned and goes to the engine
+        eventually {
+          val d = service.detail(id)
+          d.sql.nonEmpty || d.enginePlans.nonEmpty
+        }
         service.cancel(id).status shouldBe QueryStatus.CANCELED
         eventually(service.stats.running == 0, timeoutMillis = 10000)
         (engine, service.stats.running) shouldBe (engine, 0)

@@ -223,11 +223,17 @@ class PoolTasksTest extends UniTest:
       (job.state, job.statusCode) shouldBe (JobState.FAILED, Some("LAUNCH_FAILED"))
       job.error.get shouldBe
         "pool could not start a querier in 3 launches. The last one: no space left"
-      // A start after a success isn't delayed by those failures
       e.launcher.problem = None
       e.pass(10)
-      e.submit()
-      e.launcher.launched.size shouldBe 1
+      val started = e.attempt(e.submit())
+      e.launcher.launched.toSeq shouldBe Seq(started)
+      e.start(started, "q1.1") shouldBe true
+      // After a start, the first failure pauses for one second again
+      e.launcher.problem = Some("no space left")
+      val next = e.submit()
+      e.launcher.problem = None
+      e.pass(2)
+      e.launcher.launched.toSeq shouldBe Seq(started, e.attempt(next))
     }
   }
 

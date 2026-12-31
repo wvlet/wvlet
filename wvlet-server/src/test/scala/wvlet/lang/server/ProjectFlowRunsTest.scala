@@ -64,11 +64,16 @@ class ProjectFlowRunsTest extends UniTest:
        |}
        |""".stripMargin
 
-  private class RecordingAuthorizer extends ProjectAuthorizer:
+  private class RecordingAuthorizer(grants: Option[ProjectAuthorizer]) extends ProjectAuthorizer:
     val asked                                           = mutable.ListBuffer.empty[ProjectAccess]
-    override def authorize(access: ProjectAccess): Unit = synchronized {
-      asked += access
-    }
+    override def authorize(access: ProjectAccess): Unit =
+      synchronized(asked += access)
+      grants.foreach(_.authorize(access))
+
+    // Policy projects get their owner from the authorizer, as on a server
+    override def projectCreated(p: String, by: Principal): () => Unit = grants
+      .map(_.projectCreated(p, by))
+      .getOrElse(() => ())
 
   private case class Env(
       projects: ProjectStore,
@@ -116,21 +121,20 @@ class ProjectFlowRunsTest extends UniTest:
     // A .wv file keeps the work folder's target/ in the temp folder
     Files.writeString(work.resolve("local.wv"), orders + flowFile("local_flow"))
     val workEnv    = WorkEnv(work.toString)
-    val authorizer = RecordingAuthorizer()
-    val projects   = ProjectStore(
-      work.resolve(".wvlet/projects").toString,
+    val authorizer = RecordingAuthorizer(
       if access.isAllowAll then
-        authorizer
+        None
       else
-        // Policy projects get their owner from the authorizer, as on a server
-        new ProjectAuthorizer:
-          private val grants = GrantProjectAuthorizer(
+        Some(
+          GrantProjectAuthorizer(
             access,
             Map("bob" -> Set(Option("acme"))).withDefaultValue(Set.empty)
           )
-          override def authorize(a: ProjectAccess)              = grants.authorize(a)
-          override def projectCreated(p: String, by: Principal) = grants.projectCreated(p, by)
-      ,
+        )
+    )
+    val projects = ProjectStore(
+      work.resolve(".wvlet/projects").toString,
+      authorizer,
       storage = records
     )
     val threads = ThreadManager()
@@ -476,6 +480,8 @@ class ProjectFlowRunsTest extends UniTest:
       access.revoke(on(Privilege.ownership, "carol"))
 
       env.runs.authorizeTrigger("sales", carol)
+      intercept[ServiceException](env.runs.authorizeTrigger("sales", Principal("mallory")))
+        .status shouldBe ServiceStatus.PERMISSION_DENIED_U14
       env.runs.runAsOf("sales", 1) shouldBe carol
       env.runs.compile("sales").principal shouldBe carol
     }

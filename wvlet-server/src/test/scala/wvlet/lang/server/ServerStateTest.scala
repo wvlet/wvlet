@@ -159,7 +159,7 @@ class ServerStateTest extends UniTest:
 
     // The same files run where the server keeps them
     val env2 = Env()
-    env2.start("--quit-immediately").process.waitFor() shouldBe 0
+    env2.start("--quit-immediately").awaitExit() shouldBe 0
     env2.writeState(env2.stateFolder, env2.stateFolder.resolve("jobs/items.db"))
     val server2 = env2.start()
     try
@@ -222,7 +222,7 @@ class ServerStateTest extends UniTest:
     // A file in the place of the folder, which root can't write either
     Files.writeString(env.home.resolve("server-state"), "")
     val server = env.start()
-    server.process.waitFor()
+    server.awaitExit()
     server.output shouldContain "projectsDir of server.jsonc"
   }
 

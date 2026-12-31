@@ -44,6 +44,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import scala.jdk.CollectionConverters.*
+import scala.util.Try
 
 /**
   * A server whose cluster workers are containers of [[FakeEcs]]. Each container is a real worker
@@ -234,12 +235,12 @@ class EcsClusterWorkersTest extends UniTest:
                 errors.add(e.toString)
         }
     }
-    try
-      f(ran)
-    finally
-      isOn.set(false)
-      clients.foreach(_.join(60_000))
+    val result = Try(f(ran))
+    isOn.set(false)
+    clients.foreach(_.join(60_000))
+    // The cause, when `f` waited in vain for queries
     errors.asScala.toSeq shouldBe Nil
+    result.get
     ran.get()
 
   end underLoad
