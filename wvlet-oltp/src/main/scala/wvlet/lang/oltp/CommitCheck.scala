@@ -43,7 +43,3 @@ trait CommitCheck:
     * that from now on
     */
   def forgetFiles(version: Long): Unit = ()
-
-object CommitCheck:
-  /** Accepts every request, so concurrent writers of a key get last-writer-wins */
-  val acceptAll: CommitCheck = (_, _) => None

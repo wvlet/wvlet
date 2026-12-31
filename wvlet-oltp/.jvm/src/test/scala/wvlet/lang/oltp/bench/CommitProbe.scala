@@ -137,7 +137,7 @@ object CommitProbe:
       TimedLog(SegmentCommitLog(dir.resolve("log"), fs = timedFiles(t)), t),
       LsmStore.open(dir.resolve("runs"), BlockCache(BlockCache.defaultStoreBytes))
     )
-    val target   = OltpTarget("oltp-disk", store, false)
+    val target   = OltpTarget("oltp-disk", store)
     val workload = OltpBench.newWorkload(o)
     try
       workload.load(target)

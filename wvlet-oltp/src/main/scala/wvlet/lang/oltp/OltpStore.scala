@@ -84,8 +84,6 @@ class OltpStore(
   private val marker = HistoryMarker(HistoryMarks.random)
 
   private[oltp] val snapshots = SnapshotTracker()
-  private val listeners = java.util.concurrent.CopyOnWriteArrayList[IndexedSeq[TxnRecord] => Unit]()
-  private val publishLock = Object()
   // Put on the queue so the sequencer sees a finished append or a close without waiting for its poll
   private val wakeUp  = Pending(null, CompletableFuture[Long]())
   private val queue   = LinkedBlockingQueue[Pending]()
@@ -469,28 +467,6 @@ class OltpStore(
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(s"Version ${v} is not committed yet (the latest is ${applied})")
-
-  /**
-    * Calls `listener` on the sequencer thread with each group of records committed after the
-    * returned version, in order. The listener must return quickly, since commits wait for it. The
-    * returned version is open as a snapshot; the caller closes it.
-    */
-  private[oltp] def subscribe(listener: IndexedSeq[TxnRecord] => Unit): Long = publishLock
-    .synchronized {
-      listeners.add(listener)
-      // Held open until the subscriber has copied the snapshot and calls closeSnapshot
-      snapshots.open(applied)
-    }
-
-  /**
-    * A replica that follows this store's commits and serves reads locally, from the snapshot at the
-    * current version on
-    */
-  def newReplica(): Replica = Replica(this)
-
-  private[oltp] def unsubscribe(listener: IndexedSeq[TxnRecord] => Unit): Unit = listeners.remove(
-    listener
-  )
 
   /** The number of recent records in memory for client replicas */
   private[oltp] def tailSize: Int = tail.synchronized(tail.size)
@@ -876,21 +852,9 @@ class OltpStore(
         while tail.size > config.tailRecords || tailBytes > maxTail do
           tailBytes -= tail.removeHead().sizeBytes
       }
-    publishLock.synchronized {
-      progress.synchronized {
-        applied = records.last.version
-        progress.notifyAll()
-      }
-      if !listeners.isEmpty then
-        // A replica in this process copies all rows to the heap anyway
-        val withWrites = records.map(r =>
-          largeRuns
-            .get(r.version)
-            .fold(r)(run =>
-              TxnRecord(r.version, run.entries.map(e => Write(e.key, e.value)).toIndexedSeq)
-            )
-        )
-        listeners.forEach(_(withWrites))
+    progress.synchronized {
+      applied = records.last.version
+      progress.notifyAll()
     }
     groupCount.incrementAndGet()
     commitCount.addAndGet(records.size)

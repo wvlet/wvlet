@@ -20,9 +20,7 @@ import scala.collection.mutable
   * by lines `[bStart, bEnd)` of the new side. An empty old range is an insertion before `aStart`,
   * and an empty new range a deletion
   */
-case class Hunk(aStart: Int, aEnd: Int, bStart: Int, bEnd: Int):
-  def isInsertion: Boolean = aStart == aEnd
-  def isDeletion: Boolean  = bStart == bEnd
+case class Hunk(aStart: Int, aEnd: Int, bStart: Int, bEnd: Int)
 
 /**
   * A line differ: the histogram diff of git's `--diff-algorithm=histogram`, which anchors on the
