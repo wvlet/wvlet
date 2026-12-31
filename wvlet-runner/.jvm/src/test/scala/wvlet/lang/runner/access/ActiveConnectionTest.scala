@@ -223,9 +223,15 @@ class ConnectorDatabaseAccessTest extends SeveralConnectors:
         }
         // Read and written only in the user's own catalog
         (active, flow, c, seen.filter(_ != (c -> c))) shouldBe (active, flow, c, Nil)
-        outputs.foreach((_, table) =>
+        outputs.foreach { (_, table) =>
+          val connector =
+            if table.startsWith("w2.") then
+              "w2"
+            else
+              "w1"
+          run(admin, s"use connector ${connector}")
           run(admin, s"drop table ${table.replace("out", id)} if exists")
-        )
+        }
     end for
   }
 
