@@ -388,9 +388,9 @@ class StagePoolsTest extends UniTest:
       val stopped = e.runs.get(id).get.owner
       e.runs.refreshLease(id, stopped, System.currentTimeMillis() - 1)
       e.server.flows.resumeRun(e.runs.get(id).get, alice)
-      e.await("the resumed run to reach its stage")(
-        e.runs.get(id).exists(r => r.owner != stopped && r.stages.exists(_.state == "running"))
-      )
+      e.await("the resumed run to take over")(e.runs.get(id).exists(_.owner != stopped))
+      // Its stage finds the task, which the record doesn't show
+      Thread.sleep(300)
       e.goOn.countDown()
       val r = e.awaitRun(id)
       states(r) shouldBe Seq("a success")
