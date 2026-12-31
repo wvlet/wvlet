@@ -100,7 +100,7 @@ object JDBCCodec extends LogSupport:
 
       override def next(): A =
         if !hasNext then
-          throw NoSuchElementException("No more rows")
+          throw java.util.NoSuchElementException("No more rows")
         val p = MessagePack.newPacker()
         packer(p)
         hasNextElem = None
