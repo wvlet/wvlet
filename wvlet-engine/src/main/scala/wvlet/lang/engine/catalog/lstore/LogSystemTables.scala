@@ -385,9 +385,10 @@ object LogSystemTables:
     * The versions of `view` that changed table `id`, newest first. A version can hold several
     * commits, so its change is read from the table before and after it, not from the commits'
     * kinds. A version below `floor` that no snapshot in `pinned` names has expired: its files may
-    * be gone, so its row count is null and its change is read from the commits' kinds. `changesAt`
-    * gives what a version did to this table ([[LogChangesets.relations]]), None when its batch is
-    * truncated. It is read only for a restore or a rewrite, which the files don't tell
+    * be gone, so its row count is null and its change is read from the commits' kinds. `changesOf`
+    * gives what each of some versions did to this table ([[LogChangesets.relations]]), without
+    * those whose batch is truncated. It is asked only for restores and rewrites, which the files
+    * don't tell
     */
   def versions(
       view: CatalogView,
@@ -395,15 +396,20 @@ object LogSystemTables:
       as: String,
       floor: Long = 0L,
       pinned: Set[Long] = Set.empty,
-      changesAt: Long => Option[Set[String]] = _ => None
+      changesOf: Seq[Long] => Map[Long, Set[String]] = _ => Map.empty
   ): MemTable =
     def readable(seq: Long): Boolean = seq >= floor || pinned.contains(seq)
     val bySeq                        = view.commits.map(_._2).toSeq.groupBy(_.seq)
     val changedAt                    = view.changeSeqs(id)
-    val rows                         = bySeq
-      .keys
-      .filter(changedAt)
-      .toSeq
+    val seqs                         = bySeq.keys.filter(changedAt).toSeq
+    val opsAt = seqs.map(seq => seq -> bySeq(seq).flatMap(_.kind.split(",")).toSet).toMap
+    val asked = seqs.filter(seq => opsAt(seq)("restore_table") || opsAt(seq)("rewrite_files"))
+    val told  =
+      if asked.isEmpty then
+        Map.empty
+      else
+        changesOf(asked.sorted)
+    val rows = seqs
       .sorted(using Ordering[Long].reverse)
       .flatMap { seq =>
         val after = view.past(seq)
@@ -411,11 +417,12 @@ object LogSystemTables:
           .table(id)
           .map { row =>
             val commits = bySeq(seq)
-            val all     = commits.flatMap(_.kind.split(",")).toSet
+            val all     = opsAt(seq)
             // The commits may have done these to other tables
             val ops =
-              if all("restore_table") || all("rewrite_files") then
-                changesAt(seq).fold(all)(own =>
+              told
+                .get(seq)
+                .fold(all)(own =>
                   all -- Seq("restore_table", "rewrite_files", "retire_files", "retire_all") ++
                     Seq(
                       "restore" -> "restore_table",
@@ -428,8 +435,6 @@ object LogSystemTables:
                         op
                     }
                 )
-              else
-                all
             val before = view.past(seq - 1)
             val files  = Option.when(readable(seq))(after.files(id).toSeq)
             val change =

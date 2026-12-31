@@ -1216,20 +1216,33 @@ class LogWarehouse(
             s.seq
         }
         .toSet
-    val first                                         = LogChangesets.firstKept(catalog, view)
-    def changesAt(version: Long): Option[Set[String]] =
-      Option.when(version >= first) {
-        LogChangesets
-          .read(catalog, version - 1, version)
-          .flatMap(LogChangesets.relations(view, _, defaultSchema))
-          .collect {
-            case Seq(relation, _, "table", change) if relation == id.toString =>
-              change.split(",").toSeq
-          }
-          .flatten
-          .toSet
-      }
-    LogSystemTables.versions(view, id, as, catalog.floor.of(id), pinned, changesAt)
+    def changesOf(seqs: Seq[Long]): Map[Long, Set[String]] =
+      val first = LogChangesets.firstKept(catalog, view)
+      catalog
+        .keptBatchesAt(seqs.filter(_ >= first))
+        .map { (seq, batch) =>
+          seq ->
+            batch
+              .transactions
+              .zipWithIndex
+              .flatMap((tx, i) =>
+                LogChangesets.relations(
+                  view,
+                  LogChangesets.Changeset(seq, i, batch, tx),
+                  defaultSchema
+                )
+              )
+              .collect {
+                case Seq(relation, _, "table", change) if relation == id.toString =>
+                  change.split(",").toSeq
+              }
+              .flatten
+              .toSet
+        }
+        .toMap
+    LogSystemTables.versions(view, id, as, catalog.floor.of(id), pinned, changesOf)
+
+  end versionsTable
 
   private def systemRelation(
       c: LogCatalog,
