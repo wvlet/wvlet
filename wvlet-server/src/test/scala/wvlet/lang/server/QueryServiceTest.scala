@@ -108,6 +108,16 @@ class QueryServiceTest extends UniTest:
     result.actualTotalRows shouldBe Some(5)
   }
 
+  test("keep at most 100,000 rows of a query, and tell that there are more") {
+    val query = s"from range(${QueryService.MaxRows + 5}) as t(a)"
+    val info  = awaitCompletion(
+      service.enqueue(QueryRequest(query = query, maxRows = Some(Int.MaxValue))).queryId
+    )
+    val result = info.result.getOrElse(fail("result was not populated"))
+    result.rows.size shouldBe QueryService.MaxRows
+    result.isTruncated shouldBe true
+  }
+
   private val grouped = "from [['a', 1], ['a', 2], ['b', 3]] as t(k, n) group by k order by k"
 
   test("return the rows of each group to an API client") {

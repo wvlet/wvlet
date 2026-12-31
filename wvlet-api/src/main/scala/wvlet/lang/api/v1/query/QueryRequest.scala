@@ -12,7 +12,7 @@ case class QueryRequest(
     schema: Option[String] = None,
     // If true, evaluate test expressions
     isDebugRun: Boolean = true,
-    // Limit the max output rows for debug run
+    // Limit the max output rows for debug run. A server returns at most 100,000 rows
     maxRows: Option[Int] = None,
     // Identifies the client session so `use` statements (active engine, catalog, schema) affect
     // only this session on the server; requests without a session id share a default session
