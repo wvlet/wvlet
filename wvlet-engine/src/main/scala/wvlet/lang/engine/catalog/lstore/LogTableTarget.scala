@@ -126,7 +126,7 @@ class LogTableTarget(
                 .COMMIT_CONFLICT
                 .newException(s"Cannot commit the change of table ${key}: ${reason}")
             )
-          case CommitResult.Unknown(_) =>
+          case CommitResult.Unknown(_, _) =>
             PublishResult.Unknown(s"transaction ${writeId} may not have landed")
       catch
         case e: Throwable if !sent =>

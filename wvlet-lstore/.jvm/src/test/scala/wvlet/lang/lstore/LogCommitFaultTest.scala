@@ -159,7 +159,7 @@ class LogCommitFaultTest extends UniTest:
           seqOf.get(t.txId) shouldBe Some(seq)
         case Conflict(_) =>
           seqOf.get(t.txId) shouldBe None
-        case Unknown(_) =>
+        case Unknown(_, _) =>
           if seqOf.contains(t.txId) then
             unknownLanded += 1
     seqOf.keySet.subsetOf(all.map(_._1.txId).toSet) shouldBe true

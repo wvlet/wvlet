@@ -2263,16 +2263,18 @@ class LogWarehouse(
         seq
       case CommitResult.Conflict(reason) =>
         throw StatusCode.COMMIT_CONFLICT.newException(s"Cannot commit ${what}: ${reason}")
-      case CommitResult.Unknown(txId) =>
+      case CommitResult.Unknown(txId, cause) =>
         throw StatusCode
           .UNEXPECTED_STATE
           .newException(
-            s"The commit of ${what} (transaction ${txId}) may not have landed; " + (
-              if tx.isRequest then
-                "run it again with the same request id"
-              else
-                "read the tables to see whether it did"
-            )
+            s"The commit of ${what} (transaction ${txId}) may not have landed" +
+              cause.fold("")(e => s" (${e.getMessage})") + "; " + (
+                if tx.isRequest then
+                  "run it again with the same request id"
+                else
+                  "read the tables to see whether it did"
+              ),
+            cause.orNull
           )
 
   // The next refresh returns table `key`, whose own commit already moved the pinned version

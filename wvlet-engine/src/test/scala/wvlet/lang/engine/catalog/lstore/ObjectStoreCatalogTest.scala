@@ -174,3 +174,50 @@ class ObjectStoreMaintenanceListingTest extends wvlet.uni.test.UniTest:
   }
 
 end ObjectStoreMaintenanceListingTest
+
+/** A store that refuses one request, such as while credentials are replaced */
+class ObjectStoreRefusedCommitTest extends wvlet.uni.test.UniTest:
+  import CatalogOp.*
+  import wvlet.lang.lstore.CommitResult
+  import wvlet.uni.cloud.storage.StorageException
+
+  private def table(name: String) = Seq(CreateTable(name, Seq(ColumnDef("c0", "long"))))
+
+  private def refusedOnce(): (String, Any) => Unit =
+    var isFirst = true
+    (call, _) =>
+      if call == "putIfAbsent" && isFirst then
+        isFirst = false
+        throw StorageException("AccessDenied", "403 Access Denied", Some(403))
+
+  test("should commit again after the store refused a commit") {
+    val store   = MemoryObjectStore()
+    val c       = LogCatalog.create(ObjectLogStorage(store, "s3://bucket/dbs/db"))
+    val refused = refusedOnce()
+    store.beforeRequest = (call, uri) => refused(call, uri)
+    c.commit(table("a")) shouldMatch { case CommitResult.Unknown(_, Some(e)) =>
+      e.getMessage shouldContain "403"
+    }
+    c.commit(table("b")) shouldMatch { case CommitResult.Committed(_) =>
+    }
+    c.latest.tableId("a") shouldBe None
+    c.latest.tableId("b").isDefined shouldBe true
+  }
+
+  test("should commit once what landed although its answer was a refusal") {
+    val store   = MemoryObjectStore()
+    val storage = ObjectLogStorage(store, "s3://bucket/dbs/db")
+    val c       = LogCatalog.create(storage)
+    val head    = c.head
+    val refused = refusedOnce()
+    store.afterWrite = (call, uri) => refused(call, uri)
+    c.commit(table("a")) shouldMatch { case CommitResult.Unknown(_, Some(_)) =>
+    }
+    c.commit(table("b")) shouldBe CommitResult.Committed(head + 2)
+    for catalog <- Seq(c, LogCatalog.open(storage)) do
+      catalog.head shouldBe head + 2
+      catalog.latest.tableId("a").isDefined shouldBe true
+      catalog.latest.tableId("b").isDefined shouldBe true
+  }
+
+end ObjectStoreRefusedCommitTest

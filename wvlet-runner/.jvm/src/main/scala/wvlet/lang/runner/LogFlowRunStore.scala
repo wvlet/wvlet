@@ -213,7 +213,7 @@ class LogFlowRunStore(
         true
       case CommitResult.Conflict(_) =>
         false
-      case CommitResult.Unknown(_) =>
+      case CommitResult.Unknown(_, _) =>
         // A committer that met an error other than I/O takes no more transactions
         c.stoppedBy.foreach(_ => l.replace(c))
         // It may still land later. Repeating the change is safe: a save and a claim replace the

@@ -75,7 +75,8 @@ class SuspendedCommitTest extends UniTest:
     val n =
       runs
         .map { (result, storage) =>
-          result shouldBe Unknown("late")
+          result shouldMatch { case Unknown("late", Some(_)) =>
+          }
           storage.read(LogStorage.logPath(2)) shouldBe None
         }
         .size
