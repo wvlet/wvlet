@@ -184,8 +184,6 @@ object ColumnStatistics:
         x < y
       case (x: Double, y: Double) =>
         x < y
-      case (x: String, y: String) =>
-        x < y
       case (x: Boolean, y: Boolean) =>
         !x && y
       case _ =>
