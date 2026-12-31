@@ -258,4 +258,21 @@ class WvletConnectorNameTest extends UniTest:
     }
   }
 
+  test("refuse to drop a table of another connector") {
+    val s = Session()
+    try
+      s.run("use connector other")
+      s.run("from [[1]] as t(id) save to kept")
+      s.run("use connector local")
+      val e = intercept[WvletLangException](s.run("drop table other.main.kept if exists"))
+      e.getMessage shouldContain "use connector other"
+      // Its own name still works
+      s.run("drop table local.main.none if exists")
+      s.run("use connector other")
+      s.run("from kept") shouldBe Seq("1")
+      s.run("drop table other.main.kept")
+    finally
+      s.close()
+  }
+
 end WvletConnectorNameTest

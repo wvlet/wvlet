@@ -125,6 +125,7 @@ class PlanScriptRunner(
         QueryLanguage.unitOf(request.query, QueryLanguage.ofRequest(request.language))
       catch
         case NonFatal(e) =>
+          queryProgressMonitor.close()
           return ErrorResult(e)
     try
       queryProgressMonitor.startCompile(newUnit)
