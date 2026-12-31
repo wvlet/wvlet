@@ -402,7 +402,9 @@ object RowFns:
     },
     "date_add_days" -> { p =>
       val sign = p(0).asInstanceOf[Int]
-      KeyedFn(sign)(a => a(0).asInstanceOf[Int] + sign * ValueOps.toInt(a(1)))
+      KeyedFn(sign)(a =>
+        ValueOps.addDays(a(0).asInstanceOf[Int], Math.multiplyExact(sign, ValueOps.toLong(a(1))))
+      )
     },
     // DuckDB adds only an interval's time part to a TIME, wrapping around the day
     "time_add_interval" -> { p =>
@@ -428,7 +430,7 @@ object RowFns:
             a(1).asInstanceOf[Long]
           )
     ),
-    "date_diff_days" -> (_ => a => (a(0).asInstanceOf[Int] - a(1).asInstanceOf[Int]).toLong),
+    "date_diff_days" -> (_ => a => a(0).asInstanceOf[Int].toLong - a(1).asInstanceOf[Int]),
     "timestamp_diff" -> { p =>
       val lt = ptype(p(0))
       val rt = ptype(p(1))
