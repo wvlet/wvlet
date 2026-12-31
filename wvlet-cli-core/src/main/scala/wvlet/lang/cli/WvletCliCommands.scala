@@ -366,6 +366,14 @@ trait WvletCliCommands extends LogSupport:
               .map { (cursor, head) =>
                 // The range pending() checked, so the advance covers exactly what was written
                 run(cursor, Some(head))
+                // A PrintStream keeps its errors, such as of a reader that ended
+                if out.isEmpty && Console.out.checkError() then
+                  throw StatusCode
+                    .TASK_FAILED
+                    .newException(
+                      s"Can't write the changes to standard output, so the subscription ${s} " +
+                        "stays where it was"
+                    )
                 feed.advance(head)
               }
               .isDefined

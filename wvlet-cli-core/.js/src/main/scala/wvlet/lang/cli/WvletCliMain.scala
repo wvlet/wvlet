@@ -2,6 +2,7 @@ package wvlet.lang.cli
 
 import wvlet.uni.cli.launcher.Launcher
 
+import java.io.PrintStream
 import scala.scalajs.js
 
 /**
@@ -23,7 +24,9 @@ object WvletCliMain:
     val realArgs = argv.toArray.drop(2)
     try
       WvletCli.rejectJvmOnlyCommand(realArgs)
-      WvletCli.execute(launcher, WvletCliCommands.withDefaultCommand(realArgs))
+      Console.withOut(PrintStream(FileDescriptorOutputStream(1), true, "UTF-8")) {
+        WvletCli.execute(launcher, WvletCliCommands.withDefaultCommand(realArgs))
+      }
     catch
       case e: Throwable if WvletCliCommands.isSuccessfulExit(e) =>
       // --version: the version is already printed
