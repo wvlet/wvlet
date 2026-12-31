@@ -159,7 +159,8 @@ class TextSegmentTest extends UniTest:
   }
 
   test("should write the same bytes for the same texts") {
-    val rows         = IndexedSeq.fill(300)(IndexedSeq(randomText(Random(3), 9)))
+    val random       = Random(3)
+    val rows         = IndexedSeq.fill(300)(IndexedSeq(randomText(random, 9)))
     val (one, other) = (MemoryLogStorage(), MemoryLogStorage())
     segmentOf(rows, settingsOf(1), one)
     segmentOf(rows, settingsOf(1), other)

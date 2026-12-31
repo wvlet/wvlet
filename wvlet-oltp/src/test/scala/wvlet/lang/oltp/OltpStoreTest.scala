@@ -163,7 +163,7 @@ class OltpStoreTest extends UniTest:
     log.lastVersion shouldBe 6L
   }
 
-  test("should group concurrent commits into fewer log appends") {
+  test("should keep every concurrent commit after a reopen") {
     val dir     = OltpTestDirs.newDir("group")
     val store   = OltpStore.open(dir)
     val clients = 16
@@ -180,10 +180,8 @@ class OltpStoreTest extends UniTest:
     }
     pool.shutdown()
     pool.awaitTermination(1, TimeUnit.MINUTES) shouldBe true
-    val stats = store.stats
-    stats.commits shouldBe (clients * perEach).toLong
+    store.stats.commits shouldBe (clients * perEach).toLong
     store.currentVersion shouldBe (clients * perEach).toLong
-    debug(s"${stats.commits} commits in ${stats.groups} groups")
     store.close()
     val reopened = OltpStore.open(dir)
     reopened.currentVersion shouldBe (clients * perEach).toLong

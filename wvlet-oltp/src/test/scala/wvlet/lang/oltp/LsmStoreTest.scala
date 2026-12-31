@@ -205,7 +205,14 @@ class LsmStoreTest extends UniTest:
     val keys    = 200
     val stop    = java.util.concurrent.atomic.AtomicBoolean(false)
     val applied = java.util.concurrent.atomic.AtomicLong(0)
+    val checked = java.util.concurrent.atomic.AtomicLong(0)
     val failure = java.util.concurrent.atomic.AtomicReference[Throwable]()
+    // Compactions keep the versions that many commits before the newest one
+    val kept = 2000
+    // A reader that was paused for longer than that may miss its version
+    def failAt(v: Long, message: String): Unit =
+      if applied.get() - v <= kept then
+        throw IllegalStateException(message)
     // Version v writes key v % keys
     def key(i: Long): Bytes = Bytes(f"k${i}%04d")
     val readers             = (0 until 4).map { r =>
@@ -220,11 +227,13 @@ class LsmStoreTest extends UniTest:
               val expected = v - Math.floorMod(v - i, keys.toLong)
               val got      = lsm.get(key(i), v).map(_.utf8)
               if got.forall(!_.startsWith(s"${expected}-")) then
-                throw IllegalStateException(s"key ${i} at ${v}: ${got.map(_.take(10))}")
+                failAt(v, s"key ${i} at ${v}: ${got.map(_.take(10))}")
+              else
+                checked.incrementAndGet()
               if rnd.nextInt(20) == 0 then
                 val n = lsm.scan(Bytes.empty, None, v).size
                 if n != keys then
-                  throw IllegalStateException(s"${n} keys at ${v}")
+                  failAt(v, s"${n} keys at ${v}")
         catch
           case e: Throwable =>
             failure.compareAndSet(null, e)
@@ -239,11 +248,11 @@ class LsmStoreTest extends UniTest:
         lsm.freezeIfAbove(0)
         lsm.flushOldest()
         if lsm.current.runs.size > 4 then
-          // Readers may still be reading a little below the newest version
-          lsm.compact(minVersion = v - 2000)
+          lsm.compact(minVersion = v - kept)
     stop.set(true)
     readers.foreach(_.join())
     Option(failure.get()).foreach(e => throw e)
+    (checked.get() > 0) shouldBe true
     runFiles(dir) shouldBe lsm.current.runs.flatMap(_.files.map(_.path.fileName)).toSet
     lsm.close()
   }
