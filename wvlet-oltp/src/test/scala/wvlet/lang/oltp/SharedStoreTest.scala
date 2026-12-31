@@ -342,17 +342,14 @@ class SharedStoreTest extends UniTest:
       val file = c.txnFiles.diff(before)
       file.size shouldBe 1
 
-      val b       = c.open("b")
       val uploads = java.util.concurrent.atomic.AtomicInteger()
       c.objects.beforeRequest =
         (name, uri) =>
           if name == "putIfAbsent" && uri.key.endsWith(RunFile.txnSuffix) then
             uploads.incrementAndGet()
-      var n = 0
-      while c.checkpoint == base && n < 1000 do
-        commit(b, n)
-        n += 1
-        Thread.sleep(1)
+      // It flushes what it replayed. More commits could merge the file into another run
+      val b = c.open("b")
+      eventually("a checkpoint of the new writer")(c.checkpoint > base)
       c.checkpoints.latest.get.runs.map(_.name).filter(file.contains) shouldBe file
       uploads.get shouldBe 0
       b.close()
