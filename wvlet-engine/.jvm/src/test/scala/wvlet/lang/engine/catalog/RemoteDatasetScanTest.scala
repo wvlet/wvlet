@@ -383,6 +383,8 @@ class RemoteDatasetScanTest extends UniTest:
     server.failures.set(Int.MaxValue)
     source.estimatedDistinct("s") shouldBe None
     server.failures.set(0)
+    // The planner asks often, so one query doesn't try again
+    source.estimatedDistinct("s") shouldBe None
     queryOf(path).estimatedDistinct("s").isDefined shouldBe true
   }
 

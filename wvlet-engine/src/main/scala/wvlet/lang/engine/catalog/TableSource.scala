@@ -1582,14 +1582,18 @@ class ParquetSource(
         )
       }
     else
+      def perSource(d: => Option[A]): Option[A] = localStats
+        .synchronized(localStats.getOrElseUpdate((column, stat), d))
+        .asInstanceOf[Option[A]]
       fileVersion() match
         case None =>
           // A file whose rewrites can't be told apart: not shared with other queries
-          localStats
-            .synchronized(localStats.getOrElseUpdate((column, stat), computed))
-            .asInstanceOf[Option[A]]
+          perSource(computed)
+        case Some(v) if isRemote =>
+          // A query plans without what it couldn't read, and later ones read again
+          perSource(shared(statPath, v, keepsFailures = false))
         case Some(v) =>
-          shared(statPath, v, keepsFailures = !isRemote)
+          shared(statPath, v, keepsFailures = true)
 
   end cachedPerVersion
 
