@@ -133,6 +133,22 @@ class EngineSetOpJoinsTest extends UniTest:
         |""".stripMargin)
   }
 
+  test("return a value once when several values are equal in the set operation's types") {
+    val ids  = "(values (9007199254740992::bigint), (9007199254740993::bigint)) t(x)"
+    val decs =
+      "(values (12345678901234567::decimal(18,0)), (12345678901234568::decimal(18,0))) t(x)"
+    for sql <- Seq(
+        s"select x from ${ids} except select 1.5::double",
+        s"select x from ${ids} intersect select 9007199254740992::double",
+        s"select x from ${decs} except select 1.5::double",
+        s"select 1.5::double as x union all select x from ${ids} except select 1.5::double"
+      )
+    do
+      val r = conformance.compareSql(sql)
+      if !r.matched then
+        fail(s"${sql}: ${r.message}")
+  }
+
   test("keep EXCEPT ALL and INTERSECT ALL as set operations") {
     val plan = check(s"""from nation
          |${nullableKeys}

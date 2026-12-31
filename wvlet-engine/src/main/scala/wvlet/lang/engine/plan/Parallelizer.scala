@@ -566,13 +566,13 @@ object Parallelizer:
           Pipeline(
             ps.flatMap { p =>
               // The input's output columns, as UnionAllOp casts them
-              p.segments.map(s => s.copy(pipeline = x => asUnionColumns(s.pipeline(x), u.schema)))
+              p.segments.map(s => s.copy(pipeline = x => asSetOpColumns(s.pipeline(x), u.schema)))
             },
             // With `parallel_outer_tail`, each input's tails, over an empty input of its own scan
             ps.flatMap(p =>
               p.tails
                 .map(t =>
-                  t.copy(scan = t.scan.orElse(Some(p.scan))).map(asUnionColumns(_, u.schema))
+                  t.copy(scan = t.scan.orElse(Some(p.scan))).map(asSetOpColumns(_, u.schema))
                 )
             ),
             ps.flatMap(_.prepare).toList,
@@ -583,7 +583,7 @@ object Parallelizer:
             ps.flatMap(p =>
               p.spillTails
                 .map(t =>
-                  t.copy(scan = t.scan.orElse(Some(p.scan))).map(asUnionColumns(_, u.schema))
+                  t.copy(scan = t.scan.orElse(Some(p.scan))).map(asSetOpColumns(_, u.schema))
                 )
             ),
             ps.flatMap(_.spilled).toList,
@@ -608,8 +608,8 @@ object Parallelizer:
     scan.name
   )
 
-  /** op with the columns of a UNION ALL's schema, cast as UnionAllOp casts them */
-  private def asUnionColumns(op: Operator, schema: Schema): Operator =
+  /** op with the columns of a set operation's schema, cast as UnionAllOp casts them */
+  private def asSetOpColumns(op: Operator, schema: Schema): Operator =
     if op.schema.types == schema.types then
       op
     else
@@ -906,7 +906,8 @@ object Parallelizer:
   private def setOpJoin(op: Operator, runner: TaskRunner)(using o: AboveBreakers): Operator =
     op match
       case s: SetOpOp if convertsToJoin(s) =>
-        val left  = setOpJoin(s.left, runner)
+        // Cast before the distinct: values that differ can be equal in the common type
+        val left  = asSetOpColumns(setOpJoin(s.left, runner), s.schema)
         val right = setOpJoin(s.right, runner)
         val probe =
           left match
@@ -933,11 +934,10 @@ object Parallelizer:
             else
               CastExpr(c, s.schema(i).ptype)
           }
-        val probeKeys = keys(probe)
-        val join      = HashJoinOp(
+        val join = HashJoinOp(
           probe,
           build,
-          probeKeys,
+          keys(probe),
           keys(build),
           if s.isIntersect then
             JoinKind.Semi
@@ -949,10 +949,7 @@ object Parallelizer:
           nullsEqual = true
         )
         o.configureJoin(join)
-        if probe.schema.types == s.schema.types then
-          join
-        else
-          ProjectOp(join, probeKeys, s.schema)
+        join
       case _ =>
         op
 
