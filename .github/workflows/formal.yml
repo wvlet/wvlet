@@ -46,7 +46,7 @@ jobs:
       # --wfail turns every warning, including "declaration uses 'sorry'", into an error
       - name: Check proofs
         run: lake build --wfail
-      # quint-traces writes no fixture: see formal/quint/check.sh
+      # quint-traces writes no fixture: formal/quint/traces.sh runs it
       - name: Check that the conformance fixtures are fresh
         run: |
           for exporter in $(grep -oE '^name = "[a-z0-9-]+-traces"' lakefile.toml | cut -d '"' -f 2 | grep -v '^quint-traces$'); do

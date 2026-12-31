@@ -57,7 +57,6 @@ jobs:
               - 'wvc-lib/**'
               - 'spec/**'
               - 'scripts/**'
-              - 'sdks/**'
               - 'patches/**'
               - '.npmrc'
               - 'package.json'
@@ -79,8 +78,6 @@ jobs:
               - 'website/docs/**'
               - 'website/blog/**'
               - 'website/static/openapi.json'
-              # What the tests of the docs' examples read besides the pages
-              - 'spec/docs/**'
               - 'website/sidebars.ts'
             lstore:
               - '.github/workflows/test.yml'

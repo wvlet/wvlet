@@ -26,6 +26,7 @@ on:
       - 'wvlet-lstore/**'
       - 'wvlet-runner/**'
       - 'wvlet-stdlib/**'
+      - 'plugins/**'
       - 'project/**'
       - 'SCALA_VERSION'
       - 'build.sbt'
