@@ -35,8 +35,9 @@ import scala.collection.mutable
   * of 100-byte rows for each --clients, --writes (rows per transaction), and --logs (memory, disk,
   * replicated: 3 nodes over HTTP on this host), lists separated by commas, and prints what the
   * sequencer and the log thread did, sampled from their stacks. `split` measures how fast the
-  * sequencer's own work, the check and the apply, would go on --threads that each have a key range:
-  * all check their part of a group, wait for each other, apply it, and wait again.
+  * sequencer's own work, the check and the apply, would go on 1 to 16 threads that each have a key
+  * range: all check their part of a group, wait for each other, apply it, and wait again. No
+  * commits of `scale` and `split` conflict.
   */
 object CommitProbe:
   /** One append of a group; times in nanoseconds */
@@ -323,16 +324,20 @@ object CommitProbe:
           target.transact { t =>
             var i = 0
             while i < writes do
-              t.put(Bytes("k") ++ Bytes.ofLong(rnd.nextLong(rows)), value)
+              // Keys of this client only, since a conflict would measure the retries
+              val key = rnd.nextLong(rows / clients) * clients + client
+              t.put(Bytes("k") ++ Bytes.ofLong(key), value)
               i += 1
           }
           "commit"
     try
       val sampler = Sampler(Seq("oltp-sequencer", "oltp-log"))
-      val before  = target.store.stats
+      @volatile
+      var before = target.store.stats
       // Starts after the warm-up
       val timer = Thread(() =>
         Thread.sleep(o.warmup * 1000L)
+        before = target.store.stats
         sampler.start()
       )
       timer.start()
@@ -385,16 +390,21 @@ object CommitProbe:
     // Per group and thread, the writes of each commit in the thread's key range
     val parts =
       Array.fill(groups) {
-        val all = Array.fill(commits, writes)(rnd.nextInt(10000000).toLong)
+        // The commits of a group have different keys, so that none is rejected
+        val all =
+          Array.tabulate(commits)(c =>
+            Array.fill(writes)(rnd.nextInt(10000000 / commits).toLong * commits + c).distinct
+          )
         Array.tabulate(threads) { t =>
           all.map(
-            _.filter(_ % threads == t)
+            _.filter(_ / commits % threads == t)
               .sorted
               .map(k => Write(Bytes("k") ++ Bytes.ofLong(k), value))
               .toIndexedSeq
           )
         }
       }
+    val rejected  = java.util.concurrent.atomic.AtomicLong()
     val barrier   = java.util.concurrent.CyclicBarrier(threads)
     val warmupEnd = System.nanoTime() + 3000000000L
     val end       = warmupEnd + seconds * 1000000000L
@@ -411,6 +421,11 @@ object CommitProbe:
           Some(1000000L),
           Some(Runtime.getRuntime.maxMemory() / 16 / threads)
         )
+        // The first check sets the version from which on the resolver knows all writes
+        resolver.check(
+          CommitRequest(Isolation.SI, 0, IndexedSeq.empty, IndexedSeq.empty, IndexedSeq.empty),
+          1
+        )
         var memtable = Memtable()
         var g        = 0L
         while !stop do
@@ -420,10 +435,12 @@ object CommitProbe:
           while c < commits do
             val w = part(c)
             if w.nonEmpty then
-              resolver.check(
+              val reason = resolver.check(
                 CommitRequest(Isolation.SI, first - 1, IndexedSeq.empty, IndexedSeq.empty, w),
                 first + c
               )
+              if reason.nonEmpty then
+                rejected.incrementAndGet()
             c += 1
           barrier.await()
           c = 0
@@ -441,10 +458,13 @@ object CommitProbe:
               measuredTo = (now, g)
               stop = true
           barrier.await()
+        end while
       )
     }
     workers.foreach(_.start())
     workers.foreach(_.join())
+    if rejected.get() > 0 then
+      throw IllegalStateException(s"${rejected.get()} parts of commits were rejected")
     val s = (measuredTo._1 - measuredFrom._1) / 1e9
     val n = (measuredTo._2 - measuredFrom._2) * commits / s
     println(
@@ -455,7 +475,7 @@ object CommitProbe:
   end splitCase
 
   private def split(args: Seq[String]): Unit =
-    val seconds = OltpBench.parse(args.filter(_.startsWith("--seconds="))).seconds
+    val seconds = OltpBench.parse(args).seconds
     for
       (writes, commits) <- Seq(1 -> 128, 10 -> 64, 100 -> 64, 1000 -> 16)
       threads           <- Seq(1, 2, 4, 8, 16)

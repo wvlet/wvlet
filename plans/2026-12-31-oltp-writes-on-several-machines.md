@@ -11,27 +11,27 @@ A measurement and a design. Nothing here is built, and building any of it needs 
 
 ## What one writer does today
 
-Blind writes of 100-byte rows with random keys, under snapshot isolation, on a DGX Spark (`spark-71f5`, 20 cores, NVMe, 24 GB heap) with nothing else running. Clients run in the store's process. The numbers are commits/s, the mean of two rounds of 5 s, which differ by up to 16%. "3 nodes" are log nodes behind HTTP on the same host and disk, so a real network adds its round trip.
+Blind writes of 100-byte rows with random keys, under snapshot isolation, on a DGX Spark (`spark-71f5`, 20 cores, NVMe, 24 GB heap) with nothing else running. Clients run in the store's process, and each writes its own keys, so no commit conflicts. The numbers are commits/s, the mean of two rounds of 4 s. The rounds differ by up to 21%, and by 40% for 1,000 rows with 256 clients and 3 nodes. "3 nodes" are log nodes behind HTTP on the same host and disk, so a real network adds its round trip.
 
 | Log | Rows per commit | 1 client | 16 | 64 | 256 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| none (in memory) | 1 | 58,000 | 162,000 | 148,000 | 140,000 |
-| none (in memory) | 10 | 17,900 | 18,800 | 22,600 | 25,600 |
-| none (in memory) | 100 | 1,460 | 2,300 | 2,510 | 2,620 |
-| none (in memory) | 1,000 | 230 | 250 | 200 | 170 |
-| local disk | 1 | 710 | 5,990 | 26,300 | 78,600 |
-| local disk | 10 | 670 | 5,920 | 13,400 | 20,500 |
-| local disk | 100 | 480 | 1,760 | 2,230 | 2,380 |
-| local disk | 1,000 | 170 | 210 | 180 | 130 |
-| 3 nodes | 1 | 400 | 3,460 | 14,200 | 56,400 |
-| 3 nodes | 10 | 420 | 3,510 | 10,400 | 16,300 |
-| 3 nodes | 100 | 330 | 1,510 | 1,880 | 2,320 |
-| 3 nodes | 1,000 | 130 | 200 | 170 | 150 |
+| none (in memory) | 1 | 66,500 | 164,000 | 170,000 | 166,000 |
+| none (in memory) | 10 | 19,700 | 24,200 | 23,500 | 27,400 |
+| none (in memory) | 100 | 1,500 | 2,410 | 2,530 | 2,620 |
+| none (in memory) | 1,000 | 240 | 270 | 280 | 260 |
+| local disk | 1 | 670 | 6,040 | 26,200 | 79,300 |
+| local disk | 10 | 690 | 6,340 | 12,500 | 18,800 |
+| local disk | 100 | 480 | 1,800 | 2,210 | 2,530 |
+| local disk | 1,000 | 170 | 250 | 250 | 260 |
+| 3 nodes | 1 | 410 | 3,580 | 14,200 | 52,600 |
+| 3 nodes | 10 | 420 | 3,560 | 11,100 | 16,200 |
+| 3 nodes | 100 | 330 | 1,520 | 2,030 | 2,140 |
+| 3 nodes | 1,000 | 130 | 220 | 210 | 260 |
 
 - **Small commits wait for the log.** With 16 clients and one row each, the log thread is in its sync nearly all the time, and the sequencer is idle for over 90%. One append is in flight at a time, so a commit waits for up to two. More clients make larger groups, and commits/s grow with them up to 256 clients, where the sequencer still idles for 40% to 50% of the time.
-- **Without a log, the sequencer ends at about 150,000 commits/s** of one row.
-- **Larger commits wait for the sequencer's one thread**, from 100 rows per commit with 16 clients, or 10 rows with 64 (256 with 3 nodes). It ends at 125,000 to 240,000 rows/s, and spends 40% to 77% of its time on the conflict check and 15% to 31% on applying rows to the memtable. The log thread is then idle for most of the time. At 100 bytes per row this is at most 25 MB/s, far from what a disk or a network takes.
-- **Large commits hold up all others.** One of 1,000 rows takes the sequencer about 5 ms.
+- **Without a log, the sequencer ends at about 170,000 commits/s** of one row.
+- **Larger commits wait for the sequencer's one thread**, from 100 rows per commit with 16 clients, or 10 rows with 256. With a log it ends at 150,000 to 320,000 rows/s, and spends 39% to 64% of its time on the conflict check and 24% to 35% on applying rows to the memtable. The log thread is then idle for 68% or more of the time. At 100 bytes per row this is at most 32 MB/s, far from what a disk or a network takes.
+- **Large commits hold up all others.** One of 1,000 rows takes the sequencer about 4 ms.
 
 So splitting the log over machines would help none of these cases. Small commits need larger groups or more appends in flight, and the others need more CPU.
 
@@ -41,12 +41,12 @@ The check and the apply can be split by key range over threads, each with its ow
 
 | Rows per commit | 1 thread | 2 | 4 | 8 | 16 |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 239,000 | 381,000 | 225,000 | 118,000 | 48,500 |
-| 10 | 298,000 | 480,000 | 564,000 | 432,000 | 231,000 |
-| 100 | 307,000 | 724,000 | 1,430,000 | 1,840,000 | 2,040,000 |
-| 1,000 | 523,000 | 849,000 | 1,710,000 | 3,000,000 | 3,010,000 |
+| 1 | 195,000 | 300,000 | 189,000 | 112,000 | 50,500 |
+| 10 | 295,000 | 518,000 | 536,000 | 400,000 | 226,000 |
+| 100 | 295,000 | 727,000 | 1,330,000 | 1,790,000 | 1,840,000 |
+| 1,000 | 316,000 | 706,000 | 1,590,000 | 2,710,000 | 2,950,000 |
 
-Four threads take 1.9 times the rows of one with 10 rows per commit, and 3 to 5 times with 100 or more. Commits of one row gain at most from a second thread, since the threads then mostly wait for each other. The mean of two rounds of 2 s; for one row and 8 threads they differ by 40%, else by up to 25%.
+Four threads take 1.8 times the rows of one with 10 rows per commit, and 4.5 to 5 times with 100 or more. More than four times is probably because each thread also has smaller tables to search, which was not measured. Commits of one row gain 1.5 times from a second thread and lose with more, since the threads then mostly wait for each other. The mean of two rounds of 2 s; for one row and 2 threads they differ by 22%, else by up to 14%.
 
 `CommitProbe scale` and `CommitProbe split` in the benchmarks of `wvlet-oltp` give the numbers of both tables.
 
@@ -60,7 +60,7 @@ Four threads take 1.9 times the rows of one with 10 rows per commit, and 3 to 5 
 | --- | --- | --- |
 | Round trips of a commit in one range | client to sequencer, and to the range's nodes with a sync: 2, as today | 2, and 1 or 2 for timestamps |
 | Round trips of a commit over ranges | the same 2: the nodes of all ranges sync at the same time | the prepare and the decision each sync in turn: 2 more, or none more with asynchronous commit, whose recovery is harder |
-| Limit | the sequencer: about 150,000 commits/s today | none in principle, except the source of timestamps |
+| Limit | the sequencer: about 170,000 commits/s today | none in principle, except the source of timestamps |
 | When a range loses its writer or its nodes | **all commits stop** until a new writer has recovered every range, 12 to 13 s with today's default `takeover` | only commits in that range stop |
 | Recovery | seal the logs of all ranges, and keep the versions up to the first one that misses a part | each range by itself. Then readers and writers resolve the locks of clients that died |
 | Moving a key range | from a version M on, the parts go to the new log. The new server opens a checkpoint and reads the old log up to M. No transaction fails | data and locks move together, and prepared transactions wait or fail |
@@ -91,7 +91,7 @@ What stays of the proofs and of the code:
 
 | Step | What it brings | Size |
 | --- | --- | --- |
-| 1. Check and apply on several threads of the writer | up to 2 to 5 times the rows/s for commits of 10 or more rows, on one machine. No gain for commits of one row. No change of the stored format, and none for users | about 2 PRs, on the commit path. The model allows it: `extra_rejections`, `resolvers_decide_same` |
+| 1. Check and apply on several threads of the writer | at most 1.8 to 5 times the rows/s for commits of 10 or more rows, on one machine. Little or no gain for commits of one row. No change of the stored format, and none for users | about 2 PRs, on the commit path. The model allows it: `extra_rejections`, `resolvers_decide_same` |
 | 2. Several appends in flight | more small commits/s with few clients, most of all with log nodes | 1 or 2 PRs, with changes of `Pipeline.lean` and of what an open may cut from the local log |
 | 3. A log per key range on the log nodes | more bytes/s than one set of nodes takes. No need for it was measured | 3 or 4 PRs. A new record layout, and the cut in `Epoch.lean` |
 | 4. Range servers on several machines | rows and reads beyond one machine | the largest part, 5 or more PRs: transactions that read over the network, routing, and the failure of one server |

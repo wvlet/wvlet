@@ -46,15 +46,16 @@ module OltpSplitLog {
   var ranges: int -> Range
   var writers: int -> Writer
   var clients: int -> Client
-  /// A transaction that only reads: its version, and the transactions whose rows it saw per range
-  var reader: { version: int, saw: int -> Set[int], done: Set[int] }
+  /// A transaction that only reads: its version, the transactions whose rows it saw per range,
+  /// and the writers that it read from
+  var reader: { version: int, saw: int -> Set[int], done: Set[int], from: Set[int] }
 
   action init = all {
     ranges' = Ranges.mapBy(_ => { promised: 0, sure: { epoch: 0, parts: List() }, seen: Set() }),
     writers' = Epochs.mapBy(_ => { phase: "none", found: Ranges.mapBy(_ => List()), base: 0, log: List(),
       took: Ranges.mapBy(_ => -1), applied: 0 }),
     clients' = Txns.mapBy(_ => { phase: "idle", read: 0, to: 0 }),
-    reader' = { version: -1, saw: Ranges.mapBy(_ => Set()), done: Set() },
+    reader' = { version: -1, saw: Ranges.mapBy(_ => Set()), done: Set(), from: Set() },
   }
 
   def isAlive(w: Writer): bool = Set("sealing", "syncing", "open").contains(w.phase)
@@ -236,7 +237,7 @@ module OltpSplitLog {
       else partsOf(w.log, r, v).slice(0, if (w.took.get(r) < 0) 0 else w.took.get(r))
     all {
       reader.version >= 0, not(reader.done.contains(r)), w.phase == "open", reader.version <= w.applied,
-      reader' = { ...reader, done: reader.done.union(Set(r)),
+      reader' = { ...reader, done: reader.done.union(Set(r)), from: reader.from.union(Set(e)),
         saw: reader.saw.set(r, parts.foldl(Set(), (s, p) => s.union(Set(p.commit.txn)))) },
       ranges' = ranges, writers' = writers, clients' = clients,
     }
@@ -301,9 +302,8 @@ module OltpSplitLog {
     Ranges.exists(r => writers.get(e).found.get(r)[0].parts.length() >
       partsOf(recovered(writers.get(e).found), r, recovered(writers.get(e).found).length()).length())))
   /// A reader reads its ranges from two writers, and sees a commit over both
-  val neverReadsAcross = not(reader.done == Ranges and writers.get(1).phase == "stopped" and
-    Txns.exists(t => Touches.get(t) == Ranges and Ranges.forall(r => reader.saw.get(r).contains(t))) and
-    reader.version < Epochs.fold(0, (m, e) => if (writers.get(e).applied > m) writers.get(e).applied else m))
+  val neverReadsAcross = not(reader.from.size() == 2 and
+    Txns.exists(t => Touches.get(t) == Ranges and Ranges.forall(r => reader.saw.get(r).contains(t))))
 }
 
 module SplitTwoWriters {
