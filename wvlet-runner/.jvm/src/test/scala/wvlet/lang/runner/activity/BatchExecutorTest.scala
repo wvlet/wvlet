@@ -637,11 +637,14 @@ class BatchExecutorTest extends UniTest:
       val store    = newStore()
       val executor = StuckItemExecutor()
       val runId    = ULID.newULIDString
+      // The states of the waiting items while `a` still works
+      val waiting  = CompletableFuture[List[String]]()
       val releaser = Thread(() =>
         while !store.listItems(runId, "slots").exists(_.state == ItemState.Uncertain.stateName) do
           Thread.sleep(10)
         // Longer than a poll of the batch and the limit, which must not count for the items that wait
         Thread.sleep(2500)
+        waiting.complete(store.listItems(runId, "slots").tail.map(_.state))
         executor.released.countDown()
       )
       releaser.setDaemon(true)
@@ -650,6 +653,7 @@ class BatchExecutorTest extends UniTest:
         BatchExecutor(executor, store, config)
           .execute(runId, "slots", "stuck", List("a", "b", "c"))
           .items
+      waiting.get(10, TimeUnit.SECONDS) shouldBe List.fill(2)(ItemState.Queued.stateName)
       items.tail.map(_.state) shouldBe List.fill(2)(ItemState.Succeeded.stateName)
       items.tail.flatMap(_.output).foreach(_ shouldContain "false")
       store.close()
