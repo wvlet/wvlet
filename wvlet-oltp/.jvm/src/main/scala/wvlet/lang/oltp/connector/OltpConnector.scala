@@ -42,6 +42,7 @@ import wvlet.lang.oltp.OltpStore
 import wvlet.lang.oltp.StoreLock
 import wvlet.lang.oltp.Transaction
 import wvlet.lang.oltp.table.IndexBuilder
+import wvlet.lang.oltp.table.StoreSchema
 import wvlet.lang.oltp.table.TableCodec
 import wvlet.lang.oltp.table.TableError
 import wvlet.lang.oltp.table.TableDdl
@@ -329,7 +330,11 @@ private[connector] class OpenStores(open: (IOPath, OltpConfig, Option[Long]) => 
 
   private def opened(path: String, setup: Setup, store: OltpStore, lock: StoreLock): Entry =
     // Before the mirror starts, since nothing else may use the store meanwhile
-    OltpConnector.checked(setup.tables.foreach(IndexBuilder(store).align))
+    OltpConnector.checked {
+      // First, since the index entries are read from the rows
+      StoreSchema(IOPath.of(path).resolve(StoreSchema.fileName)).align(store, setup.tables)
+      setup.tables.foreach(IndexBuilder(store).align)
+    }
     val old = StoreMirror.dropOldPins(store, setup.mirror)
     if old.nonEmpty then
       warn(

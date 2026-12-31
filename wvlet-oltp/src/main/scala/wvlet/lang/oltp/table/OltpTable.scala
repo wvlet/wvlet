@@ -420,4 +420,22 @@ private[oltp] object TableCodec:
 
   end decodeValues
 
+  /** Whether `row` from `start` on can be read as whole values of some types */
+  def isValues(row: Bytes, start: Int): Boolean =
+    val a = row.unsafeArray
+    // Whether the bytes from each position on can be, found from the end
+    val ok                     = new Array[Boolean](a.length + 1)
+    def at(pos: Long): Boolean = pos <= a.length && ok(pos.toInt)
+    def isText(pos: Int)       =
+      pos + 4 <= a.length && {
+        val n = (0 until 4).foldLeft(0L)((n, k) => (n << 8) | (a(pos + k) & 0xffL))
+        at(pos + 4 + n)
+      }
+    ok(a.length) = true
+    var i = a.length - 1
+    while i >= start do
+      ok(i) = a(i) == 0 && ok(i + 1) || a(i) == 1 && (at(i + 2L) || at(i + 9L) || isText(i + 1))
+      i -= 1
+    ok(start)
+
 end TableCodec
