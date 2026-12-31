@@ -290,7 +290,11 @@ object CompletionProvider:
               memberItems(
                 query,
                 query.length,
-                dotCtx.copy(dotOffset = query.length - 1, prefix = ""),
+                dotCtx.copy(
+                  dotOffset = query.length - 1,
+                  prefix = "",
+                  start = query.length - 1 - (dotCtx.dotOffset - dotCtx.start)
+                ),
                 compiler
               )
             case _ =>
@@ -342,7 +346,7 @@ object CompletionProvider:
             s"${content.substring(0, at)}${placeholderName}${content.substring(at)}"
           else
             content
-        val items = dedup(generalItems(text, at, compiler, from)).filterNot(i =>
+        val items = dedup(generalItems(text, at, compiler, from, position)).filterNot(i =>
           // The half-typed word itself, taken for a column of unknown type
           i.label == placeholderName ||
             (i.kind == CompletionItemKind.Field && i.label == word && i.detail == unresolvedType)
@@ -372,7 +376,8 @@ object CompletionProvider:
       content: String,
       offset: Int,
       compiler: Compiler,
-      from: Int
+      from: Int,
+      position: CompletionPosition
   ): List[CompletionItem] =
     val items = List.newBuilder[CompletionItem]
 
@@ -426,7 +431,9 @@ object CompletionProvider:
     items ++= workspaceDefinitionItems(compiler).filterNot(i => ownNames.contains(i.label))
 
     items ++= catalogTableItems(compiler)
-    items ++= namespaceItems(compiler)
+    // Listing the schemas may ask a remote service
+    if position == CompletionPosition.Relation then
+      items ++= namespaceItems(compiler)
 
     // Tier 4: stdlib top-level functions (window ranking functions, ulid_string, ...) with
     // their signatures, then well-known SQL function names
@@ -508,14 +515,13 @@ object CompletionProvider:
       .toList
 
   /**
-    * The tables or schemas after `schema.`, `catalog.`, or `catalog.schema.`, where a relation is
-    * read
+    * The tables or schemas after `schema.`, `catalog.`, or `catalog.schema.`
     */
   private def catalogMemberItems(
-      content: String,
-      dotCtx: DotContext,
+      qualifier: List[String],
       compiler: Compiler
   ): List[CompletionItem] =
+    val default = compiler.global.visibleCatalog(compiler.getDefaultCatalog)
     def tableItems(catalog: Catalog, schema: String): List[CompletionItem] =
       if catalog.schemaExists(schema) then
         catalog
@@ -525,37 +531,29 @@ object CompletionProvider:
       else
         Nil
     // With the schema of names that have only the catalog, if it can be left out
-    def catalogOf(name: String): Option[(Catalog, Option[String])] =
-      val global  = compiler.global
-      val default = global.visibleCatalog(compiler.getDefaultCatalog)
-      default
-        .builtInCatalog(name)
-        .map(_ -> None)
-        .orElse {
-          global
-            .connectorCatalogs
-            .get(name.toLowerCase)
-            .map(global.visibleEntry(name.toLowerCase, _))
-            .map(e => e.catalog -> Some(e.defaultSchema))
-        }
-        .orElse(Option.when(default.catalogName.equalsIgnoreCase(name))(default -> None))
-    val start = dotCtx.dotOffset - dotCtx.qualifier.mkString(".").length
-    if CompletionPosition.at(content, start) != CompletionPosition.Relation then
-      Nil
-    else
-      dotCtx.qualifier match
-        case name :: Nil =>
-          val default = compiler.global.visibleCatalog(compiler.getDefaultCatalog)
-          tableItems(default, name) ++
-            catalogOf(name)
-              .toList
-              .flatMap { (catalog, schema) =>
-                schema.toList.flatMap(tableItems(catalog, _)) ++ schemaItems(catalog)
-              }
-        case name :: schema :: Nil =>
-          catalogOf(name).toList.flatMap((catalog, _) => tableItems(catalog, schema))
-        case _ =>
-          Nil
+    def catalogOf(name: String): Option[(Catalog, Option[String])] = default
+      .builtInCatalog(name)
+      .map(_ -> None)
+      .orElse {
+        compiler
+          .global
+          .getRootContext
+          .connectorCatalog(name)
+          .map(e => e.catalog -> Some(e.defaultSchema))
+      }
+      .orElse(Option.when(default.catalogName.equalsIgnoreCase(name))(default -> None))
+    qualifier match
+      case name :: Nil =>
+        tableItems(default, name) ++
+          catalogOf(name)
+            .toList
+            .flatMap { (catalog, schema) =>
+              schema.toList.flatMap(tableItems(catalog, _)) ++ schemaItems(catalog)
+            }
+      case name :: schema :: Nil =>
+        catalogOf(name).toList.flatMap((catalog, _) => tableItems(catalog, schema))
+      case _ =>
+        Nil
 
   end catalogMemberItems
 
@@ -857,8 +855,15 @@ object CompletionProvider:
     *   The partially typed member name after the dot (may be empty)
     * @param dotOffset
     *   0-based offset of the `.` that ends the qualifier
+    * @param start
+    *   0-based offset of the qualifier, whose names may be in backquotes there
     */
-  private[lsp] case class DotContext(qualifier: List[String], prefix: String, dotOffset: Int)
+  private[lsp] case class DotContext(
+      qualifier: List[String],
+      prefix: String,
+      dotOffset: Int,
+      start: Int
+  )
 
   /**
     * True when the position lies inside a single-line string literal, backquoted identifier, or
@@ -934,19 +939,30 @@ object CompletionProvider:
       var j     = dotOffset
       var valid = true
       while valid && j >= 0 && content(j) == '.' do
-        var start = j
-        while start > 0 && isIdentChar(content(start - 1)) do
-          start -= 1
-        if start == j then
+        val isQuoted = j > 1 && content(j - 1) == '`'
+        var start    = j
+        if isQuoted then
+          start = content.lastIndexOf('`', j - 2)
+        else
+          while start > 0 && isIdentChar(content(start - 1)) do
+            start -= 1
+        if start < 0 || start == j then
           // Nothing before the dot (e.g. `..`)
           valid = false
         else
-          parts = content.substring(start, j) :: parts
+          parts =
+            (
+              if isQuoted then
+                content.substring(start + 1, j - 1)
+              else
+                content.substring(start, j)
+            ) :: parts
           j = start - 1
       if !valid || parts.isEmpty || parts.forall(_.forall(_.isDigit)) then
         None
       else
-        Some(DotContext(parts, prefix, dotOffset))
+        Some(DotContext(parts, prefix, dotOffset, start = j + 1))
+    end if
 
   end dotContextAt
 
@@ -977,15 +993,23 @@ object CompletionProvider:
           (Nil, None)
         else
           relationFieldsFor(plan, qualifier, offset)
-      if columns.nonEmpty then
+      def boundTables = boundTableItems(compiler, typedUnit, dotCtx.qualifier)
+      // A schema can have the name of a table, whose columns can't be read as relations
+      val relations =
+        if isRelationAt(content, dotCtx.start) then
+          boundTables ++ catalogMemberItems(dotCtx.qualifier, compiler)
+        else
+          Nil
+      if relations.nonEmpty then
+        relations
+      else if columns.nonEmpty then
         // A relation qualifier offers its columns plus the user-defined methods declared in
         // (or mixed into) the relation's table/type declaration (#2018)
         columns ++ userMethodItems(relationTypeName, result.context)
       else
-        val tables       = boundTableItems(compiler, typedUnit, dotCtx.qualifier)
-        val catalogItems = catalogMemberItems(content, dotCtx, compiler)
-        if tables.nonEmpty || catalogItems.nonEmpty then
-          tables ++ catalogItems
+        val tables = boundTables
+        if tables.nonEmpty then
+          tables
         else if plan.nonEmpty && qualifier == "_" then
           // `_.` refers to the query input: offer the enclosing relation's columns, the
           // user-defined methods of the input relation's declared type (#2018), plus the

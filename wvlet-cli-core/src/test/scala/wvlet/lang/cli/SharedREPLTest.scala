@@ -142,6 +142,34 @@ class SharedREPLTest extends UniTest:
     }
   }
 
+  test("keep the type classes of a file edited before completing") {
+    val workFolder                   = IO.createTempDirectory(prefix = "shared-repl-test").path
+    val file                         = IO.path(workFolder, "link.wv")
+    def linkTo(column: String): Unit = IO.writeString(
+      file,
+      s"""extend link as edge[long] = {
+         |  def edge_src = a
+         |  def edge_dst = ${column}
+         |}
+         |""".stripMargin
+    )
+    val nodes =
+      "from [[1, 222, 33333]] as e(a, b, second_b) cast as link connected_components order by node"
+    linkTo("b")
+    val runner = PlanScriptRunner(
+      WorkEnv(path = workFolder),
+      Profile.defaultWvletProfile,
+      interactive = true
+    )
+    try
+      run(runner, nodes) shouldContain "222"
+      linkTo("second_b")
+      runner.complete("from ", 5)
+      run(runner, nodes) shouldContain "33333"
+    finally
+      runner.close()
+  }
+
   test("complete nothing worse than keywords for text that doesn't compile") {
     withRunner { runner =>
       val text = "from no_such_table\nwhere missing + "

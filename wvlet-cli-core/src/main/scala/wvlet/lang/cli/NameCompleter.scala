@@ -132,10 +132,11 @@ object NameCompleter:
 
   private def isNameChar(c: Char): Boolean = c.isLetterOrDigit || c == '_'
 
-  // Of a column, table, or value, which can have any text as its name
+  // Of a column, table, model, value, or schema, which can have any text as its name
   private def isName(i: CompletionItem): Boolean =
-    i.kind == CompletionItemKind.Field || i.kind == CompletionItemKind.Struct ||
-      i.kind == CompletionItemKind.Variable || i.kind == CompletionItemKind.Module
+    i.kind == CompletionItemKind.Class || i.kind == CompletionItemKind.Field ||
+      i.kind == CompletionItemKind.Struct || i.kind == CompletionItemKind.Variable ||
+      i.kind == CompletionItemKind.Module
 
   private def candidateOf(i: CompletionItem, inBackquote: Boolean): Candidate =
     val needsQuotes =

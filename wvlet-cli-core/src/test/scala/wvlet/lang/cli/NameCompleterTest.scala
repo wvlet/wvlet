@@ -46,6 +46,11 @@ class NameCompleterTest extends UniTest:
     valuesAt(c, "select `first na") shouldBe (7, Seq("`first name`"))
     valuesAt(c, "select `fr") shouldBe (7, Seq("`from`"))
 
+  test("quote the name of a model"):
+    val c = completerOf(CompletionItem("daily sales", CompletionItemKind.Class, "model"))
+    valuesAt(c, "from dai") shouldBe (5, Seq("`daily sales`"))
+    valuesAt(c, "from `dai") shouldBe (5, Seq("`daily sales`"))
+
   test("look up a name in open backquotes without them"):
     var asked = List.empty[(String, Int)]
     val c     = NameCompleter(

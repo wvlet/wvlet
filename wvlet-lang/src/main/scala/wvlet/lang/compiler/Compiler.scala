@@ -49,6 +49,7 @@ import wvlet.uni.log.LogLevel
 import wvlet.uni.log.LogSupport
 
 import scala.collection.immutable.ListMap
+import scala.util.control.NonFatal
 
 object Compiler extends LogSupport:
 
@@ -329,6 +330,13 @@ class Compiler(
     */
   def completeStatement(text: String, offset: Int): List[CompletionItem] =
     forgetEditedFiles()
+    // Files that were edited replace their type classes, which the restoration below must not undo
+    if localCompilationUnits.exists(u => u.needsRecompile || u.unresolvedPlan.isEmpty) then
+      try
+        compileSourcePaths(contextFile = None)
+      catch
+        case NonFatal(e) =>
+          debug(e)
     val mappings = globalContext.typeClassMappings.toMap
     try CompletionProvider.complete(text, offset, this)
     finally globalContext.typeClassMappings ++= mappings

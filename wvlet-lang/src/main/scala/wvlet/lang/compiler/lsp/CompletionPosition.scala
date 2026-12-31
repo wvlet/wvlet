@@ -20,7 +20,8 @@ import wvlet.lang.compiler.parser.WvletToken
 
 /**
   * Where in a query a word is being typed, which decides the order of its completion candidates.
-  * Every position offers the same candidates: a wrong guess only moves one down the list
+  * Every position offers the same candidates, except that only [[Relation]] has schemas and
+  * catalogs: a wrong guess only moves one down the list
   */
 private[lsp] enum CompletionPosition:
   /** The text before the word has a broken token, or no rule applies */
