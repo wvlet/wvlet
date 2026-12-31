@@ -26,6 +26,7 @@ import wvlet.lang.engine.EngineQueryStream
 import wvlet.lang.engine.SpooledResult
 import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.Schema
+import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.ValueOps
 import wvlet.uni.log.LogSupport
 
@@ -289,6 +290,14 @@ class SpooledRows(val schema: RelationType, result: SpooledResult)
   /** The rows by column position, converted as they are read. Reading after [[close]] fails */
   def rows: Iterator[IndexedSeq[Any]] = result.batches.flatMap(SpooledRows.rowsOf(result.schema, _))
 
+  /** The names of the columns, as the engine gives them */
+  private[runner] def names: Seq[String] = result.schema.names
+
+  /** The rows by column position, with each value converted by `convert` as they are read */
+  private[runner] def rowsWith(convert: (Any, PType) => Any): Iterator[IndexedSeq[Any]] = result
+    .batches
+    .flatMap(SpooledRows.rowsOf(result.schema, _, convert))
+
   /** Write the rows as Arrow IPC streams of about `targetBytes` each ([[ResultArrow]]) */
   def writeArrow(targetBytes: Long, emit: (Array[Byte], Long) => Unit): Unit = ResultArrow
     .encodeBatches(result.schema, result.batches, targetBytes, emit)
@@ -315,14 +324,16 @@ end SpooledRows
 
 object SpooledRows:
   /** The rows of `b` by column position, as the runner's external values */
-  private[runner] def rowsOf(schema: Schema, b: Batch): Iterator[IndexedSeq[Any]] =
+  private[runner] def rowsOf(
+      schema: Schema,
+      b: Batch,
+      convert: (Any, PType) => Any = ValueOps.toExternal(_, _)
+  ): Iterator[IndexedSeq[Any]] =
     val types   = schema.types
     val columns = b.columns
     Iterator
       .range(0, b.size)
-      .map(i =>
-        IndexedSeq.tabulate(columns.length)(c => ValueOps.toExternal(columns(c).get(i), types(c)))
-      )
+      .map(i => IndexedSeq.tabulate(columns.length)(c => convert(columns(c).get(i), types(c))))
 
 /**
   * The rows of a query still running in the engine, pulled one batch at a time by one reader

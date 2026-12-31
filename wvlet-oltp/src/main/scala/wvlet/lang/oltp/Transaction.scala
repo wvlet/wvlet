@@ -14,6 +14,7 @@
 package wvlet.lang.oltp
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 
 import java.util.concurrent.atomic.AtomicLong
 import scala.collection.mutable
@@ -27,6 +28,9 @@ private[oltp] trait TransactionSource:
   def scan(range: KeyRange, v: Long): SnapshotScan
   private[oltp] def commit(req: CommitRequest): Long
   private[oltp] def closeSnapshot(v: Long): Unit
+
+  /** Where a large transaction puts its writes, or None to keep all in memory */
+  private[oltp] def txnFiles: Option[LsmStore] = None
 
   /**
     * Runs `body`, which reads this source, so the source keeps what it reads until `body` returns
@@ -45,6 +49,10 @@ private[oltp] class TransactionMemory(
     val limit: Long = (Runtime.getRuntime.maxMemory() / 4).max(64L << 20)
 ):
   private val taken = AtomicLong(0)
+
+  /** The memory of a transaction's writes at which they move to files; tests lower it */
+  @volatile
+  var spillBytes: Long = 32L << 20
 
   /** The bytes taken now */
   def used: Long = taken.get()
@@ -88,6 +96,11 @@ class Transaction private[oltp] (
   // Only a serializable transaction that writes needs its reads. It forgets them when they take too
   // much memory before it writes
   private var remembersReads = iso == Isolation.SSI
+  // Earlier writes, moved to files. Newest first
+  private val spilled = TxnSpills()
+  private val spillAt =
+    store.txnFiles.fold(Long.MaxValue)(_ => store.memory.spillBytes.min(store.memory.limit / 4))
+
   // Why the transaction can't commit any more
   private var refused = Option.empty[String]
 
@@ -116,6 +129,7 @@ class Transaction private[oltp] (
   private def refuse(reason: String): Unit =
     refused = Some(reason)
     buffer.clear()
+    spilled.discard()
     writeBytes = 0
     forgetReads()
     checkOpen()
@@ -125,9 +139,7 @@ class Transaction private[oltp] (
     pointReads.clear()
     rangeReads.clear()
     readBytes = 0
-    val unused = (taken - writeBytes).max(0)
-    store.memory.giveBack(unused)
-    taken -= unused
+    giveBackUnused()
 
   /** Remembers a read, which `add` adds, for the check of the commit */
   private def remember(key: Bytes)(add: => Unit): Unit =
@@ -135,7 +147,7 @@ class Transaction private[oltp] (
       add
       readBytes += key.length + TransactionMemory.ReadOverhead
       if !hasMemory then
-        if buffer.isEmpty then
+        if buffer.isEmpty && spilled.isEmpty then
           forgetReads()
         else
           refuseForMemory()
@@ -148,6 +160,8 @@ class Transaction private[oltp] (
       writeBytes += key.length + TransactionMemory.WriteOverhead
     else
       writeBytes -= old.fold(0)(_.length)
+    if writeBytes >= spillAt then
+      spill()
     if iso == Isolation.SSI && !remembersReads then
       refuse(
         "A serializable transaction can't write after reads that took too much memory to check " +
@@ -156,14 +170,48 @@ class Transaction private[oltp] (
     else if !hasMemory then
       refuseForMemory()
 
+  /** Whether the transaction has written anything yet */
+  def hasWrites: Boolean = !buffer.isEmpty || !spilled.isEmpty
+
+  /** Whether the transaction has written or deleted `key` */
+  def hasWritten(key: Bytes): Boolean = buffer.containsKey(key) || spilled.get(key).nonEmpty
+
+  private def buffered: Iterator[Versioned] = buffer
+    .entrySet()
+    .iterator()
+    .asScala
+    .map(e => Versioned(e.getKey, 0, e.getValue))
+
+  private def spill(): Unit =
+    store.txnFiles.foreach(lsm => spilled.add(lsm, buffered))
+    // The commit check compares all keys of the files with other writes, so reads of these keys
+    // needn't be remembered (`check_more`)
+    val kept = pointReads.filterNot(buffer.containsKey)
+    readBytes -= pointReads.iterator.map(_.length).sum - kept.iterator.map(_.length).sum
+    readBytes -= (pointReads.size - kept.size) * TransactionMemory.ReadOverhead
+    pointReads.clear()
+    pointReads ++= kept
+    buffer.clear()
+    writeBytes = 0
+    giveBackUnused()
+
+  private def giveBackUnused(): Unit =
+    val unused = (taken - writeBytes - readBytes).max(0)
+    store.memory.giveBack(unused)
+    taken -= unused
+
   /** The value of `key` */
   def get(key: Bytes): Option[Bytes] =
     checkOpen()
     if buffer.containsKey(key) then
       buffer.get(key)
     else
-      remember(key)(pointReads += key)
-      store.get(key, readVersion)
+      spilled.get(key) match
+        case Some(e) =>
+          e.value
+        case None =>
+          remember(key)(pointReads += key)
+          store.get(key, readVersion)
 
   /**
     * The entries in [from, until) in key order, at most `limit` of them. The recorded read range
@@ -187,7 +235,8 @@ class Transaction private[oltp] (
             buffer.subMap(from, true, u, false)
           case None =>
             buffer.tailMap(from, true)
-      sub.entrySet().iterator().asScala.map(e => e.getKey -> e.getValue).buffered
+      val inMemory = sub.entrySet().iterator().asScala.map(e => Versioned(e.getKey, 0, e.getValue))
+      spilled.over(inMemory, range).map(e => e.key -> e.value).buffered
     // The snapshot iterator reads lazily, so it must be drained inside the read scope
     store.reading {
       val opened = store.scan(range, readVersion)
@@ -251,7 +300,29 @@ class Transaction private[oltp] (
   def commit(): Long =
     checkOpen()
     try
-      if buffer.isEmpty then
+      if !spilled.isEmpty then
+        // Taken back only when the commit certainly isn't in the log (`submitted_must_stay`)
+        val run = spilled.finish(store.txnFiles.get, buffered)
+        try
+          store.commit(
+            CommitRequest(
+              iso,
+              readVersion,
+              pointReads.toIndexedSeq,
+              rangeReads.toIndexedSeq,
+              IndexedSeq.empty,
+              Some(run)
+            )
+          )
+        catch
+          case e: WvletLangException
+              if e.statusCode == StatusCode.COMMIT_CONFLICT ||
+                e.statusCode == StatusCode.RESOURCE_EXHAUSTED =>
+            run.retire()
+            throw e
+        finally
+          run.release()
+      else if buffer.isEmpty then
         readVersion
       else
         val writes =
@@ -260,6 +331,9 @@ class Transaction private[oltp] (
           CommitRequest(iso, readVersion, pointReads.toIndexedSeq, rangeReads.toIndexedSeq, writes)
         )
     finally finish()
+    end try
+
+  end commit
 
   /** Drops the writes */
   def rollback(): Unit =
@@ -270,6 +344,7 @@ class Transaction private[oltp] (
 
   private def finish(): Unit =
     open = false
+    spilled.discard()
     store.memory.giveBack(taken)
     taken = 0
     store.closeSnapshot(readVersion)

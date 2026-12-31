@@ -650,6 +650,13 @@ class OltpConnector(
       t.table.delete(tx, keyOf(t, key))
     }
 
+    override def hasWrites: Boolean = tx.hasWrites
+
+    override def hasWritten(table: String, key: Seq[Any]): Boolean = OltpConnector.checked {
+      val t = oltpTable(table)
+      tx.hasWritten(t.table.rowKey(keyOf(t, key)))
+    }
+
     override def storedKey(table: String, key: Seq[Any]): Seq[Any] = OltpConnector.checked(
       coerceKey(oltpTable(table), key)
     )

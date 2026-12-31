@@ -39,6 +39,37 @@ class Resolver(splits: IndexedSeq[Bytes], window: Option[Long], maxBytes: Option
   // is after a restart's replay, or the newest one dropped for lack of memory
   private var floor = -1L
 
+  // The committed large transactions after `floor`, newest first, whose keys aren't in `parts`
+  private var large = List.empty[(Long, FileRun)]
+
+  // Whether a large transaction after `rv` wrote what `req` read or, under SI, writes
+  private def conflictsWithLarge(req: CommitRequest, rv: Long): Boolean = large
+    .iterator
+    .takeWhile(_._1 > rv)
+    .exists { (_, run) =>
+      val overlaps = req
+        .files
+        .exists { f =>
+          // By the files' key ranges only, since comparing all keys would hold up other commits
+          val theirs = run.asTxnFiles
+          f.asTxnFiles.exists(a => theirs.exists(_.overlaps(a)))
+        }
+      overlaps || (
+        req.iso match
+          case Isolation.SSI =>
+            req.pointReads.exists(run.hasKey) || req.rangeReads.exists(run.hasKeyIn)
+          case Isolation.SI =>
+            req.writes.exists(w => run.hasKey(w.key))
+      )
+    }
+
+  override def forgetFiles(version: Long): Unit =
+    val (keep, drop) = large.partition(_._1 > version)
+    if drop.nonEmpty then
+      floor = floor.max(drop.head._1)
+      large = keep
+      drop.foreach(_._2.release())
+
   /** The number of key-range resolvers */
   def size: Int = parts.size
 
@@ -60,7 +91,10 @@ class Resolver(splits: IndexedSeq[Bytes], window: Option[Long], maxBytes: Option
             parts.exists(_.readConflict(req.pointReads, req.rangeReads, rv))
           case Isolation.SI =>
             parts.exists(_.writeConflict(req.writes, rv))
-      if conflict then
+      // The files are compared with every write, also under SSI, as their reads were (`check_more`)
+      if conflict || conflictsWithLarge(req, rv) ||
+        req.files.exists(f => parts.exists(_.wroteAfter(rv)(f.hasKey)))
+      then
         val what =
           if req.iso == Isolation.SSI then
             "read"
@@ -70,7 +104,18 @@ class Resolver(splits: IndexedSeq[Bytes], window: Option[Long], maxBytes: Option
       else
         parts.foreach(_.record(req.writes, version, window, maxBytes.nonEmpty))
         maxBytes.foreach(dropOldest)
+        req
+          .files
+          .foreach { f =>
+            f.retain()
+            large = (version, f) :: large
+          }
+        if large.size > Resolver.MaxLarge then
+          forgetFiles(large(Resolver.MaxLarge)._1)
         None
+    end if
+
+  end check
 
   /** The memory that the kept writes take, about */
   def usedBytes: Long = parts.map(_.usedBytes).sum
@@ -79,11 +124,14 @@ class Resolver(splits: IndexedSeq[Bytes], window: Option[Long], maxBytes: Option
     while usedBytes > maxBytes do
       val v = parts.flatMap(_.oldestVersion).min
       parts.foreach(_.dropThrough(v))
-      floor = v
+      floor = floor.max(v)
 
 end Resolver
 
 object Resolver:
+  // How many large transactions a resolver keeps, whose files stay on the disk meanwhile
+  private val MaxLarge = 4
+
   /** Resolvers over even splits of the first key byte */
   def evenSplits(count: Int, window: Option[Long], maxBytes: Option[Long] = None): Resolver =
     require(count >= 1 && count <= 256, s"resolver count must be in 1 to 256: ${count}")
@@ -117,6 +165,13 @@ private class KeyRangeResolver(range: KeyRange):
       val (v, ks) = history.dequeue()
       bytes -= Resolver.bytesOf(ks)
       ks.foreach(k => lastWrite.remove(k, java.lang.Long.valueOf(v)))
+
+  /** Whether a version after `rv` wrote a key that `matches` */
+  def wroteAfter(rv: Long)(matches: Bytes => Boolean): Boolean =
+    if history.nonEmpty then
+      history.reverseIterator.takeWhile(_._1 > rv).exists(_._2.exists(matches))
+    else
+      lastWrite.entrySet().stream().anyMatch(e => e.getValue.longValue > rv && matches(e.getKey))
 
   private def writtenAfter(key: Bytes, rv: Long): Boolean =
     val v = lastWrite.get(key)
