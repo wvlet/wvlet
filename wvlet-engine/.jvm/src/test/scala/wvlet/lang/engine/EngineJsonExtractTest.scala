@@ -136,4 +136,13 @@ class EngineJsonExtractTest extends UniTest:
       e shouldContain "error"
   }
 
+  test("should reject a list of paths instead of returning NULL") {
+    for f <- Seq("json_extract", "json_extract_string", "json_value") do
+      val q      = s"""select ${f}('{"a": 2}', ['$$.x', '$$.a']) as x"""
+      val (_, e) = runner.results(
+        KnownDifferences.Entry("", "", KnownDifferences.Language.Sql, q, "", "")
+      )
+      e shouldContain "A list of JSON paths is not supported"
+  }
+
 end EngineJsonExtractTest
