@@ -123,6 +123,13 @@ class LogFilesFuzzTest extends ReaderFuzzTest:
     e.getMessage shouldContain "nests deeper"
   }
 
+  /** As PassRecord.read, which checks everything when the record can't be read */
+  private def readPass(b: Array[Byte]): Unit =
+    try
+      PassRecord.decode(b)
+    catch
+      case NonFatal(_) =>
+
   test("should end any JSON record in a value or an error") {
     fuzzFiles("lstore-json")(
       (LogProtocol.decode(_, 1), filesOf("protocol")),
@@ -160,13 +167,8 @@ class LogFilesFuzzTest extends ReaderFuzzTest:
       ),
       (IcebergExport.Index.decode(_, "x.json"), Seq(IcebergExport.Index(1, Seq("t")).encode)),
       (
-        (b: Array[Byte]) =>
-          // As PassRecord.read, which checks everything when the record can't be read
-          try
-            PassRecord.decode(b)
-          catch
-            case NonFatal(_) =>
-          , Seq(
+        readPass,
+        Seq(
           PassRecord(5, 4, Set("main"), Set("exports/1.0.0"), Map("partition_sets/a" -> 9L)).encode
         )
       )
