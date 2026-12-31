@@ -24,7 +24,7 @@ return function(hljs) {
     keyword: 'model def type extends native inline val ' +
              'from select where group by having order limit agg ' +
              'join left right full inner cross asof on ' +
-             'pivot unpivot apply partition over rows range ' +
+             'pivot unpivot apply partition over rows ' +
              'add exclude rename shift drop describe ' +
              'concat dedup intersect except all distinct ' +
              'save append delete truncate update ' +
@@ -34,7 +34,7 @@ return function(hljs) {
              'show explain sample count ' +
              'if then else case when end ' +
              'and or not is like between exists in as with to for let this escape ' +
-             'flow stage route fork merge depends wait activate',
+             'flow stage route fork merge depends wait activate activity each call',
     literal: 'true false null',
     built_in: 'asc desc nulls first last of map'
   };
@@ -189,32 +189,20 @@ return function(hljs) {
     end: /$/,
     keywords: 'test should be contain',
     contains: [
+      hljs.C_BLOCK_COMMENT_MODE,
+      TRIPLE_QUOTE_STRING,
       STRING,
       NUMBER,
-      COMMENT,
-      COLUMN_REF
+      COMMENT
     ]
   };
 
-  // From statements with file paths
-  const FROM_STATEMENT = {
-    begin: /\bfrom\s+'/,
-    beginScope: {
-      1: 'keyword'
-    },
-    end: /'/,
-    contains: [
-      {
-        className: 'string',
-        begin: /[^']+/
-      }
-    ]
-  };
-
-  // Function calls - any identifier followed by (
+  // Function calls - any identifier followed by (, but not a keyword as in `over (` or `in (`
+  const KEYWORD_FUNCTIONS = ['count', 'concat', 'left', 'replace', 'right'];
+  const NO_FUNCTIONS = KEYWORDS.keyword.split(' ').filter(k => !KEYWORD_FUNCTIONS.includes(k));
   const FUNCTION_CALL = {
     className: 'built_in',
-    begin: /\b[a-zA-Z_][a-zA-Z0-9_]*(?=\s*\()/,
+    begin: new RegExp('\\b(?!(?:' + NO_FUNCTIONS.join('|') + ')\\b)[a-zA-Z_][a-zA-Z0-9_]*(?=\\s*\\()'),
     relevance: 0
   };
 
@@ -234,18 +222,17 @@ return function(hljs) {
     contains: [
       DOC_COMMENT,
       COMMENT,
+      hljs.C_BLOCK_COMMENT_MODE,
       TRIPLE_QUOTE_STRING,
       STRING,
       NUMBER,
       OPERATORS,  // Move operators earlier for higher priority
       MODEL_DEF,
       TEST_ASSERTION,
-      FROM_STATEMENT,
       FUNCTION_CALL,  // Add function call pattern
       BACKQUOTED_IDENT,
-      UNDERSCORE,
+      UNDERSCORE
       // COLUMN_REF is removed - keywords will be handled by highlight.js automatically
-      hljs.C_BLOCK_COMMENT_MODE
     ]
   };
 }

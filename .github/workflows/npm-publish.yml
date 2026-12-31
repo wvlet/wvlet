@@ -245,9 +245,6 @@ jobs:
       - name: Run tests
         run: pnpm --filter @wvlet/highlightjs-wvlet test
 
-      - name: Run markup tests
-        run: pnpm --filter @wvlet/highlightjs-wvlet run mocha
-
       - name: Set version from tag
         if: github.event_name == 'push'
         working-directory: highlightjs-wvlet

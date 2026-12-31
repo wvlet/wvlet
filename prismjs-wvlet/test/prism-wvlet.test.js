@@ -1,3 +1,5 @@
+const fs = require('fs');
+const path = require('path');
 const Prism = require('prismjs');
 require('../components/prism-wvlet');
 
@@ -164,12 +166,24 @@ model Test = {}`;
   test('should recognize test assertions', () => {
     const code = 'test _.size should be > 0';
     const tokens = Prism.tokenize(code, Prism.languages.wvlet);
-    
-    // Test keywords might be recognized as keywords instead of annotation
-    const hasTestKeywords = tokens.some(t => 
-      t.type === 'annotation' || 
-      (t.type === 'keyword' && (t.content === 'test' || t.content === 'should' || t.content === 'be'))
-    );
-    expect(hasTestKeywords).toBe(true);
+
+    expect(tokens.filter(t => t.type === 'keyword').map(t => t.content)).toEqual(['test', 'should', 'be']);
+  });
+
+  test('should recognize block comments', () => {
+    const tokens = Prism.tokenize("/* it's\n a comment */ from t", Prism.languages.wvlet);
+
+    expect(tokens.map(t => t.type || t)).toEqual(['comment', ' ', 'keyword', ' t']);
+  });
+
+  test('should recognize every keyword of the language', () => {
+    const source = fs.readFileSync(
+      path.join(__dirname, '../../wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/WvletToken.scala'), 'utf8');
+    const keywords = [...source.matchAll(/^  case \w+\s+extends WvletToken\(Keyword, "(\w+)"\)/gm)].map(m => m[1]);
+
+    expect(keywords.length).toBeGreaterThan(90);
+    const missing = keywords.filter(k =>
+      !['keyword', 'boolean', 'builtin'].includes(Prism.tokenize(k, Prism.languages.wvlet)[0].type));
+    expect(missing).toEqual([]);
   });
 });

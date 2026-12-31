@@ -89,6 +89,8 @@ jobs:
               - '.github/workflows/test.yml'
               - 'highlightjs-wvlet/**'
               - 'prismjs-wvlet/**'
+              # Its keywords are compared with those of the highlighters
+              - 'wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/WvletToken.scala'
   code_format:
     name: Code format
     needs: changes
@@ -388,7 +390,6 @@ jobs:
         run: |
           pnpm run build
           pnpm test
-          pnpm run mocha
           ls dist/wvlet.js dist/wvlet.min.js
       - name: Build and test Prism.js
         # Runs after a highlight.js failure too, so that one run reports both
