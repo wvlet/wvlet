@@ -38,7 +38,8 @@ private[plan] object DistinctAggSplit:
       case Some(args)
           if a.keys.isEmpty && args.nonEmpty &&
             distinct.forall(c => c.args == args && c.order.isEmpty) &&
-            TwoPhaseAgg.supportsCalls(plain, anyValue) =>
+            // The inner aggregation evaluates its keys to route a row, and again to group it
+            !args.exists(RowFn.callsVolatile) && TwoPhaseAgg.supportsCalls(plain, anyValue) =>
         Some(split(a, args, sharedPartials))
       case _ =>
         None
