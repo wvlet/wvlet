@@ -56,6 +56,8 @@ class EngineListEdgeCasesTest extends UniTest:
       "SELECT cardinality('abc')"          -> "cardinality takes a list or a map",
       "SELECT array_length('abc')"         -> "array_length takes a list or a map",
       "SELECT array_value()"               -> "array_value",
+      "SELECT len(MAP {'a': 1})"           -> "len takes a string or a list",
+      "SELECT len(struct_pack(a := 1))"    -> "len takes a string or a list",
       "SELECT length(MAP {'a': 1})"        -> "length takes a string or a list",
       "SELECT length(struct_pack(a := 1))" -> "length takes a string or a list"
     ).foreach { (q, message) =>

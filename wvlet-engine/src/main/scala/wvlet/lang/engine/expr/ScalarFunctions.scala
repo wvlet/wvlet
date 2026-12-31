@@ -1840,7 +1840,15 @@ object ScalarFunctions:
           throw StatusCode
             .INVALID_ARGUMENT
             .newException(s"${name} takes a list or a map, not a value of type ${t.name}")
-    reg("len", "list_length")(exactly(1))(length)
+    reg("len", "list_length")(exactly(1)) { args =>
+      args.head.ptype match
+        case t @ (_: PType.StructT | _: PType.MapT) =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"len takes a string or a list, not a value of type ${t.name}")
+        case _ =>
+          length(args)
+    }
     reg("cardinality")(exactly(1))(listLength("cardinality"))
     reg("array_length")(exactly(1, 2)) { args =>
       if args.size == 1 then
