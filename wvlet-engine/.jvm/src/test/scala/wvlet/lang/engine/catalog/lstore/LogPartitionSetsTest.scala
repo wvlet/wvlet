@@ -162,6 +162,20 @@ class LogPartitionSetsTest extends UniTest:
     ids(w.table("c")) shouldBe Seq(30L)
   }
 
+  test("refuse to read a table whose partition set has other bytes than its pointer records") {
+    val root    = newRoot()
+    val w       = threeFiles(warehouse(root))
+    val storage = w.catalog.database
+    val sets    = storage.list("partition_sets/")
+    sets.size shouldBe 3
+    // Another valid set, which would give rows of the second file twice
+    storage.put(sets.head, storage.read(sets(1)).get)
+    val reader = warehouse(root)
+    val e      = intercept[WvletLangException](ids(reader.table("t")))
+    e.statusCode shouldBe StatusCode.CORRUPTED_LOG_RECORD
+    e.getMessage shouldContain sets.head
+  }
+
   test("reject a partition set that doesn't match its pointer") {
     val w     = threeFiles(warehouse())
     val t     = w.catalog.latest.tableId("t").get

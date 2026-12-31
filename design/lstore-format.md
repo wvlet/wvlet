@@ -341,7 +341,7 @@ A partition set is a Parquet file, one row per data file of its pointer, in orde
 | `c<id>_min`, `c<id>_max` | int64, double, string, or boolean, by the column's statistics encoding | the bounds, null when unknown |
 | `c<id>_nulls` | int64 | null when the file has no statistics for the column |
 
-The pointer's CRC32 covers the whole set file. Readers check it, the footer table, schema version, row count, and statistics column types before using a set.
+The pointer's CRC32 covers the whole set file. Readers check it before using a set. The footer's table, schema version, row count, and statistics column types are checked when a set is staged.
 
 A root (`roots/<seq>`) is `"WVRT" | MessagePack [seq (int), format (int), payload] | CRC32` like a batch. It holds every data file added at or before `seq` in root partition sets (`wvlet.lstore.schema_version` = `root`; the set columns plus `file_seq`, `file_tx`, `file_op`, `file_n`, `since`, the seq the file's rows date from when a `RewriteFiles` added it, and `removed_seq`, null in a live set; rows sorted by the lowest column id's min). Live sets hold the files live at `seq`, history sets those removed by then. The files of the table's own partition sets of 1,024 files or more are left out: their pointer and removal rows stay in the state. So are those of a smaller set that expiry deleted before a root held them, which no retained version reads. The format is 3 and the payload `[tables, state_hash or nil, state]`; `tables` is `[[table id, [[path, count, rows, crc32, merged stats, live, index]...], [absorbed set pointer ids...]]...]`.
 
