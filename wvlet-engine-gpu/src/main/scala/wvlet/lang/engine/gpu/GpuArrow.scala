@@ -237,7 +237,7 @@ object GpuArrow:
   /**
     * A dictionary-encoded string column as int32 codes into one dictionary of the slice, streamed
     * instead of each row's bytes, then turned into strings on the device by a gather. Null rows
-    * have code -1, which the gather makes null.
+    * have [[NullCode]], which the gather makes null.
     */
   private def readCodes(pf: ParquetFile, name: String, groups: IndexedSeq[Int]): ColumnVector =
     val (codes, dict) = codeStream(pf, name, groups)
@@ -291,6 +291,9 @@ object GpuArrow:
     )
     (stream, dict)
 
+  // The gather counts an index of -1 to -(entries) from the end, so -1 would be the last entry
+  private[gpu] val NullCode = Int.MinValue
+
   private class DictionaryTooLarge extends Exception(null, null, false, false)
 
   /** The distinct strings of one slice, numbered in order of first appearance */
@@ -324,7 +327,7 @@ object GpuArrow:
       while i < out.length do
         out(i) =
           if x.isNull(i) then
-            -1
+            NullCode
           else if local != null && local(i) >= 0 then
             remap(local(i))
           else
