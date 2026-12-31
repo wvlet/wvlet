@@ -2631,7 +2631,16 @@ class WvletGenerator(
           text("this")
         case e: Extract =>
           // Convert EXTRACT(field FROM expr) to expr.extract(field)
-          receiver(e.expr) + text(".extract") + paren(text(s"'${e.interval.toString.toLowerCase}'"))
+          // The names that extract of the standard library takes for every engine
+          val field =
+            e.interval match
+              case IntervalField.DayOfWeek =>
+                "isodow"
+              case IntervalField.DayOfYear =>
+                "doy"
+              case f =>
+                f.name
+          receiver(e.expr) + text(".extract") + paren(text(s"'${field}'"))
         case r: Rollup =>
           // Print as a function-style grouping key; SQL generators emit it back as ROLLUP(...)
           text("rollup") + paren(cl(r.groupingKeys.map(x => expr(x))))

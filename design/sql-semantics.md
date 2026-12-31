@@ -45,6 +45,7 @@ Changes to oracles, floors, and known differences without a fix still need the m
 | A boolean compared with a number | 3 | The boolean is 0 or 1 |
 | Parquet UINT64 | 5 | `decimal(20,0)` |
 | `TIMESTAMP '...'` without an offset | 1 | TIMESTAMP, not TIMESTAMPTZ |
+| `extract(dow from d)` | 3 | 0 for Sunday to 6, as DuckDB and PostgreSQL, also in the SQL for Trino, whose own `dow` is `day_of_week`: 1 for Monday to 7 |
 | Flow `x.count` | 7 | Counts the non-NULL values of `x`, as `count(x)` |
 | An unqualified column that more than one input has | 1, 4, 7 | An error in SQL and in flow; in flow, join keys equated by ON or USING read as one column |
 | Columns of `NATURAL` and `USING` joins | 1 | The join columns come first, once, as the standard and Trino order them |
