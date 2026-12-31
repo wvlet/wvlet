@@ -18,6 +18,7 @@ import wvlet.uni.test.UniTest
 import java.io.File
 import java.net.URLClassLoader
 import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import scala.jdk.CollectionConverters.*
 
@@ -51,32 +52,41 @@ class LocalLogStorageProcessTest extends UniTest:
           n.toString
         ).redirectErrorStream(true).start()
       }
-      // Both start to take paths only once both are up
-      procs
-        .zipWithIndex
-        .foreach { (p, id) =>
-          val out  = StringBuilder()
-          var line = p.inputReader().readLine()
-          while line != null && line != "ready" do
-            out ++= line += '\n'
-            line = p.inputReader().readLine()
-          if line == null then
-            procs.foreach(_.destroy())
-            fail(s"Process ${id} ended before it was ready:\n${out}")
-        }
-      procs.foreach { p =>
-        p.outputWriter().write("go\n")
-        p.outputWriter().flush()
-      }
-      val outputs = procs
-        .zipWithIndex
-        .map { (p, id) =>
-          val out = p.inputReader().lines().toList.asScala.mkString("\n")
-          p.waitFor(120, TimeUnit.SECONDS) shouldBe true
-          if p.exitValue() != 0 then
-            fail(s"Process ${id} failed:\n${out}")
-          out.linesIterator.filter(_.startsWith("won ")).map(_.stripPrefix("won ").toLong).toSet
-        }
+      // A process that hangs ends too, which ends the reads below
+      val watchdog = CompletableFuture.runAsync(
+        () => procs.foreach(_.destroyForcibly()),
+        CompletableFuture.delayedExecutor(120, TimeUnit.SECONDS)
+      )
+      val outputs =
+        try
+          // Both start to take paths only once both are up
+          procs
+            .zipWithIndex
+            .foreach { (p, id) =>
+              val out  = StringBuilder()
+              var line = p.inputReader().readLine()
+              while line != null && line != "ready" do
+                out ++= line += '\n'
+                line = p.inputReader().readLine()
+              if line == null then
+                fail(s"Process ${id} ended before it was ready:\n${out}")
+            }
+          procs.foreach { p =>
+            p.outputWriter().write("go\n")
+            p.outputWriter().flush()
+          }
+          procs
+            .zipWithIndex
+            .map { (p, id) =>
+              val out = p.inputReader().lines().toList.asScala.mkString("\n")
+              p.waitFor()
+              if p.exitValue() != 0 then
+                fail(s"Process ${id} failed:\n${out}")
+              out.linesIterator.filter(_.startsWith("won ")).map(_.stripPrefix("won ").toLong).toSet
+            }
+        finally
+          watchdog.cancel(false)
+          procs.foreach(_.destroyForcibly())
       outputs(0).intersect(outputs(1)) shouldBe Set.empty
       (outputs(0) ++ outputs(1)) shouldBe (0L until n).toSet
       for

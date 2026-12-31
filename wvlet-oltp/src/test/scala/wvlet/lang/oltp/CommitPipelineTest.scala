@@ -94,7 +94,7 @@ class CommitPipelineTest extends UniTest:
     val conflict = commitLater(s, "b")
     eventually("the conflict is not found")(s.stats.aborts == 1)
     log.finishAppend()
-    a.get() shouldBe Success(1L)
+    a.get(20, TimeUnit.SECONDS) shouldBe Success(1L)
     eventually("the commits are not appended together")(log.written == 4)
     log.finishAppend()
     waiting.map(_.get(20, TimeUnit.SECONDS)).toSet shouldBe Set(2L, 3L, 4L).map(Success(_))
