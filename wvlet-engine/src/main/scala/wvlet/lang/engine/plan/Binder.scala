@@ -1492,7 +1492,7 @@ class Binder(
     else
       e match
         case Const(v, from) =>
-          Const(ValueOps.cast(v, from, t), t)
+          castConst(v, from, t).getOrElse(CastExpr(e, t))
         case _ =>
           CastExpr(e, t)
 
@@ -1830,12 +1830,14 @@ class Binder(
   private def genericConst(g: GenericLiteral): VExpr =
     TypeCasts.checkSupported(g.literalType, planner.otherEngineHint, literal = true)
     TypeCasts.timestampUnit(g.literalType) match
-      case Some(u) =>
-        Const(u.cast(g.value.unquotedValue, PType.Str, tryCast = false), u.ptype)
+      case Some(_) =>
+        bindPlainCast(Cast(g.value, g.literalType, span = g.span))
       case None =>
         val t = PType.fromDataType(g.literalType)
         val v = g.value.unquotedValue
-        castConst(v, PType.Str, t).getOrElse(CastExpr(Const(v, PType.Str), t))
+        castConst(v, PType.Str, t).getOrElse(
+          CastExpr(Const(v, PType.Str), t, checked = mayNarrow(PType.Str, t))
+        )
 
   private def bindPlainCast(c: Cast): VExpr =
     val child = bind(c.expr)

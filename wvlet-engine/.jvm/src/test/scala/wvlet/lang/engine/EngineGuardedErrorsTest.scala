@@ -77,7 +77,9 @@ class EngineGuardedErrorsTest extends UniTest:
       "cast('2024-13-01' as date)",
       "cast('x' as double)",
       "date '2024-13-01'",
-      "timestamp '2024-01-01 25:00:00'"
+      "timestamp '2024-01-01 25:00:00'",
+      "year(timestamp_s '2024-13-01 00:00:00')",
+      "date '2024-01-01' < 'abc'"
     )
     check(bad.map(b => s"select case when i >= 5 then ${b} end as x from range(2) t(i)")*)
     check(bad.map(b => s"select ${b} as x from range(0) t(i)")*)
