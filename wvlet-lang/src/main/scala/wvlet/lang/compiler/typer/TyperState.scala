@@ -18,6 +18,8 @@ import wvlet.lang.compiler.Symbol
 import wvlet.lang.model.DataType.EmptyRelationType
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.Type
+import wvlet.lang.model.expr.Expression
+import wvlet.lang.model.expr.Identifier
 
 /**
   * TyperState encapsulates typing-specific state that is carried through the typing phase. This
@@ -33,6 +35,8 @@ import wvlet.lang.model.Type
   *   Places of references to query files, shared like the errors
   * @param activeFunctions
   *   The defs whose body has the query being typed, innermost first
+  * @param origins
+  *   The defs that a name was inlined from, shared like the errors
   */
 case class TyperState(
     inputType: RelationType = EmptyRelationType,
@@ -43,7 +47,10 @@ case class TyperState(
     ] = scala.collection.mutable.ListBuffer.empty,
     private val importedQueries: scala.collection.mutable.Set[Span] =
       scala.collection.mutable.Set.empty,
-    activeFunctions: List[Symbol] = Nil
+    activeFunctions: List[Symbol] = Nil,
+    private val origins: java.util.IdentityHashMap[Identifier, List[Symbol]] = java
+      .util
+      .IdentityHashMap()
 ):
 
   /**
@@ -89,6 +96,22 @@ case class TyperState(
   private[typer] def addImportedQuery(at: Span): Unit = importedQueries += at
 
   private[typer] def isImportedQuery(at: Span): Boolean = importedQueries.contains(at)
+
+  /** Remember that the names in `e`, and in its queries, come from the defs of `path` */
+  private[typer] def addOrigins(e: Expression, path: List[Symbol]): Unit =
+    def add(x: Expression): Unit = x.traverseExpressions { case i: Identifier =>
+      origins.putIfAbsent(i, path)
+    }
+    add(e)
+    e.mapOutermostPlans { plan =>
+      plan.traverse { case p =>
+        p.childExpressions.foreach(add)
+      }
+      plan
+    }
+
+  /** The defs that a name was inlined from, innermost first, if it is known */
+  private[typer] def originOf(id: Identifier): Option[List[Symbol]] = Option(origins.get(id))
 
   private[typer] def missingInFragments: List[MissingColumnCheck.InFragment] =
     fragmentColumns.toList

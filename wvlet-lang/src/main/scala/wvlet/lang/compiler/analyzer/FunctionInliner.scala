@@ -798,7 +798,10 @@ object FunctionInliner extends ContextLogSupport:
               activeFunctions
             else
               fnSym :: activeFunctions
-          inlineNestedCalls(Typer.applyFragments(substituted, nextActive), nextActive)
+          inlineNestedCalls(
+            Typer.applyFragments(substituted, nextActive, callerArgs.map(_._2), activeFunctions),
+            nextActive
+          )
         case None =>
           // If the function definition has no body expression, return the original expression
           base

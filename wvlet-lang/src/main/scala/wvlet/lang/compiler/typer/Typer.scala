@@ -755,8 +755,6 @@ object Typer extends Phase("typer") with LogSupport:
             }
           )
       }
-      // The defs without arguments that a name was inlined from, to find those that use themselves
-      val origins          = java.util.IdentityHashMap[Identifier, List[Symbol]]()
       def lambdaDepth: Int =
         var depth = 0
         current.traverseExpressions { case l: LambdaExpr =>
@@ -785,21 +783,12 @@ object Typer extends Phase("typer") with LogSupport:
         // The defs that the visited expression was inlined from in the earlier rounds
         var inlinePath: List[Symbol]                       = ctx.typerState.activeFunctions
         def inlineBare(id: Identifier): Option[Expression] =
-          val path = Option(origins.get(id)).getOrElse(inlinePath)
+          val path = ctx.typerState.originOf(id).getOrElse(inlinePath)
           FunctionInliner
             .findBareFunction(id)
             .map { m =>
               val inlined = checked(id, FunctionInliner.inlineFunctionBody(id, m, Nil, path))
-              def remember(e: Expression): Unit = e.traverseExpressions { case i: Identifier =>
-                origins.put(i, m.symbol :: path)
-              }
-              remember(inlined)
-              inlined.mapOutermostPlans { plan =>
-                plan.traverse { case p =>
-                  p.childExpressions.foreach(remember)
-                }
-                plan
-              }
+              ctx.typerState.addOrigins(inlined, m.symbol :: path)
               inlined
             }
         // A bare integer or val as written is a position, but the result of a def is a value
@@ -968,14 +957,19 @@ object Typer extends Phase("typer") with LogSupport:
     * Apply the partial queries in the body of a function that is being inlined. The names in it are
     * those of its definition, not the ones of the query that calls it
     */
-  private[compiler] def applyFragments(body: Expression, activeFunctions: List[Symbol])(using
-      context: Context
-  ): Expression =
+  private[compiler] def applyFragments(
+      body: Expression,
+      activeFunctions: List[Symbol],
+      args: List[Expression],
+      callers: List[Symbol]
+  )(using context: Context): Expression =
     given Context = context.withActiveFunctions(activeFunctions)
     val growth    = QueryLimits.growthByDefinitions
     def visit(plan: LogicalPlan, scope: Map[String, RelationType]): LogicalPlan =
       plan match
         case p: PartialQueryApply =>
+          // The body may use the functions named in the arguments without being a recursion
+          args.foreach(context.typerState.addOrigins(_, callers))
           val applied = prepare(p, scope)
           if growth.isTooLarge(p, applied) then
             throw FunctionInliner.tooLarge(s"Partial query ${p.partialQueryRef.leafName}", p)

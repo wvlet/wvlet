@@ -15,6 +15,9 @@ package wvlet.lang.compiler
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.model.SyntaxTreeNode
+import wvlet.lang.model.expr.ArrayConstructor
+import wvlet.lang.model.expr.Expression
+import wvlet.lang.model.expr.Literal
 import wvlet.lang.model.plan.Values
 
 import scala.collection.mutable
@@ -69,16 +72,24 @@ object QueryLimits:
 
   def growthByVals: Growth = Growth(maxNodesOfVals)
 
+  /** Whether the row holds no query, whose own rows would weigh less at every level */
+  private def isOfLiterals(row: Expression): Boolean =
+    row match
+      case a: ArrayConstructor =>
+        a.values.forall(_.isInstanceOf[Literal])
+      case _ =>
+        false
+
   /**
     * The number of nodes in the tree, or `limit` when there are more. A shared node counts again.
-    * The rows of a table val may be long, and take less time per node
+    * Rows of literals may be many, and take less time per node
     */
   private def nodesOf(node: SyntaxTreeNode, limit: Long, nodesOfRowsPerNode: Int): Long =
     var count = 0L
     val rest  = mutable.ArrayDeque[Any](node)
     while rest.nonEmpty && count < limit do
       rest.removeLast() match
-        case v: Values if nodesOfRowsPerNode > 1 =>
+        case v: Values if nodesOfRowsPerNode > 1 && v.rows.forall(isOfLiterals) =>
           count += 1 + nodesOf(v, limit * nodesOfRowsPerNode, 1) / nodesOfRowsPerNode
         case n: SyntaxTreeNode =>
           count += 1

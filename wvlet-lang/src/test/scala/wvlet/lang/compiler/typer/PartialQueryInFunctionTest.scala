@@ -80,6 +80,13 @@ class PartialQueryInFunctionTest extends UniTest:
       e.statusCode shouldBe StatusCode.RECURSIVE_FUNCTION_REFERENCE
     }
 
+  test("should not take a function in an argument for a recursion") {
+    val f =
+      "def f(a: int): int = { from { with t as { from ev where id = a } from t } keep1 select count(*) }"
+    for q <- List("def h: int = f(g)\nselect h as x", "from unknown_table select f(g) as x") do
+      toSQL(s"${defs}${f}\ndef g: int = f(1)\n${q}") shouldContain "id = 1"
+  }
+
   test("should read the with of the function rather than a model of its name") {
     val sql = toSQL(
       s"${defs}def f: int = { from { with ev as { from [[5]] as t(id) } from ev keep1 } select count(*) }\nselect f as x"
