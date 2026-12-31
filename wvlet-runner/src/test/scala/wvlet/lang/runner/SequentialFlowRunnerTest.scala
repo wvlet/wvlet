@@ -62,6 +62,13 @@ class SequentialFlowRunnerTest extends UniTest:
     def isCommitted(request: String): Boolean =
       LogWarehouse.open(folder.resolve("db").path).committedRequest(request).isDefined
 
+    /** Whether the database has the run table of a successful stage */
+    def hasTable(r: FlowExecutionResult, stage: String): Boolean = 
+      val db = folder.resolve("db").path
+      new LogWarehouse(db, LogWarehouse.open(db))
+        .tableState(s"main.${r.stageResult(stage).get.table.get}")
+        .isDefined
+
     def record(r: FlowExecutionResult): FlowRunRecord = store.get(r.runId).get
 
     def rejects(call: String, message: String): Unit =
@@ -229,6 +236,34 @@ class SequentialFlowRunnerTest extends UniTest:
       r.stageResults.map(_.state) shouldBe List(StageState.Success, StageState.Cancelled)
       p.record(r).state shouldBe FlowRunRecord.STATE_CANCELLED
       p.store.cancelRequested(r.runId) shouldBe false
+    }
+  }
+
+  test("should keep the tables of a cancelled run, and tell only its on_finish hooks") {
+    var project: Project = null
+    def flow(end: String) =
+      s"""flow F with {
+        |  on_success: activate('probe', kind: 'ok')
+        |  on_finish: activate('probe', kind: 'end')
+        |} = {
+        |  stage a in wvlet = from [[1]] as t(id)${end}
+        |  stage b in wvlet = from a
+        |}""".stripMargin
+    // A run that succeeds drops them, and tells both hooks
+    withProject(flow("")) { p =>
+      val r = p.run("F")
+      p.hasTable(r, "a") shouldBe false
+      p.delivered.size shouldBe 2
+    }
+    withProject(
+      flow(" | activate('probe')"),
+      onDelivery = _ => project.store.list().foreach(r => project.store.requestCancel(r.runId))
+    ) { p =>
+      project = p
+      val r = p.run("F")
+      r.stageResults.map(_.state) shouldBe List(StageState.Success, StageState.Cancelled)
+      p.hasTable(r, "a") shouldBe true
+      p.delivered.map(_.takeWhile(_ != ':')).toList shouldBe List("a", "F")
     }
   }
 
