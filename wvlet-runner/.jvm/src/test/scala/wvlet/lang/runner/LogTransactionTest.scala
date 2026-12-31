@@ -188,6 +188,32 @@ class LogTransactionTest extends UniTest:
 
   private val idColumn = Seq("id" -> DataType.LongType)
 
+  test("refuse to create or drop a branch in a block, which a rollback couldn't undo") {
+    withProd { (e, prod) =>
+      e.query("use database prod")
+      e.query("create branch kept")
+      val before = head(prod)
+      Seq("create branch fresh", "drop branch kept").foreach { statement =>
+        val error = intercept[WvletLangException](e.query(s"""transaction {
+              |  from [[2, 'b']] as t(id, name)
+              |  append to orders
+              |
+              |  ${statement}
+              |}""".stripMargin))
+        error.getMessage shouldContain
+          s"${statement.split(" ").take(2).mkString(" ")} can't run inside a transaction block"
+      }
+      head(prod) shouldBe before
+      rows(e, "from system.branches\nselect name\norder by name").map(_.head) shouldBe
+        Seq("kept", "main")
+      // Outside a block, both work
+      e.query("create branch fresh")
+      e.query("drop branch kept")
+      rows(e, "from system.branches\nselect name\norder by name").map(_.head) shouldBe
+        Seq("fresh", "main")
+    }
+  }
+
   test("re-run a block after a conflict with a concurrent commit") {
     val path         = newWarehouse()
     val (s, ctx)     = session(path)
