@@ -311,6 +311,20 @@ class StateStoreTest extends UniTest:
     }
   }
 
+  test("activate a deploy whose files can't be kept on the host") {
+    Bucket().withState { s =>
+      val dir   = host()
+      val cache = dir.resolve(".state")
+      val p     = ProjectStore(dir.toString, storage = Some(StateProjectRecords(s, cache.toString)))
+      val blocker = Files.createDirectories(cache.resolve(s.id)).resolve("etl")
+      Files.writeString(blocker, "in the way of the folder")
+      ProjectTestDeploy.deploy(p, """{"name": "etl"}""", files("select 1")).active shouldBe true
+      Files.delete(blocker)
+      val folder = Path.of(p.revisionFolder("etl", 1).path)
+      Files.readString(folder.resolve("a.wv")) shouldBe "select 1"
+    }
+  }
+
   private def event(i: Int, kind: String = "decision") = AuditEvent(
     i.toLong,
     i.toLong,

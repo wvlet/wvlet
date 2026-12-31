@@ -37,6 +37,7 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
+import scala.util.control.NonFatal
 
 /**
   * A revision as the state log holds it
@@ -111,9 +112,15 @@ class StateProjectRecords(state: StateStore, cacheDir: String)
       Encoding.sha256(bytes)
     )
     state.write(Seq(rowKey(revision.project, revision.revision) -> Some(rowWeaver.toJson(r))))
-    val local = cache.resolve(name)
-    Files.createDirectories(local.getParent)
-    Files.move(Path.of(staged.path), local)
+    // The revision is stored. Its files at hand only save a download
+    try
+      val local = cache.resolve(name)
+      Files.createDirectories(local.getParent)
+      Files.move(Path.of(staged.path), local)
+    catch
+      case NonFatal(e) =>
+        warn(s"The files of ${revision.project} revision ${revision.revision} aren't cached: ${e}")
+        FileSystem.deleteRecursively(staged)
 
   override def activate(project: String, revision: ActiveRevision): Unit = state.write(
     Seq(s"${StateStore.ActivePrefix}${project}" -> Some(activeWeaver.toJson(revision)))

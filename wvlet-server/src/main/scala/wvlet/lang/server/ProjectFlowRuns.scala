@@ -43,6 +43,7 @@ import java.nio.file.Path
 import java.time.ZonedDateTime
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import scala.util.control.NonFatal
 
@@ -57,6 +58,9 @@ import scala.util.control.NonFatal
   *
   * Under an access policy, every run compiles and executes as the revision's run-as principal
   * ([[runAsOf]]), and each of its stages is checked against that principal's grants when it runs
+  *
+  * @param retryMillis
+  *   how long after a failure to load a project it is loaded again. Each further failure doubles it
   */
 class ProjectFlowRuns(
     projects: ProjectStore,
@@ -65,7 +69,8 @@ class ProjectFlowRuns(
     profile: Profile,
     taskQueue: TaskQueue,
     accessControl: AccessControl,
-    jobs: FlowJobs
+    jobs: FlowJobs,
+    retryMillis: Long = ProjectFlowRuns.RetryMillis
 ) extends AutoCloseable
     with LogSupport:
   import ProjectFlowRuns.*
@@ -82,11 +87,14 @@ class ProjectFlowRuns(
   private val schedules = ConcurrentHashMap[String, Scheduled]()
 
   // Compiles for schedule reloads, one at a time, off the deploy call's lock
-  private val reloader = Executors.newSingleThreadExecutor { (r: Runnable) =>
+  private val reloader = Executors.newSingleThreadScheduledExecutor { (r: Runnable) =>
     val t = Thread(r, "wvlet-project-schedule-reload")
     t.setDaemon(true)
     t
   }
+
+  // Of the projects that could not be loaded
+  private val retries = ConcurrentHashMap[String, Retry]()
 
   @volatile
   private var closed = false
@@ -97,11 +105,20 @@ class ProjectFlowRuns(
   /** Schedule the flows of every active revision, and follow later activations */
   def start(): Unit =
     projects.onActivate(project => reload(project))
-    reloader.submit(
-      new Runnable:
-        override def run(): Unit = projects.activeProjects.foreach((p, _) => reloadNow(p))
-    )
+    reloader.submit((() => reloadAll(retryMillis)): Runnable)
     ticker.start()
+
+  private def reloadAll(nextRetryMillis: Long): Unit =
+    try
+      projects.activeProjects.foreach((p, _) => reloadNow(p))
+    catch
+      case NonFatal(e) =>
+        warn(s"No project is scheduled yet: ${e.getMessage}")
+        reloadLater(nextRetryMillis)(() => reloadAll(longer(nextRetryMillis)))
+
+  private def reloadLater(delayMillis: Long)(body: Runnable): Unit =
+    if !closed then
+      reloader.schedule(body, delayMillis, TimeUnit.MILLISECONDS)
 
   override def close(): Unit =
     closed = true
@@ -280,15 +297,42 @@ class ProjectFlowRuns(
           override def run(): Unit = reloadNow(project)
       )
 
-  /** Reload a project's schedules from its active revision now */
+  /**
+    * Reload a project's schedules from its active revision now. If the revision can't be loaded,
+    * such as during an outage of its storage, it is tried again later
+    */
   def reloadNow(project: String): Unit =
-    val compiled =
-      try
-        Some(compile(project))
-      catch
-        case NonFatal(e) =>
-          warn(s"Project ${project} is not scheduled: ${e.getMessage}")
-          None
+    try
+      val c = compile(project)
+      retries.remove(project)
+      schedule(project, Some(c))
+    catch
+      case NonFatal(e) =>
+        val last    = Option(retries.get(project))
+        val message = s"${e.getMessage}"
+        if !last.exists(_.message == message) then
+          warn(s"Project ${project} can't be loaded, and is tried again: ${message}")
+        val retry = Retry(message, last.map(r => longer(r.delayMillis)).getOrElse(retryMillis))
+        retries.put(project, retry)
+        reloadLater(retry.delayMillis) { () =>
+          // Unless a deploy or rollback has reloaded it since
+          if retries.get(project) eq retry then
+            reloadNow(project)
+        }
+        if !isScheduled(project) then
+          schedule(project, None)
+
+  /** Whether the schedules are those of the active revision */
+  private def isScheduled(project: String): Boolean =
+    try
+      Option(schedules.get(project))
+        .flatMap(_.compiled.get())
+        .exists(c => projects.activeRevision(project).exists(_.revision == c.revision))
+    catch
+      case NonFatal(_) =>
+        false
+
+  private def schedule(project: String, compiled: Option[CompiledRevision]): Unit =
     compiled.foreach { c =>
       c.loaded
         .compileResult
@@ -318,7 +362,7 @@ class ProjectFlowRuns(
           .getOrElse("")}"
     )
 
-  end reloadNow
+  end schedule
 
   private def scheduledFlowsOf(c: CompiledRevision): List[ScheduledFlow] = c
     .loaded
@@ -373,6 +417,15 @@ end ProjectFlowRuns
 object ProjectFlowRuns:
   /** The L-Store folder of a project's in-process engine tables */
   val LStoreFolder: String = "lstore"
+
+  /** How long after the first failure to load a project it is loaded again */
+  val RetryMillis: Long = 10_000L
+
+  private val MaxRetryMillis = 600_000L
+
+  private def longer(delayMillis: Long): Long = (delayMillis * 2).min(MaxRetryMillis)
+
+  private class Retry(val message: String, val delayMillis: Long)
 
   /** Reports an error of the caller's request as such, instead of as a server error */
   private[server] def invalidRequestOnError[A](body: => A): A =

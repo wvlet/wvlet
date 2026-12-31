@@ -110,7 +110,8 @@ class ProjectFlowRunsTest extends UniTest:
       access: AccessControl,
       queues: QueueConfig = QueueConfig.default,
       work: Path = Files.createTempDirectory("wvlet-project-runs-work"),
-      profile: Profile = Profile.defaultDuckDBProfile
+      profile: Profile = Profile.defaultDuckDBProfile,
+      records: Option[ProjectRecords] = None
   )(body: Env => U): U =
     // A .wv file keeps the work folder's target/ in the temp folder
     Files.writeString(work.resolve("local.wv"), orders + flowFile("local_flow"))
@@ -129,14 +130,25 @@ class ProjectFlowRunsTest extends UniTest:
           )
           override def authorize(a: ProjectAccess)              = grants.authorize(a)
           override def projectCreated(p: String, by: Principal) = grants.projectCreated(p, by)
+      ,
+      storage = records
     )
     val threads = ThreadManager()
     val queue   = TaskQueue(InMemoryItemStore())
     val store   = JobStore.open(JobStoreConfig(work.resolve(".wvlet/jobs").toString))
     store.recover(Instant.now())
-    val admission  = JobAdmission(QueueLimits(Some(4), Some(100)), queues)
-    val jobs       = FlowJobs(store, admission, access, threads)
-    val runs       = ProjectFlowRuns(projects, authorizer, workEnv, profile, queue, access, jobs)
+    val admission = JobAdmission(QueueLimits(Some(4), Some(100)), queues)
+    val jobs      = FlowJobs(store, admission, access, threads)
+    val runs      = ProjectFlowRuns(
+      projects,
+      authorizer,
+      workEnv,
+      profile,
+      queue,
+      access,
+      jobs,
+      retryMillis = 100L
+    )
     val workFolder = WorkFolderFlowRuns(workEnv, profile, queue, jobs)
     val api        = FlowApiImpl(workEnv, workFolder, runs, jobs, access)
     jobs.recover(j =>
@@ -308,6 +320,30 @@ class ProjectFlowRunsTest extends UniTest:
       // A revision that doesn't compile schedules nothing
       deploy(env, Map("orders.wv" -> "flow broken = {"))
       awaitCondition(env.runs.scheduledFlows.get("sales").contains(Nil))
+    }
+  }
+
+  test("schedule a project once its storage is back, and keep its schedules until then") {
+    val records = FailingProjectRecords(
+      Files.createTempDirectory("wvlet-project-runs-records").toString
+    )
+    withPolicyEnv(AccessControl.allowAll, records = Some(records)) { env =>
+      def scheduled = env.runs.scheduledFlows.get("sales")
+      deploy(env, Map("orders.wv" -> (orders + flowFile("daily", Some("0 2 * * *")))))
+      records.listsToFail.set(1)
+      records.foldersToFail.set(2)
+      env.runs.start()
+      awaitCondition(scheduled.contains(List("daily")))
+      records.foldersToFail.get() shouldBe 0
+      // The same revision again
+      records.foldersToFail.set(Int.MaxValue)
+      env.runs.reloadNow("sales")
+      scheduled shouldBe Some(List("daily"))
+      // Not the schedules of another revision
+      deploy(env, Map("orders.wv" -> (orders + flowFile("hourly", Some("0 * * * *")))))
+      awaitCondition(scheduled.contains(Nil))
+      records.foldersToFail.set(0)
+      awaitCondition(scheduled.contains(List("hourly")))
     }
   }
 
