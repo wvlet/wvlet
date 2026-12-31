@@ -32,6 +32,14 @@ import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
 import wvlet.uni.cloud.parquet.ParquetTableFormat
 import wvlet.uni.cloud.parquet.ParquetWriteOptions
+import wvlet.uni.cloud.storage.S3Config
+import wvlet.uni.http.HttpAsyncChannel
+import wvlet.uni.http.HttpChannel
+import wvlet.uni.http.HttpChannelFactory
+import wvlet.uni.http.HttpClientConfig
+import wvlet.uni.http.HttpStatus
+import wvlet.uni.http.Request
+import wvlet.uni.http.Response
 import wvlet.uni.test.UniTest
 
 import java.nio.charset.StandardCharsets
@@ -465,6 +473,63 @@ class RemoteDatasetScanTest extends UniTest:
           server.put("/bucket/g/b.parquet", bBytes, Some("\"b2\""))
     fails(StatusCode.QUERY_EXECUTION_FAILURE)(run(s"from '${glob}' agg id.sum as t")) shouldContain
       "changed"
+  }
+
+  // Without `.parquet`, uni reads the rows, through the store
+  test("should fail a query whose file in a folder named metadata is replaced after the listing") {
+    fresh()
+    server.put("/bucket/metadata/a.parq", aBytes, Some("\"a1\""))
+    server.put("/bucket/metadata/b.parq", bBytes, Some("\"b1\""))
+    val q = "from 's3://bucket/metadata/*.parq' agg id.sum as t"
+    run(q).size shouldBe 1
+    fresh()
+    server.put("/bucket/metadata/a.parq", aBytes, Some("\"a1\""))
+    server.put("/bucket/metadata/b.parq", bBytes, Some("\"b1\""))
+    server.beforeGet =
+      n =>
+        if n == 2 then
+          server.put("/bucket/metadata/b.parq", bBytes, Some("\"b2\""))
+    fails(StatusCode.QUERY_EXECUTION_FAILURE)(run(q)) shouldContain "changed"
+  }
+
+  test("should list a glob in the region of its bucket") {
+    if RemoteS3.environmentEndpoint.isDefined then
+      skip("The environment names another S3 service")
+    val sent = java.util.concurrent.ConcurrentLinkedQueue[String]()
+    // With an id of its own, so that no other test uses these settings
+    val s       = S3Settings.default.copy(credentials = Some("region-test"))
+    val factory =
+      new HttpChannelFactory:
+        override def newChannel: HttpChannel =
+          new HttpChannel:
+            override def send(request: Request, config: HttpClientConfig): Response =
+              sent.add(request.uri)
+              Response(HttpStatus.Forbidden_403)
+            override def close(): Unit = ()
+        override def newAsyncChannel: HttpAsyncChannel = throw UnsupportedOperationException()
+    RemoteS3.setConfig(
+      s,
+      S3Config
+        .default
+        .withRegion("us-east-1")
+        .withCredentials(AwsCredentialsProvider.anonymous)
+        .withHttpClient(S3Config.default.httpClient.withChannelFactory(factory))
+    )
+    try
+      RemoteS3.setRegion("wvlet-region-test", "us-west-2")
+      intercept[WvletLangException](
+        ParquetSource("t", "s3://wvlet-region-test/x/*.parquet", s3 = s).schema
+      )
+      sent.isEmpty shouldBe false
+      sent.asScala.forall(_.contains("us-west-2")) shouldBe true
+      RemoteS3.resolved(s, Some("wvlet-region-test")).region shouldBe Some("us-west-2")
+    finally
+      RemoteS3.forget("region-test")
+  }
+
+  test("should send the requests of all stores through one channel") {
+    val factory = S3Config.default.httpClient.channelFactory
+    RemoteHttp.channelOf(factory) shouldBeTheSameInstanceAs RemoteHttp.channelOf(factory)
   }
 
   test("should fail a query whose file of a glob changes while it is read") {

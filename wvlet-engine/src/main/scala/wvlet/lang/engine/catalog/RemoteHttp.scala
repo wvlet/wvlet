@@ -112,11 +112,29 @@ private[catalog] object RemoteHttp:
       override def apply(put: () => Unit): Unit =
         resendingLost(mayResend = true, isWrite = true)(put())
 
+  /**
+    * One channel of the default factory for all stores, so that a query uses the connections that
+    * earlier ones opened. Closing it does nothing
+    */
+  private[catalog] def channelOf(factory: HttpChannelFactory): HttpChannel =
+    if factory eq config.channelFactory then
+      shared
+    else
+      factory.newChannel
+
+  private lazy val shared: HttpChannel =
+    new HttpChannel:
+      override def send(request: Request, config: HttpClientConfig): Response = channel.send(
+        request,
+        config
+      )
+      override def close(): Unit = ()
+
   private def resending(base: HttpClientConfig)(mayResend: Request => Boolean): HttpClientConfig =
     val factory = base.channelFactory
     base.withChannelFactory(
       new HttpChannelFactory:
-        override def newChannel: HttpChannel           = Resending(factory.newChannel, mayResend)
+        override def newChannel: HttpChannel           = Resending(channelOf(factory), mayResend)
         override def newAsyncChannel: HttpAsyncChannel = AsyncResending(
           factory.newAsyncChannel,
           mayResend

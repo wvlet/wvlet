@@ -38,7 +38,7 @@ import wvlet.uni.http.Response
 private[engine] object RemoteS3 extends LogSupport:
   // One per settings, so that a credentials provider keeps what it resolved
   private val configs = scala.collection.mutable.HashMap.empty[S3Settings, S3Config]
-  // The region of a bucket that isn't in the configured one
+  // The region of a bucket, once known
   private val regions = scala.collection.mutable.HashMap.empty[String, String]
 
   /** The endpoint that the AWS environment names, which uni doesn't look for */
@@ -69,12 +69,25 @@ private[engine] object RemoteS3 extends LogSupport:
   }
 
   /**
+    * The config for a store that uni opens at `loc`, in the region of its bucket when none was
+    * chosen. The files of a table may be in other buckets, whose regions uni finds itself
+    */
+  def storeConfig(loc: RemoteLocation, s: S3Settings): S3Config =
+    if mayMove(s) then
+      findRegion(loc, s)
+      regionOf(loc.host).fold(config(s))(config(s).withRegion).withDetectRegion(true)
+    else
+      config(s)
+
+  private def regionOf(bucket: String): Option[String] = regions.synchronized(regions.get(bucket))
+
+  /**
     * `s` with the region and endpoint this process uses (the region that `bucket` was found in,
     * when none was chosen), so that a process with another AWS environment reaches the same service
     */
   def resolved(s: S3Settings, bucket: Option[String] = None): S3Settings =
     val c     = config(s)
-    val moved = bucket.filter(_ => mayMove(s)).flatMap(b => regions.synchronized(regions.get(b)))
+    val moved = bucket.filter(_ => mayMove(s)).flatMap(regionOf)
     s.copy(region = moved.orElse(c.region), endpoint = c.endpoint, resolved = true)
 
   /** Forget the configs that sign with the credentials `id`, whose provider is gone */
@@ -85,6 +98,11 @@ private[engine] object RemoteS3 extends LogSupport:
   /** Use `c` for the settings `s`: for tests, which must not sign with the user's credentials */
   private[engine] def setConfig(s: S3Settings, c: S3Config): Unit = configs.synchronized(
     configs.put(s, c)
+  )
+
+  /** Take `region` as that of `bucket` */
+  private[engine] def setRegion(bucket: String, region: String): Unit = regions.synchronized(
+    regions.put(bucket, region)
   )
 
   def uriOf(loc: RemoteLocation): ObjectUri = ObjectUri(loc.host, loc.path.drop(1), loc.scheme)
@@ -98,7 +116,7 @@ private[engine] object RemoteS3 extends LogSupport:
     val base = config(s)
     val c    =
       if mayMove(s) then
-        regions.synchronized(regions.get(loc.host)).fold(base)(base.withRegion)
+        regionOf(loc.host).fold(base)(base.withRegion)
       else
         base
     S3ObjectStore(c.withHttpClient(RemoteHttp.config.withChannelFactory(channel)))
@@ -112,7 +130,7 @@ private[engine] object RemoteS3 extends LogSupport:
       case e: Exception =>
         channel.otherRegion.filter(_ => mayMove(s)) match
           case Some(r) =>
-            regions.synchronized(regions.put(loc.host, r))
+            setRegion(loc.host, r)
             request(store(loc, s, channel))
           case None =>
             throw e
@@ -178,9 +196,12 @@ private[engine] object RemoteS3 extends LogSupport:
   // A write is sent once, so the region has to be known before. The answer tells it even to those
   // who may not read the object
   private def findRegion(loc: RemoteLocation, s: S3Settings): Unit =
-    if mayMove(s) && regions.synchronized(!regions.contains(loc.host)) then
+    if mayMove(s) && regionOf(loc.host).isEmpty then
       try
         first(loc, s)(_.head(uriOf(loc)))
+        // It answered in the configured one
+        if regionOf(loc.host).isEmpty then
+          config(s).region.foreach(setRegion(loc.host, _))
       catch
         case e: CloudException =>
           debug(s"No answer about ${loc}: ${e.code}")

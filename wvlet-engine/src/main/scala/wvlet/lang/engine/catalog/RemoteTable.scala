@@ -109,7 +109,7 @@ private[catalog] final class RemoteTable(
     else
       val store = RemoteHttp.openStore(
         loc.scheme,
-        RemoteS3.config(s3),
+        RemoteS3.storeConfig(loc, s3),
         GcsConfig.default,
         AzureConfig.default
       )
@@ -119,7 +119,8 @@ private[catalog] final class RemoteTable(
           Option.when(readsFiles)(RemoteTable.S3Pins(pins, s3, within)),
           known,
           digests,
-          within
+          within,
+          isTable
         ),
         version.fold(path)(_.metadata)
       )
@@ -594,7 +595,8 @@ private[catalog] object RemoteTable:
       pins: Option[S3Pins],
       known: Seq[RemoteListing],
       digests: Digests,
-      within: RemoteAccessPolicy
+      within: RemoteAccessPolicy,
+      isTable: Boolean
   ) extends PinningStore:
     private val listed = mutable.Map.empty[(String, Boolean), Seq[ObjectInfo]]
     private val whole  = mutable.Map.empty[String, Array[Byte]]
@@ -640,7 +642,11 @@ private[catalog] object RemoteTable:
         case _ =>
           None
 
-    private def isData(uri: ObjectUri): Boolean = pins.isDefined && !uri.key.contains("metadata/")
+    // A folder of this name among the files of a glob holds data as any other
+    private def isMetadata(uri: ObjectUri): Boolean =
+      isTable && uri.key.split('/').dropRight(1).lastOption.contains("metadata")
+
+    private def isData(uri: ObjectUri): Boolean = pins.isDefined && !isMetadata(uri)
 
     override def pin(name: String): RemoteFile = pins
       .getOrElse(throw IllegalStateException(s"Data files of ${name}'s table aren't pinned"))
@@ -653,7 +659,7 @@ private[catalog] object RemoteTable:
       if isData(uri) then
         val f = pin(uri.toString)
         f.read(0, f.version.size.toInt)
-      else if !uri.key.contains("metadata/") then
+      else if !isMetadata(uri) then
         store.get(uri)
       else
         synchronized(whole.get(uri.toString)).getOrElse {

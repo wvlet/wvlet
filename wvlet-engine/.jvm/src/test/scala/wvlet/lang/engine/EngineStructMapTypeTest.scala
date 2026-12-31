@@ -16,6 +16,8 @@ package wvlet.lang.engine
 import wvlet.lang.engine.generated.DifferentialRunner
 import wvlet.lang.engine.generated.KnownDifferences
 import wvlet.lang.engine.generated.KnownDifferences.Language
+import wvlet.uni.cloud.parquet.*
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -244,6 +246,43 @@ class EngineStructMapTypeTest extends UniTest:
       )
     )
     (d.startsWith("error:") && e.startsWith("error:")) shouldBe true
+  }
+
+  // A list of the 2-level form, whose repeated group is the element by its name
+  test("structs of a list keep their one unsigned field") {
+    import Repetition.*
+    def element(
+        name: String,
+        repetition: Option[Repetition],
+        children: Int,
+        logicalType: Option[LogicalType] = None
+    )        = SchemaElement(name, None, None, repetition, Some(children), logicalType, None)
+    val dir  = Files.createTempDirectory("wvlet-struct-list")
+    val file = IOPath.parse(dir.resolve("items.parquet").toString)
+    val w    = Parquet.newRecordWriter(
+      file,
+      ParquetSchema.fromElements(
+        IndexedSeq(
+          element("schema", None, 1),
+          element("items", Some(OPTIONAL), 1, Some(LogicalType.List)),
+          element("items_tuple", Some(REPEATED), 1),
+          SchemaElement(
+            "v",
+            Some(PhysicalType.INT64),
+            None,
+            Some(OPTIONAL),
+            None,
+            Some(LogicalType.Integer(64, false)),
+            None
+          )
+        )
+      )
+    )
+    w.write(Map("items" -> Seq(Map("v" -> 7L))))
+    w.close()
+    val q = s"select unnest(items) as e from '${file.path}'"
+    runner.results(KnownDifferences.Entry("t", "", Language.Sql, q, "", "", None))._2 shouldContain
+      "7"
   }
 
 end EngineStructMapTypeTest
