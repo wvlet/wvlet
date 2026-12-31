@@ -20,6 +20,8 @@ See [Platform support](#platform-support) for the platforms that have a wheel, a
 The engine API is new and may change.
 :::
 
+*Not released yet: newer than 2026.12.3 (`database`, `profile`, and parameters).*
+
 This program saves a table in a database folder and queries it:
 
 ```python
@@ -38,9 +40,9 @@ The table stays in the folder `data/mydb`, and another program that opens the sa
 
 `wvlet.connect()` opens an engine session. Close it with `close()`, or use `with`. It takes these options:
 
-- `database`: the [database](../usage/databases.md) that keeps the tables, as a folder or an `s3://`, `gs://`, or `az://` URI. It is created if it doesn't exist. Without it, tables live in memory and are gone when the connection closes.
+- `database`: the [database](../usage/databases.md) that keeps the tables, as a folder or an `s3://`, `gs://`, or `az://` URI. It is created if it doesn't exist. Without it, tables live in memory and are gone when the connection closes. *Not released yet: newer than 2026.12.3.*
 - `base_dir`: the folder that relative paths resolve against (default: the current directory).
-- `profile`: the name of a profile in `~/.wvlet/profiles.json`. Queries still run on the Wvlet engine, and `use <connector>` sends later ones to the profile's DuckDB or Trino.
+- `profile`: the name of a profile in `~/.wvlet/profiles.json`. Queries still run on the Wvlet engine, and `use <connector>` sends later ones to the profile's DuckDB or Trino. *Not released yet: newer than 2026.12.3.*
 
 Good to know:
 
@@ -50,10 +52,12 @@ Good to know:
 - Values are `int`, `float`, `bool`, `str`, and `None`. Decimals, dates, and timestamps are strings, so no precision is lost.
 - NaN and infinity inside a struct or a map are the strings `"NaN"`, `"Infinity"`, and `"-Infinity"`.
 - A failed query raises `wvlet.QueryError`, with `status_code` (such as `TABLE_NOT_FOUND`), `message`, and the `line` and `column` of the mistake in the query, when they are known.
-- Pass `language="sql"` to `query()` to run SQL.
+- Pass `language="sql"` to `query()` to run SQL. *Not released yet: newer than 2026.12.3.*
 - Threads can share a connection; its queries run one at a time. Open one connection per thread to run queries in parallel.
 
 ### Parameters
+
+*Not released yet: newer than 2026.12.3.*
 
 Write `?` in the query for each value, and pass the values as a list. A value is never read as query text, so it is safe to pass what a user typed:
 
@@ -74,6 +78,8 @@ In Wvlet, `= ?` with `None` finds the rows without a value.
 
 ### Stop a query
 
+*Not released yet: newer than 2026.12.3.*
+
 Ctrl-C stops the running query and raises `KeyboardInterrupt`, also in a notebook. From another thread, call `conn.cancel()`: the query raises `QueryError` with the status `QUERY_CANCELLED`. The connection stays usable in both cases.
 
 ## Arrow and DataFrames
@@ -87,12 +93,14 @@ t = wvlet.query("from 'orders.parquet' select o_orderdate, o_totalprice")
 df = t.to_pandas()
 ```
 
-- `wvlet.query(text)` opens a session for this one call, and takes `params=` and the options of `connect()`. To keep definitions and tables between queries, call `conn.query_arrow(text, params)` on a connection.
+- `wvlet.query(text)` opens a session for this one call, and takes `params=` and the options of `connect()`. To keep definitions and tables between queries, call `conn.query_arrow(text, params)` on a connection. *Not released yet: newer than 2026.12.3 (`params`, and all options but `base_dir`).*
 - Decimals, dates, and timestamps keep their types (`decimal128`, `date32`, `timestamp`). Times are strings, and lists, maps, and structs are JSON text.
 - Rows don't become Python objects, so prefer it to `conn.query()` for large results. The whole result is read into memory.
 - Install `pyarrow` with `pip install "wvlet[arrow]"`. Without it, `conn.query()` still works.
 
 ## Query history
+
+*Not released yet: newer than 2026.12.3.*
 
 Queries are recorded in `~/.wvlet/history` on your computer, with their duration, status, and error, but without the values of parameters. [Query history](query-history.md) shows how to read, delete, and turn it off. To turn it off, pass `wvlet.connect(history=False)`, or set the environment variable `WVLET_HISTORY=off`.
 

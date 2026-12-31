@@ -5,6 +5,8 @@ description: "Share one wvlet server between teams or organizations: sign-in, a 
 
 # Run Wvlet for a Team
 
+*Not released yet: newer than 2026.12.3.*
+
 Several teams can share one wvlet server, each with its own files and tables, and share single tables with one another. This page sets that up for two organizations, Acme and Globex. The steps are the same for two teams of a company.
 
 At the end:

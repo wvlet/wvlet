@@ -160,7 +160,7 @@ run flow customer_pipeline(segment = 'premium', min_score = 50)
 - A missing required argument, an unknown argument name, or a mistyped literal is reported before any stage executes.
 - Inside stage bodies, a parameter name shadows a column of the same name, so pick parameter names that do not collide with the columns you query. Table and stage names (`from`, `merge` sources, route targets, and `->` jump targets) are never treated as parameter references.
 - Flow identity is by name only: `concurrency:` limits and cross-flow dependencies (`depends on X`, `if X.failed`) treat every run of a flow the same, regardless of the arguments it was run with.
-- Don't pass secrets as arguments: they are kept with the run, so that it can be resumed. Lists of runs show `***` for an argument with a name such as `token` or `password`. See [the job history of a server](../usage/remote-server.md#job-history) for safer ways.
+- Don't pass secrets as arguments: they are kept with the run, so that it can be resumed. Lists of runs show `***` for an argument with a name such as `token` or `password`. See [the job history of a server](../usage/remote-server.md#job-history) for safer ways. *Not released yet: newer than 2026.12.3 (the `***`; in 2026.12.3, the secret is shown).*
 
 ### Run time: run_time and run_date {#run-time-run_time-and-run_date}
 

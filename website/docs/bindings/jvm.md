@@ -49,6 +49,8 @@ With Maven:
 
 ## Scala
 
+*Not released yet: newer than 2026.12.3 (`WvletEmbedConfig`, `WvletQueryOptions`, parameters, and getters such as `getLong`).*
+
 Open a database, save a table, and query it with a parameter:
 
 ```scala
@@ -64,6 +66,8 @@ Using.resource(WvletEmbed.open(WvletEmbedConfig().withDatabase("data/mydb"))) { 
 ```
 
 ## Java
+
+*Not released yet: newer than 2026.12.3 (`WvletEmbedConfig`, `WvletQueryOptions`, parameters, and getters such as `getLong`).*
 
 The same program in Java, where parameters are a `java.util.List`:
 
@@ -84,6 +88,8 @@ try (WvletEmbed engine = WvletEmbed.open(config)) {
 Set the other options with `WvletQueryOptions.defaults().withParams(...).withLanguage(QueryLanguage.Sql)`. `List.of` rejects `null`, so pass a list with a NULL as `Arrays.asList("a", null)`.
 
 ## Read rows
+
+*Not released yet: newer than 2026.12.3.*
 
 A row has a getter per type, by column name:
 
@@ -114,11 +120,15 @@ Manage data with Wvlet statements; the API only opens, queries, and closes an en
 
 ## Open a database
 
+*Not released yet: newer than 2026.12.3.*
+
 The `database` option keeps tables on disk, in an [L-Store database](../engines/wvlet-engine-lstore.md). The folder is created if it is missing, and other processes can open it too. A relative path resolves against `baseDir`, as file paths in queries do: `WvletEmbedConfig().withBaseDir("data").withDatabase("mydb")`.
 
 Without `database`, saved tables live in memory until the engine closes. The path can also be an `s3://`, `gs://`, or `az://` URI.
 
 ## Query parameters
+
+*Not released yet: newer than 2026.12.3.*
 
 Write `?` for each value in a query, and pass the values in order: `query(text, Seq("pear", 3))`, or `WvletQueryOptions().withParams(...)` with other options.
 
@@ -128,6 +138,8 @@ Write `?` for each value in a query, and pass the values in order: `query(text, 
 - A `?` in a string, a quoted name, or a comment is not a parameter.
 
 ## Query history
+
+*Not released yet: newer than 2026.12.3.*
 
 Queries are recorded in `~/.wvlet/history` on your computer, with their duration, status, and error, but without the values of parameters. [Query history](query-history.md) shows how to read, delete, and turn it off. To turn it off for one engine, use `WvletEmbedConfig().withHistory(false)`. `withClient("myapp")` names your program in the history.
 

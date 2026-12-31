@@ -13,9 +13,9 @@ Use Wvlet from your own code. Some bindings run queries in your process on the [
 | [Java / Scala](jvm.md) | ✅ | ✅ |
 | [JDBC](jdbc.md): DBeaver, DataGrip, Spark, Java apps | ✅ preview | |
 | [Python](python.md) | ✅ preview | ✅ |
-| [Rust](rust.md) | ✅ preview | ❌ |
+| [Rust](rust.md) | ✅ preview | ❌ *Not released yet: newer than 2026.12.3.* |
 | [C / C++](c.md) (and other languages with a C FFI) | ✅ preview | ✅ |
-| [TypeScript / JavaScript](typescript.md) | ✅ preview (Node.js) | ✅ |
+| [TypeScript / JavaScript](typescript.md) | ✅ preview (Node.js) | ✅ *Not released yet: newer than 2026.12.3 (the in-process engine).* |
 
 ## Available SDKs
 
@@ -49,6 +49,8 @@ print(sql)  # select name, age from users where age > 18
 
 ### [TypeScript/JavaScript SDK](typescript.md)
 [![npm version](https://badge.fury.io/js/@wvlet%2Fwvlet.svg)](https://www.npmjs.com/package/@wvlet/wvlet)
+
+*Not released yet: newer than 2026.12.3 (running queries).*
 
 The TypeScript SDK runs queries in Node.js, and compiles them to SQL in Node.js and browsers:
 
@@ -96,6 +98,8 @@ engine.close()
 It works from Scala and Java, reads Parquet, Iceberg, JSON, and CSV data, and returns rows as JVM values or JSON.
 
 ### [Rust](rust.md)
+
+*Not released yet: newer than 2026.12.3.*
 
 Run a query on the engine in your Rust program, with rows as your own types:
 

@@ -16,7 +16,7 @@ Databases that run your query themselves. Wvlet compiles the query to their SQL:
 | [DuckDB](../engines/duckdb.md) | You need `execute` statements, `sql"..."` that uses DuckDB's own functions, `.duckdb` files, DuckDB extensions, or table functions such as `read_csv(...)` | `-t duckdb`, or a profile with `"type": "duckdb"` |
 | [Trino](../engines/trino.md) | Your tables live in a Trino cluster | A Trino profile: `--profile <name>` |
 | [Snowflake](../engines/snowflake.md) | Your tables live in Snowflake | A Snowflake profile: `--profile <name>` |
-| [Hive](../engines/hive.md) | Your tables live in Hive | A Hive profile: `--profile <name>` |
+| [Hive](../engines/hive.md) | Your tables live in Hive | A Hive profile: `--profile <name>` *Not released yet: newer than 2026.12.3.* |
 
 Sources whose tables the [Wvlet engine](../engines/wvlet-engine.md) reads:
 

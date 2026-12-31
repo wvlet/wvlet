@@ -518,7 +518,7 @@ wvlet skill remove -a codex --yes    # remove what wvlet installed (--dry-run to
 
 ### `wvlet install`
 
-*JVM CLI.* Install the JDBC driver of the DuckDB, Snowflake, or Hive connector, which `wvlet` otherwise downloads the first time a query uses the connector, or the GPU accelerator's cudf (Linux with an NVIDIA GPU). With no name, list them and whether they are installed. The npm `wvlet` accepts the command and says it needs the JVM CLI. See [Adding DuckDB or Snowflake](./install.md#adding-duckdb-or-snowflake) and [GPU Executor](../engines/wvlet-engine-gpu.md#running-it).
+*JVM CLI.* Install the JDBC driver of the DuckDB, Snowflake, or Hive connector, which `wvlet` otherwise downloads the first time a query uses the connector, or the GPU accelerator's cudf (Linux with an NVIDIA GPU). With no name, list them and whether they are installed. The npm `wvlet` accepts the command and says it needs the JVM CLI. See [Adding DuckDB or Snowflake](./install.md#adding-duckdb-or-snowflake) and [GPU Executor](../engines/wvlet-engine-gpu.md#running-it). *Not released yet: newer than 2026.12.3 (`hive`).*
 
 ```bash title="Usage"
 wvlet install [duckdb|snowflake|hive|gpu] [--classifier <name>]
@@ -784,6 +784,8 @@ wvlet queue reset [server connection options] <queue>
 
 ### `wvlet token`
 
+*Not released yet: newer than 2026.12.3.*
+
 Make, list, and revoke [API tokens](./remote-server.md#api-tokens) of a wvlet server, with the [server connection options](#server-connection-options).
 
 ```bash title="Usage"
@@ -801,6 +803,8 @@ wvlet token revoke [server connection options] <id>
 Only the token goes to standard output, so a script can store it: `wvlet token create ci --server <url> > token.txt`.
 
 ### `wvlet usage`
+
+*Not released yet: newer than 2026.12.3.*
 
 Show what queries read on a wvlet server, one tab-separated line for each day and user, with the [server connection options](#server-connection-options). Org admins see their org, server admins everyone, and other users themselves. See [Usage and limits](./remote-server.md#usage-and-limits).
 
@@ -899,8 +903,8 @@ The server reads its other settings from the folder `~/.wvlet/server/`, or `serv
 | `access.json` | What users may do. See [Access control](./remote-server.md#access-control) |
 | `queues.jsonc` | Job queues with their limits, and the rules that choose one for each query. See [Queues](./remote-server.md#queues) |
 | `machines.jsonc` | The machines and pools that run commands. See [Commands on machines](./remote-server.md#commands-on-machines) |
-| `locations.jsonc` | Folders of remote files that users can be granted. See [Storage locations](./remote-server.md#storage-locations) |
-| `databases.json` | Databases that every user with a grant sees by name. `create database` adds to it. See [Shared databases](./remote-server.md#shared-databases) |
+| `locations.jsonc` | Folders of remote files that users can be granted. See [Storage locations](./remote-server.md#storage-locations) *Not released yet: newer than 2026.12.3.* |
+| `databases.json` | Databases that every user with a grant sees by name. `create database` adds to it. See [Shared databases](./remote-server.md#shared-databases) *Not released yet: newer than 2026.12.3.* |
 | `workers.jsonc` | Where on [AWS ECS](../engines/wvlet-engine-cluster-deploy.md#aws-ecs) the workers of `clusterWorkers` start (default: as processes on the server's machine) |
 
 With the folder, the server needs users or a token, unless `server.jsonc` says otherwise. See [Server settings](./remote-server.md#server-settings) for that and for examples.
@@ -918,19 +922,19 @@ These are the settings of `server.jsonc`. An option on the command line replaces
 | `oidcUserClaim`, `oidcGroupsClaim`, `oidcOrgClaim`, `oidcOrg` | Map token claims to the user (default `email`), groups (default `groups`), and org |
 | `maxQueuedQueries` | Queries waiting to run; submissions past it fail with `RESOURCE_EXHAUSTED` (default: 1000). See [Remote Wvlet Server](./remote-server.md#query-queue-and-logs) |
 | `lowMemoryKillerDelay` | How long wvlet-engine queries may stay over the memory pool size, with more than one running, before the one holding the most memory fails with `RESOURCE_EXHAUSTED`, e.g. `10s` or `off` (default: `5s`) |
-| `maxQueryInput` | What one query may read, such as `1TB` (default: no limit). See [Usage and limits](./remote-server.md#usage-and-limits), also for the engines it doesn't cover |
-| `maxOrgInputPerDay` | What all queries of an org may read on a day in UTC, such as `10TB` (default: no limit) |
+| `maxQueryInput` | What one query may read, such as `1TB` (default: no limit). See [Usage and limits](./remote-server.md#usage-and-limits), also for the engines it doesn't cover *Not released yet: newer than 2026.12.3.* |
+| `maxOrgInputPerDay` | What all queries of an org may read on a day in UTC, such as `10TB` (default: no limit) *Not released yet: newer than 2026.12.3.* |
 | `maxQueryRunTime` | How long a query may run, without its time in the queue, before it fails with `OPERATION_TIMED_OUT`, e.g. `12h` or `off` (default: `2d`). In a flow that the server starts, it limits [each statement of a stage](../syntax/flow.md#stage-configuration-keys) |
-| `projectsDir` | Folder of the project revisions that [`wvlet deploy`](#wvlet-deploy) uploads, and of their run records and in-process tables (default: `projects` in the [server's state](./remote-server.md#server-state)). Back it up: it is server state, not build output |
-| `jobsDir` | Folder of the job store, its job history database, and the items of activities (default: `jobs` in the [server's state](./remote-server.md#server-state)). See [Job history](./remote-server.md#job-history) |
-| `stateStore` | Keep projects, tokens, granted privileges, jobs, and the audit log in this private folder of an object store, e.g. `s3://bucket/wvlet-state`, so that a server on another host goes on with them (default: none). One server at a time. See [Keep the state in a bucket](./remote-server.md#state-store) |
+| `projectsDir` | Folder of the project revisions that [`wvlet deploy`](#wvlet-deploy) uploads, and of their run records and in-process tables (default: `projects` in the [server's state](./remote-server.md#server-state)). Back it up: it is server state, not build output *Not released yet: newer than 2026.12.3 (this default; in 2026.12.3, `.wvlet/projects` in the work folder).* |
+| `jobsDir` | Folder of the job store, its job history database, and the items of activities (default: `jobs` in the [server's state](./remote-server.md#server-state)). See [Job history](./remote-server.md#job-history) *Not released yet: newer than 2026.12.3 (this default; in 2026.12.3, `.wvlet/jobs` in the work folder).* |
+| `stateStore` | Keep projects, tokens, granted privileges, jobs, and the audit log in this private folder of an object store, e.g. `s3://bucket/wvlet-state`, so that a server on another host goes on with them (default: none). One server at a time. See [Keep the state in a bucket](./remote-server.md#state-store) *Not released yet: newer than 2026.12.3.* |
 | `jobLog` | Record jobs in a log under this object store folder, e.g. `s3://bucket/wvlet-jobs`, instead of `jobsDir` (default: none). One server at a time. See [Job log on an object store](./remote-server.md#job-log-on-an-object-store) |
 | `jobRetention` | How long finished jobs stay in the job history, e.g. `30d` or `12h` (default: `90d`) |
-| `maxTokenDays` | The longest that a new [API token](./remote-server.md#api-tokens) of a user may last, from 1 to 365 days (default: 365) |
+| `maxTokenDays` | The longest that a new [API token](./remote-server.md#api-tokens) of a user may last, from 1 to 365 days (default: 365) *Not released yet: newer than 2026.12.3.* |
 | `unrecordedUsers` | Keep the successful queries and statements of these users out of the job history and the query event log. Needs [users](./remote-server.md#users-and-sign-in) (default: none). See [Job history](./remote-server.md#job-history) |
 | `clusterHost` | Address the cluster port listens on, e.g. `0.0.0.0` for workers on other hosts (default: `127.0.0.1`) |
 | `clusterMode` | Where wvlet-engine queries run: `auto` (large ones on the cluster), `local`, or `cluster` (default: `auto`) |
-| `clusterLearning` | With `clusterMode` `auto`, whether past runs of a repeated query change where it runs: `on`, `trials` (also try the other place to compare), or `off` (default: `on`). See [Repeated queries](../engines/wvlet-engine-cluster.md#repeated-queries) |
+| `clusterLearning` | With `clusterMode` `auto`, whether past runs of a repeated query change where it runs: `on`, `trials` (also try the other place to compare), or `off` (default: `on`). See [Repeated queries](../engines/wvlet-engine-cluster.md#repeated-queries) *Not released yet: newer than 2026.12.3.* |
 | `clusterWorkerIdle` | How long a worker of `clusterWorkers` may be unneeded before it stops, e.g. `30s` (default: `5m`) |
 | `clusterWorkerMemory` | Heap of each worker of `clusterWorkers`, e.g. `8GB` (default: half of the machine's memory, divided by the most workers) |
 | `clusterMaxQueryMemory` | Memory one query may hold on all workers together, e.g. `64GB`, before it fails with `RESOURCE_EXHAUSTED` (default: no limit over all workers; on each one, 70% of its heap) |
@@ -1022,7 +1026,7 @@ A profile has a `name` and its `connectors`, both required. A connector has thes
 | `duckdb` | [DuckDB](../engines/duckdb.md#connector-properties) |
 | `trino` | [Trino](../engines/trino.md#connector-properties) |
 | `snowflake` | [Snowflake](../engines/snowflake.md#configuration-parameters) |
-| `hive` | [Hive](../engines/hive.md#configuration-parameters) |
+| `hive` | [Hive](../engines/hive.md#configuration-parameters) *Not released yet: newer than 2026.12.3.* |
 | `iceberg_rest` | [Iceberg REST catalogs](../connectors/iceberg-rest.md#properties) |
 | `unity` | [Unity Catalog](../connectors/unity-catalog.md#properties) |
 | `oltp` | [OLTP tables](../connectors/oltp.md#add-an-oltp-connector) |
@@ -1041,7 +1045,7 @@ wvlet run -f query.wv --profile production
 | Variable | Description |
 |----------|-------------|
 | `WVLET_HOME` | The folder of your `profiles.json`, sign-ins, JDBC drivers, plugins, [query history](../bindings/query-history.md), and the settings and [state](remote-server.md#server-state) of your servers. An absolute path (default: `~/.wvlet`) |
-| `WVLET_HISTORY` | Set to `off` to keep no [history of the queries](../bindings/query-history.md) that programs run in-process (default: on) |
+| `WVLET_HISTORY` | Set to `off` to keep no [history of the queries](../bindings/query-history.md) that programs run in-process (default: on) *Not released yet: newer than 2026.12.3.* |
 | `WVLET_NATIVE` | Whether the JVM CLI may use its [native binary](#native-commands): `off` never does, and `debug` prints the choice (default: when it can) |
 | `WVLET_NO_UPDATE_CHECK` | *npm CLI.* Set to `1` to stop looking for a new release once a day (default: unset) |
 | `WVLET_LIBDUCKDB` | *npm and Native CLIs.* Absolute path of [DuckDB's shared library](install.md) (default: looked up in the system's folders) |
