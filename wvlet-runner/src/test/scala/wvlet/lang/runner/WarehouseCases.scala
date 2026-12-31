@@ -214,6 +214,21 @@ abstract class WarehouseCases(property: String) extends UniTest:
     )
   }
 
+  test("match a NaN key with a NaN key in keyed appends and merges") {
+    val w = newWarehouse()
+    run(w, "from [['nan'::double, 1], [2.0, 2]] as t(x, v)\nsave to nans")
+    run(w, "from [['nan'::double, 10]] as t(x, v)\nappend to nans on x")
+    run(w, "from nans\nselect v\norder by v\ntest _.rows should be [[2], [10]]")
+    run(
+      w,
+      """from [['nan'::double, 20], [3.0, 3]] as t(x, v)
+        |append to nans on x
+        |  when matched then update v = new.v
+        |  when unmatched then insert""".stripMargin
+    )
+    run(w, "from nans\nselect v\norder by v\ntest _.rows should be [[2], [3], [20]]")
+  }
+
   test("merge rows into a warehouse table with when clauses") {
     val w = newWarehouse()
     run(

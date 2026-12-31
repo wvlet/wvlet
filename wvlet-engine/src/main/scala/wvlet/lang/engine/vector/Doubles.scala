@@ -41,7 +41,8 @@ private[engine] object Doubles:
   inline def keyBits(x: Double): Long = java.lang.Double.doubleToLongBits(x + 0.0)
 
   /** The key of every NaN: Scala's `==`, which tuples and lists use, finds a NaN unequal */
-  private case object NaNKey
+  private case object NaNKey:
+    override def toString: String = "NaN"
 
   /**
     * A boxed key that `equals`, `==`, and `hashCode` compare as doubles compare, and intervals as
