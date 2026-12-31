@@ -1,0 +1,10 @@
+trait masked_str extends string = {
+  def masked: string = {
+    from          anonymous_id event_sec
+  }
+}
+table trm_users = {
+  secret: masked_str
+}
+from trm_users
+select  _secret_masked as m, secret.masked as m2

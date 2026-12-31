@@ -15,6 +15,10 @@ package wvlet.lang.compiler
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.model.SyntaxTreeNode
+import wvlet.lang.model.expr.ArrayConstructor
+import wvlet.lang.model.expr.Expression
+import wvlet.lang.model.expr.Literal
+import wvlet.lang.model.plan.Values
 
 import scala.collection.mutable
 
@@ -44,7 +48,7 @@ object QueryLimits:
   def partialQueries: PartialQueries = PartialQueries()
 
   /** Adds up what the definitions of one query add to it */
-  class Growth private[QueryLimits] (maxAdded: Int):
+  class Growth private[QueryLimits] (maxAdded: Int, nodesOfRowsPerNode: Int = 1):
     private var added = 0L
     private val used  = mutable.Set.empty[Symbol]
 
@@ -54,26 +58,39 @@ object QueryLimits:
       */
     def isTooLargeWithCopyOf(definition: Symbol, written: SyntaxTreeNode): Boolean =
       if !used.add(definition) then
-        added += nodesOf(written, maxAdded + 1L)
+        added += nodesOf(written, maxAdded + 1L, nodesOfRowsPerNode)
       added > maxAdded
 
     /** Whether the query is too large with `expanded` in place of `written` */
     def isTooLarge(written: SyntaxTreeNode, expanded: SyntaxTreeNode): Boolean =
       if !(written eq expanded) then
-        val before = nodesOf(written, Int.MaxValue)
-        added += nodesOf(expanded, before + maxAdded + 1) - before
+        val before = nodesOf(written, Int.MaxValue, nodesOfRowsPerNode)
+        added += nodesOf(expanded, before + maxAdded + 1, nodesOfRowsPerNode) - before
       added > maxAdded
 
-  def growthByDefinitions: Growth = Growth(maxAddedNodes)
+  def growthByDefinitions: Growth = Growth(maxAddedNodes, nodesOfRowsPerNode = 10)
 
   def growthByVals: Growth = Growth(maxNodesOfVals)
 
-  /** The number of nodes in the tree, or `limit` when there are more. A shared node counts again */
-  private def nodesOf(node: SyntaxTreeNode, limit: Long): Long =
+  /** Whether the row holds no query, whose own rows would weigh less at every level */
+  private def isOfLiterals(row: Expression): Boolean =
+    row match
+      case a: ArrayConstructor =>
+        a.values.forall(_.isInstanceOf[Literal])
+      case _ =>
+        false
+
+  /**
+    * The number of nodes in the tree, or `limit` when there are more. A shared node counts again.
+    * Rows of literals may be many, and take less time per node
+    */
+  private def nodesOf(node: SyntaxTreeNode, limit: Long, nodesOfRowsPerNode: Int): Long =
     var count = 0L
     val rest  = mutable.ArrayDeque[Any](node)
     while rest.nonEmpty && count < limit do
       rest.removeLast() match
+        case v: Values if nodesOfRowsPerNode > 1 && v.rows.forall(isOfLiterals) =>
+          count += 1 + nodesOf(v, limit * nodesOfRowsPerNode, 1) / nodesOfRowsPerNode
         case n: SyntaxTreeNode =>
           count += 1
           rest ++= n.productIterator
@@ -82,7 +99,7 @@ object QueryLimits:
         case Some(x) =>
           rest += x
         case _ =>
-    count
+    count.min(limit)
 
   /** Runs one step of a compilation, whose recursion ends in an error of the query's author */
   def withinStack[A](step: String)(body: => A): A =

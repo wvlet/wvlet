@@ -380,7 +380,9 @@ object DataType extends LogSupport:
 
   case class UnresolvedRelationType(
       fullName: String,
-      override val typeName: TypeName = Name.NoTypeName
+      override val typeName: TypeName = Name.NoTypeName,
+      /** The name is known to be local, as that of a `with`, but its columns aren't */
+      isLocal: Boolean = false
   ) extends RelationType(typeName, Nil):
     override def typeDescription: String = s"${fullName}?"
     override def isResolved: Boolean     = false

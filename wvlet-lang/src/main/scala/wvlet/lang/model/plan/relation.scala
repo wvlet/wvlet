@@ -312,8 +312,22 @@ case class TableRef(name: QualifiedName, span: Span, pin: Option[TablePin] = Non
     tpe match
       case r: RelationType if r.isResolved =>
         r
+      case u: UnresolvedRelationType if u.isLocal =>
+        u
       case _ =>
         UnresolvedRelationType(name.fullName)
+
+  /** Whether this names a relation of the enclosing query, never one of the catalog or a model */
+  def isLocal: Boolean =
+    tpe match
+      case u: UnresolvedRelationType =>
+        u.isLocal
+      case r: RelationType =>
+        r.isResolved
+      case _ =>
+        false
+
+end TableRef
 
 case class TableFunctionCall(name: NameExpr, args: List[FunctionArg], span: Span)
     extends TableInput:
