@@ -33,6 +33,7 @@ import wvlet.lang.engine.catalog.StoreAccess
 import wvlet.lang.engine.catalog.hosted.FakeIcebergRest
 import wvlet.lang.engine.catalog.hosted.HostedCatalog
 import wvlet.lang.engine.catalog.hosted.HostedTarget
+import wvlet.lang.engine.catalog.hosted.HostedTable
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.iceberg.IcebergRestCatalog
 import wvlet.uni.cloud.iceberg.IcebergRestConfig
@@ -303,6 +304,36 @@ class ClusterIcebergRestWriteTest extends UniTest:
       ids(s.c) shouldBe Seq(7L)
       // Only the other writer's file
       stored.size shouldBe 1
+    }
+  }
+
+  test("should fail a save of a table to itself when the table is dropped after its read") {
+    withSession() { s =>
+      other(append = false, longs, rows(7))
+      val reads =
+        s.c
+          .find("sales", "t", "lake.sales.t")
+          .collect { case t: HostedTable =>
+            t.read
+          }
+          .toSeq
+      reads.size shouldBe 1
+      s.c.writer.drop("sales", "t")
+      val id     = "01TESTSELF"
+      val target = s
+        .c
+        .writer
+        .fileTarget("sales", "t", id, append = false, ifNotExists = false, () => reads)
+      try
+        val files = target.sink(longs, IndexedSeq(0)).write(s"${id}-0-0-", longs, rows(7).iterator)
+        target.publish(target.version(), files) match
+          case PublishResult.Refused(e: WvletLangException) =>
+            e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+          case r =>
+            fail(s"Published: ${r}")
+      finally
+        target.close()
+      s.c.find("sales", "t", "t") shouldBe None
     }
   }
 

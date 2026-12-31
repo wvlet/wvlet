@@ -194,6 +194,9 @@ class IcebergTableTarget(
       // An earlier process may have created the table with these files, and a drop deleted them
       if !IcebergWriteId.hasAll(files(), added) then
         throw conflict("was dropped")
+      // The query read a table that is gone since
+      if own.nonEmpty then
+        warehouse.checkUnchanged(key, own)
       send(first, added)
     else if own.isEmpty then
       commitTo(None, None)
