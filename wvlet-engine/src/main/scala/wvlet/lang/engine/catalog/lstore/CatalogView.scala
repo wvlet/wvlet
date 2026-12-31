@@ -410,8 +410,8 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
     preloadUnder(w, s"${path}/")
 
   /**
-    * Loads the unloaded workspace chunks a path of `DeleteFiles` or `NoPathChangeSince` matches:
-    * every path under a folder `p/`, or the whole workspace for `/`
+    * Loads the unloaded workspace chunks a path of `DeleteFiles` matches: every path under a folder
+    * `p/`, or the whole workspace for `/`
     */
   private[lstore] def preloadMatched(w: LogId, path: String): Unit =
     if path == "/" then
