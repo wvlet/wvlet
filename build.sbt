@@ -89,6 +89,9 @@ val buildSettings = Seq[Setting[?]](
   // Tell the runtime that we are running tests in SBT
   Test / testOptions += Tests.Setup(() => sys.props("wvlet.sbt.testing") = "true"),
   Test / javaOptions += "-Dwvlet.sbt.testing=true",
+  // For the S3 servers of forked tests. The JDK's HTTP server closes a connection after its answer
+  // when 200 others are idle, and a client may lose the next request it is sending on it
+  Test / javaOptions += "-Dsun.net.httpserver.maxIdleConnections=1000000",
   // Under CI, uni would write a suite's logs to sbt's connection to the forked tests. A log of an
   // interrupted thread closes it, and all later results are lost (sbt/sbt#10225)
   Test / testOptions += Tests.Argument(uniTestFramework, "--no-log-capture"),
