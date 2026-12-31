@@ -115,20 +115,21 @@ private[engine] class DataFilePart(
   override def supportsFilter: Boolean = true
 
   // The scans that weren't read to their end yet
-  private var opened = List.empty[AutoCloseable]
+  private val opened = scala.collection.mutable.Set.empty[ParquetDataset]
 
   override def close(): Unit =
-    val scans = synchronized {
-      val o = opened
-      opened = Nil
+    val datasets = synchronized {
+      val o = opened.toList
+      opened.clear()
       o
     }
-    scans.foreach(_.close())
+    datasets.foreach(_.close())
 
   def scan(spec: ScanSpec): Iterator[Batch] =
     val (cols, types, options) = ParquetSource.readOptions(schema, spec, binaryAsString = false)
     val one                    = dataset.withFiles(Seq(file))
-    val rows                   = ParquetSource.closing(
+    synchronized(opened += one)
+    ParquetSource.closing(
       one
         .readBatches(options)
         .map(b =>
@@ -140,12 +141,10 @@ private[engine] class DataFilePart(
             flatLists = spec.flatFloatLists
           )
         ),
-      () => one.close()
+      () =>
+        synchronized(opened -= one)
+        one.close()
     )
-    synchronized {
-      opened = rows :: opened
-    }
-    rows
 
   end scan
 
@@ -557,7 +556,13 @@ class IcebergWarehouse(
         case e: Throwable =>
           ds.close()
           throw e
-      (ds.files.map(f => DataFilePart(key, schema, ds, f)), () => ds.close())
+      val parts = ds.files.map(f => DataFilePart(key, schema, ds, f))
+      (
+        parts,
+        () =>
+          try parts.foreach(_.close())
+          finally ds.close()
+      )
     }
 
   // Whether `files` are all in the table now
