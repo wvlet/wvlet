@@ -108,9 +108,7 @@ class Cell(
   def isEdited: Boolean = hasCode && text.get != lastRunText
 
   /** The 1-origin line of the cell's last non-blank line, where a run selects its statement */
-  def lastLine: Int =
-    val lines = text.get.split("\n", -1)
-    lines.lastIndexWhere(_.trim.nonEmpty) + 1 max 1
+  def lastLine: Int = source.lastLine
 
   /** Whether a position is in the cell's text, not in the blanks after its last statement */
   def isInText(p: LinePosition): Boolean =
