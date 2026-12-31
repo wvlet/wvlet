@@ -1425,13 +1425,33 @@ class RuntimeBinder(planner: Planner):
         calls: IndexedSeq[AggCall],
         schema: Schema
     ): Lowered =
-      val a: RuntimePlan.Aggregate = RuntimePlan.Aggregate(
-        in.plan,
-        keys.map(BExpr.of(_, in.plan.output)),
-        calls.map(AggregateCall.of(_, in.plan.output)),
-        columnsOf(schema)
-      )
-      Lowered(eagerOrder(a), HashAggOp(in.op, keys, calls, schema))
+      val once = keys.filterNot(PushDownFilters.isDeterministic)
+      if once.nonEmpty then
+        // As keysOnce, for the operator too: the finest of chained grouping sets runs it
+        val fields = in.plan.schema.fields
+        val input  = project(
+          in,
+          fields.indices.map(i => ColRef(i, fields(i).ptype, fields(i).name)) ++ once,
+          Schema(fields ++ once.map(k => Field("__wv_key", k.ptype)))
+        )
+        val added = Iterator.from(fields.size)
+        val refs  = keys.map(k =>
+          if PushDownFilters.isDeterministic(k) then
+            k
+          else
+            ColRef(added.next(), k.ptype, "__wv_key")
+        )
+        aggregate(input, refs, calls, schema)
+      else
+        val a: RuntimePlan.Aggregate = RuntimePlan.Aggregate(
+          in.plan,
+          keys.map(BExpr.of(_, in.plan.output)),
+          calls.map(AggregateCall.of(_, in.plan.output)),
+          columnsOf(schema)
+        )
+        Lowered(eagerOrder(a), HashAggOp(in.op, keys, calls, schema))
+
+    end aggregate
 
     override def project(p: Lowered, exprs: IndexedSeq[VExpr], schema: Schema): Lowered = Lowered(
       RuntimePlan.Project(p.plan, exprs.map(BExpr.of(_, p.plan.output)), columnsOf(schema)),
@@ -1660,16 +1680,63 @@ class RuntimeBinder(planner: Planner):
     */
   private def isPlainItem(i: Attribute): Boolean = planner.unnestArg(i).isEmpty
 
+  /**
+    * Partition or sort keys over `in`, with those that are volatile, such as `random()`, as columns
+    * of a projection of it. An aggregation, a window, or a sort that is parallel, spilled,
+    * distributed, or cut to its first rows evaluates its keys more than once per row
+    */
+  private def keysOnce(in: RuntimePlan, keys: IndexedSeq[BExpr]): (RuntimePlan, IndexedSeq[BExpr]) =
+    val computed = keys.map(k =>
+      Option.unless(PushDownFilters.isDeterministic(k.expr))(newColumn(Field("__wv_key", k.ptype)))
+    )
+    if computed.forall(_.isEmpty) then
+      (in, keys)
+    else
+      val exprs = computed
+        .zip(keys)
+        .collect { case (Some(_), k) =>
+          k
+        }
+      (
+        RuntimePlan.Project(in, in.output.map(BExpr.ref) ++ exprs, in.output ++ computed.flatten),
+        computed.zip(keys).map((c, k) => c.fold(k)(BExpr.ref))
+      )
+
+  /** The `columns` of `p`, without those that [[keysOnce]] added to `in` if it did */
+  private def withoutKeys(p: RuntimePlan, in: RuntimePlan, input: RuntimePlan)(
+      columns: IndexedSeq[Column]
+  ): RuntimePlan =
+    if input eq in then
+      p
+    else
+      RuntimePlan.Project(p, columns.map(BExpr.ref), columns)
+
+  private def sorted(
+      in: RuntimePlan,
+      keys: IndexedSeq[OrderKey],
+      limit: Option[Long]
+  ): RuntimePlan =
+    val (input, computed) = keysOnce(in, keys.map(_.expr))
+    val s = RuntimePlan.Sort(input, keys.zip(computed).map((k, e) => k.copy(expr = e)), limit)
+    withoutKeys(s, in, input)(in.output)
+
   /** The window calls over `in`, whose output is the window `schema` (input columns first) */
   private def windowOver(
       in: RuntimePlan,
       calls: IndexedSeq[WindowCall],
       schema: Schema
-  ): RuntimePlan.Window = RuntimePlan.Window(
-    in,
-    calls.map(WindowFunction.of(_, in.output)),
-    columnsOf(Schema(schema.fields.drop(in.output.size)))
-  )
+  ): RuntimePlan =
+    val columns           = columnsOf(Schema(schema.fields.drop(in.output.size)))
+    val fns               = calls.map(WindowFunction.of(_, in.output))
+    val (input, computed) = keysOnce(in, fns.flatMap(f => f.partitionBy ++ f.orderBy.map(_.expr)))
+    val keys              = computed.iterator
+    val keyed             = fns.map(f =>
+      f.copy(
+        partitionBy = f.partitionBy.map(_ => keys.next()),
+        orderBy = f.orderBy.map(_.copy(expr = keys.next()))
+      )
+    )
+    withoutKeys(RuntimePlan.Window(input, keyed, columns), in, input)(in.output ++ columns)
 
   /**
     * New columns added to (or, with `prepend`, prepended to) `child`, over the window calls of the
@@ -1825,7 +1892,7 @@ class RuntimeBinder(planner: Planner):
       k.nullsFirst
     )
     if outKeys.forall(_.isRight) then
-      RuntimePlan.Sort(in, outKeys.map(k => orderKey(k.toOption.get, in)).toIndexedSeq, limit)
+      sorted(in, outKeys.map(k => orderKey(k.toOption.get, in)).toIndexedSeq, limit)
     else
       // ORDER BY an expression outside the select list (an input column, or an aggregate
       // over a grouping): evaluate it as a hidden select item
@@ -1878,14 +1945,14 @@ class RuntimeBinder(planner: Planner):
             case Left(_) =>
               hiddenRefs.next()
           }
-          val sorted                        = RuntimePlan.Sort(proj, keys.toIndexedSeq, limit)
+          val ordered                       = sorted(proj, keys.toIndexedSeq, limit)
           def isSortKey(c: Column): Boolean =
             planner.isHidden(c.toField) && !planner.isUsingKey(c.name)
           if out.exists(isSortKey) then
             val keep = out.filterNot(isSortKey)
-            RuntimePlan.Project(sorted, keep.map(BExpr.ref), keep.map(c => newColumn(c.toField)))
+            RuntimePlan.Project(ordered, keep.map(BExpr.ref), keep.map(c => newColumn(c.toField)))
           else
-            sorted
+            ordered
         case _ =>
           throw outKeys
             .collectFirst { case Left(e) =>
