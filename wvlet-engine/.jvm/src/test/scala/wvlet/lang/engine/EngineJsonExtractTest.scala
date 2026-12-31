@@ -71,6 +71,18 @@ class EngineJsonExtractTest extends UniTest:
     )
   }
 
+  test("should read a path without $ as one key") {
+    check(
+      """select json_extract_string('{"utm.source": "x"}', 'utm.source') as x""",
+      """select json_extract('{"a.b": 1, "a": {"b": 2}}', 'a.b') as x""",
+      """select json_extract('{"a": {"b": 2}}', 'a.b') as x""",
+      """select json_extract('{"a": {"b": 2}}', '$.a.b') as x""",
+      """select json_extract('{"a[0]": 1, "a": [2]}', 'a[0]') as x""",
+      """select json_extract('{"a b": 1}', 'a b') as x""",
+      """select json_extract('{"*": 3}', '*') as x"""
+    )
+  }
+
   test("should read DuckDB's paths") {
     check(
       """select json_extract('{"hello":1}', '') as x""",
