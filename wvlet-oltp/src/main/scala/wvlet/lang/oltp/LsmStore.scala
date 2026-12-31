@@ -77,6 +77,9 @@ end SnapshotScan
   * One thread applies records and freezes, one flushes, and one compacts. Any thread reads. A read
   * holds the state it started on, so a run that a compaction replaced is deleted only after the
   * last read of it.
+  *
+  * @param startsFromCheckpoint
+  *   whether opening the folder replaced its runs with those of the shared checkpoint
   */
 class LsmStore private (
     dir: Option[IOPath],
@@ -84,7 +87,8 @@ class LsmStore private (
     val cache: BlockCache,
     maxFileBytes: Long,
     fs: FileSystemBase,
-    marksRequired: Boolean
+    marksRequired: Boolean,
+    val startsFromCheckpoint: Boolean = false
 ) extends AutoCloseable
     with LogSupport:
   import LsmStore.*
@@ -241,6 +245,19 @@ class LsmStore private (
       r.release()
     case _ =>
       ()
+  }
+
+  /** Whether the folder has every run file */
+  private[oltp] def isInFolder: Boolean = current.runs.forall(_.files.forall(_.isInFolder))
+
+  /**
+    * Copies the run files that only the shared storage has into the folder, until `isStopped`.
+    * Returns whether the folder has every file
+    */
+  private[oltp] def copyShared(isStopped: => Boolean): Boolean = holding { s =>
+    val files = s.runs.flatMap(_.files)
+    files.foreach(_.copyToFolder(isStopped))
+    files.forall(_.isInFolder)
   }
 
   /** Runs `body` with the current state, whose files stay until it returns */
@@ -407,6 +424,10 @@ object LsmStore:
     *   the buffer that reads page the runs through
     * @param maxFileBytes
     *   the size at which a run continues in another file
+    * @param shared
+    *   the newest checkpoint on shared storage, which the folder starts from when it is empty,
+    *   older, or lacks a file that the checkpoint doesn't have either. Files that only the
+    *   checkpoint has are read from there until [[copyShared]] copied them
     * @throws wvlet.lang.api.WvletLangException
     *   CORRUPTED_DATA_FILE when this build can't read the files. An I/O error is thrown as it is,
     *   since the files may be fine
@@ -415,15 +436,33 @@ object LsmStore:
       dir: IOPath,
       cache: BlockCache = BlockCache(),
       maxFileBytes: Long = RunFile.defaultMaxBytes,
-      fs: FileSystemBase = FileSystem
+      fs: FileSystemBase = FileSystem,
+      shared: Option[(CheckpointStore, Checkpoint)] = None
   ): LsmStore =
     // The log drops what the runs hold, so the folder's name must survive a power loss too
     SegmentCommitLog.createDirectoryDurably(fs, dir)
     // So must the manifest's: a process that died before syncing it leaves one that only the OS
     // has, while the deletes below and a truncation of the log rely on it
     fs.syncDirectory(dir)
-    var manifest = readManifest(fs, dir)
-    val listed   = manifest.runs.flatten.toSet
+    val inFolder                          = fs.list(dir).map(_.fileName).toSet
+    val onlyThere: Map[String, SharedRun] =
+      shared.fold(Map.empty) { (store, c) =>
+        c.runs
+          .map(r => fileOf(r, inFolder) -> SharedRun(r, store))
+          .filterNot((n, _) => inFolder.contains(n))
+          .toMap
+      }
+    var manifest       = readManifest(fs, dir)
+    var fromCheckpoint = false
+    shared.foreach { (_, c) =>
+      val isWhole = manifest.runs.flatten.forall(n => inFolder.contains(n) || onlyThere.contains(n))
+      if manifest.flushedVersion < c.version || !isWhole then
+        // Before the files it doesn't list are deleted
+        manifest = manifestOf(c, inFolder)
+        writeManifest(fs, dir, manifest)
+        fromCheckpoint = true
+    }
+    val listed = manifest.runs.flatten.toSet
     fs.list(dir)
       .foreach { p =>
         val name  = p.fileName
@@ -454,7 +493,14 @@ object LsmStore:
         .runs
         .map { names =>
           val files = names.map { n =>
-            val f = openListed(dir / n)(RunFile.open(dir / n, cache, fs))
+            val f =
+              openListed(dir / n) {
+                onlyThere.get(n) match
+                  case Some(run) =>
+                    RunFile.openShared(dir / n, run, cache, fs)
+                  case None =>
+                    RunFile.open(dir / n, cache, fs)
+              }
             opened += f
             f
           }
@@ -468,14 +514,36 @@ object LsmStore:
         cache,
         maxFileBytes,
         fs,
-        manifest.marked
+        manifest.marked,
+        fromCheckpoint
       )
     catch
       case e: Throwable =>
         opened.foreach(_.close())
         throw e
+    end try
 
   end open
+
+  /** The name in a folder of the file of `r`, which the store that published it may have already */
+  private def fileOf(r: RunRef, inFolder: Set[String]): String =
+    val local = ClaimedCheckpoints.fileNameOf(r.name)
+    if inFolder.contains(local) then
+      local
+    else
+      r.name
+
+  /** The runs of `c`: neighbours with the same newest version are the files of one run */
+  private def manifestOf(c: Checkpoint, inFolder: Set[String]): Manifest =
+    val runs =
+      c.runs
+        .foldLeft(Vector.empty[Vector[RunRef]]) { (rs, r) =>
+          if rs.lastOption.exists(_.head.maxVersion == r.maxVersion) then
+            rs.init :+ (rs.last :+ r)
+          else
+            rs :+ Vector(r)
+        }
+    Manifest(c.version, runs.map(_.map(fileOf(_, inFolder))), marked = true)
 
   private def readManifest(fs: FileSystemBase, dir: IOPath): Manifest =
     val path = dir / manifestName

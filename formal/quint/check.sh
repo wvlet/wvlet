@@ -88,9 +88,17 @@ OltpFailover LostDisk         invariant neverNeedsNew  violation small
 OltpFailover TwoWriters       invariant neverAllCommit violation small
 OltpFailover TwoWriters       invariant neverTwoOpen   violation small
 OltpFailover TwoWriters       invariant neverRevives   violation small
+OltpSharedStore Shared          invariant safe           ok        small
+OltpSharedStore SharedThree     invariant safe           ok        large
+OltpSharedStore DeletesNewer    invariant safe           violation small
+OltpSharedStore TakesFreeNumber invariant safe           violation small
+OltpSharedStore DeletesBeforeClaim invariant safe        violation small
+OltpSharedStore Shared          invariant neverLateDelete violation small
+OltpSharedStore Shared          invariant neverFreed     violation small
 '
 
-mkdir -p logs
+# Checks that start together fail when they create the folder of Apalache at the same time
+mkdir -p logs _apalache-out/server
 echo "{\"maxHeap\":\"-Xmx${HEAP:-4G}\",\"stackSize\":\"-Xss64m\",\"workers\":${WORKERS:-4}}" > tlc.json
 
 check() {

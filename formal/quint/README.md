@@ -148,5 +148,21 @@ Left out:
 - The local log and the log on an object store. A node that restarts, and a log sent or read in parts, which the node puts together before it takes the log.
 - Three writers together with lost answers, a node that is down, or lost disks. Lean proves the epochs for any number of writers and lost disks.
 - What a fenced writer's reads miss: it may serve an old state until its next commit.
+
+## `OltpSharedStore.qnt`
+
+The checkpoints, the archive, and the claims of an OLTP store on shared storage, while writers replace each other and the replaced ones go on. The steps follow `LogArchive.claim`, `OwnClaims`, and `ClaimedCheckpoints`, one request at a time.
+
+- `safe`: the storage has everything that the last claim names and the log after it, so the next writer can open (`opens`), from the newest checkpoint that was ever published (`goesOn`), and no two writers believe that they made the same claim (`oneOwner`).
+
+| Module | What may happen | Result |
+| --- | --- | --- |
+| `Shared` | two writers and three checkpoints | `safe` holds |
+| `SharedThree` | three writers and two checkpoints | `safe` holds |
+| `DeletesNewer` | a writer deletes objects of later epochs | the last checkpoint loses a file |
+| `TakesFreeNumber` | a writer trusts a free number, whose claim was deleted | two writers have the same claim |
+| `DeletesBeforeClaim` | a writer deletes before it took the claim | the last checkpoint loses a file |
+
+Left out: pins, which Lean has, a claim whose answer is lost, and the leases of replicas (`Checkpoints.lean`).
 - The archive and truncation, runs on disk, checkpoints, and replicas.
 - Several keys, SI, and the memory limits of the resolvers, which only reject more.

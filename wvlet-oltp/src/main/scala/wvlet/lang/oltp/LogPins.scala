@@ -24,10 +24,14 @@ import java.nio.charset.StandardCharsets
 
 /**
   * Named versions after which the log keeps every record, such as a subscriber's last applied
-  * version, so it can read the changes after it. A store with a folder keeps them in a file, so a
-  * restart truncates no record a pin still needs.
+  * version, so it can read the changes after it. A store with a folder keeps them in a file, and a
+  * store on shared storage in its writer's claims, so no restart truncates a record a pin still
+  * needs.
+  *
+  * @param save
+  *   makes all pins durable before it returns
   */
-class LogPins private (file: Option[IOPath], initial: Map[String, Long]):
+class LogPins private (save: Map[String, Long] => Unit, initial: Map[String, Long]):
   private var pins = initial
 
   /** Every pin and its version */
@@ -46,34 +50,31 @@ class LogPins private (file: Option[IOPath], initial: Map[String, Long]):
     if version < 0 then
       throw StatusCode.INVALID_ARGUMENT.newException(s"Invalid pin version: ${version}")
     pins += name -> version
-    save()
+    save(pins)
   }
 
   /** Removes pin `name`, so the log may drop the records it kept */
   def drop(name: String): Unit = synchronized {
     if pins.contains(name) then
       pins -= name
-      save()
-  }
-
-  private def save(): Unit = file.foreach { f =>
-    val dir = f.parent.getOrElse(IOPath.currentDir)
-    FileSystem.createDirectoryIfNotExists(dir)
-    val tmp = dir / s"${f.fileName}.tmp"
-    FileSystem.writeString(
-      tmp,
-      pins.toSeq.sorted.map((n, v) => s"${n} ${v}\n").mkString,
-      WriteOptions().withMode(WriteMode.Create).withSync(true)
-    )
-    FileSystem.atomicReplace(tmp, f)
-    FileSystem.syncDirectory(dir)
+      save(pins)
   }
 
 end LogPins
 
 object LogPins:
   /** Pins that last as long as the process */
-  def inMemory(): LogPins = LogPins(None, Map.empty)
+  def inMemory(): LogPins = LogPins(_ => (), Map.empty)
+
+  /** The pins named in the writer's claims. Setting one fails once another writer took over */
+  def shared(claims: OwnClaims): LogPins = LogPins(
+    pins =>
+      if !claims.take(_.withPins(pins)) then
+        throw StatusCode
+          .LOG_FENCED
+          .newException(s"Another writer took over from epoch ${claims.epoch}, with its pins"),
+    claims.last.pins
+  )
 
   /** The pins kept in `file`, one `<name> <version>` per line */
   def open(file: IOPath): LogPins =
@@ -90,16 +91,34 @@ object LogPins:
         .linesIterator
         .filter(_.nonEmpty)
         .map { line =>
-          line.split(" ") match
-            case Array(n, v) if isValidName(n) && v.toLongOption.exists(_ >= 0) =>
-              n -> v.toLong
-            case _ =>
-              throw StatusCode
-                .CORRUPTED_LOG_RECORD
-                .newException(s"Invalid line in ${file}: ${line}")
+          parse(line).getOrElse(
+            throw StatusCode.CORRUPTED_LOG_RECORD.newException(s"Invalid line in ${file}: ${line}")
+          )
         }
         .toMap
-    LogPins(Some(file), pins)
+    LogPins(write(file, _), pins)
+
+  end open
+
+  private def write(file: IOPath, pins: Map[String, Long]): Unit =
+    val dir = file.parent.getOrElse(IOPath.currentDir)
+    FileSystem.createDirectoryIfNotExists(dir)
+    val tmp = dir / s"${file.fileName}.tmp"
+    FileSystem.writeString(
+      tmp,
+      pins.toSeq.sorted.map((n, v) => s"${n} ${v}\n").mkString,
+      WriteOptions().withMode(WriteMode.Create).withSync(true)
+    )
+    FileSystem.atomicReplace(tmp, file)
+    FileSystem.syncDirectory(dir)
+
+  /** A pin written as `<name> <version>` */
+  private[oltp] def parse(s: String): Option[(String, Long)] =
+    s.split(" ") match
+      case Array(n, v) if isValidName(n) && v.toLongOption.exists(_ >= 0) =>
+        Some(n -> v.toLong)
+      case _ =>
+        None
 
   /** Pin names: letters, digits, and `_ : . -` */
   def isValidName(name: String): Boolean =

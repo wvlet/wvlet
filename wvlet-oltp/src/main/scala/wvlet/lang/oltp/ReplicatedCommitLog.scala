@@ -42,7 +42,7 @@ import scala.util.control.NonFatal
   */
 class ReplicatedCommitLog private (
     val writer: EpochWriter,
-    claim: EpochClaim,
+    val claims: OwnClaims,
     archive: LogArchive,
     timeoutMillis: Long,
     checkMillis: Long
@@ -68,8 +68,6 @@ class ReplicatedCommitLog private (
   // Nodes that answered the seal with a disk that isn't a member's, so aren't asked again
   private val isNewDisk = Array.fill(nodes.size)(false)
   private var closing   = false
-  // The last claim of this writer, or None once another writer took the one after it
-  private var lastClaim: Option[Long] = Some(writer.epoch)
   // Makes new disks members, when there are any. It waits for the archive, which commits must not
   private var admitter: Option[Thread] = None
 
@@ -287,7 +285,7 @@ class ReplicatedCommitLog private (
   private def startAdmitter(): Unit =
     if writer.admission().nonEmpty then
       locked {
-        if admitter.isEmpty && lastClaim.nonEmpty && !closing then
+        if admitter.isEmpty && !claims.isReplaced && !closing then
           val t = daemon("oltp-log-members")(admit())
           admitter = Some(t)
           t.start()
@@ -297,19 +295,19 @@ class ReplicatedCommitLog private (
   private def admit(): Unit =
     var next = nextAdmission()
     while next.nonEmpty do
-      val (e, members) = next.get
+      val members = next.get
       try
-        val claimed = archive.claim(e, claim.copy(members = members))
+        claims.take(_.withMembers(members))
+        // Not the answer of this call: another thread's may have found out that an earlier try,
+        // whose answer was lost, made the claim
+        val claimed = claims.last.members == members
         locked {
           writer.admitted(claimed)
-          lastClaim = Option.when(claimed)(e)
           // The new members may already have what an append waits for
           answered.signalAll()
         }
         if claimed then
-          info(
-            s"The log ${claim.group} has the members ${members.mkString(", ")} from claim ${e} on"
-          )
+          info(s"The log ${writer.group} has the members ${members.mkString(", ")} from now on")
       catch
         case NonFatal(e) =>
           // The claim may have been made, so the next try makes the same one
@@ -317,9 +315,13 @@ class ReplicatedCommitLog private (
           locked(pause(answered, maxPauseMillis))
       next = nextAdmission()
 
-  /** The next claim, or None when there is nothing to change, which ends the thread */
-  private def nextAdmission(): Option[(Long, IndexedSeq[String])] = locked {
-    val next = lastClaim.filter(_ => !closing).flatMap(e => writer.admission().map((e + 1, _)))
+  /** The next members, or None when there is nothing to change, which ends the thread */
+  private def nextAdmission(): Option[IndexedSeq[String]] = locked {
+    val next =
+      if closing || claims.isReplaced then
+        None
+      else
+        writer.admission()
     if next.isEmpty then
       admitter = None
     next
@@ -404,7 +406,7 @@ object ReplicatedCommitLog:
         )
     val log = ReplicatedCommitLog(
       EpochWriter(e, nodes, claim.group, claim.members),
-      claim,
+      OwnClaims(archive, e, claim),
       archive,
       timeoutMillis,
       checkMillis

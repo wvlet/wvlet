@@ -33,6 +33,7 @@ Each claim has one owner.
 | How a build stages, stops, and publishes its models (`FlowExecutor` with `forBuild`, `FlowRunLauncher`, `LogWarehouse.stagingOnly`) | `Build.qnt` | none |
 | Launching, claiming, starting, or giving up tasks of pools (`MachineTasks`, `TaskPlacement`, a `QuerierLauncher`, `Querier` in `runner.py`) | `JobPools.qnt` | `JobQueue/Launch.lean`, `JobQueue/Placement.lean` |
 | When commits are checked, appended, published, or answered, and how a writer takes over the replicated log (`OltpStore`, `LogWriter`, `ReplicatedCommitLog`, `EpochWriter`, `LogNode`) | `OltpFailover.qnt` | `Oltp/Commit.lean`, `Oltp/Epoch.lean` |
+| How an OLTP store names, publishes, and deletes its checkpoints, claims, and archived log on shared storage (`OwnClaims`, `LogArchive.claim`, `ClaimedCheckpoints`) | `OltpSharedStore.qnt` | `Oltp/SharedCheckpoints.lean`, `Oltp/SharedLog.lean` |
 
 ## When changing X, update the model first
 

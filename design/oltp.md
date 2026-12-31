@@ -98,6 +98,17 @@ The table is for a store on `SegmentCommitLog`. The other logs also keep records
 - `truncateBefore` drops records from memory only.
 - The model is `formal/WvletFormal/Oltp/ObjectLog.lean`, over a serial log (that conditional creates make it one is tested, not modeled), and `LogRoots/Truncation.lean` for the deletes. Gate: `./sbt "oltpJVM/testOnly *ObjectLogConformanceTest *ObjectCommitLogTest"`.
 
+## Opening on another machine
+
+`OltpStore.openShared` opens a store whose log is a `ReplicatedCommitLog` and whose checkpoints are on shared storage. The folder may be empty, or behind. No product path calls it yet.
+
+- **The writer's claims are the store's metadata.** Each claim (`epochs/<n>`) names the log's members, the kept checkpoints, and the pins, and a change of any of them takes the next claim. A writer that was replaced finds its next number taken, so it changes nothing any more. `OwnClaims` is the only way to take one: the threads that change different parts share it.
+- Opening takes a claim, writes a manifest with the runs of the newest checkpoint that it names, and replays the log after it. A run that isn't in the folder is read from shared storage by block, and copied to the folder in the background before a merge. A folder that is ahead of the checkpoint stays as it is.
+- So opening reads nothing of the archive at or below the checkpoint. `SharedOpenBench` with requests of 20 ms and 100,000 rows: 0.6 s and 16 requests after 0.3 million updates, 0.5 s and 12 requests after 3 million.
+- **Deleting is safe while a replaced writer goes on** (`SharedCheckpoints.lean`, `SharedLog.lean`, `OltpSharedStore.qnt`). Object names start with the epoch that made them. A writer first takes a claim that doesn't need the objects, and then deletes only those of its own and older epochs. Don't delete anything on shared storage by a rule that doesn't start from the last claim.
+- After a collection, the archive is cut below the oldest kept checkpoint and the lowest pin, oldest segment first, and its last segment stays. A read of a deleted version fails with `VERSION_EXPIRED`. A pin below an earlier cut keeps nothing.
+- The newest 100 claims stay, and older ones are deleted, oldest first. A writer that slept may find its next number free again, so `LogArchive.claim` reads the claim before it once more after the put, and compares it with its own.
+
 ## Reads and replicas
 
 - A transaction reads a snapshot at its read version without locks; a read at v returns the log prefix up to v (`replica_reads_prefix`). `beginAt(v)` reads at an older version and fails with `VERSION_EXPIRED` below the oldest one kept.
