@@ -101,10 +101,7 @@ class LiveData(val conn: ServerConnection):
   def refresh(full: Boolean = true): Unit =
     now := Instant.now()
     conn
-      .rpc
-      .FrontendApi
-      .getClusterInfo
-      .filter(conn.isSameCaller)
+      .forCaller(conn.rpc.FrontendApi.getClusterInfo)
       .map { c =>
         error   := None
         cluster := Some(c)
@@ -121,10 +118,7 @@ class LiveData(val conn: ServerConnection):
       findMonitor()
     if full then
       conn
-        .rpc
-        .FrontendApi
-        .listQueries(QueryListRequest(limit = LiveData.QueryLimit))
-        .filter(conn.isSameCaller)
+        .forCaller(conn.rpc.FrontendApi.listQueries(QueryListRequest(limit = LiveData.QueryLimit)))
         .map { l =>
           queriesError := None
           queries      := l.queries
@@ -139,6 +133,10 @@ class LiveData(val conn: ServerConnection):
         reloadRuns()
       if ticks % LiveData.GraphEveryTicks == 0 then
         reloadGraph()
+    else
+      // Not read on this page, so nothing would clear them
+      queriesError := None
+      runsError    := None
     ticks += 1
 
   end refresh
@@ -185,10 +183,7 @@ class LiveData(val conn: ServerConnection):
 
   /** Reload the flow definitions now, e.g. after editing a flow file */
   def reloadGraph(): Unit = conn
-    .rpc
-    .FlowApi
-    .getFlowGraph(FlowGraphRequest())
-    .filter(conn.isSameCaller)
+    .forCaller(conn.rpc.FlowApi.getFlowGraph(FlowGraphRequest()))
     .map(g => graph := Some(g))
     .recover { case e: Throwable =>
       graph := Some(FlowGraph(Nil, List(conn.errorMessage(e))))
@@ -197,10 +192,14 @@ class LiveData(val conn: ServerConnection):
 
   /** Reload recorded runs, with the stages of each flow's recent ones */
   def reloadRuns(): Unit = conn
-    .rpc
-    .FlowApi
-    .listRuns(FlowRunListRequest(limit = LiveData.RunLimit, stageRunsPerFlow = LiveData.StageRuns))
-    .filter(conn.isSameCaller)
+    .forCaller(
+      conn
+        .rpc
+        .FlowApi
+        .listRuns(
+          FlowRunListRequest(limit = LiveData.RunLimit, stageRunsPerFlow = LiveData.StageRuns)
+        )
+    )
     .map { rs =>
       runsError := None
       runs      := rs
@@ -216,9 +215,7 @@ class LiveData(val conn: ServerConnection):
 
   /** Cancel a query; its card goes away on the next poll */
   def cancel(id: String): Unit = conn
-    .rpc
-    .FrontendApi
-    .cancelQuery(QueryCancelRequest(id))
+    .forCaller(conn.rpc.FrontendApi.cancelQuery(QueryCancelRequest(id)))
     .map(_ => refresh())
     .recover { case e: Throwable =>
       notice := Some(Notice(conn.errorMessage(e), isFailure = true))
@@ -227,9 +224,7 @@ class LiveData(val conn: ServerConnection):
 
   /** Request cancellation of a running flow run */
   def cancelRun(runId: String): Unit = conn
-    .rpc
-    .FlowApi
-    .cancelRun(FlowRunRequest(runId))
+    .forCaller(conn.rpc.FlowApi.cancelRun(FlowRunRequest(runId)))
     .map { r =>
       notice := Some(Notice(r.message))
       reloadRuns()
@@ -241,9 +236,7 @@ class LiveData(val conn: ServerConnection):
 
   /** Resume a failed or cancelled flow run */
   def resume(runId: String): Unit = conn
-    .rpc
-    .FlowApi
-    .resumeRun(FlowRunRequest(runId))
+    .forCaller(conn.rpc.FlowApi.resumeRun(FlowRunRequest(runId)))
     .map { r =>
       notice := Some(Notice(r.message))
       reloadRuns()

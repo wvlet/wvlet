@@ -81,14 +81,13 @@ class ConsoleState(val conn: ServerConnection):
     detailError := None
     canceling   := Set.empty
     notice      := None
+    // Else nothing would be read
+    paused := false
 
   /** Reload the health, the list, and the selected query's detail */
   def refresh(): Unit =
     conn
-      .rpc
-      .FrontendApi
-      .getClusterInfo
-      .filter(conn.isSameCaller)
+      .forCaller(conn.rpc.FrontendApi.getClusterInfo)
       .map { c =>
         error   := None
         cluster := Some(c)
@@ -136,10 +135,7 @@ class ConsoleState(val conn: ServerConnection):
       val done = detail.get.exists(d => d.summary.queryId == id && d.summary.status.isFinished)
       if !done then
         conn
-          .rpc
-          .FrontendApi
-          .getQueryDetail(QueryDetailRequest(id))
-          .filter(conn.isSameCaller)
+          .forCaller(conn.rpc.FrontendApi.getQueryDetail(QueryDetailRequest(id)))
           .map { d =>
             if selected.get.contains(id) then
               detailError := None

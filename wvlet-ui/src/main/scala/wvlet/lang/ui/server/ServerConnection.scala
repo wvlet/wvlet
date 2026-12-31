@@ -67,12 +67,17 @@ class ServerConnection:
   val session: RxVar[Int] = Rx.variable(0)
 
   /**
-    * A filter for the replies of a call made now: false once another caller has signed in, who may
-    * not see them
+    * The answer of a call made now, its reply or its error, unless another caller has signed in
+    * since, who may not see it
     */
-  def isSameCaller: Any => Boolean =
+  def forCaller[A](call: Rx[A]): Rx[A] =
     val caller = session.get
-    _ => session.get == caller
+    call
+      .filter(_ => session.get == caller)
+      .recoverWith {
+        case _: Throwable if session.get != caller =>
+          Rx.empty
+      }
 
   /** An error of the last sign-in attempt */
   val signInError: RxVar[Option[String]] = Rx.variable(None)
@@ -322,7 +327,13 @@ object ServerConnection:
     */
   private[server] def renewalWaitMillis(lifeMillis: Long, ageMillis: Long): Long =
     val lead = RenewLeadMillis.min(lifeMillis / 2)
-    (lifeMillis - lead - ageMillis).max(MinWaitMillis).min(MaxWaitMillis)
+    // Not over and over for tokens that are dead on arrival, but at once for an old one
+    val atLeast =
+      if ageMillis < MinWaitMillis then
+        MinWaitMillis
+      else
+        0L
+    (lifeMillis - lead - ageMillis).max(atLeast).min(MaxWaitMillis)
 
   private def isRejected(e: Throwable): Boolean =
     e match

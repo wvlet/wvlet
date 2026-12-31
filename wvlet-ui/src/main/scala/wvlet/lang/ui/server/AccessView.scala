@@ -122,10 +122,7 @@ class AccessState(conn: ServerConnection):
     clearForNewCaller()
     conn.loadIdentity()
     conn
-      .rpc
-      .AccessApi
-      .getAccessOverview
-      .filter(conn.isSameCaller)
+      .forCaller(conn.rpc.AccessApi.getAccessOverview)
       .map { o =>
         overview := Some(o)
         error    := None
@@ -173,10 +170,12 @@ class AccessState(conn: ServerConnection):
     loadEvents(o)
 
   def loadEvents(o: AccessObject): Unit = conn
-    .rpc
-    .AccessApi
-    .listAuditEvents(AuditEventListRequest(limit = 8, objectName = Some(o.name)))
-    .filter(conn.isSameCaller)
+    .forCaller(
+      conn
+        .rpc
+        .AccessApi
+        .listAuditEvents(AuditEventListRequest(limit = 8, objectName = Some(o.name)))
+    )
     .map(l => objectEvents := l.events)
     .recover { case _: Throwable =>
       objectEvents := Nil
