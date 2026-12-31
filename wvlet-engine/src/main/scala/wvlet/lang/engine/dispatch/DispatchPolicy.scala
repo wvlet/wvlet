@@ -367,7 +367,11 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
       for
         a <- candidate(p.engine)
         b <- candidate(best.engine)
-      yield a.corrected(a.estimatedMillis.get, b.workFactor(best.millis, b.estimatedMillis.get))
+      yield a.waitMillis +
+        a.corrected(
+          a.estimatedMillis.get,
+          b.workFactor(best.millis - b.waitMillis, b.estimatedMillis.get)
+        )
     cold
       .filter(fitsMemory(_, q))
       .map(p => p -> byRule(p).fold(p.millis)(math.min(_, p.millis)))
@@ -389,7 +393,7 @@ class DispatchPolicy(options: DispatchOptions = DispatchOptions()):
         p        <- known
         c        <- q.candidates.find(_.engine == p.engine)
         expected <- c.estimatedMillis
-      yield p -> p.millis / expected.max(1)
+      yield p -> (p.millis - c.waitMillis) / expected.max(1)
     if factors.size < 2 then
       None
     else

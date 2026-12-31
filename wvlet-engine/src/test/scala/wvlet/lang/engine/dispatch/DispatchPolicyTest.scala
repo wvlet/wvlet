@@ -240,6 +240,22 @@ class DispatchPolicyTest extends UniTest:
     local shouldBe local.sorted
   }
 
+  test(
+    "should not try an engine again, or for the first time, for the wait before its first worker"
+  ) {
+    def engine(waitMillis: Double, runs: PastRun*): QueryEngine =
+      val candidates = Seq(
+        EngineCandidate(Local, Some(5000)),
+        EngineCandidate(Cluster, Some(4000), waitMillis = waitMillis)
+      )
+      trials.choose(request(history(runs*)).copy(candidates = candidates)).engine
+    // The cluster ran as estimated, so its wait isn't a surprise
+    engine(21000, ran(Cluster, 4000), ran(Local, 5000)) shouldBe Local
+    // The first run would take 25 seconds
+    engine(21000, ran(Local, 5000)) shouldBe Local
+    engine(0, ran(Local, 5000)) shouldBe Cluster
+  }
+
   test("should end the trials with the third run, however many engines there are") {
     val trino = QueryEngine("trino")
     val all   = engines :+ EngineCandidate(trino, Some(4000))
