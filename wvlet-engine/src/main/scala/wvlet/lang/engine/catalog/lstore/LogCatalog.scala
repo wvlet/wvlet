@@ -644,6 +644,14 @@ class LogCatalog private (
         .newException(s"Version ${at} of branch ${branch} doesn't exist (the latest is ${headSeq})")
     checkForkable(floor, at)
     val created = LogBranches.create(database, name, branch, at)
+    if created.parentId != branchId then
+      LogBranches.discard(database, created)
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Branch ${name} can't be created: branch ${branch} was dropped and created again " +
+            "meanwhile. Open it again"
+        )
     // Check again now that expiry passes find the branch: one that didn't has recorded its floors
     // (`Reuse.lean`)
     val f = floor
@@ -651,7 +659,7 @@ class LogCatalog private (
       checkForkable(f, at)
     catch
       case e: WvletLangException =>
-        dropBranch(name)
+        LogBranches.discard(database, created)
         throw e
     // The branch starts with this branch's floors, so its reads of expired versions fail too, but
     // for the fork, which a snapshot may retain below them
@@ -661,6 +669,8 @@ class LogCatalog private (
     RetentionRecord.update(database)(_.copy(branches = Map(created.id -> f.atMost(at))))
     checkNotOrphan(created)
     created
+
+  end createBranch
 
   // Fails, removing `created`, when a branch it starts from is gone: a drop that listed its children
   // before `created` was there may delete it at any time

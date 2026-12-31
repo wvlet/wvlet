@@ -172,11 +172,11 @@ object LogSubscriptions:
       .maxOption
       .flatMap(n => storage.read(path(branchFolder, name, n)).map(b => n -> decode(b)))
       .map(probe(storage, branchFolder, name, _))
-    known match
-      case Some(k) if storage.read(path(branchFolder, name, k._1)).isDefined =>
-        Some(probe(storage, branchFolder, name, k))
-      case _ =>
-        listed
+    // Read again: after a drop and its collection, the numbers start over for a new subscription
+    known
+      .flatMap((n, _) => storage.read(path(branchFolder, name, n)).map(b => n -> decode(b)))
+      .map(probe(storage, branchFolder, name, _))
+      .orElse(listed)
 
   // The latest record at or after `from`, reading the numbers after it until one is missing
   private def probe(
