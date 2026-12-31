@@ -625,9 +625,10 @@ class EngineRemoteFilesTest extends UniTest:
       cdn.beforeGet =
         i =>
           if i == 2 then
-            cdn.objects.remove("/x/a.parquet")
+            // The new target first: another read can come at any time
             cdn.put("/y/a.parquet", aBytes, Some("\"a1\""))
             server.redirects.put("/d/r.parquet", s"${cdn.url}/y/a.parquet?Signature=secret2")
+            cdn.objects.remove("/x/a.parquet")
       run(q) shouldBe Seq(Seq(4999950000L))
     finally
       cdn.close()
