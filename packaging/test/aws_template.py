@@ -126,7 +126,6 @@ def check():
             where = f"{file}: {'.'.join(map(str, path))}"
             assert not (key == "MapPublicIpOnLaunch" and value), where
             assert not (key == "AssignPublicIp" and value != "DISABLED"), where
-            assert not (key == "Scheme" and value != "internal"), where
             assert not (key in ("SecretString", "NoEcho")), f"{where}: AWS has to make the secret"
             if key == "CidrIp" and value == "0.0.0.0/0":
                 assert "SecurityGroupEgress" in path, where
@@ -138,14 +137,17 @@ def check():
                         everything = s.get("Resource") == "*" and "Condition" not in s
                         assert not everything or actions == ["ecr:GetAuthorizationToken"], where
         for name, r in template["Resources"].items():
+            # What AWS assumes for a missing key of these is public
             if r["Type"] == "AWS::ElasticLoadBalancingV2::LoadBalancer":
+                assert r["Properties"].get("Scheme") == "internal", name
                 idle = {a["Key"]: a["Value"] for a in r["Properties"]["LoadBalancerAttributes"]}
                 source = (FOLDER / "../../wvlet-server/src/main/scala/wvlet/lang/server/WvletServer.scala").read_text()
                 kept = int(re.search(r"IdleConnectionMillis: Int = ([\d_]+)", source)[1]) / 1000
                 assert int(idle["idle_timeout.timeout_seconds"]) < kept, "the server closes connections first"
             if r["Type"] == "AWS::S3::Bucket":
                 assert r["DeletionPolicy"] == r["UpdateReplacePolicy"] == "Retain", name
-                assert all(r["Properties"]["PublicAccessBlockConfiguration"].values()), name
+                assert r["Properties"].get("PublicAccessBlockConfiguration") == dict.fromkeys(
+                    ("BlockPublicAcls", "BlockPublicPolicy", "IgnorePublicAcls", "RestrictPublicBuckets"), True), name
 
     for more in ({}, {"OidcCliClientId": "wvlet-cli", "WorkerCapacity": "FARGATE_SPOT", "MaxWorkers": 9}):
         _, env = server_container({**PARAMETERS, **more})
