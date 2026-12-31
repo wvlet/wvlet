@@ -406,4 +406,20 @@ class WorkloadTest extends UniTest:
     Attention.of(qs, None, Map.empty, now) shouldBe Nil
   }
 
+  test("should count a flow that runs or waits as on time, until it takes far longer than usual") {
+    def history(state: String, ms: Long) =
+      val old = (1 to 5).map(i =>
+        FlowRunSummary(s"o${i}", "f", "f()", "success", i * 1000L, Some(i * 1000L + 100))
+      )
+      val last = FlowRunSummary("last", "f", "f()", state, now.toEpochMilli - ms)
+      Workload.flowHistories(old :+ last, now.toEpochMilli)(FlowKey("f"))
+    def onTime(state: String, ms: Long) = Workload.isOnTime(history(state, ms), now.toEpochMilli)
+    onTime("running", 100) shouldBe true
+    onTime("running", 60_000) shouldBe false
+    // It waits, whatever the time
+    onTime("queued", 60_000) shouldBe true
+    onTime("failed", 100) shouldBe false
+    onTime("cancelled", 100) shouldBe false
+  }
+
 end WorkloadTest

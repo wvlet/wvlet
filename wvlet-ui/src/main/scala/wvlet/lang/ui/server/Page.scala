@@ -18,6 +18,7 @@ import wvlet.uni.rx.Rx
 import wvlet.uni.rx.RxVar
 
 import scala.scalajs.js.URIUtils
+import scala.util.Try
 
 /**
   * A screen of the server UI, addressed by the URL hash so a view or a selected query can be
@@ -104,20 +105,23 @@ end Page
 
 object Page:
 
+  /** A part of a hash as it was before `encodeURIComponent`. None for a damaged link */
+  def decode(part: String): Option[String] = Try(URIUtils.decodeURIComponent(part)).toOption
+
   /**
     * The screen of a URL hash. `#/queries/<id>` links from the first UI still open the query;
-    * unknown hashes show Pulse
+    * unknown hashes show Pulse, and a damaged id opens its screen without a selection
     */
   def parse(hash: String): Page =
     hash.stripPrefix("#").stripPrefix("/").split("/").toList.filter(_.nonEmpty) match
       case ("q" | "queries") :: id :: _ =>
-        Console(Some(URIUtils.decodeURIComponent(id)))
+        Console(decode(id))
       case "queries" :: Nil =>
         Console(None)
       case "flows" :: _ =>
         Flows
       case "agents" :: s :: _ =>
-        Agents(Some(URIUtils.decodeURIComponent(s)))
+        Agents(decode(s))
       case "agents" :: Nil =>
         Agents(None)
       case "explore" :: _ =>
@@ -125,15 +129,15 @@ object Page:
       case "runs" :: _ =>
         Runs
       case "queues" :: "history" :: id :: _ =>
-        Queues(Some(URIUtils.decodeURIComponent(id)), history = true)
+        Queues(decode(id), history = true)
       case "queues" :: "history" :: Nil =>
         Queues(None, history = true)
       case "queues" :: id :: _ =>
-        Queues(Some(URIUtils.decodeURIComponent(id)))
+        Queues(decode(id))
       case "queues" :: Nil =>
         Queues(None)
       case "cluster" :: id :: _ =>
-        Cluster(Some(URIUtils.decodeURIComponent(id)))
+        Cluster(decode(id))
       case "cluster" :: Nil =>
         Cluster(None)
       case "machines" :: kind :: id :: _ =>

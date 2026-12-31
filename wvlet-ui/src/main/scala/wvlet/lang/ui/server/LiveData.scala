@@ -93,6 +93,14 @@ class LiveData(val conn: ServerConnection):
     cards := Attention.of(queries.get, cluster.get, histories, now.get)
 
   private var ticks: Long = 0L
+  // Apart from `ticks`, so that the first page that shows flows doesn't wait for its turn
+  private var fullTicks: Long = 0L
+
+  // How far the server's clock is ahead of the browser's
+  private var serverAhead = Option.empty[Long]
+
+  /** The time by the server's clock, once it is known */
+  def serverNow: Option[Long] = serverAhead.map(_ + System.currentTimeMillis())
 
   /**
     * Poll the server; called once a second. With `full = false` (on the Queries and Flow runs
@@ -105,6 +113,7 @@ class LiveData(val conn: ServerConnection):
       .map { c =>
         error   := None
         cluster := Some(c)
+        serverAhead = Some(c.startedAt.toEpochMilli + c.upTimeMillis - System.currentTimeMillis())
         if hasCluster.get != c.cluster.isDefined then
           hasCluster := c.cluster.isDefined
         history      := (history.get :+ c).takeRight(LiveData.HistorySize)
@@ -129,10 +138,11 @@ class LiveData(val conn: ServerConnection):
           queriesError := Some(conn.errorMessage(e))
         }
         .run()
-      if ticks % LiveData.RunEveryTicks == 0 then
+      if fullTicks % LiveData.RunEveryTicks == 0 then
         reloadRuns()
-      if ticks % LiveData.GraphEveryTicks == 0 then
+      if fullTicks % LiveData.GraphEveryTicks == 0 then
         reloadGraph()
+      fullTicks += 1
     else
       // Not read on this page, so nothing would clear them
       queriesError := None
@@ -155,6 +165,7 @@ class LiveData(val conn: ServerConnection):
     queriesError := None
     runsError    := None
     ticks = 0L
+    fullTicks = 0L
 
   /** Looks for a monitor again, e.g. for a caller who has just signed in */
   def findMonitor(): Unit = conn

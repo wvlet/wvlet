@@ -174,7 +174,7 @@ class AccessState(conn: ServerConnection):
       conn
         .rpc
         .AccessApi
-        .listAuditEvents(AuditEventListRequest(limit = 8, objectName = Some(o.name)))
+        .listAuditEvents(AuditEventListRequest(limit = 8, objectName = Some(o.policyName)))
     )
     .map(l => objectEvents := l.events)
     .recover { case _: Throwable =>
