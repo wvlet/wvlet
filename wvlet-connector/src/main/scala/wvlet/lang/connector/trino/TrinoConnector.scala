@@ -217,7 +217,9 @@ class TrinoConnector(val config: TrinoConfig, workEnv: WorkEnv)
 
   override def listSchemas(catalog: String): List[TableSchema] =
     val r = http(
-      s"select schema_name from information_schema.schemata where catalog_name = ${lit(catalog)}"
+      s"select schema_name from ${informationSchema(catalog)}.schemata where catalog_name = ${lit(
+          catalog
+        )}"
     )
     r.rows.flatMap(_.values.headOption.flatten).map(name => TableSchema(Some(catalog), name)).toList
 
@@ -229,7 +231,7 @@ class TrinoConnector(val config: TrinoConfig, workEnv: WorkEnv)
 
   override def listTables(catalog: String, schema: String): List[TableName] =
     val r = http(
-      s"select table_name from information_schema.tables where table_catalog = ${lit(
+      s"select table_name from ${informationSchema(catalog)}.tables where table_catalog = ${lit(
           catalog
         )} and table_schema = ${lit(schema)}"
     )
@@ -240,7 +242,7 @@ class TrinoConnector(val config: TrinoConfig, workEnv: WorkEnv)
 
   override def listTableDefs(catalog: String, schema: String): List[Catalog.TableDef] =
     val r = http(s"""select table_name, column_name, ordinal_position, data_type
-         |from information_schema.columns
+         |from ${informationSchema(catalog)}.columns
          |where table_catalog = ${lit(catalog)} and table_schema = ${lit(schema)}""".stripMargin)
     val idx = columnIndex(r)
     r.rows
@@ -265,7 +267,7 @@ class TrinoConnector(val config: TrinoConfig, workEnv: WorkEnv)
   ): Option[Catalog.TableDef] =
     val r = http(
       s"""select column_name, ordinal_position, data_type
-         |from information_schema.columns
+         |from ${informationSchema(catalog)}.columns
          |where table_catalog = ${lit(catalog)} and table_schema = ${lit(
           schema
         )} and table_name = ${lit(table)}""".stripMargin
@@ -321,6 +323,9 @@ class TrinoConnector(val config: TrinoConfig, workEnv: WorkEnv)
       .toList
 
   // -------- helpers ----------------------------------------------------------------------------
+
+  /** Without the catalog, Trino reads the one of the session, which lists only its own tables */
+  private def informationSchema(catalog: String): String = quoted(catalog, "information_schema")
 
   private def columnIndex(r: QueryResult): Map[String, Int] =
     r.columns.map(_.name.name.toLowerCase).zipWithIndex.toMap
