@@ -91,7 +91,14 @@ class IndexBuilderTest extends UniTest:
 
   private val rows = Seq(1L -> "b", 2L -> "a", 3L -> null, 4L -> "b", 5L -> "c", 6L -> "a")
 
-  private val entriesOfRows = Seq(null -> 3L, "a" -> 2L, "a" -> 6L, "b" -> 1L, "b" -> 4L, "c" -> 5L)
+  private val entriesOfRows = Seq[(Any, Any)](
+    (null, 3L),
+    "a" -> 2L,
+    "a" -> 6L,
+    "b" -> 1L,
+    "b" -> 4L,
+    "c" -> 5L
+  )
 
   /** Runs `body` with 0, 1, 2, ... commits until it returns true: a crash after each commit */
   private def withEachCrash(body: Int => Boolean): Unit =
