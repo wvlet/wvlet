@@ -101,6 +101,12 @@ object RetentionPolicy:
   val DaysProperty     = "retention.days"
   val VersionsProperty = "retention.versions"
 
+  // A property that isn't a valid value leaves the database's in force
+  private[lstore] def daysOf(property: String): Option[Double]  = parseDays(property).filter(_ >= 0)
+  private[lstore] def versionsOf(property: String): Option[Int] = property
+    .toIntOption
+    .filter(_ >= 1)
+
   /** The policy of a table with `properties`, None when it doesn't override the database's */
   def ofTable(properties: Map[String, String], base: RetentionPolicy): Option[RetentionPolicy] =
     if !properties.contains(DaysProperty) && !properties.contains(VersionsProperty) then
@@ -108,8 +114,8 @@ object RetentionPolicy:
     else
       Some(
         RetentionPolicy(
-          properties.get(DaysProperty).flatMap(parseDays).getOrElse(base.days),
-          properties.get(VersionsProperty).flatMap(_.toIntOption).getOrElse(base.versions),
+          properties.get(DaysProperty).flatMap(daysOf).getOrElse(base.days),
+          properties.get(VersionsProperty).flatMap(versionsOf).getOrElse(base.versions),
           base.droppedDays
         )
       )

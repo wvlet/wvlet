@@ -1335,16 +1335,22 @@ class LogWarehouse(
     LogMerges
       .checkProperties(properties)
       .foreach(why => throw StatusCode.INVALID_ARGUMENT.newException(why))
-    properties
-      .get(RetentionPolicy.DaysProperty)
-      .filter(d => RetentionPolicy.parseDays(d).forall(_ < 0))
-      .foreach(d =>
-        throw StatusCode
-          .INVALID_ARGUMENT
-          .newException(
-            s"Invalid ${RetentionPolicy.DaysProperty} '${d}': use a number of days, or inf"
-          )
+    def check(property: String, valid: String => Boolean, use: String): Unit = properties
+      .get(property)
+      .filterNot(valid)
+      .foreach(v =>
+        throw StatusCode.INVALID_ARGUMENT.newException(s"Invalid ${property} '${v}': use ${use}")
       )
+    check(
+      RetentionPolicy.DaysProperty,
+      RetentionPolicy.daysOf(_).isDefined,
+      "a number of days, or inf"
+    )
+    check(
+      RetentionPolicy.VersionsProperty,
+      RetentionPolicy.versionsOf(_).isDefined,
+      "a whole number of at least 1"
+    )
 
   // Workspace `key`, whose files this branch may change without a merge. The committer checks the
   // same rule; this one fails before any upload, and isn't a conflict to retry
