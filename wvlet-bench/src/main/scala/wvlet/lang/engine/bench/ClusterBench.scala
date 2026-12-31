@@ -165,7 +165,7 @@ object ClusterBench extends LogSupport:
             val r = v.engine.execute(q)
             if contents.isDefined then
               result = Some(r)
-            r.numRows.toLong
+            readAll(r.batches)
           }
         finally heap.stop()
       val cpuMs = (processCpuNanos() - cpu0) / 1000000.0

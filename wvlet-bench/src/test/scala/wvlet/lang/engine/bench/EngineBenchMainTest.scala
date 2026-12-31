@@ -374,6 +374,7 @@ class EngineBenchMainTest extends UniTest:
     // One run each, so a query's list of run times is its reported time
     column("same", "run_ms") shouldBe column("same", "distributed_ms")
     contents("same") shouldBe Seq("match", "not_compared", "match")
+    Files.readString(out.resolve("same/env.txt")) shouldContain "worker jvm: -Xmx32g -Xmx1g"
     column("same", "matched") shouldBe Seq("true", "true", "true")
 
     val q6 = out.resolve("rows/q6.rows")
@@ -539,6 +540,20 @@ class EngineBenchMainTest extends UniTest:
       EngineBench.runBench("tpch", "spec/tpch", "spec/tpch/data", EngineBench.tables, opts)
     ).getMessage shouldContain "q6"
     Files.readAllLines(Paths.get(out, "tpch-sf1.tsv")).get(1) shouldContain "in untimed pass 1"
+  }
+
+  test("leave DuckDB out of the untimed passes with --engine-only") {
+    val out  = Files.createTempDirectory("engine-bench")
+    val opts = EngineBenchOption(
+      queries = "q6",
+      runs = 1,
+      passes = 1,
+      engineOnly = true,
+      outDir = out.toString
+    ).benchOptions(Nil)
+    EngineBench.runBench("tpch", "spec/tpch", "spec/tpch/data", EngineBench.tables, opts)
+    val pass = Files.readAllLines(out.resolve("tpch-sf1.passes.tsv")).get(1).split("\t")
+    pass.slice(0, 3).toSeq shouldBe Seq("1", "q6", "0.0")
   }
 
   test("report a query that doesn't compile, and time the others") {

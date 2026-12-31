@@ -368,6 +368,9 @@ object DistributedBench extends LogSupport:
       .distinct
       .sorted
 
+  // The heap of every worker that this command starts, on this host or another
+  private val workerHeap = "-Xmx32g"
+
   /**
     * Copy this JVM's class path to every ssh host at the same paths (`rsync -R`), and start remote
     * workers with this JVM's java on it
@@ -388,7 +391,7 @@ object DistributedBench extends LogSupport:
           throw BenchFailed(s"rsync to ${host} failed")
       }
     val java = ProcessHandle.current().info().command().get()
-    (Seq(java, "-Xmx40g") ++ workerJvmOpts) ++
+    (Seq(java, workerHeap) ++ workerJvmOpts) ++
       Seq("-cp", cp, ClusterWorkerMain.getClass.getName.stripSuffix("$"))
 
   /**
@@ -426,7 +429,14 @@ object DistributedBench extends LogSupport:
             Seq(options.slots, options.tasks, options.buckets)
               .zip(Seq("slots", "tasks", "buckets"))
               .map((v, k) => s"${k} ${v.getOrElse("default")}")
-              .mkString(", ") + s", TLS ${tls}, disabled ${disabledNames(opts)}"
+              .mkString(", ") + s", TLS ${tls}, disabled ${disabledNames(opts)}",
+          s"worker jvm: ${
+              if opts.remoteCommand.isEmpty then
+                (workerHeap +: opts.workerJvmOpts).mkString(" ")
+              else
+                s"${(workerHeap +: opts.workerJvmOpts).mkString(" ")} on this host, ${opts
+                    .remoteCommand} on the others"
+            }"
         )
     info(lines.mkString("Benchmark environment\n  ", "\n  ", ""))
     Files.writeString(File(outDir, "env.txt").toPath, lines.mkString("", "\n", "\n"))
@@ -492,7 +502,7 @@ object DistributedBench extends LogSupport:
                   (w, "127.0.0.1")
             val launcher =
               if kind == "local" then
-                WorkerLauncher.LocalProcess(jvmOptions = Seq("-Xmx32g") ++ opts.workerJvmOpts)
+                WorkerLauncher.LocalProcess(jvmOptions = workerHeap +: opts.workerJvmOpts)
               else
                 WorkerLauncher.Ssh(kind.stripPrefix("ssh:"), remote)
             launcher ->
@@ -586,18 +596,19 @@ object DistributedBench extends LogSupport:
         opts.sf
       )
     do
-      given Context                                                                    = context
-      def time(e: WvletEngine): Either[String, (Seq[Long], Seq[String], EngineResult)] =
+      given Context = context
+      // The times include reading every value, as in the other benchmarks, but not turning the rows
+      // into sorted text
+      def time(e: WvletEngine): Either[String, (Seq[Double], Seq[String], EngineResult)] =
         try
-          var rows                 = Seq.empty[String]
           var result: EngineResult = null
           val ms                   = (0 to runs).map { _ =>
             val start = System.nanoTime()
             result = e.execute(sql)
-            rows = result.toExternalRows().map(_.mkString("|")).sorted
-            (System.nanoTime() - start) / 1_000_000
+            EngineBench.readAll(result.batches)
+            (System.nanoTime() - start) / 1e6
           }
-          Right((ms, rows, result))
+          Right((ms, result.toExternalRows().map(_.mkString("|")).sorted, result))
         catch
           case NonFatal(err) =>
             Left(
@@ -617,15 +628,16 @@ object DistributedBench extends LogSupport:
       val before = cluster.stats.bucketJoins.get()
       val d      = time(dist)
       // Per run: every run plans the query again
-      val bucketJoins               = (cluster.stats.bucketJoins.get() - before) / (runs + 1)
-      def best(ms: Seq[Long]): Long = ms.drop(1).minOption.getOrElse(ms.head)
+      val bucketJoins                   = (cluster.stats.bucketJoins.get() - before) / (runs + 1)
+      def best(ms: Seq[Double]): Double = ms.drop(1).minOption.getOrElse(ms.head)
+      def print(ms: Double): String     = f"${ms}%.1f"
       def digest(rows: Seq[String]): String =
         val md = java.security.MessageDigest.getInstance("SHA-256")
         rows.foreach(r => md.update((r + "\n").getBytes("UTF-8")))
         md.digest().take(8).map(b => f"${b & 0xff}%02x").mkString
       val lt      = l.flatMap(_.toOption).map(x => best(x._1))
       val dt      = d.toOption.map(x => best(x._1))
-      val ratio   = lt.zip(dt).map((a, b) => f"${b.toDouble / a}%.2f").getOrElse("")
+      val ratio   = lt.zip(dt).map((a, b) => f"${b / a}%.2f").getOrElse("")
       val rows    = d.toOption.map(_._2)
       val check   = checkRows(opts, rowsDir, name, sql, d.map(_._3))
       val matched =
@@ -663,11 +675,11 @@ object DistributedBench extends LogSupport:
       if check.detail.nonEmpty then
         info(s"${name}: ${check.detail}")
       val line =
-        s"${name}\t${lt.getOrElse(-1L)}\t${dt.getOrElse(-1L)}\t${ratio}\t${rows
+        s"${name}\t${lt.fold("-1")(print)}\t${dt.fold("-1")(print)}\t${ratio}\t${rows
             .map(_.size)
             .getOrElse(-1)}\t${matched}\t${bucketJoins}\t${rows.map(digest).getOrElse("")}\t${check
             .status
-            .label}\t${d.toOption.map(_._1.mkString(",")).getOrElse("")}"
+            .label}\t${d.toOption.map(_._1.map(print).mkString(",")).getOrElse("")}"
       info(line)
       lines += line
       Files.writeString(progress, line + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND)
