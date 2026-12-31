@@ -132,8 +132,12 @@ object GitSyncTransport:
               1024L * 1024 * 1024
             case _ =>
               1L
-        n.toLong * scale
+        n.toLongOption.filter(_ <= Long.MaxValue / scale).getOrElse(throw notSize(s)) * scale
       case _ =>
-        throw StatusCode.INVALID_ARGUMENT.newException(s"Not a size (like 50MB): ${s}")
+        throw notSize(s)
+
+  private def notSize(s: String) = StatusCode
+    .INVALID_ARGUMENT
+    .newException(s"Not a size (like 50MB): ${s}")
 
 end GitSyncTransport

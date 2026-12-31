@@ -219,12 +219,6 @@ class QuerySurvival(deadlineMillis: Long = 3000) extends AutoCloseable:
 end QuerySurvival
 
 object QuerySurvival:
-  private val internalErrors = Set(
-    StatusCode.INTERNAL_ERROR,
-    StatusCode.NON_RETRYABLE_INTERNAL_ERROR,
-    StatusCode.UNEXPECTED_STATE
-  )
-
   private def causes(e: Throwable): List[Throwable] =
     Iterator.iterate(e)(_.getCause).takeWhile(_ != null).take(20).toList
 
@@ -255,7 +249,7 @@ object QuerySurvival:
         !isExpectedCause(other)
     }
     e match
-      case w: WvletLangException if internalErrors(w.statusCode) =>
+      case w: WvletLangException if w.statusCode.isBug =>
         Ending.Crashed(kindOf(unexpected.getOrElse(e)), e)
       case _: WvletLangException | _: ColumnNotFound if unexpected.isEmpty =>
         Ending.Rejected(e)

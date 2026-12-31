@@ -158,8 +158,7 @@ object CompiledText:
   def isCrash(e: Throwable, isDeepText: Boolean = false): Boolean = causes(e).exists {
     case w: WvletLangException =>
       w.statusCode match
-        case StatusCode.INTERNAL_ERROR | StatusCode.NON_RETRYABLE_INTERNAL_ERROR | StatusCode
-              .UNEXPECTED_STATE =>
+        case code if code.isBug =>
           true
         case StatusCode.EXPRESSION_DEPTH_LIMIT_EXCEEDED =>
           !isDeepText

@@ -175,7 +175,7 @@ class WvletREPL(
   /**
     * Run a shell command, e.g., `! ls`, and show its output. Ctrl-C stops the command, not the REPL
     */
-  private def runShellCommand(command: String): Unit =
+  protected def runShellCommand(command: String): Unit =
     if command.isEmpty then
       warn("Usage: ! <shell command>")
     else
@@ -192,6 +192,16 @@ class WvletREPL(
           if !result.isSuccess then
             warn(s"Exit code ${result.exitCode}: ${command}")
         }
+
+  protected def copyToClipboard(text: String): Unit = Clipboard.saveToClipboard(text)
+
+  /** Show an error; its stack trace only when it may be a bug, not the user's mistake */
+  protected def reportError(e: Throwable): Unit =
+    e match
+      case w: WvletLangException if w.statusCode.isUserError && !w.statusCode.isBug =>
+        error(w.getMessage)
+      case _ =>
+        error(e)
 
   private def moveToTop = LineAction.Custom("move-to-top", _.moveCursor(0))
 
@@ -314,12 +324,12 @@ class WvletREPL(
             false
           case Failure(e) =>
             // e.g., an error in a key binding. Keep the REPL running
-            error(e)
+            reportError(e)
             true
         }
     catch
       case e: Exception =>
-        error(e)
+        reportError(e)
         Rx.single(true)
   }
 
@@ -348,39 +358,33 @@ class WvletREPL(
         case "clip" =>
           lastOutput match
             case Some(output) =>
-              Clipboard.saveToClipboard(s"""[wv:query]\n${output.line}\n\n${output.output}""")
+              copyToClipboard(s"""[wv:query]\n${output.line}\n\n${output.output}""")
             case None =>
               warn("No output to clip")
           true
         case "clip-query" =>
           lastOutput match
             case Some(output) =>
-              Clipboard.saveToClipboard(output.line)
+              copyToClipboard(output.line)
             case None =>
               warn("No output to clip")
           true
         case "clip-result" =>
           lastOutput match
             case Some(output) =>
-              Clipboard.saveToClipboard(output.result.toTSV)
+              copyToClipboard(output.result.toTSV)
             case None =>
               warn("No output to clip")
           true
         case "rows" =>
-          val limit = trimmedLine.split("\\s+").lastOption.getOrElse("40").toInt
-          if limit <= 0 then
-            error("The limit must be a positive number")
-          else
-            runner.setResultRowLimit(limit)
-            info(s"Set the result row limit to: ${limit}")
+          val limit = positiveNumber(trimmedLine, 40, "limit")
+          runner.setResultRowLimit(limit)
+          info(s"Set the result row limit to: ${limit}")
           true
         case "col-width" =>
-          val width = trimmedLine.split("\\s+").lastOption.getOrElse("150").toInt
-          if width <= 0 then
-            error("The column width must be a positive number")
-          else
-            info(s"Set the column width to: ${width}")
-            runner.setMaxColWidth(width)
+          val width = positiveNumber(trimmedLine, 150, "column width")
+          runner.setMaxColWidth(width)
+          info(s"Set the column width to: ${width}")
           true
         case "timeout" =>
           trimmedLine.split("\\s+", 2).lift(1) match
@@ -404,7 +408,7 @@ class WvletREPL(
       case e: InterruptedException =>
         false
       case e: Exception =>
-        error(e)
+        reportError(e)
         true
     end try
 
@@ -413,6 +417,21 @@ class WvletREPL(
 end WvletREPL
 
 object WvletREPL extends LogSupport:
+
+  /** The number after a REPL command such as `rows 100` */
+  private def positiveNumber(line: String, default: Int, what: String): Int =
+    line.trim.split("\\s+", 2).lift(1) match
+      case None =>
+        default
+      case Some(text) =>
+        text
+          .toIntOption
+          .filter(_ > 0)
+          .getOrElse(
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(s"The ${what} must be a positive number, but is ${text}")
+          )
 
   /** Run the command line with the platform's shell, so that pipes and globs work */
   private def shellCommand(command: String): Seq[String] =

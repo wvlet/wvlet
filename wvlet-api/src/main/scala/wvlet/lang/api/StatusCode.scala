@@ -144,6 +144,12 @@ enum StatusCode(statusType: StatusType):
   def isInternalError: Boolean = statusType == StatusType.InternalError
   def isSuccess: Boolean       = statusType == StatusType.Success
 
+  /**
+    * Whether the error is a bug of Wvlet. [[isUserError]] is true for the last two of these codes
+    */
+  def isBug: Boolean =
+    this == INTERNAL_ERROR || this == NON_RETRYABLE_INTERNAL_ERROR || this == UNEXPECTED_STATE
+
   def name: String                                  = this.toString
   def newException(msg: String): WvletLangException = WvletLangException(this, msg)
   def newException(msg: String, cause: Throwable): WvletLangException = WvletLangException(
