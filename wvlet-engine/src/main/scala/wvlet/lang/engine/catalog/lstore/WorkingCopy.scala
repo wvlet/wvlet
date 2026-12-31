@@ -537,9 +537,10 @@ class WorkingCopy private (
   // Merges conflict branch `name` into the folder's branch with resolver `cmd`, and brings each
   // parked path it settled into the folder when the local file is still what was parked
   private def settle(name: String, cmd: String): Seq[String] =
-    val paths    = conflicts.filter(_.branch.contains(name)).map(_.path)
-    val parkedAt = paths.flatMap(p => localState().get(p).map(p -> _.sha256)).toMap
-    val merged   =
+    val paths             = conflicts.filter(_.branch.contains(name)).map(_.path)
+    def hashOf(p: String) = bytesNow(p).map(Encoding.sha256)
+    val parkedAt          = paths.map(p => p -> hashOf(p)).toMap
+    val merged            =
       warehouse.mergeBranch(name, None, Some(s"Merge ${name}")) match
         case _: StagedMerges.Outcome.Merged =>
           true
@@ -553,13 +554,14 @@ class WorkingCopy private (
       Nil
     else
       conflicts = conflicts.filterNot(c => c.branch.contains(name))
-      val head  = catalog.latest
-      val local = localState()
+      val head = catalog.latest
       paths.foreach { p =>
-        if local.get(p).map(_.sha256) == parkedAt.get(p) then
-          head.entry(state.workspaceId, p) match
-            case Some(e) =>
-              writeFile(p, warehouse.readEntry(e), e.mode)
+        val merged = head.entry(state.workspaceId, p).map(e => (warehouse.readEntry(e), e.mode))
+        // Compared after the download, during which an editor may save the file
+        if hashOf(p) == parkedAt(p) then
+          merged match
+            case Some((bytes, mode)) =>
+              writeFile(p, bytes, mode)
             case None =>
               deleteFile(p)
       }
@@ -760,19 +762,23 @@ class WorkingCopy private (
       val view = catalog.at(state.base)
       checkWorkspace(view.seq)
       CatalogExpiry.checkRetained(catalog, Some(state.workspaceId), state.base, state.workspace)
-      val found = paths.flatMap(p => view.entry(state.workspaceId, p).map(p -> _))
+      val found   = paths.flatMap(p => view.entry(state.workspaceId, p).map(p -> _))
+      val written = mutable.Set.empty[String]
       found
         .groupBy(_._2.objectPath)
         .foreach { (_, group) =>
           val bytes = warehouse.readEntries(group.map(_._2))
           group.foreach { (p, e) =>
-            val at = System.currentTimeMillis()
-            val f  = writeFile(p, bytes(e), e.mode)
-            index = index.record(p, index.entries(p), f, e.sha256, at)
+            // A file that someone made here during the download stays, as a local change
+            if !FileSystem.exists(dir / p) then
+              val at = System.currentTimeMillis()
+              val f  = writeFile(p, bytes(e), e.mode)
+              index = index.record(p, index.entries(p), f, e.sha256, at)
+              written += p
           }
         }
       save()
-      found.map(_._1)
+      found.map(_._1).filter(written)
 
   /**
     * The bytes of the folder's file at `path`, fetched first when a lazy clone left it out: how
@@ -808,17 +814,11 @@ class WorkingCopy private (
       .toSeq
       .sorted
       .filterNot(p => parked.exists(_.path == p))
-    // Every read happens before the first write, so a failed read leaves the folder as it was
+    // Every read of the branch happens before the first write, so a failed one leaves the folder as
+    // it was
     val deletes = mutable.ArrayBuffer.empty[String]
-    val writes  = mutable.ArrayBuffer.empty[(String, () => Array[Byte], String, Boolean)]
-    // The target's entries taken whole, read together so each pack is fetched once
-    lazy val taken = warehouse.readEntries(
-      writes
-        .collect { case (p, _, _, true) =>
-          theirs(p)
-        }
-        .toSeq
-    )
+    val takes   = mutable.ArrayBuffer.empty[String]
+    val merges  = mutable.ArrayBuffer.empty[(String, Option[Array[Byte]])]
     paths.foreach { p =>
       val b = index.entries.get(p).map(e => key(e.sha256, e.mode))
       val l = local.get(p).map(s => key(s.sha256, s.mode))
@@ -839,57 +839,94 @@ class WorkingCopy private (
             if l.nonEmpty then
               deletes += p
             stillLazy += p
-          case Some(e) =>
-            writes += ((p, () => taken(e), e.mode, true))
+          case Some(_) =>
+            takes += p
       else
         // Changed on both sides
-        val ours        = local.get(p).map(_ => FileSystem.readBytes(dir / p))
-        val their       = theirs.get(p).map(warehouse.readEntry)
-        val types       = Seq(theirs.get(p), baseView.entry(id, p)).flatten.flatMap(_.contentType)
-        val contentType = types.headOption.orElse(LogWorkspaces.contentTypeOf(p))
-        val baseBytes   =
-          try
-            baseView.entry(id, p).map(warehouse.readEntry)
-          catch
-            case NonFatal(_) =>
-              // An expired base merges as an addition on both sides
-              None
-        (ours, their) match
-          case (Some(o), Some(t))
-              if TextLines.isText(contentType, o) && TextLines.isText(contentType, t) &&
-                baseBytes.forall(TextLines.isText(contentType, _)) =>
-            val r = Diff3.merge(
-              baseBytes.map(String(_, StandardCharsets.UTF_8)).getOrElse(""),
-              String(o, StandardCharsets.UTF_8),
-              String(t, StandardCharsets.UTF_8)
-            )
-            val text = r.text.getBytes(StandardCharsets.UTF_8)
-            writes += ((p, () => text, local(p).mode, false))
-            merged += p
-            if !r.isClean then
-              found += Conflict(p, ConflictReason.Text)
-          case (Some(_), Some(_)) =>
-            found += Conflict(p, ConflictReason.Binary)
-          case _ =>
-            found += Conflict(p, ConflictReason.Deleted)
+        merges += p -> theirs.get(p).map(warehouse.readEntry)
       end if
     }
-    taken // Read before the first change of the folder
+    // Read together, so each pack is fetched once
+    val taken = warehouse.readEntries(takes.map(theirs).toSeq)
+    // Merges the local file of `p`, as it is now, with the target's bytes. Its content and its mode
+    // each take the side that changed them
+    def merge(p: String, their: Option[Array[Byte]]): Unit =
+      val types       = Seq(theirs.get(p), baseView.entry(id, p)).flatten.flatMap(_.contentType)
+      val contentType = types.headOption.orElse(LogWorkspaces.contentTypeOf(p))
+      val baseBytes   =
+        try
+          baseView.entry(id, p).map(warehouse.readEntry)
+        catch
+          case NonFatal(_) =>
+            // An expired base merges as an addition on both sides
+            None
+      val b       = index.entries.get(p)
+      val t       = theirs.get(p)
+      val oursNow = bytesNow(p)
+      val mode    =
+        (local.get(p).map(_.mode), t.map(_.mode)) match
+          case (Some(o), Some(t)) if b.exists(_.mode == o) =>
+            t
+          case (o, t) =>
+            o.orElse(t).getOrElse(WorkspaceEntry.FileMode)
+      val ourSha = oursNow.map(Encoding.sha256)
+      (oursNow, their) match
+        case (Some(o), Some(_))
+            if ourSha == t.map(_.sha256) || t.map(_.sha256) == b.map(_.sha256) =>
+          writeFile(p, o, mode)
+          merged += p
+        case (Some(_), Some(t)) if ourSha == b.map(_.sha256) =>
+          writeFile(p, t, mode)
+          merged += p
+        case (Some(o), Some(t))
+            if TextLines.isText(contentType, o) && TextLines.isText(contentType, t) &&
+              baseBytes.forall(TextLines.isText(contentType, _)) =>
+          val r = Diff3.merge(
+            baseBytes.map(String(_, StandardCharsets.UTF_8)).getOrElse(""),
+            String(o, StandardCharsets.UTF_8),
+            String(t, StandardCharsets.UTF_8)
+          )
+          writeFile(p, r.text.getBytes(StandardCharsets.UTF_8), mode)
+          merged += p
+          if !r.isClean then
+            found += Conflict(p, ConflictReason.Text)
+        case (Some(_), Some(_)) =>
+          found += Conflict(p, ConflictReason.Binary)
+        case _ =>
+          found += Conflict(p, ConflictReason.Deleted)
+    end merge
+    // Whether an editor saved or deleted `p` after `local` was scanned: uploads and downloads come
+    // in between
+    def editedSince(p: String): Boolean =
+      bytesNow(p).map(Encoding.sha256) != local.get(p).filterNot(_.unfetched).map(_.sha256)
     // Deletions first, so a folder that replaces a file finds the file gone
     deletes.foreach { p =>
-      deleteFile(p)
-      updated += p
+      if editedSince(p) && FileSystem.isFile(dir / p) then
+        // The branch deleted it, or left it out of a lazy folder as a large file
+        found +=
+          Conflict(
+            p,
+            if stillLazy.remove(p) then
+              ConflictReason.Binary
+            else
+              ConflictReason.Deleted
+          )
+      else
+        deleteFile(p)
+        updated += p
     }
-    writes.foreach { (p, bytes, mode, taken) =>
-      if taken && blocked(p, local) then
+    takes.foreach { p =>
+      val e = theirs(p)
+      if blocked(p, local) then
         found += Conflict(p, ConflictReason.Folder)
+      else if editedSince(p) then
+        merge(p, Some(taken(e)))
       else
         val at = System.currentTimeMillis()
-        val f  = writeFile(p, bytes(), mode)
-        if taken then
-          clean(p) = (f, at)
-          updated += p
+        clean(p) = (writeFile(p, taken(e), e.mode), at)
+        updated += p
     }
+    merges.foreach(merge(_, _))
     // The target's entries, with the local hash of each file that equals its entry
     val entries = theirs.map { (p, e) =>
       p ->
@@ -907,6 +944,10 @@ class WorkingCopy private (
     UpdateResult(target.seq, updated.result(), merged.result(), conflicts)
 
   end update
+
+  // The bytes of the file at `p`, None without one
+  private def bytesNow(p: String): Option[Array[Byte]] =
+    Option.when(FileSystem.isFile(dir / p))(FileSystem.readBytes(dir / p))
 
   // Whether writing a file at `p` would replace a local folder, or needs one where a file is
   private def blocked(p: String, local: SortedMap[String, LocalState]): Boolean =

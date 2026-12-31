@@ -212,6 +212,75 @@ class WorkingCopyTest extends UniTest:
     wc.base shouldBe writer(root).catalog.head
   }
 
+  // Commits an edit of a.md while `edit` runs after the folder was scanned, before the branch's
+  // changes come into it: opening the database asks for its options
+  private def commitDuring(root: String, dir: IOPath)(edit: => Unit): WorkingCopy =
+    write(dir, "a.md", "local\n")
+    val wc = WorkingCopy.open(
+      dir,
+      options =
+        _ =>
+          edit
+          DatabaseStoreOptions.default
+    )
+    wc.commit(None).version.isDefined shouldBe true
+    wc
+
+  test("should merge an edit saved while a commit brings in the branch's changes") {
+    val root = database()
+    val dir  = folder()
+    WorkingCopy.clone(root, "docs", dir)
+    val other = writer(root)
+    other.putFiles("docs", Seq(upload("notes/b.md", "# B2\n"), Upload("img.png", Array[Byte](4))))
+    val wc =
+      commitDuring(root, dir) {
+        write(dir, "notes/b.md", "# B\nedited meanwhile\n")
+        FileSystem.writeBytes(dir / "img.png", Array[Byte](5, 6))
+      }
+    read(dir, "notes/b.md") shouldContain "edited meanwhile"
+    read(dir, "notes/b.md") shouldContain "# B2"
+    FileSystem.readBytes(dir / "img.png").toSeq shouldBe Seq[Byte](5, 6)
+    wc.status().conflicts shouldBe
+      Seq(Conflict("img.png", ConflictReason.Binary), Conflict("notes/b.md", ConflictReason.Text))
+  }
+
+  test("should keep an edit of a file that the branch deleted, saved while a commit runs") {
+    val root = database()
+    val dir  = folder()
+    WorkingCopy.clone(root, "docs", dir)
+    writer(root).removeFiles("docs", Seq("notes/b.md"), None)
+    val wc = commitDuring(root, dir)(write(dir, "notes/b.md", "edited meanwhile\n"))
+    read(dir, "notes/b.md") shouldBe "edited meanwhile\n"
+    wc.status().conflicts shouldBe Seq(Conflict("notes/b.md", ConflictReason.Deleted))
+  }
+
+  test("should merge the content and the mode of a file changed on both sides") {
+    val root = database()
+    val dir  = folder()
+    val wc   = WorkingCopy.clone(root, "docs", dir)
+    if FileSystem.info(dir / "a.md").permissions.isEmpty then
+      skip("this file system has no modes")
+    val text = "one\ntwo\nthree\nfour\nfive\n"
+    writer(root).putFiles(
+      "docs",
+      Seq(
+        upload("a.md", text).copy(mode = WorkspaceEntry.ExecutableMode),
+        Upload("img.png", Array[Byte](1, 2, 3), mode = WorkspaceEntry.ExecutableMode)
+      )
+    )
+    write(dir, "a.md", text + "six\n")
+    FileSystem.writeBytes(dir / "img.png", Array[Byte](7))
+    wc.pull().conflicts shouldBe Nil
+    wc.commit(None).committed.map(_.path) shouldBe Seq("a.md", "img.png")
+    val w = writer(root)
+    val c = w.catalog.latest
+    val e = w.workspaceIdAt("docs", c.seq).get
+    Seq("a.md", "img.png").map(c.entry(e, _).get.mode).distinct shouldBe
+      Seq(WorkspaceEntry.ExecutableMode)
+    headText(root, "a.md") shouldBe text + "six\n"
+    FileSystem.readBytes(dir / "img.png").toSeq shouldBe Seq[Byte](7)
+  }
+
   test("should not overwrite an untracked ignored file on pull") {
     val root = database()
     val dir  = folder()
