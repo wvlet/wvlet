@@ -40,6 +40,20 @@ class LocalLogStorageTest extends UniTest:
     }
   }
 
+  test("should remove only the temporary files last written before a time") {
+    withStorage { (dir, s) =>
+      val now = System.currentTimeMillis()
+      s.removeTemporary(now + 60000) shouldBe Nil
+      s.put("data/t/a.parquet", Array[Byte](1))
+      // As a write leaves it when its process is killed
+      FileSystem.writeBytes(s"${dir}/${LocalLogStorage.tmpFolder}/killed", Array[Byte](1, 2, 3))
+      s.removeTemporary(now - 60000) shouldBe Nil
+      s.removeTemporary(now + 60000) shouldBe Seq(".tmp/killed" -> 3L)
+      FileSystem.list(s"${dir}/${LocalLogStorage.tmpFolder}") shouldBe Seq.empty
+      s.read("data/t/a.parquet").map(_.toSeq) shouldBe Some(Seq[Byte](1))
+    }
+  }
+
   test("should create the database folder and its missing parents") {
     withStorage { (dir, _) =>
       val s = LocalLogStorage(s"${dir}/a/b")

@@ -250,4 +250,7 @@ class FaultyLogStorage(underlying: LogStorage, plan: FaultPlan) extends LogStora
       case NonFatal(_) =>
         ()
 
+  override def removeTemporary(cutoffMillis: Long): Seq[(String, Long)] = underlying
+    .removeTemporary(cutoffMillis)
+
 end FaultyLogStorage
