@@ -86,13 +86,18 @@ object AccessApi extends RxRouterProvider:
   /**
     * A grant, as `grant <privilege> on <objectKind> <objectName> to <granteeKind> <grantee>` names
     * it
+    *
+    * @param objectParts
+    *   the parts of `objectName`, each of which may have dots. None from servers that don't send
+    *   them
     */
   case class GrantInfo(
       privilege: String,
       objectKind: String,
       objectName: String,
       granteeKind: String,
-      grantee: String
+      grantee: String,
+      objectParts: Option[List[String]] = None
   )
 
   case class GroupInfo(name: String, members: List[String])
