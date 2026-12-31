@@ -5,6 +5,11 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.LogWarehouse.ResolveUsing
 import wvlet.lang.engine.catalog.lstore.LogWorkspaces.Upload
 import wvlet.lang.engine.catalog.lstore.WorkspaceRebase.Outcome
+import wvlet.lang.engine.vector.Field
+import wvlet.lang.engine.vector.PType
+import wvlet.lang.engine.vector.Schema
+import wvlet.lang.lstore.CommitResult
+import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
 
@@ -254,6 +259,63 @@ class WorkspaceRebaseTest extends UniTest:
     put("main", "a.md" -> lines.replace("1\n", "eins\n"))
     rebase("dev", Some("dev2")) shouldBe Outcome.Rebased("dev2", 1)
     files("dev2") shouldBe Map("a.md" -> lines.replace("1\n", "eins\n"), "b.md" -> "b")
+  }
+
+  test("should replay a commit that shares its version with a merge that is skipped") {
+    fresh()
+    put("main", "a.md" -> lines.replace("1\n", "one\n"))
+    val main                          = on("main").catalog
+    val dev                           = on("dev").catalog
+    val id                            = dev.latest.tableId("docs").get
+    val a                             = main.latest.entry(id, "a.md").get
+    def putB(txId: String, s: String) = CatalogOp.PutFiles(
+      id,
+      Seq("b.md" -> WorkspaceMerge.upload(dev, id, txId, "b.md", bytes(s), a))
+    )
+    val merge = LogMerges.mergeFrom(
+      main -> main.head,
+      dev  -> dev.head,
+      Some(LogBranches.Main -> dev.branchInfo.get.forkSeq)
+    )
+    val results = dev.commitAll(
+      Seq(
+        dev.transaction(Seq(CatalogOp.PutFiles(id, Seq("a.md" -> a)), merge), txId = "m"),
+        dev.transaction(Seq(putB("p", "b"), CatalogOp.CommitMessage("Add b")), txId = "p")
+      )
+    )
+    results.distinct shouldBe Seq(CommitResult.Committed(dev.head))
+    val devFiles = files("dev")
+    devFiles shouldBe Map("a.md" -> lines.replace("1\n", "one\n"), "b.md" -> "b")
+    rebase("dev", Some("dev2")) shouldBe Outcome.Rebased("dev2", 1)
+    files("dev2") shouldBe devFiles
+    messages("dev2", 1) shouldBe Seq("Add b")
+    rebase("dev", Some("dev2")) shouldBe Outcome.Rebased("dev2", 0)
+    rebase("dev", None) shouldBe Outcome.Rebased("dev", 1)
+    files("dev") shouldBe devFiles
+  }
+
+  test("should leave out what expiry and git sync wrote to the branch") {
+    fresh()
+    put("dev", "b.md" -> "b")
+    val dev = on("dev").catalog
+    dev.commit(Seq(CatalogOp.SetHorizon(1L))) shouldMatch { case CommitResult.Committed(_) =>
+    }
+    on("dev").createSyncTable("docs$git", Schema(IndexedSeq(Field("sha", PType.Str))))
+    put("dev", "c.md" -> "c")
+    rebase("dev", Some("dev2")) shouldMatch { case Outcome.Rebased("dev2", _) =>
+    }
+    files("dev2") shouldBe Map("a.md" -> lines, "b.md" -> "b", "c.md" -> "c")
+  }
+
+  test("should name the branch that holds the result when the store fails after the drop") {
+    val e = intercept[WvletLangException] {
+      inPlaceDuring(p => p.startsWith("branches/dev/") && !branches.contains("dev")) {
+        throw java.io.IOException("Connection reset")
+      }
+    }
+    val temp = branches.find(_.startsWith("dev_rebase_")).get
+    e.getMessage shouldContain s"Branch ${temp} holds"
+    files(temp) shouldBe Map("a.md" -> lines.replace("1\n", "one\n"), "b.md" -> "b")
   }
 
   test("should refuse what it can't replay before creating a branch") {

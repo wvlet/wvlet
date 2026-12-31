@@ -575,6 +575,8 @@ object WorkspaceMerge:
         case _: PutFiles | _: DeleteFiles | _: CommitMessage | _: MergeFrom |
             _: TransactionMetadata =>
           ()
+        case op: CreateTable if LogWarehouse.isSyncTable(op.name) =>
+          ()
         case op: AddFiles if isSyncTable(op.table) =>
           ()
         case op: AttachPartitionSet if isSyncTable(op.table) =>

@@ -6,6 +6,9 @@ import wvlet.lang.lstore.LogBranches
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ULID
 
+import scala.util.Try
+import scala.util.control.NonFatal
+
 /**
   * Rebases of workspace branches: the changesets of a branch since its merge base with another
   * branch, cherry-picked one version at a time onto a new branch forked from the other's head. Each
@@ -30,13 +33,21 @@ object WorkspaceRebase extends LogSupport:
     .INVALID_ARGUMENT
     .newException(message)
 
-  private def txIdOf(source: LogCatalog, seq: Long): String = s"rebase-${source.branchId}-${seq}"
+  /**
+    * What one commit of a rebase replays: version `seq` of the source, or its transaction `ordinal`
+    * when another one of that version is left out
+    */
+  private[lstore] case class Step(seq: Long, ordinal: Option[Int] = None):
+    def pickFrom(source: LogCatalog): Pick = Pick(PickOp.CherryPick, source, seq, ordinal)
+
+    def txId(source: LogCatalog): String =
+      s"rebase-${source.branchId}-${seq}${ordinal.fold("")(o => s".${o}")}"
 
   /**
-    * The versions of `source` a rebase onto `onto` replays, oldest first: those of its own log
-    * after its merge base with `onto`, without merges of versions `onto` has
+    * What a rebase of `source` onto `onto` replays, oldest first: the versions of its own log after
+    * its merge base with `onto`, without merges of versions `onto` has
     */
-  private[lstore] def versionsOf(source: LogCatalog, onto: LogCatalog): Seq[Long] =
+  private[lstore] def stepsOf(source: LogCatalog, onto: LogCatalog): Seq[Step] =
     def cannot(r: String) = failed(
       s"Can't rebase branch ${source.branch} onto ${onto.branch}: ${r}"
     )
@@ -61,17 +72,32 @@ object WorkspaceRebase extends LogSupport:
         case _ =>
           throw cannot("their merge base can't be read; merge them instead")
     val start = from.max(forkSeq)
-    versionsAfter(source, start, covered)
+    stepsAfter(source, start, covered)
 
-  end versionsOf
+  end stepsOf
 
   // The versions of `source` after `from`, without merges of the versions in the clock `covered`,
-  // whose changes are there already
-  private def versionsAfter(source: LogCatalog, from: Long, covered: Map[String, Long]): Seq[Long] =
-    (from + 1 to source.head).filter { seq =>
-      !LogChangesets
-        .read(source, seq - 1, seq)
-        .exists(_.merge.exists(m => covered.get(m.branch).exists(_ >= m.seq)))
+  // whose changes are there already, and what expiry wrote. A version may hold the transactions of
+  // several sessions, whose others are replayed
+  private def stepsAfter(source: LogCatalog, from: Long, covered: Map[String, Long]): Seq[Step] =
+    (from + 1 to source.head).flatMap { seq =>
+      val txs = LogChangesets.read(source, seq - 1, seq)
+      val own = txs.filterNot(t =>
+        t.merge.exists(m => covered.get(m.branch).exists(_ >= m.seq)) || (
+          t.operations.nonEmpty &&
+            t.operations
+              .forall {
+                case _: CatalogOp.SetHorizon =>
+                  true
+                case _ =>
+                  false
+              }
+        )
+      )
+      if own.size == txs.size then
+        Seq(Step(seq))
+      else
+        own.map(t => Step(seq, Some(t.ordinal)))
     }
 
   /**
@@ -95,19 +121,19 @@ object WorkspaceRebase extends LogSupport:
     val b = c.onBranch(source)
     val o = c.onBranch(onto)
     // Before the versions are read: an in-place rebase must see each commit after them
-    val head     = b.head
-    val versions = versionsOf(b, o)
+    val head  = b.head
+    val steps = stepsOf(b, o)
     // Every changeset must be a file change before anything is created
-    versions.foreach { v =>
+    steps.foreach { s =>
       try
-        pickedPaths(Pick(PickOp.CherryPick, b, v, None))
+        pickedPaths(s.pickFrom(b))
       catch
         case e: WvletLangException =>
           throw failed(s"Can't rebase branch ${source} onto ${onto}. ${e.getMessage}")
     }
     as match
       case Some(name) =>
-        replay(b, versions, target(c, b, o, versions, name), author)
+        replay(b, steps, target(c, b, o, steps, name), author)
       case None =>
         val children = c.branches.filter(x => x.parent == source && x.parentId == b.branchId)
         if children.nonEmpty then
@@ -116,7 +142,7 @@ object WorkspaceRebase extends LogSupport:
                 .map(_.name)
                 .mkString(", ")} start from it. Rebase it as another branch"
           )
-        inPlace(c, b, head, o, versions, author)
+        inPlace(c, b, head, o, steps, author)
 
   end rebase
 
@@ -125,13 +151,13 @@ object WorkspaceRebase extends LogSupport:
       c: LogCatalog,
       source: LogCatalog,
       onto: LogCatalog,
-      versions: Seq[Long],
+      steps: Seq[Step],
       name: String
   ): LogCatalog =
     if name == LogBranches.Main || c.branches.exists(_.name == name) then
       val t     = c.onBranch(name)
       val prior =
-        versions.exists(v => t.latest.commit(txIdOf(source, v)).isDefined) ||
+        steps.exists(s => t.latest.commit(s.txId(source)).isDefined) ||
           StagedMerges.wasStaged(t, s"rebase-${source.branchId}-") ||
           // A run that stopped before its first commit left a fork of `onto` with nothing on it
           t.branchInfo.exists(i => i.parentId == onto.branchId && t.head == i.forkSeq)
@@ -144,26 +170,28 @@ object WorkspaceRebase extends LogSupport:
 
   private def replay(
       source: LogCatalog,
-      versions: Seq[Long],
+      steps: Seq[Step],
       target: LogCatalog,
       author: String
   ): Outcome =
     var replayed = 0
-    val pending  = versions.iterator.filter(v => target.latest.commit(txIdOf(source, v)).isEmpty)
+    val pending  = steps.iterator.filter(s => target.latest.commit(s.txId(source)).isEmpty)
     var stopped: Option[Outcome] = None
     while stopped.isEmpty && pending.hasNext do
-      val v    = pending.next()
-      val txs  = LogChangesets.read(source, v - 1, v)
+      val s   = pending.next()
+      val txs = LogChangesets
+        .read(source, s.seq - 1, s.seq)
+        .filter(t => s.ordinal.forall(_ == t.ordinal))
       val text = txs.flatMap(_.message).distinct.mkString("\n\n")
       StagedMerges.pick(
         target,
-        Pick(PickOp.CherryPick, source, v, None),
+        s.pickFrom(source),
         Option.when(text.nonEmpty)(text),
         author,
-        Some(txIdOf(source, v))
+        Some(s.txId(source))
       ) match
         case x: StagedMerges.Outcome.Conflicts =>
-          stopped = Some(Outcome.Conflicts(target.branch, v, x))
+          stopped = Some(Outcome.Conflicts(target.branch, s.seq, x))
         case StagedMerges.Outcome.Merged(_, _) =>
           replayed += 1
         case StagedMerges.Outcome.UpToDate =>
@@ -181,7 +209,7 @@ object WorkspaceRebase extends LogSupport:
       source: LogCatalog,
       head: Long,
       onto: LogCatalog,
-      versions: Seq[Long],
+      steps: Seq[Step],
       author: String
   ): Outcome =
     val name             = s"${source.branch}_rebase_${ULID.newULIDString.toLowerCase}"
@@ -194,7 +222,7 @@ object WorkspaceRebase extends LogSupport:
           warn(s"Can't drop branch ${name}: ${e.getMessage}")
     val replayed =
       try
-        replay(source, versions, c.onBranch(name), author) match
+        replay(source, steps, c.onBranch(name), author) match
           case x: Outcome.Conflicts =>
             throw StatusCode
               .MERGE_CONFLICT
@@ -220,9 +248,9 @@ object WorkspaceRebase extends LogSupport:
         case e: Throwable =>
           dropTemp()
           throw e
-    val done                                                                  = c.onBranch(name)
-    def replayAll(from: LogCatalog, versions: Seq[Long], to: LogCatalog): Int =
-      replay(from, versions, to, author) match
+    val done                                                               = c.onBranch(name)
+    def replayAll(from: LogCatalog, steps: Seq[Step], to: LogCatalog): Int =
+      replay(from, steps, to, author) match
         case Outcome.Rebased(_, n) =>
           n
         case x: Outcome.Conflicts =>
@@ -239,28 +267,26 @@ object WorkspaceRebase extends LogSupport:
             )
     try
       c.dropBranch(source.branch)
-      val late = replayAll(
-        source,
-        versionsAfter(source, head, LogMerges.clock(done, done.head)),
-        done
-      )
+      val late = replayAll(source, stepsAfter(source, head, LogMerges.clock(done, done.head)), done)
       onto.createBranch(source.branch, Some(temp.forkSeq))
       // The result replays without conflicts onto a fork at the same version
-      replayAll(done, temp.forkSeq + 1 to done.head, c.onBranch(source.branch))
+      replayAll(done, (temp.forkSeq + 1 to done.head).map(Step(_)), c.onBranch(source.branch))
       dropTemp()
       Outcome.Rebased(source.branch, replayed + late)
     catch
       // The drop was refused, such as for a branch that starts from it since
-      case e: WvletLangException if c.branches.exists(_.id == source.branchId) =>
+      // A store that can't list its branches now may have dropped this one
+      case NonFatal(e) if Try(c.branches.exists(_.id == source.branchId)).getOrElse(false) =>
         dropTemp()
         throw e
-      case e: WvletLangException =>
+      case NonFatal(e) =>
         throw StatusCode
           .UNEXPECTED_STATE
           .newException(
             s"Rebasing branch ${source.branch} in place failed after dropping it: ${e
                 .getMessage}. Branch ${name} holds the rebased changesets: rebase it as ${source
-                .branch}, or merge it"
+                .branch}, or merge it",
+            e
           )
 
   end inPlace
