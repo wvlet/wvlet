@@ -133,8 +133,9 @@ class GitHistory(
 
     private val commands = Seq.newBuilder[GitStreamCommand]
     private val emitted  = Seq.newBuilder[Emitted]
-    // The tree of each commit the walk passed, and the marks of commits with a recorded id
-    private val states   = mutable.Map.empty[Int, Map[String, WorkspaceEntry]]
+    // The commits that the walk passed, and the marks of those with a recorded id
+    private val written  = mutable.Map.empty[Int, Written]
+    private val gitTrees = mutable.Map.empty[Int, Map[String, (GitMode, GitSha)]]
     private val shaMarks = mutable.Map.empty[GitSha, Int]
     private val blobShas = mutable.Map.empty[(String, Boolean), GitSha]
     private val uploads  = mutable.LinkedHashMap.empty[GitLfsPointer, () => Array[Byte]]
@@ -264,8 +265,8 @@ class GitHistory(
         // What sync takes from the merged commit as it is
         p =>
           second
-            .filter(x => x.paths(p) && isSame(live.get(p), states(x.mark).get(p)))
-            .map(x => states(x.mark))
+            .filter(x => x.paths(p) && isSame(live.get(p), written(x.mark).tree.get(p)))
+            .map(x => written(x.mark).tree)
       )
       from = Some(m)
       m
@@ -318,7 +319,7 @@ class GitHistory(
             if parent.isEmpty then
               // A root commit: a ref that exists already isn't its parent
               commands += GitStreamCommand.Reset(ref, None)
-            val base = parent.flatMap(states.get)
+            val base = parent.flatMap(written.get).map(_.tree)
             commands +=
               GitStreamCommand.Commit(
                 ref,
@@ -334,7 +335,7 @@ class GitHistory(
             known(identity) = m
             emitted += Emitted(m, identity, w.branch, seq)
             m
-      states(m) = tree
+      written(m) = Written(tree, parent, committer.epochSeconds, imported)
       m
 
     end write
@@ -374,6 +375,50 @@ class GitHistory(
       deletes ++ puts
 
     end diff
+
+    // The files of commit `mark` as git has them: a file that a commit didn't change keeps the form,
+    // content or LFS pointer, that it has in the parent
+    private def gitTreeOf(mark: Int): Map[String, (GitMode, GitSha)] =
+      var todo = List.empty[Int]
+      var next = Option(mark)
+      while next.exists(m => !gitTrees.contains(m)) do
+        todo = next.get :: todo
+        next = written(next.get).parent
+      todo.foreach { m =>
+        val x    = written(m)
+        val base = x.parent.fold(Map.empty[String, WorkspaceEntry])(written(_).tree)
+        val old  = x.parent.fold(Map.empty[String, (GitMode, GitSha)])(gitTrees)
+        val kept = old.filter((p, _) => isSame(base.get(p), x.tree.get(p)))
+        gitTrees(m) =
+          kept ++
+            x.tree
+              .filterNot((p, e) => isSame(base.get(p), Some(e)))
+              .flatMap { (p, e) =>
+                val from = x.imported(p)
+                gitFileOf(p, e, from.getOrElse(x.tree), from.isDefined).map(p -> _)
+              }
+      }
+      gitTrees(mark)
+
+    private def gitFileOf(
+        path: String,
+        e: WorkspaceEntry,
+        tree: Map[String, WorkspaceEntry],
+        imported: Boolean
+    ): Option[(GitMode, GitSha)] =
+      def file(isPointer: Boolean, bytes: => Array[Byte]) = Some(
+        (
+          GitSync.modeOf(e),
+          blobShas.getOrElseUpdate((e.sha256, isPointer), GitObjects.blobSha(bytes))
+        )
+      )
+      exportAs(path, e, tree, imported) match
+        case GitSync.ExportAs.Content =>
+          file(false, w.readEntry(e))
+        case GitSync.ExportAs.Pointer(ptr) =>
+          file(true, ptr.toBytes)
+        case GitSync.ExportAs.Skipped(_) =>
+          None
 
     private def isSame(a: Option[WorkspaceEntry], b: Option[WorkspaceEntry]): Boolean =
       a.map(LogWorkspaces.keyOf) == b.map(LogWorkspaces.keyOf)
@@ -429,6 +474,14 @@ class GitHistory(
             .map(i => ImportMerge(x, ensure(x, i.sha), imports.flatMap(_.paths).toSet))
         }
       }
+
+    // A commit that the walk passed: `imported` as in [[write]]
+    private case class Written(
+        tree: Map[String, WorkspaceEntry],
+        parent: Option[Int],
+        epochSeconds: Long,
+        imported: String => Option[Map[String, WorkspaceEntry]]
+    )
 
     private case class Imported(
         changeset: Changeset,
@@ -506,57 +559,55 @@ class GitHistory(
       val message   = originalMessage(i.changeset.message.getOrElse(""), i.sha)
       val author    = GitIdent.parse(i.row.author)
       val committer = GitIdent.parse(i.row.committer)
-      def isChildOf(parent: Option[GitSha], tree: GitSha): Boolean =
+      def isChildOf(parent: Option[GitSha], files: Iterable[(String, (GitMode, GitSha))]): Boolean =
+        val tree = GitObjects.buildTree(files.map((p, f) => (p, f._1, f._2)).toSeq)
         GitObjects.commitSha(GitCommit(tree, parent.toSeq, author, committer, message)) == i.sha
-      def treeOn(parent: GitSha): Map[String, WorkspaceEntry] =
+      def changed[A](files: Map[String, A])(file: (String, WorkspaceEntry) => Option[A]) =
         i.paths
-          .foldLeft(states(shaMarks(parent)))((t, p) =>
-            i.tree.get(p).fold(t - p)(e => t.updated(p, e))
+          .foldLeft(files)((t, p) =>
+            i.tree.get(p).flatMap(file(p, _)).fold(t - p)(f => t.updated(p, f))
           )
-      // What the remote's branch was at: the import before, or what main exported last
-      val exported = from.flatMap(m => shaMarks.find(_._2 == m).map(_._1))
-      (prev ++ exported)
-        .find(p => isChildOf(Some(p), treeShaOf(treeOn(p))))
-        .map(p => (shaMarks.get(p), treeOn(p)))
+      def treeOn(parent: Int)           = changed(written(parent).tree)((_, e) => Some(e))
+      def isOn(parent: GitSha): Boolean =
+        val m    = shaMarks(parent)
+        val tree = treeOn(m)
+        isChildOf(
+          Some(parent),
+          changed(gitTreeOf(m))((p, e) => gitFileOf(p, e, tree, imported = true))
+        )
+      // What the remote's branch was at: the import before, or what main had exported by then
+      (prev.iterator ++ exportsBefore(committer.epochSeconds))
+        .find(isOn)
+        .map(shaMarks)
+        .map(m => (Some(m), treeOn(m)))
         .getOrElse {
-          val t          = treeShaOf(i.tree)
+          val files = i
+            .tree
+            .toSeq
+            .flatMap((p, e) => gitFileOf(p, e, i.tree, imported = true).map(p -> _))
           val candidates = shaMarks.keys.toSeq.map(Some(_)) :+ None
-          candidates.find(isChildOf(_, t)) match
+          candidates.find(isChildOf(_, files)) match
             case Some(p) =>
               (p.map(shaMarks), i.tree)
             case None =>
               // Signed, or a merge, which can't be written again as it was
-              (prev.flatMap(shaMarks.get), prev.fold(i.tree)(treeOn))
+              val m = prev.map(shaMarks)
+              (m, m.fold(i.tree)(treeOn))
         }
 
     end parentOf
 
-    // The id of `tree` as the walk exports it: LFS pointers in place of their files
-    private def treeShaOf(tree: Map[String, WorkspaceEntry]): GitSha = GitObjects.buildTree(
-      tree
-        .toSeq
-        .flatMap((p, e) =>
-          exportAs(p, e, tree, imported = true) match
-            case GitSync.ExportAs.Content =>
-              Some(
-                (
-                  p,
-                  GitSync.modeOf(e),
-                  blobShas.getOrElseUpdate((e.sha256, false), GitObjects.blobSha(w.readEntry(e)))
-                )
-              )
-            case GitSync.ExportAs.Pointer(ptr) =>
-              Some(
-                (
-                  p,
-                  GitSync.modeOf(e),
-                  blobShas.getOrElseUpdate((e.sha256, true), GitObjects.blobSha(ptr.toBytes))
-                )
-              )
-            case GitSync.ExportAs.Skipped(_) =>
-              None
-        )
-    )
+    // The latest commits before `epochSeconds` that main has a recorded id for, newest first. Few,
+    // since each is tried with a tree of its own
+    private def exportsBefore(epochSeconds: Long): Iterator[GitSha] =
+      val shas = shaMarks.map(_.swap)
+      Iterator
+        .iterate(from)(_.flatMap(written(_).parent))
+        .takeWhile(_.isDefined)
+        .flatten
+        .filter(written(_).epochSeconds <= epochSeconds)
+        .flatMap(shas.get)
+        .take(8)
 
   end Walker
 
