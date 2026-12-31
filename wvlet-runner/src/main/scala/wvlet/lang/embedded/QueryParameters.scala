@@ -231,7 +231,7 @@ private[lang] object QueryParameters:
         quote(c.toString)
       case b: Boolean =>
         b.toString
-      case Long.MinValue =>
+      case n: Long if n == Long.MinValue =>
         // Without its sign, the number is too large for a long
         s"(${number((Long.MinValue + 1).toString)} - 1)"
       case n: (Byte | Short | Int | Long | BigInt | java.math.BigInteger) =>
