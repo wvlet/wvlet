@@ -138,13 +138,12 @@ class WvletEngine(
   end DefaultResolver
 
   private def parseRawSql(r: RawSQL)(using Context): Relation =
-    val sql  = SqlGenerator(CodeFormatterConfig()).print(r.sql).stripPrefix("'").stripSuffix("'")
     val text =
       r.sql match
         case s: wvlet.lang.model.expr.StringLiteral =>
           s.unquotedValue
         case other =>
-          sql
+          SqlGenerator(CodeFormatterConfig()).print(other)
     parseSqlText(text)
 
   private def s3Of(path: String): S3Settings =
