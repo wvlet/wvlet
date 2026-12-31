@@ -92,7 +92,7 @@ end ActivationSpec
 /**
   * Flow-level notification hooks extracted from the flow's `with { ... }` block: activation specs
   * fired after a run reaches its terminal state. `on_failure` fires for failed runs, `on_success`
-  * for successful runs, and `on_finish` for both
+  * for successful runs, and `on_finish` for these and for cancelled runs
   */
 case class FlowNotifyConfig(
     onFailure: List[ActivationSpec] = Nil,
@@ -101,13 +101,16 @@ case class FlowNotifyConfig(
 ):
   def isEmpty: Boolean = onFailure.isEmpty && onSuccess.isEmpty && onFinish.isEmpty
 
-  /** The hooks that apply to a run outcome */
-  def hooksFor(failed: Boolean): List[ActivationSpec] =
+  /** The hooks that apply to a run that ended in the state [[FlowRunRecord.state]] */
+  def hooksFor(runState: String): List[ActivationSpec] =
     (
-      if failed then
-        onFailure
-      else
-        onSuccess
+      runState match
+        case FlowRunRecord.STATE_FAILED =>
+          onFailure
+        case FlowRunRecord.STATE_SUCCESS =>
+          onSuccess
+        case _ =>
+          Nil
     ) ++ onFinish
 
 object FlowNotifyConfig:

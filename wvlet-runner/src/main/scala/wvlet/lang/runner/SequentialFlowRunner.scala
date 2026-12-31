@@ -345,34 +345,37 @@ class SequentialFlowRunner(
           if state != before then
             saveProgress()
         val finishedAt = now
-        save(state.finishedRecord(finishedAt))
+        val record     = state.finishedRecord(finishedAt)
+        save(record)
         store.clearCancelRequest(plan.runId)
         val result = state.result
         workEnv.info(s"Completed flow ${plan.flowName} (run: ${plan.runId})")
-        dropTablesOfOtherEngines(result)
+        if record.state == FlowRunRecord.STATE_SUCCESS then
+          dropTablesOfOtherEngines()
         FlowNotifier(engineOf(defaultEngineName), activationSinks, workEnv).notify(
           definition,
           result,
-          state.finishedRecord(finishedAt),
+          record,
           LocalTime.format(_, schedule.timezone)
         )
         result
       finally
         lease.foreach(_.close())
 
-    // The run tables on the default engine are cleaned up with their run
-    private def dropTablesOfOtherEngines(result: FlowExecutionResult): Unit =
-      if result.isSuccess then
-        lowered
-          .stages
-          .filter(_.stage.engine.isDefined)
-          .foreach { ls =>
-            try
-              engineOf(ls).dropTable(plan.tableOf(ls.name))
-            catch
-              case NonFatal(e) =>
-                debug(s"Failed to drop run table of stage ${ls.name}: ${e.getMessage}")
-          }
+    end run
+
+    // The run tables on the default engine are cleaned up with their run. A failed or cancelled run
+    // keeps all of them, since it can be resumed
+    private def dropTablesOfOtherEngines(): Unit = lowered
+      .stages
+      .filter(_.stage.engine.isDefined)
+      .foreach { ls =>
+        try
+          engineOf(ls).dropTable(plan.tableOf(ls.name))
+        catch
+          case NonFatal(e) =>
+            debug(s"Failed to drop run table of stage ${ls.name}: ${e.getMessage}")
+      }
 
     /** Take the next step of the run: end it, start or continue one attempt, or sleep */
     private def step(): Unit =

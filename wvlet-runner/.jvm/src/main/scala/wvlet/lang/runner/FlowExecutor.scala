@@ -1550,8 +1550,8 @@ class FlowExecutor(
 
     // Run tables of stages on non-default engines are unreachable for the retention job
     // (it only holds the flow's default connector), so drop them once the whole run
-    // succeeded. Failed runs keep them so `flow resume` can reuse successful stages
-    if result.isSuccess then
+    // succeeded. Failed and cancelled runs keep them so that a resume can reuse successful stages
+    if finishedRecord.state == FlowRunRecord.STATE_SUCCESS then
       flowStages
         .filter(_.stage.engine.isDefined)
         .foreach { ls =>

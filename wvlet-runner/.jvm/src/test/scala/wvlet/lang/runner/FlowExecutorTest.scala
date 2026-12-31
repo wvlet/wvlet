@@ -1725,6 +1725,43 @@ class FlowExecutorTest extends UniTest:
     registry.cancelRequested(result.runId) shouldBe false
   }
 
+  test("resume a cancelled run from the tables of its stages on another connector") {
+    val registry    = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
+    val (flow, ctx) = compileFlow("""flow CancelledElsewhereFlow = {
+        |  stage a in other = from [[1], [2]] as t(id)
+        |  stage b in other = from a | select id
+        |}""".stripMargin)
+    def executor(slots: StageSlots) = FlowExecutor(
+      connector,
+      workEnv,
+      registry = Some(registry),
+      engineResolver = Some(_ => connector),
+      stageSlots = slots
+    )
+    val asked                        = java.util.concurrent.atomic.AtomicInteger()
+    lazy val cancelled: FlowExecutor = executor { _ =>
+      // The slot of b
+      if asked.incrementAndGet() == 2 then
+        cancelled.cancel()
+        CountDownLatch(1).await()
+      () => ()
+    }
+    val first  = cancelled.execute(flow)(using ctx)
+    val record = registry.get(first.runId).get
+    record.state shouldBe FlowRunRecord.STATE_CANCELLED
+    first.stageResults.map(_.state) shouldBe List(StageState.Success, StageState.Cancelled)
+    // Would tell another execution of a
+    connector.execute(s"""insert into "${first.stageResult("a").get.table.get}" values (99)""")
+    var rows    = 0L
+    val resumed =
+      executor { _ =>
+        rows = countStageRows(first, "a")
+        () => ()
+      }.execute(flow, resumeFrom = Some(record))(using ctx)
+    resumed.stageResults.map(_.state) shouldBe List(StageState.Success, StageState.Success)
+    rows shouldBe 3L
+  }
+
   test("record flow runs with the SQLite-backed store") {
     val store = SQLiteFlowRunStore(
       java.nio.file.Files.createTempDirectory("wv-flow-sqlite").resolve("registry.db")
@@ -2570,6 +2607,29 @@ class FlowExecutorTest extends UniTest:
     )
     FlowExecutor(connector, workEnv, activationSinks = List(sink)).execute(flow)(using ctx)
     sink.requests.size shouldBe 1
+  }
+
+  test("fire only on_finish hooks for a cancelled run") {
+    val sink        = RecordingSink()
+    val (flow, ctx) = compileFlow("""flow NotifyCancelFlow with {
+        |  on_failure: activate('test_notify', kind: 'fail')
+        |  on_success: activate('test_notify', kind: 'ok')
+        |  on_finish: activate('test_notify', kind: 'end')
+        |} = {
+        |  stage src = from [[1]] as t(id)
+        |}""".stripMargin)
+    lazy val executor: FlowExecutor = FlowExecutor(
+      connector,
+      workEnv,
+      activationSinks = List(sink),
+      stageSlots =
+        _ =>
+          executor.cancel()
+          CountDownLatch(1).await()
+          () => ()
+    )
+    executor.execute(flow)(using ctx).stageResults.map(_.state) shouldBe List(StageState.Cancelled)
+    sink.requests.map(_._1.params).toList shouldBe List(Map("kind" -> "end"))
   }
 
   test("keep the run result when a notification sink fails") {
