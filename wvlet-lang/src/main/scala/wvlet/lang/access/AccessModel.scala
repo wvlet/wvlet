@@ -230,7 +230,7 @@ object SecurableObject:
         )
     text.trim.split("\\s+", 2).toList match
       case kind :: name :: Nil =>
-        // The name of an org, project, connection, machine, or location is one part, dots and all
+        // The name of a catalog, org, project, connection, machine, or location is one part, dots and all
         fromParts(kind, List(name))
           .orElse(fromParts(kind, name.split("\\.").toList))
           .getOrElse(fail)
