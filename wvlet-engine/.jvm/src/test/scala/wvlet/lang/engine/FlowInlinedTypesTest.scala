@@ -246,6 +246,132 @@ class FlowInlinedTypesTest extends UniTest:
         "val q = 'ab'.upper\ndef f(x: int) = (q.or_else('c')).lower",
         "from t\nselect f(id) as x",
         "select 'ab' from t"
+      ),
+      (
+        "truncate an if in a def when a method makes it an integer",
+        "def f(x: double) = (if x > 0 then x else 0.0).to_int",
+        "from t\nselect f(id + 0.7) as x",
+        "select id from t"
+      ),
+      (
+        "truncate a case in a def when a method makes it an integer",
+        "def f(x: double) = (case when x > 0 then x else 0.0).to_long",
+        "from t\nselect f(id + 0.7) as x",
+        "select id from t"
+      ),
+      (
+        "truncate an if in a def whose branches differ in type",
+        "def f(x: double) = (if x > 2 then 1 else x).to_int",
+        "from t\nselect f((id + 0.7)::double) as x",
+        "select 1 from t"
+      ),
+      (
+        "truncate arithmetic over an if in a def",
+        "def f(x: double) = ((if x > 0 then x else 0.0) + 1).to_int",
+        "from t\nselect f(id + 0.7) as x",
+        "select id + 1 from t"
+      ),
+      (
+        "truncate an if over a val in a def",
+        "val p = 1.7\ndef f(x: int) = (if x = 1 then p else p).to_int",
+        "from t\nselect f(id) as x",
+        "select 1 from t"
+      ),
+      (
+        "read the val, not the column of its name, in an if of a def",
+        "val b = 1.7\ndef f(x: int) = (if x = 1 then b else b).to_int",
+        "from t\nselect f(id) as x",
+        "select 1 from t"
+      ),
+      (
+        "truncate an if in an argument of a def that calls another def",
+        "def g(x: double) = x.to_int\ndef f(x: double) = g(if x > 0 then x else 0.0)",
+        "from t\nselect f(id + 0.7) as x",
+        "select id from t"
+      ),
+      (
+        "truncate an if over a list function in a def",
+        "def f(x: double) = (if x > 9 then x else [x].transform(e -> e)[1]).to_int",
+        "from t\nselect f(id + 0.7) as x",
+        "select id from t"
+      ),
+      (
+        "truncate an if inside a lambda of a def",
+        "def f(x: double) = [x].transform(e -> (if e > 0 then e else 0.0).to_int)",
+        "from t\nselect f(id + 0.7).mk_string(',') as x",
+        "select id::varchar from t"
+      ),
+      (
+        "call a method on an if in a def after replacing its NULL",
+        "def f(k: string) = (if true then k else k).or_else('b')",
+        "from t\nselect f(s).lower as x",
+        "select lower(s) from t"
+      ),
+      (
+        "call a method on a nested case in a def after replacing its NULL",
+        "def f(k: string) = (case when true then (if k = 'Y' then k else k) else k).or_else('b')",
+        "from t\nselect f(s).upper as x",
+        "select upper(s) from t"
+      ),
+      (
+        "truncate a list element that a lambda in a def computes",
+        "def f(x: double) = ([x].transform(e -> e)[1]).to_int",
+        "from t\nselect f(id + 0.7) as x",
+        "select id from t"
+      ),
+      (
+        "truncate the result of a def that returns an if",
+        "def f(x: double) = if x > 0 then x else 0.0",
+        "from t\nselect f((id + 0.7)::double).to_int as x, f((id + 0.7)::double).to_int() as y",
+        "select id, id from t"
+      ),
+      (
+        "truncate the result of a def that returns an if inside a lambda",
+        "def f(x: double) = if x > 0 then x else 0.0",
+        "from t\nselect [id + 0.7e0].transform(e -> f(e).to_int)[1] as x",
+        "select id from t"
+      ),
+      (
+        "truncate the result of a def that returns a list element",
+        "def f(x: double) = [x].transform(e -> e)[1]",
+        "from t\nselect f((id + 0.7)::double).to_int as x",
+        "select id from t"
+      ),
+      (
+        "call a method on the result of a def after replacing its NULL",
+        "def f(k: string) = if k = 'Y' then k else k",
+        "from t\nselect f(s).or_else('b').lower as x",
+        "select lower(s) from t"
+      ),
+      (
+        "truncate the result of a def in parentheses",
+        "def f(x: double) = if x > 0 then x else 0.0",
+        "from t\nselect (f((id + 0.7)::double)).to_int as x",
+        "select id from t"
+      ),
+      (
+        "truncate an if and a case over the result of a def",
+        "def f(x: double) = if x > 0 then x else 0.0",
+        "from t\nselect (if id > 0 then f((id + 0.7)::double) else 0.0).to_int as x, (case when id > 0 then f((id + 0.7)::double) else 0.0).to_int as y",
+        "select id, id from t"
+      ),
+      (
+        "truncate arithmetic over an if with the result of a def",
+        "def f(x: double) = if x > 0 then x else 0.0",
+        "from t\nselect ((if id > 0 then f((id + 0.7)::double) else 0.0) + 1).to_int as x",
+        "select id + 1 from t"
+      ),
+      (
+        "truncate an if with an argument of any type in a method",
+        "type string = {\ndef m(k: any): int = (if this = 'a' then k else 0.0).to_int\n}",
+        "from t\nselect 'a'.m((id + 0.7)::double) as x",
+        "select id from t"
+      ),
+      (
+        "truncate an if of an integer and a decimal in a def",
+        "def f(x: int) = (if x = 1 then x else 2.7).to_int",
+        "from t\nselect f(id) as x",
+        "select id from t"
       )
     )
   do

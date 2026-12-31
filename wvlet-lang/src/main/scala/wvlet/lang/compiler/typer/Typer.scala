@@ -782,7 +782,9 @@ object Typer extends Phase("typer") with LogSupport:
           w.copy(base = t.child)
         )
         // The defs that the visited expression was inlined from in the earlier rounds
-        var inlinePath: List[Symbol]                       = ctx.typerState.activeFunctions
+        var inlinePath: List[Symbol] = ctx.typerState.activeFunctions
+        // The names that the lambdas around the visited expression bind
+        var lambdaParams: Set[String]                      = Set.empty
         def inlineBare(id: Identifier): Option[Expression] =
           val path = ctx.typerState.originOf(id).getOrElse(inlinePath)
           FunctionInliner
@@ -806,6 +808,11 @@ object Typer extends Phase("typer") with LogSupport:
               inlinePath = l.inlinePath
               try inlineExpr(l)
               finally inlinePath = enclosing
+            case l: LambdaExpr =>
+              val enclosing = lambdaParams
+              lambdaParams = lambdaParams ++ l.args.map(_.leafName)
+              try l.mapChildExpressions(inlineExpr)
+              finally lambdaParams = enclosing
             case w @ WindowApply(t: TypedExpression, _, _, _) =>
               // Before the children, which would cast the body inside the window
               inlineExpr(hoistDeclaredType(w, t))
@@ -857,7 +864,8 @@ object Typer extends Phase("typer") with LogSupport:
                 fa,
                 FunctionInliner.resolveFunctionApply(
                   fa,
-                  FunctionInliner.inlinePathOf(fa, inlinePath)
+                  FunctionInliner.inlinePathOf(fa, inlinePath),
+                  lambdaParams
                 )
               )
             case d: DotRef =>
@@ -867,7 +875,7 @@ object Typer extends Phase("typer") with LogSupport:
                   d
                 else
                   d.copy(qualifier = q)
-              FunctionInliner.findFunctionDef(nd, bareMember = true) match
+              FunctionInliner.findInlinableDef(nd, lambdaParams, bareMember = true) match
                 case Some(m) =>
                   checked(nd, FunctionInliner.inlineFunctionBody(nd, m, Nil, inlinePath))
                 case _ =>

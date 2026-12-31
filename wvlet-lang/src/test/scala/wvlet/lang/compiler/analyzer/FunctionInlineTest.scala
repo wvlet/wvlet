@@ -53,6 +53,23 @@ class FunctionInlineTest extends UniTest:
     sql shouldNotContain "other"
   }
 
+  test("find the methods of a list whose elements have no known type") {
+    val sql = generateSQL("""from [[1]] as t(id)
+        |select [no_type(id)] as xs
+        |where xs.size > 1
+        |""".stripMargin)
+    sql shouldNotContain "xs.size"
+  }
+
+  test("keep a lambda's parameter of an unknown type apart from a val of its name") {
+    val sql = generateSQL("""val e = 1.7
+        |def f(x: any) = (if x is null then x else x).to_int
+        |from missing_table
+        |select [a].transform(e -> f(e)) as xs
+        |""".stripMargin)
+    sql shouldNotContain "trunc"
+  }
+
   test("report a user error for a self-recursive function reference") {
     val e = intercept[WvletLangException] {
       generateSQL("""def rec_f(x: int): int = rec_f(x)

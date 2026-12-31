@@ -915,14 +915,8 @@ object FunctionInliner extends ContextLogSupport:
         else
           d.copy(qualifier = q)
 
-      /** `d` with the type of the val that its receiver names, only for finding the method */
-      def withValType(d: DotRef): DotRef =
-        valTypeOf(d.qualifier, lambdaParams).fold(d)(t =>
-          d.copy(qualifier = TypedExpression(d.qualifier, t, d.qualifier.span))
-        )
-
       def inlineRef(ref: DotRef): Expression =
-        findFunctionDef(withValType(ref)) match
+        findInlinableDef(ref, lambdaParams) match
           case Some(m: MethodSymbolInfo) =>
             val inlined = inlineFunctionBody(ref, m, Nil, activeFunctions)
             if inlined eq ref then
@@ -933,20 +927,18 @@ object FunctionInliner extends ContextLogSupport:
             ref
 
       def inlineCall(f: FunctionApply): Expression =
-        val (call, typed) =
+        val call =
           f.base match
             case d: DotRef =>
               val base = withInlinedReceiver(d)
-              val call =
-                if base eq d then
-                  f
-                else
-                  f.copy(base = base)
-              (call, call.copy(base = withValType(base)))
+              if base eq d then
+                f
+              else
+                f.copy(base = base)
             case _ =>
-              (f, f)
+              f
         val inlined =
-          findFunctionDef(typed) match
+          findInlinableDef(call, lambdaParams) match
             case Some(m: MethodSymbolInfo) =>
               inlineFunctionApply(call, m, activeFunctions)
             case _ =>
@@ -1041,25 +1033,75 @@ object FunctionInliner extends ContextLogSupport:
         false
     }
 
+  private def hasUntypedLambda(e: Expression): Boolean =
+    e match
+      case f: FunctionApply if takesUntypedLambda(f) =>
+        true
+      case _ =>
+        e.children.exists(hasUntypedLambda)
+
   /** Whether the Typer visited the lambda, which leaves parameters of unknown types unresolved */
   def isTyped(l: LambdaExpr): Boolean = l.tpe.isInstanceOf[FunctionType]
 
-  /** The type of the val that `e` names, which the body of a def reads before it is typed */
-  private def valTypeOf(e: Expression, lambdaParams: Set[String])(using
-      context: Context
-  ): Option[DataType] =
-    e match
-      case p: ParenthesizedExpression =>
-        valTypeOf(p.child, lambdaParams)
-      case i: Identifier if !i.tpe.isResolved && !lambdaParams.contains(i.leafName) =>
-        context
-          .findAllSymbolsByName(i.toTermName)
-          .headOption
-          .filter(_.tree.isInstanceOf[ValDef])
-          .map(_.symbolInfo.dataType)
-          .filter(_.isResolved)
+  /**
+    * The def to inline for `call`, a [[FunctionApply]] or a member reference. A receiver inlined
+    * from the body of a def has no types yet and is typed first, as the method of `any` would be
+    * taken otherwise. Only the Typer types a receiver with a lambda, so that call waits for its
+    * next round
+    */
+  def findInlinableDef(call: Expression, lambdaParams: Set[String], bareMember: Boolean = false)(
+      using context: Context
+  ): Option[MethodSymbolInfo] =
+    val base =
+      call match
+        case f: FunctionApply =>
+          f.base
+        case other =>
+          other
+    base match
+      case d: DotRef
+          if !d.qualifier.dataType.isResolved || d.qualifier.dataType == DataType.AnyType =>
+        if hasUntypedLambda(d.qualifier) then
+          None
+        else
+          typeReceiver(d.qualifier, lambdaParams)
+          findFunctionDef(call, bareMember = bareMember)
       case _ =>
-        None
+        findFunctionDef(call, bareMember = bareMember)
+
+  /**
+    * Types the nodes without a known type again, bottom-up. The names that the Typer visited stay
+    * as they are, as the columns of the rows aren't in the scope here. Neither are the parameters
+    * of the enclosing lambdas, so an expression that reads one keeps no type
+    */
+  private def typeReceiver(e: Expression, lambdaParams: Set[String])(using context: Context): Unit =
+    def typed(e: Expression): Boolean =
+      e match
+        case _ if e.dataType.isResolved =>
+          // The rule of an if reads the recorded types of its branches
+          if !e.isTyped then
+            TyperRules.typeExpr(e)
+          true
+        case i: Identifier =>
+          i.isTyped ||
+          !lambdaParams.contains(i.leafName) && {
+            TyperRules.typeExpr(i)
+            true
+          }
+        case _: LambdaExpr | _: SubQueryExpression =>
+          true
+        case _ =>
+          e.children.map(typed).forall(identity) && {
+            val before = e.tpe
+            TyperRules.typeExpr(e)
+            before match
+              case t: DataType if t != UnknownType && !e.dataType.isResolved =>
+                // A partial type, such as array[A] of an inlined method, finds its methods too
+                e.tpe = t
+              case _ =>
+            true
+          }
+    typed(e)
 
   /**
     * The body of a lambda with its parameters replaced by the given arguments. A parameter
@@ -1085,10 +1127,12 @@ object FunctionInliner extends ContextLogSupport:
     * Inline a function application if a corresponding function definition is found; otherwise
     * return the FunctionApply unchanged
     */
-  def resolveFunctionApply(f: FunctionApply, activeFunctions: List[Symbol] = Nil)(using
-      context: Context
-  ): Expression =
-    findFunctionDef(f) match
+  def resolveFunctionApply(
+      f: FunctionApply,
+      activeFunctions: List[Symbol],
+      lambdaParams: Set[String]
+  )(using context: Context): Expression =
+    findInlinableDef(f, lambdaParams) match
       case Some(m: MethodSymbolInfo) =>
         inlineFunctionApply(f, m, activeFunctions)
       case _ =>
