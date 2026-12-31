@@ -14,6 +14,10 @@ on:
         description: 'Stage and sign the Maven artifacts and attach them to the run, without uploading to repo.wvlet.org. Turn off only on a v* tag to (re-)publish it.'
         type: boolean
         default: true
+      central_version:
+        description: 'Copy this version (e.g. 2026.12.3) from repo.wvlet.org to Maven Central, and do nothing else. The uni version it uses must be on Central first.'
+        required: false
+        default: ''
 
 env:
   R2_BUCKET: wvlet-maven
@@ -24,7 +28,7 @@ permissions:
 
 jobs:
   release:
-    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || !inputs.dry_run)
+    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || !inputs.dry_run) && !inputs.central_version
     name: Create a new release
     runs-on: ubuntu-latest
     permissions:
@@ -127,6 +131,7 @@ jobs:
             --clobber --repo="$GITHUB_REPOSITORY"
   publish:
     name: Publish to repo.wvlet.org
+    if: ${{ !inputs.central_version }}
     runs-on: ubuntu-latest
     # Stages the signed artifacts of projectPublish (the library modules listed in build.sbt) into
     # target/sona-staging, then uploads that tree. A version already in the bucket is never
@@ -190,6 +195,45 @@ jobs:
           # Rebuilt from the version directories now in the bucket, so concurrent releases need no lock
           python3 .github/scripts/maven_repo.py metadata target/sona-staging "${dest}" target/repo-metadata
           aws s3 cp target/repo-metadata/ "${dest}/" --recursive --cache-control "no-cache"
+
+  central:
+    name: Copy to Maven Central
+    if: github.event_name == 'workflow_dispatch' && inputs.central_version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    env:
+      VERSION: ${{ inputs.central_version }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Download the release from repo.wvlet.org
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_ENDPOINT_URL: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+        run: |
+          aws s3 cp "s3://${R2_BUCKET}/${R2_PREFIX}/org/wvlet/lang/" repo/org/wvlet/lang/ --recursive \
+            --exclude "*" --include "*/${VERSION}/*"
+          python3 .github/scripts/maven_repo.py bundle repo "${VERSION}" bundle.zip
+      - name: Check that Central has the uni version it uses
+        run: python3 .github/scripts/check-central-deps.py repo
+      - name: Release to Maven Central
+        env:
+          SONATYPE_USERNAME: '${{ secrets.SONATYPE_USER }}'
+          SONATYPE_PASSWORD: '${{ secrets.SONATYPE_PASS }}'
+        run: .github/scripts/central-release.sh bundle.zip "wvlet-${VERSION}"
+      # A Central deployment can stall for an hour, so report a failure where it is noticed
+      - name: Report a failed Central release
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh issue create --repo "${GITHUB_REPOSITORY}" \
+            --title "Maven Central release of ${VERSION} failed" \
+            --body "Copying ${VERSION} from repo.wvlet.org to Maven Central failed: ${RUN_URL}. The version is still available from https://repo.wvlet.org/maven2. Check https://central.sonatype.com/publishing/deployments first: if the deployment was published after all, nothing is left to do. Otherwise re-run the Release workflow with central_version=${VERSION}."
 
   container_image:
     name: Publish the container image
