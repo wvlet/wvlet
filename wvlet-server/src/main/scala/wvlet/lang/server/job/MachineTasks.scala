@@ -632,7 +632,10 @@ class MachineTasks(
   def cancel(job: JobInfo, caller: Principal): Unit =
     val task = job.spec.task.get
     lock.synchronized {
-      val asked = placement.machineOf(job.jobId).fold(askedFor(task))(Seq(_))
+      val asked =
+        placement
+          .machineOf(job.jobId)
+          .fold(task.machine.fold(config.ownMachines)(_ => askedFor(task)))(Seq(_))
       // An admin can also end a task whose machines are no longer configured
       if !access.isAdmin(caller) then
         requireRunTask(caller, asked)
@@ -714,6 +717,8 @@ class MachineTasks(
         val large   = allowed.filter(m => needsOf(t.task).fitsIn(config.machines(m)))
         if !config.isEnabled then
           "the server runs no tasks on machines now"
+        else if asked.isEmpty then
+          "it names no machine, and the server has none for such tasks now"
         else if allowed.isEmpty then
           s"${t.owner.user} may not run tasks on ${asked.mkString(" or ")} any more"
         else if large.isEmpty then
@@ -1146,7 +1151,7 @@ class MachineTasks(
     if !access.isAdmin(caller) then
       val ranOn =
         if job.target == AnyMachine then
-          config.anyMachine
+          config.ownMachines
         else
           Seq(job.target)
       requireRunTask(caller, ranOn, pollAudit)

@@ -133,6 +133,20 @@ class MachineTasksTest extends UniTest:
     }
   }
 
+  test("should let its owner cancel a task that names no machine when all are only named") {
+    withEnv { e =>
+      val any = e.submit(TaskSpec("make"))
+      e.config = e.config.copy(onlyNamed = Set("big", "small"))
+      e.restart()
+      e.lease("small") shouldBe None
+      e.reason(any) shouldBe "it names no machine, and the server has none for such tasks now"
+      codeOf(e.submit(TaskSpec("test"))) shouldBe StatusCode.INVALID_ARGUMENT
+      e.tasks.readLog(e.job(any), alice, TaskLogRequest(any)).text shouldBe ""
+      e.tasks.cancel(e.job(any), alice)
+      e.state(any) shouldBe JobState.CANCELED
+    }
+  }
+
   test("should run a task from submission to its exit code") {
     withEnv { e =>
       val id = e.submit(TaskSpec("make").withMachine("big").withCpus(8))

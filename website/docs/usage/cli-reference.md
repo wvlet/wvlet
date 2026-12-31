@@ -745,13 +745,13 @@ wvlet job machines [server connection options]
 | `wvlet job retry <id>` | Run a failed or canceled statement or command again, or resume a flow run, as a new job with your permissions, and print its id |
 | `wvlet job submit '<command>'` | Run a shell command on a [machine of the server](./remote-server.md#commands-on-machines), and print its job id |
 | `wvlet job logs <id>` | Print the output of a command, in color on a terminal. `NO_COLOR=1` turns colors off, and `CLICOLOR_FORCE=1` on, as for `less -R`. With `-f, --follow`, print new output until it ends |
-| `wvlet job machines` | The machines you may use, whether their runner is connected, the CPUs and memory in use, and their benchmark cores |
+| `wvlet job machines` | The machines you may use, whether their runner is connected, the CPUs and memory in use, their benchmark cores, and `only named` for one that runs [only the commands that name it](./remote-server.md#commands-on-machines) *Not released yet: newer than 2026.12.3 (`only named`).* |
 
 Options of `wvlet job submit`:
 
 | Option | Description |
 |--------|-------------|
-| `-m, --machine <name>` | The machine to run on (default: any that has room). `<name>-bench` is its [benchmark cores](./remote-server.md#benchmark-cores), beside other commands: only for an A/B of at least 5 alternating rounds that looks for 5% or more |
+| `-m, --machine <name>` | The machine to run on (default: any that has room and isn't `only named`). `<name>-bench` is its [benchmark cores](./remote-server.md#benchmark-cores), beside other commands: only for an A/B of at least 5 alternating rounds that looks for 5% or more |
 | `--cpus <n>`, `--memory <size>` | What the command needs (default: 1 CPU and `1GB`). It waits until the machine has this much free |
 | `--exclusive` | Run with nothing else on the machine, for a benchmark |
 | `--time-limit <time>` | Stop the command after this time, such as `90s`, `30m`, or `2h` (default: `1h`) |

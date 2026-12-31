@@ -57,10 +57,13 @@ case class MachineConfig(
   def isPool(name: String): Boolean = machines.get(name).exists(_.isPool)
 
   /**
-    * The machines for a task that names none. Pools aren't among them: they may cost money, and
-    * lack what the machines have in their folders. Nor are those of `onlyNamed`
+    * The machines where a task that named none may have run, also before one became `onlyNamed`.
+    * Pools aren't among them: they may cost money, and lack what the machines have in their folders
     */
-  val anyMachine: Seq[String] = names.filterNot(m => isPool(m) || onlyNamed.contains(m))
+  val ownMachines: Seq[String] = names.filterNot(isPool)
+
+  /** The machines where a task that names none may start */
+  val anyMachine: Seq[String] = ownMachines.filterNot(onlyNamed.contains)
 
   /**
     * The machine that a task names as `target`, and whether it names its benchmark cores; None if

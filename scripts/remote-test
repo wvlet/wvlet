@@ -94,12 +94,13 @@ if [ -n "${WVLET_TEST_QUEUE:-}" ]; then
     cpus=6 memory=16GB
     [ "$1" != --full ] || memory=21GB
     on=()
-    # One that gets only tasks that name it ("only named") is used when the run could start there now
+    # One that gets only tasks that name it ("only named") is used while it has no task: the line doesn't tell
+    # whether a task has the machine alone
     machine=""
     [ -n "${WVLET_TEST_MACHINE:-}" ] ||
       machine=$(awk -F '\t' -v cpus="$cpus" -v memory="${memory%GB}" 'NR == FNR { sent[$1]; next }
         $1 in sent && $2 == "connected" && $NF == "only named" { split($4, c, " "); split($5, m, " ")
-          if (c[3] - c[1] >= cpus && m[4] - m[1] >= memory) { print $1; exit } }' "$tmp/sent" "$tmp/machines")
+          if ($3 + 0 == 0 && c[3] >= cpus && m[4] >= memory) { print $1; exit } }' "$tmp/sent" "$tmp/machines")
     if [ -n "$machine" ]; then
       on=(-m "$machine")
     # Any other machine may get a task that names none, so each one must have the sources
