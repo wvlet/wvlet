@@ -44,8 +44,9 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
         text(s"\"${s.unquotedValue}\"")
       case d: DoubleQuotedIdentifier =>
         text(s"\"${d.unquotedValue}\"")
-      case i: Identifier if i.unquotedValue.contains('`') =>
-        keyName(i.unquotedValue)
+      // Of SQL, it is a column, where quotes would make it a string
+      case i: Identifier if i.unquotedValue.contains('`') && !fromSQL =>
+        fieldName(i.unquotedValue)
       case other =>
         expr(other)
 
@@ -2093,7 +2094,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
   private def callArg(a: FunctionArg)(using sc: SyntaxContext): Doc =
     (a.name, a.value) match
       case (Some(n), v) =>
-        checkQuotes(n.name, a.span)
+        if fromSQL && n.name.contains('`') then
+          unsupportedNode(s"The name ${n.name} of an argument, which has a backquote,", a.span)
         wl(
           Option.when(a.isDistinct)(text("distinct")),
           text(NameExpr.fromString(n.name).toWvletAttributeName),
@@ -2764,7 +2766,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
     checkQuotes(name, Span.NoSpan)
     keyName(name)
 
-  /** The key of a struct or a map, which can also be in single quotes */
+  /** The key of a struct, which can also be in single quotes */
   private def keyName(name: String): Doc =
     if NameExpr.isPlainName(name) && !NameExpr.isWvletReserved(name) then
       text(name)

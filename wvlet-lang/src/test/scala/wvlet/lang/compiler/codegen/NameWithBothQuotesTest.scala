@@ -24,6 +24,7 @@ class NameWithBothQuotesTest extends UniTest:
       "a table of a schema" -> s"select * from s.${name}",
       "an alias"            -> s"select a as ${name} from t",
       "a type in a type"    -> "select cast(a as f(row(x t\"`\"))) from t",
+      "a map key"           -> s"select map {${name}: 1}",
       "a named argument"    -> s"select f(${name} => 1)",
       "a with query"        -> s"with ${name} as (select 1) select * from ${name}"
     )
@@ -32,6 +33,16 @@ class NameWithBothQuotesTest extends UniTest:
       val e = intercept[WvletLangException](toWvlet(sql))
       e.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
       e.getMessage shouldContain "which has a backquote"
+    }
+
+  for (place, sql) <- List(
+      // In quotes, it would be a string
+      "a map key"        -> "select map {\"a`b\": 1} from t",
+      "a named argument" -> "select f(\"a`b\" => 1)"
+    )
+  do
+    test(s"should refuse to convert ${place} with a backquote in its name") {
+      intercept[WvletLangException](toWvlet(sql)).statusCode shouldBe StatusCode.NOT_IMPLEMENTED
     }
 
   test("should convert names with one kind of quotes") {
