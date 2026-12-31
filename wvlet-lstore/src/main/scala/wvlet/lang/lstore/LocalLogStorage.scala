@@ -212,23 +212,13 @@ class LocalLogStorage(val root: IOPath) extends LogStorage:
   end list
 
   // A write that goes on keeps the time of its file fresh
-  override def removeTemporary(cutoffMillis: Long): Seq[(String, Long)] =
-    if !fs.isDirectory(tmpDir) then
-      Nil
-    else
-      fs.list(tmpDir, ListOptions.default.withIncludeHidden(true))
-        .flatMap { p =>
-          try
-            val i = fs.info(p)
-            Option.when(
-              i.fileType == FileType.File && i.lastModified.exists(_.toEpochMilli < cutoffMillis) &&
-                fs.deleteIfExists(p)
-            )(s"${LocalLogStorage.tmpFolder}/${p.fileName}" -> i.size)
-          catch
-            // Its write ended meanwhile
-            case _: NoSuchFileException =>
-              None
-        }
+  override def removeTemporary(cutoffMillis: Long): Seq[(String, Long)] = fs
+    .listInfo(tmpDir)
+    .filter(i =>
+      i.fileType == FileType.File && i.lastModified.exists(_.toEpochMilli < cutoffMillis) &&
+        fs.delete(i.path)
+    )
+    .map(i => s"${LocalLogStorage.tmpFolder}/${i.path.fileName}" -> i.size)
 
   private def resolve(path: String): IOPath = root / path
 
