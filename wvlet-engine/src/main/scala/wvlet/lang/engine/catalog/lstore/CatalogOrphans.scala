@@ -503,10 +503,6 @@ object CatalogOrphans extends LogSupport:
       next.filter(_.modifiedMillis < cutoff).flatMap(_ => info.map(i => p -> i.size))
     }
 
-  /**
-    * Marks the folder of each dropped branch, and removes those marked before the grace period.
-    * Returns the branches removed with their file count, and their bytes
-    */
   // The files of each branch folder no live branch has: dropped branches not yet removed
   private def droppedFolders(
       branchFiles: Seq[String],
@@ -524,6 +520,10 @@ object CatalogOrphans extends LogSupport:
       .groupMap(_._1)(_._2)
       .filterNot((f, _) => live.contains(f))
 
+  /**
+    * Marks the folder of each dropped branch, and removes those marked before the grace period.
+    * Returns the branches removed with their file count, and their bytes
+    */
   private def removeDropped(
       storage: LogStorage,
       branchFiles: Seq[String],

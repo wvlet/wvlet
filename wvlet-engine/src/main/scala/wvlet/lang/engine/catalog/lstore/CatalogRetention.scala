@@ -375,16 +375,11 @@ object RetentionRecord:
           x
         case _ =>
           throw invalid
-    def id(s: String): LogId =
-      s.split('.').flatMap(_.toLongOption) match
-        case Array(seq, tx, ord) =>
-          LogId(seq, tx.toInt, ord.toInt)
-        case _ =>
-          throw invalid
-    val m                = obj(JsonRecord.parse("retention record", bytes))
-    val p                = obj(m.getOrElse("policy", throw invalid))
-    def limit(k: String) = num(p.getOrElse(k, throw invalid))
-    val policy           =
+    def id(s: String): LogId = LogId.parse(s).getOrElse(throw invalid)
+    val m                    = obj(JsonRecord.parse("retention record", bytes))
+    val p                    = obj(m.getOrElse("policy", throw invalid))
+    def limit(k: String)     = num(p.getOrElse(k, throw invalid))
+    val policy               =
       try
         RetentionPolicy(limit("days"), limit("versions").toInt, limit("dropped_days"))
       catch
@@ -509,8 +504,10 @@ object CatalogExpiry extends LogSupport:
     * The tables and workspaces of branch `c` dropped at or before `head` and not restored since, by
     * drop
     */
-  def dropped(c: LogCatalog, head: Long): Seq[Dropped] =
-    val times     = timesOf(c, head).toMap
+  def dropped(c: LogCatalog, head: Long): Seq[Dropped] = dropped(c, head, timesOf(c, head).toMap)
+
+  /** [[dropped]], with the `times` of the versions already read */
+  private[lstore] def dropped(c: LogCatalog, head: Long, times: Map[Long, Long]): Seq[Dropped] =
     val relations = c.relations
     def dropsOf[R](
         relation: LogRelation[LogId, R],
@@ -598,7 +595,7 @@ object CatalogExpiry extends LogSupport:
       forever.map((id, _) => id -> first.getOrElse(id, 0L)) ++
         limited.map((id, p) => id -> timeFloor(p).min(kth.getOrElse(id, 0L)))
     val protect =
-      protectedDrops(dropped(c, head), policy, now)
+      protectedDrops(dropped(c, head, times.toMap), policy, now)
         .map(d => d.id -> (overridden.getOrElse(d.id, db) min (d.seq - 1)))
         .toMap
     val tables =

@@ -341,6 +341,15 @@ class LogCatalogExpiryTest extends UniTest:
     b.floorOf("main").floor shouldBe 5L
     RetentionRecord.latest(storage)._1 shouldBe 2L
     RetentionRecord.decode(b.encode) shouldBe b
+    // A damaged table id is an error, not another table's
+    val tables = RetentionRecord(branches =
+      Map("main" -> BranchFloor(5, Map(LogId(4, 0, 0) -> 7L)))
+    )
+    val text = String(tables.encode, "UTF-8")
+    text shouldContain "4.0.0"
+    intercept[WvletLangException](
+      RetentionRecord.decode(text.replace("4.0.0", "4.x.0.0").getBytes("UTF-8"))
+    ).statusCode shouldBe StatusCode.UNSUPPORTED_LOG_FORMAT
   }
 
   test("should write a root after expiry deleted a partition set that no root holds") {
