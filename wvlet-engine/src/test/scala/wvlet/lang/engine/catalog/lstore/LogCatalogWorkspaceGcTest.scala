@@ -87,10 +87,11 @@ class LogCatalogWorkspaceGcTest extends UniTest:
   test("should check a branch whose creation stopped before its floor was recorded") {
     val (storage, c, w) = withDocs()
     // Keeps the versions of the swept object in the log
+    commit(c, "t0b", Seq(CreateTable("t", Seq(ColumnDef("id", "long")))))
     commit(
       c,
-      "t0b",
-      Seq(CreateTable("t", Seq(ColumnDef("id", "long")), Map("retention.versions" -> "100")))
+      "t0c",
+      Seq(SetProperties(c.latest.tableId("t").get, Map(RetentionPolicy.VersionsProperty -> "100")))
     )
     commit(c, "t1", Seq(PutFiles(w, Seq("a.md" -> upload(storage, "t1", "one")))))
     commit(c, "t2", Seq(PutFiles(w, Seq("a.md" -> upload(storage, "t2", "two")))))
