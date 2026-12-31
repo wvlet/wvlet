@@ -1192,7 +1192,7 @@ private[catalog] class TpcdsDimensionGen(sf: Double, numCustomerDemographics: In
         // Catalogs of 108 pages, issued monthly, quarterly, or twice a year from 1998
         val pages                = 108
         def catalog(i: Int): Int = (start + i) / pages
-        val types                = IndexedSeq("bi-annual", "quarterly", "monthly")
+        val types                = IndexedSeq("monthly", "quarterly", "bi-annual")
         c.long(sk, nullable = false)
         c.str(i => businessKey(sk(i)), nullable = false)
         c.long(i => dateSk(epoch(1998, 1, 1)) + catalog(i) * 20L)

@@ -1379,6 +1379,14 @@ class ParquetSource(
               4
             case _ =>
               8
+        // The bounds of UINT32 values from 2^31 on have the sign bit
+        val isUnsignedInt               = p.logicalType.contains(LogicalType.Integer(32, false))
+        def bound(b: Array[Byte]): Long =
+          val v = DecimalStats.littleEndian(b, n)
+          if isUnsignedInt then
+            v & 0xffffffffL
+          else
+            v
         val ranges = rowGroupMeta.map { rg =>
           rg.columns
             .lift(p.columnIndex)
@@ -1395,13 +1403,7 @@ class ParquetSource(
                       if min.length == n
                       max <- s.max
                       if max.length == n
-                    yield Some(
-                      ColumnPartRange(
-                        DecimalStats.littleEndian(min, n),
-                        DecimalStats.littleEndian(max, n),
-                        rg.numRows
-                      )
-                    )
+                    yield Some(ColumnPartRange(bound(min), bound(max), rg.numRows))
                 }
             }
         }
@@ -1587,7 +1589,7 @@ class ParquetSource(
             .synchronized(localStats.getOrElseUpdate((column, stat), computed))
             .asInstanceOf[Option[A]]
         case Some(v) =>
-          shared(statPath, v, keepsFailures = true)
+          shared(statPath, v, keepsFailures = !isRemote)
 
   end cachedPerVersion
 
