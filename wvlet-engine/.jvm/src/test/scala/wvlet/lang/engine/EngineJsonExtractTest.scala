@@ -34,6 +34,29 @@ class EngineJsonExtractTest extends UniTest:
     if failures.nonEmpty then
       fail(failures.mkString("\n"))
 
+  test("should write numbers as DuckDB does") {
+    val doc =
+      """'{"a": 12345678.9, "b": 0.0001, "c": 1e16, "d": 0.00001, "e": 1e-7, "f": -1e300, "g": [10000000.0, {"h": 0.0005}], "i": 9007199254740993, "j": -0.0}'"""
+    check(
+      "abcdefgij".flatMap { k =>
+        Seq("json_extract", "json_extract_string").map(f => s"select ${f}(${doc}, '$$.${k}') as x")
+      }*
+    )
+    check(
+      s"select json_value(${doc}, '$$.a') as x",
+      """select to_json(concat(chr(31), chr(11))) as x"""
+    )
+  }
+
+  test("should take a document with an integer past 64 bits as valid JSON") {
+    check(
+      """select try_cast('{"id": 18446744073709551615}' as json)::varchar as x""",
+      """select try_cast('{"id": 18446744073709551615, "n": "\u00001234567890123456789"}' as json)::varchar as x""",
+      """select try_cast('{"id": 18446744073709551615, ' as json)::varchar as x""",
+      """select try_cast('{"id": 000000000000000000001}' as json)::varchar as x"""
+    )
+  }
+
   test("should return the value as compact JSON text") {
     check(
       """select json_extract('{"a": [1, 2, {"b": 3}]}', '$') as x""",
