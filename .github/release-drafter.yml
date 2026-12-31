@@ -49,13 +49,13 @@ autolabeler:
       - '*.md'
   - label: 'feature'
     title:
-      - '/(support|feature)/i'
+      - '/^feature/i'
   - label: 'bug'
     title:
-      - '/fix/i'
+      - '/^fix/i'
   - label: 'internal'
     title:
-      - '/internal/i'
+      - '/^internal/i'
   - label: 'deprecation'
     title:
       - '/deprecate/i'

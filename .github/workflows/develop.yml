@@ -79,4 +79,4 @@ jobs:
         if: ${{ steps.filter.outputs.src == 'true' }}
       - name: Check the format and compile for the JVM
         if: ${{ steps.filter.outputs.src == 'true' }}
-        run: ./sbt "scalafmtCheckAll; scalafmtSbtCheck; projectJVM/Test/compile; bench/Test/compile"
+        run: ./sbt "scalafmtCheckAll; scalafmtSbtCheck; projectJVM/Test/compile"

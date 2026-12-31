@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*.*.*'
+      - '!v*-*'
   workflow_dispatch:
     inputs:
       package:
@@ -88,7 +89,7 @@ jobs:
           pnpm version ${{ inputs.version }} --no-git-tag-version
 
       - name: Upgrade npm CLI for trusted publishing
-        run: npm install -g npm@latest
+        run: npm install -g npm@12.2.3
 
       - name: Publish to NPM
         working-directory: sdks/typescript
@@ -167,7 +168,7 @@ jobs:
           fi
 
       - name: Upgrade npm CLI for trusted publishing
-        run: npm install -g npm@latest
+        run: npm install -g npm@12.2.3
 
       - name: Publish to NPM
         working-directory: sdks/cli-node
@@ -221,7 +222,7 @@ jobs:
           pnpm version ${{ inputs.version }} --no-git-tag-version
 
       - name: Upgrade npm CLI for trusted publishing
-        run: npm install -g npm@latest
+        run: npm install -g npm@12.2.3
 
       - name: Publish to NPM
         working-directory: prismjs-wvlet
@@ -275,7 +276,7 @@ jobs:
           pnpm version ${{ inputs.version }} --no-git-tag-version
 
       - name: Upgrade npm CLI for trusted publishing
-        run: npm install -g npm@latest
+        run: npm install -g npm@12.2.3
 
       - name: Publish to NPM
         working-directory: highlightjs-wvlet
