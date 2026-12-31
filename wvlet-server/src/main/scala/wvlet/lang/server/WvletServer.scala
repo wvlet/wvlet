@@ -1531,7 +1531,8 @@ object WvletServer extends LogSupport:
                 JsonHttpApi.withErrorShape(
                   CrossSiteRequests.refuse(handler, resolvedConf.allowedHosts)
                 )
-              )
+              ),
+              () => session.build[JobStore].failure
             )
           ),
           resolvedConf.host,

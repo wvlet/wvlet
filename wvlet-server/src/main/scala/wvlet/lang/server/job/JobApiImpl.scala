@@ -85,7 +85,10 @@ class JobApiImpl(
       .filter(visibleTo(viewer))
       .map(job => shown(withReason(() => tasks.waitingReasons)(job)))
       // Others' jobs answer like missing ones, so their ids don't leak
-      .getOrElse(throw ServiceStatus.NOT_FOUND_U5.newException(s"Job not found: ${request.jobId}"))
+      .getOrElse {
+        store.checkRecording()
+        throw ServiceStatus.NOT_FOUND_U5.newException(s"Job not found: ${request.jobId}")
+      }
 
   private def withReason(taskReasons: () => Map[String, String])(job: JobInfo): JobInfo =
     // A stage of a running flow may wait too
