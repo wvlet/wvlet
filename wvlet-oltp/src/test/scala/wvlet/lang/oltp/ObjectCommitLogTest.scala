@@ -71,6 +71,18 @@ class ObjectCommitLogTest extends UniTest:
       b.close()
   }
 
+  test("should close a store with a checkpointed log on an interrupted thread") {
+    // The wait for the checkpoint thread is short, so one round may miss it
+    (1 to 20).foreach { _ =>
+      val log   = ObjectCommitLog.open(MemoryLogStorage(), content, checkpointInterval = 1)
+      val store = OltpStore(OltpConfig(), log, LsmStore.inMemory())
+      put(store, "a", "1")
+      Thread.currentThread().interrupt()
+      try store.close()
+      finally Thread.interrupted() shouldBe true
+    }
+  }
+
   test("should keep binary keys, values, and deletes as they are") {
     val storage = objectStorage()
     val rs      = (1L to 3L).map(record)

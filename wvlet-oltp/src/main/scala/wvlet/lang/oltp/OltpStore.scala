@@ -851,7 +851,7 @@ class OltpStore(
       uninterruptibly(compactor.awaitTermination(closeWaitMillis, TimeUnit.MILLISECONDS))
       uploader.shutdown()
       uninterruptibly(uploader.awaitTermination(closeWaitMillis, TimeUnit.MILLISECONDS))
-      log.close()
+      uninterruptibly(log.close())
       closeRunsIfUnused()
 
 end OltpStore

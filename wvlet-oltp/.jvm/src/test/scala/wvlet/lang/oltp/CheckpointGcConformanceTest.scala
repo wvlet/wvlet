@@ -52,7 +52,7 @@ class CheckpointGcConformanceTest extends UniTest:
       MemoryObjectStore(),
       ObjectUri("test", name.hashCode.toString)
     )
-    val leases   = CheckpointLeases(Long.MaxValue)
+    val leases   = scala.collection.mutable.Map.empty[String, Long]
     val reading  = scala.collection.mutable.Map.empty[String, Set[Long]]
     val steps    = arr(c("steps")).map(obj)
     val expected = arr(c("results")).map(obj)
@@ -85,7 +85,7 @@ class CheckpointGcConformanceTest extends UniTest:
           val (r, v) = pair("lease")
           check(reading.getOrElse(r.toString, Set.empty).forall(v <= _))
           if applied then
-            leases.renew(r.toString, v)
+            leases(r.toString) = v
         else if s.contains("attach") then
           val (r, v) = pair("attach")
           check(checkpoints.readOption(v).isDefined && leases.get(r.toString).exists(_ <= v))
@@ -96,16 +96,20 @@ class CheckpointGcConformanceTest extends UniTest:
           reading(r.toString) = reading.getOrElse(r.toString, Set.empty) - v
         else if s.contains("expire") then
           val r = num(s("expire")).toString
-          leases.expire(r)
+          leases.remove(r)
           reading.remove(r)
         else
           val (keep, bound) = pair("collect")
           val floor         = CheckpointCollector.floor(
             CheckpointCollector.newestKept(checkpoints.versions, keep.toInt),
             bound,
-            leases.floor
+            None
           )
-          checkpoints.collect(floor)
+          // The model lets a replica lease below an earlier floor, which `renew` refuses, so each
+          // collection gets a table of its own
+          val current = CheckpointLeases(Long.MaxValue)
+          leases.foreach((r, v) => current.renew(r, v))
+          checkpoints.collect(current.fixFloor(floor))
         end if
         s"${at}: ${checkpoints.versions}" shouldBe
           s"${at}: ${arr(e("checkpoints")).map(num).toIndexedSeq}"
