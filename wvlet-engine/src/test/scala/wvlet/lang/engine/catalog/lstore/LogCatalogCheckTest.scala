@@ -4,6 +4,7 @@ import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogBatchCodec
+import wvlet.lang.lstore.LogFileInfo
 import wvlet.lang.lstore.LogOperation
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogValue.*
@@ -304,6 +305,86 @@ class LogCatalogCheckTest extends UniTest:
     val all = (bytes ++ bytes.take(1200)) :+ 7.toByte
     out.toByteArray.toSeq shouldBe all.toSeq
     (sum.checksum, sum.size) shouldBe (LogFiles.checksum(all), all.length.toLong)
+  }
+
+  test("should report that the oldest batches of a log are lost") {
+    val storage = MemoryLogStorage()
+    val main    = LogCatalog.create(storage)
+    committed(main, CreateTable("t", Seq(ColumnDef("id", "long"))))
+    main.createBranch("b")
+    val b = main.onBranch("b")
+    for i <- 1 to 5 do
+      committed(b, RetireAll(t), AddFiles(t, 1, Seq(stored(storage, s"b${i}", 10, i, i))))
+    val later = System.currentTimeMillis() + 2 * LogStorage.GraceMillis
+    main.expire(Some(RetentionPolicy(0, 1)), later).logBatches > 0 shouldBe true
+    for i <- 1 to 3 do
+      committed(b, SetProperties(t, Map("a" -> i.toString)))
+      committed(main, SetProperties(t, Map("a" -> i.toString)))
+    main.compact()
+    b.compact()
+    LogCatalogCheck.run(storage).issues shouldBe Nil
+    // Only the log of b was truncated
+    storage.delete(LogStorage.logPath(1))
+    val lost = LogCatalogCheck.run(storage).issues.filter(_.kind == "log")
+    lost.map(_.path) shouldBe Seq(LogStorage.logPath(2))
+    lost.head.detail shouldContain "versions 1 to 1 are missing"
+  }
+
+  test("should pass a database whose versions expire while the check reads their files") {
+    var onRead: () => Unit = () => ()
+    val storage            =
+      new MemoryLogStorage:
+        override def info(path: String): Option[LogFileInfo] =
+          if path.startsWith("data/") then
+            val run = onRead
+            onRead = () => ()
+            run()
+          super.info(path)
+    val c = LogCatalog.create(storage)
+    committed(c, CreateTable("t", Seq(ColumnDef("id", "long"))))
+    for i <- 0 to 1 do
+      committed(c, RetireAll(t), AddFiles(t, 1, Seq(stored(storage, s"f${i}", 10, i, i))))
+    var deleted = 0L
+    onRead =
+      () =>
+        deleted =
+          c.expire(Some(RetentionPolicy(0, 1)), System.currentTimeMillis() + 1000).files.toLong
+    LogCatalogCheck.run(storage).issues shouldBe Nil
+    deleted shouldBe 1L
+    storage.delete("data/f1.parquet")
+    LogCatalogCheck.run(storage).issues.map(_.path) shouldBe Seq("data/f1.parquet")
+  }
+
+  test("should report a damaged branch or retention record, and check the rest") {
+    val (storage, c) = database()
+    c.createBranch("b")
+    storage.put("branches/b/branch.json", "{".getBytes("UTF-8"))
+    storage.delete("data/f0.parquet")
+    LogCatalogCheck.run(storage).issues.map(i => (i.kind, i.path)) shouldBe
+      Seq(("state", "branch b"), ("data_file", "data/f0.parquet"))
+
+    val (s2, c2) = database()
+    c2.expire(Some(RetentionPolicy(0, 1)), System.currentTimeMillis() + 1000)
+    s2.put(s2.list(RetentionRecord.folder).max, "{".getBytes("UTF-8"))
+    val f3 = s2.read("data/f3.parquet").get
+    s2.put("data/f3.parquet", f3.map(b => (b ^ 1).toByte))
+    LogCatalogCheck.run(s2).issues.map(i => (i.kind, i.path)) shouldBe
+      Seq(("state", RetentionRecord.folder), ("data_file", "data/f3.parquet"))
+  }
+
+  test("should report a root whose workspace changes differ from full replay") {
+    val storage       = MemoryLogStorage()
+    val c             = LogCatalog.create(storage)
+    def file(b: Byte) = LogWorkspaces.Upload("a.md", Array[Byte](b))
+    val w             = new LogWarehouse("memory", c)
+    w.createWorkspace("docs", Map.empty, ifNotExists = false)
+    w.putFiles("docs", Seq(file(1)))
+    w.putFiles("docs", Seq(file(2)))
+    val id      = w.workspaceIdAt("docs", w.catalog.head).get
+    val changes = w.catalog.relations.pathChanges
+    changes.upsert((id, "a.md"), 2L, w.catalog.head)
+    w.catalog.compact()
+    LogCatalogCheck.run(storage).issues.map(_.kind) shouldBe Seq("root")
   }
 
   test("should report a gap and a damaged record in the log") {

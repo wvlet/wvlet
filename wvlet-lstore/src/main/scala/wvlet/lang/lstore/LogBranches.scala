@@ -74,13 +74,20 @@ object LogBranches:
       paths: Seq[String],
       parallel: ParallelCalls = ParallelCalls.sequential
   ): Seq[LogBranch] =
-    val names =
-      paths
-        .filter(_.endsWith("/branch.json"))
-        .map(_.stripPrefix("branches/").stripSuffix("/branch.json"))
-        .filter(NamePattern.matches)
-        .toIndexedSeq
+    val names = namesOf(paths)
     parallel(names.size)(i => read(storage, names(i))).flatten
+
+  /** The name of every branch but `main`, without reading their `branch.json` files */
+  def names(storage: LogStorage): Seq[String] = namesOf(
+    storage.list("branches/", limit = Int.MaxValue)
+  )
+
+  private def namesOf(paths: Seq[String]): IndexedSeq[String] =
+    paths
+      .filter(_.endsWith("/branch.json"))
+      .map(_.stripPrefix("branches/").stripSuffix("/branch.json"))
+      .filter(NamePattern.matches)
+      .toIndexedSeq
 
   /**
     * Creates branch `name` from `parent` at `forkSeq`, which the caller checked is committed on the

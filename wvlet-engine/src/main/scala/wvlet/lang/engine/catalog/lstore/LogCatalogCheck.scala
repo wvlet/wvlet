@@ -20,6 +20,7 @@ import wvlet.lang.engine.expr.Encoding
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.lstore.LogBatchCodec
+import wvlet.lang.lstore.LogBranch
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogFileInfo
 import wvlet.lang.lstore.LogRootCodec
@@ -130,82 +131,118 @@ end CatalogCheck
   * an issue
   */
 object LogCatalogCheck:
+  // The data files that log records and partition sets name
+  private class SeenFiles:
+    // The last entry of each path
+    val byPath = mutable.LinkedHashMap.empty[String, DataFile]
+    // A file outside the database may be replaced and added again, with another entry
+    private val external = mutable.LinkedHashMap.empty[(String, Long, Option[Long]), DataFile]
+
+    def add(f: DataFile): Unit =
+      byPath(f.path) = f
+      if f.isExternal then
+        external(entryOf(f)) = f
+
+    def all: Iterator[DataFile] = byPath.valuesIterator.filterNot(_.isExternal) ++ external.values
+
+  private def entryOf(f: DataFile) = (f.path, f.bytes, f.checksum)
+
+  // What no retained version of any branch reads, so that expiry may have deleted it
+  private trait Expired:
+    def path(p: String): Boolean
+    def file(f: DataFile): Boolean
+
+  private def always(expired: Boolean): Expired =
+    new Expired:
+      def path(p: String)   = expired
+      def file(f: DataFile) = expired
+
   /** `location` is the database's folder, by which files outside it are read */
   def run(database: LogStorage, location: String = ""): CatalogCheck =
-    val issues   = Seq.newBuilder[CheckIssue]
-    val files    = mutable.LinkedHashMap.empty[String, DataFile]
-    val sets     = mutable.LinkedHashMap.empty[String, (PartitionSet, Int)]
-    val records  = mutable.HashSet.empty[String]
-    val branches =
-      LogBranches.Main +:
-        LogBranches
-          .list(database)
-          .map(_.name)
-          .filter { name =>
-            try
-              LogBranches.storage(database, name)
-              true
-            catch
-              case NonFatal(e) =>
-                issues +=
-                  CheckIssue("state", s"branch ${name}", s"can't be opened: ${e.getMessage}")
-                false
-          }
-
-    // A truncated log starts at its horizon, after a root
-    val truncated = branches.exists { name =>
-      try
-        LogTruncationMarks
-          .readAfter(LogBranches.storage(database, name), LogTruncationMarks.Empty)
-          .count > 0
-      catch
-        case NonFatal(_) =>
-          false
-    }
-    val (checked, replays) =
-      branches
-        .map { name =>
-          val storage = LogBranches.storage(database, name)
-          val horizon = horizonOf(database, name)
-          val first   = checkLog(storage, name, truncated, horizon, issues, files, sets, records)
-          checkBranch(database, storage, name, first, issues, files, sets)
-        }
-        .unzip
-    val retention = RetentionRecord.latest(database)
-    val expired   = expiredPaths(retention, replays)
+    val issues  = Seq.newBuilder[CheckIssue]
+    val files   = SeenFiles()
+    val sets    = mutable.LinkedHashMap.empty[String, (PartitionSet, Int)]
+    val records = mutable.HashSet.empty[String]
+    val infos   = LogBranches
+      .names(database)
+      .flatMap { name =>
+        try
+          val info = LogBranches.read(database, name)
+          LogBranches.storage(database, name)
+          info
+        catch
+          case NonFatal(e) =>
+            issues += CheckIssue("state", s"branch ${name}", s"can't be opened: ${e.getMessage}")
+            None
+      }
+    val branchesById       = infos.map(b => b.id -> b).toMap
+    val (checked, replays) = (LogBranches.Main +: infos.map(_.name))
+      .map { name =>
+        val storage = LogBranches.storage(database, name)
+        val first   = checkLog(database, storage, name, issues, files, sets, records)
+        checkBranch(database, storage, name, branchesById, first, issues, files, sets)
+      }
+      .unzip
+    // Each with whether expiry explains it
+    val found = Seq.newBuilder[(CheckIssue, Expired => Boolean)]
     sets
       .values
       .foreach { (s, version) =>
         database.read(s.path) match
-          case None if expired(s.path) =>
-          case None                    =>
-            issues += CheckIssue("partition_set", s.path, "is missing")
+          case None =>
+            found += CheckIssue("partition_set", s.path, "is missing") -> (_.path(s.path))
           case Some(bytes) if PartitionSets.checksum(bytes) != s.checksum =>
-            issues +=
+            found +=
               CheckIssue(
                 "partition_set",
                 s.path,
                 "fails the checksum of its pointer: it was truncated or replaced"
-              )
+              ) -> (_ => false)
           case Some(bytes) =>
             try
-              PartitionSets.decode(bytes, version).foreach((_, p) => files(p.file.path) = p.file)
+              PartitionSets.decode(bytes, version).foreach((_, p) => files.add(p.file))
             catch
               case NonFatal(e) =>
-                issues += CheckIssue("partition_set", s.path, s"can't be read: ${e.getMessage}")
+                found += CheckIssue("partition_set", s.path, s"can't be read: ${e.getMessage}") ->
+                  (_ => false)
       }
     files
-      .values
+      .all
       .foreach(f =>
-        checkDataFile(database, f, location)
-          .filterNot(i => (f.isExternal || i.detail == "is missing") && expired(f.path))
-          .foreach(issues += _)
+        checkDataFile(database, f, location).foreach(i =>
+          found += i -> (x => (f.isExternal || i.detail == "is missing") && x.file(f))
+        )
       )
-    checkWorkspaces(database, retention._2, replays, issues)
-    checkIndexes(database, files, issues)
-    CatalogCheck(checked, records.size, files.size, sets.size, issues.result())
+    // Read after the files, since an expiry pass records its floors before it deletes files
+    val retention =
+      try
+        Some(RetentionRecord.latest(database))
+      catch
+        case NonFatal(e) =>
+          issues +=
+            CheckIssue(
+              "state",
+              RetentionRecord.folder,
+              s"its latest record can't be read, so missing files aren't reported: ${e.getMessage}"
+            )
+          None
+    val results = found.result()
+    if results.nonEmpty then
+      val expired = retention.fold(always(true))(expiredBy(_, replays, branchesById))
+      issues ++= results.filterNot((_, isExplained) => isExplained(expired)).map(_._1).distinct
+    checkWorkspaces(database, retention.map(_._2), replays, branchesById, issues)
+    checkIndexes(database, files.byPath, issues)
+    CatalogCheck(checked, records.size, files.byPath.size, sets.size, issues.result())
 
   end run
+
+  // The floor of branch `c`: one without a recorded floor has its parent's
+  private def floorOf(
+      c: LogCatalog,
+      retention: RetentionRecord,
+      branchesById: Map[String, LogBranch]
+  ): BranchFloor =
+    c.branchInfo.fold(retention.floorOf(c.branchId))(retention.floorOf(_, branchesById))
 
   // Every index segment reads as it was written, and has the rows of its data file. A missing one is
   // no issue, nor is one of an unknown kind or another version
@@ -304,8 +341,9 @@ object LogCatalogCheck:
   // in it match the entry's size, CRC32, and SHA-256; every workspace mark can be read
   private def checkWorkspaces(
       database: LogStorage,
-      retention: RetentionRecord,
+      retention: Option[RetentionRecord],
       replays: Seq[Option[LogCatalog]],
+      branchesById: Map[String, LogBranch],
       issues: mutable.Builder[CheckIssue, Seq[CheckIssue]]
   ): Unit =
     val entries = mutable.LinkedHashMap.empty[String, mutable.Set[WorkspaceEntry]]
@@ -313,7 +351,8 @@ object LogCatalogCheck:
       .flatten
       .foreach { c =>
         try
-          val kept = WorkspaceGc.kept(c, retention.floorOf(c.branchId), c.head)
+          val floor = retention.fold(BranchFloor())(floorOf(c, _, branchesById))
+          val kept  = WorkspaceGc.kept(c, floor, c.head)
           c.relations
             .workspaceFiles
             .entries
@@ -331,7 +370,8 @@ object LogCatalogCheck:
       try
         database.read(path) match
           case None =>
-            issue("is missing")
+            if retention.isDefined then
+              issue("is missing")
           case Some(bytes) =>
             es.toSeq
               .sortBy(_.offset)
@@ -359,35 +399,48 @@ object LogCatalogCheck:
 
   end checkWorkspaces
 
-  // Whether a path is one expiry may have deleted: no retained version of any branch (replayed
-  // by checkBranch) reads it
-  private def expiredPaths(
+  // What the latest record's floors let go of every branch (replayed by checkBranch)
+  private def expiredBy(
       latest: (Long, RetentionRecord),
-      replays: Seq[Option[LogCatalog]]
-  ): String => Boolean =
+      replays: Seq[Option[LogCatalog]],
+      branchesById: Map[String, LogBranch]
+  ): Expired =
     val (records, retention) = latest
-    if records == 0 then
-      _ => false
-    else
-      val listed = replays.flatten.flatMap(_.branchInfo).map(b => b.id -> b).toMap
-      val kept   = replays.map { replay =>
-        try
-          replay.map { c =>
-            val sets  = PassPartitionSets(c.relations.setSource).leavingOut(ExpiredSets(c))
-            val floor =
-              c.branchInfo.fold(retention.floorOf(c.branchId))(retention.floorOf(_, listed))
-            CatalogExpiry.kept(c, floor, c.head, Some(sets))
+    val paths                = mutable.Set.empty[String]
+    val external             = mutable.Set.empty[(String, Long, Option[Long])]
+    // A branch that can't be replayed is reported by checkBranch, and may read any file
+    val known =
+      records > 0 &&
+        replays.forall {
+          _.exists { c =>
+            try
+              val sets = PassPartitionSets(c.relations.setSource).leavingOut(ExpiredSets(c))
+              CatalogExpiry.foreachKept(c, floorOf(c, retention, branchesById), c.head, Some(sets))(
+                paths += _,
+                f =>
+                  if f.isExternal then
+                    external += entryOf(f)
+                  else
+                    paths += f.path
+              )
+              true
+            catch
+              case NonFatal(_) =>
+                false
           }
-        catch
-          // A branch that can't be replayed is reported by checkBranch
-          case NonFatal(_) =>
-            None
-      }
-      if kept.exists(_.isEmpty) then
-        _ => false
-      else
-        val all = kept.flatten.flatten.toSet
-        path => !all.contains(path)
+        }
+    if !known then
+      always(false)
+    else
+      new Expired:
+        def path(p: String)   = !paths(p)
+        def file(f: DataFile) =
+          if f.isExternal then
+            !external(entryOf(f))
+          else
+            path(f.path)
+
+  end expiredBy
 
   /**
     * Why data file `f`'s bytes in `database` don't match its entry, if they don't. Reads the file
@@ -467,21 +520,22 @@ object LogCatalogCheck:
         0L
 
   // Reads every log record of the branch, collecting the files and partition sets they name; the
-  // first seq, or None when a record can't be read. A truncated log may start after seq 1, and
-  // that of a branch may keep batches of its parent before those it lost below `horizon`
+  // first seq, or None when a record can't be read. A truncated log has every batch from its
+  // horizon on, and may keep some before it, such as those of a branch's parent
   private def checkLog(
+      database: LogStorage,
       storage: LogStorage,
       branch: String,
-      truncated: Boolean,
-      horizon: Long,
       issues: mutable.Builder[CheckIssue, Seq[CheckIssue]],
-      files: mutable.Map[String, DataFile],
+      files: SeenFiles,
       sets: mutable.Map[String, (PartitionSet, Int)],
       records: mutable.Set[String]
   ): Option[Long] =
     val paths = listAll(storage, "log/")
-    var ok    = true
-    var first = paths
+    // Read after the listing, since a truncation marks its horizon before it deletes batches
+    var horizon = horizonOf(database, branch)
+    var ok      = true
+    var first   = paths
       .headOption
       .flatMap(p =>
         try
@@ -490,9 +544,15 @@ object LogCatalogCheck:
           case NonFatal(_) =>
             None
       )
-      .filter(_ => truncated)
       .getOrElse(1L)
     var prev = first - 1
+    if first > horizon.max(1L) then
+      issues +=
+        CheckIssue(
+          "log",
+          paths.head,
+          s"is the first of branch ${branch}: versions ${horizon.max(1L)} to ${prev} are missing"
+        )
     paths.foreach { path =>
       val seq =
         try
@@ -516,25 +576,33 @@ object LogCatalogCheck:
                   1} are missing"
             )
         prev = seq
+        def readBatch() =
+          val bytes = storage.read(path)
+          if bytes.isEmpty then
+            horizon = horizonOf(database, branch)
+            if seq >= horizon then
+              throw IllegalStateException("vanished while listed")
+            // A truncation deleted it since the listing
+            first = seq + 1
+          bytes.map(LogBatchCodec.decode)
         try
-          val batch = LogBatchCodec.decode(
-            storage.read(path).getOrElse(throw IllegalStateException("vanished while listed"))
-          )
-          // A branch lists its parent's records up to its fork: count each file once
-          records += batch.batchId
-          batch
-            .transactions
-            .flatMap(_.operations)
-            .foreach { op =>
-              CatalogCodec.decode(op) match
-                case AddFiles(_, _, fs) =>
-                  fs.foreach(f => files(f.path) = f)
-                case CatalogOp.AddDeletes(_, _, _, f) =>
-                  files(f.path) = f
-                case AttachPartitionSet(_, version, s) =>
-                  sets(s.path) = (s, version)
-                case _ =>
-            }
+          readBatch().foreach { batch =>
+            // A branch lists its parent's records up to its fork: count each file once
+            records += batch.batchId
+            batch
+              .transactions
+              .flatMap(_.operations)
+              .foreach { op =>
+                CatalogCodec.decode(op) match
+                  case AddFiles(_, _, fs) =>
+                    fs.foreach(files.add)
+                  case CatalogOp.AddDeletes(_, _, _, f) =>
+                    files.add(f)
+                  case AttachPartitionSet(_, version, s) =>
+                    sets(s.path) = (s, version)
+                  case _ =>
+              }
+          }
         catch
           case NonFatal(e) =>
             ok = false
@@ -551,9 +619,10 @@ object LogCatalogCheck:
       database: LogStorage,
       storage: LogStorage,
       branch: String,
+      branchesById: Map[String, LogBranch],
       first: Option[Long],
       issues: mutable.Builder[CheckIssue, Seq[CheckIssue]],
-      files: mutable.Map[String, DataFile],
+      files: SeenFiles,
       sets: mutable.Map[String, (PartitionSet, Int)]
   ): (BranchCheck, Option[LogCatalog]) =
     val rootSeqs = LogRootCodec.seqs(storage).sorted
@@ -603,7 +672,7 @@ object LogCatalogCheck:
             val from = c.root.filter(_ => start > 1).fold(0L)(_.seq)
             // Files that deleted batches named: every version the replay holds
             if start > 1 then
-              c.relations.foreachFile()((_, _, v) => files(v.row.file.path) = v.row.file)
+              c.relations.foreachFile()((_, _, v) => files.add(v.row.file))
               c.relations
                 .partitionSets
                 .entries
@@ -629,7 +698,19 @@ object LogCatalogCheck:
               .reverse
               .map { s =>
                 val found = Seq.newBuilder[CheckIssue]
-                if checkRoot(database, storage, branch, s, c, head, hash, !adopted, found) then
+                if checkRoot(
+                    database,
+                    storage,
+                    branch,
+                    branchesById,
+                    s,
+                    c,
+                    head,
+                    hash,
+                    !adopted,
+                    found
+                  )
+                then
                   adopted = true
                 s -> found.result()
               }
@@ -655,6 +736,7 @@ object LogCatalogCheck:
       database: LogStorage,
       storage: LogStorage,
       branch: String,
+      branchesById: Map[String, LogBranch],
       seq: Long,
       replay: LogCatalog,
       head: Long,
@@ -741,7 +823,7 @@ object LogCatalogCheck:
           val actual = stateHash(withRoot.at(seq), path, unread)
           val found  = unread.result()
           // Reads the floors after the failure, so a pass that ran meanwhile counts
-          if found.nonEmpty && !hasExpired(replay, seq) then
+          if found.nonEmpty && !hasExpired(replay, seq, branchesById) then
             issues ++= found
           if expected.isDefined && actual.isDefined && expected != actual then
             issue(s"gives reads at its version that differ from full replay")
@@ -754,10 +836,18 @@ object LogCatalogCheck:
               issue(s"gives reads at version ${head} that differ from full replay")
           def changes(v: CatalogView) = v.tables.map((id, _) => id -> v.change(id)).toSeq
           // Commits below the horizon may be pruned from a root
-          def commits(v: CatalogView) = v.commits.filter(_._2.seq >= r.horizon).toSeq
-          if commits(w) != commits(r) || changes(w) != changes(r) then
+          def commits(v: CatalogView)          = v.commits.filter(_._2.seq >= r.horizon).toSeq
+          def workspaceChanges(v: CatalogView) = v
+            .workspaces
+            .flatMap((id, _) =>
+              Iterator.single((id, "", v.change(id))) ++
+                v.pathChanges(id, "").map((p, s) => (id, p, s))
+            )
+          if commits(w) != commits(r) || changes(w) != changes(r) ||
+            !workspaceChanges(w).sameElements(workspaceChanges(r))
+          then
             issue(
-              s"gives commits or table changes at version ${until} that differ from full replay"
+              s"gives commits, table changes, or workspace changes at version ${until} that differ from full replay"
             )
           for
             e <- expected
@@ -778,11 +868,16 @@ object LogCatalogCheck:
 
   // Whether version `seq` of branch `c` is below the floor of the catalog or of some table, and no
   // snapshot retains it
-  private def hasExpired(c: LogCatalog, seq: Long): Boolean =
-    val floor = RetentionRecord.latest(c.database)._2.floorOf(c.branchId)
-    seq <
-      (floor.tables.values.toSeq :+ floor.floor).max &&
-      !c.latest.snapshots.exists((_, s) => s.seq == seq && s.table.isEmpty)
+  private def hasExpired(c: LogCatalog, seq: Long, branchesById: Map[String, LogBranch]): Boolean =
+    try
+      val floor = floorOf(c, RetentionRecord.latest(c.database)._2, branchesById)
+      seq <
+        (floor.tables.values.toSeq :+ floor.floor).max &&
+        !c.latest.snapshots.exists((_, s) => s.seq == seq && s.table.isEmpty)
+    catch
+      // A record that can't be read is reported on its own, and its floors are unknown
+      case NonFatal(_) =>
+        true
 
   /**
     * The schema rules `view` breaks: a table in a schema that doesn't exist, a table name taken

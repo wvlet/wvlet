@@ -612,17 +612,15 @@ object CatalogExpiry extends LogSupport:
 
   end floorOf
 
-  // The paths of every file and partition set `view` reads for table `id`
-  private def readAt(
-      view: CatalogView,
-      id: LogId,
-      setPaths: Map[LogId, String],
-      out: collection.mutable.Set[String]
+  // Every file and partition set that `view` reads for table `id`
+  private def foreachRead(view: CatalogView, id: LogId, setPaths: Map[LogId, String])(
+      onSet: String => Unit,
+      onFile: DataFile => Unit
   ): Unit =
     if view.table(id).isDefined then
-      view.files(id).foreach((_, p) => out += p.file.path)
-      view.deleteFiles(id).foreach((_, p) => out += p.file.path)
-      view.liveSets(id).foreach(p => setPaths.get(p).foreach(out += _))
+      view.files(id).foreach((_, p) => onFile(p.file))
+      view.deleteFiles(id).foreach((_, p) => onFile(p.file))
+      view.liveSets(id).foreach(p => setPaths.get(p).foreach(onSet))
 
   /**
     * Paths of the files and partition sets a retained version of branch `c` up to `head` reads,
@@ -634,13 +632,24 @@ object CatalogExpiry extends LogSupport:
       head: Long,
       source: Option[PartitionSetSource] = None
   ): Set[String] =
+    val out = Set.newBuilder[String]
+    foreachKept(c, floor, head, source)(out += _, out += _.path)
+    out.result()
+
+  /** Calls `onSet` with the path of each partition set of [[kept]], and `onFile` with each file */
+  def foreachKept(
+      c: LogCatalog,
+      floor: BranchFloor,
+      head: Long,
+      source: Option[PartitionSetSource] = None
+  )(onSet: String => Unit, onFile: DataFile => Unit): Unit =
     val relations = c.relations
     val sets      = source.getOrElse(relations.setSource)
     // Versions up to `head`, which are applied
     def viewAt(seq: Long) = CatalogView(relations, seq, sets)
-    val out               = collection.mutable.Set.empty[String]
     val setPaths          =
       relations.partitionSets.entries.map((k, vs) => k._2 -> vs.last.row.set.path).toMap
+    def readAt(view: CatalogView, id: LogId): Unit = foreachRead(view, id, setPaths)(onSet, onFile)
     relations
       .tables
       .entries
@@ -648,7 +657,7 @@ object CatalogExpiry extends LogSupport:
         val ft = floor.of(id).min(head)
         if versions.exists(_.removedSeq > ft) then
           // What a read at the floor sees, inherited files included
-          readAt(viewAt(ft), id, setPaths, out)
+          readAt(viewAt(ft), id)
           // What a read sees where the table becomes visible after the floor: a clone's files
           // inherited from its parent's past, and a restore's, which it re-adds without a file op
           versions
@@ -656,11 +665,11 @@ object CatalogExpiry extends LogSupport:
             .filter((v, prev) =>
               v.addedSeq > ft && v.addedSeq <= head && prev.forall(_.removedSeq < v.addedSeq)
             )
-            .foreach((v, _) => readAt(viewAt(v.addedSeq), id, setPaths, out))
+            .foreach((v, _) => readAt(viewAt(v.addedSeq), id))
           // Every file and partition set added after the floor
           relations.foreachFile(Some(id), after = ft, sets)((_, _, v) =>
             if v.addedSeq > ft then
-              out += v.row.file.path
+              onFile(v.row.file)
           )
           relations
             .partitionSets
@@ -669,8 +678,8 @@ object CatalogExpiry extends LogSupport:
             .foreach { (_, vs) =>
               vs.filter(_.addedSeq > ft)
                 .foreach { v =>
-                  out += v.row.set.path
-                  sets.rows(v.row, Nil).foreach((_, p) => out += p.file.path)
+                  onSet(v.row.set.path)
+                  sets.rows(v.row, Nil).foreach((_, p) => onFile(p.file))
                 }
             }
       }
@@ -681,13 +690,11 @@ object CatalogExpiry extends LogSupport:
         val view = viewAt(s.seq)
         s.table match
           case Some(id) =>
-            readAt(view, id, setPaths, out)
+            readAt(view, id)
           case None =>
-            view.tables.foreach((id, _) => readAt(view, id, setPaths, out))
+            view.tables.foreach((id, _) => readAt(view, id))
       }
-    out.toSet
-
-  end kept
+  end foreachKept
 
   // The paths among `paths` that storage holds, listing each folder once
   private[lstore] def present(storage: LogStorage, paths: Iterable[String]): Set[String] =
@@ -1061,7 +1068,7 @@ object CatalogExpiry extends LogSupport:
       val stored = present(branches.head.catalog.database, versions.flatMap(_._4))
       versions.foreach { (view, id, setPaths, needed) =>
         if needed.subsetOf(stored) then
-          readAt(view, id, setPaths, out)
+          foreachRead(view, id, setPaths)(out += _, out += _.path)
       }
     out.toSet
 
