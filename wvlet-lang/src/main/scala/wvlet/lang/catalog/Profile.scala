@@ -456,12 +456,45 @@ object Profile extends LogSupport:
           .map { entry =>
             // Only this profile's variables: another profile may need ones that aren't set here
             val expanded = expandEnvVarsInStrings(entry, configPath)
-            readingConfig(configPath, s"profile '${profile}' isn't valid") {
-              Weaver.of[Profile].fromJSONValue(expanded)
-            }.withHostedCatalogs().checkConnectorNames()
+            val read     =
+              readingConfig(configPath, s"profile '${profile}' isn't valid") {
+                Weaver.of[Profile].fromJSONValue(expanded)
+              }
+            // The name it was found by, also when the object has two
+            withoutNulls(read.withName(profile), configPath)
+              .withHostedCatalogs()
+              .checkConnectorNames()
           }
       case None =>
         None
+
+  /** A property with a null isn't set, like a field with one. A null in a list is a mistake */
+  private def withoutNulls(profile: Profile, configPath: String): Profile =
+    def fail(place: String) =
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"Invalid ${configPath}: ${place} of profile '${profile.name}' has a null")
+    def entriesOf(m: Map[?, ?], place: String): Map[String, Any] = m.collect {
+      case (k, v) if v != null =>
+        k.toString -> valueOf(v, s"${place}${k}")
+    }
+    def valueOf(value: Any, place: String): Any =
+      value match
+        case m: Map[?, ?] =>
+          entriesOf(m, s"${place}.")
+        case values: Seq[?] =>
+          if values.contains(null) then
+            fail(s"the list ${place}")
+          values.map(valueOf(_, place))
+        case v =>
+          v
+    if profile.connectors.contains(null) then
+      fail("the list of connectors")
+    profile.withConnectors(
+      profile
+        .connectors
+        .map(c => c.withProperties(entriesOf(c.properties, s"${c.name}.properties.")))
+    )
 
   private def defaultConfigDir: String = WvletHome.path
 
@@ -587,7 +620,8 @@ object Profile extends LogSupport:
     )
     JSONObject(Seq("name" -> profileName, "connectors" -> JSONArray(IndexedSeq(connector))))
 
-  private val shownLegacyKeys = Set("type", "host", "port", "user", "catalog", "schema", "default")
+  // A text in `port` or `default` is a mistake, maybe a value of the line beside it
+  private val shownLegacyKeys = Set("type", "host", "user", "catalog", "schema")
 
   // Any other field may hold a password. Variables such as ${TD_API_KEY} are shown as written
   private def hidingValues(v: JSONValue): JSONValue =

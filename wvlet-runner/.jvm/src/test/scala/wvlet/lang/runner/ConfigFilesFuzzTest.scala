@@ -19,6 +19,8 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WvletProject
 import wvlet.lang.test.JsonMutator
+import wvlet.uni.log.LogLevel
+import wvlet.uni.log.Logger
 import wvlet.uni.test.UniTest
 import wvlet.uni.test.check.Gen
 
@@ -41,13 +43,22 @@ class ConfigFilesFuzzTest extends UniTest:
 
   private val folder: Path = Files.createTempDirectory("config-fuzz")
 
+  // Its warnings of unknown keys, one or more per input, made a log of 500 MB
+  private val projectLogger = Logger("wvlet.lang.compiler.WvletProject")
+  private val logLevel      = projectLogger.getLogLevel
+
+  override def beforeAll: Unit = projectLogger.setLogLevel(LogLevel.ERROR)
+
   override def afterAll: Unit =
+    projectLogger.setLogLevel(logLevel)
     Files.list(folder).forEach(f => Files.delete(f))
     Files.delete(folder)
 
   private var read = 0
 
   private val Named = "\"(name|type|host|user|catalog|schema)\"\\s*:\\s*[^,}]*(?<!user:)hunter2".r
+  // An error names the environment variable that isn't set
+  private val Variable = "\\$\\{?\\w*hunter2".r
 
   // Files.writeString refuses half of a surrogate pair
   private def write(name: String, text: String): Unit = Files.write(
@@ -63,7 +74,7 @@ class ConfigFilesFuzzTest extends UniTest:
     catch
       case e: WvletLangException if !e.statusCode.isBug =>
         // An error may end up in a log. A change may also move the password to a name, which is shown
-        val hasSecretName = Named.findFirstIn(text).isDefined
+        val hasSecretName = List(Named, Variable).exists(_.findFirstIn(text).isDefined)
         if !hasSecretName then
           e.getMessage shouldNotContain "hunter2"
         if !names.exists(e.getMessage.contains) then

@@ -561,4 +561,90 @@ class ProfileTest extends UniTest:
     }
   }
 
+  test("should end a null in any place of a profile in a profile or an error") {
+    val fields = List(
+      "name"       -> "\"c\"",
+      "type"       -> "\"trino\"",
+      "host"       -> "\"h\"",
+      "port"       -> "1",
+      "user"       -> "\"u\"",
+      "password"   -> "\"p\"",
+      "useHttps"   -> "true",
+      "catalog"    -> "\"c\"",
+      "schema"     -> "\"s\"",
+      "default"    -> "true",
+      "properties" -> "{\"catalogs\": [\"a\"]}"
+    )
+    val connectors = fields.map { (nulled, _) =>
+      fields
+        .map((k, v) =>
+          s""""${k}": ${
+              if k == nulled then
+                "null"
+              else
+                v
+            }"""
+        )
+        .mkString("[{", ", ", "}]")
+    }
+    val more =
+      List("null", "[null]", """[{"name": "c", "type": "wvlet"}, null]""") ++
+        List("catalogs", "lstore", "schema").flatMap { k =>
+          List("wvlet", "oltp", "trino", "iceberg_rest").flatMap { t =>
+            List("null", "[null]").map(v =>
+              s"""[{"name": "c", "type": "${t}", "properties": {"${k}": ${v}}}]"""
+            )
+          }
+        }
+    val crashes = (connectors ++ more).flatMap { cs =>
+      withConfigDir("profiles.json", s"""{"profiles": [{"name": "p", "connectors": ${cs}}]}""") {
+        dir =>
+          try
+            val p = Profile.requireProfile("p", dir)
+            p.connectors
+              .foreach { c =>
+                c.dbType
+                c.connectionSchema
+                c.schemaFile
+                c.listedCatalogs
+                c.hostedCatalogs
+              }
+            p.servedCatalogs
+            p.checkServedCatalogs()
+            p.withEngineOverrides(Some("c"), Some("s")).checkConnectorNames()
+            p.withDefaultLStore("x")
+            None
+          catch
+            case e: WvletLangException =>
+              None
+            case e: Exception =>
+              Some(s"${cs}: ${e}")
+      }
+    }
+    crashes shouldBe Nil
+
+    def connector(json: String) = s"""{"profiles": [{"name": "p", "connectors": [${json}]}]}"""
+    withConfigDir(
+      "profiles.json",
+      connector("""{"name": "c", "type": "wvlet", "properties": {"lstore": null, "k": 1,
+          | "tables": {"t": null, "u": "u.csv", "n": {"x": null}}}}""".stripMargin)
+    ) { dir =>
+      Profile.requireProfile("p", dir).defaultEngine.properties shouldBe
+        Map("k" -> 1, "tables" -> Map("u" -> "u.csv", "n" -> Map.empty))
+    }
+    List(
+      "null" -> "the list of connectors of profile 'p' has a null",
+      """{"name": "c", "type": "trino", "properties": {"catalogs": ["a", null]}}""" ->
+        "the list c.properties.catalogs of profile 'p' has a null",
+      """{"name": "c", "type": "hive", "properties": {"session": {"a": [[1, null]]}}}""" ->
+        "the list c.properties.session.a of profile 'p' has a null"
+    ).foreach { (json, message) =>
+      withConfigDir("profiles.json", connector(json)) { dir =>
+        val e = intercept[WvletLangException](Profile.requireProfile("p", dir))
+        e.message shouldContain "profiles.json"
+        e.message shouldContain message
+      }
+    }
+  }
+
 end ProfileTest

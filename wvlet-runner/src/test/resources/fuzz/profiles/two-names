@@ -1,0 +1,1 @@
+{"profiles":[{"name":"p","connectors":[{"name":"lake","type":"iceberg_rest","host":"https://example.com/v1"},{"name":"lake","type":"iceberg_rest","host":"https://example.com/v1"}],"name":"table a"}]}
