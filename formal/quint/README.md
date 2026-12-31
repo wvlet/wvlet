@@ -166,3 +166,22 @@ The checkpoints, the archive, and the claims of an OLTP store on shared storage,
 Left out: pins, which Lean has, a claim whose answer is lost, and the leases of replicas (`Checkpoints.lean`).
 - The archive and truncation, runs on disk, checkpoints, and replicas.
 - Several keys, SI, and the memory limits of the resolvers, which only reject more.
+
+## `OltpSplitLog.qnt`
+
+A design, not code: [writes on several machines](../../plans/2026-12-31-oltp-writes-on-several-machines.md). One sequencer checks and numbers the commits, and the log is split into two key ranges. Up to three writers replace each other, and a replaced one goes on sending. Compare the spec with the code once there is some.
+
+- `safe`: a reader sees a commit in both ranges or in neither, also when it reads them from two writers (`seenWhole`), and so does anyone who reads a writer's log (`keptWhole`). What was visible or acknowledged is in every later writer's log (`visibleSurvives`, `committedSurvives`), and no update is lost (`noLostUpdate`).
+
+| Module | What may happen | Result |
+| --- | --- | --- |
+| `SplitTwoWriters` | a commit over both ranges, one in each range, and a failover | `safe` holds |
+| `SplitThreeWriters` | two failovers, with one commit over both ranges and one over a single range | `safe` holds |
+| `KeepsHalves` | a new writer keeps versions that miss a part | a reader sees half a commit |
+| `OpensWithOneRange` | a new writer opens once one range has the recovered log | a visible commit is gone, and a reader sees half of one |
+| `AnswersOutOfOrder` | a commit is acknowledged before those with lower versions are durable | an acknowledged commit is gone |
+| `ReadsNewestRows` | a read of a range returns its newest rows, not those at the read version | a reader sees half a commit |
+
+`Oltp/SplitLog.lean` proves which versions a new writer keeps, for any number of ranges. The log of a range is one step here where `OltpFailover.qnt` has three nodes: `Oltp/Epoch.lean` proves that a recovery finds all that a majority had.
+
+Left out: that every commit gets an answer, moving a key range, truncation, checkpoints, lost disks, and until when a replaced writer may answer reads (`Oltp/ReadLease.lean`).

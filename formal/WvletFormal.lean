@@ -117,6 +117,7 @@ import WvletFormal.Oltp.ReadLease
 import WvletFormal.Oltp.Replica
 import WvletFormal.Oltp.SharedCheckpoints
 import WvletFormal.Oltp.SharedLog
+import WvletFormal.Oltp.SplitLog
 import WvletFormal.Oltp.Compaction
 import WvletFormal.Oltp.Checkpoints
 import WvletFormal.Oltp.Mirror
