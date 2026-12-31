@@ -28,7 +28,6 @@ import wvlet.uni.http.HttpStatus
 import wvlet.uni.http.Request
 import wvlet.uni.http.Response
 import wvlet.uni.http.RxHttpHandler
-import wvlet.uni.log.LogSupport
 import wvlet.uni.rx.Rx
 import wvlet.uni.util.ULID
 import wvlet.uni.weaver.Weaver
@@ -40,7 +39,7 @@ import scala.util.control.NonFatal
   * Runs behind the server's authentication, which sets the caller's [[Principal]] on POST requests
   * only, so any other method is refused here before the request is read.
   */
-class StatementHandler(queryService: QueryService) extends RxHttpHandler with LogSupport:
+class StatementHandler(queryService: QueryService) extends RxHttpHandler:
   import StatementHandler.*
 
   private val requestCodec = Weaver.of[StatementRequest]
@@ -70,15 +69,23 @@ class StatementHandler(queryService: QueryService) extends RxHttpHandler with Lo
             route(request, principal)
           catch
             case e: WvletLangException =>
+              ErrorLog.ofServer(s"Native protocol error on ${shownPath(request)}", e)
               errorOf(e)
             case NonFatal(e) =>
-              val msg = UrlRedaction.redact(Option(e.getMessage).getOrElse(e.toString))
-              warn(s"Native protocol error on ${request.path}: ${msg}", e)
+              ErrorLog.ofServer(s"Native protocol error on ${shownPath(request)}", e)
               errorResponse(
                 HttpStatus.InternalServerError_500,
                 StatusCode.NON_RETRYABLE_INTERNAL_ERROR,
-                msg
+                ErrorLog.messageOf(e)
               )
+
+  /** The path without the slug, which lets others read the result */
+  private def shownPath(request: Request): String =
+    request.path.stripPrefix(P.BasePath).split("/").filter(_.nonEmpty).toList match
+      case id :: _ :: rest =>
+        (P.BasePath :: id :: "..." :: rest).mkString("/")
+      case _ =>
+        request.path
 
   private def route(request: Request, principal: Principal): Response =
     request.path.stripPrefix(P.BasePath).split("/").filter(_.nonEmpty).toList match
@@ -170,8 +177,11 @@ class StatementHandler(queryService: QueryService) extends RxHttpHandler with Lo
       case b: NativeResult.Answer.Batch if b.batchCount.contains(1) =>
         // The whole result goes out now; nothing is left to fetch or close
         result.drop()
-      case _: NativeResult.Answer.End | _: NativeResult.Answer.Failed =>
-        result.drop()
+      // Without rows, so it can stay for a client that lost this answer and submits again
+      case a: NativeResult.Answer.End =>
+        result.drop(a)
+      case a: NativeResult.Answer.Failed =>
+        result.drop(a)
       case _ =>
         ()
     // The slug goes to the submitter only: every later path needs it

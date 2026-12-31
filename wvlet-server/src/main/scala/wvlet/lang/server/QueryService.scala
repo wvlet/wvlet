@@ -855,7 +855,11 @@ class QueryService(
       .flatMap(_.native)
       // A client of the native protocol also cancels to say that it has read enough
       .filter(!_.isDetached || canceled.status == QueryStatus.CANCELED)
-      .foreach(_.drop(Some(StatusCode.QUERY_CANCELLED -> s"Query ${queryId} was cancelled")))
+      .foreach(
+        _.drop(
+          NativeResult.Answer.Failed(StatusCode.QUERY_CANCELLED, s"Query ${queryId} was cancelled")
+        )
+      )
     dropped match
       case Some(s) =>
         // Never dispatched, so no worker reports its completion

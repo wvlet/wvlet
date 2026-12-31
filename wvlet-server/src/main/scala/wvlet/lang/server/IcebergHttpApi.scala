@@ -34,7 +34,6 @@ import wvlet.uni.http.Request
 import wvlet.uni.http.Response
 import wvlet.uni.http.RxHttpHandler
 import wvlet.uni.json.JSON.*
-import wvlet.uni.log.LogSupport
 import wvlet.uni.rx.Rx
 
 import java.net.URLDecoder
@@ -53,8 +52,7 @@ class IcebergHttpApi(
     s3: S3Settings,
     access: AccessControl,
     audit: AccessAudit
-) extends RxHttpHandler
-    with LogSupport:
+) extends RxHttpHandler:
   import IcebergHttpApi.*
 
   // Clients that load a changed table at once wait for one new export of it
@@ -77,9 +75,10 @@ class IcebergHttpApi(
           case e: Refusal =>
             e.response
           case e: WvletLangException =>
+            ErrorLog.ofServer(s"Iceberg API error on ${request.path}", e)
             errorOf(e)
           case NonFatal(e) =>
-            warn(s"Iceberg API error on ${request.path}: ${UrlRedaction.redact(e.toString)}", e)
+            ErrorLog.ofServer(s"Iceberg API error on ${request.path}", e)
             errorResponse(
               HttpStatus.InternalServerError_500,
               "InternalServerError",

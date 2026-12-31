@@ -14,7 +14,9 @@
 package wvlet.lang.server
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.WvletLangException
+import wvlet.uni.http.Response
 import wvlet.uni.http.ServiceException
 import wvlet.uni.http.ServiceStatus
 
@@ -47,5 +49,14 @@ object RpcStatus:
             ServiceStatus.fromHttpStatus(JsonHttpApi.httpStatusOf(code))
       case _ =>
         ServiceStatus.INTERNAL_ERROR_I0
+
+  /** The answer of an RPC method that ended with `e` */
+  def responseOf(e: Throwable): Response =
+    e match
+      case s: ServiceException =>
+        // Its getMessage starts with the status
+        s.copy(message = UrlRedaction.redact(s.message)).toResponse
+      case _ =>
+        of(e).newException(ErrorLog.messageOf(e), e).toResponse
 
 end RpcStatus

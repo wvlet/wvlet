@@ -43,6 +43,7 @@ import wvlet.lang.runner.StageSlots
 import wvlet.lang.runner.ThreadManager
 import wvlet.lang.runner.activity.CommandRunner
 import wvlet.lang.runner.activity.TaskQueue
+import wvlet.lang.server.ErrorLog
 import wvlet.uni.http.ServiceStatus
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ULID
@@ -369,7 +370,7 @@ class FlowJobs(
               throw e
             // Fatal errors too, or the job would look as if it still ran
             case e: Throwable =>
-              warn(s"Run ${runId} of flow '${flowOf(job.spec)}' failed: ${messageOf(e)}")
+              warn(s"Run ${runId} of flow '${flowOf(job.spec)}' failed: ${ErrorLog.messageOf(e)}")
               failureOf(e)
         run.isEnding = true
         store.write(Seq(finish(job, end)))
@@ -408,10 +409,6 @@ object FlowJobs extends LogSupport:
       error: Option[String] = None
   )
 
-  private def messageOf(e: Throwable): String = UrlRedaction.redact(
-    Option(e.getMessage).getOrElse(e.toString)
-  )
-
   private def failureOf(e: Throwable): End =
     val code =
       e match
@@ -419,7 +416,7 @@ object FlowJobs extends LogSupport:
           w.statusCode
         case _ =>
           StatusCode.NON_RETRYABLE_INTERNAL_ERROR
-    End(JobState.FAILED, Some(code.name), Some(messageOf(e)))
+    End(JobState.FAILED, Some(code.name), Some(ErrorLog.messageOf(e)))
 
   private def endOf(record: Option[FlowRunRecord]): End =
     record match

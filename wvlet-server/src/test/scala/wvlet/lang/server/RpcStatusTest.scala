@@ -15,7 +15,10 @@ package wvlet.lang.server
 
 import wvlet.lang.api.StatusCode
 import wvlet.uni.http.HttpStatus
+import wvlet.uni.http.ServiceStatus
 import wvlet.uni.test.UniTest
+
+import java.nio.file.Files
 
 class RpcStatusTest extends UniTest:
   private def statusOf(code: StatusCode): Int = RpcStatus.of(code.newException("x")).httpStatus.code
@@ -45,6 +48,43 @@ class RpcStatusTest extends UniTest:
       }
     statusOf(StatusCode.RESOURCE_EXHAUSTED) shouldBe HttpStatus.TooManyRequests_429.code
     RpcStatus.of(IllegalStateException("x")).httpStatus.code shouldBe 500
+  }
+
+  test("should answer an error without the secrets of URLs, whatever its type") {
+    val message = "Could not read https://user:hunter2@host/a?sig=abcdef"
+    Seq(
+      IllegalStateException(message)                            -> 500,
+      StatusCode.INVALID_ARGUMENT.newException(message)         -> 400,
+      ServiceStatus.PERMISSION_DENIED_U14.newException(message) -> 403
+    ).foreach { (e, status) =>
+      val r = RpcStatus.responseOf(e)
+      r.statusCode shouldBe status
+      val text = r.contentAsString.get
+      text shouldContain "Could not read"
+      text shouldNotContain "hunter2"
+      text shouldNotContain "abcdef"
+    }
+    // Without the status that getMessage starts with
+    RpcStatus
+      .responseOf(ServiceStatus.NOT_FOUND_U5.newException("no run x"))
+      .contentAsString
+      .get shouldContain "\"no run x\""
+    RpcStatus.responseOf(NullPointerException()).contentAsString.get shouldContain
+      "NullPointerException"
+  }
+
+  test("should log the errors of the server, but not those of a caller") {
+    val log =
+      CapturedLog.of(Files.createTempFile("wvlet-errors", ".log")) {
+        ErrorLog.ofServer("on /a", StatusCode.INVALID_ARGUMENT.newException("wrong name"))
+        ErrorLog.ofServer("on /b", StatusCode.UNEXPECTED_STATE.newException("no session"))
+        ErrorLog.ofServer("on /c", IllegalStateException("https://user:hunter2@host/"))
+      }
+    log shouldNotContain "wrong name"
+    log shouldContain "on /b"
+    log shouldContain "no session"
+    log shouldContain "on /c"
+    log shouldNotContain "hunter2"
   }
 
 end RpcStatusTest

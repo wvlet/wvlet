@@ -217,6 +217,23 @@ class StatementHandlerTest extends UniTest:
     idAndSlug(first) shouldBe idAndSlug(second)
   }
 
+  test("should repeat the outcome of a statement without rows for a retried request id") {
+    def twice(query: String, id: String): Seq[Response] =
+      val body = requestCodec.toJson(
+        StatementRequest(query, requestId = Some(id), waitMillis = Some(30000L))
+      )
+      Seq.fill(2)(post(P.BasePath, body))
+    val saved = twice("from [[1]] as t(a) save to saved_twice", "01JF0000000000000000000001")
+    saved.map(_.statusCode) shouldBe Seq(204, 204)
+    saved.map(_.header(P.RowCountHeader)).distinct.size shouldBe 1
+    val failed = twice("from table_that_does_not_exist", "01JF0000000000000000000002")
+    failed.map(_.statusCode) shouldBe Seq(400, 400)
+    failed.map(_.contentAsString).distinct.size shouldBe 1
+    // Reading again is safe with a new id, so no rows are kept
+    twice("from [[1]] as t(a)", "01JF0000000000000000000003").map(_.statusCode) shouldBe
+      Seq(200, 410)
+  }
+
   test("should drop a result no one fetched within the idle timeout") {
     val service = newService(
       ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true),
