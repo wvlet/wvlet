@@ -219,19 +219,37 @@ object SourceTableStaging extends LogSupport:
   ): String =
     val literal = engine.dbType.stringLiteral
     val file    = s"${literal(filePath)}, format = 'newline_delimited'"
-    val guessed =
-      engine.runQuery(s"describe select * from read_json(${file})") { rs =>
+    def guess(options: String): List[(String, String)] =
+      engine.runQuery(s"describe select * from read_json(${file}${options})") { rs =>
         val columns = List.newBuilder[(String, String)]
         while rs.next() do
           columns += rs.getString("column_name") -> rs.getString("column_type")
         columns.result()
       }
+    // Reading with `columns` takes only ISO dates, so text like 01-02-2024 must stay text. With
+    // these formats, DuckDB doesn't find times with a zone, which can be read
+    val isoTypes =
+      guess(", dateformat = '%Y-%m-%d', timestampformat = '%Y-%m-%d %H:%M:%S.%f'").toMap
+    val guessed = guess("").map { (n, t) =>
+      n -> (
+        if t.contains("WITH TIME ZONE") then
+          t
+        else
+          isoTypes.getOrElse(n, t)
+      )
+    }
     // The keys of the rows, as another name reads as NULL
     val declared = schemaFields.map { f =>
       val name  = f.name.name
       val found = guessed.find(_._1 == name).orElse(guessed.find(_._1.equalsIgnoreCase(name)))
-      val tpe   = duckdbTypeOf(f.dataType).orElse(found.map(_._2).filter(_ != "\"NULL\""))
-      found.fold(name)(_._1) -> tpe.getOrElse("VARCHAR")
+      val tpe   =
+        (duckdbTypeOf(f.dataType), found.map(_._2)) match
+          // DuckDB's HUGEINT is a long in Wvlet, too
+          case (Some("BIGINT"), Some("HUGEINT" | "UBIGINT" | "DOUBLE")) =>
+            "HUGEINT"
+          case (declared, guess) =>
+            declared.orElse(guess.filter(_ != "\"NULL\"")).getOrElse("VARCHAR")
+      found.fold(name)(_._1) -> tpe
     }
     val others  = guessed.filterNot((n, _) => declared.exists(_._1 == n))
     val columns = (declared ++ others).map((n, t) => s"${literal(n)}: ${literal(t)}")
