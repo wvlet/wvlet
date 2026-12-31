@@ -93,11 +93,11 @@ object PrintedSql:
                     if columns.isResolved && columns.fields.nonEmpty &&
                       !columns.fields.exists(_.name.name.equalsIgnoreCase(id.leafName)) =>
                   items.collect {
-                    case item @ SingleColumn(_, e, _)
+                    case item: SingleColumn
                         if SqlGenerator.outputName(item).exists(_.equalsIgnoreCase(id.leafName)) =>
-                      e
+                      item
                   } match
-                    case List(e) =>
+                    case List(item @ SingleColumn(_, e, _)) if !SqlGenerator.passesThrough(item) =>
                       k.copy(child = e)
                     case _ =>
                       k

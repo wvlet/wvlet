@@ -818,7 +818,7 @@ object SqlGenerator:
   private def isInList(before: String, after: String): Boolean =
     before.matches("(?is).*\\bin\\s*\\(\\s*") && after.stripLeading.startsWith(")")
 
-  private def passesThrough(item: Attribute): Boolean =
+  private[lang] def passesThrough(item: Attribute): Boolean =
     item match
       case _: AllColumns | _: ResolvedAttribute | _: UnresolvedAttribute | _: AttributeRef =>
         true
