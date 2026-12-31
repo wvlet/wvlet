@@ -1,0 +1,3 @@
+select a from t as
+1anti join(--c
+u)using(a)
