@@ -261,7 +261,7 @@ class WorkspaceRebaseTest extends UniTest:
     files("dev2") shouldBe Map("a.md" -> lines.replace("1\n", "eins\n"), "b.md" -> "b")
   }
 
-  test("should replay a commit that shares its version with a merge that is skipped") {
+  test("should replay a commit that shares its version with a merge that the target has") {
     fresh()
     put("main", "a.md" -> lines.replace("1\n", "one\n"))
     val main                          = on("main").catalog
