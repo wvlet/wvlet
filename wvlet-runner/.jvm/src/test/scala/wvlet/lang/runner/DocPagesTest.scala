@@ -108,7 +108,7 @@ class DocPagesTest extends UniTest:
             .runStatement(QueryRequest(query = code, querySelection = QuerySelection.All))(using
               QueryProgressMonitor.noOp
             )
-        r.getAllErrors.headOption.map(_.getMessage).toLeft(r)
+        r.getAllErrors.headOption.map(_.getMessage).orElse(failedStage(r)).toLeft(r)
       catch
         case NonFatal(e) =>
           Left(s"${e}")
@@ -162,6 +162,20 @@ class DocPagesTest extends UniTest:
       UdfPolicy.resetProcessPolicyForTest()
 
   end failuresOf
+
+  /** `run flow` returns a row for each stage, and a failed stage is no error of the query */
+  private def failedStage(result: QueryResult): Option[String] =
+    result match
+      case PlanResult(_, r) =>
+        failedStage(r)
+      case QueryResultList(list) =>
+        list.flatMap(failedStage).headOption
+      case t: TableRows =>
+        t.rows
+          .find(row => row.contains("stage") && row.get("state").contains("failed"))
+          .map(row => s"Stage ${row("stage")} failed: ${row.getOrElse("error", "")}")
+      case _ =>
+        None
 
   /** Compares a listing of the page with the result. One with times has other rows in each run */
   private def difference(listing: String, result: QueryResult): Option[String] =
