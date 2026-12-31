@@ -115,14 +115,7 @@ case class OltpTable(
       encodeKey(keyIndexes.map(row(_)))
 
   /** A row's values in column order, from its primary key and its stored value */
-  private[oltp] def decodeRow(pk: Bytes, row: Bytes): Array[Any] =
-    try
-      decodeRowFields(pk, row)
-    catch
-      case _: IndexOutOfBoundsException =>
-        throw TableError(SqlState.InternalError, s"A stored row of ${name} is damaged")
-
-  private def decodeRowFields(pk: Bytes, row: Bytes): Array[Any] =
+  private[oltp] def decodeRow(pk: Bytes, row: Bytes): Array[Any] = decoding {
     val out = new Array[Any](columns.size)
     if keyIndexes.size == 1 then
       out(keyIndexes(0)) = TableCodec.decodeKey(keyTypes(0), pk)
@@ -134,11 +127,23 @@ case class OltpTable(
         k += 1
     TableCodec.decodeValues(row, columns, isKey, out)
     out
+  }
 
-  private def decodeColumn(row: Bytes, i: Int): Any =
+  private def decodeColumn(row: Bytes, i: Int): Any = decoding {
     val out = new Array[Any](columns.size)
     TableCodec.decodeValues(row, columns, isKey, out)
     out(i)
+  }
+
+  private def decoding[A](body: => A): A =
+    try
+      body
+    catch
+      case _: IndexOutOfBoundsException =>
+        throw TableError(
+          SqlState.InternalError,
+          s"A stored row of ${name} is damaged, or was written with other columns"
+        )
 
   /**
     * The store keys [from, until) of the rows whose first key columns equal `prefix` and whose next

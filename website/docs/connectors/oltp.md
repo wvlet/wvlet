@@ -80,7 +80,7 @@ You can add tables and add or remove indexes at any time. When Wvlet next opens 
 
 Only these column changes are safe for a table that has rows:
 
-- Rename a column
+- Rename a column, to a name that no column of the table had before the change
 - Remove the last column
 - Change an `int` column to `bigint`
 
