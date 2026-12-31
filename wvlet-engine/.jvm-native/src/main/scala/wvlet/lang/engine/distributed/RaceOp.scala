@@ -41,8 +41,16 @@ import java.util.concurrent.atomic.AtomicReference
   *
   * A side that fails leaves the other to finish; the query fails only when both do. Cancelling the
   * enclosing query cancels both. Both sides read the whole result before the first batch returns
+  *
+  * @param newThread
+  *   makes the cluster side's thread
   */
-class RaceOp(local: Operator, val remote: ClusterOp) extends WritingOperator with LogSupport:
+class RaceOp(
+    local: Operator,
+    val remote: ClusterOp,
+    newThread: Runnable => Thread = Thread(_, "wvlet-race-cluster")
+) extends WritingOperator
+    with LogSupport:
   def schema: Schema = local.schema
 
   override def name: String = "Race"
@@ -86,9 +94,14 @@ class RaceOp(local: Operator, val remote: ClusterOp) extends WritingOperator wit
         try
           Some(
             QueryToken.asQuery { token =>
-              thread = Thread(() => runCluster(cancel, cluster, token), "wvlet-race-cluster")
-              thread.setDaemon(true)
-              thread.start()
+              try
+                thread = newThread(() => runCluster(cancel, cluster, token))
+                thread.setDaemon(true)
+                thread.start()
+              catch
+                case e: Throwable =>
+                  debug(s"The cluster side of a race didn't start: ${e}")
+                  cluster.completeExceptionally(e)
               try
                 val r = local.drain()
                 if won.compareAndSet(null, ExecutionMode.Local) then
