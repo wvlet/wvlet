@@ -24,6 +24,7 @@ import wvlet.lang.compiler.SourceLocator
 import wvlet.lang.compiler.parser.SqlParser
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.expr.*
+import wvlet.lang.engine.runtime.FoldConstants
 import wvlet.lang.engine.udf.*
 import wvlet.lang.engine.vector.*
 import wvlet.lang.ext.NativeFunction
@@ -35,6 +36,7 @@ import wvlet.lang.model.plan.Relation
 
 import java.math.BigDecimal as JBigDecimal
 import scala.collection.mutable
+import scala.util.control.NonFatal
 
 /**
   * Columns visible to an expression. Column indexes resolve to `offset + i`; when a name is not
@@ -882,7 +884,7 @@ class Binder(
     try
       e.dataType == DataType.FloatType || e.dataType == DataType.RealType
     catch
-      case scala.util.control.NonFatal(_) =>
+      case NonFatal(_) =>
         false
 
   /** `v`, the value of `e`, rounded to 32 bits when `e` is FLOAT, as DuckDB computes FLOAT */
@@ -924,7 +926,7 @@ class Binder(
         try
           Const(r.f(Array(x)), PType.Float64)
         catch
-          case scala.util.control.NonFatal(_) =>
+          case NonFatal(_) =>
             r
       case _ =>
         r
@@ -1276,7 +1278,7 @@ class Binder(
     try
       levels(e.dataType, shape)
     catch
-      case scala.util.control.NonFatal(_) =>
+      case NonFatal(_) =>
         false
 
   /**
@@ -1387,7 +1389,7 @@ class Binder(
         try
           variant(e.dataType)
         catch
-          case scala.util.control.NonFatal(_) =>
+          case NonFatal(_) =>
             false
 
   /** The unsigned type (UTINYINT to UHUGEINT) of `e`, which DuckDB's arithmetic keeps */
@@ -1832,7 +1834,8 @@ class Binder(
         Const(u.cast(g.value.unquotedValue, PType.Str, tryCast = false), u.ptype)
       case None =>
         val t = PType.fromDataType(g.literalType)
-        Const(ValueOps.cast(g.value.unquotedValue, PType.Str, t), t)
+        val v = g.value.unquotedValue
+        castConst(v, PType.Str, t).getOrElse(CastExpr(Const(v, PType.Str), t))
 
   private def bindPlainCast(c: Cast): VExpr =
     val child = bind(c.expr)
@@ -1902,14 +1905,17 @@ class Binder(
                 f
           case _ =>
             f
-      // A constant that doesn't fit a DECIMAL fails only when a row evaluates the cast
-      case Const(v, from) if !c.tryCast && fitsCast(v, from, t) =>
-        Const(ValueOps.cast(v, from, t), t)
       case _ =>
-        if child.ptype == t then
-          child
-        else
-          CastExpr(child, t, c.tryCast, checked = mayNarrow(child.ptype, t))
+        def cast =
+          if child.ptype == t then
+            child
+          else
+            CastExpr(child, t, c.tryCast, checked = mayNarrow(child.ptype, t))
+        child match
+          case Const(v, from) if !c.tryCast =>
+            castConst(v, from, t).getOrElse(cast)
+          case _ =>
+            cast
     end match
 
   end bindPlainCast
@@ -2419,21 +2425,20 @@ class Binder(
       case _ =>
         false
 
-  /** Whether an explicit cast of the constant `v` fits `t`: within a DECIMAL's precision */
-  private def fitsCast(v: Any, from: PType, t: PType): Boolean =
-    t match
-      case d: PType.Decimal if v != null =>
-        try
-          ValueOps.cast(v, from, t) match
-            case x: java.math.BigDecimal =>
-              !Kernels.decimalOutOfRange(x, d)
-            case _ =>
-              true
-        catch
-          case scala.util.control.NonFatal(_) =>
-            true
-      case _ =>
-        true
+  /**
+    * The value of an explicit cast of a constant, or None when the cast fails: it fails only when a
+    * row evaluates it
+    */
+  private def castConst(v: Any, from: PType, t: PType): Option[Const] =
+    try
+      (ValueOps.cast(v, from, t), t) match
+        case (x: java.math.BigDecimal, d: PType.Decimal) if Kernels.decimalOutOfRange(x, d) =>
+          None
+        case (x, _) =>
+          Some(Const(x, t))
+    catch
+      case NonFatal(_) =>
+        None
 
   private def decimalOf(t: PType): PType.Decimal =
     t match
@@ -2917,9 +2922,7 @@ class Binder(
             if args.nonEmpty && args.forall(_.isConstant) && x.isInstanceOf[RowFn] &&
               !ScalarFunctions.volatileFunctions.contains(name)
             then
-              // Fold constant calls
-              val v = x.eval(Batch.ofRows(1))
-              Const(v.get(0), x.ptype)
+              FoldConstants.evaluated(x).getOrElse(x)
             else
               x
           case None =>

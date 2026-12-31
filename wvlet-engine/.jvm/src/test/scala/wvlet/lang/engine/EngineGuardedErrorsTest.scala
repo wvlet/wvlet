@@ -71,6 +71,24 @@ class EngineGuardedErrorsTest extends UniTest:
     )
   }
 
+  test("a constant that fails does so only when a row reaches it") {
+    val bad = Seq(
+      "cast('abc' as int)",
+      "cast('2024-13-01' as date)",
+      "cast('x' as double)",
+      "date '2024-13-01'",
+      "timestamp '2024-01-01 25:00:00'"
+    )
+    check(bad.map(b => s"select case when i >= 5 then ${b} end as x from range(2) t(i)")*)
+    check(bad.map(b => s"select ${b} as x from range(0) t(i)")*)
+    for b <- bad do
+      val q      = s"select ${b} as x from range(2) t(i)"
+      val (d, e) = runner.results(
+        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
+      )
+      (q, d.startsWith("error:"), e.startsWith("error:")) shouldBe (q, true, true)
+  }
+
   test("COALESCE and if() evaluate an argument only where it is needed") {
     check(
       s"select coalesce(b, a + ${big}) as x from ${t}",
