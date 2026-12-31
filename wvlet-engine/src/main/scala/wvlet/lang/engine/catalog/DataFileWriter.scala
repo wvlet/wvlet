@@ -20,7 +20,13 @@ import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
+import wvlet.uni.io.CopyOptions
+import wvlet.uni.io.FileHandle
+import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IO
+import wvlet.uni.io.IOPath
+import wvlet.uni.io.OpenOptions
+import wvlet.uni.json.JSON
 import wvlet.uni.log.LogSupport
 import wvlet.uni.cloud.parquet.ColumnBatch
 import wvlet.uni.cloud.parquet.ColumnVector
@@ -36,9 +42,11 @@ import wvlet.uni.cloud.parquet.format.CompressionCodec
 import wvlet.uni.cloud.parquet.format.LogicalType
 import wvlet.uni.cloud.parquet.format.PhysicalType
 import wvlet.uni.cloud.parquet.format.TimeUnit
+import wvlet.uni.util.ULID
 
 import java.math.BigDecimal as JBigDecimal
 import java.nio.charset.StandardCharsets
+import scala.util.control.NonFatal
 
 /** The file formats the engine writes */
 enum DataFileFormat:
@@ -179,7 +187,9 @@ object DataFileWriter extends LogSupport:
     parentOf(path).foreach(IO.createDirectoryIfNotExists)
     format match
       case DataFileFormat.Parquet =>
-        writeParquet(Parquet.newBatchWriter(path, _, _), schema, batches, opts)
+        replacing(path) { p =>
+          writeParquet(Parquet.newBatchWriter(p, _, _), schema, batches, opts)
+        }
       case DataFileFormat.Iceberg =>
         val all =
           batches match
@@ -189,48 +199,95 @@ object DataFileWriter extends LogSupport:
               other.iterator.toIndexedSeq
         IcebergWriter.create(path, schema, all, opts, reads)
       case text =>
-        IO.writeString(path, "")
-        textChunks(text, schema, batches, opts, withHeader = true).foreach(IO.appendString(path, _))
+        // Checks the options before it writes
+        val chunks = textChunks(text, schema, batches, opts, withHeader = true)
+        replacing(path) { p =>
+          IO.writeString(p, "")
+          chunks.foreach(IO.appendString(p, _))
+        }
 
   end writeLocal
+
+  // Runs `write` on a new file next to `path`, which takes its place once it is complete, so that a
+  // failed write leaves the old file as it is
+  private def replacing(path: String)(write: String => Unit): Unit =
+    // Replacing a link itself would leave the file that it points to as it was
+    FileVersion.withoutLinks(IOPath.parse(path)) match
+      case Some(target)
+          if !path.startsWith("/dev/") &&
+            (FileSystem.isFile(target) || !FileSystem.exists(target)) =>
+        val name = s".${target.fileName}.tmp-${ULID.newULIDString}"
+        val tmp  = target.parent.fold(IOPath.parse(name))(_.resolve(name))
+        try
+          write(tmp.path)
+          if FileSystem.isBrowser then
+            FileSystem.copy(tmp, target, CopyOptions().withOverwrite(true))
+          else
+            FileSystem.atomicReplace(tmp, target)
+        finally
+          FileSystem.deleteIfExists(tmp)
+      case _ =>
+        // A pipe or a device
+        write(path)
 
   /**
     * Add rows to the end of an existing CSV / TSV / JSON lines file without rewriting its rows, so
     * the existing text stays as is. `schema` names the file's columns (rows map to them by
-    * position)
+    * position). A row starts a new line, also when the file's last one has no line break
     */
   def appendText(path: String, schema: Schema, batches: Seq[Batch]): Unit =
     val format = DataFileFormat.of(path)
     if format == DataFileFormat.Parquet || format == DataFileFormat.Iceberg then
       throw StatusCode.INVALID_ARGUMENT.newException(s"Not a text file: ${path}")
-    textChunks(format, schema, batches, Map.empty, withHeader = false).foreach(
-      IO.appendString(path, _)
-    )
+    if format == DataFileFormat.JsonLines && !hasJsonLines(path) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Cannot append to ${path}: its rows aren't one JSON object per line. Use save to to " +
+            "write all rows again"
+        )
+    val chunks = textChunks(format, schema, batches, Map.empty, withHeader = false)
+    if !endsWithLineBreak(path, format) then
+      IO.appendString(path, "\n")
+    chunks.foreach(IO.appendString(path, _))
 
-  /**
-    * Replace `path` with `batches`, writing a temporary file first so a failed write leaves the
-    * original file intact
-    */
-  def replace(path: String, schema: Schema, batches: Seq[Batch]): Unit =
-    val tmp = s"${path}.tmp-${wvlet.uni.util.ULID.newULIDString}"
-    try
-      write(tmp, schema, batches, Map("format" -> formatName(DataFileFormat.of(path))))
-      IO.copy(tmp, path, wvlet.uni.io.CopyOptions().withOverwrite(true))
-    finally
-      IO.deleteIfExists(tmp)
+  end appendText
 
-  private def formatName(f: DataFileFormat): String =
-    f match
-      case DataFileFormat.Parquet =>
-        "parquet"
-      case DataFileFormat.Csv =>
-        "csv"
-      case DataFileFormat.Tsv =>
-        "tsv"
-      case DataFileFormat.JsonLines =>
-        "json"
-      case DataFileFormat.Iceberg =>
-        "iceberg"
+  private def reading[A](path: String)(body: FileHandle => A): A =
+    val f = FileSystem.openFile(path, OpenOptions.readOnly)
+    try body(f)
+    finally f.close()
+
+  // Whether a row at the end of `path` starts its own line
+  private def endsWithLineBreak(path: String, format: DataFileFormat): Boolean =
+    reading(path) { f =>
+      val size = f.size
+      size == 0 ||
+      f.read(size - 1, 1)
+        .forall(b => b == '\n' || (b == '\r' && format != DataFileFormat.JsonLines))
+    }
+
+  // Whether the first line of `path` that isn't blank holds a whole object. The reader takes an
+  // array, or an object over several lines, as the whole file, so it would miss rows after it
+  private def hasJsonLines(path: String): Boolean =
+    val line =
+      reading(path) { f =>
+        Iterator
+          .from(0)
+          .map(i => f.read(i * 8192L, 8192))
+          .takeWhile(_.nonEmpty)
+          .flatMap(_.iterator)
+          .dropWhile(b => b >= 0 && b <= ' ')
+          .takeWhile(_ != '\n')
+          .toArray
+      }
+    line.isEmpty || {
+      try
+        JSON.parse(String(line, StandardCharsets.UTF_8)).isInstanceOf[JSON.JSONObject]
+      catch
+        case NonFatal(_) =>
+          false
+    }
 
   // Text output, one chunk per batch, so large results are never held as one string
   private def textChunks(
