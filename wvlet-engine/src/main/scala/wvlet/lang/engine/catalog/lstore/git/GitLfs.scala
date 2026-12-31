@@ -14,6 +14,8 @@
 package wvlet.lang.engine.catalog.lstore.git
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.lstore.GitPattern
 import wvlet.lang.engine.expr.Encoding
 import wvlet.uni.http.HttpMethod
 import wvlet.uni.json.JSON.JSONArray
@@ -269,23 +271,39 @@ object GitAttributes:
             .map(_.trim)
             .filter(l => l.nonEmpty && !l.startsWith("#"))
             .foreach { line =>
-              val tokens = line.split("\\s+").toSeq
-              if tokens.size > 1 && matches(tokens.head, rel) then
-                tokens
-                  .tail
-                  .foreach {
-                    case "filter=lfs" =>
-                      lfs = true
-                    case a if a.startsWith("filter=") || a == "-filter" || a == "!filter" =>
-                      lfs = false
-                    case _ =>
-                  }
+              val (pattern, end) = patternOf(line)
+              val attributes     = line.substring(end).trim.split("\\s+").toSeq
+              if matches(pattern, rel) then
+                attributes.foreach {
+                  case "filter=lfs" =>
+                    lfs = true
+                  case a if a.startsWith("filter=") || a == "-filter" || a == "!filter" =>
+                    lfs = false
+                  case _ =>
+                }
             }
         }
       }
     lfs
 
   end isLfs
+
+  // The pattern at the start of `line` and the index after it. One in quotes may hold spaces
+  private def patternOf(line: String): (String, Int) =
+    def word =
+      val end = line.indexWhere(_.isWhitespace)
+      if end < 0 then
+        (line, line.length)
+      else
+        (line.substring(0, end), end)
+    if line.startsWith("\"") then
+      try
+        GitStream.readPath(line, 0, toSpace = true)
+      catch
+        case _: WvletLangException =>
+          word
+    else
+      word
 
   /** Whether gitattributes pattern `pattern` matches file `rel`, relative to its file's folder */
   def matches(pattern: String, rel: String): Boolean =
@@ -300,52 +318,6 @@ object GitAttributes:
           rel
         else
           rel.substring(rel.lastIndexOf('/') + 1)
-      globToRegex(p).matches(target)
-
-  private def globToRegex(glob: String): scala.util.matching.Regex =
-    val b = StringBuilder()
-    var i = 0
-    while i < glob.length do
-      glob(i) match
-        case '*' if glob.startsWith("**/", i) =>
-          b.append("(?:.*/)?")
-          i += 3
-        case '*' if glob.startsWith("**", i) =>
-          b.append(".*")
-          i += 2
-        case '*' =>
-          b.append("[^/]*")
-          i += 1
-        case '?' =>
-          b.append("[^/]")
-          i += 1
-        case '[' if glob.indexOf(']', i + 1) > i + 1 =>
-          val end  = glob.indexOf(']', i + 1)
-          val body = glob.substring(i + 1, end)
-          val neg  = body.startsWith("!") || body.startsWith("^")
-          val set  =
-            (
-              if neg then
-                body.drop(1)
-              else
-                body
-            ).replace("\\", "\\\\")
-          b.append(
-            if neg then
-              s"[^/${set}]"
-            else
-              s"[${set}]"
-          )
-          i = end + 1
-        case '\\' if i + 1 < glob.length =>
-          b.append(java.util.regex.Pattern.quote(glob(i + 1).toString))
-          i += 2
-        case c =>
-          b.append(java.util.regex.Pattern.quote(c.toString))
-          i += 1
-    end while
-    b.toString.r
-
-  end globToRegex
+      GitPattern.compile(p).exists(_.matches(target))
 
 end GitAttributes

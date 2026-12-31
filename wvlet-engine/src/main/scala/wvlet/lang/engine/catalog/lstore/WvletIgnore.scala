@@ -13,8 +13,6 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
-import scala.util.chaining.*
-import scala.util.control.NonFatal
 import scala.util.matching.Regex
 
 /**
@@ -85,72 +83,19 @@ object WvletIgnore:
       else
         val anchored = p.contains('/')
         p = p.stripPrefix("/")
-        val body = toRegex(p)
-        val re   =
-          if anchored then
-            body
-          else
-            s"(?:.*/)?${body}"
-        // A pattern git can't match either, such as the range [z-a], matches nothing
-        try
-          Some(Rule(line, re.r.tap(_.matches("")), negated, folderOnly))
-        catch
-          case NonFatal(_) =>
-            None
+        // A pattern that git can't match either matches nothing
+        GitPattern
+          .toRegex(p)
+          .map { body =>
+            val re =
+              if anchored then
+                body
+              else
+                s"(?:.*/)?${body}"
+            Rule(line, re.r, negated, folderOnly)
+          }
     end if
 
   end rule
-
-  // The regular expression of a glob over `/`-separated paths
-  private def toRegex(p: String): String =
-    val re = StringBuilder()
-    var i  = 0
-    while i < p.length do
-      p(i) match
-        case '*' if p.startsWith("**/", i) && (i == 0 || p(i - 1) == '/') =>
-          re ++= "(?:.*/)?"
-          i += 3
-        case '*' if p.startsWith("**", i) && i + 2 == p.length && (i == 0 || p(i - 1) == '/') =>
-          re ++= ".*"
-          i += 2
-        case '*' =>
-          re ++= "[^/]*"
-          i += 1
-        case '?' =>
-          re ++= "[^/]"
-          i += 1
-        case '[' if p.indexOf(']', i + 2) > 0 =>
-          val end  = p.indexOf(']', i + 2)
-          val body = p.substring(i + 1, end)
-          val neg  = body.startsWith("!") || body.startsWith("^")
-          val cls  =
-            (
-              if neg then
-                body.drop(1)
-              else
-                body
-              // Path names never match `/`, and `&&` is not an intersection in git
-            ).filterNot(_ == '/').replace("\\", "\\\\").replace("[", "\\[").replace("&", "\\&")
-          re ++= (
-            if cls.isEmpty && neg then
-              "[^/]"
-            else if cls.isEmpty then
-              "(?!)"
-            else if neg then
-              s"[^/${cls}]"
-            else
-              s"[${cls}]"
-          )
-          i = end + 1
-        case '\\' if i + 1 < p.length =>
-          re ++= java.util.regex.Pattern.quote(p(i + 1).toString)
-          i += 2
-        case c =>
-          re ++= java.util.regex.Pattern.quote(c.toString)
-          i += 1
-    end while
-    re.result()
-
-  end toRegex
 
 end WvletIgnore

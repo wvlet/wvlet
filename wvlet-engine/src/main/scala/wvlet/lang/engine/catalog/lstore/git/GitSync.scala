@@ -18,6 +18,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.lstore.CatalogOp
 import wvlet.lang.engine.catalog.lstore.CatalogOp.AddFiles
+import wvlet.lang.engine.catalog.lstore.CatalogSemantics
 import wvlet.lang.engine.catalog.lstore.CatalogView
 import wvlet.lang.engine.catalog.lstore.LogCatalog
 import wvlet.lang.engine.catalog.lstore.LogChangesets
@@ -75,12 +76,16 @@ class GitSync(
   private val databaseId = main.catalog.protocol.id
   private val mainId     = main.catalog.branchId
 
+  // The pushes of this round that the remote refused although its branch hadn't moved
+  private var refusals = 0
+
   /** Runs rounds until one pushes or has nothing to push; a moved remote starts another */
   def round(): Result =
+    refusals = 0
     var result = attempt()
     var n      = 1
     while result.rejected && n < options.maxAttempts do
-      info(s"${remote.url} moved during the push: importing again")
+      info(s"${remote.url} didn't take the push: importing again")
       result = attempt().merged(result)
       n += 1
     if result.rejected then
@@ -792,6 +797,13 @@ class GitSync(
     remote.push(options.branch, commands.result(), mark, tip) match
       case GitPushResult.Rejected(reason) =>
         info(s"Push to ${remote.url} rejected: ${reason}")
+        if remote.readRef(options.branch) == tip then
+          refusals += 1
+          // The first one may be the lock of another push that then failed
+          if refusals > 1 then
+            throw StatusCode
+              .PERMISSION_DENIED
+              .newException(s"${remote.url} refused the push to ${options.branch}: ${reason}")
         None
       case GitPushResult.Pushed(shas) =>
         val pushed = emitted.map(e => shas(e._1)).toSeq
@@ -1032,7 +1044,9 @@ object GitSync:
     val skips = Seq.newBuilder[String]
     def current(path: String): Option[LogWorkspaces.Upload] = state.getOrElse(
       path,
-      view.entry(id, path).map(e => LogWorkspaces.Upload(path, imp.readEntry(e), mode = e.mode))
+      view
+        .entry(id, path)
+        .map(e => LogWorkspaces.Upload(path, imp.readEntry(e), e.contentType, e.mode, e.metadata))
     )
     def deleteAll(): Unit =
       view.entries(id).foreach((p, _) => state(p) = None)
@@ -1053,13 +1067,9 @@ object GitSync:
       skips += s"${path}: ${what}"
       if current(path).isDefined then
         state(path) = None
+    // A name that isn't UTF-8 was read with replacement characters, so two of them may be equal
     def valid(path: String): Boolean =
-      try
-        LogWorkspaces.checkPath(path)
-        true
-      catch
-        case _: WvletLangException =>
-          false
+      CatalogSemantics.checkLogicalPath(path).isEmpty && !path.contains('\ufffd')
     // A root commit holds its whole tree
     if c.from.isEmpty then
       deleteAll()
@@ -1081,7 +1091,17 @@ object GitSync:
                   WorkspaceEntry.ExecutableMode
                 else
                   WorkspaceEntry.FileMode
-              state(path) = Some(LogWorkspaces.Upload(path, bytesOf(data), mode = m))
+              // git has neither the content type nor the metadata, so the file keeps its own
+              val prev = view.entry(id, path)
+              state(path) = Some(
+                LogWorkspaces.Upload(
+                  path,
+                  bytesOf(data),
+                  prev.flatMap(_.contentType),
+                  m,
+                  prev.map(_.metadata).getOrElse(Nil)
+                )
+              )
         case GitFileChange.Delete(path) =>
           if valid(path) then
             // The files under a deleted folder go too, but not those that this commit wrote: when a
@@ -1267,6 +1287,6 @@ object GitSync:
             else
               '-'
           )
-        (other, s"${slug}@users.noreply.wvlet.org")
+        (other.filterNot(c => "<>\r\n".contains(c)).trim, s"${slug}@users.noreply.wvlet.org")
 
 end GitSync

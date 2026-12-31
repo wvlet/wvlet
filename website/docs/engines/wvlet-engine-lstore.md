@@ -400,7 +400,7 @@ Each round does three things:
 
 - It imports the branch's new commits (first parents only) as changesets on branch `github_main` (for git branch `feature/X`: `github_feature_x_` and a short hash), each with a `Git-Commit: <sha>` trailer, then merges that branch into `main`. A conflict stays staged as any merge's: settle it with `merge-resolve`, and the next round exports the result.
 - It exports `main`'s new changesets as git commits, each with a `Wvlet-Changeset` trailer. Changesets without a message fold into the next one with a message. A merge of imported commits that changed nothing else exports nothing; one with changes on both sides becomes a git merge commit.
-- It pushes only when the branch hasn't moved since the round read it. When someone pushed meanwhile, the round imports again and retries.
+- It pushes only when the branch hasn't moved since the round read it. When someone pushed meanwhile, the round imports again and retries. When the remote refuses the push although the branch hasn't moved, such as to a protected branch, the sync stops with the remote's message.
 
 Every commit crosses once, even after a crash or when two rounds run at once. The first round imports the whole branch into an empty workspace, or exports the whole workspace into an empty repository. When both have history, it stops unless you pass `--allow-unrelated`, which merges the two; paths both sides added differently conflict.
 

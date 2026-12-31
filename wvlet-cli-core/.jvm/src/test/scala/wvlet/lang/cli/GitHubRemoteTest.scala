@@ -401,6 +401,39 @@ class GitHubRemoteTest extends UniTest:
       }
   }
 
+  test("should fail with the API's message when it refuses to move an unmoved branch") {
+    val a = Repo("protected")
+    a.server
+      .serve {
+        a.write("a.md", "one\n")
+        a.commit("First")
+        a.push()
+        val db = Db()
+        db.sync(a.api())
+        db.agent("Agent edit", "b.md" -> bytes("agent\n"))
+        a.server.protectedBranch = true
+        val e = intercept[WvletLangException](db.sync(a.api()))
+        e.statusCode shouldBe StatusCode.PERMISSION_DENIED
+        e.getMessage shouldContain "Changes must be made through a pull request"
+        a.server.refUpdates.get() shouldBe 2
+      }
+  }
+
+  test("should name a branch in URLs so that it isn't taken for another") {
+    val a = Repo("branch-names")
+    a.server
+      .serve {
+        a.write("a.md", "one\n")
+        a.commit("First")
+        git(a.work, "push", "-q", "origin", "HEAD:refs/heads/fix")
+        a.write("b.md", "two\n")
+        val second = a.commit("Second")
+        git(a.work, "push", "-q", "origin", "HEAD:refs/heads/fix#12%41/x")
+        a.api().readRef("fix#12%41/x").map(_.hex) shouldBe Some(second)
+        a.api().readRef("fix#12") shouldBe None
+      }
+  }
+
   test("should refuse to write to an empty repository through the API") {
     val a = Repo("empty")
     a.server
