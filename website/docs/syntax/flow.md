@@ -384,6 +384,11 @@ wvlet flow scheduler -w <dir>
 
 The daemon evaluates the five-field cron expression of every scheduled flow in the working folder (in the flow's `timezone:`, defaulting to the system zone) and triggers due flows through the regular flow executor. Each run binds its fire time as [`run_time` and `run_date`](#run-time-run_time-and-run_date).
 
+When daylight saving time changes the clocks of the `timezone:`, schedules work as in cron:
+
+- A schedule at fixed times, such as `cron('0 2 * * *')`, runs once for each time. If the clocks skip 02:00, it runs right after the change, at 03:00. If 02:00 comes twice, it runs the first time.
+- A schedule with `*` in the minute or hour field, such as `cron('0 * * * *')`, goes on in real time: an hourly flow runs 23 or 25 times on that day.
+
 A cron expression that can't be read or that never fires, such as `cron('0 0 30 2 *')`, and an unknown `timezone:` are compile errors. If a file has compile errors when the daemon starts, the daemon logs a warning and schedules only the flows of the other files.
 
 The daemon polls the `.wv` files of the working folder (every 5 seconds by default, configurable with `--reload-interval <seconds>`, `0` disables it) and reloads the schedules when they change, so flows can be added, removed, or rescheduled without restarting. Flows whose schedule is unchanged keep their pending fire time across reloads; a compile error keeps the previously loaded schedules.

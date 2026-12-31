@@ -4,6 +4,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.uni.test.UniTest
 
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZonedDateTime
 
@@ -93,6 +94,59 @@ class CronScheduleTest extends UniTest:
       CronSchedule.parse("0 0 30 2 *").prevAtOrBefore(at("2026-01-01T00:00:00Z"))
     }
     e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+  }
+
+  // The clocks of Los Angeles skip 02:00-03:00 on 2026-03-08, and 01:00-02:00 of 2026-11-01 comes
+  // twice
+  private val losAngeles = ZoneId.of("America/Los_Angeles")
+
+  /** The local times and offsets at which a schedule fires on a day */
+  private def firesOn(expr: String, day: String, zone: ZoneId = losAngeles): List[String] =
+    val cron  = CronSchedule.parse(expr)
+    val start = LocalDate.parse(day).atStartOfDay(zone)
+    val end   = LocalDate.parse(day).plusDays(1).atStartOfDay(zone)
+    val fires =
+      Iterator
+        .iterate(cron.nextAfter(start.minusMinutes(1)))(cron.nextAfter)
+        .takeWhile(_.isBefore(end))
+        .toList
+    // The other searches agree
+    val minutes = Iterator.iterate(start)(_.plusMinutes(1)).takeWhile(_.isBefore(end)).toList
+    minutes.filter(cron.matches) shouldBe fires
+    minutes.foreach { t =>
+      fires.findLast(!_.isAfter(t)).foreach(f => cron.prevAtOrBefore(t) shouldBe f)
+    }
+    fires.map(t => s"${t.toLocalTime}${t.getOffset}")
+
+  test("fire once for a time that the clocks skip or repeat") {
+    firesOn("0 2 * * *", "2026-03-08") shouldBe List("03:00-07:00")
+    firesOn("15,45 2 * * *", "2026-03-08") shouldBe List("03:00-07:00")
+    firesOn("30 1-3 * * *", "2026-03-08") shouldBe List("01:30-08:00", "03:00-07:00", "03:30-07:00")
+    firesOn("30 1 * * *", "2026-11-01") shouldBe List("01:30-07:00")
+    firesOn("0 2 * * *", "2026-11-01") shouldBe List("02:00-08:00")
+    // On the days around the change, nothing is special
+    firesOn("0 2 * * *", "2026-03-09") shouldBe List("02:00-07:00")
+    firesOn("0 2 * * 1", "2026-03-08") shouldBe Nil
+  }
+
+  test("follow real time with * for the minutes or hours when the clocks change") {
+    firesOn("0 * * * *", "2026-03-08").size shouldBe 23
+    firesOn("0 * * * *", "2026-11-01").size shouldBe 25
+    firesOn("0 0-23 * * *", "2026-11-01").size shouldBe 25
+    firesOn("*/15 * * * *", "2026-03-08").size shouldBe 92
+    firesOn("*/30 1 * * *", "2026-11-01") shouldBe
+      List("01:00-07:00", "01:30-07:00", "01:00-08:00", "01:30-08:00")
+  }
+
+  test("fire on days whose midnight the clocks skip or repeat") {
+    val santiago = ZoneId.of("America/Santiago")
+    firesOn("0 0 * * *", "2026-09-06", santiago) shouldBe List("01:00-03:00")
+    val havana = ZoneId.of("America/Havana")
+    firesOn("30 0 1 11 *", "2026-11-01", havana) shouldBe List("00:30-04:00")
+    CronSchedule
+      .parse("30 0 1 11 *")
+      .nextAfter(at("2026-01-01T12:00:00Z").withZoneSameInstant(havana)) shouldBe
+      ZonedDateTime.of(2026, 11, 1, 0, 30, 0, 0, havana)
   }
 
 end CronScheduleTest

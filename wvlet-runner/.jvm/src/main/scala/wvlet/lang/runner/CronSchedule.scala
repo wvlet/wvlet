@@ -16,22 +16,51 @@ package wvlet.lang.runner
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.transform.CronExpression
 
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.temporal.ChronoUnit
 
-/** Finds the times at which a cron expression fires */
+/**
+  * Finds the times at which a cron expression fires. When the clocks change, it follows cron:
+  *
+  *   - A schedule at fixed times fires once for each of them. For a time that the clocks skip, it
+  *     fires right after the change, and for one that comes twice, the first time
+  *   - A schedule with `*` for its minutes or hours, such as an hourly one, goes on in real time
+  */
 case class CronSchedule(cron: CronExpression):
   export cron.*
 
+  private val hasFixedTimes: Boolean =
+    hours.size < 24 && !expression.trim.split("\\s+").take(2).exists(_.startsWith("*"))
+
   /** True if the given time (truncated to the minute) matches this schedule */
   def matches(t: ZonedDateTime): Boolean =
-    minutes.contains(t.getMinute) && hours.contains(t.getHour) &&
-      months.contains(t.getMonthValue) && dayMatches(t)
+    val local = t.toLocalDateTime.truncatedTo(ChronoUnit.MINUTES)
+    if hasFixedTimes then
+      (fieldsMatch(local) && t.withEarlierOffsetAtOverlap() == t) ||
+      skippedBefore(local, t.getZone).exists(fieldsMatch)
+    else
+      fieldsMatch(local)
 
-  private def dayMatches(t: ZonedDateTime): Boolean =
-    val domMatch = daysOfMonth.contains(t.getDayOfMonth)
+  // The times that the clocks skipped, if they were changed to `local`
+  private def skippedBefore(local: LocalDateTime, zone: ZoneId): Iterator[LocalDateTime] =
+    Option(zone.getRules.getTransition(local.minusMinutes(1))).filter(_.isGap) match
+      case Some(gap) =>
+        Iterator.iterate(gap.getDateTimeBefore)(_.plusMinutes(1)).takeWhile(_.isBefore(local))
+      case None =>
+        Iterator.empty
+
+  private def fieldsMatch(t: LocalDateTime): Boolean =
+    minutes.contains(t.getMinute) && hours.contains(t.getHour) && dateMatches(t.toLocalDate)
+
+  private def dateMatches(d: LocalDate): Boolean = months.contains(d.getMonthValue) && dayMatches(d)
+
+  private def dayMatches(d: LocalDate): Boolean =
+    val domMatch = daysOfMonth.contains(d.getDayOfMonth)
     // java.time: MONDAY=1 .. SUNDAY=7; cron: SUNDAY=0
-    val dowMatch = daysOfWeek.contains(t.getDayOfWeek.getValue % 7)
+    val dowMatch = daysOfWeek.contains(d.getDayOfWeek.getValue % 7)
     (domRestricted, dowRestricted) match
       case (true, true) =>
         domMatch || dowMatch
@@ -49,8 +78,8 @@ case class CronSchedule(cron: CronExpression):
     while !matches(candidate) do
       // Skip in day steps while the date cannot match to keep the scan cheap
       candidate =
-        if !months.contains(candidate.getMonthValue) || !dayMatches(candidate) then
-          candidate.plusDays(1).truncatedTo(ChronoUnit.DAYS)
+        if !dateMatches(candidate.toLocalDate) then
+          candidate.toLocalDate.plusDays(1).atStartOfDay(candidate.getZone)
         else
           candidate.plusMinutes(1)
       if candidate.isAfter(limit) then
@@ -66,9 +95,9 @@ case class CronSchedule(cron: CronExpression):
     while !matches(candidate) do
       // Skip in day steps while the date cannot match to keep the scan cheap
       candidate =
-        if !months.contains(candidate.getMonthValue) || !dayMatches(candidate) then
-          // The last minute of the previous day
-          candidate.truncatedTo(ChronoUnit.DAYS).minusMinutes(1)
+        val startOfDay = candidate.toLocalDate.atStartOfDay(candidate.getZone)
+        if !dateMatches(candidate.toLocalDate) && candidate.isAfter(startOfDay) then
+          startOfDay
         else
           candidate.minusMinutes(1)
       if candidate.isBefore(limit) then
