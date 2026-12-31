@@ -66,7 +66,7 @@ private[runner] object FlowBindings:
     try
       WvletGenerator(withComments = false).printExpression(value)
     catch
-      // Without a Wvlet form, such as a window with a range. It only runs in this process
+      // Without a Wvlet form, such as a window with a range. It can't be read back
       case e: WvletLangException if e.statusCode == StatusCode.NOT_IMPLEMENTED =>
         value.pp
 

@@ -2549,6 +2549,11 @@ class WvletGenerator(
         case Cast(child, t: DataType.TimestampType, false, _)
             if t.withTimeZone && t.precision.nonEmpty =>
           sqlTemplate("cast(", hole(child), s" as ${sqlTypeName(t)})")
+        case c: Cast
+            if c.tryCast && !(
+              fromSQL || ctx.compilationUnit.isSQL
+            ) =>
+          text("try_cast") + paren(wl(expr(c.child), "as", typeAfterColon(c.castType)))
         case c: Cast if c.tryCast =>
           sqlTemplate("try_cast(", hole(c.child), s" as ${sqlTypeName(c.castType)})")
         case Cast(s: StringLiteral, DataType.DurationType, false, _) =>

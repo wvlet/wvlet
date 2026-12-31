@@ -62,7 +62,12 @@ class FlowBindingsTest extends UniTest:
         "boolean"       -> "1 > 0",
         "boolean"       -> "not true",
         "boolean"       -> "1 > 0 and 2 > 1",
-        "int"           -> "[1, 2][1]"
+        "int"           -> "[1, 2][1]",
+        // The type isn't written for one engine, and the text stays a literal of its own, which
+        // StatementSecrets reads
+        "int"        -> "try_cast('x' as int)",
+        "array[int]" -> "try_cast('x' as array[int])",
+        "any"        -> "try_cast('x' as `map`[string,int])"
       )
     do
       recorded(tpe, value) shouldBe value
@@ -71,7 +76,6 @@ class FlowBindingsTest extends UniTest:
   test("should read back values that are written in other words") {
     recorded("date", "cast('2026-01-01' as date)") shouldBe "'2026-01-01'::date"
     for value <- Seq(
-        "try_cast('x' as int)",
         "if 1 > 0 then 1 else 2",
         "case when 1 > 0 then 1 else 2",
         "{a: 1, b: 'x'}",
