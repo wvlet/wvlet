@@ -89,6 +89,39 @@ class SlackConnectorTest extends UniTest:
     rows.head shouldContain "hello wvlet"
   }
 
+  /** A workspace where reading the history of the channel `id` fails with Slack's `error` */
+  private def failingChannel(error: String, isPrivate: Boolean = false) =
+    new FakeSlackApiClient:
+      override def listChannels(): List[SlackChannel] = super
+        .listChannels()
+        .map { c =>
+          if c.id == "C1" then
+            c.copy(isPrivate = isPrivate)
+          else
+            c
+        }
+
+      override def channelHistory(channelId: String, limit: Int): List[SlackMessage] =
+        if channelId == "C1" then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"Slack API failed: ${error}", SlackApiError(error))
+        super.channelHistory(channelId, limit)
+
+  test("should leave out the messages of channels that the bot can't read") {
+    def messagesWith(client: FakeSlackApiClient) =
+      newConnector(client).catalog.get.scan("messages").size
+    messagesWith(failingChannel("not_in_channel")) shouldBe 1
+    messagesWith(failingChannel("missing_scope", isPrivate = true)) shouldBe 1
+  }
+
+  test("should fail a scan of messages when a channel can't be read for another reason") {
+    for error <- Seq("ratelimited", "missing_scope", "internal_error") do
+      intercept[WvletLangException] {
+        newConnector(failingChannel(error)).catalog.get.scan("messages")
+      }.getMessage shouldContain error
+  }
+
   test("should reject scans of unknown tables") {
     val exception = intercept[WvletLangException] {
       newConnector().catalog.get.scan("nope")

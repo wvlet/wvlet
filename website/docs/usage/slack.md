@@ -57,7 +57,9 @@ from slack.messages
 ```
 
 Scanning `messages` reads the recent history of every channel the bot can access, so prefer
-filtering early and consider a lower `message_fetch_limit` for large workspaces.
+filtering early and consider a lower `message_fetch_limit` for large workspaces. Channels that the
+bot hasn't joined, and private channels that its token has no scope for, are left out. Any other
+error, such as Slack's rate limit, fails the query.
 
 ## Posting messages from flows
 
