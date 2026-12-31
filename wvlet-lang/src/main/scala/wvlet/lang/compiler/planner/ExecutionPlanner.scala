@@ -3,6 +3,7 @@ package wvlet.lang.compiler.planner
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Phase
+import wvlet.lang.compiler.QueryLimits
 import wvlet.lang.model.plan.*
 
 object ExecutionPlanner extends Phase("execution-plan"):
@@ -145,7 +146,7 @@ object ExecutionPlanner extends Phase("execution-plan"):
             trace(context.hideSecrets(s"Unsupported logical plan: ${other}"))
           ExecutionPlan.empty
 
-    val executionPlan = plan(targetPlan, evalQuery = true)
+    val executionPlan = QueryLimits.withinStack(name)(plan(targetPlan, evalQuery = true))
     trace(context.hideSecrets(s"[Logical plan]:\n${targetPlan.pp}"))
     debug(context.hideSecrets(s"[Execution plan]:\n${executionPlan.pp}"))
     executionPlan

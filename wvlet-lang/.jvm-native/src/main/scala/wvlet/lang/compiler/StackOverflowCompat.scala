@@ -13,10 +13,15 @@
  */
 package wvlet.lang.compiler
 
+import java.util.regex.PatternSyntaxException
+
 private[compiler] trait StackOverflowCompat:
   protected def isStackOverflow(e: Throwable): Boolean =
     e match
       case _: StackOverflowError =>
         true
+      case p: PatternSyntaxException =>
+        // Java replaces an overflow while it compiles a regular expression with this error
+        p.getDescription.startsWith("Stack overflow")
       case _ =>
         false
