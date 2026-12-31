@@ -361,7 +361,8 @@ class QueryExecutor(
     * scans them, or copies on a SQL engine
     */
   private def stageSourceTables(plan: LogicalPlan)(using Context): (LogicalPlan, List[String]) =
-    val staged = scala.collection.mutable.Map.empty[(String, String), String]
+    // By the connector and the full name of the table
+    val staged = scala.collection.mutable.Map.empty[(String, List[String]), String]
     // Keyed tables (OLTP) read only the key range of the filter right above their scan, when the
     // statement scans the table once; every scan of one store shares one transaction
     val scans   = scala.collection.mutable.Map.empty[(String, String), Int].withDefaultValue(0)
@@ -415,8 +416,9 @@ class QueryExecutor(
       case t @ TableScan(_, _, _, _, Some(sourceName), _) if sourceName != activeEngine.name =>
         // The scan is replaced here, so the check before execution no longer sees it
         AccessCheck.assertScansChecked(t)
-        val stagingTable = staged.getOrElseUpdate(
-          (sourceName, t.name.name), {
+        val qualifiedName = SourceTableStaging.qualifiedNameOf(t)
+        val stagingTable  = staged.getOrElseUpdate(
+          (sourceName, qualifiedName), {
             val source = profileEngineResolver(sourceName)
             // ULID-suffixed so concurrent queries staging the same source never collide;
             // the table is dropped when this query finishes
@@ -436,7 +438,7 @@ class QueryExecutor(
                     .flatMap(_ => mirrorOf(source, sourceName, t.name.name))
                   SourceTableStaging.stageTableOnEngine(
                     source,
-                    List(t.name.name),
+                    qualifiedName,
                     session,
                     staging,
                     t.schema.fields,
@@ -463,7 +465,7 @@ class QueryExecutor(
                       Some(
                         SourceTableStaging.stageTable(
                           source,
-                          List(t.name.name),
+                          qualifiedName,
                           activeDBConnector,
                           activeEngine.name,
                           staging,

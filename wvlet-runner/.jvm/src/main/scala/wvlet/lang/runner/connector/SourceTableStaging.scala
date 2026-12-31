@@ -24,6 +24,7 @@ import wvlet.lang.engine.catalog.lstore.FreshTable
 import wvlet.lang.engine.catalog.lstore.MirroredTable
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
+import wvlet.lang.model.plan.TableScan
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogSupport
 
@@ -37,6 +38,20 @@ import java.nio.file.Files
   */
 object SourceTableStaging extends LogSupport:
 
+  /** The name of the table of a scan with its catalog and schema, as far as they are known */
+  def qualifiedNameOf(scan: TableScan): List[String] =
+    scan.name.catalog.toList ++ scan.name.schema :+ scan.name.name
+
+  /** The query for all rows of a table */
+  private[connector] def selectAll(db: DBConnector, qualifiedName: List[String]): String =
+    val parts =
+      if db.dbType.supportCatalogNames then
+        qualifiedName
+      else
+        qualifiedName.takeRight(2)
+    // Quote each identifier part: source engines have their own casing/keyword rules
+    s"select * from ${parts.map(db.dbType.identifierQuote(_)).mkString(".")}"
+
   /**
     * Stream every row of a connector's table as JSON object strings through `body`, without
     * materializing the table. The iterator is only valid inside `body`
@@ -46,9 +61,7 @@ object SourceTableStaging extends LogSupport:
   ): U =
     source match
       case db: DBConnector =>
-        // Quote each identifier part: source engines have their own casing/keyword rules
-        val qualified = qualifiedName.map(db.dbType.identifierQuote(_)).mkString(".")
-        db.streamJsonRows(s"select * from ${qualified}")(body)
+        db.streamJsonRows(selectAll(db, qualifiedName))(body)
       case other =>
         val rows = other
           .catalog
