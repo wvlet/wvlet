@@ -169,9 +169,12 @@ class TaskQueueTest extends UniTest:
     @volatile
     var failures = 0
 
+    var onFailure: () => Unit = () => ()
+
     private def failOnce(): Unit =
       if failures > 0 then
         failures -= 1
+        onFailure()
         throw IllegalStateException("disk is full")
 
     override def saveItem(record: ItemRecord): Unit =
@@ -255,6 +258,17 @@ class TaskQueueTest extends UniTest:
     q.reportResult("attempt-2", "completed", None, None) shouldBe false
   }
 
+  test("keep a cancel request that arrives while the store fails to write a report") {
+    val store = FailingStore()
+    val q     = TaskQueue(store)
+    q.enqueue(taskOf(1))
+    poll(q) shouldBe Some("attempt-1")
+    store.failures = 1
+    store.onFailure = () => q.requestCancel("attempt-1")
+    intercept[IllegalStateException](q.reportResult("attempt-1", "completed", None, None))
+    q.heartbeat("attempt-1") shouldBe "cancel"
+  }
+
   test("never run a cancelled task, also when the store can't record it") {
     val store  = FailingStore()
     val q      = TaskQueue(store)
@@ -263,6 +277,9 @@ class TaskQueueTest extends UniTest:
     q.requestCancel("attempt-1") shouldBe true
     result.getNow(null) shouldBe ActivityResult.Cancelled
     poll(q) shouldBe None
+    store.getItem("inv-1").map(_.state) shouldBe Some("queued")
+    q.expireLeases() shouldBe Nil
+    store.getItem("inv-1").map(_.state) shouldBe Some("cancelled")
   }
 
 end TaskQueueTest
