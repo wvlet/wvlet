@@ -284,7 +284,7 @@ object LogDatabases:
 
   private def serviceStore(uri: ObjectUri, access: StoreAccess): ObjectStore =
     def s3 =
-      val c = RemoteS3.storeConfig(RemoteLocation.parse(uri.toString), access.s3)
+      val c = RemoteS3.storeConfig(uri.bucket, access.s3)
       access.profile.fold(c)(p => c.withCredentials(AwsCredentialsProvider.profile(p)))
     RemoteHttp.openStore(
       uri.scheme,

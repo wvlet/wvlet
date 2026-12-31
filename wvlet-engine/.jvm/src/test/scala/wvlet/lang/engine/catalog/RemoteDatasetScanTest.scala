@@ -522,7 +522,12 @@ class RemoteDatasetScanTest extends UniTest:
       )
       sent.isEmpty shouldBe false
       sent.asScala.forall(_.contains("us-west-2")) shouldBe true
-      RemoteS3.resolved(s, Some("wvlet-region-test")).region shouldBe Some("us-west-2")
+      val sentToWorker = RemoteS3.resolved(s, Some("wvlet-region-test"))
+      sentToWorker.region shouldBe Some("us-west-2")
+      RemoteS3.storeConfig("wvlet-region-test", sentToWorker).detectRegion shouldBe true
+      RemoteS3
+        .storeConfig("wvlet-region-test", S3Settings.default.withRegion("us-east-1"))
+        .detectRegion shouldBe false
     finally
       RemoteS3.forget("region-test")
   }

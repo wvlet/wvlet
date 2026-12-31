@@ -38,7 +38,7 @@ import wvlet.uni.http.Response
 private[engine] object RemoteS3 extends LogSupport:
   // One per settings, so that a credentials provider keeps what it resolved
   private val configs = scala.collection.mutable.HashMap.empty[S3Settings, S3Config]
-  // The region of a bucket, once known
+  // The region of a bucket that isn't in the configured one
   private val regions = scala.collection.mutable.HashMap.empty[String, String]
 
   /** The endpoint that the AWS environment names, which uni doesn't look for */
@@ -69,15 +69,18 @@ private[engine] object RemoteS3 extends LogSupport:
   }
 
   /**
-    * The config for a store that uni opens at `loc`, in the region of its bucket when none was
-    * chosen. The files of a table may be in other buckets, whose regions uni finds itself
+    * The config for a store that uni opens for `bucket`. When no region was chosen, it starts with
+    * the one the bucket was found in, and uni asks again in the region that S3 names
     */
-  def storeConfig(loc: RemoteLocation, s: S3Settings): S3Config =
+  def storeConfig(bucket: String, s: S3Settings): S3Config =
+    val c = config(s)
     if mayMove(s) then
-      findRegion(loc, s)
-      regionOf(loc.host).fold(config(s))(config(s).withRegion).withDetectRegion(true)
+      regionOf(bucket).fold(c)(c.withRegion).withDetectRegion(true)
+    else if s.resolved && c.endpoint.isEmpty then
+      // The process that resolved the region may not have asked the bucket yet
+      c.withDetectRegion(true)
     else
-      config(s)
+      c
 
   private def regionOf(bucket: String): Option[String] = regions.synchronized(regions.get(bucket))
 
@@ -199,9 +202,6 @@ private[engine] object RemoteS3 extends LogSupport:
     if mayMove(s) && regionOf(loc.host).isEmpty then
       try
         first(loc, s)(_.head(uriOf(loc)))
-        // It answered in the configured one
-        if regionOf(loc.host).isEmpty then
-          config(s).region.foreach(setRegion(loc.host, _))
       catch
         case e: CloudException =>
           debug(s"No answer about ${loc}: ${e.code}")
