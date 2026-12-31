@@ -485,8 +485,10 @@ class WindowOp(
             e += 1
           (0, e)
       case Some(f) if f.rows =>
-        val s = f.start.map(x => math.max(0L, k + x).toInt).getOrElse(0)
-        val e = f.end.map(x => math.min(size - 1L, k + x).toInt).getOrElse(size - 1)
+        // An offset beyond the partition reaches as far as its size, so that k + x can't overflow
+        def at(x: Long): Long = k + math.max(-size.toLong, math.min(size.toLong, x))
+        val s = f.start.map(x => math.max(0L, math.min(size, at(x))).toInt).getOrElse(0)
+        val e = f.end.map(x => math.max(-1L, math.min(size - 1L, at(x))).toInt).getOrElse(size - 1)
         (s, e)
       case Some(f) if f.valueOffsets =>
         WindowOp.valueFrame(f, c.orderBy.head, key, rows, k)
@@ -1419,7 +1421,7 @@ object WindowOp:
               throw overflow
         java.lang.Long.compare(x.asInstanceOf[Long], b)
       case PType.Float64 =>
-        java.lang.Double.compare(x.asInstanceOf[Double], v.asInstanceOf[Double] + offset)
+        Doubles.compare(x.asInstanceOf[Double], v.asInstanceOf[Double] + offset)
       case d: PType.Decimal =>
         def dec(a: Any): java.math.BigDecimal =
           a match

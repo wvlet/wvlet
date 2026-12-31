@@ -44,6 +44,23 @@ class EngineWindowRangeTest extends UniTest:
     )
   }
 
+  test("should keep -0.0 and 0.0 in one frame") {
+    check(
+      "SELECT x, count(*) OVER (ORDER BY x RANGE BETWEEN CURRENT ROW AND 1 FOLLOWING) FROM (VALUES ('-0.0'::DOUBLE), (0.0::DOUBLE), (3.0::DOUBLE)) t(x) ORDER BY x",
+      "SELECT x, count(*) OVER (ORDER BY x DESC RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) FROM (VALUES ('-0.0'::DOUBLE), (0.0::DOUBLE), (1.0::DOUBLE)) t(x) ORDER BY x"
+    )
+  }
+
+  test("should take a ROWS offset beyond the partition as its first or last row") {
+    check(
+      "SELECT x, last_value(x) OVER (ORDER BY x ROWS BETWEEN CURRENT ROW AND 9223372036854775807 FOLLOWING) FROM (VALUES (1),(2),(3)) t(x) ORDER BY x",
+      "SELECT x, avg(x) OVER (ORDER BY x ROWS BETWEEN 1 PRECEDING AND 9223372036854775807 FOLLOWING) FROM (VALUES (1),(2),(3)) t(x) ORDER BY x",
+      "SELECT x, first_value(x) OVER (ORDER BY x ROWS BETWEEN 4294967296 FOLLOWING AND UNBOUNDED FOLLOWING) FROM (VALUES (1),(2),(3)) t(x) ORDER BY x",
+      "SELECT x, count(x) OVER (ORDER BY x ROWS BETWEEN 3000000000 FOLLOWING AND UNBOUNDED FOLLOWING) FROM (VALUES (1),(2),(3)) t(x) ORDER BY x",
+      "SELECT x, first_value(x) OVER (ORDER BY x ROWS BETWEEN UNBOUNDED PRECEDING AND 3000000000 PRECEDING) FROM (VALUES (1),(2),(3)) t(x) ORDER BY x"
+    )
+  }
+
   test("should move the offsets along a descending sort") {
     check(
       "SELECT x, count(*) OVER (ORDER BY x DESC RANGE BETWEEN 2 PRECEDING AND 1 PRECEDING) FROM (VALUES (1),(2),(3),(5)) t(x) ORDER BY x",
