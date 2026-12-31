@@ -265,13 +265,46 @@ class WorkerScalerTest extends UniTest:
         held.isDone shouldBe false
         release.countDown()
         held.get(30, TimeUnit.SECONDS)
-        // Not what it returns: the scaler may close the worker before that has read its release
-        drained.get(30, TimeUnit.SECONDS)
+        drained.get(30, TimeUnit.SECONDS) shouldBe true
         c.members.values.count(_._1 == ClusterWorkerStatus.LEFT) shouldBe 1
         shouldHaveRetriedNothing(cluster)
       finally
         release.countDown()
     }
+  }
+
+  // Runs a query on a worker that never ends by itself, and returns how often it was stopped
+  private def stopsOfLeftWorker(exitMillis: Long)(f: AtomicInteger => Unit): Unit =
+    val stops = AtomicInteger()
+    withScaler(ScalingPolicy(maxWorkers = 1, idleMillis = 0), times.withExitMillis(exitMillis)) {
+      cluster =>
+        val good = InProcess(cluster)
+        new WorkerStarter:
+          val slots                            = good.slots
+          val threads                          = good.threads
+          def start(id: String): StartedWorker =
+            val w = good.start(id)
+            new StartedWorker:
+              def isAlive: Boolean = stops.get() == 0
+              def stop(): Unit     =
+                stops.incrementAndGet()
+                w.stop()
+              def describe: String = "stays"
+    } { (cluster, _) =>
+      shouldRun(cluster, 3)
+      eventually("the worker to leave")(
+        cluster.coordinator.members.values.exists(_._1 == ClusterWorkerStatus.LEFT)
+      )
+      f(stops)
+    }
+
+  test("should let a worker that left end by itself, and stop one that doesn't") {
+    stopsOfLeftWorker(exitMillis = 600_000) { stops =>
+      // Many checks
+      Thread.sleep(300)
+      stops.get() shouldBe 0
+    }
+    stopsOfLeftWorker(exitMillis = 100)(stops => eventually("the stop")(stops.get() == 1))
   }
 
   test("should pause between workers that end soon, also beside a steady one") {
