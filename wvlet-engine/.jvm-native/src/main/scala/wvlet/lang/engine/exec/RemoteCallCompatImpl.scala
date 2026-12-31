@@ -20,6 +20,7 @@ import wvlet.uni.http.HttpClientConfig
 import wvlet.uni.http.HttpContent
 import wvlet.uni.http.Request
 import wvlet.uni.http.Response
+import wvlet.uni.rx.Cancelable
 import wvlet.uni.rx.OnCompletion
 import wvlet.uni.rx.OnError
 import wvlet.uni.rx.OnFailure
@@ -35,6 +36,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicReference
 import scala.util.control.NonFatal
 
 /**
@@ -188,6 +190,12 @@ trait RemoteCallCompatImpl extends RemoteCallCompat:
       if done.getCount > 0 then
         error = e
         done.countDown()
+    val transfer = AtomicReference(Cancelable.empty)
+    // Stops the transfer from the thread that receives it: the one that waits may wake up late,
+    // and the server would go on sending until then
+    def stop(e: Throwable): Unit =
+      end(e)
+      transfer.get.cancel
     val rx = channelOf(config).sendStreaming(
       req,
       config,
@@ -199,20 +207,20 @@ trait RemoteCallCompatImpl extends RemoteCallCompat:
           case None =>
             throw HeadOnly(h)
     )
-    val transfer =
+    transfer.set(
       RxRunner.run(rx) {
         case OnNext(chunk) =>
           val bytes = chunk.asInstanceOf[Array[Byte]]
           if done.getCount > 0 then
             if body.size.toLong + bytes.length > limit then
-              end(RemoteTooLargeException())
+              stop(RemoteTooLargeException())
             else
               try
                 onBytes(bytes.length)
                 body.write(bytes, 0, bytes.length)
               catch
                 case e: Throwable =>
-                  end(e)
+                  stop(e)
         case OnError(e) =>
           end(e)
         case OnFailure(e) =>
@@ -220,8 +228,9 @@ trait RemoteCallCompatImpl extends RemoteCallCompat:
         case OnCompletion =>
           end(null)
       }
+    )
     try done.await()
-    finally transfer.cancel
+    finally transfer.get.cancel
     error match
       case null =>
         head.withContent(HttpContent.fromBytes(body.toByteArray, head.headers))
