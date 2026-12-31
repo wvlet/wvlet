@@ -1199,14 +1199,14 @@ object LikeMatcher:
     while i < pattern.length do
       val c = pattern.charAt(i)
       if hasEscape && c == escape.get && i + 1 < pattern.length then
-        sb.append(java.util.regex.Pattern.quote(pattern.charAt(i + 1).toString))
+        sb.append(RegexOptions.quote(pattern.charAt(i + 1).toString))
         i += 1
       else if c == '%' then
         sb.append(".*")
       else if c == '_' then
         sb.append(".")
       else
-        sb.append(java.util.regex.Pattern.quote(c.toString))
+        sb.append(RegexOptions.quote(c.toString))
       i += 1
     val re = java.util.regex.Pattern.compile(sb.toString)
     (s: String) => re.matcher(s).matches()
