@@ -109,7 +109,12 @@ class ScanFuzzTest extends ReaderFuzzTest:
     try runOver(bytes, file.toString, source)
     finally Files.deleteIfExists(file)
 
-  private def runOver(bytes: Array[Byte], path: String, source: String => TableSource): Unit =
+  private def runOver(
+      bytes: Array[Byte],
+      path: String,
+      source: String => TableSource,
+      namesFile: Boolean = true
+  ): Unit =
     val name = Path.of(path).getFileName.toString
     queries.foreach { (q, ctx) =>
       given Context = ctx
@@ -122,7 +127,7 @@ class ScanFuzzTest extends ReaderFuzzTest:
               case Ending.Crashed(kind, _) =>
                 throw IllegalStateException(s"${kind}: ${e.getMessage}", e)
               case _: Ending =>
-                if isAboutFile(e) && !e.getMessage.contains(name) then
+                if namesFile && isAboutFile(e) && !e.getMessage.contains(name) then
                   throw IllegalStateException(s"The error doesn't name ${name}: ${e.getMessage}", e)
       }
     }
@@ -202,6 +207,8 @@ class ScanFuzzTest extends ReaderFuzzTest:
       finally all.close()
     val metadata = files.filter(f => f.toString.matches(".*(\\.metadata\\.json|\\.avro)"))
     metadata.size shouldBe 3
+    val (all, ctx) = queries(1)
+    engineOver(ParquetSource("f", table.toString)).execute(all)(using ctx).numRows shouldBe 40
     metadata.foreach { file =>
       val original = Files.readAllBytes(file)
       val kind     =
@@ -212,16 +219,23 @@ class ScanFuzzTest extends ReaderFuzzTest:
             "manifest-list"
           case _ =>
             "manifest"
+      var inputs = 0
+      var ran    = 0
       try
         fuzz(s"scan-iceberg-${kind}")
           .withMaxLength(16384)
           .withSeedBytes(original) { b =>
-            // A damaged location must not open a connection
-            if !String(b, "ISO-8859-1").contains("://") then
+            inputs += 1
+            // A damaged location must not open a connection. The files name each other by file://
+            if !String(b, "ISO-8859-1").replace("file://", "").contains("://") then
+              ran += 1
               Files.write(file, b)
-              runOver(b, table.toString, ParquetSource("f", _))
+              // An error names the data file that the metadata lists, whose path may be damaged
+              runOver(b, table.toString, ParquetSource("f", _), namesFile = false)
           }
-      finally Files.write(file, original)
+        (kind, ran * 2 >= inputs) shouldBe (kind, true)
+      finally
+        Files.write(file, original)
     }
   }
 

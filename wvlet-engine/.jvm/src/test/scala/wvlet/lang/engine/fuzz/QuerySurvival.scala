@@ -151,10 +151,12 @@ class QuerySurvival(deadlineMillis: Long = 3000) extends AutoCloseable:
                   .map(Ending.Refused(_))
                   .toLeft((rel, r.context))
       catch
-        case e: Exception =>
-          Left(Ending.DoesNotCompile(e))
-        case e: StackOverflowError =>
-          Left(Ending.DoesNotCompile(e))
+        case e: Throwable =>
+          QuerySurvival.endingOf(e) match
+            case Ending.Rejected(_) =>
+              Left(Ending.DoesNotCompile(e))
+            case crash =>
+              Left(crash)
     compiled.fold(identity, (rel, ctx) => execute(rel, stopAfterMillis)(using ctx))
 
   end run
@@ -235,6 +237,9 @@ object QuerySurvival:
         // Of a damaged page, whose class is private in uni
         e.getClass.getSimpleName == "CodecException"
 
+  /** Whether `e` is a bug of the engine or compiler, not an error for the author of a query */
+  def isCrash(e: Throwable): Boolean = endingOf(e).isInstanceOf[Ending.Crashed]
+
   def endingOf(e: Throwable): Ending =
     val unexpected = causes(e).find {
       // An IllegalArgumentException of its own, for a damaged path in a file
@@ -244,7 +249,9 @@ object QuerySurvival:
         // The reason why an argument is refused, or a bug when no error says so
         !causes(e).exists {
           case w: WvletLangException =>
-            w.statusCode == StatusCode.INVALID_ARGUMENT
+            w.statusCode == StatusCode.INVALID_ARGUMENT ||
+            // Of damaged metadata, such as a type that doesn't exist
+            w.getMessage.contains("can't read the Iceberg table")
           case _ =>
             false
         }

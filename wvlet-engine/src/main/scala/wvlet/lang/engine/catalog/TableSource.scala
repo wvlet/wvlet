@@ -2540,7 +2540,7 @@ object ParquetSource:
       case e: Exception =>
         throw RemoteFiles.datasetError(path, e)
 
-  private def unreadableTable(path: String, e: ParquetException) = StatusCode
+  private def unreadableTable(path: String, e: Exception) = StatusCode
     .NOT_IMPLEMENTED
     .newException(
       s"The wvlet engine can't read the Iceberg table ${RemoteFiles.display(path)}: ${e
@@ -2624,7 +2624,8 @@ object ParquetSource:
     try
       FileErrors.naming(path)(open)
     catch
-      case e: ParquetException if isIcebergPath(path) =>
+      // Damaged metadata may also hold a type or a path that doesn't exist
+      case e @ (_: ParquetException | _: IllegalArgumentException) if isIcebergPath(path) =>
         throw unreadableTable(path, e)
       case e: ParquetException
           if Option(e.getMessage).exists(_.startsWith("No Parquet files found")) =>
