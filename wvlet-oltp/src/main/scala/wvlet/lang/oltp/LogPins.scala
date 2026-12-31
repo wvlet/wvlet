@@ -17,8 +17,6 @@ import wvlet.lang.api.StatusCode
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.NoSuchFileException
-import wvlet.uni.io.WriteMode
-import wvlet.uni.io.WriteOptions
 
 import java.nio.charset.StandardCharsets
 
@@ -100,17 +98,10 @@ object LogPins:
 
   end open
 
-  private def write(file: IOPath, pins: Map[String, Long]): Unit =
-    val dir = file.parent.getOrElse(IOPath.currentDir)
-    FileSystem.createDirectoryIfNotExists(dir)
-    val tmp = dir / s"${file.fileName}.tmp"
-    FileSystem.writeString(
-      tmp,
-      pins.toSeq.sorted.map((n, v) => s"${n} ${v}\n").mkString,
-      WriteOptions().withMode(WriteMode.Create).withSync(true)
-    )
-    FileSystem.atomicReplace(tmp, file)
-    FileSystem.syncDirectory(dir)
+  private def write(file: IOPath, pins: Map[String, Long]): Unit = DurableFile.replace(
+    file,
+    pins.toSeq.sorted.map((n, v) => s"${n} ${v}\n").mkString
+  )
 
   /** A pin written as `<name> <version>` */
   private[oltp] def parse(s: String): Option[(String, Long)] =
