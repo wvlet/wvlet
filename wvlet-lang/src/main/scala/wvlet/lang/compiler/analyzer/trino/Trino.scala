@@ -301,6 +301,8 @@ class TrinoSqlConnector(val config: TrinoConfig) extends SqlConnector:
   override def submit(sql: String)(using progressMonitor: QueryProgressMonitor): QueryHandle = Trino
     .submit(sql, config)
 
+  override def sendsBase64: Boolean = true
+
   override def close(): Unit = ()
 
 end TrinoSqlConnector

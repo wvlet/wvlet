@@ -15,7 +15,9 @@ package wvlet.lang.runner.connector
 
 import wvlet.lang.connector.codec.DuckDBValueText
 import wvlet.lang.engine.catalog.StringRows
+import wvlet.lang.engine.expr.Encoding
 import wvlet.lang.engine.vector.Batch
+import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.Schema
 import wvlet.lang.model.DataType
 
@@ -26,7 +28,7 @@ import scala.util.Try
 
 /**
   * Reads a JDBC result set as engine batches: each value is read as text and parsed into the
-  * column's engine type ([[StringRows]]), so decimals stay exact
+  * column's engine type ([[StringRows]]), so decimals stay exact. Binary values are read as bytes
   */
 object ResultSetBatches:
 
@@ -67,6 +69,8 @@ object ResultSetBatches:
         DataType.DateType
       case Types.CHAR | Types.VARCHAR | Types.LONGVARCHAR | Types.NCHAR | Types.NVARCHAR =>
         DataType.StringType
+      case Types.BLOB | Types.BINARY | Types.VARBINARY | Types.LONGVARBINARY =>
+        DataType.BinaryType
       case _ =>
         Try(DataType.parse(md.getColumnTypeName(i))).getOrElse(DataType.AnyType)
 
@@ -87,17 +91,23 @@ object ResultSetBatches:
         DuckDBValueText.timestampAt(rs, i)
       else
         rs.getString(i)
+    val isBinary = schema.types.map(_ == PType.BinaryT)
+    def valueAt(i: Int): String =
+      if isBinary(i - 1) then
+        Option(rs.getBytes(i)).map(Encoding.toBase64(_)).orNull
+      else
+        textAt(i)
     val columns = 1 to schema.size
     Iterator
       .continually {
         val rows = IndexedSeq.newBuilder[Seq[Option[String]]]
         var k    = 0
         while k < batchSize && rs.next() do
-          rows += columns.map(i => Option(textAt(i)))
+          rows += columns.map(i => Option(valueAt(i)))
           k += 1
         rows.result()
       }
       .takeWhile(_.nonEmpty)
-      .map(rows => StringRows.toBatch(schema, rows))
+      .map(rows => StringRows.toBatch(schema, rows, isBase64 = true))
 
 end ResultSetBatches

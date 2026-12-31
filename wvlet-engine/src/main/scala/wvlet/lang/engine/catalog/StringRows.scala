@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog
 
+import wvlet.lang.engine.expr.Encoding
 import wvlet.lang.engine.vector.*
 import wvlet.lang.model.DataType
 
@@ -46,6 +47,9 @@ object StringRows:
         PType.Str
       case n: DataType.NamedType =>
         ptypeOf(n.dataType)
+      // DuckDB's name of the type
+      case DataType.GenericType(name, _) if name.name.equalsIgnoreCase("blob") =>
+        PType.BinaryT
       case other =>
         PType.fromDataType(other) match
           // Files don't hold intervals yet
@@ -55,8 +59,11 @@ object StringRows:
           case p =>
             p
 
-  /** A batch of `rows` laid out as `schema` (from [[schemaOf]]) */
-  def toBatch(schema: Schema, rows: Seq[Seq[Option[String]]]): Batch =
+  /**
+    * A batch of `rows` laid out as `schema` (from [[schemaOf]]). The text of binary values is as
+    * DuckDB prints them (`\xAB`), or with `isBase64` in base64
+    */
+  def toBatch(schema: Schema, rows: Seq[Seq[Option[String]]], isBase64: Boolean = false): Batch =
     val cols = schema
       .fields
       .indices
@@ -69,6 +76,8 @@ object StringRows:
               b.addNull()
             case Some(v) if ptype == PType.Str =>
               b.add(v)
+            case Some(v) if isBase64 && ptype == PType.BinaryT =>
+              b.add(Blob.wrap(Encoding.fromBase64(v)))
             case Some(v) =>
               b.add(ValueOps.cast(v, PType.Str, ptype))
         }

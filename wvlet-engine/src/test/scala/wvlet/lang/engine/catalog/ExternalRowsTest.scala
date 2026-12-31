@@ -48,6 +48,18 @@ class ExternalRowsTest extends UniTest:
     b.column(4).get(0) shouldBe "[a, b]"
   }
 
+  test("should read binary values as escapes or as base64") {
+    val schema = StringRows.schemaOf(
+      Seq("b" -> DataType.parse("varbinary"), "c" -> DataType.parse("blob"))
+    )
+    schema.types shouldBe IndexedSeq(PType.BinaryT, PType.BinaryT)
+    val abc  = Blob.utf8("abc")
+    val sent = StringRows.toBatch(schema, Seq(Seq(Some("YWJj"), None)), isBase64 = true)
+    sent.column(0).get(0) shouldBe abc
+    sent.column(1).isNull(0) shouldBe true
+    StringRows.toBatch(schema, Seq(Seq(Some("a\\x62c"), None))).column(0).get(0) shouldBe abc
+  }
+
   test("should keep a time-zoned timestamp as text") {
     val schema = StringRows.schemaOf(
       Seq("ts" -> DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = true))
