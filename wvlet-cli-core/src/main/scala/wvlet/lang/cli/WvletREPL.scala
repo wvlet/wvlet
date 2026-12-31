@@ -307,6 +307,13 @@ class WvletREPL(
           "^J^T" -> subqueryRun
         )
       )
+      terminal.completeNamesWith(files =>
+        NameCompleter(
+          (text, offset) => runFromKeyBinding(runner.complete(text, offset)).getOrElse(Nil),
+          knownCommands,
+          files
+        )
+      )
       readLoop()
 
   /**

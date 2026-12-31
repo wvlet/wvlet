@@ -139,7 +139,8 @@ object Typer extends Phase("typer") with LogSupport:
     // Attach the collected type errors to the unit as diagnostics and report them
     unit.typerErrors = preScanCtx.typerErrors
     if preScanCtx.hasTyperErrors then
-      if context.global.compilerOptions.logDiagnostics then
+      // Text that is being edited has errors all the time
+      if context.global.compilerOptions.logDiagnostics && !unit.keepsIntactStatements then
         warn(s"Typing diagnostics in ${unit.sourceFile.fileName}:")
         preScanCtx
           .typerErrors

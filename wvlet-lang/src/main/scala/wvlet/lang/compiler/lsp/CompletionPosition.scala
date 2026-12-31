@@ -20,7 +20,8 @@ import wvlet.lang.compiler.parser.WvletToken
 
 /**
   * Where in a query a word is being typed, which decides the order of its completion candidates.
-  * Every position offers the same candidates: a wrong guess only moves one down the list
+  * Every position offers the same candidates, except that only [[Relation]] has schemas and
+  * catalogs: a wrong guess only moves one down the list
   */
 private[lsp] enum CompletionPosition:
   /** The text before the word has a broken token, or no rule applies */
@@ -88,6 +89,7 @@ private[lsp] enum CompletionPosition:
         firstOf(
           CompletionPosition.isRelation(i),
           i.kind == K.Variable,
+          i.kind == K.Module,
           // Partial queries, flows, and functions come with the functions of the standard library
           i.kind == K.Struct,
           isKeyword
@@ -238,7 +240,7 @@ private[lsp] object CompletionPosition:
     THIS
   )
 
-  private def isRelation(i: CompletionItem): Boolean =
+  def isRelation(i: CompletionItem): Boolean =
     i.kind == CompletionItemKind.Class ||
       (i.kind == CompletionItemKind.Struct && i.detail == "table")
 

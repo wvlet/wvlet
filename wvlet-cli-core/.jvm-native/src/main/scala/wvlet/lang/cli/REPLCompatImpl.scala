@@ -23,6 +23,7 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -59,6 +60,9 @@ private[cli] class ThreadQueries extends REPLQueries with LogSupport:
     ThreadUtil.newDaemonThreadFactory("wvlet-repl-executor")
   )
 
+  // A cancelled query may go on for a while, and the compiler can serve only one at a time
+  private val running = Semaphore(1)
+
   override def run[A](terminal: REPLTerminal)(body: => A): Option[A] =
     // Register the handler before submitting, so that an early Ctrl-C is not lost
     val cancelled = AtomicBoolean(false)
@@ -74,7 +78,9 @@ private[cli] class ThreadQueries extends REPLQueries with LogSupport:
         executor.submit(() =>
           QueryCancel.runStoppable { s =>
             stop.set(s)
-            body
+            running.acquire()
+            try body
+            finally running.release()
           }
         )
       )
@@ -88,6 +94,8 @@ private[cli] class ThreadQueries extends REPLQueries with LogSupport:
         None
     finally
       onCtrlC.cancel
+
+  end run
 
   override def close(): Unit = executor.shutdown()
 

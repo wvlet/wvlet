@@ -19,6 +19,7 @@ import wvlet.lang.access.Principal
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
+import wvlet.lang.compiler.lsp.CompletionItem
 import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.engine.WvletEngineSession
@@ -329,6 +330,11 @@ class WvletScriptRunner(
 
   /** The number of compilation units the session holds, those of its source folder included */
   private[runner] def heldUnitCount: Int = compiler.heldUnitCount
+
+  override def complete(statement: String, offset: Int): List[CompletionItem] =
+    awaitPrecompile()
+    queryExecutor.shareDatabases(compiler.global)
+    compiler.completeStatement(statement, offset)
 
   override def runStatementInto(
       request: QueryRequest,

@@ -1,5 +1,6 @@
 package wvlet.lang.cli.terminal
 
+import wvlet.uni.cli.Completer
 import wvlet.uni.cli.LineAction
 import wvlet.uni.cli.LineResult
 import wvlet.uni.rx.Cancelable
@@ -77,5 +78,13 @@ trait REPLTerminal extends AutoCloseable:
     * [[readLine]].
     */
   def bindKeys(bindings: Seq[(String, LineAction)]): Unit
+
+  /**
+    * Complete names and keywords on Tab, besides file paths. Call before the first [[readLine]].
+    *
+    * @param names
+    *   makes the completer of the text outside string literals, given that of file paths
+    */
+  def completeNamesWith(names: Completer => Completer): Unit
 
 end REPLTerminal

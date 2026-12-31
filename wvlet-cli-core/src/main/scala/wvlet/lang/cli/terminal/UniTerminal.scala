@@ -1,8 +1,10 @@
 package wvlet.lang.cli.terminal
 
+import wvlet.lang.cli.InputCompleter
 import wvlet.lang.cli.LocalFileCompleter
 import wvlet.lang.cli.WvletREPL
 import wvlet.lang.compiler.WorkEnv
+import wvlet.uni.cli.Completer
 import wvlet.uni.cli.KeyMap
 import wvlet.uni.cli.LineAction
 import wvlet.uni.cli.LineReader
@@ -15,8 +17,8 @@ import wvlet.uni.rx.Rx
 
 /**
   * Interactive REPL terminal built on uni's cross-platform [[LineReader]]: emacs-style editing,
-  * history saved to `.wv_history`, Ctrl-R search, local file completion, syntax highlighting, and
-  * multi-line statements.
+  * history saved to `.wv_history`, Ctrl-R search, completion of names and local files, syntax
+  * highlighting, and multi-line statements.
   *
   * Runs on the JVM, Node.js, and Native. When stdin or stdout is not a terminal, it reads input
   * line by line.
@@ -31,13 +33,16 @@ class UniTerminal(workEnv: WorkEnv, io: TerminalIO) extends REPLTerminal:
 
   private var keyBindings = Seq.empty[(String, LineAction)]
 
-  // Created on first use, so that key bindings registered before the first readLine are applied
+  private val fileCompleter            = LocalFileCompleter(workEnv)
+  private var nameCompleter: Completer = Completer.empty
+
+  // Created on first use, so that the completer and key bindings set before that are applied
   private lazy val reader: LineReader = LineReader(config, io)
 
   private def config: LineReaderConfig =
     val base = LineReaderConfig()
       .withHistoryFile(IO.path(workEnv.cacheFolder, HistoryFileName).path)
-      .withCompleter(LocalFileCompleter(workEnv))
+      .withCompleter(InputCompleter(fileCompleter, nameCompleter))
       .withHighlighter(WvletREPL.highlight)
       .withInputComplete(WvletREPL.isInputComplete)
       .withContinuationPrompt(
@@ -57,6 +62,9 @@ class UniTerminal(workEnv: WorkEnv, io: TerminalIO) extends REPLTerminal:
     }
 
   override def bindKeys(bindings: Seq[(String, LineAction)]): Unit = keyBindings ++= bindings
+
+  override def completeNamesWith(names: Completer => Completer): Unit =
+    nameCompleter = names(fileCompleter)
 
   override def width: Int = sizeOrDefault.columns
 

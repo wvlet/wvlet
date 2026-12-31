@@ -21,6 +21,7 @@ import wvlet.lang.embedded.QueryLanguage
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.lsp.CompletionItem
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.runner.connector.SqlConnectorProvider
 import wvlet.lang.runner.engine.WvletEngineSession
@@ -151,6 +152,9 @@ class PlanScriptRunner(
     end try
 
   end runStatement
+
+  override def complete(statement: String, offset: Int): List[CompletionItem] = compiler
+    .completeStatement(statement, offset)
 
   override def runStatementInto(
       request: QueryRequest,

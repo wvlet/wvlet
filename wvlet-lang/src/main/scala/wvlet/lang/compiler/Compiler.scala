@@ -20,6 +20,8 @@ import wvlet.lang.api.StatementSecrets
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Catalog
+import wvlet.lang.compiler.lsp.CompletionItem
+import wvlet.lang.compiler.lsp.CompletionProvider
 import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.analyzer.QualifyTableNames
 import wvlet.lang.compiler.analyzer.EmptyTypeResolver
@@ -47,6 +49,7 @@ import wvlet.uni.log.LogLevel
 import wvlet.uni.log.LogSupport
 
 import scala.collection.immutable.ListMap
+import scala.util.control.NonFatal
 
 object Compiler extends LogSupport:
 
@@ -320,6 +323,23 @@ class Compiler(
     forgetEditedFiles()
     val result = compileSingleUnit(copy)
     result.copy(units = result.units.filterNot(brokenByStatements.contains))
+
+  /**
+    * Complete the text of the statement that is being written in the session this compiler serves,
+    * leaving the definitions of the session as they are
+    */
+  def completeStatement(text: String, offset: Int): List[CompletionItem] =
+    forgetEditedFiles()
+    // Files that were edited replace their type classes, which the restoration below must not undo
+    if localCompilationUnits.exists(u => u.needsRecompile || u.unresolvedPlan.isEmpty) then
+      try
+        compileSourcePaths(contextFile = None)
+      catch
+        case NonFatal(e) =>
+          debug(e)
+    val mappings = globalContext.typeClassMappings.toMap
+    try CompletionProvider.complete(text, offset, this)
+    finally globalContext.typeClassMappings ++= mappings
 
   /** Release the copies of a statement that ran */
   def releaseCopies(copies: List[CompilationUnit]): Unit =
