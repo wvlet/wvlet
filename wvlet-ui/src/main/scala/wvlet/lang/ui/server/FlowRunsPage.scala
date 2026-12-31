@@ -164,7 +164,10 @@ class FlowRunsPage(conn: ServerConnection) extends Polling:
                 showRun(r.runId)
               },
               td(span(cls -> "wv-mono", r.runId)),
-              td(r.flowCall),
+              td(
+                r.project.map(p => span(cls -> "wv-muted", s"${p}/")).getOrElse(span()),
+                r.flowCall
+              ),
               td(stateBadge(r.state)),
               td(r.runTimeMillis.map(time).getOrElse("-")),
               td(time(r.startedAtMillis)),

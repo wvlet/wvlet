@@ -61,7 +61,7 @@ class LiveData(val conn: ServerConnection):
   val now: RxVar[Instant]               = Rx.variable(Instant.now())
 
   /** A flow to scroll to and open when the Flows view mounts */
-  val flowFocus: RxVar[Option[String]] = Rx.variable(None)
+  val flowFocus: RxVar[Option[FlowKey]] = Rx.variable(None)
 
   /** The client selected in the Agents view */
   val client: RxVar[Option[String]] = Rx.variable(None)
@@ -87,7 +87,7 @@ class LiveData(val conn: ServerConnection):
     .map((cs, d) => cs.filterNot(c => d.contains(c.id)))
 
   /** Runs grouped by flow, with their usual run times */
-  def histories: Map[String, FlowHistory] = Workload.flowHistories(runs.get, now.get.toEpochMilli)
+  def histories: Map[FlowKey, FlowHistory] = Workload.flowHistories(runs.get, now.get.toEpochMilli)
 
   private def recompute(): Unit =
     cards := Attention.of(queries.get, cluster.get, histories, now.get)

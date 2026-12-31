@@ -38,8 +38,8 @@ class UiActions(live: LiveData, console: ConsoleState, notebook: Notebook):
       case AttentionAction.ExploreQuery(id) =>
         notebook.addFromQuery(id)
         Page.go(Page.Explore)
-      case AttentionAction.OpenFlow(name) =>
-        live.flowFocus := Some(name)
+      case AttentionAction.OpenFlow(flow) =>
+        live.flowFocus := Some(flow)
         Page.go(Page.Flows)
       case AttentionAction.ResumeRun(runId) =>
         live.resume(runId)

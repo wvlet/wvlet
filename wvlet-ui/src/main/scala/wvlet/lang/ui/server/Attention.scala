@@ -30,7 +30,7 @@ enum AttentionAction(val label: String):
   case OpenQuery(id: String)            extends AttentionAction("Open query")
   case CancelQuery(id: String)          extends AttentionAction("Cancel")
   case ExploreQuery(id: String)         extends AttentionAction("Open in Explore")
-  case OpenFlow(name: String)           extends AttentionAction("Open in Flows")
+  case OpenFlow(flow: FlowKey)          extends AttentionAction("Open in Flows")
   case ResumeRun(runId: String)         extends AttentionAction("Resume")
   case OpenClient(client: String)       extends AttentionAction("Open client")
   case OpenQueries(status: QueryStatus) extends AttentionAction("Show queries")
@@ -68,7 +68,7 @@ object Attention:
   def of(
       queries: Seq[QuerySummary],
       cluster: Option[ClusterInfo],
-      flows: Map[String, FlowHistory],
+      flows: Map[FlowKey, FlowHistory],
       now: Instant
   ): Seq[Attention] =
     val cards = Seq.newBuilder[Attention]
@@ -89,14 +89,13 @@ object Attention:
                     s"flow-failed-${r.runId}",
                     Severity.Critical,
                     "flow",
-                    s"Flow ${h.flowName} failed" +
-                      failedStage.map(s => s" at ${s.name}").getOrElse(""),
+                    s"Flow ${h.flow} failed" + failedStage.map(s => s" at ${s.name}").getOrElse(""),
                     failedStage
                       .flatMap(_.error)
                       .map(firstLine)
                       .getOrElse("The latest run did not finish") +
                       s" (started ${Fmt.duration(nowMs - r.startedAtMillis)} ago)",
-                    Seq(AttentionAction.OpenFlow(h.flowName), AttentionAction.ResumeRun(r.runId)),
+                    Seq(AttentionAction.OpenFlow(h.flow), AttentionAction.ResumeRun(r.runId)),
                     Some(Instant.ofEpochMilli(r.startedAtMillis))
                   )
               case state @ ("running" | "success") =>
@@ -115,7 +114,7 @@ object Attention:
                         s"flow-slow-${r.runId}",
                         Severity.Warning,
                         "SLO",
-                        s"Flow ${h.flowName} ${verb} far longer than usual",
+                        s"Flow ${h.flow} ${verb} far longer than usual",
                         s"${
                             if running then
                               "Running"
@@ -126,7 +125,7 @@ object Attention:
                           )} ± ${Fmt.duration(b.mad.toLong)} (${f"${b.distance(
                               ms
                             )}%.1f"} MAD over, ${b.count} earlier runs).",
-                        Seq(AttentionAction.OpenFlow(h.flowName)),
+                        Seq(AttentionAction.OpenFlow(h.flow)),
                         Some(Instant.ofEpochMilli(r.startedAtMillis))
                       )
                   }
