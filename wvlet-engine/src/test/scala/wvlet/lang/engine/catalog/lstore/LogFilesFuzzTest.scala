@@ -26,6 +26,7 @@ import wvlet.uni.io.ListOptions
 import wvlet.uni.cloud.parquet.ParquetException
 
 import scala.collection.immutable.ArraySeq
+import scala.util.control.NonFatal
 
 /** The files of an L-Store database. The changed files are those of the golden databases */
 class LogFilesFuzzTest extends ReaderFuzzTest:
@@ -156,6 +157,18 @@ class LogFilesFuzzTest extends ReaderFuzzTest:
           case (p, b) if p.startsWith("branches/dev/") && p.endsWith("branch.json") =>
             b
         }
+      ),
+      (IcebergExport.Index.decode(_, "x.json"), Seq(IcebergExport.Index(1, Seq("t")).encode)),
+      (
+        (b: Array[Byte]) =>
+          // As PassRecord.read, which checks everything when the record can't be read
+          try
+            PassRecord.decode(b)
+          catch
+            case NonFatal(_) =>
+          , Seq(
+          PassRecord(5, 4, Set("main"), Set("exports/1.0.0"), Map("partition_sets/a" -> 9L)).encode
+        )
       )
     )(identity)
   }

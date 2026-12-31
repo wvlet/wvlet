@@ -78,6 +78,19 @@ class ColumnStatisticsTest extends UniTest:
         fail(s"Unexpected table: ${other}")
   }
 
+  test("should never cut a long string within a surrogate pair, nor make a max of half a pair") {
+    def rangeOf(s: String): (Any, Any) =
+      val r = statsOf(PType.Str, Seq(s)).head
+      (r.min, r.max)
+    val pair = "\ud83d\ude00"
+    // The pair is units 64 and 65
+    rangeOf("a" * 63 + pair + "z") shouldBe (StringValue("a" * 63), StringValue("a" * 62 + "b"))
+    // The pair ends at unit 64, whose increment may be no low surrogate
+    rangeOf("a" * 62 + pair + "z") shouldBe (StringValue("a" * 62 + pair), NullValue)
+    // The unit after U+D7FF is a surrogate
+    rangeOf("a" * 63 + "\ud7ff" + "z") shouldBe (StringValue("a" * 63 + "\ud7ff"), NullValue)
+  }
+
   test("should give no statistics for a double column holding NaN") {
     statsOf(PType.Float64, Seq(1.0, Double.NaN)) shouldBe Nil
     statsOf(PType.Float64, Seq(1.5, null, -2.0)) shouldBe

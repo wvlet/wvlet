@@ -115,6 +115,11 @@ class LogCommandExpiryRaceTest extends UniTest:
   // Every file goes to a partition set when `inline` is 0
   private var inline = LogWarehouse.DefaultMaxInlineFileBytes
 
+  private def withInline(bytes: Int)(body: => Unit): Unit =
+    inline = bytes
+    try body
+    finally inline = LogWarehouse.DefaultMaxInlineFileBytes
+
   private def open(s: LogStorage): LogWarehouse =
     new LogWarehouse("target/lstore-race", LogCatalog.open(s), maxInlineFileBytes = inline)
 
@@ -148,7 +153,10 @@ class LogCommandExpiryRaceTest extends UniTest:
     LogWarehouse.DefaultMaxInlineFileBytes,
     0
   ).foreach { bytes =>
-    inline = bytes
+    withInline(bytes)(raceOf(name)(command))
+  }
+
+  private def raceOf(name: String)(command: LogWarehouse => Unit): Unit =
     val base      = history()
     val committed = AtomicInteger()
     val refused   = AtomicInteger()
@@ -215,7 +223,8 @@ class LogCommandExpiryRaceTest extends UniTest:
     info(s"${name}: ${committed} committed, ${refused} refused, ${lost.size} lost files")
     Option(lost.peek()) shouldBe None
     (committed.get > 0 && refused.get > 0) shouldBe true
-  }
+
+  end raceOf
 
   test("restore a live table's version") {
     race("restore")(w => w.restoreTable("t", Some(1), None))
@@ -370,18 +379,26 @@ class LogCommandExpiryRaceTest extends UniTest:
 
   end raceTruncation
 
-  for fork <- Seq(3L, 7L, 8L, 9L, 10L) do
-    test(s"open a branch created at version ${fork} while the log is truncated") {
-      raceTruncation(fork)(
-        (s, created) =>
-          if created then
-            open(s).catalog.onBranch("b").head shouldBe fork
-            open(s).catalog.expire(Some(RetentionPolicy(0, 1, 0)), later)
-            open(s).catalog.onBranch("b").head shouldBe fork
-          FullExpiry.missing(s) shouldBe Nil
-        ,
-        s => open(s).catalog.expire(Some(RetentionPolicy(0, 1, 0)), later)
-      )
+  for
+    (bytes, files, forks) <- Seq(
+      (LogWarehouse.DefaultMaxInlineFileBytes, "inline files", Seq(3L, 7L, 8L, 9L, 10L)),
+      (0, "files in partition sets", Seq(3L, 8L))
+    )
+    fork <- forks
+  do
+    test(s"open a branch with ${files} created at version ${fork} while the log is truncated") {
+      withInline(bytes) {
+        raceTruncation(fork)(
+          (s, created) =>
+            if created then
+              open(s).catalog.onBranch("b").head shouldBe fork
+              open(s).catalog.expire(Some(RetentionPolicy(0, 1, 0)), later)
+              open(s).catalog.onBranch("b").head shouldBe fork
+            FullExpiry.missing(s) shouldBe Nil
+          ,
+          s => open(s).catalog.expire(Some(RetentionPolicy(0, 1, 0)), later)
+        )
+      }
     }
 
   // A branch left by a creator that crashed after a pass at `at` expired its fork

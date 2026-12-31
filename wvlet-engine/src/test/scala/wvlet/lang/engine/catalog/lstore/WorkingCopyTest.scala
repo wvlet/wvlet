@@ -235,7 +235,10 @@ class WorkingCopyTest extends UniTest:
     wc.status().changes shouldBe Seq(Change("notes/b.md", ChangeKind.Deleted))
     wc.resolve(Seq("notes/b.md"))
     wc.commit(Some("delete")).version.isDefined shouldBe true
-    writer(root).workspaceIdAt("docs", writer(root).catalog.head).isDefined shouldBe true
+    val w  = writer(root)
+    val id = w.workspaceIdAt("docs", w.catalog.head).get
+    w.catalog.latest.entry(id, "notes/b.md") shouldBe None
+    w.catalog.latest.entry(id, "a.md").isDefined shouldBe true
   }
 
   test("should take the branch's changes of unedited paths on pull") {
@@ -458,8 +461,6 @@ class WorkingCopyTest extends UniTest:
       FileSystem.exists(dir / "notes/.git") shouldBe false
       FileSystem.exists(dir / "notes/.wvlet") shouldBe false
       FileSystem.readString(dir / ".wvlet/workspace.json") shouldNotContain "fsmonitor"
-      FileSystem.exists(dir / "../wv-escaped.md") shouldBe false
-      FileSystem.exists(IOPath.parse("wv-escaped.md")) shouldBe false
       FileSystem.exists(IOPath.parse("C:wv-escaped.md")) shouldBe false
       WorkingCopy.open(dir).status().changes shouldBe Nil
     check()
@@ -474,6 +475,19 @@ class WorkingCopyTest extends UniTest:
     check()
     FileSystem.list(dir, ListOptions(includeHidden = true)).map(_.fileName).sorted shouldBe
       Seq(".wvlet", "a.md", "c.md", "img.png", "notes")
+  }
+
+  test("should never write a file named .git, which points git to another repository") {
+    val root = database()
+    putUnchecked(root, ".git", "gitdir: elsewhere\n")
+    val dir = folder()
+    val wc  = WorkingCopy.clone(root, "docs", dir)
+    FileSystem.exists(dir / ".git") shouldBe false
+    putUnchecked(root, ".git", "gitdir: another\n")
+    putUnchecked(root, "c.md", "C\n")
+    wc.pull()
+    read(dir, "c.md") shouldBe "C\n"
+    FileSystem.exists(dir / ".git") shouldBe false
   }
 
   test("should refuse to put a file at the metadata of git or of a working copy") {

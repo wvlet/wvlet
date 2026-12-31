@@ -92,10 +92,56 @@ class LogCatalogWorkspacesTest extends UniTest:
     conflict(
       commit(c, "t5", Seq(PutFiles(w, Seq("x" -> entry("t5", 0), "x" -> entry("t5", 1)))))
     ) shouldContain "repeats"
-    for p <- Seq("", "/a", "a/", "a//b", "a/../b", "./a") do
-      conflict(
-        commit(c, s"t6${p.length}", Seq(PutFiles(w, Seq(p -> entry(s"t6${p.length}", 0)))))
-      ) shouldContain "invalid workspace path"
+    val longest = "é" * (CatalogSemantics.maxLogicalPathBytes / 2)
+    val invalid = Seq("", "/a", "a/", "a//b", "a/../b", "./a", "a\\b", "a\u0000b", s"${longest}a")
+    for (p, i) <- invalid.zipWithIndex do
+      conflict(commit(c, s"t6${i}", Seq(PutFiles(w, Seq(p -> entry(s"t6${i}", 0)))))) shouldContain
+        "invalid workspace path"
+    committed(commit(c, "t7", Seq(PutFiles(w, Seq(longest -> entry("t7", 0))))))
+  }
+
+  test("should refuse an entry with one invalid field, and take each field at its limit") {
+    val (c, w)                                                      = withDocs()
+    var n                                                           = 0
+    def put(change: WorkspaceEntry => WorkspaceEntry): CommitResult =
+      n += 1
+      commit(c, s"x${n}", Seq(PutFiles(w, Seq("a.md" -> change(entry(s"x${n}", 0))))))
+    val limit                                                    = CatalogSemantics.maxMetadataBytes
+    val refused: Seq[(String, WorkspaceEntry => WorkspaceEntry)] = Seq(
+      "must be under workspaces/" ->
+        (e => e.copy(objectPath = e.objectPath.replace("workspaces/", "data/"))),
+      "invalid data file path" -> (e => e.copy(objectPath = e.objectPath.replace("/w/", "/../"))),
+      "negative size"          -> (_.copy(bytes = -1)),
+      "negative size"          -> (_.copy(offset = Some(-1))),
+      "invalid CRC32"          -> (_.copy(crc32 = -1)),
+      "invalid CRC32"          -> (_.copy(crc32 = 0x100000000L)),
+      "invalid SHA-256"        -> (_.copy(sha256 = "0" * 63)),
+      "invalid SHA-256"        -> (_.copy(sha256 = "0" * 63 + "A")),
+      "unknown mode"           -> (_.copy(mode = "link")),
+      "bytes of metadata"      -> (_.copy(metadata = Seq("k" -> "1", "k" -> "2"))),
+      "bytes of metadata"      -> (_.copy(metadata = Seq("k" -> "é" * (limit / 2))))
+    )
+    refused.foreach((why, change) => conflict(put(change)) shouldContain why)
+    val accepted = Seq[WorkspaceEntry => WorkspaceEntry](
+      _.copy(bytes = 0, offset = Some(0)),
+      _.copy(crc32 = 0xffffffffL),
+      _.copy(sha256 = "09af" * 16),
+      _.copy(mode = WorkspaceEntry.ExecutableMode),
+      _.copy(metadata = Seq("kk" -> "é" * (limit / 2 - 1)))
+    )
+    accepted.foreach(change => committed(put(change)))
+  }
+
+  test("should limit the bytes of a commit message") {
+    val (c, w)                           = withDocs()
+    val longest                          = "é" * (CatalogSemantics.maxMessageBytes / 2)
+    def put(tx: String, message: String) = commit(
+      c,
+      tx,
+      Seq(PutFiles(w, Seq("a.md" -> entry(tx, 0))), CommitMessage(message))
+    )
+    conflict(put("t1", s"${longest}a")) shouldContain "commit message is over"
+    committed(put("t2", longest))
   }
 
   test("should replace entries and delete paths and folders") {

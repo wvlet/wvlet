@@ -25,7 +25,9 @@ import wvlet.lang.engine.TableWriter.ColumnSpec
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.MemTable
+import wvlet.lang.engine.catalog.ObjectDatabases
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.StoreAccess
 import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.ViewSource
@@ -37,12 +39,14 @@ import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
+import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.test.UniTest
 import wvlet.uni.util.ULID
 
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -1050,17 +1054,39 @@ class LogConcurrentCommandsTest extends UniTest:
     w.hasSchema("s") shouldBe false
   }
 
+  test("should add the rows of a file once when two processes add it") {
+    val folder = s"s3://lstore-concurrent-files/${System.nanoTime()}"
+    val store  = MemoryObjectStore()
+    ObjectDatabases.register(folder, store, StoreAccess())
+    val file = s"${folder}/a.mpc1"
+    store.put(
+      ObjectUri.parse(file),
+      Mpc1TestFiles.bytes(schema.names, Seq(Seq(3L, 30L))),
+      "application/octet-stream"
+    )
+    var refused = 0
+    interrupted(_.replace("t", schema, batches(1L -> 10L)))(_.addFiles("t", file))(
+      _.addFiles("t", file)
+    ) { (w, failure) =>
+      contentOf(w.table("t")) shouldBe Seq(1L -> 10L, 3L -> 30L)
+      failure.foreach { e =>
+        e.asInstanceOf[WvletLangException].statusCode shouldBe StatusCode.COMMIT_CONFLICT
+        refused += 1
+      }
+    }
+    refused > 0 shouldBe true
+  }
+
   test("should check each attempt of a request by its own condition") {
     val c       = LogWarehouse(TableIndexHistory.newWarehouse().root).catalog
     val request = ULID.newULIDString
     val started = CountDownLatch(1)
     val release = CountDownLatch(1)
-    def commit(id: String)(guard: => Option[String]): Future[CommitResult] =
-      val result = CompletableFuture[CommitResult]()
-      Thread
-        .ofVirtual()
-        .start(() => result.complete(c.commitGuarded(c.transaction(Nil, txId = id))(_ => guard)))
-      result
+    def commit(id: String)(guard: => Option[String]): Future[CommitResult] = CompletableFuture
+      .supplyAsync(
+        () => c.commitGuarded(c.transaction(Nil, txId = id))(_ => guard),
+        r => Thread.ofVirtual().start(r)
+      )
     // Holds the committer, so that both attempts wait for it at the same time
     val first =
       commit(ULID.newULIDString) {
@@ -1068,15 +1094,15 @@ class LogConcurrentCommandsTest extends UniTest:
         release.await()
         None
       }
-    started.await()
+    started.await(30, TimeUnit.SECONDS) shouldBe true
     val stale = commit(request)(Some("stale"))
     Thread.sleep(100)
     val fresh = commit(request)(None)
     Thread.sleep(100)
     release.countDown()
-    first.get().isInstanceOf[CommitResult.Committed] shouldBe true
-    stale.get() shouldBe CommitResult.Conflict("stale")
-    fresh.get().isInstanceOf[CommitResult.Committed] shouldBe true
+    first.get(30, TimeUnit.SECONDS).isInstanceOf[CommitResult.Committed] shouldBe true
+    stale.get(30, TimeUnit.SECONDS) shouldBe CommitResult.Conflict("stale")
+    fresh.get(30, TimeUnit.SECONDS).isInstanceOf[CommitResult.Committed] shouldBe true
   }
 
 end LogConcurrentCommandsTest

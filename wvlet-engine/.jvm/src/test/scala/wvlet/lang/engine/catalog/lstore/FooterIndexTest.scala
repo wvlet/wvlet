@@ -27,7 +27,12 @@ import scala.collection.mutable
 import scala.jdk.CollectionConverters.*
 
 class FooterIndexTest extends UniTest:
-  private val dir = Files.createTempDirectory("wvlet-footer-index")
+  private val dir = Files.createDirectories(
+    Paths.get("target/engine-footer-index", System.nanoTime().toString)
+  )
+
+  // Files under spec without a footer that the index can hold
+  private val notIndexed = Set.empty[String]
 
   private def footerOf(path: String, file: Array[Byte]): Option[IndexedFooter] =
     val n   = file.length
@@ -54,7 +59,8 @@ class FooterIndexTest extends UniTest:
   // Files of 16 columns and many row groups, as a large table has
   private lazy val wide: IndexedSeq[Array[Byte]] =
     val c = DriverManager.getConnection("jdbc:duckdb:")
-    try (0 until 4).map { k =>
+    try
+      (0 until 4).map { k =>
         val p    = dir.resolve(s"wide-${k}.parquet")
         val cols = (0 until 16)
           .map(i => s"(i * ${i + 7919} + ${k}) % 100003 as c${i}")
@@ -63,9 +69,12 @@ class FooterIndexTest extends UniTest:
           .execute(
             s"copy (select ${cols} from range(400000) t(i)) to '${p}' (format parquet, row_group_size 2048)"
           )
-        Files.readAllBytes(p)
+        try Files.readAllBytes(p)
+        finally Files.delete(p)
       }
-    finally c.close()
+    finally
+      c.close()
+      Files.delete(dir)
 
   test("should give back the footers of every Parquet file under spec") {
     val s     = Files.walk(Paths.get("spec"))
@@ -77,12 +86,15 @@ class FooterIndexTest extends UniTest:
           .toVector
           .sorted
       finally s.close()
-    val indexed = files.flatMap { p =>
+    val (skipped, indexed) = files.partitionMap { p =>
       val bytes = Files.readAllBytes(p)
-      scala.util.Try(footerOf(p.toString, bytes)).toOption.flatten.map(f => (f, textOf(bytes)))
+      scala.util.Try(footerOf(p.toString, bytes)).toOption.flatten match
+        case Some(f) =>
+          Right((f, textOf(bytes)))
+        case None =>
+          Left(p.toString)
     }
-    debug(s"${indexed.size} of ${files.size} files")
-    indexed.size >= files.size * 9 / 10 shouldBe true
+    skipped.filterNot(notIndexed) shouldBe Nil
     val index = open(FooterIndex.encode(indexed.map(_._1)))
     index.files.toMap shouldBe indexed.map((f, _) => f.path -> f.size).toMap
     indexed.foreach((f, expected) =>

@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
@@ -86,12 +87,33 @@ class LogOltpMirrorTest extends UniTest:
   }
 
   test("should reject writes to a mirror by anyone but its subscriber") {
-    val w = warehouse()
+    val w              = warehouse()
     batch(w, 1, 1L -> 10L)
-    conflict(w.append("m", schema, rows(2L -> 20L))) shouldContain "only its subscriber writes it"
-    conflict(w.setProperties("m", Map("owner" -> "me")))
-    conflict(w.rename("m", "m2"))
-    conflict(w.restoreTable("m", Some(1L), None))
+    val key            = rows(1L -> 10L).map(_.select(Array(0)))
+    val (parts, close) = w.parts("m", schema)
+    val files          = parts.map(_.filePath)
+    close()
+    val writes = Seq[(String, () => Any)](
+      "append"     -> (() => w.append("m", schema, rows(2L -> 20L))),
+      "properties" -> (() => w.setProperties("m", Map("owner" -> "me"))),
+      "rename"     -> (() => w.rename("m", "m2")),
+      "restore"    -> (() => w.restoreTable("m", Some(1L), None)),
+      "upsert"     -> (() => w.upsertByKey("m", schema, Seq("k"), key, Nil)),
+      "delete"     -> (() => w.replaceFiles("m", schema, files, Nil)),
+      "truncate"   -> (() => w.removeRows("m", schema)),
+      "columns"    -> (
+        () =>
+          w.alter(
+            "m",
+            Seq(TableAlteration.AddColumn(Field("x", PType.Int64))),
+            () => Nil,
+            rewriteFiles = false
+          )
+      )
+    )
+    writes.foreach((name, write) =>
+      s"${name}: ${conflict(write())}" shouldContain "only its subscriber writes it"
+    )
     // A commit that records another source can't write it either
     w.beginTransaction()
     w.append("m", schema, rows(2L -> 20L))
@@ -159,8 +181,13 @@ class LogOltpMirrorTest extends UniTest:
     w.recordReads(Map(OltpMirror.readsKey("src") -> 2L))
     w.endTransaction(publish = true)
     w.refresh()
-    batch(w, 3, 1L -> 11L, 2L -> 20L, 3L -> 30L)
-    w.rewriteFiles("m")
+    w.beginTransaction()
+    w.replace("m", schema, rows(1L -> 11L, 2L -> 20L), mirror("src", 3))
+    w.append("m", schema, rows(3L -> 30L))
+    w.recordReads(Map(OltpMirror.readsKey("src") -> 3L))
+    w.endTransaction(publish = true)
+    w.refresh()
+    w.rewriteFiles("m").filesMerged shouldBe 2
     w.refresh()
     kvs(w.table("m")) shouldBe Seq(1L -> 11L, 2L -> 20L, 3L -> 30L)
     w.drop("m")

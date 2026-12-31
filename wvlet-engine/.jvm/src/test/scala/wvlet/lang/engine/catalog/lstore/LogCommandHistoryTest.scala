@@ -37,6 +37,7 @@ import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 import wvlet.uni.cloud.storage.ObjectUri
+import wvlet.uni.cloud.storage.StorageException
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -78,6 +79,7 @@ class LogCommandHistoryTest extends UniTest:
       // Every kind of command commits, some while something else runs between its storage calls
       total.neverCommitted shouldBe Nil
       (total.disturbed.get > all.size && total.checked.get > 100 * all.size) shouldBe true
+      (total.eachChange.get > all.size) shouldBe true
   }
 
 end LogCommandHistoryTest
@@ -179,8 +181,10 @@ object LogCommandHistoryTest:
   )
 
   private class Stats:
-    val disturbed         = AtomicInteger()
-    val checked           = AtomicInteger()
+    val disturbed = AtomicInteger()
+    val checked   = AtomicInteger()
+    // Comparisons of the changes of each transaction, not of their net effect
+    val eachChange        = AtomicInteger()
     private val committed = java.util.concurrent.ConcurrentHashMap[String, Integer]()
     private val refused   = java.util.concurrent.ConcurrentHashMap[String, Integer]()
 
@@ -195,7 +199,7 @@ object LogCommandHistoryTest:
     def neverCommitted: Seq[String] = Kinds.filterNot(committed.containsKey)
 
     override def toString: String =
-      s"${checked} reads checked, ${disturbed} commands disturbed; committed " +
+      s"${checked} reads checked, ${eachChange} by each change, ${disturbed} commands disturbed; committed " +
         s"${java.util.TreeMap(committed)}; refused ${java.util.TreeMap(refused)}"
 
   private val Kinds = Seq(
@@ -223,6 +227,36 @@ object LogCommandHistoryTest:
     "transaction",
     "retention"
   )
+
+  // What a command may be refused with when others ran between its storage calls
+  private val Refusals = Set(
+    StatusCode.COMMIT_CONFLICT,
+    StatusCode.VERSION_EXPIRED,
+    StatusCode.TABLE_NOT_FOUND,
+    StatusCode.TABLE_ALREADY_EXISTS
+  )
+
+  // The branch that it names was dropped, or got a child
+  private val RefusalsOf = Map(
+    "use branch"  -> Set(StatusCode.INVALID_ARGUMENT),
+    "drop branch" -> Set(StatusCode.INVALID_ARGUMENT)
+  )
+
+  private val RewriteRefusals = Set(StatusCode.COMMIT_CONFLICT, StatusCode.TABLE_NOT_FOUND)
+
+  private def isMissingFile(e: Throwable): Boolean = Iterator
+    .iterate(e)(_.getCause)
+    .takeWhile(_ != null)
+    .exists {
+      case _: java.nio.file.NoSuchFileException | _: java.io.FileNotFoundException =>
+        true
+      case s: StorageException =>
+        s.isNotFound
+      case w: WvletLangException =>
+        w.statusCode == StatusCode.UNEXPECTED_STATE && w.getMessage.contains(" is missing")
+      case _ =>
+        false
+    }
 
   private val Day = 24L * 3600 * 1000
 
@@ -907,12 +941,12 @@ object LogCommandHistoryTest:
             w.statusCode match
               case StatusCode.VERSION_EXPIRED if c.readsLog && truncated =>
                 true
-              case StatusCode.VERSION_EXPIRED | StatusCode.TABLE_NOT_FOUND =>
-                expired
-              case _ =>
-                disturbed
-          Option.when(expected || disturbed)(w.statusCode.toString)
-        case _ if expiredInside =>
+              case StatusCode.VERSION_EXPIRED | StatusCode.TABLE_NOT_FOUND if expired =>
+                true
+              case code =>
+                disturbed && (Refusals ++ RefusalsOf.getOrElse(c.kind, Set.empty)).contains(code)
+          Option.when(expected || expiredInside && isMissingFile(e))(w.statusCode.toString)
+        case _ if expiredInside && isMissingFile(e) =>
           // It read files of its base version, which a pass expired
           Some(e.getClass.getSimpleName)
         case _ =>
@@ -988,7 +1022,7 @@ object LogCommandHistoryTest:
             case Some(why) if !applied =>
               stats.refuse(c.kind, why)
               trace += s"  -> refused: ${e.getMessage}"
-              if absorb(branch, None) && !disturbed then
+              if absorb(branch, None) then
                 throw AssertionError("a refused command committed", e)
             case _ =>
               throw AssertionError(s"${c.text} failed (committed: ${applied}): ${e}", e)
@@ -1028,7 +1062,8 @@ object LogCommandHistoryTest:
             try
               m.w.rewriteFiles(n, o)
             catch
-              case e: WvletLangException if inside.isDefined =>
+              case e: WvletLangException
+                  if inside.isDefined && RewriteRefusals.contains(e.statusCode) =>
                 trace += s"  -> ${e.getMessage}"
           case 2 =>
             trace += s"compact ${m.w.branch}"
@@ -1225,6 +1260,8 @@ object LogCommandHistoryTest:
                       .pairs}"
                 )
               stats.checked.incrementAndGet()
+              if !net then
+                stats.eachChange.incrementAndGet()
             catch
               case e: WvletLangException
                   if e.statusCode == StatusCode.VERSION_EXPIRED &&

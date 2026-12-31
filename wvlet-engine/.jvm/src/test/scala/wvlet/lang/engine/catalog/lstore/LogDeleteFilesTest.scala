@@ -205,9 +205,12 @@ class LogDeleteFilesTest extends UniTest:
       StatusCode.NOT_IMPLEMENTED
     // A refresh of the following export stays at its version
     w.refreshIcebergExport("t") shouldBe Nil
+    val id = tableId(w)
+    IcebergExport
+      .ofTable(w.catalog.database, IcebergExport.scopeOf(w.catalog), id.toString)
+      .map(_.version) shouldBe Seq(exported)
     // The version that an export reads is newer than the one its caller checked, when the deletes
     // commit in between
-    val id = w.catalog.latest.tableId("t").get
     intercept[WvletLangException](IcebergExport.write(w.catalog, w.root, id, into = Some("t")))
       .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
   }
@@ -451,7 +454,10 @@ class LogDeleteFilesTest extends UniTest:
     w.replace("t", s, points((Double.NaN, 1), (Double.NaN, 2), (1.5, 1)))
     w.upsertByKey("t", s, Seq("x", "id"), points((Double.NaN, 1)), Nil)
     w.refresh()
-    w.table("t").scan(ScanSpec()).map(_.size).sum shouldBe 2
+    w.table("t")
+      .scan(ScanSpec())
+      .flatMap(b => (0 until b.size).map(b.row(_).toSeq.toString))
+      .toSet shouldBe Set(Seq(Double.NaN, 2L).toString, Seq(1.5, 1L).toString)
   }
 
   test("hide a row of -0.0 by the key 0.0") {
@@ -566,13 +572,16 @@ class LogDeleteFilesTest extends UniTest:
 
   end deleted
 
+  // For the tests that only read it
+  private lazy val readOnly: DeletedLogTable = deleted(largeAndSmall())
+
   private def viaSplits(t: TableSource, spec: ScanSpec): (Seq[(Long, Long)], ScanSplits) =
     val s = t.scanSplits(spec).get
     try (pairs(s.parts.iterator.flatMap(_())), s)
     finally s.close()
 
   test("split a table with delete files by row group, hiding the same rows") {
-    val t          = deleted(largeAndSmall())
+    val t          = readOnly
     val (found, s) = viaSplits(t, ScanSpec())
     found shouldBe scanned(t)
     found.size shouldBe 300019
@@ -596,7 +605,7 @@ class LogDeleteFilesTest extends UniTest:
   }
 
   test("skip files and row groups of a table with delete files by a filter") {
-    val t      = deleted(largeAndSmall())
+    val t      = readOnly
     val filter = ParquetFilter.col("id") >= 400000L
     val kept   = t.pruned(filter).asInstanceOf[DeletedLogTable]
     kept.parts.size shouldBe 2
@@ -618,17 +627,13 @@ class LogDeleteFilesTest extends UniTest:
   private def scannedWith(t: TableSource, spec: ScanSpec): Seq[(Long, Long)] = pairs(t.scan(spec))
 
   test("read whole files without statistics with lstore_delete_file_scans off") {
-    val t = deleted(largeAndSmall()).planned(
-      fileScans = false,
-      catalogStats = true,
-      mergedKeys = true
-    )
+    val t = readOnly.planned(fileScans = false, catalogStats = true, mergedKeys = true)
     t.estimatedRows shouldBe None
     t.supportsFilter shouldBe false
     t.supportsRowFilter shouldBe false
     val (found, s) = viaSplits(t, ScanSpec())
     s.parts.size shouldBe 4
-    found shouldBe scanned(deleted(largeAndSmall()))
+    found shouldBe scanned(readOnly)
   }
 
   test("merge the keys of delete files once enough rows were looked up") {
@@ -772,7 +777,7 @@ class LogDeleteFilesTest extends UniTest:
   }
 
   test("answer queries of a table with delete files alike with each optimization off") {
-    val t       = deleted(largeAndSmall())
+    val t       = readOnly
     val queries = Seq(
       "select count(*) as c, min(id) as lo, max(id) as hi, sum(v) as s from t",
       "select count(*) as c from t",
@@ -792,8 +797,13 @@ class LogDeleteFilesTest extends UniTest:
         val query = unit.resolvedPlan.asInstanceOf[PackageDef].statements.head.asInstanceOf[Query]
         e.execute(query)(using r.context).batches.flatMap(b => (0 until b.size).map(b.row(_).toSeq))
       }
+    // Each id times 10, except the upserted ones
+    val kept = ((0L until 300000L) ++ (400000L until 400010L) ++ (500000L until 500010L)).filterNot(
+      Set(7L, 150000L, 400001L)
+    )
+    val sum      = kept.map(_ * 10).sum + 1 + 2
     val expected = Seq(
-      Seq(Seq(300019L, 0L, 500009L)),
+      Seq(Seq(300019L, 0L, 500009L, sum)),
       Seq(Seq(300019L)),
       Seq(Seq(1L, 400000L)),
       Seq(Seq(2L)),
@@ -808,9 +818,7 @@ class LogDeleteFilesTest extends UniTest:
       "log_catalog_pruning",
       "scan_row_filters"
     ).foreach { off =>
-      val found = answers(off).asInstanceOf[Seq[Seq[Seq[Any]]]]
-      found.head.map(_.take(3)) shouldBe expected.head
-      found.tail shouldBe expected.tail
+      (off, answers(off)) shouldBe (off, expected)
     }
   }
 
