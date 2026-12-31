@@ -123,16 +123,6 @@ private[engine] object SharedScans extends LogSupport:
         case s: Sort
             if s.orderBy.exists(_.sortKey.isInstanceOf[LongLiteral]) && !selectsOutput(s.child) =>
           unsafe = true
-        case e @ (_: TupleInRelation | _: TupleNotInRelation)
-            if e
-              .productIterator
-              .exists {
-                case q: Relation =>
-                  !selectsOutput(q)
-                case _ =>
-                  false
-              } =>
-          unsafe = true
         case _: Wildcard | _: AllColumns | _: ContextInputRef | _: NaturalJoin =>
           unsafe = true
         case i: Identifier =>

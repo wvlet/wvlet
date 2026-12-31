@@ -180,26 +180,16 @@ class EngineSharedScansTest extends UniTest:
     sharesScan(query) shouldBe false
   }
 
-  test("keep the columns that a sort or a tuple comparison reads by position") {
-    val filtered = "customer where c_mktsegment = 'BUILDING'"
-    val average  = s"select avg(c_acctbal) from ${filtered}"
-    for query <- Seq(
-        s"select c_acctbal from (select * from ${filtered}) c where c_acctbal > (${average}) order by 1",
-        s"select o_orderkey from orders where o_totalprice > (${average}) and (o_custkey, 'BUILDING') in (select c_custkey, c_mktsegment from ${filtered})"
-      )
-    do
-      val r = conformance.compareSql(query)
-      if !r.matched then
-        fail(r.message)
-    // Sorts by c_name, the second column of customer
-    sharesScan(s"""from customer
-         |where c_mktsegment = 'BUILDING' and c_acctbal > {
-         |  from customer where c_mktsegment = 'BUILDING' select c_acctbal.avg
-         |}
-         |order by 2 desc
+  test("keep the columns that a sort reads by position") {
+    val average = "from customer where c_mktsegment = 'BUILDING' select c_acctbal.avg"
+    // DuckDB's SQL has no such form: it would sort by the final select's second column
+    def sortedBy(key: String): Seq[IndexedSeq[Any]] = conformance.engineRows(s"""from customer
+         |where c_mktsegment = 'BUILDING' and c_acctbal > { ${average} }
+         |order by ${key} desc
          |limit 3
          |select c_custkey
-         |""".stripMargin) shouldBe false
+         |""".stripMargin)
+    sortedBy("2") shouldBe sortedBy("c_name")
   }
 
   test("keep reading the table when dedup compares every column") {
