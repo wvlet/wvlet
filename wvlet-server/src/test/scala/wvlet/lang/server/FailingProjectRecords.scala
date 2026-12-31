@@ -13,6 +13,7 @@ class FailingProjectRecords(dir: String) extends ProjectRecords:
   val listsToFail: AtomicInteger   = AtomicInteger()
   val foldersToFail: AtomicInteger = AtomicInteger()
   val addsToFail: AtomicInteger    = AtomicInteger()
+  val activesToFail: AtomicInteger = AtomicInteger()
 
   private def fail(n: AtomicInteger): Unit =
     if n.getAndUpdate(x => (x - 1).max(0)) > 0 then
@@ -36,7 +37,10 @@ class FailingProjectRecords(dir: String) extends ProjectRecords:
     revision
   )
 
-  override def active(project: String): Option[ActiveRevision]           = records.active(project)
+  override def active(project: String): Option[ActiveRevision] =
+    fail(activesToFail)
+    records.active(project)
+
   override def activate(project: String, revision: ActiveRevision): Unit = records.activate(
     project,
     revision

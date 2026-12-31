@@ -292,45 +292,55 @@ class ProjectFlowRuns(
   /** Reload a project's schedules from its active revision, in the background */
   def reload(project: String): Unit =
     if !closed then
-      reloader.submit(
-        new Runnable:
-          override def run(): Unit = reloadNow(project)
-      )
+      reloader.execute { () =>
+        // Another revision has nothing to do with the failures so far
+        retries.remove(project)
+        reloadNow(project)
+      }
 
   /**
     * Reload a project's schedules from its active revision now. If the revision can't be loaded,
     * such as during an outage of its storage, it is tried again later
     */
   def reloadNow(project: String): Unit =
-    try
-      val c = compile(project)
+    val compiled =
+      try
+        Some(compile(project))
+      catch
+        case NonFatal(e) =>
+          retryLater(project, s"${e.getMessage}")
+          None
+    if compiled.isDefined then
       retries.remove(project)
-      schedule(project, Some(c))
-    catch
-      case NonFatal(e) =>
-        val last    = Option(retries.get(project))
-        val message = s"${e.getMessage}"
-        if !last.exists(_.message == message) then
-          warn(s"Project ${project} can't be loaded, and is tried again: ${message}")
-        val retry = Retry(message, last.map(r => longer(r.delayMillis)).getOrElse(retryMillis))
-        retries.put(project, retry)
-        reloadLater(retry.delayMillis) { () =>
-          // Unless a deploy or rollback has reloaded it since
-          if retries.get(project) eq retry then
-            reloadNow(project)
-        }
-        if !isScheduled(project) then
-          schedule(project, None)
+    // Otherwise the schedules of the same revision stay
+    if compiled.isDefined || !hasSchedulesOfActive(project) then
+      schedule(project, compiled)
 
-  /** Whether the schedules are those of the active revision */
-  private def isScheduled(project: String): Boolean =
-    try
-      Option(schedules.get(project))
-        .flatMap(_.compiled.get())
-        .exists(c => projects.activeRevision(project).exists(_.revision == c.revision))
-    catch
-      case NonFatal(_) =>
-        false
+  private def retryLater(project: String, message: String): Unit =
+    val last = Option(retries.get(project))
+    if !last.exists(_.message == message) then
+      warn(s"Project ${project} can't be loaded, and is tried again: ${message}")
+    val retry = Retry(message, last.map(r => longer(r.delayMillis)).getOrElse(retryMillis))
+    retries.put(project, retry)
+    reloadLater(retry.delayMillis) { () =>
+      // Unless a deploy or rollback has reloaded it since
+      if retries.get(project) eq retry then
+        reloadNow(project)
+    }
+
+  /** Whether the project has the schedules of its active revision, or of one that may be it */
+  private def hasSchedulesOfActive(project: String): Boolean = Option(schedules.get(project))
+    .exists {
+      _.compiled
+        .get()
+        .forall { c =>
+          try
+            projects.activeRevision(project).forall(_.revision == c.revision)
+          catch
+            case NonFatal(_) =>
+              true
+        }
+    }
 
   private def schedule(project: String, compiled: Option[CompiledRevision]): Unit =
     compiled.foreach { c =>

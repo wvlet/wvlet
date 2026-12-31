@@ -185,13 +185,16 @@ class GrantProjectAuthorizer(
       SecurableObject.project(project),
       Grantee.User(principal.user)
     )
-    if access.isAdmin(principal) || access.listGrants(Some(g.obj)).contains(g) then
+    if access.isAdmin(principal) then
       () => ()
     else
+      val isKnown = access.listGrants(Some(g.obj)).contains(g)
+      // Also a known one: the file that has it may lose it later
       access.grant(g)
       info(s"Granted ${g}")
       () =>
-        access.revoke(g)
-        info(s"Revoked ${g}")
+        if !isKnown then
+          access.revoke(g)
+          info(s"Revoked ${g}")
 
 end GrantProjectAuthorizer

@@ -339,6 +339,11 @@ class ProjectFlowRunsTest extends UniTest:
       records.foldersToFail.set(Int.MaxValue)
       env.runs.reloadNow("sales")
       scheduled shouldBe Some(List("daily"))
+      // Not even known to be the same
+      records.activesToFail.set(1)
+      env.runs.reloadNow("sales")
+      scheduled shouldBe Some(List("daily"))
+      records.activesToFail.set(0)
       // Not the schedules of another revision
       deploy(env, Map("orders.wv" -> (orders + flowFile("hourly", Some("0 * * * *")))))
       awaitCondition(scheduled.contains(Nil))
