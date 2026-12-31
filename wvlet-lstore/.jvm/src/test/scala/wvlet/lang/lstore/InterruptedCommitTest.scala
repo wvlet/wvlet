@@ -29,16 +29,17 @@ class InterruptedCommitTest extends UniTest:
     val n                             = Node(storage, backoff = CommitBackoff.none)
     val interrupted                   = CompletableFuture[Boolean]()
     def submit(id: String, key: Long) =
-      val result = CompletableFuture[CommitResult]()
-      val thread = Thread(() =>
-        try
-          result.complete(n.committer.submit(tx(id, Seq(put(id, key)))))
-          if id == "a" then
-            interrupted.complete(Thread.currentThread().isInterrupted)
-        catch
-          case e: Throwable =>
-            result.completeExceptionally(e)
-      )
+      val result        = CompletableFuture[CommitResult]()
+      val run: Runnable =
+        () =>
+          try
+            result.complete(n.committer.submit(tx(id, Seq(put(id, key)))))
+            if id == "a" then
+              interrupted.complete(Thread.currentThread().isInterrupted)
+          catch
+            case e: Throwable =>
+              result.completeExceptionally(e)
+      val thread = Thread(run)
       thread.start()
       (thread, result)
     val (leader, a) = submit("a", 1)
