@@ -242,6 +242,10 @@ object LogCommandHistoryTest:
     "drop branch" -> Set(StatusCode.INVALID_ARGUMENT)
   )
 
+  // Another command took the name after this one found it free
+  private def isTakenName(e: WvletLangException): Boolean =
+    e.statusCode == StatusCode.INVALID_ARGUMENT && e.getMessage.contains(" has the name '")
+
   private val RewriteRefusals = Set(StatusCode.COMMIT_CONFLICT, StatusCode.TABLE_NOT_FOUND)
 
   private def isMissingFile(e: Throwable): Boolean = Iterator
@@ -944,7 +948,10 @@ object LogCommandHistoryTest:
               case StatusCode.VERSION_EXPIRED | StatusCode.TABLE_NOT_FOUND if expired =>
                 true
               case code =>
-                disturbed && (Refusals ++ RefusalsOf.getOrElse(c.kind, Set.empty)).contains(code)
+                disturbed && (
+                  (Refusals ++ RefusalsOf.getOrElse(c.kind, Set.empty)).contains(code) ||
+                    isTakenName(w)
+                )
           Option.when(expected || expiredInside && isMissingFile(e))(w.statusCode.toString)
         case _ if expiredInside && isMissingFile(e) =>
           // It read files of its base version, which a pass expired

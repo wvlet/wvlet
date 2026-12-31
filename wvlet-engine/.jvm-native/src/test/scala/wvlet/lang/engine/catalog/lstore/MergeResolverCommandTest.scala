@@ -26,7 +26,7 @@ class MergeResolverCommandTest extends UniTest:
     MergeResolver.runCommand("cat", Seq("a", "b"), 60000) shouldBe Seq("a", "b")
   }
 
-  test("should stop a command that runs over its time") {
+  test("should fail when a command runs over its time") {
     statusOf("sleep 30", 200) shouldBe StatusCode.OPERATION_TIMED_OUT
   }
 
@@ -34,7 +34,7 @@ class MergeResolverCommandTest extends UniTest:
     statusOf("sleep 30 & echo x", 200) shouldBe StatusCode.OPERATION_TIMED_OUT
   }
 
-  test("should stop a command that writes without end") {
+  test("should fail when a command writes without end") {
     statusOf("yes", 60000) shouldBe StatusCode.INVALID_ARGUMENT
   }
 
