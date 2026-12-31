@@ -19,6 +19,7 @@ import wvlet.lang.server.job.TaskLogArchive
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.lstore.LogCatalog
 import wvlet.lang.engine.catalog.lstore.LogDatabases
+import wvlet.lang.engine.exec.Uninterruptible
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.oltp.Bytes
 import wvlet.lang.oltp.LsmStore
@@ -125,12 +126,15 @@ class StateStore(uri: String) extends AutoCloseable with LogSupport:
 
   /**
     * Sets each key to its value, or deletes it, all in one commit. Fails, and changes nothing, once
-    * another server took the state over
+    * another server took the state over. An interrupt, such as that of a canceled statement, waits
+    * for the commit, so that a stored change of the grants always counts
     */
   def write(entries: Seq[(String, Option[String])]): Unit = synchronized {
-    commit(entries)
-    if entries.exists(_._1.startsWith(StateStore.GrantPrefix)) then
-      grantChanges += 1
+    Uninterruptible {
+      commit(entries)
+      if entries.exists(_._1.startsWith(StateStore.GrantPrefix)) then
+        grantChanges += 1
+    }
   }
 
   private def commit(entries: Seq[(String, Option[String])]): Unit =

@@ -24,6 +24,7 @@ import wvlet.uni.util.ULID
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -88,6 +89,41 @@ class StateStoreTest extends UniTest:
     }
     b.withState { s =>
       access(s).listGrants() shouldBe Seq(read(Grantee.Group("team")))
+    }
+  }
+
+  test("apply a revoke whose caller is interrupted while it is stored") {
+    val b = Bucket()
+    b.withState { s =>
+      val a    = access(s)
+      val mine = read(Grantee.User("alice"))
+      a.grant(mine)
+      a.check(alice, items, Privilege.read) shouldBe true
+
+      val isStoring = CountDownLatch(1)
+      val goOn      = CountDownLatch(1)
+      b.objects.beforeRequest =
+        (name, _) =>
+          if name.startsWith("put") then
+            isStoring.countDown()
+            goOn.await(30, TimeUnit.SECONDS)
+      @volatile
+      var wasInterrupted = false
+      val statement      = Thread(() =>
+        a.revoke(mine)
+        wasInterrupted = Thread.interrupted()
+      )
+      statement.start()
+      isStoring.await(30, TimeUnit.SECONDS) shouldBe true
+      statement.interrupt()
+      goOn.countDown()
+      statement.join(30000)
+      statement.isAlive shouldBe false
+      a.check(alice, items, Privilege.read) shouldBe false
+      wasInterrupted shouldBe true
+    }
+    b.withState { s =>
+      access(s).listGrants() shouldBe Nil
     }
   }
 
