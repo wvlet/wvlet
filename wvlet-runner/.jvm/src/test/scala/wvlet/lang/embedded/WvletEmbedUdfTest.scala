@@ -21,6 +21,7 @@ import wvlet.lang.engine.udf.UserTableFunction
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
+import java.sql.DriverManager
 import java.util.concurrent.atomic.AtomicInteger
 import scala.util.Using
 
@@ -163,6 +164,35 @@ class WvletEmbedUdfTest extends UniTest:
       r.rows shouldBe IndexedSeq(IndexedSeq(2L))
       seen.get() shouldBe 1
     }
+  }
+
+  test("should give a table function the same sampled rows as other readers") {
+    val dir  = java.nio.file.Files.createTempDirectory("wvlet-embed-udf-sample")
+    val file = dir.resolve("ids.parquet")
+    // A sample draws per row group, so the file needs several
+    Using.resource(DriverManager.getConnection("jdbc:duckdb:")) { c =>
+      Using.resource(c.createStatement()) {
+        _.execute(
+          s"copy (select i from range(100000) t(i)) to '${file}' (format parquet, row_group_size 10240)"
+        )
+      }
+    }
+    val same =
+      UserFunction.tableRows("same", Seq("x" -> "long"), Seq("y" -> "long")) { args =>
+        Seq(IndexedSeq(args(0)))
+      }
+    try
+      withEngine { engine =>
+        engine.registerFunction(same)
+        val sampled = s"model m = { from '${file}' sample 10% select i }\n"
+        def ids(query: String): IndexedSeq[Any] = engine.query(s"${sampled}${query}").rows.map(_(0))
+        val rows                                = ids("from m select i order by i")
+        (rows.size > 9000 && rows.size < 11000) shouldBe true
+        ids("from m apply same(i) select y order by y") shouldBe rows
+      }
+    finally
+      java.nio.file.Files.delete(file)
+      java.nio.file.Files.delete(dir)
   }
 
   test("should fail with UDF_ERROR when a function throws") {

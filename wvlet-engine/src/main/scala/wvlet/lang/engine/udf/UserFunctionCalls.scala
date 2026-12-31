@@ -93,6 +93,9 @@ class UserTableFunctionOp(
 ) extends Operator:
   override def children: Seq[Operator] = Seq(child)
 
+  /** The same call over another input with the columns of `child` */
+  def withChild(c: Operator): UserTableFunctionOp = UserTableFunctionOp(c, fn, args, schema)
+
   override protected def details = s"${fn.name}(${args.map(_.display).mkString(", ")})"
 
   private val types = schema.types.takeRight(fn.columns.size)

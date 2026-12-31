@@ -17,6 +17,7 @@ import wvlet.lang.engine.catalog.GeneratedSource
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.expr.*
+import wvlet.lang.engine.udf.UserTableFunctionOp
 import wvlet.lang.engine.vector.*
 
 import scala.collection.mutable
@@ -1127,6 +1128,8 @@ object Parallelizer:
           // Read sequentially otherwise, where a sample would not draw per part as it does for the
           // other readers of its relation
           case u: UnnestOp if holdsSample(u) =>
+            u.withChild(r(u.child))
+          case u: UserTableFunctionOp if holdsSample(u) =>
             u.withChild(r(u.child))
           case j: AsOfJoinOp if holdsSample(j) =>
             j.withInputs(r(j.left), r(j.right))
