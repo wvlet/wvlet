@@ -42,11 +42,23 @@ class NativeCommandRuleTest extends UniTest:
     env
   )
 
+  // With room for 1 MB of files, so that the tests of the limit needn't write 256 MB
+  private def reasonOverMegabyte(args: String*): Option[String] = NativeCommandRule.reasonForJvm(
+    args.toArray,
+    env,
+    1L << 20
+  )
+
   private def runReason(query: String): Option[String] =
     withProject("a.wv" -> table)(dir => reason("run", "-w", dir, query))
 
   private def buildReason(model: String): Option[String] =
     withProject("a.wv" -> model)(dir => reason("build", "-w", dir))
+
+  // An error is a reason too, so each case names its own
+  private def shouldNameReason(what: String, reason: Option[String], expected: String): Unit =
+    if !reason.exists(_.contains(expected)) then
+      fail(s"${what}: expected '${expected}' as the reason, but got ${reason}")
 
   test("should run the modeling commands of a plain project natively") {
     reason("init", "shop") shouldBe None
@@ -72,65 +84,70 @@ class NativeCommandRuleTest extends UniTest:
 
   test("should leave every other command to the JVM") {
     List("server", "flow", "compile", "repl", "deploy", "version", "--help").foreach { c =>
-      reason(c).isDefined shouldBe true
+      shouldNameReason(c, reason(c), "only build, run, and init")
     }
-    reason().isDefined shouldBe true
+    shouldNameReason("no command", reason(), "only build, run, and init")
   }
 
   test("should leave command lines with an error, and help, to the JVM") {
     List(
-      List("run"),
-      List("run", "--bogus"),
-      List("run", "select from where"),
-      List("run", "-f", "nofile.wv"),
-      List("run", "-f", "/dev/stdin"),
-      List("build", "-Dwvlet.engine.spillThreshold=1"),
-      List("build", "--help")
-    ).foreach { args =>
-      if reason(args*).isEmpty then
-        fail(s"runs natively: ${args.mkString(" ")}")
+      List("run")                                      -> "has an error",
+      List("run", "--bogus")                           -> "has an error",
+      List("run", "select from where")                 -> "has an error",
+      List("run", "-f", "nofile.wv")                   -> "not a regular file",
+      List("run", "-f", "/dev/stdin")                  -> "not a regular file",
+      List("build", "-Dwvlet.engine.spillThreshold=1") -> "property of the JVM",
+      List("build", "--help")                          -> "runs no command"
+    ).foreach { (args, expected) =>
+      shouldNameReason(args.mkString(" "), reason(args*), expected)
     }
   }
 
   test("should leave other engines, servers, and script functions to the JVM") {
     withProject("a.wv" -> table) { dir =>
       List(
-        List("build", "-w", dir, "-t", "duckdb"),
-        List("build", "-w", dir, "--run-store", "sqlite"),
-        List("build", "-w", dir, "--allow-udf-dir", dir),
-        List("run", "-w", dir, "-t", "duckdb", "from a"),
-        List("run", "-w", dir, "-t", "trino", "--host", "localhost", "from a"),
-        List("run", "-w", dir, "--allow-udf-dir", dir, "from a"),
-        List("-l", "debug", "run", "-w", dir, "from a")
-      ).foreach { args =>
-        if reason(args*).isEmpty then
-          fail(s"runs natively: ${args.mkString(" ")}")
+        List("build", "-w", dir, "-t", "duckdb")          -> "connects to duckdb",
+        List("build", "-w", dir, "--run-store", "sqlite") -> "--run-store",
+        List("build", "-w", dir, "--allow-udf-dir", dir)  -> "script functions",
+        List("run", "-w", dir, "-t", "duckdb", "from a")  -> "connects to duckdb",
+        List("run", "-w", dir, "-t", "trino", "--host", "localhost", "from a") ->
+          "connects to trino",
+        List("run", "-w", dir, "--allow-udf-dir", dir, "from a") -> "script functions",
+        // The launcher looks at the first word only
+        List("-l", "debug", "run", "-w", dir, "from a") -> "only build, run, and init",
+        List("run", "-l", "debug", "-w", dir, "from a") -> "log settings"
+      ).foreach { (args, expected) =>
+        shouldNameReason(args.mkString(" "), reason(args*), expected)
       }
-      NativeCommandRule
-        .reasonForJvm(Array("build", "-w", dir), env + ("WVLET_FLOW_STORE" -> "sqlite"))
-        .isDefined shouldBe true
+      shouldNameReason(
+        "WVLET_FLOW_STORE",
+        NativeCommandRule.reasonForJvm(
+          Array("build", "-w", dir),
+          env + ("WVLET_FLOW_STORE" -> "sqlite")
+        ),
+        "WVLET_FLOW_STORE"
+      )
     }
   }
 
   test("should leave statements other than queries to the JVM") {
     List(
-      "from a save to b",
-      "from a append to b",
-      "create table b (x: int)",
-      "use schema s",
-      "from 'https://example.com/a.csv'",
-      "from 's3://bucket/a.parquet'",
-      "from sql\"select 1\"",
-      """select regexp_replace('ab', 'a(?=b)', '')""",
-      """select regexp_like('aa', '(a)\1')""",
-      """select regexp_like('aa', '(?<q>a)\k<q>')""",
-      """select regexp_like('aa', '[a-z&&[^b]]')""",
-      """select regexp_like('aa', '\p{IsAlphabetic}')""",
-      "from tpch.sf100.lineitem",
-      "select 'x'.normalize"
-    ).foreach { q =>
-      if runReason(q).isEmpty then
-        fail(s"runs natively: ${q}")
+      "from a save to b"                                 -> "runs on the JVM",
+      "from a append to b"                               -> "runs on the JVM",
+      "create table b"                                   -> "statements run on the JVM",
+      "use schema s"                                     -> "statements run on the JVM",
+      "from 'https://example.com/a.csv'"                 -> "remote file",
+      "from 's3://bucket/a.parquet'"                     -> "remote file",
+      "from sql\"select 1\""                             -> "RawSQL runs on the JVM",
+      """select regexp_replace('ab', 'a(?=b)', '')"""    -> "regular expression",
+      """select regexp_like('aa', '(a)\1')"""            -> "regular expression",
+      """select regexp_like('aa', '(?<q>a)\k<q>')"""     -> "regular expression",
+      """select regexp_like('aa', '[a-z&&[^b]]')"""      -> "regular expression",
+      """select regexp_like('aa', '\p{IsAlphabetic}')""" -> "regular expression",
+      "from tpch.sf100.lineitem"                         -> "tables can be too large",
+      "select 'x'.normalize"                             -> "normalize"
+    ).foreach { (q, expected) =>
+      shouldNameReason(q, runReason(q), expected)
     }
   }
 
@@ -139,8 +156,9 @@ class NativeCommandRuleTest extends UniTest:
     buildReason(s"model a with { materialized: 'table', timeout: 5m } = ${body}").getOrElse(
       ""
     ) shouldContain "timeout"
-    buildReason(s"model a with { materialized: 'table', engine: 'other' } = ${body}")
-      .isDefined shouldBe true
+    buildReason(s"model a with { materialized: 'table', engine: 'other' } = ${body}").getOrElse(
+      ""
+    ) shouldContain "engine"
     buildReason("model a = { from 's3://bucket/a.parquet' }").getOrElse("") shouldContain "a.wv"
     // A build doesn't run the flows of the project
     buildReason(s"${table}\nflow f = { stage s = { from a } }") shouldBe None
@@ -151,11 +169,17 @@ class NativeCommandRuleTest extends UniTest:
       "wvlet.json" -> """{"name": "rule", "vars": {"pattern": "a(?=b)"}}""",
       "a.wv"       -> table
     ) { dir =>
-      reason("run", "-w", dir, "select regexp_like('ab', var.pattern)").isDefined shouldBe true
-      reason("build", "-w", dir).isDefined shouldBe true
+      List(
+        List("run", "-w", dir, "select regexp_like('ab', var.pattern)"),
+        List("build", "-w", dir)
+      ).foreach(args => shouldNameReason(args.mkString(" "), reason(args*), "regular expression"))
     }
     withProject("a.wv" -> table) { dir =>
-      reason("build", "-w", dir, "--var", "pattern=a(?=b)").isDefined shouldBe true
+      shouldNameReason(
+        "--var",
+        reason("build", "-w", dir, "--var", "pattern=a(?=b)"),
+        "regular expression"
+      )
       reason("build", "-w", dir, "--var", "pattern=ab") shouldBe None
     }
   }
@@ -163,11 +187,11 @@ class NativeCommandRuleTest extends UniTest:
   test("should size only the files that a pattern can match") {
     withProject("a.wv" -> table, "b.csv" -> "x\n1\n") { dir =>
       FileSystem.createDirectory(IOPath.parse(s"${dir}/other"))
-      val big  = IOPath.parse(s"${dir}/other/big.bin")
-      val line = "1" * (1 << 20)
-      (1 to 257).foreach(_ => FileSystem.appendString(big, line))
-      reason("run", "-w", dir, "from '*.csv'") shouldBe None
-      reason("run", "-w", dir, "from '**/*.csv'").getOrElse("") shouldContain "larger than"
+      val big = IOPath.parse(s"${dir}/other/big.bin")
+      FileSystem.writeString(big, "1" * ((1 << 20) + 1))
+      reasonOverMegabyte("run", "-w", dir, "from '*.csv'") shouldBe None
+      reasonOverMegabyte("run", "-w", dir, "from '**/*.csv'").getOrElse("") shouldContain
+        "larger than 1 MB"
     }
   }
 
@@ -175,13 +199,14 @@ class NativeCommandRuleTest extends UniTest:
     withProject("a.wv" -> table) { dir =>
       val csv = IOPath.parse(s"${dir}/data/big.csv")
       FileSystem.writeString(csv, "x\n1\n")
-      reason("run", "-w", dir, "from 'data/big.csv'") shouldBe None
-      val line = s"${"1" * 1023}\n" * 1024
-      (1 to 257).foreach(_ => FileSystem.appendString(csv, line))
+      reasonOverMegabyte("run", "-w", dir, "from 'data/big.csv'") shouldBe None
+      FileSystem.appendString(csv, s"${"1" * 1023}\n" * 1024)
       List("data/big.csv", "data/*.csv", s"${dir}/data/big.csv").foreach { path =>
-        reason("run", "-w", dir, s"from '${path}'").getOrElse("") shouldContain "larger than"
+        reasonOverMegabyte("run", "-w", dir, s"from '${path}'").getOrElse("") shouldContain
+          "larger than 1 MB"
+        reason("run", "-w", dir, s"from '${path}'") shouldBe None
       }
-      reason("run", "-w", dir, "from a") shouldBe None
+      reasonOverMegabyte("run", "-w", dir, "from a") shouldBe None
     }
   }
 

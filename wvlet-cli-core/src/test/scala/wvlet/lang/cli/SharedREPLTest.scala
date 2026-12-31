@@ -49,14 +49,15 @@ class SharedREPLTest extends UniTest:
   test("describe the query above the cursor with Ctrl-J Ctrl-D") {
     runRepl("from [[1, 'x']] as t(id, name)\n\u0004", "\u0003").map { r =>
       r.screen shouldContain "describe"
-      r.screen shouldContain "name"
+      // The types aren't in the input
+      r.screen shouldContain "string"
     }
   }
 
   test("run a subquery with Ctrl-J Ctrl-T") {
-    runRepl("from [[1, 'subq']] as t(id, name)\n\u0014", "\u0003").map { r =>
+    runRepl("from [[6 * 7, 'subq']] as t(id, name)\n\u0014", "\u0003").map { r =>
       r.screen shouldContain "debug"
-      r.screen shouldContain "subq"
+      r.screen shouldContain "42"
     }
   }
 

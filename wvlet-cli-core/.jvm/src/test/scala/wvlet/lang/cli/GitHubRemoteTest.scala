@@ -50,6 +50,11 @@ class GitHubRemoteTest extends UniTest:
         "user.email=test@example.com",
         "-c",
         "init.defaultBranch=main",
+        // Not the signing or the hooks of the developer's own configuration
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=/dev/null",
         // The oracle must see LFS pointers as committed, even where git-lfs is installed (CI)
         "-c",
         "filter.lfs.process=",
@@ -66,6 +71,8 @@ class GitHubRemoteTest extends UniTest:
     if o.exitCode != 0 then
       throw IllegalStateException(s"git ${args.mkString(" ")}: ${o.stderr}")
     o.text.trim
+
+  end git
 
   // A bare repository served by a fake GitHub, and a work tree that pushes to it with git
   private class Repo(name: String):
@@ -241,7 +248,7 @@ class GitHubRemoteTest extends UniTest:
         // Recursive tree reads come back truncated, so the client walks trees level by level
         a.server.truncateTrees = true
         val r = viaApi.sync(a.api())
-        r.imported.map(_.hex) shouldBe commits.filterNot(_ == git(a.work, "rev-parse", "side"))
+        r.imported.map(_.hex) shouldBe commits
         viaGit.sync(a.local)
         viaApi.texts shouldBe viaGit.texts
         viaApi.texts("src/b.wv") shouldBe "from u\n"

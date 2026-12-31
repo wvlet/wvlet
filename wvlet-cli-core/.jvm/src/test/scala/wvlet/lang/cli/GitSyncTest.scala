@@ -34,7 +34,12 @@ class GitSyncTest extends UniTest:
         "-c",
         "user.email=test@example.com",
         "-c",
-        "init.defaultBranch=main"
+        "init.defaultBranch=main",
+        // Not the signing or the hooks of the developer's own configuration
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=/dev/null"
       ) ++ args,
       Some(dir.getPath),
       Array.emptyByteArray
