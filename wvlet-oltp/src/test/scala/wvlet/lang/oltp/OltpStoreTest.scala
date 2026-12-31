@@ -21,6 +21,7 @@ import wvlet.uni.test.UniTest
 
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import scala.jdk.CollectionConverters.*
 
 class OltpStoreTest extends UniTest:
   private def k(s: String) = Bytes(s)
@@ -158,7 +159,7 @@ class OltpStoreTest extends UniTest:
     writer.stop()
     writer.start()
     writer.join()
-    groups.toArray.toSeq shouldBe Seq(Seq(1L, 2L), Seq(3L), Seq(4L, 5L), Seq(6L))
+    groups.asScala.toSeq shouldBe Seq(Seq(1L, 2L), Seq(3L), Seq(4L, 5L), Seq(6L))
     log.lastVersion shouldBe 6L
   }
 

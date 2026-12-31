@@ -395,7 +395,7 @@ class MirrorSubscriberTest extends UniTest:
     override def beginAt(v: Long, iso: Isolation): Transaction =
       snapshotsOpened += 1
       if snapshotsOpened > 1 then
-        commit(this, Nil)
+        MirrorFixture.commit(this, Nil)
         compact()
       super.beginAt(v, iso)
 
