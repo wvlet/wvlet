@@ -374,12 +374,12 @@ class WorkingCopy private (
   def checkpoint(message: Option[String] = None, resolver: Option[String] = None): Checkpoint =
     locked {
       checkWritable()
-      var parked = Seq.empty[Conflict]
+      val before = conflicts
       var result = Option.empty[CommitResult]
       var rounds = 0
       while result.isEmpty do
         rounds += 1
-        tryCommit(message, retry = true) match
+        tryCommit(message, retry = true, parks = true) match
           case Right(r) =>
             result = Some(r)
           case Left(_) if rounds > 3 =>
@@ -387,17 +387,21 @@ class WorkingCopy private (
               .COMMIT_CONFLICT
               .newException(s"Branch ${state.branch} keeps changing: checkpoint again later")
           case Left(real) =>
-            parked ++= park(real, message)
+            park(real, message, state.base)
+      val parked  = conflicts.filterNot(before.contains)
       val settled = resolver
         .toSeq
         .flatMap(cmd => parked.flatMap(_.branch).distinct.flatMap(settle(_, cmd)))
       Checkpoint(result.get, parked.filterNot(c => settled.contains(c.path)), settled)
     }
 
-  // Commits the local changes but parked paths; Left gives the paths another writer changed
+  // Commits the local changes but parked paths; Left gives the paths another writer changed.
+  // `parks` tells what becomes of a file that was edited meanwhile and changed on the branch: it is
+  // parked, or merged
   private def tryCommit(
       message: Option[String],
-      retry: Boolean
+      retry: Boolean,
+      parks: Boolean = false
   ): Either[Seq[String], CommitResult] =
     checkWritable()
     val open = conflicts.filter(_.reason != ConflictReason.Parked)
@@ -411,6 +415,13 @@ class WorkingCopy private (
         )
     val local   = localState()
     val changes = changesOf(local).filterNot(c => parkedPaths(c.path))
+    def moveTo(target: CatalogView, local: SortedMap[String, LocalState]): UpdateResult =
+      val base = state.base
+      val r    = update(target, local, parks = parks)
+      val late = conflicts.filter(c => c.reason == ConflictReason.Parked && c.branch.isEmpty)
+      if parks && late.nonEmpty then
+        park(late.map(_.path), message, base)
+      r
     if changes.isEmpty then
       Right(CommitResult(None, Nil, Nil))
     else
@@ -448,13 +459,13 @@ class WorkingCopy private (
             if real.nonEmpty then
               Left(real)
             else if retry && head.seq > state.base then
-              update(head, local)
+              moveTo(head, local)
               Left(Nil)
             else
               throw e
       seq match
         case Left(Nil) =>
-          tryCommit(message, retry = false)
+          tryCommit(message, retry = false, parks)
         case Left(real) =>
           Left(real)
         case Right(v) =>
@@ -464,8 +475,16 @@ class WorkingCopy private (
               puts.map((u, sha) =>
                 u.path -> local(u.path).copy(sha256 = sha, hashedAt = reads(u.path))
               )
-          val r = update(catalog.at(v), committed)
-          Right(CommitResult(Some(v), changes, r.updated))
+          val r = moveTo(catalog.at(v), committed)
+          Right(
+            CommitResult(
+              Some(v),
+              changes,
+              r.updated,
+              r.merged,
+              r.conflicts.filter(_.reason != ConflictReason.Parked)
+            )
+          )
     end if
 
   end tryCommit
@@ -499,18 +518,28 @@ class WorkingCopy private (
   private def parkedPaths: Set[String] =
     conflicts.filter(_.reason == ConflictReason.Parked).map(_.path).toSet
 
-  // Commits the local versions of `paths` to a new branch forked from the base, and parks them
-  private def park(paths: Seq[String], message: Option[String]): Seq[Conflict] =
+  // Commits the local versions of `paths` to a new branch forked from version `base`, and parks them
+  private def park(paths: Seq[String], message: Option[String], base: Long): Unit =
     val local    = localState()
-    val baseView = catalog.at(state.base)
-    val changes  = changesOf(local).filter(c => paths.contains(c.path))
-    val name     =
+    val baseView = catalog.at(base)
+    val changes  = paths
+      .sorted
+      .map { p =>
+        Change(
+          p,
+          if local.contains(p) then
+            ChangeKind.Modified
+          else
+            ChangeKind.Deleted
+        )
+      }
+    val name =
       Iterator
         .from(1)
         .map(n => s"${state.branch}_conflict_${n}")
         .find(n => !catalog.branches.exists(_.name == n))
         .get
-    catalog.createBranch(name, Some(state.base))
+    catalog.createBranch(name, Some(base))
     val side =
       new LogWarehouse(state.database, LogWarehouse.open(state.database, options(state.profile)))
     side.useBranch(name)
@@ -518,7 +547,7 @@ class WorkingCopy private (
     side.commitPaths(
       state.workspace,
       state.workspaceId,
-      state.base,
+      base,
       puts,
       changes.filter(_.kind == ChangeKind.Deleted).map(_.path),
       Some(
@@ -530,7 +559,6 @@ class WorkingCopy private (
     val found = changes.map(c => Conflict(c.path, ConflictReason.Parked, Some(name)))
     conflicts = (conflicts.filterNot(c => paths.contains(c.path)) ++ found).sortBy(_.path)
     save()
-    found
 
   end park
 
@@ -615,6 +643,7 @@ class WorkingCopy private (
             ).distinct.mkString(", ")}"
         )
     val previous = state.branch
+    val base     = baseEntries
     warehouse.useBranch(name)
     val c    = warehouse.catalog
     val head = c.head
@@ -627,7 +656,7 @@ class WorkingCopy private (
           .newException(s"Branch ${name} has no workspace ${state.workspace}")
       }
     state = state.copy(branch = name, branchId = c.branchId, workspaceId = id)
-    update(c.at(head), local)
+    update(c.at(head), local, base)
 
   /**
     * Starts branch `name` at the folder's base version and switches the folder to it, keeping local
@@ -795,12 +824,18 @@ class WorkingCopy private (
 
   /**
     * Moves the folder from the base to `target` (a version of the branch this folder now follows),
-    * with `local` the state of its files, then records `target` as the base
+    * with `local` the state of its files, then records `target` as the base. `base` gives the
+    * entries of the old one. A file that was edited after `local` was read and changed in `target`
+    * is merged, or with `parks`, left as it is under a parked conflict that has no branch yet
     */
-  private def update(target: CatalogView, local: SortedMap[String, LocalState]): UpdateResult =
-    val id            = state.workspaceId
-    lazy val baseView = catalog.at(state.base)
-    val theirs        = SortedMap.from(target.entries(id).filterNot((p, _) => isReserved(p)))
+  private def update(
+      target: CatalogView,
+      local: SortedMap[String, LocalState],
+      base: String => Option[WorkspaceEntry] = baseEntries,
+      parks: Boolean = false
+  ): UpdateResult =
+    val id     = state.workspaceId
+    val theirs = SortedMap.from(target.entries(id).filterNot((p, _) => isReserved(p)))
     def key(sha: String, mode: String) = (sha, mode)
     val updated                        = Seq.newBuilder[String]
     val merged                         = Seq.newBuilder[String]
@@ -851,15 +886,19 @@ class WorkingCopy private (
     // Merges the local file of `p`, as it is now, with the target's bytes. Its content and its mode
     // each take the side that changed them
     def merge(p: String, their: Option[Array[Byte]]): Unit =
-      val types       = Seq(theirs.get(p), baseView.entry(id, p)).flatten.flatMap(_.contentType)
-      val contentType = types.headOption.orElse(LogWorkspaces.contentTypeOf(p))
-      val baseBytes   =
+      val (baseType, baseBytes) =
         try
-          baseView.entry(id, p).map(warehouse.readEntry)
+          val e = base(p)
+          (e.flatMap(_.contentType), e.map(warehouse.readEntry))
         catch
           case NonFatal(_) =>
             // An expired base merges as an addition on both sides
-            None
+            (None, None)
+      val contentType = theirs
+        .get(p)
+        .flatMap(_.contentType)
+        .orElse(baseType)
+        .orElse(LogWorkspaces.contentTypeOf(p))
       val b       = index.entries.get(p)
       val t       = theirs.get(p)
       val oursNow = bytesNow(p)
@@ -892,13 +931,15 @@ class WorkingCopy private (
             found += Conflict(p, ConflictReason.Text)
         case (Some(_), Some(_)) =>
           found += Conflict(p, ConflictReason.Binary)
+        case (None, None) =>
+          updated += p
         case _ =>
           found += Conflict(p, ConflictReason.Deleted)
     end merge
     // Whether an editor saved or deleted `p` after `local` was scanned: uploads and downloads come
     // in between
     def editedSince(p: String): Boolean =
-      bytesNow(p).map(Encoding.sha256) != local.get(p).filterNot(_.unfetched).map(_.sha256)
+      bytesNow(p).map(Encoding.sha256) != local.get(p).map(_.sha256)
     // Deletions first, so a folder that replaces a file finds the file gone
     deletes.foreach { p =>
       if editedSince(p) && FileSystem.isFile(dir / p) then
@@ -906,7 +947,10 @@ class WorkingCopy private (
         found +=
           Conflict(
             p,
-            if stillLazy.remove(p) then
+            if parks then
+              stillLazy -= p
+              ConflictReason.Parked
+            else if stillLazy.remove(p) then
               ConflictReason.Binary
             else
               ConflictReason.Deleted
@@ -920,7 +964,10 @@ class WorkingCopy private (
       if blocked(p, local) then
         found += Conflict(p, ConflictReason.Folder)
       else if editedSince(p) then
-        merge(p, Some(taken(e)))
+        if parks then
+          found += Conflict(p, ConflictReason.Parked)
+        else
+          merge(p, Some(taken(e)))
       else
         val at = System.currentTimeMillis()
         clean(p) = (writeFile(p, taken(e), e.mode), at)
@@ -944,6 +991,12 @@ class WorkingCopy private (
     UpdateResult(target.seq, updated.result(), merged.result(), conflicts)
 
   end update
+
+  // The entries of the base version, of the branch and workspace that the folder follows now
+  private def baseEntries: String => Option[WorkspaceEntry] =
+    val (c, version, id) = (catalog, state.base, state.workspaceId)
+    lazy val view        = c.at(version)
+    view.entry(id, _)
 
   // The bytes of the file at `p`, None without one
   private def bytesNow(p: String): Option[Array[Byte]] =
@@ -1130,9 +1183,16 @@ object WorkingCopy:
 
   /**
     * What a commit did: its version (None: nothing to commit), the changes it committed, and the
-    * paths other writers changed that it brought into the folder
+    * paths other writers changed that it brought into the folder. Of these, a file that was edited
+    * while the commit ran is merged, or a conflict
     */
-  case class CommitResult(version: Option[Long], committed: Seq[Change], updated: Seq[String])
+  case class CommitResult(
+      version: Option[Long],
+      committed: Seq[Change],
+      updated: Seq[String],
+      merged: Seq[String] = Nil,
+      conflicts: Seq[Conflict] = Nil
+  )
 
   /**
     * Clones workspace `workspace` of the database at `database` into `dir`, which must be missing

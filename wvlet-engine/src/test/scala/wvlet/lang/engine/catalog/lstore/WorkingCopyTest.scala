@@ -214,16 +214,20 @@ class WorkingCopyTest extends UniTest:
 
   // Commits an edit of a.md while `edit` runs after the folder was scanned, before the branch's
   // changes come into it: opening the database asks for its options
+  private def editedDuring(dir: IOPath)(edit: => Unit): WorkingCopy = WorkingCopy.open(
+    dir,
+    options =
+      _ =>
+        edit
+        DatabaseStoreOptions.default
+  )
+
   private def commitDuring(root: String, dir: IOPath)(edit: => Unit): WorkingCopy =
     write(dir, "a.md", "local\n")
-    val wc = WorkingCopy.open(
-      dir,
-      options =
-        _ =>
-          edit
-          DatabaseStoreOptions.default
-    )
-    wc.commit(None).version.isDefined shouldBe true
+    val wc     = editedDuring(dir)(edit)
+    val result = wc.commit(None)
+    result.version.isDefined shouldBe true
+    result.conflicts shouldBe wc.status().conflicts
     wc
 
   test("should merge an edit saved while a commit brings in the branch's changes") {
@@ -252,6 +256,56 @@ class WorkingCopyTest extends UniTest:
     val wc = commitDuring(root, dir)(write(dir, "notes/b.md", "edited meanwhile\n"))
     read(dir, "notes/b.md") shouldBe "edited meanwhile\n"
     wc.status().conflicts shouldBe Seq(Conflict("notes/b.md", ConflictReason.Deleted))
+  }
+
+  test("should park an edit saved while a checkpoint brings in the branch's changes") {
+    val root = database()
+    val dir  = folder()
+    WorkingCopy.clone(root, "docs", dir)
+    val other = writer(root)
+    other.putFiles("docs", Seq(upload("notes/b.md", "# B2\n")))
+    other.removeFiles("docs", Seq("img.png"), None)
+    write(dir, "a.md", "local\n")
+    var first = true
+    val wc    =
+      editedDuring(dir) {
+        if first then
+          first = false
+          write(dir, "notes/b.md", "# B\nedited meanwhile\n")
+          FileSystem.writeBytes(dir / "img.png", Array[Byte](5, 6))
+      }
+    val r = wc.checkpoint()
+    r.commit.committed.map(_.path) shouldBe Seq("a.md")
+    r.parked.map(c => c.path -> c.reason) shouldBe
+      Seq("img.png" -> ConflictReason.Parked, "notes/b.md" -> ConflictReason.Parked)
+    read(dir, "notes/b.md") shouldBe "# B\nedited meanwhile\n"
+    headText(root, "notes/b.md") shouldBe "# B2\n"
+    // The parked branch starts from the version the edits were made on
+    val side = writer(root)
+    side.useBranch(r.parked.head.branch.get)
+    side.mergeBranch("main", None, None) match
+      case c: StagedMerges.Outcome.Conflicts =>
+        c.conflicts.map(_.path) shouldBe Seq("img.png", "notes/b.md")
+      case other =>
+        fail(s"Expected conflicts: ${other}")
+    // Later checkpoints go on without them
+    write(dir, "a.md", "again\n")
+    wc.checkpoint().commit.committed.map(_.path) shouldBe Seq("a.md")
+  }
+
+  test("should merge an edit saved during a checkout with the version it was made on") {
+    val root = database()
+    val dir  = folder()
+    writer(root).catalog.createBranch("dev")
+    writer(root).putFiles("docs", Seq(upload("a.md", "one\ntwo\nthree\nfour\nmain\n")))
+    writer(root).putFiles("docs", Seq(upload("a.md", "one\ntwo\nthree\nfour\nfive\n")))
+    val dev = writer(root)
+    dev.useBranch("dev")
+    dev.putFiles("docs", Seq(upload("a.md", "ONE\ntwo\nthree\nfour\nfive\n")))
+    WorkingCopy.clone(root, "docs", dir)
+    val wc = editedDuring(dir)(write(dir, "a.md", "one\ntwo\nthree\nfour\nfive\nsix\n"))
+    wc.checkout("dev").merged shouldBe Seq("a.md")
+    read(dir, "a.md") shouldBe "ONE\ntwo\nthree\nfour\nfive\nsix\n"
   }
 
   test("should merge the content and the mode of a file changed on both sides") {
