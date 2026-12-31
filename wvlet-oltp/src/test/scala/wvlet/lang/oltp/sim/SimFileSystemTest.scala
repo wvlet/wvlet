@@ -27,8 +27,8 @@ class SimFileSystemTest extends UniTest:
   private val dir  = IOPath.parse("/d")
   private val file = dir / "f"
 
-  private def withDir(keep: Double, seed: Long = 1): SimFileSystem =
-    val fs = SimFileSystem(Random(seed), crashRate = 0.0, keepUnsynced = keep)
+  private def withDir(keep: Double, random: Random = Random(1)): SimFileSystem =
+    val fs = SimFileSystem(random, crashRate = 0.0, keepUnsynced = keep)
     fs.createDirectory(dir)
     fs.syncDirectory(IOPath.parse("/"))
     fs
@@ -95,8 +95,10 @@ class SimFileSystemTest extends UniTest:
   }
 
   test("should leave the old or the new file after an unsynced rename over a synced name") {
-    val survivors = (0L until 40L).map { seed =>
-      val fs  = withDir(0.5, seed)
+    // One generator for all rounds: the first numbers of small seeds are almost the same
+    val random    = Random(1)
+    val survivors = (0 until 40).map { _ =>
+      val fs  = withDir(0.5, random)
       val tmp = dir / "tmp"
       fs.writeBytes(file, "old".getBytes, WriteOptions().withSync(true))
       fs.syncDirectory(dir)
@@ -120,8 +122,9 @@ class SimFileSystemTest extends UniTest:
 
   test("should keep any of the pages that unsynced writes inside a file changed") {
     val page      = 16
-    val survivors = (0L until 40L).map { seed =>
-      val fs = withDir(1.0, seed)
+    val random    = Random(1)
+    val survivors = (0 until 40).map { _ =>
+      val fs = withDir(1.0, random)
       fs.writeBytes(file, ("a" * 4 * page).getBytes, WriteOptions().withSync(true))
       fs.syncDirectory(dir)
       fs.openFile(file, OpenOptions()).write(0, ("b" * 4 * page).getBytes)
