@@ -28,6 +28,7 @@ import wvlet.uni.log.LogSupport
   * executions per query after one warm-up. No assertion; the numbers are logged.
   */
 object RunnerTPCHBench extends LogSupport:
+  import EngineBench.benchUnit
 
   def run(sf: Double, runs: Int): Unit =
     val specPath = "spec/tpch"
@@ -57,9 +58,10 @@ object RunnerTPCHBench extends LogSupport:
         .localCompilationUnits
         .filter(_.sourceFile.fileName.matches("q\\d+\\.wv"))
         .sortBy(_.sourceFile.fileName.stripPrefix("q").stripSuffix(".wv").toInt)
+        .map(u => u.sourceFile.fileName -> benchUnit(u, specPath, sf))
 
       var totalMedian = 0.0
-      for unit <- units do
+      for (name, unit) <- units do
         val compileStart  = System.nanoTime()
         val compileResult = compiler.compileSingleUnit(unit)
         val compileMs     = millisSince(compileStart)
@@ -79,7 +81,7 @@ object RunnerTPCHBench extends LogSupport:
             (times(times.size / 2 - 1) + times(times.size / 2)) / 2
         totalMedian += median
         info(
-          f"${unit.sourceFile.fileName}%-8s compile ${compileMs}%7.1f ms  exec min ${times
+          f"${name}%-8s compile ${compileMs}%7.1f ms  exec min ${times
               .head}%8.1f ms  median ${median}%8.1f ms  max ${times.last}%8.1f ms"
         )
       info(f"sum of per-query median exec time over ${units.size} queries: ${totalMedian}%.1f ms")

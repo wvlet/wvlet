@@ -388,7 +388,8 @@ object EngineBench extends LogSupport:
 
       var timedOut = false
 
-      // One untimed run of every query on both engines per pass, alternating which goes first. A
+      // One untimed run of every query on both engines per pass (or, with engineOnly, on the engine
+      // alone, whose peak RSS must not include DuckDB's memory), alternating which goes first. A
       // query that fails isn't run again, and the reports have its error
       def warmupPasses(): Unit =
         val lines = Seq.newBuilder[String]
@@ -397,8 +398,13 @@ object EngineBench extends LogSupport:
           var engineTotal = 0.0
           units.foreach { (name, unit) =>
             def runOnce(q: Relation)(using Context): Unit =
-              val sql                 = GenSQL.generateSQLFromRelation(q, addHeader = false).sql
-              def runDuckdb(): Double = timed(countRows(conn, sql))._1
+              val sql = GenSQL.generateSQLFromRelation(q, addHeader = false).sql
+              // As in the timed runs, 0 ms without DuckDB
+              def runDuckdb(): Double =
+                if opts.engineOnly then
+                  0.0
+                else
+                  timed(countRows(conn, sql))._1
               def runEngine(): Double =
                 val task = worker.submit(() =>
                   engineRun(engineForRun(), unit, q, keepResult = false).ms
@@ -810,7 +816,8 @@ object EngineBench extends LogSupport:
         val r = e.execute(q)
         if contents.isDefined then
           result = Some(r)
-        r.numRows.toLong
+        // Reads every value, or work that a toggle leaves in the result would be free
+        readAll(r.batches)
       }
       val cpuMs = (processCpuNanos() - cpu0) / 1000000.0
       val tag   =

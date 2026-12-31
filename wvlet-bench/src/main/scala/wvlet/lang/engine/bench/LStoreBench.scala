@@ -467,8 +467,9 @@ private[bench] object UpsertBench extends LogSupport:
           val cpu0  = processCpuNanos()
           val start = System.nanoTime()
           val r     = e.execute(q)(using ctx)
-          val ms    = (System.nanoTime() - start) / 1e6
-          val cpu   = (processCpuNanos() - cpu0) / 1e6
+          readAll(r.batches)
+          val ms  = (System.nanoTime() - start) / 1e6
+          val cpu = (processCpuNanos() - cpu0) / 1e6
           if run > 0 then
             times(arm) = times.getOrElse(arm, Vector.empty) :+ ms
           lines += f"${p}\t${name}\t${arm}\t${run}\t${ms}%.1f\t${cpu}%.1f"
