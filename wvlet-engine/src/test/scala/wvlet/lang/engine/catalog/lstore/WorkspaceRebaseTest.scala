@@ -193,7 +193,7 @@ class WorkspaceRebaseTest extends UniTest:
   }
 
   // A storage that runs `body` once, before the first change of a file that `when` tells
-  private class HookedStorage(when: String => Boolean) extends MemoryLogStorage:
+  private class PausedStorage(when: String => Boolean) extends MemoryLogStorage:
     var body: Option[() => Unit]         = None
     private def hook(path: String): Unit =
       if when(path) then
@@ -211,7 +211,7 @@ class WorkspaceRebaseTest extends UniTest:
 
   // Rebases dev in place while `during` runs before the first change of a file that `when` tells
   private def inPlaceDuring(when: String => Boolean)(during: => Unit): Outcome =
-    val hooked = HookedStorage(when)
+    val hooked = PausedStorage(when)
     fresh(hooked)
     put("dev", "b.md"  -> "b")
     put("main", "a.md" -> lines.replace("1\n", "one\n"))
