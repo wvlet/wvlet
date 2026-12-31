@@ -235,7 +235,7 @@ jobs:
       - name: Scala.js test
         # The engine is tested on the JVM here, and on JS and Native by daily-tests.yml. The fuzz
         # tests run there in fuzz.yml
-        run: JVM_OPTS=-Xmx6g ./sbt "projectJS/testOnly -wvlet.lang.engine.* -*FuzzTest"
+        run: JVM_OPTS="-Xmx6g -XX:+ExitOnOutOfMemoryError" ./sbt "projectJS/testOnly -wvlet.lang.engine.* -*FuzzTest"
       - name: Packaging wvlet-cli
         run: JVM_OPTS=-Xmx4g ./sbt "cli/packArchiveTgz"
       - name: Smoke-test wvlet-cli with its jlink'd runtime

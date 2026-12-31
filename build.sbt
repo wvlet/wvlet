@@ -885,7 +885,17 @@ lazy val runner = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .jvmConfigure(
     _.dependsOn(connector, testUtil % Test, oltp.jvm % "test->test", engine.jvm % "test->test")
   )
-  .jsConfigure(_.dependsOn(engine.js % "test->test"))
+  // Only the base of the fuzz tests: with all of the engine's tests, linking takes too much memory
+  .jsSettings(
+    Test / unmanagedSources ++= {
+      val engineDir = (LocalRootProject / baseDirectory).value / "wvlet-engine"
+      Seq(
+        engineDir / "src" / "test" / "scala" / "wvlet" / "lang" / "engine" / "ReaderFuzzTest.scala",
+        engineDir / ".js" / "src" / "test" / "scala" / "wvlet" / "lang" / "engine" /
+          "AllocatedBytes.scala"
+      )
+    }
+  )
   .nativeConfigure(_.dependsOn(engine.native % "test->test"))
 
 lazy val spec = project
