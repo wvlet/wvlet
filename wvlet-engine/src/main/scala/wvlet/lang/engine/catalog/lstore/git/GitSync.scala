@@ -738,16 +738,14 @@ object GitSync:
               state(path) = Some(LogWorkspaces.Upload(path, bytesOf(data), mode = m))
         case GitFileChange.Delete(path) =>
           if valid(path) then
-            val isFile = state.get(path).fold(view.entry(id, path).isDefined)(_.isDefined)
-            // A folder's delete removes the files under it. When a folder takes the name of a
-            // file, git fast-export writes the folder's files before the file's delete
+            // The files under a deleted folder go too, but not those that this commit wrote: when a
+            // folder takes the name of a file, git fast-export writes its files before the delete
             val under =
-              if isFile then
-                Nil
-              else
-                (view.entries(id, s"${path}/").map(_._1) ++ state.keys)
-                  .filter(_.startsWith(s"${path}/"))
-                  .toSeq
+              view
+                .entries(id, s"${path}/")
+                .map(_._1)
+                .filterNot(p => state.get(p).exists(_.isDefined))
+                .toSeq
             (path +: under).foreach(p => state(p) = None)
         case GitFileChange.Rename(from, to) =>
           val f = current(from)

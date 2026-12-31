@@ -249,6 +249,20 @@ class GitSyncTest extends UniTest:
     b.chain.reverse.map(b.tree) shouldBe Seq(a.tree(c1), a.tree(c2))
   }
 
+  test("should import the files of a folder that replaces a skipped symlink") {
+    val a = Repo("link-to-folder")
+    a.write("a.md", "a\n")
+    Files.createSymbolicLink(File(a.work, "vendor").toPath, File("a.md").toPath)
+    a.push(a.commit("Start"))
+    val db = Db()
+    db.sync(a)
+    File(a.work, "vendor").delete()
+    a.write("vendor/a.c", "code\n")
+    a.push(a.commit("Vendor the code"))
+    db.sync(a)
+    db.files() shouldBe Map("a.md" -> "a\n", "vendor/a.c" -> "code\n")
+  }
+
   test("should converge when both sides change, without duplicates or loops") {
     val a = Repo("two-way")
     a.write("a.md", "one\n")
