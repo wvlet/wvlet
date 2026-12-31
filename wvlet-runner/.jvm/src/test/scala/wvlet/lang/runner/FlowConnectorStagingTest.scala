@@ -195,7 +195,7 @@ class FlowConnectorStagingTest extends UniTest:
     provider.getDBConnector(first).queryJsonRows("from first_ids order by id") shouldBe
       List("""{"id":1}""", """{"id":2}""")
     // Kept until the run is cleaned up, as without `in first`
-    tablesOf(first).diff(before).count(_.contains("__base")) shouldBe 1
+    tablesOf(first).diff(before).count(_.contains("_base\"")) shouldBe 1
   }
 
   test("should run stages after each other on another engine, and drop their run tables") {
