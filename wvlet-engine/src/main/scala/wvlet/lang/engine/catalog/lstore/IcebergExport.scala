@@ -211,6 +211,16 @@ object IcebergExport:
   def nameOf(schema: Option[String], table: String): String =
     schema.fold(table)(s => s"${s}.${table}")
 
+  /** Fails when table `id`, named `name`, has delete files in `view`, which an export can't hold */
+  def checkNoDeletes(view: CatalogView, id: LogId, name: String): Unit =
+    if view.deleteFiles(id).nonEmpty then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(
+          s"${name} has delete files at version ${view.seq}, which an Iceberg export can't hold " +
+            "yet: compact it with rewrite_files first"
+        )
+
   /**
     * Writes the export of table id `table` of catalog `c` at `version` (the latest when None).
     * `root` is the database's folder, which the metadata names the data files under. `follow` marks
@@ -385,7 +395,8 @@ object IcebergExport:
         )
     }
     val typeOf = types.toMap
-    val files  = view.files(id)
+    checkNoDeletes(view, id, name)
+    val files = view.files(id)
     files
       .map(_._2.file)
       .find(_.isExternal)
