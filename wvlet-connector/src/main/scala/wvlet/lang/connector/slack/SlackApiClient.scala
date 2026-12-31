@@ -14,8 +14,11 @@
 package wvlet.lang.connector.slack
 
 import wvlet.lang.api.StatusCode
+import wvlet.uni.control.ResultClass
+import wvlet.uni.control.Retry
+import wvlet.uni.http.ContentType
 import wvlet.uni.http.Http
-import wvlet.uni.http.HttpMethod
+import wvlet.uni.http.HttpException
 import wvlet.uni.http.HttpSyncClient
 import wvlet.uni.http.Request
 import wvlet.uni.json.JSON
@@ -43,6 +46,9 @@ case class SlackMessage(
     threadTs: Option[String]
 )
 
+/** The error name of an `ok: false` answer of Slack, the cause of the reported error */
+case class SlackApiError(name: String) extends Exception(name)
+
 /**
   * The subset of the Slack Web API the connector consumes. Injectable so tests can run against an
   * in-memory workspace instead of HTTP
@@ -66,21 +72,21 @@ class HttpSlackApiClient(token: String, baseUrl: String = "https://slack.com/api
 
   private lazy val client: HttpSyncClient = Http.client.withBaseUri(baseUrl).newSyncClient
 
-  private def call(method: String, params: Map[String, String]): JSONObject =
-    val query = params
+  private def call(
+      method: String,
+      params: Map[String, String],
+      client: HttpSyncClient = client
+  ): JSONObject =
+    val form = params
       .map { case (k, v) =>
         s"${k}=${java.net.URLEncoder.encode(v, "UTF-8")}"
       }
       .mkString("&")
-    val path =
-      if query.isEmpty then
-        s"/${method}"
-      else
-        s"/${method}?${query}"
-    val request = Request(method = HttpMethod.POST, uri = path).setHeader(
-      "Authorization",
-      s"Bearer ${token}"
-    )
+    val request = Request
+      .post(s"/${method}")
+      .withTextContent(form)
+      .withContentType(ContentType.ApplicationFormUrlEncoded)
+      .setHeader("Authorization", s"Bearer ${token}")
     val response = client.send(request)
     val body     = response.contentAsString.getOrElse("{}")
     JSON.parse(body) match
@@ -93,7 +99,9 @@ class HttpSlackApiClient(token: String, baseUrl: String = "https://slack.com/api
             s
           }
           .getOrElse("unknown error")
-        throw StatusCode.INVALID_ARGUMENT.newException(s"Slack API ${method} failed: ${error}")
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Slack API ${method} failed: ${error}", SlackApiError(error))
       case other =>
         throw StatusCode
           .INVALID_ARGUMENT
@@ -222,13 +230,33 @@ class HttpSlackApiClient(token: String, baseUrl: String = "https://slack.com/api
       )
     }
 
-  override def postMessage(channel: String, text: String): Unit = call(
-    "chat.postMessage",
-    Map("channel" -> channel, "text" -> text)
-  )
+  // Slack may have posted the message although the request failed, unless it refused it for the
+  // rate limit
+  override def postMessage(channel: String, text: String): Unit = Retry
+    .withJitter()
+    .withErrorClassifier { e =>
+      if HttpSlackApiClient.isRateLimited(e) then
+        ResultClass.retryableFailure(e)
+      else
+        ResultClass.nonRetryableFailure(e)
+    }
+    .run {
+      call("chat.postMessage", Map("channel" -> channel, "text" -> text), client.noRetry)
+    }
 
 end HttpSlackApiClient
 
 object HttpSlackApiClient:
   /** Hard cap on pages per paginated call, guarding against never-ending cursors */
   val MaxPages = 1000
+
+  private def isRateLimited(e: Throwable): Boolean = Iterator
+    .iterate(e)(_.getCause)
+    .takeWhile(_ != null)
+    .take(8)
+    .exists {
+      case h: HttpException =>
+        h.statusCode.contains(429)
+      case _ =>
+        false
+    }

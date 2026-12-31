@@ -48,6 +48,11 @@ class TestTrinoServer(properties: Map[String, String] = Map.empty)
     trino.createCatalog("memory", "memory")
     this
 
+  /** A second catalog of the memory plugin */
+  def withMemoryCatalog(name: String): TestTrinoServer =
+    trino.createCatalog(name, "memory")
+    this
+
   /**
     * Adds the `iceberg` catalog over a file metastore in `metastore`, reading local `file:` paths,
     * with `register_table` and `add_files` enabled

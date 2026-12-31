@@ -119,10 +119,11 @@ trait DBConnector(val dbType: DBType, workEnv: WorkEnv)
   def functionDialect: DBType = dbType
 
   /**
-    * Whether table lists may be cached in files shared by processes. Not for databases that live in
-    * this process, whose tables another process can't see
+    * Tells this connector's server and user from others, when its table lists may be cached in
+    * files shared by processes. None for databases that live in this process, whose tables another
+    * process can't see
     */
-  def cachesCatalogInFiles: Boolean = true
+  def sharedCatalogKey: Option[String] = None
 
   /**
     * Whether rows copied into the current database of this engine leave this machine, as in a

@@ -16,6 +16,9 @@ package wvlet.lang.connector.hive
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.connector.DBConnection
 import wvlet.lang.model.DataType
 import wvlet.uni.test.UniTest
 
@@ -121,6 +124,78 @@ class HiveConfigTest extends UniTest:
     message shouldContain "sslTrustStore=/x.jks"
     message shouldContain "trustStorePassword=***"
     message shouldNotContain "s3cret"
+  }
+
+  /** A session of a server, which fails every statement once the server dropped it */
+  private class StubSession:
+    @volatile
+    var isDropped = false
+
+    var checks   = 0
+    var isClosed = false
+
+    private def proxy[A](c: Class[A])(answer: PartialFunction[String, Any]): A = c.cast(
+      java
+        .lang
+        .reflect
+        .Proxy
+        .newProxyInstance(
+          getClass.getClassLoader,
+          Array[Class[?]](c),
+          (_, method, _) =>
+            answer
+              .applyOrElse(
+                method.getName,
+                _ =>
+                  if method.getReturnType == classOf[Boolean] then
+                    false
+                  else
+                    null
+              )
+              .asInstanceOf[AnyRef]
+        )
+    )
+
+    private val statement =
+      proxy(classOf[java.sql.Statement]) { case "executeUpdate" =>
+        if isDropped then
+          throw java.sql.SQLException("Invalid SessionHandle")
+        1
+      }
+
+    val connection =
+      proxy(classOf[java.sql.Connection]) {
+        case "createStatement" =>
+          statement
+        case "isClosed" =>
+          isClosed
+        case "isValid" =>
+          checks += 1
+          !isDropped
+        case "close" =>
+          isClosed = true
+          null
+      }
+
+  end StubSession
+
+  test("should open another session after the server dropped the shared one") {
+    given QueryProgressMonitor = QueryProgressMonitor.noOp
+    val sessions               = scala.collection.mutable.ListBuffer.empty[StubSession]
+    val hive                   =
+      new HiveConnector(config(), WorkEnv()):
+        private[connector] override def newConnection: DBConnection =
+          sessions += StubSession()
+          DBConnection(sessions.last.connection)
+    hive.executeUpdate("insert into t values (1)") shouldBe 1
+    hive.executeUpdate("insert into t values (2)") shouldBe 1
+    // Not checked while statements succeed
+    sessions.map(_.checks).toList shouldBe List(0)
+
+    sessions.head.isDropped = true
+    intercept[java.sql.SQLException](hive.executeUpdate("insert into t values (3)"))
+    hive.executeUpdate("insert into t values (3)") shouldBe 1
+    sessions.map(_.isClosed).toList shouldBe List(true, false)
   }
 
 end HiveConfigTest

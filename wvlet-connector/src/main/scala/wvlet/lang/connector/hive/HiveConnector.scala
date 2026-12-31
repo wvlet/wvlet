@@ -129,11 +129,17 @@ class HiveConnector(val config: HiveConfig, workEnv: WorkEnv)
     extends DBConnector(DBType.Hive, workEnv)
     with LogSupport:
 
+  override def sharedCatalogKey: Option[String] = Some(
+    s"${config.user.getOrElse("")}@${config.host}:${config.port}"
+  )
+
   override def defaultCatalogName: Option[String] = Some(config.catalog)
 
   private var shared: Option[DBConnection] = None
   private var lastUsedNanos                = 0L
   private var statementsRunning            = 0
+  // After a failure, which may mean that the server dropped the session
+  private var needsCheck = false
 
   private[connector] override def newConnection: DBConnection =
     try
@@ -150,7 +156,8 @@ class HiveConnector(val config: HiveConfig, workEnv: WorkEnv)
       val alive =
         !c.jdbcConnection.isClosed && (
           // The check would close the session under a statement that runs
-          statementsRunning > 0 || now - lastUsedNanos < HiveConnector.CheckAfterIdleNanos ||
+          statementsRunning > 0 ||
+            !needsCheck && now - lastUsedNanos < HiveConnector.CheckAfterIdleNanos ||
             Try(c.jdbcConnection.isValid(HiveConnector.CheckTimeoutSeconds)).getOrElse(false)
         )
       if !alive then
@@ -159,16 +166,25 @@ class HiveConnector(val config: HiveConfig, workEnv: WorkEnv)
     }
     val c = shared.getOrElse(newConnection)
     shared = Some(c)
+    if statementsRunning == 0 then
+      needsCheck = false
     statementsRunning += 1
     c
   }
 
   override protected def withConnection[U](body: DBConnection => U): U =
-    val c = sharedConnection
-    try body(c)
-    finally synchronized {
+    val c         = sharedConnection
+    var succeeded = false
+    try
+      val result = body(c)
+      succeeded = true
+      result
+    finally
+      synchronized {
         statementsRunning -= 1
         lastUsedNanos = System.nanoTime()
+        if !succeeded then
+          needsCheck = true
       }
 
   override def close(): Unit = synchronized {

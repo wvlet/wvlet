@@ -14,6 +14,7 @@
 package wvlet.lang.connector.slack
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.Name
@@ -138,13 +139,13 @@ class SlackConnector(
           client
             .listChannels()
             .flatMap { channel =>
-              // conversations.list returns channels the bot is not a member of; their history
-              // is not readable (not_in_channel), so skip them instead of failing the scan
+              // conversations.list returns channels whose history the bot can't read. Skipping
+              // others would give a wrong result
               val history =
                 try
                   client.channelHistory(channel.id, messageFetchLimit)
                 catch
-                  case scala.util.control.NonFatal(e) =>
+                  case e: WvletLangException if isUnreadable(channel, e) =>
                     warn(s"Skipping channel #${channel.name}: ${e.getMessage}")
                     Nil
               history.map { m =>
@@ -159,6 +160,16 @@ class SlackConnector(
             }
         case other =>
           throw StatusCode.TABLE_NOT_FOUND.newException(s"Slack connector has no table '${other}'")
+
+    private def isUnreadable(channel: SlackChannel, e: WvletLangException): Boolean =
+      e.getCause match
+        case SlackApiError("not_in_channel") =>
+          true
+        case SlackApiError("missing_scope") =>
+          // Private channels need another scope than public ones
+          channel.isPrivate
+        case _ =>
+          false
 
     private def row(fields: (String, JSONValue)*): String = JSONObject(fields.toSeq).toJSON
 

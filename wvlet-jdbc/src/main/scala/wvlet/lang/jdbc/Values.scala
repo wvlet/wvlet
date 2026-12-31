@@ -16,6 +16,7 @@ package wvlet.lang.jdbc
 import java.nio.charset.StandardCharsets.UTF_8
 import java.sql.SQLException
 import java.sql.Types
+import java.util.Calendar
 import scala.jdk.CollectionConverters.*
 
 /**
@@ -36,11 +37,11 @@ private[jdbc] object Values:
         case Types.BOOLEAN =>
           java.lang.Boolean.valueOf(toBoolean(v))
         case Types.TINYINT =>
-          java.lang.Byte.valueOf(toLong(v).toByte)
+          java.lang.Byte.valueOf(toByte(v))
         case Types.SMALLINT =>
-          java.lang.Short.valueOf(toLong(v).toShort)
+          java.lang.Short.valueOf(toShort(v))
         case Types.INTEGER =>
-          java.lang.Integer.valueOf(toLong(v).toInt)
+          java.lang.Integer.valueOf(toInt(v))
         case Types.BIGINT =>
           java.lang.Long.valueOf(toLong(v))
         case Types.REAL =>
@@ -104,21 +105,46 @@ private[jdbc] object Values:
       case _ =>
         fail(v, "boolean")
 
-  def toLong(v: Any): Long =
-    v match
-      case n: java.math.BigDecimal =>
-        n.longValue
-      case n: java.lang.Number =>
-        n.longValue
-      case b: java.lang.Boolean =>
-        if b then
-          1L
-        else
-          0L
-      case s: String =>
-        s.trim.toLongOption.getOrElse(toBigDecimal(s).longValue)
-      case _ =>
-        fail(v, "long")
+  def toByte(v: Any): Byte   = toInteger(v, Byte.MinValue, Byte.MaxValue, "byte").toByte
+  def toShort(v: Any): Short = toInteger(v, Short.MinValue, Short.MaxValue, "short").toShort
+  def toInt(v: Any): Int     = toInteger(v, Int.MinValue, Int.MaxValue, "int").toInt
+  def toLong(v: Any): Long   = toInteger(v, Long.MinValue, Long.MaxValue, "long")
+
+  // Drops a fraction, but fails for a value out of range
+  private def toInteger(v: Any, min: Long, max: Long, to: String): Long =
+    def outOfRange: Nothing = throw SQLException(s"${v} is out of the range of ${to}", "22003")
+    def whole(d: java.math.BigDecimal): Long =
+      // Before toBigInteger, which writes out all digits of 1e1000000
+      if d.precision.toLong - d.scale > 19 then
+        outOfRange
+      val i = d.toBigInteger
+      if i.bitLength > 63 then
+        outOfRange
+      i.longValue
+    val n: Long =
+      v match
+        case d: java.math.BigDecimal =>
+          whole(d)
+        case d: (java.lang.Double | java.lang.Float) =>
+          if d.doubleValue.isNaN || d.doubleValue.isInfinite then
+            outOfRange
+          whole(java.math.BigDecimal(d.doubleValue))
+        case n: java.lang.Number =>
+          n.longValue
+        case b: java.lang.Boolean =>
+          if b then
+            1L
+          else
+            0L
+        case s: String =>
+          s.trim.toLongOption.getOrElse(whole(toBigDecimal(s)))
+        case _ =>
+          fail(v, to)
+    if n < min || n > max then
+      outOfRange
+    n
+
+  end toInteger
 
   def toDouble(v: Any): Double =
     v match
@@ -189,6 +215,84 @@ private[jdbc] object Values:
       case _ =>
         fail(v, "timestamp")
 
+  /** The local date and time in a text without a zone; None for other values */
+  private def localDateTimeOf(v: Any): Option[java.time.LocalDateTime] =
+    v match
+      case s: String =>
+        val iso = s.trim.replaceFirst(" ", "T")
+        try
+          Some(
+            if iso.length == 10 then
+              java.time.LocalDate.parse(iso).atStartOfDay
+            else
+              java.time.LocalDateTime.parse(iso)
+          )
+        catch
+          case _: java.time.format.DateTimeParseException =>
+            None
+      case _ =>
+        None
+
+  def toLocalDateTime(v: Any): java.time.LocalDateTime =
+    // Not through a Timestamp, which can't hold the hour that the JVM's zone skips
+    localDateTimeOf(v).getOrElse(toTimestamp(v).toLocalDateTime)
+
+  /** Like [[toTimestamp]], but a value without a zone is a local time in the zone of `cal` */
+  def toTimestamp(v: Any, cal: Calendar): java.sql.Timestamp =
+    localDateTimeOf(v).filter(_ => cal != null) match
+      case Some(t) =>
+        val ts = java.sql.Timestamp(millisIn(cal, t))
+        ts.setNanos(t.getNano)
+        ts
+      case None =>
+        toTimestamp(v)
+
+  /** Midnight of the date in the zone of `cal` */
+  def toDate(v: Any, cal: Calendar): java.sql.Date =
+    val d = toDate(v)
+    if cal == null then
+      d
+    else
+      java.sql.Date(millisIn(cal, d.toLocalDate.atStartOfDay))
+
+  /** The time of 1970-01-01 in the zone of `cal` */
+  def toTime(v: Any, cal: Calendar): java.sql.Time =
+    val t = toTime(v)
+    if cal == null then
+      t
+    else
+      java.sql.Time(millisIn(cal, t.toLocalTime.atDate(java.time.LocalDate.EPOCH)))
+
+  // The epoch millis of the seconds of a local time in the zone of `cal`, which stays unchanged
+  private def millisIn(cal: Calendar, t: java.time.LocalDateTime): Long =
+    val c = cal.clone().asInstanceOf[Calendar]
+    c.clear()
+    c.set(t.getYear, t.getMonthValue - 1, t.getDayOfMonth, t.getHour, t.getMinute, t.getSecond)
+    c.getTimeInMillis
+
+  /** The local date and time of an instant in the zone of `cal`, to bind as a parameter */
+  def localTimeIn(cal: Calendar, d: java.util.Date): java.time.LocalDateTime =
+    val c = cal.clone().asInstanceOf[Calendar]
+    c.setTimeInMillis(d.getTime)
+    val nanos =
+      d match
+        case t: java.sql.Timestamp =>
+          t.getNanos
+        case _ =>
+          0
+    java
+      .time
+      .LocalDateTime
+      .of(
+        c.get(Calendar.YEAR),
+        c.get(Calendar.MONTH) + 1,
+        c.get(Calendar.DAY_OF_MONTH),
+        c.get(Calendar.HOUR_OF_DAY),
+        c.get(Calendar.MINUTE),
+        c.get(Calendar.SECOND),
+        nanos
+      )
+
   def toOffsetDateTime(v: Any): java.time.OffsetDateTime =
     v match
       case t: java.time.OffsetDateTime =>
@@ -244,11 +348,11 @@ private[jdbc] object Values:
       else if tpe == classOf[java.lang.Long] then
         java.lang.Long.valueOf(toLong(v))
       else if tpe == classOf[java.lang.Integer] then
-        java.lang.Integer.valueOf(toLong(v).toInt)
+        java.lang.Integer.valueOf(toInt(v))
       else if tpe == classOf[java.lang.Short] then
-        java.lang.Short.valueOf(toLong(v).toShort)
+        java.lang.Short.valueOf(toShort(v))
       else if tpe == classOf[java.lang.Byte] then
-        java.lang.Byte.valueOf(toLong(v).toByte)
+        java.lang.Byte.valueOf(toByte(v))
       else if tpe == classOf[java.lang.Double] then
         java.lang.Double.valueOf(toDouble(v))
       else if tpe == classOf[java.lang.Float] then
@@ -266,7 +370,7 @@ private[jdbc] object Values:
       else if tpe == classOf[java.time.LocalDate] then
         toDate(v).toLocalDate
       else if tpe == classOf[java.time.LocalDateTime] then
-        toTimestamp(v).toLocalDateTime
+        toLocalDateTime(v)
       else if tpe == classOf[java.time.OffsetDateTime] then
         toOffsetDateTime(v)
       else if tpe == classOf[Array[Byte]] then

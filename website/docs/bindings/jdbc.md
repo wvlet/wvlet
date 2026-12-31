@@ -133,6 +133,9 @@ With Maven or sbt, depend on `org.wvlet.lang:wvlet-jdbc_3` from `https://repo.wv
 | `date`, `timestamp` | `DATE`, `TIMESTAMP` | `java.sql.Date`, `java.sql.Timestamp` |
 | `array[...]`, `map[...]` | `ARRAY`, `JAVA_OBJECT` | `java.util.List`, `java.util.Map` |
 
+- `getInt`, `getLong`, and the other integer getters drop a fraction, and fail with SQLState `22003` for a value out of their range.
+- A `timestamp` has no time zone. `getTimestamp` and `setTimestamp` take it as a local time of the JVM's zone, or of the `Calendar` that you give. `getObject(i, LocalDateTime.class)` returns it as it is.
+
 ## Limits
 
 - The driver reports no catalogs and no schemas. Tables and models are named by their bare names.

@@ -1134,6 +1134,15 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       TyperRules.isInteger(a.left.dataType) && TyperRules.isInteger(a.right.dataType) &&
       !TyperRules.isInteger(a.tpe) && (a.tpe == DataType.DoubleType || !ofSqlText)
 
+  /** A table of `information_schema`. In Trino it lists only the catalog that it is read from */
+  private def informationSchema(table: String, catalog: Option[String]): String =
+    val name = s"information_schema.${table}"
+    catalog match
+      case Some(c) if dbType == DBType.Trino =>
+        s"${dbType.namePart(c)}.${name}"
+      case _ =>
+        name
+
   /** The catalog or schema of the session, if the SQL is printed within one */
   private def defaultOf(name: CompilerOptions => Option[String]): Option[String] =
     if ctx eq Context.NoContext then
@@ -2411,28 +2420,35 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         // TODO Dump output to the file logger
         relation(r.child, block)
       case s: Show if s.showType == ShowType.tables && !isHive =>
-        val baseSql: Doc = wl("select", "table_name as name", "from", "information_schema.tables")
-        val cond         = List.newBuilder[Expression]
+        val cond = List.newBuilder[Expression]
 
-        var catalog: Option[String] = defaultOf(_.catalog)
-        var schema: Option[String]  = defaultOf(_.schema)
+        var inCatalog: Option[String] = None
+        var schema: Option[String]    = defaultOf(_.schema)
 
         s.inExpr match
           case i: Identifier if i.nonEmpty =>
             schema = Some(i.leafName)
           case DotRef(q: Identifier, name, _, _) =>
-            catalog = Some(q.leafName)
+            inCatalog = Some(q.leafName)
             schema = Some(name.leafName)
           case _ =>
 
-        catalog.foreach { c =>
-          cond +=
-            Eq(
-              UnquotedIdentifier("table_catalog", NoSpan),
-              StringLiteral.fromString(c, NoSpan),
-              NoSpan
-            )
-        }
+        val baseSql: Doc = wl(
+          "select",
+          "table_name as name",
+          "from",
+          informationSchema("tables", inCatalog)
+        )
+        inCatalog
+          .orElse(defaultOf(_.catalog))
+          .foreach { c =>
+            cond +=
+              Eq(
+                UnquotedIdentifier("table_catalog", NoSpan),
+                StringLiteral.fromString(c, NoSpan),
+                NoSpan
+              )
+          }
         schema.foreach { s =>
           cond +=
             Eq(
@@ -2457,28 +2473,30 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 
         selectExpr(sql)
       case s: Show if s.showType == ShowType.schemas && !isHive =>
+        val inCatalog: Option[String] =
+          s.inExpr match
+            case i: Identifier if i.nonEmpty =>
+              Some(i.leafName)
+            case _ =>
+              None
         val baseSql: Doc = wl(
           "select",
           cl(s"catalog_name as ${dbType.identifierQuote("catalog")}", "schema_name as name"),
           "from",
-          "information_schema.schemata"
+          informationSchema("schemata", inCatalog)
         )
-        val cond                    = List.newBuilder[Expression]
-        var catalog: Option[String] = defaultOf(_.catalog)
+        val cond = List.newBuilder[Expression]
 
-        s.inExpr match
-          case i: Identifier if i.nonEmpty =>
-            catalog = Some(i.leafName)
-          case _ =>
-
-        catalog.foreach { c =>
-          cond +=
-            Eq(
-              UnquotedIdentifier("catalog_name", NoSpan),
-              StringLiteral.fromString(c, NoSpan),
-              NoSpan
-            )
-        }
+        inCatalog
+          .orElse(defaultOf(_.catalog))
+          .foreach { c =>
+            cond +=
+              Eq(
+                UnquotedIdentifier("catalog_name", NoSpan),
+                StringLiteral.fromString(c, NoSpan),
+                NoSpan
+              )
+          }
         s.likePattern
           .foreach { p =>
             cond += Like(UnquotedIdentifier("schema_name", NoSpan), p, None, NoSpan)
@@ -2554,7 +2572,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         val sql = lines(
           List(
             group(wl("select", cl("column_name", "data_type", "is_nullable", "column_default"))),
-            group(wl("from", "information_schema.columns")),
+            group(wl("from", informationSchema("columns", catalogName))),
             wherePart,
             group(wl("order by", "ordinal_position"))
           )

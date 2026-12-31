@@ -67,8 +67,6 @@ class DuckDBConnector(
     with AutoCloseable
     with LogSupport:
 
-  override def cachesCatalogInFiles: Boolean = false
-
   // We need to reuse the same connection for preserving in-memory tables
   private var conn: DBConnection = null
 
