@@ -51,9 +51,8 @@ class WriterWatch(nodes: IndexedSeq[LogNodeClient], takeoverMillis: Long, askMil
     while running do
       val silent =
         try
-          val info = nodes(i).info()
-          // A node without a log has no writer to miss
-          info.group.isDefined && info.silentMillis >= takeoverMillis
+          // Also of a node without a log: a new log needs its first writer
+          nodes(i).info().silentMillis >= takeoverMillis
         catch
           case NonFatal(e) =>
             debug(s"Log node ${nodes(i).id} didn't answer: ${e.getMessage}")

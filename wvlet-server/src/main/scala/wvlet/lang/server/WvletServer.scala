@@ -1290,21 +1290,22 @@ object WvletServer extends LogSupport:
     state.watch(jobs)
     state
 
-  // Opens the OLTP stores that are mirrored, so that a mirror goes on after a restart without
-  // waiting for the first query of its store
+  // Opens the OLTP stores that are mirrored or that several servers keep, so that they go on after a
+  // restart without waiting for the first query
   private def openMirrors(session: Session): Unit =
     val provider = session.build[ConnectorProvider]
     session
       .build[Profile]
       .connectors
-      .filter(_.properties.contains("mirror"))
+      .filter(c => c.properties.contains("mirror") || c.properties.contains("logNodes"))
       .foreach { c =>
         try
           provider.getConnector(c)
         catch
           case NonFatal(e) =>
             warn(
-              s"Connector '${c.name}' could not be opened, so it isn't mirrored: ${e.getMessage}"
+              s"Connector '${c.name}' could not be opened, so its store isn't kept up to date: " +
+                e.getMessage
             )
       }
 

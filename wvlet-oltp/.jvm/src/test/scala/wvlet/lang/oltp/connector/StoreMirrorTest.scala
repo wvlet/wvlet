@@ -272,7 +272,7 @@ class StoreMirrorTest extends UniTest:
     val use = stores.acquire(f.path, setup)
     val c   = OltpConnector(
       "app",
-      () => use.store,
+      () => use.store.begin(),
       setup.tables,
       () => use.release(),
       () => use.mirror

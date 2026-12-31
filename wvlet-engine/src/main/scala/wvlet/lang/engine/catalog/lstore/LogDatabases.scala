@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteLocation
@@ -142,6 +143,18 @@ object LogDatabases:
       uri,
       LogCatalog.parallelCalls
     )
+
+  /**
+    * The store and the URI of the folder `root` of an object store that a profile names, for files
+    * that aren't a database. Like [[operatorStorage]], it isn't open to queries
+    */
+  def profileFolder(root: String, s3: S3Settings): (ObjectStore, ObjectUri) =
+    if !isObjectStore(root) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"Not a folder under s3://, gs://, or az://: ${UrlRedaction.redact(root)}")
+    val uri = objectUri(root)
+    (storeFor(uri, accessOf(uri, DatabaseStoreOptions.default, s3)), uri)
 
   // An S3-compatible service is addressed as `endpoint/bucket/key`, since its host may be an IP
   // address
