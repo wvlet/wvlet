@@ -517,6 +517,8 @@ private[distributed] class FragmentReader(
         NullSafeDistinct(expr(), expr(), bool())
       case T.AndExpr =>
         AndExpr(expr(), expr())
+      case T.BetweenExpr =>
+        BetweenExpr(expr(), expr(), expr(), ptype(), ptype(), bool())
       case T.OrExpr =>
         OrExpr(expr(), expr())
       case T.NotExpr =>

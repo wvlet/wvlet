@@ -119,4 +119,21 @@ class EngineVolatileConformanceTest extends UniTest:
     )
   }
 
+  test("a BETWEEN draws its operand once per row") {
+    // Two draws would keep 18,000 and 82,000 rows
+    check(
+      "select count(*) between 9000 and 11000 as ok from range(100000) where random() between 0.1 and 0.2",
+      "select count(*) between 89000 and 91000 as ok from range(100000) where random() not between 0.1 and 0.2",
+      "select count(*) filter (where b) between 9000 and 11000 as ok from (select random() between 0.1 and 0.2 as b from range(100000))",
+      "select count(*) between 9000 and 11000 as ok from range(100000) where case when range >= 0 then random() between 0.1 and 0.2 end"
+    )
+  }
+
+  test("a BETWEEN over a volatile operand compares FLOAT as other comparisons do") {
+    check(
+      "select (0.7 + 0 * floor(random()))::float between 0.7 and 0.8 as a, (0.1 + 0 * floor(random()))::decimal(2, 1) between 0.1::float and 0.1::float as b, (0.1 + 0 * floor(random()))::decimal(2, 1) between 0.1::float and 0.5 as c, (0.7 + 0 * floor(random()))::decimal(2, 1) between 0 and 0.7::float as d",
+      "select (1 + floor(random())) between null and 0 as a, (1 + floor(random())) between null and 2 as b, (1 + floor(random())) not between 1 and 1 as c"
+    )
+  }
+
 end EngineVolatileConformanceTest
