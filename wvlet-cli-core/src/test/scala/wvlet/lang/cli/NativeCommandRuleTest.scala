@@ -23,9 +23,13 @@ class NativeCommandRuleTest extends UniTest:
   // Not the user's plugins
   private val env = Map("WVLET_PLUGIN_DIR" -> "/nonexistent")
 
-  private def withProject[A](files: (String, String)*)(f: String => A): A =
+  // Without them, that is the reason for every command
+  private def needsTimeZones(): Unit =
     if !FileSystem.isFile("/usr/share/zoneinfo/America/New_York") then
       skip("no time zone database on this machine")
+
+  private def withProject[A](files: (String, String)*)(f: String => A): A =
+    needsTimeZones()
     val dir = FileSystem.createTempDirectory("native-rule")
     try
       (("wvlet.json" -> """{"name": "rule"}""") +: files).foreach((name, text) =>
@@ -90,6 +94,7 @@ class NativeCommandRuleTest extends UniTest:
   }
 
   test("should leave command lines with an error, and help, to the JVM") {
+    needsTimeZones()
     List(
       List("run")                                      -> "has an error",
       List("run", "--bogus")                           -> "has an error",
