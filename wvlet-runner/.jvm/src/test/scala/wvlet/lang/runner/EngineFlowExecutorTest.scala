@@ -131,6 +131,27 @@ class EngineFlowExecutorTest extends UniTest:
       timer.shutdownNow()
   }
 
+  test("not count the wait for the session's lock in a stage's timeout and heartbeat") {
+    val session     = engine.asInstanceOf[WvletEngineConnector].session
+    val (flow, ctx) = compileFlow("""flow LockedOutFlow = {
+        |  stage a with { timeout: 500ms, heartbeat: 200ms } = from [[1]] as t(id)
+        |}""".stripMargin)
+    val isHeld           = CountDownLatch(1)
+    val holder: Runnable =
+      () =>
+        session.synchronized {
+          isHeld.countDown()
+          Thread.sleep(1500)
+        }
+    val other = Thread(holder)
+    other.start()
+    isHeld.await()
+    val result = FlowExecutor(engine, workEnv).execute(flow)(using ctx)
+    other.join()
+    result.stageResults.map(r => (r.name, r.state, r.attempts)) shouldBe
+      List(("a", StageState.Success, 1))
+  }
+
   test("route the rows of every case that names the same target to it") {
     val (flow, ctx) = compileFlow("""flow SameTargetRouteFlow = {
         |  stage src = from [[1, 'us'], [2, 'ca'], [3, 'jp'], [4, 'mx'], [5, 'de']] as t(id, c)

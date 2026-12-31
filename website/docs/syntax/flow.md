@@ -728,7 +728,7 @@ Both flows and stages support `with { }` blocks for configuration, with one `key
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
 | `retries` | Int | 0 | Max retry attempts |
-| `timeout` | Duration | none | Start-to-close timeout, with the time that the stage waits. Without one, a `wvlet server` still stops each statement after [`maxQueryRunTime`](../usage/remote-server.md) (2 days by default) |
+| `timeout` | Duration | none | Start-to-close timeout. It includes the time between the checks of a `wait until`, but not the time that the stage waits for a free worker, for a slot of a queue, or for other statements of the wvlet engine. Without one, a `wvlet server` still stops each statement after [`maxQueryRunTime`](../usage/remote-server.md) (2 days by default) |
 | `retry_delay` | Duration | 1s | Initial retry delay |
 | `backoff` | String | `'exponential'` | Backoff strategy (`'constant'`, `'linear'`, `'exponential'`) |
 | `max_retry_delay` | Duration | none | Cap on backoff delay |

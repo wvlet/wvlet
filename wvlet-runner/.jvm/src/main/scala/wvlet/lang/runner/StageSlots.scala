@@ -29,7 +29,7 @@ trait StageSlots:
 object StageSlots:
   val unlimited: StageSlots = _ => () => ()
 
-  /** How long one attempt of a stage has waited for slots */
+  /** How long one attempt of a stage has waited for a worker, slots, and other statements */
   private[runner] class Wait:
     private var ended = 0L
     private var since = Option.empty[Long]

@@ -275,6 +275,23 @@ class FlowExecutorTest extends UniTest:
       List(("a", StageState.Success, 1), ("b", StageState.Success, 1))
   }
 
+  test("not time out a stage that waits for a free worker") {
+    val (flow, ctx) = compileFlow("""flow FewWorkersFlow = {
+        |  stage a = from [[1]] as t(id)
+        |  stage b with { timeout: 500ms, heartbeat: 200ms } = from [[1]] as t(id)
+        |}""".stripMargin)
+    val runner =
+      new FlowStageRunner:
+        override def run(stage: StageDef, targetTable: String)(using Context): Unit =
+          if stage.name.name == "a" then
+            Thread.sleep(1500)
+    val config = FlowExecutorConfig().withMaxParallelism(1)
+    val result =
+      FlowExecutor(connector, workEnv, config, stageRunner = Some(runner)).execute(flow)(using ctx)
+    result.stageResults.map(r => (r.name, r.state, r.attempts)) shouldBe
+      List(("a", StageState.Success, 1), ("b", StageState.Success, 1))
+  }
+
   test("ask for the slot of the connector a stage names") {
     val (flow, ctx) = compileFlow("""flow EngineSlotFlow = {
         |  stage a = from [[1]] as t(id)

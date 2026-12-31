@@ -1166,24 +1166,26 @@ class FlowExecutor(
         else
           stageConfigs(name).noTimeout().noHeartbeat()
       workEnv.info(s"Running stage ${name} (attempt ${attempt}/${stageConfig.retries + 1})")
-      // Attempts that wait for a slot hold the workers, so the time until a worker is free is part
-      // of the wait
-      if stageSlots ne StageSlots.unlimited then
-        val wait = StageSlots.Wait()
-        wait.begin()
-        slotWaits.put((name, attempt), wait)
+      // Until a worker is free
+      val slotWait = StageSlots.Wait()
+      slotWait.begin()
+      slotWaits.put((name, attempt), slotWait)
+      val clock =
+        new StatementClock:
+          override def start(): Unit =
+            beat((name, attempt))
+            slotWait.end()
+          override def pause(): Unit = slotWait.begin()
       val future = workerPool.submit(
         QueryAudit.inherit(
           new Runnable:
             override def run(): Unit =
               val result =
                 try
-                  Option(slotWaits.get((name, attempt))).foreach { wait =>
-                    beat((name, attempt))
-                    wait.end()
-                  }
+                  clock.start()
                   // Sinks read the table in the context of the run
-                  def runAttempt(): Unit = runBody(ls, tableIn(ctx)(name), (name, attempt))
+                  def runAttempt(): Unit =
+                    StatementClock.run(clock)(runBody(ls, tableIn(ctx)(name), (name, attempt)))
                   // A stopped attempt may outlive the build, whose end doesn't wait for it
                   if forBuild then
                     LogWarehouse.stagingOnly(runAttempt())
@@ -1216,7 +1218,7 @@ class FlowExecutor(
             new Runnable:
               override def run(): Unit =
                 // Before the last beat: a wait that ends beats first
-                val waiting  = Option(slotWaits.get(key)).exists(_.isWaiting)
+                val waiting  = slotWait.isWaiting
                 val last     = Option(lastBeats.get(key)).map(_.longValue).getOrElse(0L)
                 val sqlAlive = activeStatements.containsKey(key)
                 if !sqlAlive && !waiting && System.currentTimeMillis() - last > interval then
@@ -1248,12 +1250,11 @@ class FlowExecutor(
           def timeOutIn(delay: Long): Unit = timer.schedule(
             new Runnable:
               override def run(): Unit =
-                val wait      = Option(slotWaits.get((name, attempt)))
-                val waited    = wait.map(_.millis).getOrElse(0L)
+                val waited    = slotWait.millis
                 val remaining = submittedAt + timeout + waited - System.currentTimeMillis()
                 if !activeFutures.containsKey((name, attempt)) then
                   () // The attempt has ended
-                else if wait.exists(_.isWaiting) then
+                else if slotWait.isWaiting then
                   timeOutIn(remaining.max(100L))
                 else if waited > 0 && remaining > 0 then
                   timeOutIn(remaining)
