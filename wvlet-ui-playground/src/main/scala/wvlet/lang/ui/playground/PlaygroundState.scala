@@ -693,37 +693,15 @@ class PlaygroundState extends LogSupport:
     if m != mode.get then
       val cs = cells.get
       // Before any text changes, since a cell reads the names of the cells above it
-      val sqls =
-        m match
-          case InputMode.SQL =>
-            cs.indices
-              .map(i =>
-                Option
-                  .when(cs(i).hasCode)(engine.sqlOf(FunctionPage.compiledWith(cs, i), i))
-                  .flatten
-              )
-          case InputMode.Wvlet =>
-            Nil
-      cs.zipWithIndex
-        .filter(_._1.isCode)
-        .foreach { (c, i) =>
-          val current = c.text.get
-          // An unchanged example comes back as it was
-          val asIs      = c.example.filter(_ => c.isExampleAsIs)
-          val converted =
-            m match
-              case InputMode.Wvlet if asIs.isDefined =>
-                asIs.map(_.query)
-              case InputMode.Wvlet =>
-                Try(engine.toWvlet(current)).toOption
-              case InputMode.SQL =>
-                sqls(i)
-          if asIs.isDefined then
-            c.convertedExample = converted
+      val asIs = cs.filter(_.isExampleAsIs)
+      LanguageSwitch
+        .switch(cs, m, engine)
+        .foreach { (c, t) =>
+          if asIs.contains(c) then
             // Not an edit: it waits for its run in the new language
-            converted.foreach(t => c.lastRunText = t)
+            c.lastRunText = t
             c.lastSettings = None
-          converted.foreach(t => c.text := t)
+          c.text := t
         }
       mode    := m
       example := None
@@ -772,15 +750,18 @@ class PlaygroundState extends LogSupport:
 
   /** Open what the URL hash names: an example, a function, or a notebook text */
   def openFromHash(): Unit =
-    val hash                                = dom.window.location.hash.stripPrefix("#")
-    def param(name: String): Option[String] = hash
-      .split('&')
-      .collectFirst {
-        case kv if kv.startsWith(s"${name}=") =>
-          js.URIUtils.decodeURIComponent(kv.drop(name.length + 1))
-        case kv if kv == name =>
-          ""
-      }
+    val hash = dom.window.location.hash.stripPrefix("#")
+    NotebookLink.parse(hash) match
+      case None =>
+        // Keep an open notebook, which may have edits, and the link in the address bar
+        if cells.get.isEmpty then
+          open(Examples.default)
+          setHash(hash)
+        status := "The link is damaged: it may have been cut when it was copied"
+      case Some(params) =>
+        openLink(hash, params.get)
+
+  private def openLink(hash: String, param: String => Option[String]): Unit =
     param("docs") match
       case Some(q) =>
         showDocs(q)

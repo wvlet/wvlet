@@ -82,7 +82,9 @@ case class ResultTable(
 
 /** What the playground shows for one run: the translations, the plans, and the rows or error */
 case class RunOutput(
+    // A comment that tells the reason when the dialect can't express the query
     sql: String = "",
+    hasSQL: Boolean = true,
     wvlet: String = "",
     logicalPlan: String = "",
     // The engine's runtime plan as bound from the query, and after its logical passes
@@ -288,22 +290,25 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
         logicalPlan = UrlRedaction.redact(LogicalPlanPrinter.print(selected)),
         wvlet =
           if mode == InputMode.SQL then
-            toWvlet(text)
+            // SQL without a Wvlet form still runs
+            try
+              toWvlet(text)
+            catch
+              case e: WvletLangException =>
+                s"-- Cannot convert to Wvlet: ${firstLineOf(e)}"
           else
             ""
       )
       // A dialect that can't express the query (e.g., asof join on Trino) only affects the SQL view
-      val sql =
+      out =
         try
-          translate(text, mode, dialect, position, selection, firstLine)
+          out.copy(sql = translate(text, mode, dialect, position, selection, firstLine))
         catch
           case e: WvletLangException =>
-            s"-- Cannot generate ${dialect.label} SQL: ${e
-                .getMessage
-                .linesIterator
-                .nextOption()
-                .getOrElse("")}"
-      out = out.copy(sql = sql)
+            out.copy(
+              sql = s"-- Cannot generate ${dialect.label} SQL: ${firstLineOf(e)}",
+              hasSQL = false
+            )
       val target    = engineFor(disabled)
       val relations = runnable(unit, selected, target)
       relations.lastOption match
@@ -375,6 +380,12 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
 
   end run
 
+  private def firstLineOf(e: WvletLangException): String = e
+    .getMessage
+    .linesIterator
+    .nextOption()
+    .getOrElse("")
+
   /**
     * The statement of the cell at or near a position, as [[QuerySelector.statementNear]]. A plan
     * without statements when the cell has none
@@ -407,43 +418,59 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
   end select
 
   /**
-    * The SQL that the query cell `i` of a Wvlet notebook runs, with the names it reads from the
-    * cells above filled in. None when the cell fails or has no query
+    * The SQL of the queries in cell `i` of a Wvlet notebook, with the names they read from the
+    * cells above filled in. None when the cell has no query, or one that fails or has no SQL
     */
   def sqlOf(cells: Seq[CellSource], i: Int): Option[String] =
+    val text    = cells(i).text
+    val queries = statementsOf(text)
+      .getOrElse(Nil)
+      .collect {
+        case s if !s.isInstanceOf[LanguageStatement] =>
+          val before = text.take(s.span.start)
+          LinePosition(before.count(_ == '\n') + 1, before.length - before.lastIndexOf('\n'))
+      }
+    val sqls = queries.map(sqlAt(cells, i, _))
+    Option.when(sqls.nonEmpty && sqls.forall(_.isDefined))(sqls.flatten.mkString(";\n\n"))
+
+  // The SQL of the query at a position of cell `i`
+  private def sqlAt(cells: Seq[CellSource], i: Int, position: LinePosition): Option[String] =
     val (text, above) = NotebookText.upToCell(cells, i)
     val out           = run(
       text,
-      position = LinePosition(above + cells(i).lastLine, 1),
+      position = LinePosition(above + position.line, position.column),
       firstLine = above + 1
     )
     if !out.compiled && i > 0 then
       // A cell above may be broken, which this one may not need
-      sqlOf(Seq(cells(i)), 0)
+      sqlAt(Seq(cells(i)), 0, position)
     else
-      Option.when(!out.hasError && out.sql.nonEmpty)(out.sql)
+      Option.when(!out.hasError && out.hasSQL && out.sql.nonEmpty)(out.sql)
 
   /**
     * The definitions of a Wvlet text that the cells below it can use (`val`, `model`, `def`,
     * `type`, ...), each with the text up to the next statement. None when the text doesn't parse
     */
-  def definitions(text: String): Option[Seq[String]] =
+  def definitions(text: String): Option[Seq[String]] = statementsOf(text).map { statements =>
+    val ends = statements.drop(1).map(_.span.start) :+ text.length
+    statements
+      .zip(ends)
+      .collect { case (s: LanguageStatement, end) =>
+        text.slice(s.span.start, end).trim
+      }
+  }
+
+  // The statements of a Wvlet text. None when it doesn't parse
+  private def statementsOf(text: String): Option[Seq[LogicalPlan]] =
     try
       val unit = CompilationUnit.fromWvletString(text)
       val r = Compiler.parseOnly(compilerFor(DBType.Wvlet).compilerOptions).compileSingleUnit(unit)
       Option.when(!r.hasFailures) {
-        val statements =
-          unit.unresolvedPlan match
-            case p: PackageDef =>
-              p.statements
-            case p =>
-              List(p)
-        val ends = statements.drop(1).map(_.span.start) :+ text.length
-        statements
-          .zip(ends)
-          .collect { case (s: LanguageStatement, end) =>
-            text.slice(s.span.start, end).trim
-          }
+        unit.unresolvedPlan match
+          case p: PackageDef =>
+            p.statements
+          case p =>
+            List(p)
       }
     catch
       case NonFatal(e) =>
