@@ -75,12 +75,32 @@ private[engine] object RemoteS3 extends LogSupport:
   def storeConfig(bucket: String, s: S3Settings): S3Config =
     val c = config(s)
     if mayMove(s) then
-      regionOf(bucket).fold(c)(c.withRegion).withDetectRegion(true)
-    else if s.resolved && c.endpoint.isEmpty then
-      // The process that resolved the region may not have asked the bucket yet
-      c.withDetectRegion(true)
+      val http = c.httpClient
+      regionOf(bucket)
+        .fold(c)(c.withRegion)
+        .withDetectRegion(true)
+        .withHttpClient(http.withChannelFactory(Noting(bucket, http.channelFactory)))
     else
       c
+
+  // Remembers the region that S3 names, as uni's store keeps it to itself
+  private class Noting(bucket: String, base: HttpChannelFactory) extends HttpChannelFactory:
+    override def newAsyncChannel: HttpAsyncChannel = base.newAsyncChannel
+    override def newChannel: HttpChannel           =
+      new HttpChannel:
+        private val channel = RemoteHttp.channelOf(base)
+        override def send(request: Request, config: HttpClientConfig): Response =
+          val r = channel.send(request, config)
+          // A table may have files in other buckets
+          val at = request.uri.stripPrefix("https://")
+          if at.startsWith(s"${bucket}.") || at.contains(s"/${bucket}/") then
+            otherRegion(r).foreach(setRegion(bucket, _))
+          r
+        override def close(): Unit = channel.close()
+
+  private def otherRegion(r: Response): Option[String] = r
+    .header("x-amz-bucket-region")
+    .filter(x => !r.isSuccessful && x.matches("[a-z0-9-]{1,40}"))
 
   private def regionOf(bucket: String): Option[String] = regions.synchronized(regions.get(bucket))
 
@@ -110,9 +130,10 @@ private[engine] object RemoteS3 extends LogSupport:
 
   def uriOf(loc: RemoteLocation): ObjectUri = ObjectUri(loc.host, loc.path.drop(1), loc.scheme)
 
-  // Only AWS tells the region to use instead, and only where none was chosen
+  // Only AWS tells the region to use instead, and only where none was chosen. The process that
+  // resolved a region may not have asked the bucket yet
   private def mayMove(s: S3Settings): Boolean =
-    s.region.isEmpty && s.endpoint.isEmpty && config(s).endpoint.isEmpty
+    (s.region.isEmpty || s.resolved) && s.endpoint.isEmpty && config(s).endpoint.isEmpty
 
   private def store(loc: RemoteLocation, s: S3Settings, channel: Channel): S3ObjectStore =
     LocationCredentials.require(loc, s)
@@ -228,9 +249,7 @@ private[engine] object RemoteS3 extends LogSupport:
           RemoteHttp.sendCompletion(request)
         else
           RemoteHttp.send(conditional)
-      r.header("x-amz-bucket-region")
-        .filter(x => !r.isSuccessful && x.matches("[a-z0-9-]{1,40}"))
-        .foreach(x => otherRegion = Some(x))
+      RemoteS3.otherRegion(r).foreach(x => otherRegion = Some(x))
       version.foreach { v =>
         if r.isSuccessful && v.differsFrom(r) then
           throw RemoteHttp.changed(loc)

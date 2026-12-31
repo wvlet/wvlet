@@ -504,7 +504,13 @@ class RemoteDatasetScanTest extends UniTest:
           new HttpChannel:
             override def send(request: Request, config: HttpClientConfig): Response =
               sent.add(request.uri)
-              Response(HttpStatus.Forbidden_403)
+              if request.uri.contains("us-west-2") then
+                Response(HttpStatus.Forbidden_403)
+              else
+                Response(HttpStatus.MovedPermanently_301).addHeader(
+                  "x-amz-bucket-region",
+                  "us-west-2"
+                )
             override def close(): Unit = ()
         override def newAsyncChannel: HttpAsyncChannel = throw UnsupportedOperationException()
     RemoteS3.setConfig(
@@ -516,15 +522,23 @@ class RemoteDatasetScanTest extends UniTest:
         .withHttpClient(S3Config.default.httpClient.withChannelFactory(factory))
     )
     try
-      RemoteS3.setRegion("wvlet-region-test", "us-west-2")
       intercept[WvletLangException](
         ParquetSource("t", "s3://wvlet-region-test/x/*.parquet", s3 = s).schema
       )
       sent.isEmpty shouldBe false
+      sent.asScala.map(_.contains("us-west-2")).toSeq.distinct shouldBe Seq(false, true)
+      sent.clear()
+      // The next store asks there at once
+      intercept[WvletLangException](
+        ParquetSource("t", "s3://wvlet-region-test/y/*.parquet", s3 = s).schema
+      )
       sent.asScala.forall(_.contains("us-west-2")) shouldBe true
       val sentToWorker = RemoteS3.resolved(s, Some("wvlet-region-test"))
       sentToWorker.region shouldBe Some("us-west-2")
-      RemoteS3.storeConfig("wvlet-region-test", sentToWorker).detectRegion shouldBe true
+      // A process that didn't ask the bucket sends its own, from which the worker may move
+      val unasked = RemoteS3.resolved(s, Some("wvlet-region-other"))
+      unasked.region shouldBe Some("us-east-1")
+      RemoteS3.storeConfig("wvlet-region-other", unasked).detectRegion shouldBe true
       RemoteS3
         .storeConfig("wvlet-region-test", S3Settings.default.withRegion("us-east-1"))
         .detectRegion shouldBe false
