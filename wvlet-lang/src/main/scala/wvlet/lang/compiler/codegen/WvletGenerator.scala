@@ -44,7 +44,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
         text(s"\"${s.unquotedValue}\"")
       case d: DoubleQuotedIdentifier =>
         text(s"\"${d.unquotedValue}\"")
-      case i: Identifier if i.unquotedValue.contains('`') =>
+      // Of SQL, it is a column, where quotes would make it a string
+      case i: Identifier if i.unquotedValue.contains('`') && !fromSQL =>
         fieldName(i.unquotedValue)
       case other =>
         expr(other)
@@ -661,17 +662,13 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
           case ops =>
             val opDocs = ops.collect {
               case c: AddColumnOp =>
-                wl(
-                  "add",
-                  expr(c.column.columnName) + ":",
-                  DataType.declarationOf(c.column.columnType)
-                )
+                wl("add", expr(c.column.columnName) + ":", declarationOf(c.column.columnType))
               case r: RenameColumnOp =>
                 wl("rename", expr(r.oldName), "as", expr(r.newName))
               case d: DropColumnOp =>
                 wl("exclude", expr(d.column))
               case c: AlterColumnSetDataTypeOp =>
-                wl("cast", expr(c.column), "as", DataType.declarationOf(c.dataType))
+                wl("cast", expr(c.column), "as", declarationOf(c.dataType))
               case c: AlterColumnSetNotNullOp =>
                 wl("set", expr(c.column), "not null")
               case c: AlterColumnDropNotNullOp =>
@@ -1574,7 +1571,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
                 // The type of the value, which only a quoted name can write
                 name
               case t =>
-                name + ": " + NameExpr.quotedInWvlet(t.toString)
+                name + ": " + quoted(t.toString)
           group(wl("val", nameAndType, "=", expr(v.expr)))
         case m: ModelDef =>
           val modelName =
@@ -1652,7 +1649,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
               "extend",
               expr(e.name),
               "as",
-              expr(e.traitName) + bracket(text(DataType.declarationOf(e.typeArg))),
+              expr(e.traitName) + bracket(text(declarationOf(e.typeArg))),
               "= "
             )
           ) + indentedBrace(concat(e.defs.map(d => group(expr(d))), linebreak))
@@ -2097,6 +2094,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
   private def callArg(a: FunctionArg)(using sc: SyntaxContext): Doc =
     (a.name, a.value) match
       case (Some(n), v) =>
+        if fromSQL && n.name.contains('`') then
+          unsupportedNode(s"The name ${n.name} of an argument, which has a backquote,", a.span)
         wl(
           Option.when(a.isDistinct)(text("distinct")),
           text(NameExpr.fromString(n.name).toWvletAttributeName),
@@ -2522,9 +2521,9 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
               val name =
                 if WvletToken.keywords.exists(_.str == f.name) then
                   // `{count` starts a query
-                  text(NameExpr.quotedInWvlet(f.name))
+                  text(quoted(f.name))
                 else
-                  fieldName(f.name)
+                  keyName(f.name)
               wl(name + ":", expr(f.value))
             }
           brace(cl(fields))
@@ -2602,7 +2601,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
               fieldName(f.name.name) + ":",
               expr(f.fieldType) +
                 Option.when(f.params.nonEmpty)(
-                  bracket(cl(f.params.map(p => text(DataType.declarationOf(p)))))
+                  bracket(cl(f.params.map(p => text(declarationOf(p)))))
                 ),
               Option.when(f.primaryKey)(text("primary key")),
               Option.when(f.unique)(text("unique")),
@@ -2643,7 +2642,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
     val name =
       e match
         case b: BackQuotedIdentifier =>
-          NameExpr.quotedInWvlet(b.unquotedValue)
+          quoted(b.unquotedValue)
         case _ =>
           e.toWvletAttributeName
     if fromSQL && e.leafName.contains('`') then
@@ -2652,15 +2651,24 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
 
   /** A name after `as`, where Wvlet also accepts double quotes */
   private def aliasName(e: NameExpr): Doc =
-    if fromSQL && e.leafName.contains('`') && e.leafName.contains('"') then
-      unsupportedNode(s"The name ${e.leafName}, which has a backquote and a double quote,", e.span)
+    checkQuotes(e.leafName, e.span)
     text(e.toWvletAttributeName)
+
+  /** The name in quotes, which don't exist for every name of SQL */
+  private def quoted(name: String, span: Span = Span.NoSpan): String =
+    checkQuotes(name, span)
+    NameExpr.quotedInWvlet(name)
+
+  // Wvlet reads a name in backquotes or double quotes, and neither can be written inside its own
+  private def checkQuotes(name: String, span: Span): Unit =
+    if fromSQL && name.contains('`') && name.contains('"') then
+      unsupportedNode(s"The name ${name}, which has a backquote and a double quote,", span)
 
   /** A name in a list of names only, where Wvlet also accepts double quotes */
   private def listedName(e: NameExpr)(using sc: SyntaxContext): Doc =
     e match
       case i: Identifier if i.unquotedValue.contains('`') && !i.unquotedValue.contains('"') =>
-        code(i)(text(NameExpr.quotedInWvlet(i.unquotedValue)))
+        code(i)(text(quoted(i.unquotedValue)))
       case other =>
         expr(other)
 
@@ -2668,12 +2676,13 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
   private def memberName(e: NameExpr)(using sc: SyntaxContext): Doc =
     e match
       case _: UnquotedIdentifier | _: DoubleQuotedIdentifier | _: ResolvedIdentifier =>
+        checkQuotes(e.leafName, e.span)
         text(e.toWvletMemberName)
       case b: BackQuotedIdentifier if b.comments.isEmpty && b.postComments.isEmpty =>
-        text(NameExpr.quotedInWvlet(b.unquotedValue))
+        text(quoted(b.unquotedValue))
       case b: BackQuotedIdentifier =>
         // `.--` would read as an operator
-        ws + code(b)(text(NameExpr.quotedInWvlet(b.unquotedValue)))
+        ws + code(b)(text(quoted(b.unquotedValue)))
       case other if other.comments.nonEmpty || other.postComments.nonEmpty =>
         // `.--` would read as an operator
         ws + expr(other)
@@ -2694,7 +2703,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
           val columns = s.columnTypes.map(c => columnType(c.name.name, c.dataType))
           text(":") + ws + paren(cl(columns))
         case t =>
-          text(":") + ws + text(DataType.declarationOf(t))
+          text(":") + ws + text(declarationOf(t))
       }
       .getOrElse(empty)
     val body = f
@@ -2734,8 +2743,15 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
     val file = ctx.compilationUnit.relativeFilePath
     path.stripPrefix(file.substring(0, file.lastIndexOf('/') + 1))
 
+  private def declarationOf(t: DataType): String =
+    def check(t: DataType): Unit =
+      checkQuotes(t.typeName.name, Span.NoSpan)
+      t.typeParams.foreach(check)
+    check(t)
+    DataType.declarationOf(t)
+
   private def typeAfterColon(t: DataType): Doc =
-    val tpe = DataType.declarationOf(t)
+    val tpe = declarationOf(t)
     if tpe.startsWith("$") then
       // `:$` would read as one operator
       ws + text(tpe)
@@ -2743,12 +2759,15 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
       text(tpe)
 
   private def columnType(name: String, tpe: DataType): Doc =
-    fieldName(name) + text(s": ${DataType.declarationOf(tpe)}")
+    fieldName(name) + text(s": ${declarationOf(tpe)}")
 
-  /**
-    * The name of a struct's or table's field or a map's key, in quotes unless it reads as one word
-    */
+  /** The name of a table's field or a definition, in quotes unless it reads as one word */
   private def fieldName(name: String): Doc =
+    checkQuotes(name, Span.NoSpan)
+    keyName(name)
+
+  /** The key of a struct, which can also be in single quotes */
+  private def keyName(name: String): Doc =
     if NameExpr.isPlainName(name) && !NameExpr.isWvletReserved(name) then
       text(name)
     else
@@ -2798,7 +2817,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig(), fromSQ
       case DotRef(qual: NameExpr, name, _, _) =>
         sourceName(qual) + text(".") + memberName(name)
       case i: Identifier if WvletToken.nonReservedKeywords.exists(_.str == i.unquotedValue) =>
-        text(NameExpr.quotedInWvlet(i.unquotedValue))
+        text(quoted(i.unquotedValue))
       case _ =>
         nameExpr(e)
 
