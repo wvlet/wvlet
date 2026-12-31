@@ -152,7 +152,13 @@ private[engine] object SharedScans extends LogSupport:
             case c: Count =>
               markSelected(c.child)
             case _ =>
-          p.productIterator.foreach(walk(_, subs))
+          p match
+            // All columns of a selection are named there
+            case Project(child, items, _) if selectsOutput(child) =>
+              walk(child, subs)
+              items.filterNot(isStar).foreach(walk(_, subs))
+            case _ =>
+              p.productIterator.foreach(walk(_, subs))
         case Some(v) =>
           walk(v, subs)
         case s: Iterable[?] =>
@@ -225,6 +231,13 @@ private[engine] object SharedScans extends LogSupport:
       case _ =>
         false
 
+  private def isStar(a: Attribute): Boolean =
+    a match
+      case _: AllColumns | SingleColumn(_, _: Wildcard, _) =>
+        true
+      case _ =>
+        false
+
   /** Whether the output columns of `r` are a selection, so that each is named */
   private def selectsOutput(r: Relation): Boolean =
     r match
@@ -234,6 +247,8 @@ private[engine] object SharedScans extends LogSupport:
         selectsOutput(w.queryBody)
       case b: BracedRelation =>
         selectsOutput(b.child)
+      case a: AliasedRelation =>
+        selectsOutput(a.child)
       case s: Sort =>
         selectsOutput(s.child)
       case l: Limit =>

@@ -151,6 +151,23 @@ class EngineSharedScansTest extends UniTest:
         fail(r.message)
     }
 
+  test("share the scan below a selection whose columns * reads") {
+    val query =
+      """from {
+        |  from customer
+        |  where c_mktsegment = 'BUILDING'
+        |    and c_acctbal > {
+        |      from customer where c_mktsegment = 'BUILDING' select c_acctbal.avg
+        |    }
+        |  select c_custkey, c_name
+        |} as big
+        |where c_custkey < 500
+        |select *
+        |order by c_custkey
+        |""".stripMargin
+    sharesScan(query) shouldBe true
+  }
+
   test("keep the columns that a template or the rows of a group read") {
     def query(rest: String): String =
       s"""from customer
