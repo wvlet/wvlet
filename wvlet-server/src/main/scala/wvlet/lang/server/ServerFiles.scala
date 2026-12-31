@@ -14,7 +14,6 @@
 package wvlet.lang.server
 
 import wvlet.lang.api.StatusCode
-import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.WvletHome
 import wvlet.lang.server.job.ConfigReader
@@ -203,7 +202,7 @@ object ServerFiles:
     private def checked(s: String): String =
       if s.contains("${") then
         reader.fail(s"${key} has a variable, but the file can't read variables. Write its value")
-      if UrlRedaction.redact(s) != s then
+      if ConfigReader.mayHoldSecret(s) then
         reader.fail(
           s"${key} has a URL with a user name or parameters, which may hold a secret. Remove them"
         )

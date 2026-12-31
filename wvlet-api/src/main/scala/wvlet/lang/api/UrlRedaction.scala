@@ -27,7 +27,8 @@ object UrlRedaction:
   private def isSchemeChar(c: Char): Boolean =
     c.isLetterOrDigit && c < 128 || c == '+' || c == '-' || c == '.'
 
-  private def endsToken(c: Char): Boolean =
+  /** Whether `c` ends a URL in a text */
+  private[lang] def endsToken(c: Char): Boolean =
     c.isWhitespace || c == '\'' || c == '"' || c == '`' || c == '<' || c == '>'
 
   private def isQueryStart(c: Char): Boolean = c == '?' || c == '#'

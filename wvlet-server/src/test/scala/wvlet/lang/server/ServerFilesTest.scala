@@ -271,6 +271,10 @@ class ServerFilesTest extends UniTest:
       """{"accessPolicy": "a.json"}"""            -> "The server reads access.json beside it",
       """{"jobLog": "s3://${BUCKET}/jobs"}"""     -> "jobLog has a variable",
       """{"allowRemote": ["https://u:p@h/x/"]}""" -> "may hold a secret",
+      """{"clusterMode": "https://u\r:p@h/x"}"""  -> "may hold a secret",
+      """{"clusterMode": "https://u :p@h/x"}"""   -> "may hold a secret",
+      """{"clusterMode": "https://u':p@h/x"}"""   -> "may hold a secret",
+      """{"https://u:p@h/x": 1}"""                -> "unknown key '***' in the file",
       """["port"]"""                              -> "must be an object",
       """{"port": """                             -> "malformed JSON"
     ).foreach { (text, expected) =>
