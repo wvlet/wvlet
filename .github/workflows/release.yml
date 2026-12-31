@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: 'Stage and sign the Maven artifacts and attach them to the run, without uploading to repo.wvlet.org. Turn off only on a v* tag to (re-)publish it.'
+        description: 'Stage and sign the Maven artifacts and attach them to the run, without uploading to repo.wvlet.org. Turn off only on a v* tag whose push started no release. After a failed job, use Re-run failed jobs instead.'
         type: boolean
         default: true
       central_version:

@@ -11,7 +11,7 @@ ARGS:="--help"
 export WVLET_HISTORY=off
 
 clean:
-	rm -rf $(TARGET)/test-* $(OUT_DIR)/*.a $(OUT_DIR)/*.so
+	rm -rf $(TARGET)/test-* $(OUT_DIR)/*.so
 
 # check is Mac OS
 ifeq ($(shell uname),Darwin)
