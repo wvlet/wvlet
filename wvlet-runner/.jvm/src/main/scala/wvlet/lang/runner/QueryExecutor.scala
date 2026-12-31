@@ -2419,6 +2419,17 @@ class QueryExecutor(
 
   end forDialect
 
+  private def isConstant(e: Expression): Boolean =
+    e match
+      case _: Literal =>
+        true
+      case a: ArrayConstructor =>
+        a.values.forall(isConstant)
+      case c: Cast =>
+        isConstant(c.child)
+      case _ =>
+        false
+
   /**
     * A context for one run of a statement that was compiled again, with the vals and for-loop
     * variables bound in the running one. The next iteration of a loop has other values
@@ -2441,19 +2452,11 @@ class QueryExecutor(
       .foreach { e =>
         e.symbol.symbolInfo match
           case v: ValSymbolInfo =>
-            val again =
-              e.symbol.tree match
-                // Its value is the same for all dialects
-                case _ if v.isEvaluated =>
-                  None
-                case d: ValDef =>
-                  valDefs.get(d.span)
-                case _ =>
-                  None
-            again match
-              case Some(d) =>
-                GenSQL.bindVal(d)(using ctx)
-              case None =>
+            e.symbol.tree match
+              case d: ValDef if !isConstant(v.expr) && valDefs.contains(d.span) =>
+                ValEvaluator.rebind(valDefs(d.span), v)(using ctx)
+              case _ =>
+                // A constant may be a new value in the recompiled unit, such as that of ulid_string
                 ctx.scope.add(e.name, e.symbol)
           case _ =>
       }

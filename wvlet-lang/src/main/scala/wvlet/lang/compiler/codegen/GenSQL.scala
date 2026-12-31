@@ -784,9 +784,12 @@ object GenSQL extends Phase("generate-sql"):
     *
     * @param evaluate
     *   Computes parts of the expression, before the name of the val is in scope: a query in the
-    *   expression may have a column of that name
+    *   expression may have a column of that name. Returns the expression with their values, and
+    *   [[ValSymbolInfo.evaluatedParts]]
     */
-  def bindVal(v: ValDef, evaluate: Expression => Expression = identity)(using ctx: Context): Unit =
+  def bindVal(v: ValDef, evaluate: Expression => (Expression, List[Option[Expression]]) = (_, Nil))(
+      using ctx: Context
+  ): Unit =
     val (rename, bind) = bindingRules(Set(v.name.name))
     val expr           = ExpressionEvaluator
       .eval(v.expr)
@@ -794,7 +797,7 @@ object GenSQL extends Phase("generate-sql"):
       .transformUpExpression(bind)
     if QueryLimits.growthByVals.isTooLarge(v.expr, expr) then
       throw valsTooLarge(s"val ${v.name.name} is", v)
-    val value = evaluate(expr)
+    val (value, evaluatedParts) = evaluate(expr)
     v.symbol.symbolInfo = ValSymbolInfo(
       ctx.owner,
       v.symbol,
@@ -802,7 +805,7 @@ object GenSQL extends Phase("generate-sql"):
       value.dataType,
       value,
       ctx.compilationUnit,
-      isEvaluated = value ne expr
+      evaluatedParts = evaluatedParts
     )
     ctx.enter(v.symbol)
 

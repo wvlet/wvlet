@@ -194,8 +194,22 @@ class FederatedQueryTest extends UniTest:
               |${joined} where o.o_id = 1 select r as v""".stripMargin))
         drawn.size shouldBe 3
         drawn.distinct.size shouldBe 1
+        val ids = rows(run(s"""val id = ulid_string
+              |from east.orders where o_id = 1 select id as v
+              |from west.customers where c_id = 10 select id as v
+              |${joined} where o.o_id = 1 select id as v""".stripMargin))
+        ids.size shouldBe 3
+        ids.distinct.size shouldBe 1
+        // zip_with has another name on DuckDB than on the wvlet engine
+        rows(run("""val z = random() * 0 + [1, 2].zip_with([10, 20], (x, y) -> x + y)[1]
+              |from east.orders where o_id = 1 select z as v
+              |from west.customers where c_id = 10 select z as v""".stripMargin)).map(
+          _.toDouble
+        ) shouldBe List(11.0, 11.0)
       finally
         run("use connector wvlet")
+      end try
+    end for
   }
 
   test("should join tables of two connectors on the wvlet engine") {
