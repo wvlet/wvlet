@@ -169,12 +169,12 @@ class ObjectCommitLog private (
         throw StatusCode.LOG_FENCED.newException(s"Cannot commit ${what}: ${reason}")
       case CommitResult.Conflict(reason) =>
         throw StatusCode.INTERNAL_ERROR.newException(s"Cannot commit ${what}: ${reason}")
-      case CommitResult.Unknown(_) if isTruncated =>
+      case CommitResult.Unknown(_, _) if isTruncated =>
         // Only the log's owner truncates it
         throw StatusCode
           .LOG_FENCED
           .newException(s"Cannot commit ${what}: another writer took over the log and truncated it")
-      case CommitResult.Unknown(_) =>
+      case CommitResult.Unknown(_, _) =>
         val cause = committer.stoppedBy
         val code  = cause
           .collect { case e: WvletLangException =>

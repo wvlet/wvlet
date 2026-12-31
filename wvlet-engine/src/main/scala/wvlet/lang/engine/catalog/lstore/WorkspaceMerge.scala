@@ -997,7 +997,7 @@ object WorkspaceMerge:
                   committedAs(target, mergeId)
                 else
                   throw StatusCode.COMMIT_CONFLICT.newException(s"Cannot commit ${what}: ${reason}")
-              case CommitResult.Unknown(txId) =>
+              case CommitResult.Unknown(txId, _) =>
                 Some(
                   committedAs(target, mergeId).getOrElse(
                     throw StatusCode

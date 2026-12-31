@@ -23,3 +23,7 @@ private[lstore] object CommitterCompat:
       override def await(): Unit = latch.await()
 
   def sleep(millis: Long): Unit = Thread.sleep(millis)
+
+  /** Whether this thread was interrupted, which it no longer is */
+  def clearInterrupt(): Boolean = Thread.interrupted()
+  def interrupt(): Unit         = Thread.currentThread().interrupt()

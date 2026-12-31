@@ -131,7 +131,7 @@ class LogStoreModelTest extends UniTest:
             seqOf.get(t.txId) shouldBe Some(seq)
           case Conflict(_) =>
             seqOf.get(t.txId) shouldBe None
-          case Unknown(_) =>
+          case Unknown(_, _) =>
             fail(s"No fault was injected, but ${t.txId} is unknown")
       a.committer.lostRaces > 0 shouldBe true
       results.result().exists(_._2.isInstanceOf[Conflict]) shouldBe true
@@ -346,6 +346,38 @@ class LogStoreModelTest extends UniTest:
     readLog(mem).map(_._2.transactions.map(_.txId)) shouldBe Seq(Seq("t1"))
   }
 
+  test("should put a batch again whose first put landed and failed") {
+    val mem    = newStorage()
+    val racing = RacingStorage(
+      FaultyLogStorage(mem, FaultPlan.scripted(None, Some(StorageFault.DropAck)))
+    )
+    // The store may have failed to make the first one durable
+    var puts = 0
+    racing.beforeLogPuts ++= Seq.fill(5)(() => puts += 1)
+    Node(racing).committer.submit(tx("t1", Seq(put("x", 1)))) shouldBe Committed(1)
+    puts shouldBe 2
+  }
+
+  test("should follow batches that were committed while a window of them was read") {
+    val mem   = newStorage()
+    val other = Node(mem, "other")
+    var first = true
+    val state = LogState((_, _) => ())
+    // The window's first batch is read before the two commits, and the others after them
+    val follower = Follower(
+      mem,
+      state,
+      Some { paths =>
+        val head = mem.read(paths.head)
+        if first then
+          first = false
+          (1 to 2).foreach(i => other.committer.submit(tx(s"t${i}", Seq(put("x", i)))))
+        head +: paths.tail.map(mem.read)
+      }
+    )
+    follower.catchUpProbing() shouldBe 2
+  }
+
   test("should put the same bytes again when a delayed put has not landed") {
     val mem    = newStorage()
     val faulty = FaultyLogStorage(mem, FaultPlan.scripted(None, Some(StorageFault.Delay)))
@@ -385,9 +417,9 @@ class LogStoreModelTest extends UniTest:
   test("should stop after a crash and report every later transaction unknown") {
     val mem = newStorage()
     val n   = Node(FaultyLogStorage(mem, FaultPlan.scripted(None, Some(StorageFault.CrashAfter))))
-    n.committer.submit(tx("t1", Seq(put("x", 1)))) shouldBe Unknown("t1")
+    n.committer.submit(tx("t1", Seq(put("x", 1)))) shouldBe Unknown("t1", n.committer.stoppedBy)
     n.committer.stoppedBy.isDefined shouldBe true
-    n.committer.submit(tx("t2", Seq(put("x", 2)))) shouldBe Unknown("t2")
+    n.committer.submit(tx("t2", Seq(put("x", 2)))) shouldBe Unknown("t2", n.committer.stoppedBy)
     readLog(mem).map(_._2.transactions.map(_.txId)) shouldBe Seq(Seq("t1"))
   }
 

@@ -275,7 +275,7 @@ class ObjectLogStorageTest extends UniTest:
         if call == "putIfAbsent" then
           throw StorageException("AccessDenied", "403 Access Denied", Some(403))
     val n = Node(db)
-    n.committer.submit(tx("t1", Seq(put("x", 1)))) shouldBe Unknown("t1")
+    n.committer.submit(tx("t1", Seq(put("x", 1)))) shouldBe Unknown("t1", n.committer.stoppedBy)
     n.committer
       .stoppedBy
       .collect { case e: WvletLangException =>
@@ -298,7 +298,7 @@ class ObjectLogStorageTest extends UniTest:
         r match
           case Committed(seq) =>
             seqOf.get(t.txId) shouldBe Some(seq)
-          case Unknown(_) =>
+          case Unknown(_, _) =>
             ()
           case Conflict(why) =>
             fail(s"${t.txId} has no condition, but conflicted: ${why}")

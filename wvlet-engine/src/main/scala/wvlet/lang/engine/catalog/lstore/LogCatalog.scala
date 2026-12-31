@@ -116,7 +116,7 @@ class LogCatalog private (
 
   private val follower = Follower(storage, state, readAll)
 
-  private val committer = Committer(
+  private def newCommitter() = Committer(
     storage,
     follower,
     CatalogRules(relations, writable, guarded, isMain = branch == LogBranches.Main),
@@ -124,6 +124,29 @@ class LogCatalog private (
     maxBatch = maxBatch,
     backoff = backoff
   )
+
+  @volatile
+  private var committer = newCommitter()
+
+  // Of the committers before it
+  @volatile
+  private var earlierLostRaces = 0L
+
+  // An error other than I/O, such as a refused request, stops a committer for good. A new one goes
+  // on after it: it reads the log first, so it finds a batch of the old one that landed
+  private def submitAll(txs: Seq[LogTransaction]): Seq[CommitResult] =
+    val c = committer
+    try c.submitAll(txs)
+    finally c
+        .stoppedBy
+        .foreach { e =>
+          synchronized {
+            if committer eq c then
+              warn(s"The commit writer of branch ${branch} stopped, and a new one starts", e)
+              earlierLostRaces += c.lostRaces
+              committer = newCommitter()
+          }
+        }
 
   // The first batches after the adopted root, read together with its files
   private val tailWindow = CatalogRoots.TailWindow(Follower.FirstWindow)
@@ -260,11 +283,11 @@ class LogCatalog private (
   ): CommitResult =
     val submitted = prepare(tx).copy()
     guards.updateAndGet((submitted, guard) :: _)
-    try committer.submitAll(Seq(submitted)).head
+    try submitAll(Seq(submitted)).head
     finally guards.updateAndGet(_.filterNot(_._1 eq submitted))
 
   /** Submits several transactions together, so they can share a batch; results are in order */
-  def commitAll(txs: Seq[LogTransaction]): Seq[CommitResult] = committer.submitAll(txs.map(prepare))
+  def commitAll(txs: Seq[LogTransaction]): Seq[CommitResult] = submitAll(txs.map(prepare))
 
   // ---- Protocol ----
 
@@ -624,7 +647,7 @@ class LogCatalog private (
   private val expireLock = Object()
 
   /** How many times another process took the seq this catalog tried */
-  def lostRaces: Long = committer.lostRaces
+  def lostRaces: Long = earlierLostRaces + committer.lostRaces
 
   // ---- Branches ----
 

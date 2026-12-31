@@ -88,9 +88,10 @@ class Follower(
     * Applies the whole tail after `appliedSeq` and returns the new `appliedSeq`, for opening, when
     * the tail may be long: reads the next batches by name in windows read together, from
     * [[Follower.FirstWindow]] up to `maxWindow` while each window is full, instead of one read per
-    * seq or a listing. A batch found after a missing one in a window means batches are missing; the
-    * first missing batch is the head by [[catchUp]]'s rule. `first`, a seq and the batches after it
-    * the opener already read, is the first window when the applied seq is that seq
+    * seq or a listing. When a batch is found after a missing one, which may have been committed
+    * between their reads, the missing one is read again; the log is damaged if it is still missing.
+    * The first missing batch is the head by [[catchUp]]'s rule. `first`, a seq and the batches
+    * after it the opener already read, is the first window when the applied seq is that seq
     */
   def catchUpProbing(
       maxWindow: Int = 256,
@@ -123,7 +124,8 @@ class Follower(
             )
         checkedAt = Some(now)
       fromStart = false
-      if found.drop(n).exists(_.isDefined) then
+      val hasLater = found.drop(n).exists(_.isDefined)
+      if hasLater && storage.read(LogStorage.logPath(from + n + 1)).isEmpty then
         throw StatusCode
           .CORRUPTED_LOG_RECORD
           .newException(
@@ -135,7 +137,7 @@ class Follower(
         .zipWithIndex
         .foreach((b, i) => state.applyNext(LogBatchCodec.decode(b.get), from + 1 + i))
       if n < window then
-        done = true
+        done = !hasLater
       else
         window = (window * 2).min(maxWindow)
     end while
