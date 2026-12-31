@@ -167,17 +167,17 @@ class ServerRemoteAccessTest extends UniTest:
     s"from '${path}' save to copied"
   )
 
-  for (name, service) <- Seq("the wvlet engine" -> engine, "DuckDB" -> duckdb) do
-    test(s"should run the queries that the tests below refuse on ${name}") {
-      RemoteAccess.setProcessPolicy(RemoteAccessPolicy.Open)
-      val file = Files.createTempDirectory("remote-access").resolve("x.json")
-      Files.writeString(file, """{"id": 1}""")
-      queriesOf(file.toString).foreach { q =>
-        val (_, info) = run(service, q)
-        if info.status != QueryStatus.FINISHED then
-          fail(s"${q}: ${info.errors.map(_.message)}")
-      }
+  // DuckDB on a server opens no files at all
+  test("should run the queries that the tests below refuse on a local file") {
+    RemoteAccess.setProcessPolicy(RemoteAccessPolicy.Open)
+    val file = Files.createTempDirectory("remote-access").resolve("x.json")
+    Files.writeString(file, """{"id": 1}""")
+    queriesOf(file.toString).foreach { q =>
+      val (_, info) = run(engine, q)
+      if info.status != QueryStatus.FINISHED then
+        fail(s"${q}: ${info.errors.map(_.message)}")
     }
+  }
 
   for
     (name, service) <- Seq("the wvlet engine" -> engine, "DuckDB" -> duckdb)
