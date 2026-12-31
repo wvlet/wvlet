@@ -345,7 +345,7 @@ class JobStore private (
         throw failed(e)
 
   /** Why the store records nothing more until the server restarts, if so */
-  def failure: Option[String] = Option.when(store.hasFailed)(FailedStore)
+  def failure: Option[String] = Option.when(store.hasFailed)(failedMessage(config))
 
   /** Fails with RESOURCE_EXHAUSTED once the store has failed: a job it lacks may still exist */
   def checkRecording(): Unit =
@@ -354,7 +354,7 @@ class JobStore private (
 
   private def failed(cause: Throwable): WvletLangException = StatusCode
     .RESOURCE_EXHAUSTED
-    .newException(FailedStore, cause)
+    .newException(failedMessage(config), cause)
 
   private def commit(writes: Seq[JobWrite]): Seq[Boolean] = withTransaction { tx =>
     writes.map(applyWrite(tx, _))
@@ -905,9 +905,16 @@ object JobStore extends LogSupport:
   /** The version of the store's layout and row encoding; another version moves the store aside */
   val FormatVersion: Int = 9
 
-  private val FailedStore =
+  private[job] def failedMessage(config: JobStoreConfig): String =
+    val recovery =
+      if config.log.isEmpty then
+        "Look for a full or failing disk under jobsDir, then restart the server"
+      else
+        // A restart takes the log over
+        "If another server uses the same jobLog, it has taken over: use that one, and stop this " +
+          "server. If not, check the access to the object store, then restart the server"
     "The server can't write to its job store any more, so it can't start tasks and flow runs, or " +
-      "record queries. Look for a full or failing disk under jobsDir, then restart the server"
+      s"record queries. ${recovery}"
 
   // The versions before have the same mirrored columns, and lack only optional fields and the keys
   // of what they didn't hold: flow runs (2), tasks (2 and 3), the labels of tasks (2 to 4),

@@ -220,6 +220,13 @@ class JobRecorderTest extends UniTest:
     end try
   }
 
+  test("should not advise a restart that takes the job log back from another server") {
+    val config = JobStoreConfig("jobs")
+    JobStore.failedMessage(config) shouldNotContain "another server"
+    JobStore.failedMessage(config.withLog("s3://b/jobs")) shouldContain "stop this server"
+    JobStore.failedMessage(config.withLog("s3://b/jobs")) shouldNotContain "disk"
+  }
+
   test("should record a query as a job from QUEUED to FINISHED") {
     val alice = Principal("alice", org = Some("a"))
     val id    =

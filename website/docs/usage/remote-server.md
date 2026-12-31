@@ -1112,7 +1112,7 @@ scrape_configs:
 | `wvlet_cluster_tasks_queued` | Tasks waiting for a free slot |
 | `wvlet_cluster_task_retries_total`, `wvlet_cluster_query_retries_total` | Work done twice |
 
-`GET /health` and `GET /ready` answer 200 without a token once the server takes queries. `/ready` answers 429 with `RESOURCE_EXHAUSTED` when the server can't write to its [job store](#job-history) any more, such as after its disk was full: queries still run, but aren't recorded, and new tasks and flow runs fail. Free some space, then restart the server. [Cluster workers](../engines/wvlet-engine-cluster.md#monitor-the-cluster) have the same three endpoints.
+`GET /health` and `GET /ready` answer 200 without a token once the server takes queries. `/ready` answers 429 with `RESOURCE_EXHAUSTED` when the server can't write to its [job store](#job-history) any more, such as after its disk was full: queries still run, but aren't recorded, and new tasks and flow runs fail. Free some space, then restart the server. With a [`jobLog`](#job-log-on-an-object-store), first check that no other server has taken the log over: a restart would take it back. [Cluster workers](../engines/wvlet-engine-cluster.md#monitor-the-cluster) have the same three endpoints.
 
 ## Native query protocol
 
