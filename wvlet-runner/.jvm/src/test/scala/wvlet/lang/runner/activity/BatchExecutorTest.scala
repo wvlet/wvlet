@@ -217,32 +217,34 @@ class BatchExecutorTest extends UniTest:
     val runId   = ULID.newULIDString
 
     // Start batch in a separate thread
-    val pool         = java.util.concurrent.Executors.newSingleThreadExecutor()
-    val resultFuture = pool.submit(
-      new java.util.concurrent.Callable[BatchResult]:
-        override def call(): BatchResult = batch.execute(
-          runId = runId,
-          stageName = "cancel_test",
-          activityType = "blocking",
-          itemKeys = List("a", "b", "c", "d")
-        )
-    )
+    val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
+    try
+      val resultFuture = pool.submit(
+        new java.util.concurrent.Callable[BatchResult]:
+          override def call(): BatchResult = batch.execute(
+            runId = runId,
+            stageName = "cancel_test",
+            activityType = "blocking",
+            itemKeys = List("a", "b", "c", "d")
+          )
+      )
 
-    val deadline = System.currentTimeMillis() + 10_000
-    while blocker.startedItems.size < 2 && System.currentTimeMillis() < deadline do
-      Thread.sleep(10)
+      val deadline = System.currentTimeMillis() + 10_000
+      while blocker.startedItems.size < 2 && System.currentTimeMillis() < deadline do
+        Thread.sleep(10)
 
-    // Cancel the batch
-    batch.cancel()
+      // Cancel the batch
+      batch.cancel()
 
-    val result = resultFuture.get(10, TimeUnit.SECONDS)
-    result.cancelled shouldBe true
-    result.items.map(_.state) shouldBe List.fill(4)("cancelled")
-    // The queued items never start
-    blocker.startedItems.asScala.toSet shouldBe Set("a", "b")
-    blocker.cancelledAttempts.size shouldBe 2
-    pool.shutdownNow()
-    store.close()
+      val result = resultFuture.get(10, TimeUnit.SECONDS)
+      result.cancelled shouldBe true
+      result.items.map(_.state) shouldBe List.fill(4)("cancelled")
+      // The queued items never start
+      blocker.startedItems.asScala.toSet shouldBe Set("a", "b")
+      blocker.cancelledAttempts.size shouldBe 2
+    finally
+      pool.shutdownNow()
+      store.close()
   }
 
   test("should cancel queued items when cancelled before admission") {
@@ -508,27 +510,29 @@ class BatchExecutorTest extends UniTest:
       BatchConfig(concurrency = 2, timeoutMillis = Some(200L))
     )
 
-    val pool         = java.util.concurrent.Executors.newSingleThreadExecutor()
-    val resultFuture = pool.submit(
-      new java.util.concurrent.Callable[BatchResult]:
-        override def call(): BatchResult = batch.execute(
-          runId = runId,
-          stageName = "timeout_test",
-          activityType = "blocking",
-          itemKeys = List("a", "b")
-        )
-    )
+    val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
+    try
+      val resultFuture = pool.submit(
+        new java.util.concurrent.Callable[BatchResult]:
+          override def call(): BatchResult = batch.execute(
+            runId = runId,
+            stageName = "timeout_test",
+            activityType = "blocking",
+            itemKeys = List("a", "b")
+          )
+      )
 
-    val result = resultFuture.get(10, TimeUnit.SECONDS)
-    // Timed-out items should be uncertain, not failed
-    result.uncertain.size shouldBe 2
-    result
-      .uncertain
-      .foreach { item =>
-        item.error.get shouldContain "timed out"
-      }
-    pool.shutdownNow()
-    store.close()
+      val result = resultFuture.get(10, TimeUnit.SECONDS)
+      // Timed-out items should be uncertain, not failed
+      result.uncertain.size shouldBe 2
+      result
+        .uncertain
+        .foreach { item =>
+          item.error.get shouldContain "timed out"
+        }
+    finally
+      pool.shutdownNow()
+      store.close()
   }
 
   // Item `a` works on until `released`, whatever the batch does; the others end at once
