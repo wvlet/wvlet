@@ -24,11 +24,13 @@ import wvlet.lang.engine.catalog.StoreAccess
 import wvlet.lang.engine.catalog.lstore.ColumnStats
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.exec.SpillBlocks
+import wvlet.lang.engine.exec.SpillValues
 import wvlet.lang.engine.exec.WireInput
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.runtime.*
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.LogValue
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.uni.cloud.iceberg.IcebergColumnMetrics
 import wvlet.uni.cloud.iceberg.IcebergDataFile
@@ -241,34 +243,76 @@ class ClusterWireFuzzTest extends ReaderFuzzTest:
       .getMessage shouldContain "a decimal of scale"
   }
 
+  // `shallow`, where `level` comes twice or more in a row, with 200,000 of them: too deep to write
+  private def deepen(shallow: Array[Byte], level: Array[Byte]): Array[Byte] =
+    val at = shallow.indexOfSlice(level ++ level)
+    at >= 0 shouldBe true
+    shallow.take(at) ++ Array.fill(200000)(level).flatten ++ shallow.drop(at)
+
+  private def ints(is: Int*): Array[Byte] =
+    val b = ByteBuffer.allocate(4 * is.size)
+    is.foreach(b.putInt)
+    b.array()
+
+  // The stack or the limit of WireInput.Message ends the reading, whichever comes first
+  private def rejects(read: => Any): Unit =
+    val e = intercept[WvletLangException](read)
+    e.statusCode shouldBe StatusCode.CORRUPTED_EXCHANGE_PAGE
+    Seq("nested more than", "StackOverflowError").exists(e.getMessage.contains) shouldBe true
+
   test("should reject a plan fragment nested too deeply") {
-    var e: VExpr = n
-    (0 until 100000).foreach(_ => e = NotExpr(e))
-    // Too deep to write as well: the tags of the nodes, over and over
-    val shallow = FragmentCodec.encode(
+    val not = FragmentCodec.encode(
       RuntimePlan.Filter(plan, BExpr(NotExpr(NotExpr(NotExpr(n)))), Map.empty)
     )
-    val tag  = ByteBuffer.allocate(4).putInt(FragmentTags.NotExpr).array()
-    val at   = shallow.indexOfSlice(tag ++ tag)
-    val deep = shallow.take(at) ++ Array.fill(200000)(tag).flatten ++ shallow.drop(at)
-    intercept[WvletLangException](FragmentCodec.decode(deep)).getMessage shouldContain
-      "A plan fragment can't be read"
+    rejects(FragmentCodec.decode(deepen(not, ints(FragmentTags.NotExpr)), blooms = _ => sparse))
+
+    val list = PType.ListT(PType.ListT(PType.ListT(PType.Int64)))
+    val typ  = FragmentCodec.encode(
+      RuntimePlan.Project(
+        plan,
+        IndexedSeq(BExpr(Const(null, list))),
+        IndexedSeq(Column(ColumnId(20), "l", list))
+      )
+    )
+    rejects(FragmentCodec.decode(deepen(typ, ints(FragmentTags.TList)), blooms = _ => sparse))
+
+    val bucketed = (0 until 3).foldLeft[SourceDescriptor](parquetOf("/data/a", 1))((d, _) =>
+      SourceDescriptor.Bucketed(d, "n", 4)
+    )
+    rejects(FragmentCodec.decode(deepen(scanOf(bucketed), ints(5))))
+  }
+
+  test("should reject a block of rows with a value nested too deeply") {
+    val any   = PType.ListT(PType.Str)
+    val block = SpillBlocks.encode(
+      Batch(Array(Vec.fromValues(any, Seq(List(List(List(List("a"))))))), 1)
+    )
+    val one   = SpillValues.encode(1, _ => List(List("a")))
+    val level = one.take(5)
+    val deep  = deepen(block, level)
+    // The length of the column's values: after 2 counts, the column's tag, and its nulls
+    val length = ByteBuffer.wrap(block).getInt(10)
+    ByteBuffer.wrap(deep).putInt(10, length + deep.length - block.length)
+    rejects(SpillBlocks.decode(Schema(IndexedSeq(Field("l", any))), deep))
   }
 
   // A scan of files that have one path
-  private def scanOf(path: String, files: Int): Array[Byte] =
-    val d = SourceDescriptor.Parquet(
-      "t",
-      "/data",
-      None,
-      footerCache = true,
-      declaredKeys = Nil,
-      folderFiles = true,
-      datasetFiles = true,
-      partitionRowFilters = true,
-      icebergRowGroups = true,
-      versions = Some(LocalVersions(IndexedSeq.fill(files)(path -> FileVersion(1, 1))))
-    )
+  private def scanOf(path: String, files: Int): Array[Byte] = scanOf(parquetOf(path, files))
+
+  private def parquetOf(path: String, files: Int): SourceDescriptor = SourceDescriptor.Parquet(
+    "t",
+    "/data",
+    None,
+    footerCache = true,
+    declaredKeys = Nil,
+    folderFiles = true,
+    datasetFiles = true,
+    partitionRowFilters = true,
+    icebergRowGroups = true,
+    versions = Some(LocalVersions(IndexedSeq.fill(files)(path -> FileVersion(1, 1))))
+  )
+
+  private def scanOf(d: SourceDescriptor): Array[Byte] =
     val source =
       new TableSource:
         def name: String                          = "t"

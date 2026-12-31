@@ -278,6 +278,7 @@ lazy val oltp = crossProject(JVMPlatform, NativePlatform)
   .dependsOn(api, engine)
   // The `oltp` connector (wvlet-oltp/.jvm), registered through ConnectorFactoryProvider
   .jvmConfigure(_.dependsOn(connector, engine.jvm % "test->test"))
+  .nativeConfigure(_.dependsOn(engine.native % "test->test"))
 
 /**
   * Embed the query files under `path` (`.wv`, or the given extensions) as Scala strings in
@@ -884,6 +885,8 @@ lazy val runner = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .jvmConfigure(
     _.dependsOn(connector, testUtil % Test, oltp.jvm % "test->test", engine.jvm % "test->test")
   )
+  .jsConfigure(_.dependsOn(engine.js % "test->test"))
+  .nativeConfigure(_.dependsOn(engine.native % "test->test"))
 
 lazy val spec = project
   .in(file("wvlet-spec"))

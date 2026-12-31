@@ -101,7 +101,9 @@ private[distributed] class FragmentReader(
 
   def schema(): Schema = Schema(seq(Field(str(), ptype(), seq(str()).toList, bool(), opt(str()))))
 
-  def ptype(): PType =
+  def ptype(): PType = in.nested(ptypeNode())
+
+  private def ptypeNode(): PType =
     int() match
       case T.TDecimal =>
         PType.Decimal(int(), WireInput.decimalScale(int()))
@@ -151,7 +153,9 @@ private[distributed] class FragmentReader(
       case tag =>
         throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown source tag ${tag}")
 
-  private def descriptor(): SourceDescriptor =
+  private def descriptor(): SourceDescriptor = in.nested(descriptorNode())
+
+  private def descriptorNode(): SourceDescriptor =
     // By the ordinals of SourceDescriptor's cases
     int() match
       case 0 =>
@@ -316,7 +320,9 @@ private[distributed] class FragmentReader(
     opt(str())
   )
 
-  private def logValue(): LogValue =
+  private def logValue(): LogValue = in.nested(logValueNode())
+
+  private def logValueNode(): LogValue =
     // By the ordinals of LogValue's cases
     int() match
       case 0 =>
@@ -334,7 +340,9 @@ private[distributed] class FragmentReader(
       case tag =>
         throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown statistics tag ${tag}")
 
-  private def filter(): ParquetFilter =
+  private def filter(): ParquetFilter = in.nested(filterNode())
+
+  private def filterNode(): ParquetFilter =
     int() match
       case T.FCompare =>
         ParquetFilter.Compare(str(), ParquetFilter.Op.fromOrdinal(int()), filterValue())
@@ -364,7 +372,9 @@ private[distributed] class FragmentReader(
       case _ =>
         value()
 
-  def plan(): RuntimePlan =
+  def plan(): RuntimePlan = in.nested(planNode())
+
+  private def planNode(): RuntimePlan =
     import RuntimePlan as P
     int() match
       case T.Scan =>
@@ -484,9 +494,11 @@ private[distributed] class FragmentReader(
         throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown plan node tag ${tag}")
     end match
 
-  end plan
+  end planNode
 
-  def expr(): VExpr =
+  def expr(): VExpr = in.nested(exprNode())
+
+  private def exprNode(): VExpr =
     int() match
       case T.ColRef =>
         ColRef(int(), ptype(), str())
@@ -554,7 +566,7 @@ private[distributed] class FragmentReader(
         throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown expression tag ${tag}")
     end match
 
-  end expr
+  end exprNode
 
   /** The reference of a row function, which makes its function */
   private def fnRef(): FnRef.Scalar | FnRef.Named =
@@ -566,7 +578,9 @@ private[distributed] class FragmentReader(
       case other =>
         throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown function reference tag ${other}")
 
-  private def param(): Any =
+  private def param(): Any = in.nested(paramNode())
+
+  private def paramNode(): Any =
     int() match
       case T.PNull =>
         null

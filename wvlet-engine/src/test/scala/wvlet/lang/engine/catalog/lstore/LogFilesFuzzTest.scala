@@ -206,6 +206,33 @@ class LogFilesFuzzTest extends ReaderFuzzTest:
     )
   }
 
+  test("should reject a footer index whose numbers point outside of it") {
+    def table(counts: Array[Long], sortings: Array[Long]) =
+      val out = FooterIndex.Output()
+      out.varint(2)
+      Seq("a", "b").foreach { path =>
+        out.varint(0)
+        out.string(path)
+      }
+      // The sizes, then the rows, bytes, and ordinals of 5 row groups
+      out.numbers(Array(1L, 1L))
+      out.numbers(counts)
+      (0 until 3).foreach(_ => out.numbers(Array.fill(5)(1L)))
+      // One sorting without columns
+      out.varint(1)
+      out.varint(0)
+      out.numbers(sortings)
+      FooterIndex.FileTable.decode(FooterIndex.Input(out.toByteArray), 5)
+    val first = Array.fill(5)(0L)
+    table(Array(2, 3), first).starts shouldBe IndexedSeq(0, 2, 5)
+    Seq(Array(10L, -5L), Array(-5L, 10L), Array(2L, 2L)).foreach(counts =>
+      intercept[IndexOutOfBoundsException](table(counts, first))
+    )
+    Seq(1L, -1L).foreach(sorting =>
+      intercept[IndexOutOfBoundsException](table(Array(2, 3), first.updated(4, sorting)))
+    )
+  }
+
   // The parts of a real index, after a byte of their kind and one of their row groups
   private def footerParts: Seq[Array[Byte]] =
     val footers = filesUnder(IOPath.parse("spec/tpch/data"))

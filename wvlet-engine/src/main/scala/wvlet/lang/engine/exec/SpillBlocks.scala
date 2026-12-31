@@ -516,7 +516,8 @@ object SpillBlocks:
           i += 1
         ObjVec(t, a, nulls)
       case TAny =>
-        val len    = buf.getInt()
+        // On Scala Native, a stream over an array goes on after the end of the array
+        val len    = WireInput.checkCount(buf.getInt(), 1, buf.remaining())
         val values = SpillValues.decode(buf.array(), buf.arrayOffset() + buf.position(), len, n)
         skip(buf, len)
         ObjVec(t, values, nulls)

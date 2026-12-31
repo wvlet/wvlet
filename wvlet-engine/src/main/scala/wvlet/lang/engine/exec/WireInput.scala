@@ -37,8 +37,15 @@ private[engine] object WireInput:
   // More than a stage has, as one takes 128 MB at most and a stage few of that size
   private val MaxExpandedBytes = 16L * 128 * 1024 * 1024
 
+  // More than the parser accepts or a long chain of operators has. Scala Native may end the process
+  // when the stack runs out first
+  private val MaxDepth = 4000
+
   /** A message whose parts may take more memory than their bytes, within a limit for all of them */
-  final class Message(bytes: Array[Byte]) extends DataInputStream(ByteArrayInputStream(bytes)):
+  final class Message(bytes: Array[Byte], offset: Int, length: Int)
+      extends DataInputStream(ByteArrayInputStream(bytes, offset, length)):
+    def this(bytes: Array[Byte]) = this(bytes, 0, bytes.length)
+
     private var expanded = 0L
 
     /** Counts a part that takes `size` bytes of memory */
@@ -46,6 +53,17 @@ private[engine] object WireInput:
       expanded += size
       if expanded > MaxExpandedBytes then
         damaged(s"its parts take more than ${MaxExpandedBytes} bytes")
+
+    private var depth = 0
+
+    /** Reads a part that may hold others like it, within a limit of how deep they are nested */
+    inline def nested[A](inline read: A): A =
+      depth += 1
+      if depth > MaxDepth then
+        damaged(s"its parts are nested more than ${MaxDepth} deep")
+      val a = read
+      depth -= 1
+      a
 
   /** Checks that `n` elements of at least `minBytes` each fit in the `rest` bytes that follow */
   def checkCount(n: Int, minBytes: Int, rest: Int): Int =

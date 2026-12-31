@@ -589,6 +589,18 @@ object FooterIndex extends LogSupport:
 
   // `count` numbers, one value standing for all when they are equal
   private[lstore] class Numbers(val count: Int, values: Array[Long]):
+    /**
+      * Checks that each number is from 0 to `max`. Scala.js may read a wrong element at an index
+      * out of bounds, not fail
+      */
+    def upTo(max: Long): this.type =
+      if count > 0 then
+        values.foreach { v =>
+          if v < 0 || v > max then
+            throw IndexOutOfBoundsException(s"${v} is not from 0 to ${max}")
+        }
+      this
+
     def isConstant: Boolean = values.length == 1
     def sum: Long           =
       if isConstant then
@@ -694,9 +706,9 @@ object FooterIndex extends LogSupport:
             SortingColumn(column, (flags & 1) != 0, (flags & 2) != 0)
           }
         )
+      if counts.upTo(rowGroups).sum != rowGroups then
+        throw IndexOutOfBoundsException(s"${counts.sum} row groups, not ${rowGroups}")
       val starts = (0 until n).map(counts(_).toInt).scanLeft(0)(_ + _)
-      if starts.last != rowGroups then
-        throw IndexOutOfBoundsException(s"${starts.last} row groups, not ${rowGroups}")
       FileTable(
         paths,
         (0 until n).map(sizes(_)),
@@ -705,7 +717,7 @@ object FooterIndex extends LogSupport:
         bytes,
         ordinals,
         sorting,
-        in.numbers(rowGroups)
+        in.numbers(rowGroups).upTo(sorting.size - 1)
       )
 
     end decode
@@ -763,11 +775,8 @@ object FooterIndex extends LogSupport:
       maxs: Binaries
   ):
     def chunk(i: Int): ColumnChunkMeta =
-      val f       = flags(i)
-      val shapeAt = shapeOf(i)
-      if shapeAt < 0 || shapeAt >= shapes.size then
-        throw IndexOutOfBoundsException(s"shape ${shapeAt} of ${shapes.size}")
-      val shape             = shapes(shapeAt.toInt)
+      val f                 = flags(i)
+      val shape             = shapes(shapeOf(i).toInt)
       def option(k: Int)    = Option.when((f & (1L << k)) != 0)(options(k)(i))
       def exact(shift: Int) = ((f >>> shift) & 3) match
         case 0 =>
@@ -824,7 +833,8 @@ object FooterIndex extends LogSupport:
           lengths(i).toInt * i
         else
           starts(i)
-      java.util.Arrays.copyOfRange(bytes, from, from + lengths(i).toInt)
+      val until = from + lengths(i).toInt
+      java.util.Arrays.copyOfRange(bytes, from, until)
 
   private[lstore] object ChunkTable:
     def encode(chunks: IndexedSeq[ColumnChunkMeta]): Output =
@@ -894,7 +904,7 @@ object FooterIndex extends LogSupport:
             Vector.fill(in.count())(Encoding.of(in.varint().toInt))
           )
         )
-      val shapeOf              = in.numbers(count)
+      val shapeOf              = in.numbers(count).upTo(shapes.size - 1)
       val flags                = in.numbers(count)
       val values               = in.numbers(count)
       val uncompressed         = in.numbers(count)
@@ -902,9 +912,9 @@ object FooterIndex extends LogSupport:
       val dataPages            = in.numbers(count)
       val options              = optional.map(_ => in.numbers(count))
       def binaries(): Binaries =
-        val lengths = in.numbers(count)
+        val lengths = in.numbers(count).upTo(Int.MaxValue)
         val total   = lengths.sum
-        if total < 0 || total > Int.MaxValue then
+        if total > Int.MaxValue then
           throw IndexOutOfBoundsException(s"${total} bytes of statistics")
         Binaries(lengths, in.raw(total.toInt))
       ChunkTable(
