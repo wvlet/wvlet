@@ -71,11 +71,16 @@ The compiled SQL can be used with any SQL execution framework:
 For more examples and documentation, visit: https://wvlet.org/wvlet/docs/bindings/python/
 """
 
+from importlib import metadata as _metadata
+
 from .compiler import WvletCompiler, CompilationError
 from .engine import connect, query, Connection, QueryError, QueryResult
 from .functions import udf, udtf
 
-__version__ = "0.1.0"
+try:
+    __version__ = _metadata.version("wvlet")
+except _metadata.PackageNotFoundError:  # a source tree that isn't installed
+    __version__ = "0+unknown"
 __all__ = ["compile", "WvletCompiler", "CompilationError",
            "connect", "query", "Connection", "QueryError", "QueryResult", "udf", "udtf"]
 

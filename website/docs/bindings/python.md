@@ -349,10 +349,10 @@ from wvlet.compiler import CompilationError
 try:
     sql = compile("invalid query syntax")
 except CompilationError as e:
-    print(f"Compilation failed: {e}")
+    print(f"Compilation failed at line {e.line}, column {e.column}: {e}")
 ```
 
-The exception doesn't say what is wrong with the query. To see the message and its line, run `wvlet compile "<your query>"`.
+`line` and `column` are `None` when the error has no place in the query.
 
 ## Performance Considerations
 
