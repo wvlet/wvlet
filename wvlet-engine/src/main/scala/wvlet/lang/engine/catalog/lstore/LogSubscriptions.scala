@@ -619,13 +619,8 @@ object LogSubscriptions:
           x.toLong
         case _ =>
           throw invalid
-    def id(s: String): LogId =
-      s.split('.').flatMap(_.toLongOption) match
-        case Array(seq, tx, ord) =>
-          LogId(seq, tx.toInt, ord.toInt)
-        case _ =>
-          throw invalid
-    val tables =
+    def id(s: String): LogId = LogId.parse(s).getOrElse(throw invalid)
+    val tables               =
       m.get("tables") match
         case Some(JSONArray(vs)) =>
           vs.map {

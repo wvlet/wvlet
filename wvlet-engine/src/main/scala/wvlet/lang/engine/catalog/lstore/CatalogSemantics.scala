@@ -389,11 +389,7 @@ object CatalogSemantics:
   val maxCloneDepth = 8
 
   /** The `commits` kind of a transaction: its operations' names, in order and without repeats */
-  def kind(tx: LogTransaction): String = tx
-    .operations
-    .map(op => CatalogCodec.decode(op).opName)
-    .distinct
-    .mkString(",")
+  private def kind(ops: Seq[CatalogOp]): String = ops.map(_.opName).distinct.mkString(",")
 
   /**
     * Applies transaction `txIndex` of the batch at `seq` to `store` operation by operation, each
@@ -407,9 +403,10 @@ object CatalogSemantics:
       tx: LogTransaction,
       timeMillis: Long
   ): Option[String] =
-    val failed = applyOps(store, seq, txIndex, tx.operations.map(CatalogCodec.decode), 0)
+    val ops    = tx.operations.map(CatalogCodec.decode)
+    val failed = applyOps(store, seq, txIndex, ops, 0)
     if failed.isEmpty then
-      store.addCommit(tx.txId, CommitRow(seq, tx.author, kind(tx), timeMillis))
+      store.addCommit(tx.txId, CommitRow(seq, tx.author, kind(ops), timeMillis))
     failed
 
   /**
@@ -784,10 +781,6 @@ object CatalogSemantics:
     else
       None
 
-  /**
-    * Why a partition set path can't be in the catalog: it must be a Parquet file under
-    * `partition_sets/`
-    */
   /** The longest logical path of a workspace entry, in UTF-8 bytes: the S3 key limit */
   val maxLogicalPathBytes = 1024
 
@@ -897,6 +890,10 @@ object CatalogSemantics:
     else
       store.entry(id, p).map(_ => p).toSeq
 
+  /**
+    * Why a partition set path can't be in the catalog: it must be a Parquet file under
+    * `partition_sets/`
+    */
   def checkPartitionSetPath(path: String): Option[String] = checkFilePath(path).orElse(
     Option.when(!path.startsWith("partition_sets/") || !path.endsWith(".parquet"))(
       s"invalid partition set path '${path}': it must be a Parquet file under partition_sets/"
