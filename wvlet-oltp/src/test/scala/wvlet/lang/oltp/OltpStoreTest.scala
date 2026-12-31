@@ -142,6 +142,49 @@ class OltpStoreTest extends UniTest:
     reopened.close()
   }
 
+  test("should stop a transaction that takes too much memory before it commits") {
+    val source = OltpStore.inMemory()
+    val limit  = source.memory.limit
+    // Leaves 3 MB for the transactions below
+    source.memory.take(limit - (3L << 20)) shouldBe true
+    val value                  = Bytes.wrap(new Array[Byte](1 << 20))
+    def refused(body: => Unit) =
+      intercept[WvletLangException](body).statusCode shouldBe StatusCode.RESOURCE_EXHAUSTED
+    val large = source.begin()
+    refused((0 until 10).foreach(i => large.put(k(s"row${i}"), value)))
+    // Also when the caller goes on after the error
+    refused(large.put(k("small"), k("1")))
+    refused(large.commit())
+    source.currentVersion shouldBe 0L
+
+    // It gave its memory back, also before it is closed
+    val next = source.begin()
+    (0 until 2).foreach(i => next.put(k(s"row${i}"), value))
+    // Writing a key again replaces its value
+    (0 until 20).foreach(_ => next.put(k("row0"), value))
+    next.commit() shouldBe 1L
+    large.close()
+    source.memory.used shouldBe limit - (3L << 20)
+
+    // Reads count, too, but only a serializable transaction that writes needs them
+    def readMany(t: Transaction) = (0 until 100000).foreach(i => t.get(k(s"missing${i}")))
+    val reader                   = source.begin(Isolation.SSI)
+    readMany(reader)
+    reader.get(k("row0")) shouldBe Some(value)
+    refused(reader.put(k("a"), k("1")))
+    val writer = source.begin(Isolation.SSI)
+    writer.put(k("a"), k("1"))
+    refused(readMany(writer))
+    val snapshot = source.begin(Isolation.SI)
+    readMany(snapshot)
+    // Fits only if the reads don't count
+    (0 until 2).foreach(i => snapshot.put(k(s"row${i}"), value))
+    snapshot.commit() shouldBe 2L
+    Seq(reader, writer).foreach(_.close())
+    source.memory.used shouldBe limit - (3L << 20)
+    source.close()
+  }
+
   test("should append large commits in several groups") {
     def record(v: Long, bytes: Int) = TxnRecord(
       v,

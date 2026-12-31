@@ -77,11 +77,12 @@ What a store keeps on the heap has a limit that doesn't depend on the database's
 | Data blocks and leaves | `bufferBytes`: a quarter of the maximum heap, at least 64 MB |
 | Memtables | about `memtableBytes` × (`maxFrozenMemtables` + 2): 256 MB, plus the commits checked or synced when a flush falls behind |
 | The resolvers' recent writes | `resolverBytes`: a sixteenth of the maximum heap, at least 32 MB |
+| Writes and remembered reads of the open transactions, together | `TransactionMemory`: a quarter of the maximum heap, at least 64 MB. A transaction whose writes need more fails with `RESOURCE_EXHAUSTED` at that write, drops its writes, and can't commit. Only serializable transactions remember reads. One that hasn't written forgets them when they need more, and fails at its first write. Counted in steps of 1 MB, so small transactions aren't |
 | Recent records for client replicas, only with checkpoints | `tailBytes`: a sixteenth of the maximum heap, at least 32 MB. Older records come from the log |
 | Roots of the runs | about 0.05% of the data |
 | Replay at open | one log segment (64 MB) and its records. It flushes as memtables fill |
 
-The table is for a store on `SegmentCommitLog`. The other logs also keep records on the heap: `ReplicatedCommitLog` those since the last truncation, which a pin of a stopped mirror holds back, and `ObjectCommitLog` those since its checkpoint. The sizes of keys, records, and memtables are estimates. Not limited: the write and read sets of open transactions, the checkpoint that an object-store log hands over as one record, and a `Replica` in the same process, which holds a copy of the rows.
+The table is for a store on `SegmentCommitLog`. The other logs also keep records on the heap: `ReplicatedCommitLog` those since the last truncation, which a pin of a stopped mirror holds back, and `ObjectCommitLog` those since its checkpoint. The sizes of keys, records, and memtables are estimates. Not limited: the rows that the engine computed for a statement before the transaction takes them, the checkpoint that an object-store log hands over as one record, and a `Replica` in the same process, which holds a copy of the rows.
 
 ## Log on an object store
 
