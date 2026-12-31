@@ -189,17 +189,15 @@ class WvletResultSet(rows: WvletEmbedCursor, statement: Statement | Null = null,
     val v = value(columnIndex)
     v != null && Values.toBoolean(v)
 
-  private def number(columnIndex: Int): Long =
-    val v = value(columnIndex)
-    if v == null then
-      0L
-    else
-      Values.toLong(v)
+  // NULL reads as 0
+  private def number(columnIndex: Int): Any = Option(value(columnIndex)).getOrElse(
+    java.lang.Long.valueOf(0)
+  )
 
-  override def getByte(columnIndex: Int): Byte   = number(columnIndex).toByte
-  override def getShort(columnIndex: Int): Short = number(columnIndex).toShort
-  override def getInt(columnIndex: Int): Int     = number(columnIndex).toInt
-  override def getLong(columnIndex: Int): Long   = number(columnIndex)
+  override def getByte(columnIndex: Int): Byte   = Values.toByte(number(columnIndex))
+  override def getShort(columnIndex: Int): Short = Values.toShort(number(columnIndex))
+  override def getInt(columnIndex: Int): Int     = Values.toInt(number(columnIndex))
+  override def getLong(columnIndex: Int): Long   = Values.toLong(number(columnIndex))
 
   override def getDouble(columnIndex: Int): Double =
     val v = value(columnIndex)
@@ -230,21 +228,28 @@ class WvletResultSet(rows: WvletEmbedCursor, statement: Statement | Null = null,
   override def getDate(columnIndex: Int): java.sql.Date = orNull(value(columnIndex), Values.toDate)
     .asInstanceOf[java.sql.Date]
 
-  override def getDate(columnIndex: Int, cal: Calendar): java.sql.Date = getDate(columnIndex)
+  override def getDate(columnIndex: Int, cal: Calendar): java.sql.Date = orNull(
+    value(columnIndex),
+    Values.toDate(_, cal)
+  ).asInstanceOf[java.sql.Date]
 
   override def getTime(columnIndex: Int): java.sql.Time = orNull(value(columnIndex), Values.toTime)
     .asInstanceOf[java.sql.Time]
 
-  override def getTime(columnIndex: Int, cal: Calendar): java.sql.Time = getTime(columnIndex)
+  override def getTime(columnIndex: Int, cal: Calendar): java.sql.Time = orNull(
+    value(columnIndex),
+    Values.toTime(_, cal)
+  ).asInstanceOf[java.sql.Time]
 
   override def getTimestamp(columnIndex: Int): java.sql.Timestamp = orNull(
     value(columnIndex),
     Values.toTimestamp
   ).asInstanceOf[java.sql.Timestamp]
 
-  override def getTimestamp(columnIndex: Int, cal: Calendar): java.sql.Timestamp = getTimestamp(
-    columnIndex
-  )
+  override def getTimestamp(columnIndex: Int, cal: Calendar): java.sql.Timestamp = orNull(
+    value(columnIndex),
+    Values.toTimestamp(_, cal)
+  ).asInstanceOf[java.sql.Timestamp]
 
   override def getCharacterStream(columnIndex: Int): Reader =
     val s = getString(columnIndex)
@@ -306,12 +311,14 @@ class WvletResultSet(rows: WvletEmbedCursor, statement: Statement | Null = null,
   override def getBytes(columnLabel: String): Array[Byte]  = getBytes(findColumn(columnLabel))
   override def getDate(columnLabel: String): java.sql.Date = getDate(findColumn(columnLabel))
   override def getDate(columnLabel: String, cal: Calendar): java.sql.Date = getDate(
-    findColumn(columnLabel)
+    findColumn(columnLabel),
+    cal
   )
 
   override def getTime(columnLabel: String): java.sql.Time = getTime(findColumn(columnLabel))
   override def getTime(columnLabel: String, cal: Calendar): java.sql.Time = getTime(
-    findColumn(columnLabel)
+    findColumn(columnLabel),
+    cal
   )
 
   override def getTimestamp(columnLabel: String): java.sql.Timestamp = getTimestamp(
@@ -319,7 +326,8 @@ class WvletResultSet(rows: WvletEmbedCursor, statement: Statement | Null = null,
   )
 
   override def getTimestamp(columnLabel: String, cal: Calendar): java.sql.Timestamp = getTimestamp(
-    findColumn(columnLabel)
+    findColumn(columnLabel),
+    cal
   )
 
   override def getCharacterStream(columnLabel: String): Reader = getCharacterStream(

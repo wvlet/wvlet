@@ -23,7 +23,9 @@ import java.sql.DriverManager
 import java.sql.ResultSet
 import java.sql.SQLException
 import java.sql.Types
+import java.util.Calendar
 import java.util.Properties
+import java.util.TimeZone
 import scala.collection.mutable
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
@@ -101,6 +103,70 @@ class WvletJdbcTest extends UniTest:
       rs.getBoolean(6) shouldBe true
       rs.next() shouldBe false
     }
+  }
+
+  test("should fail for a number out of the range of the getter") {
+    withConnection() { c =>
+      val rs = c
+        .createStatement()
+        .executeQuery("""select 3000000000 as l, cast('9223372036854775808' as decimal(38, 0)) as d,
+            |  1e300 as f, -2147483648 as i, 127.9 as b, null as n""".stripMargin)
+      rs.next() shouldBe true
+      def refused(body: => Any): Unit = intercept[SQLException](body).getSQLState shouldBe "22003"
+      refused(rs.getInt(1))
+      refused(rs.getObject(1, classOf[Integer]))
+      refused(rs.getLong(2))
+      refused(rs.getLong(3))
+      refused(rs.getShort(4))
+      rs.getLong(1) shouldBe 3000000000L
+      rs.getInt(4) shouldBe Int.MinValue
+      rs.getByte(5) shouldBe 127.toByte
+      rs.getInt(6) shouldBe 0
+      rs.wasNull() shouldBe true
+      refused(Values.toInt(java.lang.Double.NaN))
+      refused(Values.toLong("1e1000000000"))
+      Values.toBoolean(java.lang.Double.valueOf(1e300)) shouldBe true
+    }
+  }
+
+  // Two zones, since one of them may be the JVM's. Its default isn't set here, as other tests of the
+  // same JVM read it
+  Seq("UTC", "America/Los_Angeles").foreach { zone =>
+    test(s"should read and bind times in the zone of a calendar of ${zone}") {
+      val cal     = Calendar.getInstance(TimeZone.getTimeZone(zone))
+      val local   = java.time.LocalDateTime.parse("2024-07-10T02:30:00.123456")
+      val instant = local.atZone(cal.getTimeZone.toZoneId).toInstant
+      val day     = local.toLocalDate.atStartOfDay(cal.getTimeZone.toZoneId).toInstant.toEpochMilli
+      withConnection() { c =>
+        val ps = c.prepareStatement(
+          "select timestamp '2024-07-10 02:30:00.123456' as t, date '2024-07-10' as d, " +
+            "cast(? as varchar) as a, cast(? as varchar) as b, cast(? as varchar) as c"
+        )
+        ps.setTimestamp(1, java.sql.Timestamp.from(instant), cal)
+        ps.setDate(2, java.sql.Date(day), cal)
+        ps.setTime(3, java.sql.Time(instant.toEpochMilli), cal)
+        val rs = ps.executeQuery()
+        rs.next() shouldBe true
+        rs.getTimestamp(1, cal).toInstant shouldBe instant
+        rs.getTimestamp("t", cal).toInstant shouldBe instant
+        rs.getTimestamp(1, null) shouldBe rs.getTimestamp(1)
+        rs.getObject(1, classOf[java.time.LocalDateTime]) shouldBe local
+        rs.getDate(2, cal).getTime shouldBe day
+        rs.getString(3) shouldBe "2024-07-10 02:30:00.123456"
+        rs.getString(4) shouldBe "2024-07-10"
+        rs.getString(5) shouldBe "02:30:00"
+      }
+      // A value with a zone is an instant already
+      Values.toTimestamp("2024-07-10 02:30:00+09:00", cal).toInstant shouldBe
+        java.time.Instant.parse("2024-07-09T17:30:00Z")
+    }
+  }
+
+  test("should read a local time that a zone skips") {
+    // Los Angeles has no such hour, so a java.sql.Timestamp there moves it
+    Values.toLocalDateTime("2024-03-10 02:30:00") shouldBe
+      java.time.LocalDateTime.of(2024, 3, 10, 2, 30)
+    Values.toLocalDateTime("2024-03-10") shouldBe java.time.LocalDateTime.of(2024, 3, 10, 0, 0)
   }
 
   test("should read the bytes of a binary value") {

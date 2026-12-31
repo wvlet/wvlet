@@ -48,6 +48,13 @@ class WvletPreparedStatement(connection: WvletConnection, sql: String)
       throw SQLException(s"Parameter index out of range: ${index}", "07009")
     values(index) = v
 
+  // The local time of `x` in the zone of `cal`, which defaults to the JVM's
+  private def inZone(x: java.util.Date, cal: Calendar)(f: java.time.LocalDateTime => Any): Any =
+    if x == null || cal == null then
+      x
+    else
+      f(Values.localTimeIn(cal, x))
+
   private def bound: BoundQuery = SqlParameters.bind(sql, values.toMap, connection.language)
 
   override def executeQuery(): ResultSet =
@@ -137,13 +144,13 @@ class WvletPreparedStatement(connection: WvletConnection, sql: String)
   override def setDate(parameterIndex: Int, x: java.sql.Date): Unit = set(parameterIndex, x)
   override def setDate(parameterIndex: Int, x: java.sql.Date, cal: Calendar): Unit = set(
     parameterIndex,
-    x
+    inZone(x, cal)(_.toLocalDate)
   )
 
   override def setTime(parameterIndex: Int, x: java.sql.Time): Unit = set(parameterIndex, x)
   override def setTime(parameterIndex: Int, x: java.sql.Time, cal: Calendar): Unit = set(
     parameterIndex,
-    x
+    inZone(x, cal)(_.toLocalTime)
   )
 
   override def setTimestamp(parameterIndex: Int, x: java.sql.Timestamp): Unit = set(
@@ -153,7 +160,7 @@ class WvletPreparedStatement(connection: WvletConnection, sql: String)
 
   override def setTimestamp(parameterIndex: Int, x: java.sql.Timestamp, cal: Calendar): Unit = set(
     parameterIndex,
-    x
+    inZone(x, cal)(identity)
   )
 
   override def setObject(parameterIndex: Int, x: Any): Unit = set(parameterIndex, x)
