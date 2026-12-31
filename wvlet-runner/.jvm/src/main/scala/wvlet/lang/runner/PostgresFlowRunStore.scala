@@ -35,6 +35,7 @@ import scala.util.control.NonFatal
 class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String) extends SqlFlowRunStore:
 
   private var current: Connection = connect()
+  private var closed              = false
 
   override protected def conn: Connection = current
 
@@ -46,7 +47,7 @@ class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String) exte
 
   // The database may restart, and a proxy may close an idle connection. No transaction is open here
   override protected def ensureConnected(): Unit =
-    if !current.isValid(PostgresFlowRunStore.ValidationTimeoutSec) then
+    if !closed && !current.isValid(PostgresFlowRunStore.ValidationTimeoutSec) then
       warn("The connection of the flow run store is lost. Connecting again")
       val next = connect()
       try
@@ -66,6 +67,11 @@ class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String) exte
     case NonFatal(e) =>
       current.close()
       throw e
+
+  override def close(): Unit = synchronized {
+    closed = true
+    super.close()
+  }
 
   private def createTables(): Unit =
     Using.resource(conn.createStatement()) { stmt =>
