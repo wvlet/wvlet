@@ -1024,7 +1024,7 @@ object DataFileWriter extends LogSupport:
         appendJson(sb, v, ptype)
         sb.result()
       case _ =>
-        ValueOps.toStr(ValueOps.toExternal(v, ptype))
+        ValueOps.toStr(v, ptype)
 
   // --- JSON lines ---------------------------------------------------------------------------
 
@@ -1052,8 +1052,11 @@ object DataFileWriter extends LogSupport:
     v match
       case null =>
         sb.append("null")
-      case _ if ptype == PType.Date || ptype.isTimestamp =>
-        sb.append(jsonString(ValueOps.toStr(ValueOps.toExternal(v, ptype))))
+      case _ if ptype == PType.Date || ptype == PType.TimeT || ptype.isTimestamp =>
+        sb.append(jsonString(ValueOps.toStr(v, ptype)))
+      // Before Double: on Scala.js an integer also matches it
+      case _ if ptype == PType.Int32 || ptype == PType.Int64 =>
+        sb.append(ValueOps.toStr(v, ptype))
       case b: Boolean =>
         sb.append(b)
       case d: Double =>
@@ -1096,8 +1099,8 @@ object DataFileWriter extends LogSupport:
                   PType.AnyT
             val key =
               ptype match
-                case PType.MapT(kt, _) if kt == PType.Date || kt.isTimestamp =>
-                  ValueOps.toStr(ValueOps.toExternal(k, kt))
+                case PType.MapT(kt, _) =>
+                  ValueOps.toStr(k, kt)
                 case _ =>
                   k.toString
             sb.append(jsonString(key)).append(':')
