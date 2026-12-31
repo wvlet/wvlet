@@ -15,6 +15,7 @@ package wvlet.lang.runner
 
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.compiler.QueryPlacement
+import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.lsp.CompletionItem
 import wvlet.lang.compiler.query.QueryProgressMonitor
 
@@ -97,3 +98,55 @@ trait ScriptRunner extends AutoCloseable:
   def getCurrentSchema: String
 
 end ScriptRunner
+
+/**
+  * Shows results as boxes, within the limits that the session has set
+  *
+  * @param isInteractive
+  *   page results wider than the terminal instead of cutting them
+  */
+trait ResultDisplay(workEnv: WorkEnv, isInteractive: Boolean, rowLimit: Int, colWidth: Int)
+    extends ScriptRunner:
+  private var resultRowLimit    = rowLimit
+  private var resultMaxColWidth = colWidth
+
+  override def getResultRowLimit: Int              = resultRowLimit
+  override def setResultRowLimit(limit: Int): Unit = resultRowLimit = limit
+  override def getMaxColWidth: Int                 = resultMaxColWidth
+  override def setMaxColWidth(size: Int): Unit     = resultMaxColWidth = size
+
+  /** Shows a text with a pager. Returns false when none could be launched */
+  protected def showWithPager(text: String): Boolean
+
+  override def displayOutput(
+      query: String,
+      queryResult: QueryResult,
+      terminalWidth: Int
+  ): LastOutput =
+    outputOf(query, queryResult) {
+      val str = queryResult.toPrettyBox(maxColWidth = resultMaxColWidth)
+      if !(isInteractive && QueryResultFormat.widthOf(str) > terminalWidth && showWithPager(str))
+      then
+        val output = boxWithin(terminalWidth, queryResult)
+        if output.trim.nonEmpty then
+          println(output)
+      str
+    }
+
+  override def renderOutput(query: String, queryResult: QueryResult, maxWidth: Int): LastOutput =
+    outputOf(query, queryResult)(boxWithin(maxWidth, queryResult))
+
+  private def boxWithin(maxWidth: Int, r: QueryResult): String = r.toPrettyBox(
+    maxWidth = Some(maxWidth),
+    maxColWidth = resultMaxColWidth
+  )
+
+  private def outputOf(query: String, r: QueryResult)(show: => String): LastOutput =
+    r.getError match
+      case None =>
+        LastOutput(query, show, r)
+      case Some(e) =>
+        workEnv.logError(e)
+        LastOutput(query, e.getMessage, QueryResult.empty, error = Some(e))
+
+end ResultDisplay

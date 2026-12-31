@@ -19,7 +19,6 @@ import wvlet.lang.api.v1.query.QueryOutcome
 import wvlet.lang.compiler.PinnedModels
 import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.udf.UdfCalls
-import wvlet.lang.connector.codec.JDBCCodec
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
@@ -27,20 +26,14 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.compiler.codegen.SqlGenerator
-import wvlet.lang.compiler.parser.SqlParser
-import wvlet.lang.compiler.parser.DataTypeParser
 import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.compiler.remote.RemoteAccess
-import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.catalog.Catalog.TableName
-import wvlet.lang.model.DataType.UnresolvedType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 import wvlet.lang.compiler.dispatch.EngineEligibility
@@ -91,9 +84,6 @@ import wvlet.lang.runner.engine.SharedDatabases
 import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.json.JSON
-import wvlet.uni.log.LogLevel
-import wvlet.uni.log.LogSupport
-import wvlet.uni.weaver.Weaver
 import wvlet.uni.weaver.codec.PrimitiveWeaver.given
 
 import java.nio.file.Path
@@ -132,10 +122,10 @@ case class QueryExecutorConfig(
 
 class QueryExecutor(
     dbConnectorProvider: ConnectorProvider,
-    defaultProfile: Profile,
+    profile: Profile,
     workEnv: WorkEnv,
     private var config: QueryExecutorConfig = QueryExecutorConfig()
-) extends BasePlanExecutor(workEnv):
+) extends BasePlanExecutor(workEnv, profile):
 
   override protected def finalQueryAllRows: Boolean =
     config.finalQueryAllRows || super.finalQueryAllRows
@@ -268,66 +258,16 @@ class QueryExecutor(
 
   // Resolve a profile connector name to a live connector, for per-stage `in <connector>` in
   // flows and cross-connector staging
-  private def profileEngineResolver(name: String): Connector = defaultProfile
-    .connectors
-    .find(_.name == name)
-    .map(connectorOf)
-    .getOrElse(
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(
-          s"Connector '${name}' is not defined in profile '${defaultProfile.name}' " +
-            s"(available: ${defaultProfile.connectors.map(_.name).mkString(", ")})"
-        )
-    )
+  private def profileEngineResolver(name: String): Connector = connectorOf(
+    requiredConnectorConfig(name)
+  )
 
-  /**
-    * Switch the active connector: `use <connector>[.<catalog>].<schema>`. Subsequent statements
-    * plan and execute on the selected connector, and its catalog drives name resolution and the SQL
-    * dialect
-    */
-  override protected def switchConnector(parts: List[String])(using context: Context): QueryResult =
-    val connectorName = parts.head
-    val config        = defaultProfile
-      .connectors
-      .find(_.name == connectorName)
-      .getOrElse(
-        throw StatusCode
-          .INVALID_ARGUMENT
-          .newException(
-            s"Connector '${connectorName}' is not defined in profile '${defaultProfile.name}' " +
-              s"(available: ${defaultProfile.connectors.map(_.name).mkString(", ")})"
-          )
-      )
-    checkRunsQueries(config)
-    val (catalogName, schemaName) =
-      parts.tail match
-        case Nil =>
-          (config.catalog, config.schema)
-        case schema :: Nil =>
-          (config.catalog, Some(schema))
-        case catalog :: schema :: Nil =>
-          (Some(catalog), Some(schema))
-        case _ =>
-          throw StatusCode
-            .SYNTAX_ERROR
-            .newException(
-              s"Invalid connector reference: ${parts.mkString(".")}. " +
-                "Expected format: <connector>, <connector>.<schema>, or <connector>.<catalog>.<schema>"
-            )
-    connectTo(config, catalogName, schemaName, parts.tail)
-    workEnv.info(s"Switched to connector: ${connectorName}")
-    QueryResult.empty
-
-  end switchConnector
-
-  /** Make `config` the active connection, with what a `use` statement wrote after its name */
-  private def connectTo(
+  override protected def connectTo(
       config: ConnectorConfig,
       catalogName: Option[String],
       schemaName: Option[String],
-      written: List[String] = Nil
-  )(using context: Context): Unit =
+      written: List[String]
+  )(using Context): Unit =
     val schema  = schemaName.getOrElse(config.connectionSchema)
     val catalog = catalogName
       .orElse(WvletEngineSession.defaultCatalogName(config))
@@ -345,10 +285,7 @@ class QueryExecutor(
     // failure leaves the previous engine fully active
     val newCatalog = ConnectorCatalogs.catalogOf(connectorOf(config), config, catalog, schema)
     activeEngine = config
-    context.global.defaultCatalog = newCatalog
-    context.global.useConnection(config, written.dropRight(1).headOption, written.lastOption)
-    // Raw SQL and names without a connector prefix now reach this connection
-    context.global.defaultConnectionName = Some(config.name)
+    useCatalog(config, newCatalog, written)
 
   end connectTo
 
@@ -520,17 +457,6 @@ class QueryExecutor(
       case scala.util.control.NonFatal(e) =>
         debug(s"Failed to drop staging table ${staging}: ${e.getMessage}")
   }
-
-  def executeSingleSpec(sourceFolder: String, file: String): QueryResult =
-    val compiler = Compiler(
-      CompilerOptions(sourceFolders = List(sourceFolder), workEnv = WorkEnv(sourceFolder))
-    )
-    compiler.compilationUnitsInSourcePaths.find(_.sourceFile.fileName == file) match
-      case Some(unit) =>
-        val result = compiler.compileSingleUnit(unit)
-        executeSingle(unit, result.context)
-      case None =>
-        throw StatusCode.FILE_NOT_FOUND.newException(s"File not found: ${file}")
 
   def executeSingle(u: CompilationUnit, rootContext: Context): QueryResult =
     workEnv.info(s"Executing ${u.sourceFile.fileName}")
@@ -862,11 +788,16 @@ class QueryExecutor(
 
   override protected def executeFlow(flow: FlowDef)(using context: Context): QueryResult =
     checkOnlyKeyedWrites("a flow")
+    runFlow(flow)
+
+  private def runFlow(flow: FlowDef, args: List[FunctionArg] = Nil)(using
+      Context
+  ): FlowExecutionResult =
     scala
       .util
       .Using
       .resource(FlowRunStore.forWorkEnv(workEnv)) { store =>
-        val flowExecutor = FlowExecutor(
+        FlowExecutor(
           activeConnector,
           workEnv,
           registry = Some(store),
@@ -878,17 +809,10 @@ class QueryExecutor(
           commandRunner = config.commandRunner,
           dataBoundary = dataBoundary,
           cancelsOnInterrupt = true
-        )
-        flowExecutor.execute(flow)
+        ).execute(flow, args = args)
       }
 
   override protected def activeConnectorName: String = activeEngine.name
-
-  override protected def profileConnectorNames: Seq[String] = defaultProfile.connectors.map(_.name)
-
-  override protected def isProfileConnector(name: String): Boolean = defaultProfile
-    .connectors
-    .exists(_.name == name)
 
   override protected def executeSave(save: Save)(using context: Context): QueryResult =
     trace(s"Executing save:\n${context.hideSecrets(save.pp)}")
@@ -1276,12 +1200,16 @@ class QueryExecutor(
     val inlined = withModelsInlined(input)
     onEngineOf(inlined) {
       checkPinned(inlined)
-      withRegisteredParts(shipPinnedInputs(inlined), shipper = None) { (plan, _) =>
-        onSite(FederationSplit.engine) {
-          val (staged, tables) = stageSourceTables(plan)
-          try run(staged.asInstanceOf[Relation])
-          finally tables.foreach(t => Try(engineSession.dropTemporary(t)))
-        }
+      onEngineWithParts(shipPinnedInputs(inlined))(run)
+    }
+
+  /** Runs `run` for `input` on the engine, together with its remote parts */
+  private def onEngineWithParts[A](input: LogicalPlan)(run: Relation => A)(using Context): A =
+    withRegisteredParts(input, shipper = None) { (plan, _) =>
+      onSite(FederationSplit.engine) {
+        val (staged, tables) = stageSourceTables(plan)
+        try run(staged.asInstanceOf[Relation])
+        finally tables.foreach(t => Try(engineSession.dropTemporary(t)))
       }
     }
 
@@ -1349,27 +1277,7 @@ class QueryExecutor(
   ): Relation = q
     .transformUp { case rf: RunFlow =>
       requireSummaryTables("run flow")
-      val flow       = resolveFlow(rf)
-      val connector  = activeConnector
-      val flowResult =
-        scala
-          .util
-          .Using
-          .resource(FlowRunStore.forWorkEnv(workEnv)) { store =>
-            FlowExecutor(
-              connector,
-              workEnv,
-              registry = Some(store),
-              engineResolver = Some(profileEngineResolver),
-              defaultEngineName = activeEngine.name,
-              activationSinks = profileActivationSinks,
-              taskQueue = config.taskQueue,
-              itemStore = config.itemStore,
-              commandRunner = config.commandRunner,
-              dataBoundary = dataBoundary,
-              cancelsOnInterrupt = true
-            ).execute(flow, args = rf.args)
-          }
+      val flowResult = runFlow(resolveFlow(rf), rf.args)
 
       val summaryTable = s"${AccessCheck.FlowTablePrefix}run_${flowResult.runId.toLowerCase}"
       created(summaryTable)
@@ -1486,22 +1394,19 @@ class QueryExecutor(
           session
 
     def callConnectorTool(ct: CallTool, connectorName: String, toolName: String): List[String] =
-      val config = defaultProfile
-        .connectors
-        .find(_.name == connectorName)
-        .getOrElse(
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(
-              if WvletEngineSession.procedures.contains(toolName.toLowerCase) then
-                s"${toolName} is not supported by catalog ${connectorName}: only an L-Store " +
-                  "database imported on the wvlet engine has it"
-              else
-                s"Connector '${connectorName}' is not found in profile '${defaultProfile.name}'"
-              ,
-              ct.sourceLocation(using context)
-            )
-        )
+      val config = connectorConfig(connectorName).getOrElse(
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            if WvletEngineSession.procedures.contains(toolName.toLowerCase) then
+              s"${toolName} is not supported by catalog ${connectorName}: only an L-Store " +
+                "database imported on the wvlet engine has it"
+            else
+              s"Connector '${connectorName}' is not found in profile '${defaultProfile.name}'"
+            ,
+            ct.sourceLocation(using context)
+          )
+      )
       val target = connectorOf(config)
       if !target.tools.exists(_.name == toolName) then
         throw StatusCode
@@ -1662,10 +1567,6 @@ class QueryExecutor(
   def setRecompiler(
       f: (CompilationUnit, DBType, Context) => Option[(CompilationUnit, Context)]
   ): Unit = recompiler = Some(f)
-
-  private def connectorConfig(name: String): Option[ConnectorConfig] = defaultProfile
-    .connectors
-    .find(_.name == name)
 
   private def engineConfig: ConnectorConfig = inProcessEngines.head
 
@@ -2330,20 +2231,12 @@ class QueryExecutor(
     */
   private def engineRows(input: Relation, keep: Int)(using Context): Option[Seq[IndexedSeq[Any]]] =
     val columns = input.relationType.fields.size
-    withRegisteredParts(input, shipper = None) { (plan, _) =>
-      onSite(FederationSplit.engine) {
-        val (staged, tables) = stageSourceTables(plan)
-        try
-          val result = engineSession.head(staged.asInstanceOf[Relation], keep + 1)
-          Option.when(result.rowCount <= keep && result.schema.names.size == columns)(
-            result.toExternalRows()
-          )
-        finally
-          tables.foreach(t => Try(engineSession.dropTemporary(t)))
-      }
+    onEngineWithParts(input) { r =>
+      val result = engineSession.head(r, keep + 1)
+      Option.when(result.rowCount <= keep && result.schema.names.size == columns)(
+        result.toExternalRows()
+      )
     }
-
-  end engineRows
 
   private def inputName(r: Relation): String =
     r match

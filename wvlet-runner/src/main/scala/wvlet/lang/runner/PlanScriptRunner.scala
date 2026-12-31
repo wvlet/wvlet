@@ -15,7 +15,6 @@ package wvlet.lang.runner
 
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.catalog.Profile
-import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.embedded.QueryLanguage
 import wvlet.lang.compiler.Compiler
@@ -53,16 +52,8 @@ class PlanScriptRunner(
     maxColWidth: Int = 150,
     pager: String => Boolean = _ => false,
     readsBuiltModels: Boolean = false
-) extends ScriptRunner
+) extends ResultDisplay(workEnv, interactive, resultLimit, maxColWidth)
     with LogSupport:
-
-  private var resultRowLimit: Int    = resultLimit
-  private var resultMaxColWidth: Int = maxColWidth
-
-  override def getResultRowLimit: Int              = resultRowLimit
-  override def setResultRowLimit(limit: Int): Unit = resultRowLimit = limit
-  override def getMaxColWidth: Int                 = resultMaxColWidth
-  override def setMaxColWidth(size: Int): Unit     = resultMaxColWidth = size
 
   private val engine            = profile.defaultEngine
   private val connectorProvider = SqlConnectorProvider(profile)
@@ -141,7 +132,7 @@ class PlanScriptRunner(
           .withRequiredPlacement(placement)
         executor
           // A request-level maxRows overrides the interactive row limit
-          .setRowLimit(request.maxRows.getOrElse(resultRowLimit))
+          .setRowLimit(request.maxRows.getOrElse(getResultRowLimit))
           .executeSelectedStatement(newUnit, request.querySelection, request.linePosition, ctx)
     catch
       case NonFatal(e) =>
@@ -165,39 +156,7 @@ class PlanScriptRunner(
     try runStatement(request, placement)
     finally executor.setFinalQueryOutput(PlanExecutor.FinalQueryOutput.Display)
 
-  override def displayOutput(
-      query: String,
-      queryResult: QueryResult,
-      terminalWidth: Int
-  ): LastOutput =
-    queryResult.getError match
-      case None =>
-        val str      = queryResult.toPrettyBox(maxColWidth = resultMaxColWidth)
-        val maxWidth = QueryResultFormat.widthOf(str)
-        // Page a result wider than the terminal, or cut it to the terminal width
-        if !(interactive && maxWidth > terminalWidth && pager(str)) then
-          val output = queryResult.toPrettyBox(
-            maxWidth = Some(terminalWidth),
-            maxColWidth = resultMaxColWidth
-          )
-          if output.trim.nonEmpty then
-            println(output)
-        LastOutput(query, str, queryResult)
-      case Some(e) =>
-        workEnv.logError(e)
-        LastOutput(query, e.getMessage, QueryResult.empty, error = Some(e))
-
-  override def renderOutput(query: String, queryResult: QueryResult, maxWidth: Int): LastOutput =
-    queryResult.getError match
-      case None =>
-        val str = queryResult.toPrettyBox(
-          maxWidth = Some(maxWidth),
-          maxColWidth = resultMaxColWidth
-        )
-        LastOutput(query, str, queryResult)
-      case Some(e) =>
-        workEnv.logError(e)
-        LastOutput(query, e.getMessage, QueryResult.empty, error = Some(e))
+  override protected def showWithPager(text: String): Boolean = pager(text)
 
 end PlanScriptRunner
 

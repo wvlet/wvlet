@@ -14,14 +14,12 @@
 package wvlet.lang.runner
 
 import wvlet.lang.api.v1.query.QueryEngine
-import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.InMemoryCatalog
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.Context
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.model.DataType.SchemaType
-import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.connector.SqlConnector
@@ -48,11 +46,11 @@ import scala.collection.mutable
   */
 class PlanExecutor(
     connectorProvider: SqlConnectorProvider,
-    defaultProfile: Profile,
+    profile: Profile,
     workEnv: WorkEnv,
     rowLimit: Int = 40,
     initialEngineSessions: Map[ConnectorConfig, WvletEngineSession] = Map.empty
-) extends BasePlanExecutor(workEnv):
+) extends BasePlanExecutor(workEnv, profile):
 
   // The engine statements execute on: the profile's default engine until `use <connector>`
   // switches it. Session-level state — one PlanExecutor per session.
@@ -67,46 +65,39 @@ class PlanExecutor(
 
   override protected def executeFinalQuery(plan: LogicalPlan)(using context: Context): QueryResult =
     import PlanExecutor.FinalQueryOutput
+    def onEngine[R <: QueryResult](session: WvletEngineSession, q: Relation)(
+        read: Relation => R
+    ): R =
+      workEnv.info(s"Executing on the wvlet engine:\n${context.hideSecrets(q.pp)}")
+      sending(TestedError.Sent.Engine)(session.withProcedureResults(q)(read))
+
+    // The caller closes these rows once it has read them
+    def lent(rows: QueryResult & AutoCloseable): QueryResult =
+      spooledResults += rows
+      rows
+
     (finalQueryOutput, plan, engineSessionOf(activeConfig)) match
       // A statement with tests reads its rows in memory
-      case (FinalQueryOutput.Spooled(budget, dir), q: Relation, Some(session))
-          if !needsExactTotal =>
-        workEnv.info(s"Executing on the wvlet engine:\n${context.hideSecrets(q.pp)}")
-        sending(TestedError.Sent.Engine) {
-          val rows = session.withProcedureResults(q)(session.executeSpooled(_, budget, dir))
-          spooledResults += rows
-          rows
-        }
-      case (FinalQueryOutput.Streamed, q: Relation, Some(session)) if !needsExactTotal =>
-        workEnv.info(s"Executing on the wvlet engine:\n${context.hideSecrets(q.pp)}")
-        sending(TestedError.Sent.Engine) {
-          val rows = session.withProcedureResults(q)(session.openStream)
-          spooledResults += rows
-          rows
-        }
-      case (FinalQueryOutput.Consumed(_), q: Relation, Some(session))
-          if !needsExactTotal && holdsFinalRows =>
-        workEnv.info(s"Executing on the wvlet engine:\n${context.hideSecrets(q.pp)}")
-        sending(TestedError.Sent.Engine) {
-          val rows =
-            session.withProcedureResults(q)(
-              session.executeSpooled(_, BasePlanExecutor.HeldRowsMemoryBytes, None)
-            )
-          spooledResults += rows
-          rows
-        }
-      case (FinalQueryOutput.Consumed(sink), q: Relation, Some(session)) if !needsExactTotal =>
-        workEnv.info(s"Executing on the wvlet engine:\n${context.hideSecrets(q.pp)}")
-        sending(TestedError.Sent.Engine) {
-          session.withProcedureResults(q)(session.executeInto(_, sink))
-        }
-      case (FinalQueryOutput.Consumed(_), _, _) if !needsExactTotal =>
+      case _ if needsExactTotal =>
+        executeQueryAllRows(plan)
+      case (FinalQueryOutput.Spooled(budget, dir), q: Relation, Some(session)) =>
+        lent(onEngine(session, q)(session.executeSpooled(_, budget, dir)))
+      case (FinalQueryOutput.Streamed, q: Relation, Some(session)) =>
+        lent(onEngine(session, q)(session.openStream))
+      case (FinalQueryOutput.Consumed(_), q: Relation, Some(session)) if holdsFinalRows =>
+        lent(
+          onEngine(session, q)(
+            session.executeSpooled(_, BasePlanExecutor.HeldRowsMemoryBytes, None)
+          )
+        )
+      case (FinalQueryOutput.Consumed(sink), q: Relation, Some(session)) =>
+        onEngine(session, q)(session.executeInto(_, sink))
+      case (FinalQueryOutput.Consumed(_), _, _) =>
         executeQuery(plan)
-      case (FinalQueryOutput.Head(n), _, _) if !needsExactTotal =>
+      case (FinalQueryOutput.Head(n), _, _) =>
         executeQuery(plan, n)
       case _ =>
         executeQueryAllRows(plan)
-    end match
 
   end executeFinalQuery
 
@@ -230,69 +221,27 @@ class PlanExecutor(
 
   override protected def activeConnectorName: String = activeConfig.name
 
-  override protected def profileConnectorNames: Seq[String] = defaultProfile.connectors.map(_.name)
-
-  override protected def isProfileConnector(name: String): Boolean = defaultProfile
-    .connectors
-    .exists(_.name == name)
-
-  override protected def switchConnector(parts: List[String])(using context: Context): QueryResult =
-    val connectorName = parts.head
-    val config        = defaultProfile
-      .connectors
-      .find(_.name == connectorName)
-      .getOrElse(
-        throw StatusCode
-          .INVALID_ARGUMENT
-          .newException(
-            s"Connector '${connectorName}' is not defined in profile '${defaultProfile.name}' " +
-              s"(available: ${defaultProfile.connectors.map(_.name).mkString(", ")})"
-          )
-      )
-    checkRunsQueries(config)
-    val (catalogName, schemaName) =
-      parts.tail match
-        case Nil =>
-          (config.catalog, config.schema)
-        case schema :: Nil =>
-          (config.catalog, Some(schema))
-        case catalog :: schema :: Nil =>
-          (Some(catalog), Some(schema))
-        case _ =>
-          throw StatusCode
-            .SYNTAX_ERROR
-            .newException(
-              s"Invalid connector reference: ${parts.mkString(".")}. " +
-                "Expected format: <connector>, <connector>.<schema>, or <connector>.<catalog>.<schema>"
-            )
-    // Resolve the connector BEFORE committing state, so an unsupported type or connection
-    // failure leaves the previous engine fully active
+  override protected def connectTo(
+      config: ConnectorConfig,
+      catalogName: Option[String],
+      schemaName: Option[String],
+      written: List[String]
+  )(using Context): Unit =
     val engineSession = engineSessionOf(config)
     if engineSession.isEmpty then
       connectorProvider.getConnector(config)
     activeConfig = config
-    // Switch the SQL dialect along with the engine: SQL is generated at execution time from
-    // context.dbType (= defaultCatalog.dbType), so replacing the default catalog makes every
-    // statement after this `use` compile to the new engine's dialect. The thin CLIs run
-    // catalog-free, so an in-memory catalog carrying the dialect (and catalog/schema names for
-    // qualification) is all the switched engine needs
-    val newDBType = DBType.fromString(config.`type`)
-    context.global.defaultCatalog = engineSession
+    // The thin CLIs read no catalog of a SQL engine, so this one only carries names and the dialect
+    val catalog = engineSession
       .map(_.catalog)
       .getOrElse(
         InMemoryCatalog(
-          catalogName = catalogName.getOrElse(connectorName),
+          catalogName = catalogName.getOrElse(config.name),
           functions = Nil,
-          catalogDBType = newDBType
+          catalogDBType = config.dbType
         )
       )
-    context.global.useConnection(config, parts.tail.dropRight(1).headOption, parts.tail.lastOption)
-    // Raw SQL and names without a connector prefix now reach this connection
-    context.global.defaultConnectionName = Some(config.name)
-    workEnv.info(s"Switched to connector: ${connectorName} (dialect: ${newDBType})")
-    QueryResult.empty
-
-  end switchConnector
+    useCatalog(config, catalog, written)
 
 end PlanExecutor
 
