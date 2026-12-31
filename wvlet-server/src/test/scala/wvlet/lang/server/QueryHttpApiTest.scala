@@ -434,6 +434,7 @@ class QueryHttpApiTest extends UniTest:
     val start = System.nanoTime()
     api.page(id, token, ""","maxRows":1""").get("nextPageToken").isDefined shouldBe true
     (System.nanoTime() - start) / 1000000L < 10000L shouldBe true
+    api.service.statusOf(id) shouldBe QueryStatus.RUNNING
     api.json(s"/v1/queries/${id}/cancel", "")
   }
 

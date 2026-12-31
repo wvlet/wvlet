@@ -13,6 +13,8 @@
  */
 package wvlet.lang.server
 
+import wvlet.lang.api.v1.query.QueryListRequest
+import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.jdbc.WvletConnection
 import wvlet.lang.test.WvletDITest
 import wvlet.uni.http.HttpServer
@@ -99,7 +101,20 @@ class RemoteJdbcTest extends WvletDITest:
     finally closed.close()
   }
 
-  test("should keep one server session per connection, and run SQL") {
+  test("should keep one server session per connection") {
+    withConnection { c =>
+      withConnection { other =>
+        c.createStatement().execute("create schema remote_jdbc_session if not exists")
+        c.createStatement().execute("use schema remote_jdbc_session")
+        c.createStatement().execute("from [[1]] as t(n) save to in_session")
+        val rs = c.createStatement().executeQuery("from in_session")
+        rs.next() shouldBe true
+        intercept[SQLException](other.createStatement().executeQuery("from in_session"))
+      }
+    }
+  }
+
+  test("should run SQL") {
     withConnection { c =>
       c.createStatement().execute("from [[1], [2], [3]] as t(n) save to remote_jdbc_nums") shouldBe
         false
@@ -167,15 +182,27 @@ class RemoteJdbcTest extends WvletDITest:
   }
 
   test("should drop unread results on the server when the connection closes") {
+    // Has rows early, and many minutes of work left
+    val query =
+      """from unnest(range(0, 200000)) as remote_jdbc_unread(i)
+        |join unnest(range(0, 200000)) as b(j) on (i + j) % 1000 = 999 and i % 7 < j % 11
+        |select i, j""".stripMargin
     val c  = DriverManager.getConnection(url(s"?token=${token}"))
-    val rs = c
-      .createStatement()
-      .executeQuery(
-        "from unnest(range(0, 1000)) as a(x) cross join unnest(range(0, 600)) as b(y) select x, y"
-      )
+    val rs = c.createStatement().executeQuery(query)
     rs.next() shouldBe true
+    def status = dep[QueryService]
+      .list(QueryListRequest())
+      .queries
+      .find(_.queryHead.contains("remote_jdbc_unread"))
+      .map(_.status)
+    status shouldBe Some(QueryStatus.RUNNING)
     c.close()
     intercept[SQLException](rs.next())
+    // Well before the idle timeout of the result
+    val deadline = System.nanoTime() + 30_000_000_000L
+    while status.contains(QueryStatus.RUNNING) && System.nanoTime() < deadline do
+      Thread.sleep(50)
+    status shouldBe Some(QueryStatus.CANCELED)
   }
 
   test("should refuse in-process options and functions") {
