@@ -111,13 +111,28 @@ private[engine] object SharedScans extends LogSupport:
         // count(*) reads no column
         case f: FunctionApply if isCountStar(f) =>
           (f.base, f.window, f.filter).productIterator.foreach(walk(_, subs))
+        // A relation of its own, whose text isn't an expression
+        case RawSQL(s: InterpolatedString, _, _) =>
+          s.parts.foreach(walk(_, subs))
         // sql"count(*)", what _.count is inlined to
-        case s: InterpolatedString =>
-          Binder.expandTemplates(s) match
-            case _: InterpolatedString =>
-              unsafe = true
-            case e =>
-              walk(e, subs)
+        case s: InterpolatedString if Binder.isSqlTemplate(s) =>
+          walk(Binder.expandTemplates(s), subs)
+        // These read the columns of a relation by position
+        case a: AliasedRelation if a.columnNames.nonEmpty =>
+          unsafe = true
+        case s: Sort
+            if s.orderBy.exists(_.sortKey.isInstanceOf[LongLiteral]) && !selectsOutput(s.child) =>
+          unsafe = true
+        case e @ (_: TupleInRelation | _: TupleNotInRelation)
+            if e
+              .productIterator
+              .exists {
+                case q: Relation =>
+                  !selectsOutput(q)
+                case _ =>
+                  false
+              } =>
+          unsafe = true
         case _: Wildcard | _: AllColumns | _: ContextInputRef | _: NaturalJoin =>
           unsafe = true
         case i: Identifier =>
