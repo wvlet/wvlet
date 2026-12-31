@@ -216,8 +216,6 @@ a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	32	th
 a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	36	the engine accepts what must fail	6ca7b109d18b	2
 an ambiguous column is accepted	binder/duplicate_alias.test	34	the engine accepts what must fail	adfcc48be755	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	function/date/date_trunc_stats_out_of_range.test	21	the engine accepts what must fail	c72a14648f2e	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	function/timestamp/test_strptime.test	139	rows differ	d3608355bd32	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	function/timestamp/test_try_strptime.test	139	rows differ	7ecdd5ddef63	1
 dates and timestamps: limits, infinity and BC	aggregate/aggregates/test_avg_timestamp_infinity.test	132	rows differ	6c76b1b4c65e	1
 dates and timestamps: limits, infinity and BC	aggregate/aggregates/test_avg_timestamp_infinity.test	73	rows differ	6c76b1b4c65e	1
 dates and timestamps: limits, infinity and BC	types/date/date_try_cast.test	120	rows differ	4ae6d4189892	1
@@ -251,7 +249,6 @@ dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test
 dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	155	rows differ	2da26d4b9f6f	1
 dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	155	rows differ	78c07d7566c8	1
 dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	161	rows differ	d1832142380d	3
-dates and timestamps: limits, infinity and BC	function/date/strftime_iso_year_range.test	15	rows differ	05e397d2e48f	1
 dates and timestamps: limits, infinity and BC	function/timestamp/test_timestamp_lower_bound.test	21	the engine accepts what must fail	b00bea704171	1
 dates and timestamps: limits, infinity and BC	function/timestamp/test_timestamp_lower_bound.test	31	rows differ	b8e6270a06dd	1
 dates and timestamps: limits, infinity and BC	types/date/date_limits.test	140	the engine accepts what must fail	a79a959314dc	1
@@ -287,7 +284,6 @@ integer arithmetic does not overflow	overflow/test_numeric_overflow.test	70	rows
 integer arithmetic does not overflow	types/decimal/decimal_arithmetic.test	177	the engine accepts what must fail	e4b0e96dc74c	1
 integer arithmetic does not overflow	types/nested/list/test_list_extract.test	194	the engine accepts what must fail	a57a94ba7530	1
 integer arithmetic does not overflow	types/nested/list/test_list_extract.test	199	the engine accepts what must fail	9b81192c8db2	1
-intervals: months, days and fractions	function/interval/date_part_monotonicity.test	144	rows differ	1854d7967ab0	2
 intervals: months, days and fractions	optimizer/monotone_preimage.test	202	rows differ	7266bab237b6	1
 intervals: months, days and fractions	optimizer/monotone_preimage.test	207	rows differ	03b6e66e79a7	1
 intervals: months, days and fractions	optimizer/monotone_preimage.test	234	rows differ	889df45e4d88	1

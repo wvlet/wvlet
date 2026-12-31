@@ -681,7 +681,8 @@ object ValueOps:
       case _: ArithmeticException =>
         throw StatusCode.INVALID_ARGUMENT.newException("Date and time not in timestamp range")
 
-  private def pad(v: Int, width: Int): String =
+  /** `v` with leading zeros up to `width` digits */
+  private[engine] def pad(v: Int, width: Int): String =
     val s = v.toString
     if s.length >= width then
       s
