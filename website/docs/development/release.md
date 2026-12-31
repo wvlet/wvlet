@@ -3,13 +3,17 @@
 Wvlet follows `(year).(milestone month).(patch)` versioning scheme, e.g., 2024.9.0, 2024.12.0, ...
 See [#170](https://github.com/wvlet/wvlet/issues/170) for the rationale. 
 
-To create a new release, run `./project/release.rb` script at the main branch:
+To create a new release, build the native libraries of `main` once, and tag that commit when all five packages passed. A tag whose native build fails can't publish the Python wheels.
+
 ```bash
-$ git checkout main
-$ ./project/release.rb
+git switch main
+git pull --ff-only
+gh workflow run native.yml --ref main
+# After the run has passed:
+./project/release.rb
 ```
 
-This will add a new git tag, and GitHub Action will create a new release note and tar.gz archive automatically.
+The script pushes only a new git tag, and GitHub Actions creates the release note and the archives. It stops if your `main` has commits that `origin/main` lacks. If `origin/main` has moved on meanwhile, it asks before it releases the older commit that you checked.
 
 After the release, remove the notes that call its features unreleased. Run this on a branch of `main`, check the marks that it lists, and open a pull request to `main`:
 

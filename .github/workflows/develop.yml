@@ -48,6 +48,7 @@ jobs:
             scripts:
               - '.github/workflows/develop.yml'
               - 'scripts/**'
+              - 'project/release.rb'
       - name: Test the scripts
         if: ${{ steps.filter.outputs.scripts == 'true' }}
         run: |
