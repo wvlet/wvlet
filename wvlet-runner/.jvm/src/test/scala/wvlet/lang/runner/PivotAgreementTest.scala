@@ -119,7 +119,7 @@ class PivotAgreementTest extends UniTest:
             other
       val agrees =
         if c.unsupported.contains(name) then
-          actual.isLeft
+          actual.left.exists(e => name != "wvlet" || e.contains("Unsupported pivot aggregate"))
         else
           bag(actual) == bag(Right(c.rows))
       Option.when(!agrees)(
