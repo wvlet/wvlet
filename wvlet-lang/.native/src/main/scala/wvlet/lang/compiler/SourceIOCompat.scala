@@ -1,5 +1,6 @@
 package wvlet.lang.compiler
 
+import wvlet.uni.io.FileSystem
 import wvlet.uni.io.FileSystemInit
 import wvlet.uni.io.Gzip
 import wvlet.uni.io.IO
@@ -21,7 +22,11 @@ trait SourceIOCompat:
   def readGzipAsString(filePath: String): String =
     new String(readGzipAsBytes(filePath), StandardCharsets.UTF_8)
 
-  def readAsBytes(filePath: String): Array[Byte] = IO.readBytes(IOPath.parse(filePath))
+  // Not IO.readBytes, which boxes each byte on Native (uni 2026.12.18): 8 times the file's size
+  def readAsBytes(filePath: String): Array[Byte] =
+    val in = FileSystem.readStream(IOPath.parse(filePath))
+    try in.readAllBytes()
+    finally in.close()
 
   def readGzipAsBytes(filePath: String): Array[Byte] = Gzip.decompress(readAsBytes(filePath))
 

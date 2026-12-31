@@ -15,6 +15,7 @@ package wvlet.lang.lstore
 
 import wvlet.lang.api.StatusCode
 import wvlet.uni.io.FileSystem
+import wvlet.uni.io.FileType
 import wvlet.uni.io.IOOperationException
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.ListOptions
@@ -109,7 +110,17 @@ class LocalLogStorage(val root: IOPath) extends LogStorage:
   override def readChunks(path: String, chunkSize: Int): Option[Iterator[Array[Byte]]] =
     LogStorage.checkPath(path)
     val target = resolve(path)
-    Option.when(fs.isFile(target))(fs.readChunks(target, chunkSize))
+    Option.when(fs.isFile(target)) {
+      // The reader allocates a whole chunk first, even for a file of a few bytes. The size of a
+      // symbolic link isn't that of its file
+      val info = fs.info(target)
+      val size =
+        if info.fileType == FileType.File then
+          info.size.max(1L).min(chunkSize.toLong).toInt
+        else
+          chunkSize
+      fs.readChunks(target, size)
+    }
 
   override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean =
     LogStorage.checkPath(path)

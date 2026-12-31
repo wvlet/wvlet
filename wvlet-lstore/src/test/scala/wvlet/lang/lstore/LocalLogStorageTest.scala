@@ -67,6 +67,8 @@ class LocalLogStorageTest extends UniTest:
       s.readChunks("data/t/a.parquet", 3).map(_.flatMap(_.toSeq).toSeq) shouldBe
         Some(Seq[Byte](1, 2, 3, 4))
       s.readChunks("data/t/none.parquet") shouldBe None
+      FileSystem.createSymlink(s"${dir}/data/t/link.parquet", s"${dir}/data/t/a.parquet")
+      s.readChunks("data/t/link.parquet").map(_.map(_.length).toSeq) shouldBe Some(Seq(4))
       intercept[IllegalStateException] {
         s.putStream("data/t/b.parquet") { out =>
           out.write(Array[Byte](1))

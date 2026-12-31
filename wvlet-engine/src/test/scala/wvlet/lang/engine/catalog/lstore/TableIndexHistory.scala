@@ -22,6 +22,7 @@ import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.index.IndexFiles
+import wvlet.uni.io.FileSystem
 import wvlet.uni.test.Assertions
 
 import scala.util.Random
@@ -178,8 +179,14 @@ object TableIndexHistory extends Assertions:
       case None =>
         0 until 16
 
-  private def newRoot(): String =
-    s"target/engine-lstore-index/${System.nanoTime()}-${Random.nextInt(1000000)}"
+  // Created before threads make folders in it: uni on Scala Native can fail when two threads create
+  // the same parent
+  private lazy val parent: String =
+    val dir = "target/engine-lstore-index"
+    FileSystem.createDirectoryIfNotExists(dir)
+    dir
+
+  private def newRoot(): String = s"${parent}/${System.nanoTime()}-${Random.nextInt(1000000)}"
 
   def newWarehouse(): LogWarehouse = LogWarehouse(newRoot())
 
@@ -189,7 +196,12 @@ object TableIndexHistory extends Assertions:
     new LogWarehouse(root, LogWarehouse.openOrCreate(root), rowGroupRows = Some(1))
 
   /** A text of 300 characters that hardly compresses, to fill row groups with few rows */
-  def filler(random: Random): String = random.alphanumeric.take(300).mkString
+  def filler(random: Random): String =
+    // Not random.alphanumeric: the garbage of its lazy list spreads the kept strings over the whole
+    // heap on Scala Native, whose GC doesn't move objects, and leaves no room for large arrays
+    String(Array.fill(300)(FillerChars.charAt(random.nextInt(FillerChars.length))))
+
+  private final val FillerChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 
   /** The number of row groups of each live data file of a table */
   def rowGroupsOf(w: LogWarehouse, table: String): Seq[Int] = liveFiles(w, table).map(f =>

@@ -85,11 +85,18 @@ jobs:
       - uses: ./.github/actions/sbt-cache
       - name: Install native dependencies
         run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
-      - name: Engine tests on Scala Native
+      # Two test processes: Scala Native's GC doesn't move objects, so after all the tests in one
+      # process no room is left for the large arrays of some exec tests
+      - name: Engine tests on Scala Native, operators
         env:
           # As in test.yml
           GC_MAXIMUM_HEAP_SIZE: 2g
-        run: ./sbt "engineNative/testOnly *"
+        run: ./sbt "engineNative/testOnly *.exec.*"
+      - name: Engine tests on Scala Native, all others
+        if: ${{ !cancelled() }}
+        env:
+          GC_MAXIMUM_HEAP_SIZE: 2g
+        run: ./sbt "engineNative/testOnly * -*.exec.*"
   report:
     name: Report a failure
     needs: [jvm_js, hive, native]
