@@ -452,7 +452,7 @@ class QueryManagerTest extends UniTest:
         val id = service.enqueue(request).queryId
         listener.release(id)
         eventually(listener.started(id))
-        // The engine has the statement
+        // The statement is planned and goes to the engine
         eventually {
           val d = service.detail(id)
           d.sql.nonEmpty || d.enginePlans.nonEmpty

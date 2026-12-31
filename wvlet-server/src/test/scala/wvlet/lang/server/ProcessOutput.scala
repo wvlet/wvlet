@@ -10,11 +10,11 @@ object ProcessOutput:
     val out = CompletableFuture.supplyAsync(() => String(p.getInputStream.readAllBytes()))
     try
       val text = out.get(60, TimeUnit.SECONDS)
-      p.waitFor(60, TimeUnit.SECONDS)
+      if !p.waitFor(60, TimeUnit.SECONDS) then
+        throw TimeoutException()
       (p.exitValue(), text)
     catch
       case e: TimeoutException =>
-        // A child may hold the output open
         p.descendants().forEach(c => c.destroyForcibly())
         p.destroyForcibly()
         throw IllegalStateException(s"The process didn't end: ${p.info()}", e)

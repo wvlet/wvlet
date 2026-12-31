@@ -101,12 +101,12 @@ class MachineRunnerTest extends UniTest:
       )*
     )
 
-    /** Holds the machine's lock as another program does, until it is destroyed */
     /** The lines of /proc/locks about the machine's lock. `->` marks one that waits */
     def locksOfMachine: List[String] =
       val inode = Files.getAttribute(lock, "unix:ino").toString
       Files.readAllLines(Path.of("/proc/locks")).asScala.toList.filter(_.contains(s":${inode} "))
 
+    /** Holds the machine's lock as another program does, until it is destroyed */
     def lockHolder(isExclusive: Boolean): Process =
       val mark = dir.resolve(s"held-${procs.size}")
       val mode =
