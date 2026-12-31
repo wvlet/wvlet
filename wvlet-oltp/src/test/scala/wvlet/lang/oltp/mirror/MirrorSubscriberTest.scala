@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.OltpMirror
 import wvlet.lang.engine.incremental.ZSet
+import wvlet.lang.oltp.Bytes
 import wvlet.lang.oltp.Isolation
 import wvlet.lang.oltp.LsmStore
 import wvlet.lang.oltp.MemoryCommitLog
@@ -419,7 +420,9 @@ class MirrorSubscriberTest extends UniTest:
       val to   = commit(store, Seq(4L -> Some(40L)))
       val head = w.catalog.head
       store.snapshotsOpened = 0
-      val all = config.noCompactAt().withTables(Seq(odd, even, even.copy(name = "even_too")))
+      val all = config
+        .noCompactAt()
+        .withTables(Seq(odd, even, even.copy(name = "empty", prefix = Bytes("c/"))))
       MirrorSubscriber(store, w, all).cut() shouldBe Some(to)
       rows(w) shouldBe Seq(1L -> 10L, 2L -> 20L, 4L -> 40L)
       w.catalog.head shouldBe head + 1
