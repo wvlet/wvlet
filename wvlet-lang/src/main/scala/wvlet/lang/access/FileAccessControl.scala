@@ -21,6 +21,7 @@ import wvlet.uni.json.JSON
 import wvlet.uni.log.LogSupport
 import wvlet.uni.weaver.Weaver
 
+import scala.util.Try
 import scala.util.control.NonFatal
 
 /** One grant in an access policy file, in the words of the `grant` statement */
@@ -29,6 +30,13 @@ case class GrantEntry(privilege: String, on: String, to: String):
     Privilege.parse(privilege),
     SecurableObject.parse(on),
     Grantee.parse(to)
+  )
+
+object GrantEntry:
+  def of(g: Grant): GrantEntry = GrantEntry(
+    g.privilege.toString,
+    g.obj.toString,
+    g.grantee.toString
   )
 
 /** The JSON shape of an access policy file */
@@ -88,9 +96,8 @@ object AccessPolicyFile extends LogSupport:
     val grants    = policy
       .grants
       .map { g =>
-        s"""    {"privilege": ${q(g.privilege.toString)}, "on": ${q(g.obj.toString)}, "to": ${q(
-            g.grantee.toString
-          )}}"""
+        val e = GrantEntry.of(g)
+        s"""    {"privilege": ${q(e.privilege)}, "on": ${q(e.on)}, "to": ${q(e.to)}}"""
       }
       .mkString(",\n")
     s"""{
@@ -171,11 +178,25 @@ class FileAccessControl(val path: String) extends AccessControl with LogSupport:
       case None =>
         policy.grants
 
-  override def grant(g: Grant): Unit  = update(_.withGrant(g))
+  override def grant(g: Grant): Unit  = grantAll(Seq(g))
   override def revoke(g: Grant): Unit = update(_.withoutGrant(g))
 
-  override def grantAll(gs: Seq[Grant]): Unit  = update(p => gs.foldLeft(p)(_.withGrant(_)))
+  override def grantAll(gs: Seq[Grant]): Unit =
+    gs.foreach(checkStorable)
+    update(p => gs.foldLeft(p)(_.withGrant(_)))
+
   override def revokeAll(gs: Seq[Grant]): Unit = update(p => gs.foldLeft(p)(_.withoutGrant(_)))
+
+  // Written anyway, such a grant would make the whole file unreadable or grant something else
+  private def checkStorable(g: Grant): Unit =
+    if !Try(GrantEntry.of(g).toGrant).toOption.contains(g) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Can't store a grant on ${g.obj} to ${g.grantee} in an access policy file, " +
+            "which can't tell a dot in the name of a catalog, schema, or table from the dots " +
+            "between them, and keeps no spaces around a name"
+        )
 
   private def update(f: AccessPolicy => AccessPolicy): Unit = synchronized {
     // Start from the file as it is now, so a hand edit since the last load isn't overwritten
