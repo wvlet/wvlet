@@ -399,6 +399,18 @@ class LogMpc1FilesTest extends UniTest:
     FileSystem.exists(IOPath.parse(file)) shouldBe true
   }
 
+  test("check each entry of a file that was replaced and added again") {
+    val (w, file) = mixed()
+    w.removeFiles("t", file)
+    Mpc1TestFiles.write(file, names, Seq(Seq(9L, "another row", 1.0)))
+    w.addFiles("t", file, addAgain = true)
+    // The version before still reads the first content
+    val issues = w.checkNow().issues
+    issues.map(i => (i.kind, i.path)) shouldBe Seq(("data_file", file))
+    w.catalog.expire(Some(RetentionPolicy(0, 1)), System.currentTimeMillis() + 1000)
+    w.checkNow().issues shouldBe Nil
+  }
+
   test("tell of a file that is gone or replaced, and take it out") {
     val (w, file) = mixed()
     val bytes     = FileSystem.readBytes(file)
