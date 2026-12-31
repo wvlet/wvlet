@@ -2196,7 +2196,12 @@ class LogWarehouse(
         body(tx, tx.overlay)
         tx.overlay
       case None =>
-        LogWarehouse.checkMayCommitAlone(key)
+        val what =
+          if isTable then
+            s"table ${key}"
+          else
+            key
+        LogWarehouse.checkMayCommitAlone(what)
         // Maintenance, which leaves the pin alone, isn't the work of a request
         val request = LogWarehouse.openRequest.filter(_ => advancePin)
         val tx      = catalog.begin(requestId = request)
@@ -2213,7 +2218,7 @@ class LogWarehouse(
                 case e: Throwable =>
                   tx.discard()
                   throw e
-              committedSeq(tx, s"the change of table ${key}")
+              committedSeq(tx, s"the change of ${what}")
         if request.isDefined then
           LogWarehouse.closeRequest()
         if advancePin then
@@ -4373,11 +4378,11 @@ object LogWarehouse:
 
   private[lstore] def closeRequest(): Unit = request.set(None)
 
-  private def checkMayCommitAlone(key: String): Unit =
+  private def checkMayCommitAlone(what: String): Unit =
     if stagesOnly.get() then
       throw StatusCode
         .QUERY_CANCELLED
-        .newException(s"Cannot change table ${key}: the build that this write belongs to has ended")
+        .newException(s"Cannot change ${what}: the build that this write belongs to has ended")
 
   /** The positions of columns with the ids `ids`, in the order the table has them */
   private[lstore] def tableOrder(ids: IndexedSeq[Option[Int]]): IndexedSeq[Int] = ids
