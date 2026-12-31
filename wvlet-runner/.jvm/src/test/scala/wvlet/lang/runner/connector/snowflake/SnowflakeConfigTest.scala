@@ -13,6 +13,8 @@
  */
 package wvlet.lang.runner.connector.snowflake
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.connector.snowflake.SnowflakeConfig
@@ -60,6 +62,15 @@ class SnowflakeConfigTest extends UniTest:
     p("user") shouldBe "svc"
     p("db") shouldBe "db"
     p("schema") shouldBe "PUBLIC"
+  }
+
+  test("name the setting that a profile lacks") {
+    val config = ConnectorConfig(name = "snowflake", `type` = "snowflake")
+    List(config -> "'host'", config.copy(host = Some("acct")) -> "'catalog'").foreach { (c, name) =>
+      val e = intercept[WvletLangException](SnowflakeConnectorFactory.create(c, WorkEnv()))
+      e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      e.getMessage shouldContain name
+    }
   }
 
   test("read the key-pair and token settings from the profile's connector properties") {
