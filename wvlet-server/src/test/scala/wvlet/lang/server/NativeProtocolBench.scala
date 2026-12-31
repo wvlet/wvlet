@@ -26,9 +26,10 @@ import wvlet.uni.util.ULID
 
 /**
   * Bulk transfer time of a remote result: the JSON path (`submitQuery` with `maxRows`, then
-  * `getQueryInfo` polling every 100 ms, as `WvletServerClient` does) against the native protocol
-  * with and without prefetch. Runs only with WVLET_NATIVE_PROTOCOL_BENCH=1; set the row counts with
-  * WVLET_NATIVE_PROTOCOL_BENCH_ROWS (default `1000000,10000000`)
+  * `getQueryInfo` polling every 100 ms, as `WvletServerClient` does, up to its limit of 100,000
+  * rows) against the native protocol with and without prefetch. Runs only with
+  * WVLET_NATIVE_PROTOCOL_BENCH=1; set the row counts with WVLET_NATIVE_PROTOCOL_BENCH_ROWS (default
+  * `100000,1000000,10000000`)
   */
 class NativeProtocolBench extends WvletDITest:
 
@@ -37,7 +38,7 @@ class NativeProtocolBench extends WvletDITest:
     .env
     .get("WVLET_NATIVE_PROTOCOL_BENCH_ROWS")
     .map(_.split(",").map(_.trim.toLong).toSeq)
-    .getOrElse(Seq(1000000L, 10000000L))
+    .getOrElse(Seq(100000L, 1000000L, 10000000L))
 
   private val repeat = sys.env.get("WVLET_NATIVE_PROTOCOL_BENCH_REPEAT").map(_.toInt).getOrElse(3)
 
@@ -125,12 +126,15 @@ class NativeProtocolBench extends WvletDITest:
       val query = queryOf(rows)
       // Warm up the engine and the code paths
       runNative(queryOf(100000), prefetch = 4)
-      val paths: Seq[(String, () => Long)] = Seq(
-        "query only (count)" -> (() => runCountOnly(query)),
-        "native, prefetch 4" -> (() => runNative(query, 4)),
-        "native, prefetch 1" -> (() => runNative(query, 1)),
-        "JSON fetchNext"     -> (() => runJson(query, rows))
-      )
+      val paths: Seq[(String, () => Long)] =
+        Seq(
+          "query only (count)" -> (() => runCountOnly(query)),
+          "native, prefetch 4" -> (() => runNative(query, 4)),
+          "native, prefetch 1" -> (() => runNative(query, 1))
+        ) ++
+          Option.when(rows <= QueryService.MaxRows)(
+            "JSON fetchNext" -> (() => runJson(query, rows))
+          )
       for (name, run) <- paths do
         val times = (1 to repeat).map { _ =>
           System.gc()
