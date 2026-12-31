@@ -797,6 +797,14 @@ private[catalog] class TpchGen(val sf: Double):
     val s = numSuppliers.toLong
     (partKey + (i * ((s / 4) + (partKey - 1) / s))) % s + 1
 
+  /**
+    * Whether the four suppliers of each part differ: [[supplierOf]] gives two alike when their
+    * distance, `i` steps, is a multiple of the number of suppliers
+    */
+  lazy val hasDistinctSuppliers: Boolean =
+    val s = numSuppliers.toLong
+    (0L to (numParts - 1L) / s).forall(q => (1 to 3).forall(i => i * (s / 4 + q) % s != 0))
+
   private def partsupp(b: Int): Batch =
     val r     = rnd(6, b)
     val start = blockStart(b)

@@ -81,6 +81,18 @@ class TpchGenTest extends UniTest:
       true
   }
 
+  test("should declare no key that the rows repeat at a small scale factor") {
+    for sf <- Seq(0.001, 0.005, 0.01, 0.02409) do
+      val s    = TpchGen.sources(sf).find(_.name == "partsupp").get
+      val keys =
+        s.scan(ScanSpec(Some(Seq("ps_partkey", "ps_suppkey"))))
+          .flatMap(b => Iterator.range(0, b.size).map(b.row(_).toList))
+          .toSeq
+      s.uniqueKeys.nonEmpty shouldBe (keys.distinct.size == keys.size)
+      s.noNulls("ps_suppkey") shouldBe true
+    TpchGen.sources(0.01).find(_.name == "partsupp").get.uniqueKeys.size shouldBe 1
+  }
+
   test("should join line items to orders, parts, and suppliers") {
     val r = run("""from lineitem
         |left join orders on l_orderkey = o_orderkey
