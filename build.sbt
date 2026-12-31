@@ -198,6 +198,7 @@ lazy val publishedProjects: Seq[ProjectReference] = Seq(
   lstore.jvm,
   lang.jvm,
   engine.jvm,
+  oltp.jvm,
   client.jvm,
   runner.jvm,
   jdbc,
@@ -261,7 +262,6 @@ lazy val oltp = crossProject(JVMPlatform, NativePlatform)
   .in(file("wvlet-oltp"))
   .settings(
     buildSettings,
-    skipPublish,
     jvmNativeSharedSources,
     name        := "wvlet-oltp",
     description := "OLTP engine"
@@ -1043,10 +1043,7 @@ lazy val jdbc = project
     allInOneJar :=
       Def.uncached {
         val conv = fileConverter.value
-        // With the `oltp` connector, which isn't on the Runtime classpath (see dependsOn)
-        val cp = ((Runtime / fullClasspath).value ++ (oltp.jvm / Runtime / fullClasspath).value)
-          .map(a => conv.toPath(a.data).toFile)
-          .distinct
+        val cp   = (Runtime / fullClasspath).value.map(a => conv.toPath(a.data).toFile).distinct
         AllInOneJar.write(
           cp,
           target.value / s"wvlet-jdbc-${version.value}-all.jar",
@@ -1054,8 +1051,8 @@ lazy val jdbc = project
         )
       }
   )
-  // Provided: wvlet-oltp isn't published, so the POM must not depend on it in compile scope
-  .dependsOn(runner.jvm, oltp.jvm % Provided)
+  // Profiles name the `oltp` connector, which registers itself
+  .dependsOn(runner.jvm, oltp.jvm)
 
 // Hand-written uni-RPC clients live in wvlet-client/src/main/scala. The FrontendRPC shim
 // aggregates the per-service clients so consumers see a single surface. Cross-builds for all
