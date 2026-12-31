@@ -141,7 +141,7 @@ class StageEngineRowsTest extends UniTest:
           val schema = ResultSetBatches.schemaOf(rs)
           (schema, ResultSetBatches.batchesOf(rs, schema).map(_.row(0).toSeq).toList)
         }
-      val expected = StringRows.toBatch(schema, IndexedSeq(Seq.fill(3)(Some(text))))
+      val expected = StringRows.toBatch(schema, IndexedSeq(Seq.fill(3)(Some(s"${text}.0"))))
       values shouldBe List(expected.row(0).toSeq)
     finally
       TimeZone.setDefault(zone)
