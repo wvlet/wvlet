@@ -1829,14 +1829,16 @@ class LogWarehouse(
   end commitPaths
 
   /**
-    * Merges the workspaces of branch `source` into branch `into` (the current one without): one
-    * commit, or a staged merge when paths conflict ([[StagedMerges.merge]])
+    * Merges the workspaces of branch `source` (at its version `at`, or its head) into branch `into`
+    * (the current one without): one commit, or a staged merge when paths conflict
+    * ([[StagedMerges.merge]])
     */
   def mergeBranch(
       source: String,
       into: Option[String] = None,
-      message: Option[String] = None
-  ): StagedMerges.Outcome = onMergeTarget(into)(StagedMerges.merge(_, source, message))
+      message: Option[String] = None,
+      at: Option[Long] = None
+  ): StagedMerges.Outcome = onMergeTarget(into)(StagedMerges.merge(_, source, message, at = at))
 
   /**
     * Reverts or cherry-picks (`op`) the changeset at `version` of branch `from` (the target without

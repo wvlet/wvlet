@@ -264,6 +264,48 @@ class GitSyncTest extends UniTest:
     db.files() shouldBe Map("a.md" -> "a\n", "vendor/a.c" -> "code\n")
   }
 
+  private def numbered(edits: (Int, String)*): String = (1 to 9)
+    .map(i => edits.toMap.getOrElse(i, i.toString))
+    .mkString("", "\n", "\n")
+
+  // A repository and a database with a.md of 9 lines, whose line 1 an export changed last, and a
+  // commit of `edits` on top of it while main changed line 1 again
+  private def bothEdit(name: String, edits: (Int, String)*): (Repo, Db) =
+    val a  = Repo(name)
+    val db = Db()
+    a.write("a.md", numbered())
+    a.push(a.commit("Start"))
+    db.sync(a)
+    db.agent("one", "a.md" -> numbered(1 -> "one"))
+    db.sync(a).exported.size shouldBe 1
+    a.pull()
+    db.agent("two", "a.md" -> numbered(1 -> "uno"))
+    a.write("a.md", numbered(edits*))
+    a.push(a.commit("Human edit"))
+    (a, db)
+
+  test("should merge a file that both sides changed since the last export") {
+    val (a, db) = bothEdit("same-file", 1 -> "one", 9 -> "nine")
+    db.sync(a).conflicts shouldBe None
+    val both = numbered(1 -> "uno", 9 -> "nine")
+    db.files() shouldBe Map("a.md" -> both)
+    a.show("a.md") shouldBe both.trim
+    // The next commit starts from the merged state
+    a.pull()
+    db.agent("three", "a.md" -> numbered(1 -> "eins", 9 -> "nine"))
+    a.write("a.md", numbered(1 -> "uno", 5 -> "five", 9 -> "nine"))
+    a.push(a.commit("Human again"))
+    db.sync(a).conflicts shouldBe None
+    a.show("a.md") shouldBe numbered(1 -> "eins", 5 -> "five", 9 -> "nine").trim
+  }
+
+  test("should stage a conflict when both sides changed a line since the last export") {
+    val (a, db) = bothEdit("same-line", 1 -> "human")
+    db.sync(a).conflicts.map(_.conflicts.map(_.path)) shouldBe Some(Seq("a.md"))
+    db.files() shouldBe Map("a.md" -> numbered(1 -> "uno"))
+    a.show("a.md") shouldBe numbered(1 -> "human").trim
+  }
+
   test("should converge when both sides change, without duplicates or loops") {
     val a = Repo("two-way")
     a.write("a.md", "one\n")

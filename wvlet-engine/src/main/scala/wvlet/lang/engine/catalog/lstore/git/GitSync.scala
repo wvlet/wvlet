@@ -118,11 +118,17 @@ class GitSync(
               .branch}) have unrelated histories: " +
             "sync an empty workspace or an empty repository, or merge them with --allow-unrelated"
         )
-    var result = Result()
+    // The version of main whose workspace is the one of `stop`, when that commit is an export
+    lazy val exported = stop.filter(isOurs).map(e => exportedVersion(e, wsId))
+    var result        = Result()
     if chain.nonEmpty || hasImportBranch then
       if !hasImportBranch then
         // Unrelated histories start from the empty workspace, so the merge sees both sides added
-        val fork = Option.when(unrelated)(wsId.seq)
+        val fork =
+          if unrelated then
+            Some(wsId.seq)
+          else
+            exported
         main.catalog.createBranch(importBranch, fork)
       val imp = openImportBranch()
       // A round that stopped after its imports merges them first
@@ -133,16 +139,18 @@ class GitSync(
           case Right(v) =>
             result = result.copy(merged = v.toSeq)
       if chain.nonEmpty then
-        if stop.isDefined then
-          // The import branch takes main's state first, so a merge that changes nothing on main
-          // since the export maps to the imported commit
-          imp.mergeBranch(LogBranches.Main) match
+        exported.foreach { at =>
+          // The import branch takes the state that git has, so a merge that changes nothing on main
+          // since the export maps to the imported commit. With main's later changes, the content of
+          // an imported commit would undo them
+          imp.mergeBranch(LogBranches.Main, at = Some(at)) match
             case c: StagedMerges.Outcome.Conflicts =>
               imp.abortMerge(Some(c.id))
               throw StatusCode
                 .UNEXPECTED_STATE
                 .newException(s"Branch ${importBranch} doesn't take main's changes cleanly")
             case _ =>
+        }
         val (imported, skipped) = importCommits(imp, stop.map(_.sha), tip.get, chain.reverse.toSeq)
         result = result.copy(imported = imported, skipped = skipped)
         if imported.nonEmpty then
@@ -186,6 +194,18 @@ class GitSync(
   private def isOurs(e: GitLogEntry): Boolean = GitTrailers
     .changeset(e.message)
     .exists(t => t.databaseId == databaseId && t.branchId == mainId)
+
+  // The last version of main whose workspace `wsId` is as export `e` left it. The export's own
+  // version may have expired
+  private def exportedVersion(e: GitLogEntry, wsId: LogId): Long =
+    val c     = main.catalog
+    val head  = c.head
+    val since = GitTrailers.changeset(e.message).get.version
+    LogWorkspaces
+      .txChanges(c.at(since), wsId, LogChangesets.read(c, since, head))
+      .map(_.changeset.get.seq)
+      .minOption
+      .fold(head)(_ - 1)
 
   private def hasFiles(view: CatalogView, id: LogId): Boolean = view.entries(id).hasNext
 
