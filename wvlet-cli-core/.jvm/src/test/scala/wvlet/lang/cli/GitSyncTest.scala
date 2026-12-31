@@ -336,6 +336,32 @@ class GitSyncTest extends UniTest:
     db.sync(a).exported shouldBe Nil
   }
 
+  test("should go on after another round merged main between a state and its merge") {
+    val (a, db) = bothEdit("crosswise", 1 -> "one", 9 -> "nine")
+    // Main changes while the round reads git's files, and another round merges that version into
+    // the import branch, which lacks what this round merges into main
+    var late   = 0L
+    val remote =
+      new GitRemote:
+        private val r = a.remote
+        export r.{files as _, *}
+        override def files(sha: GitSha) =
+          if late == 0L then
+            db.agent("late", "b.md" -> "b\n")
+            late = db.on("main").catalog.head
+          r.files(sha)
+    GitSync(db.on("main"), "src", remote).round().conflicts shouldBe None
+    db.on(GitSync.importBranchOf("main")).mergeBranch("main", None, None, Some(late))
+    a.pull()
+    a.write("a.md", numbered(1 -> "uno", 5 -> "five", 9 -> "nine"))
+    a.push(a.commit("Human again"))
+    db.sync(a).conflicts shouldBe None
+    db.files() shouldBe
+      Map("a.md" -> numbered(1 -> "uno", 5 -> "five", 9 -> "nine"), "b.md" -> "b\n")
+    a.show("b.md") shouldBe "b"
+    db.sync(a).exported shouldBe Nil
+  }
+
   test("should converge when both sides change, without duplicates or loops") {
     val a = Repo("two-way")
     a.write("a.md", "one\n")

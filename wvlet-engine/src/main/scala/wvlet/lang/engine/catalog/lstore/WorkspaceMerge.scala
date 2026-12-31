@@ -925,7 +925,8 @@ object WorkspaceMerge:
 
   /**
     * Records in `target` that it has `source`, and keeps all of its own files (git's `-s ours`), so
-    * that `source` is the base of the next merge of that branch
+    * that `source` is the base of the next merge of that branch. It needs no merge base, so it also
+    * settles a criss-cross
     */
   def runKeepingOurs(
       source: Side,
@@ -936,7 +937,16 @@ object WorkspaceMerge:
   ): Result =
     runPlan(s"the merge of ${source.label}", target, mergeId, message, author)(head =>
       Option.unless(isMerged(source, head))(
-        plan(source, head).copy(conflicts = Nil, relations = Nil, paths = Nil, reused = Nil)
+        Plan(
+          source,
+          head,
+          None,
+          Some(LogMerges.mergeFrom(source.catalog -> source.seq, head.catalog -> head.seq, None)),
+          Nil,
+          Nil,
+          Nil,
+          Nil
+        )
       )
     )
 

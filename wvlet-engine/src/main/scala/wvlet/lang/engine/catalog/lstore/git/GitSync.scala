@@ -135,7 +135,11 @@ class GitSync(
           case Right(vs) =>
             result = result.copy(merged = vs)
       if chain.nonEmpty then
-        if stop.isDefined then
+        if stop.isEmpty then
+          // A workspace that is younger than the import branch starts there empty, too
+          if imp.workspaceIdAt(workspace, imp.catalog.head).isEmpty then
+            imp.mergeBranch(LogBranches.Main, None, None, Some(wsId.seq))
+        else
           // The import branch takes main's state first, so a merge that changes nothing on main
           // since the export maps to the imported commit
           imp.mergeBranch(LogBranches.Main) match
@@ -213,49 +217,67 @@ class GitSync(
     * main that brought imports
     */
   private def mergeImports(imp: LogWarehouse): Either[StagedMerges.Outcome.Conflicts, Seq[Long]] =
-    val c     = imp.catalog
-    val since = LogMerges
-      .clock(main.catalog, main.catalog.head)
-      .getOrElse(c.branchId, LogBranches.read(c.database, importBranch).fold(0L)(_.forkSeq))
-    val merged                            = Seq.newBuilder[Long]
-    var conflicts                         = Option.empty[StagedMerges.Outcome.Conflicts]
-    var waiting                           = false
-    def mergeUpTo(at: Option[Long]): Unit =
+    val c    = imp.catalog
+    val head = c.head
+    val fork = LogBranches.read(c.database, importBranch).fold(0L)(_.forkSeq)
+    // The newest version of the import branch that main has
+    var merged    = mergedBefore(main.catalog, main.catalog.head + 1, c.branchId)
+    val versions  = Seq.newBuilder[Long]
+    var conflicts = Option.empty[StagedMerges.Outcome.Conflicts]
+    // Up to where main lacks imports, or only states
+    var imports                         = Option.empty[Long]
+    var states                          = Option.empty[Long]
+    def mergeImportsUpTo(v: Long): Unit =
       val message = s"Merge ${options.branch} of ${remote.url}"
-      main.mergeBranch(importBranch, None, Some(message), at) match
+      main.mergeBranch(importBranch, None, Some(message), Some(v)) match
         case c: StagedMerges.Outcome.Conflicts =>
           conflicts = Some(c)
-        case StagedMerges.Outcome.Merged(v, _) =>
-          merged += v
+        case StagedMerges.Outcome.Merged(at, _) =>
+          versions += at
         case StagedMerges.Outcome.UpToDate =>
-      waiting = false
+      merged = v
+      imports = None
+    def keepOurs(v: Long): Unit =
+      main.mergeKeepingOurs(
+        importBranch,
+        v,
+        s"Keep the changes that ${options.branch} of ${remote.url} doesn't have yet"
+      )
+      merged = v
+      states = None
+    def isImport(cs: Changeset): Boolean =
+      cs.message.exists(GitTrailers.gitCommit(_).isDefined) ||
+        cs.operations
+          .exists {
+            case _: CatalogOp.PutFiles | _: CatalogOp.DeleteFiles =>
+              true
+            case _ =>
+              false
+          }
+    // A state, or a merge of a version of main that lacks what main merged since (another round's):
+    // merging on top of that one would be criss-cross, and it has nothing that main lacks
+    def isState(cs: Changeset): Boolean =
+      cs.merge match
+        case Some(m) =>
+          m.branch == mainId && mergedBefore(main.catalog, m.seq + 1, c.branchId) < merged
+        case None =>
+          cs.message.exists(m => m.startsWith(GitState) && GitTrailers.gitCommit(m).isEmpty)
     LogChangesets
-      .read(c, since, c.head)
-      .filter(cs => cs.merge.isEmpty && conflicts.isEmpty)
+      .read(c, merged.max(fork), head)
       .foreach { cs =>
-        if cs.message.exists(_.startsWith(GitState)) then
-          if waiting then
-            mergeUpTo(Some(cs.seq - 1))
-          if conflicts.isEmpty then
-            main.mergeKeepingOurs(
-              importBranch,
-              cs.seq,
-              s"Keep the changes that ${options.branch} of ${remote.url} doesn't have yet"
-            )
-        else if cs.message.exists(GitTrailers.gitCommit(_).isDefined) ||
-          cs.operations
-            .exists {
-              case _: CatalogOp.PutFiles | _: CatalogOp.DeleteFiles =>
-                true
-              case _ =>
-                false
-            }
-        then
-          waiting = true
+        if conflicts.isEmpty then
+          if cs.merge.isDefined || !isImport(cs) || isState(cs) then
+            if isState(cs) then
+              imports.foreach(_ => mergeImportsUpTo(cs.seq - 1))
+              states = Some(cs.seq)
+          else
+            states.foreach(keepOurs)
+            imports = Some(cs.seq)
       }
-    if waiting && conflicts.isEmpty then
-      mergeUpTo(None)
-    conflicts.toLeft(merged.result())
+    if conflicts.isEmpty then
+      states.foreach(keepOurs)
+      imports.foreach(_ => mergeImportsUpTo(head))
+    conflicts.toLeft(versions.result())
 
   end mergeImports
 
