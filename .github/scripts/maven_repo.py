@@ -8,8 +8,9 @@ Subcommands:
 
   check STAGING REPO
       Fail if a version staged under STAGING (a Maven layout such as target/sona-staging) already has
-      a POM in REPO. A published version is never overwritten, so repo.wvlet.org keeps serving the
-      same files that may already have been copied to Maven Central.
+      a POM in REPO, or was removed from it by uni's maven_cleanup.py. A published version is never
+      overwritten, so repo.wvlet.org keeps serving the same files that may already have been copied
+      to Maven Central.
 
   metadata STAGING REPO OUT
       For every artifact directory under STAGING, list the version directories that REPO holds for
@@ -38,6 +39,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 METADATA = "maven-metadata.xml"
+# uni's maven_cleanup.py leaves an empty marker at REPO/.removed/<group path>/<version>
+REMOVED = ".removed"
 
 
 def version_key(v: str):
@@ -78,10 +81,18 @@ def list_versions(repo: str, rel: Path):
 
 
 def has_pom(repo: str, rel: Path, artifact_id: str, version: str) -> bool:
-    key = f"{rel.as_posix()}/{version}/{artifact_id}-{version}.pom"
+    return has_file(repo, f"{rel.as_posix()}/{version}/{artifact_id}-{version}.pom")
+
+
+def has_file(repo: str, key: str) -> bool:
     if repo.startswith("s3://"):
         out = subprocess.run(["aws", "s3", "ls", f"{repo.rstrip('/')}/{key}"], capture_output=True)
-        return out.returncode == 0
+        # `aws s3 ls` exits with 1 when nothing matches; other codes are real errors
+        if out.returncode not in (0, 1):
+            sys.exit(out.stderr.decode())
+        # It matches by prefix, so compare the listed names too
+        name = key.rsplit("/", 1)[-1]
+        return any(line.split()[-1:] == [name] for line in out.stdout.decode().splitlines())
     return (Path(repo) / key).exists()
 
 
@@ -108,14 +119,28 @@ def render(group_id: str, artifact_id: str, versions) -> bytes:
     return "\n".join(lines).encode("utf-8")
 
 
+def write_metadata(artifact_dir: Path, group_id: str, artifact_id: str, versions):
+    data = render(group_id, artifact_id, versions)
+    target = artifact_dir / METADATA
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+    for algo in ("md5", "sha1"):
+        Path(f"{target}.{algo}").write_text(hashlib.new(algo, data).hexdigest())
+
+
 def cmd_check(staging: str, repo: str):
+    staged = list(find_versions(Path(staging)))
     published = [
         f"{artifact_id}:{version}"
-        for rel, _, artifact_id, version in find_versions(Path(staging))
+        for rel, _, artifact_id, version in staged
         if has_pom(repo, rel, artifact_id, version)
     ]
     if published:
         sys.exit(f"Already published, refusing to overwrite: {', '.join(published)}")
+    groups = sorted({(rel.parent.as_posix(), version) for rel, _, _, version in staged})
+    removed = [f"{group}/{v}" for group, v in groups if has_file(repo, f"{REMOVED}/{group}/{v}")]
+    if removed:
+        sys.exit(f"Published before and cleaned up, refusing to reuse: {', '.join(removed)}")
 
 
 def cmd_metadata(staging: str, repo: str, out: str):
@@ -126,12 +151,8 @@ def cmd_metadata(staging: str, repo: str, out: str):
     if not artifacts:
         sys.exit(f"No POM files found under {staging}")
     for rel, (group_id, artifact_id, versions) in sorted(artifacts.items()):
-        data = render(group_id, artifact_id, list_versions(repo, rel) + sorted(versions))
-        target = out_path / rel / METADATA
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
-        for algo in ("md5", "sha1"):
-            Path(f"{target}.{algo}").write_text(hashlib.new(algo, data).hexdigest())
+        all_versions = list_versions(repo, rel) + sorted(versions)
+        write_metadata(out_path / rel, group_id, artifact_id, all_versions)
         print(f"{rel.as_posix()}: {', '.join(sorted(versions, key=version_key))}")
 
 

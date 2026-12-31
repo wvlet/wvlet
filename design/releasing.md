@@ -100,8 +100,9 @@ Every `v*` tag publishes the JVM library modules to the wvlet Maven repository, 
 - A version already in the bucket is never overwritten (`maven_repo.py check`); artifacts go up before `maven-metadata.xml`. To redo a broken release, delete its version directories from the bucket first.
 - Before changing publish settings or the module list, run the Release workflow by hand with `dry_run` (the default) and check the attached `sona-staging` artifact: module list, POM dependencies, signatures. A dispatch with `dry_run` off is refused unless the ref is a `v*` tag. Re-dispatching an already published tag with `dry_run` off re-runs the CLI release, and its publish job fails on the no-overwrite check, as intended.
 - Secrets: `PGP_SECRET` and `PGP_PASSPHRASE` (the dry run needs only these), `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_ACCOUNT_ID`; the same as uni's.
-- `.github/scripts/maven_repo.py` is a copy of uni's; change both together.
-- Maven Central is not published yet; uni's `central_version` dispatch is the model when it is.
+- `.github/scripts/maven_repo.py` and `central-release.sh` are copies of uni's; change both together.
+- Maven Central gets hand-picked versions, because it limits how much an organization publishes each month. Run the Release workflow on `main` with `central_version` to copy one from repo.wvlet.org. Copy the uni version it uses first, with uni's `central_version`; the job refuses a version whose uni dependency is not on Central.
+- Uni's weekly cleanup removes a Wvlet version from repo.wvlet.org once Central has all of its files, except the newest one. A removed version leaves a marker under `maven2/.removed/`, and `maven_repo.py check` refuses to publish it again. Tags older than that check don't have it, so never re-dispatch the tag of a removed version.
 
 ## Dependency bumps
 
