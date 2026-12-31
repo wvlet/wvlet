@@ -709,7 +709,7 @@ class EngineBenchMain:
     requireRepoRoot(suite.specPath)
     val label = opts.label(suite.name)
     // Check the options before starting JVMs
-    opts.benchOptions(Nil)
+    EngineBench.requireQueries(suite.specPath, opts.benchOptions(Nil))
     BenchJvms.runOrLaunch(jvm, Some(BenchJvms.Reports(typed.outDir, label, opts.sf))) {
       val bench                   = opts.benchOptions(commandLines)
       val (accelerator, offAccel) = opts.accelerators

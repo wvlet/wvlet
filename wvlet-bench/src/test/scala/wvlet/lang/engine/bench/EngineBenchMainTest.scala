@@ -538,7 +538,24 @@ class EngineBenchMainTest extends UniTest:
     intercept[BenchFailed](
       EngineBench.runBench("tpch", "spec/tpch", "spec/tpch/data", EngineBench.tables, opts)
     ).getMessage shouldContain "q6"
-    Files.readAllLines(Paths.get(out, "tpch-sf1.tsv")).get(1) shouldContain "timeout"
+    Files.readAllLines(Paths.get(out, "tpch-sf1.tsv")).get(1) shouldContain "in untimed pass 1"
+  }
+
+  test("report a query that doesn't compile, and time the others") {
+    val out  = Files.createTempDirectory("engine-bench")
+    val spec = Files.createDirectory(out.resolve("queries"))
+    Files.copy(Paths.get("spec/tpch/q6.wv"), spec.resolve("q6.wv"))
+    Files.writeString(spec.resolve("q7.wv"), "from lineitem select no_such_column\n")
+    def run(queries: String): Seq[String] =
+      val opts = EngineBenchOption(queries = queries, runs = 1, outDir = out.toString).benchOptions(
+        Nil
+      )
+      EngineBench.runBench("tpch", spec.toString, "spec/tpch/data", EngineBench.tables, opts)
+      Files.readAllLines(out.resolve("tpch-sf1.tsv")).asScala.toSeq
+    run("q6").count(_.startsWith("q6\t")) shouldBe 1
+    intercept[BenchFailed](run("q6,q7")).getMessage shouldContain "differ: q7"
+    val report = Files.readAllLines(out.resolve("tpch-sf1.tsv")).asScala.toSeq
+    report.find(_.startsWith("q7\t")).get shouldContain "no_such_column"
   }
 
   test("report the spread across JVMs per query and for the total") {

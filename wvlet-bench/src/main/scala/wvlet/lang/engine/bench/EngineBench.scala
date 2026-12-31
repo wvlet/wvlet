@@ -37,6 +37,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import scala.jdk.CollectionConverters.*
+import scala.util.control.NonFatal
 
 /**
   * The benchmark of the columnar engine against DuckDB on the q<N>.wv queries of a folder
@@ -167,6 +168,21 @@ object EngineBench extends LogSupport:
 
   end BenchOptions
 
+  private val QueryFile = "q\\d+\\.wv"
+
+  /** Refuse names in `--queries` and `--last` that have no file in `specPath` */
+  def requireQueries(specPath: String, opts: BenchOptions): Unit =
+    val names = Option(File(specPath).list)
+      .toSeq
+      .flatten
+      .filter(_.matches(QueryFile))
+      .map(_.stripSuffix(".wv"))
+    val unknown = opts.queries.getOrElse(Set.empty) ++ opts.lastQuery -- names
+    require(
+      unknown.isEmpty,
+      s"--queries and --last: no ${unknown.toSeq.sorted.mkString(", ")} in ${specPath}"
+    )
+
   /**
     * Time the q<N>.wv queries in specPath on DuckDB and the engine, both reading
     * `<dataDir>/<table>.parquet` (or the files of a `<dataDir>/<table>/` folder), and write
@@ -181,6 +197,7 @@ object EngineBench extends LogSupport:
       accelerator: Option[runtime.PlanAccelerator] = None,
       offAccelerator: Option[runtime.PlanAccelerator] = None
   ): Seq[QueryTiming] =
+    requireQueries(specPath, opts)
     Class.forName("org.duckdb.DuckDBDriver")
     val conn: Connection = DriverManager.getConnection("jdbc:duckdb:")
     // Engine runs go through a worker thread so that a slow query can time out
@@ -315,17 +332,9 @@ object EngineBench extends LogSupport:
       val compiler = Compiler(
         CompilerOptions(sourceFolders = List(specPath), workEnv = WorkEnv(specPath))
       )
-      val allUnits = compiler
+      val units = compiler
         .localCompilationUnits
-        .filter(_.sourceFile.fileName.matches("q\\d+\\.wv"))
-      val unknown =
-        opts.queries.getOrElse(Set.empty) ++ opts.lastQuery --
-          allUnits.map(_.sourceFile.fileName.stripSuffix(".wv"))
-      require(
-        unknown.isEmpty,
-        s"--queries and --last: no ${unknown.toSeq.sorted.mkString(", ")} in ${specPath}"
-      )
-      val units = allUnits
+        .filter(_.sourceFile.fileName.matches(QueryFile))
         .filter(u =>
           opts.queries.forall(qs => qs.contains(u.sourceFile.fileName.stripSuffix(".wv")))
         )
@@ -342,8 +351,20 @@ object EngineBench extends LogSupport:
           BenchContents(File(outDir, s"contents/${label}-sf${sfLabel(opts.sf)}"))
         )
       val compiled = scala.collection.mutable.Map.empty[String, CompileResult]
-      def compileOnce(name: String, unit: CompilationUnit): CompileResult = compiled
-        .getOrElseUpdate(name, compiler.compileSingleUnit(unit))
+      // Why a query can't be timed: it doesn't compile, or failed in an untimed pass
+      val errors = scala.collection.mutable.Map.empty[String, String]
+      def fail(name: String, error: String): Unit =
+        warn(s"${name}: ${error}")
+        errors(name) = error.replaceAll("\\s+", " ")
+      // The compiled query, unless it can't be timed
+      def compileOnce(name: String, unit: CompilationUnit): Option[CompileResult] =
+        if !errors.contains(name) && !compiled.contains(name) then
+          try
+            compiled(name) = compiler.compileSingleUnit(unit)
+          catch
+            case NonFatal(e) =>
+              fail(name, e.toString)
+        compiled.get(name).filterNot(_ => errors.contains(name))
       val runLines = Seq.newBuilder[String]
 
       // One engine run of a query: with timeCompile, from a fresh unit of its text, the compile
@@ -354,11 +375,9 @@ object EngineBench extends LogSupport:
         if !opts.timeCompile then
           plannedRun(e, q, keepResult)
         else
-          val start = System.nanoTime()
-          val fresh = CompilationUnit.fromWvletString(unit.sourceFile.getContentAsString)
-          val r     = compiler.compileSingleUnit(fresh)
-          if r.hasFailures then
-            throw r.failureException
+          val start      = System.nanoTime()
+          val fresh      = CompilationUnit.fromWvletString(unit.sourceFile.getContentAsString)
+          val r          = compiler.compileSingleUnit(fresh)
           val freshQuery = queryOf(fresh).getOrElse(throw IllegalStateException("no query"))
           val compileMs  = (System.nanoTime() - start) / 1000000.0
           try
@@ -370,17 +389,14 @@ object EngineBench extends LogSupport:
       var timedOut = false
 
       // One untimed run of every query on both engines per pass, alternating which goes first. A
-      // query that fails is left out of the later passes, and its timed runs report the error
+      // query that fails isn't run again, and the reports have its error
       def warmupPasses(): Unit =
-        val lines  = Seq.newBuilder[String]
-        val failed = scala.collection.mutable.Set.empty[String]
+        val lines = Seq.newBuilder[String]
         (1 to opts.passes).foreach { pass =>
           var duckTotal   = 0.0
           var engineTotal = 0.0
           units.foreach { (name, unit) =>
-            val compileResult              = compileOnce(name, unit)
-            given Context                  = compileResult.context
-            def runOnce(q: Relation): Unit =
+            def runOnce(q: Relation)(using Context): Unit =
               val sql                 = GenSQL.generateSQLFromRelation(q, addHeader = false).sql
               def runDuckdb(): Double = timed(countRows(conn, sql))._1
               def runEngine(): Double =
@@ -406,16 +422,18 @@ object EngineBench extends LogSupport:
               engineTotal += engineMs
               lines += f"${pass}\t${name}\t${duckMs}%.1f\t${engineMs}%.1f\t${jitMillis() - jit0}"
             end runOnce
-            if !timedOut && !failed(name) && !compileResult.hasFailures then
-              try
-                queryOf(unit).foreach(runOnce)
-              catch
-                case e: TimeoutException =>
-                  failed += name
-                  warn(s"${name}: timed out after ${opts.timeoutSeconds}s in untimed pass ${pass}")
-                case e: ExecutionException =>
-                  failed += name
-                  warn(s"${name}: failed in untimed pass ${pass}: ${e.getCause}")
+            if !timedOut then
+              compileOnce(name, unit).foreach { r =>
+                try
+                  queryOf(unit).foreach(q => runOnce(q)(using r.context))
+                catch
+                  case e: TimeoutException =>
+                    fail(name, s"timeout ${opts.timeoutSeconds}s in untimed pass ${pass}")
+                  case e: ExecutionException =>
+                    fail(name, s"${e.getCause} in untimed pass ${pass}")
+                  case NonFatal(e) =>
+                    fail(name, s"${e} in untimed pass ${pass}")
+              }
           }
           info(
             f"${label} untimed pass ${pass}: DuckDB ${duckTotal}%.1f ms  engine ${engineTotal}%.1f ms"
@@ -431,17 +449,9 @@ object EngineBench extends LogSupport:
         warmupPasses()
 
       // Comparing contents waits until every query is timed
-      val checks  = Seq.newBuilder[(String, () => ContentsCheck)]
-      val results = units.map { (name, unit) =>
-        contents.foreach(_.start(name))
-        val compileResult = compileOnce(name, unit)
-        given Context     = compileResult.context
+      val checks = Seq.newBuilder[(String, () => ContentsCheck)]
+      def timeQuery(name: String, unit: CompilationUnit)(using Context): QueryTiming =
         queryOf(unit) match
-          case _ if compileResult.hasFailures =>
-            abFailed += name
-            val error = compileResult.failureReport.toString.replaceAll("\\s+", " ")
-            warn(s"${name}: ${error}")
-            QueryTiming(name, Nil, Nil, -1, -1, Some(error))
           case None =>
             abFailed += name
             QueryTiming(name, Nil, Nil, -1, -1, Some("no query"))
@@ -663,6 +673,15 @@ object EngineBench extends LogSupport:
                 QueryTiming(name, Nil, Nil, -1, -1, Some(e.toString))
             end try
         end match
+      end timeQuery
+      val results = units.map { (name, unit) =>
+        contents.foreach(_.start(name))
+        compileOnce(name, unit) match
+          case Some(r) =>
+            timeQuery(name, unit)(using r.context)
+          case None =>
+            abFailed += name
+            QueryTiming(name, Nil, Nil, -1, -1, errors.get(name))
       }
       val abTimings      = abResults.result()
       val clusterTimings = clusterResults.result()

@@ -76,8 +76,6 @@ object MixedWorkloadBench extends LogSupport:
             .map(benchUnit(_, "spec/tpch", sf))
             .getOrElse(throw IllegalArgumentException(s"No spec/tpch/${name}.wv"))
       val result = compiler.compileSingleUnit(unit)
-      if result.hasFailures then
-        throw BenchFailed(s"${name}: ${result.failureReport}")
       (
         queryOf(unit).getOrElse(throw IllegalArgumentException(s"No query in ${name}")),
         result.context

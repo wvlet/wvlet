@@ -541,18 +541,23 @@ object DistributedBench extends LogSupport:
       case Left(_) =>
         ContentsCheck(ContentsStatus.Error, "the query did not complete")
       case Right(r) =>
-        try
+        comparison {
           BenchContents.writeEngine(file, r.schema, r.batches)
           if opts.expectedRows.isEmpty then
             ContentsCheck(ContentsStatus.NotCompared)
           else
             DuckDBRows.compareWith(File(opts.expectedRows), name, q, file)
-        catch
-          // An OutOfMemoryError too: a comparison that didn't finish must not lose the timings
-          case e: Throwable =>
-            ContentsCheck(ContentsStatus.Error, e.toString)
+        }
 
   end checkRows
+
+  // An OutOfMemoryError too: a comparison that didn't finish must not lose the timings
+  private def comparison(body: => ContentsCheck): ContentsCheck =
+    try
+      body
+    catch
+      case e: Throwable =>
+        ContentsCheck(ContentsStatus.Error, e.toString)
 
   private def runQueries(opts: DistBenchOption, cluster: HttpCluster, outDir: File): Unit =
     val runs    = opts.runs
@@ -626,20 +631,24 @@ object DistributedBench extends LogSupport:
       val matched =
         (l, d) match
           case (Some(Right((_, lr, local))), Right((_, dr, _))) =>
-            val same =
-              lr == dr || {
-                // Sums of doubles depend on the order of the rows
+            if lr == dr then
+              "true"
+            else
+              // Sums of doubles depend on the order of the rows
+              val c = comparison {
                 BenchContents.writeEngine(
                   File(localDir, s"${name}.rows"),
                   local.schema,
                   local.batches
                 )
-                !DuckDBRows
-                  .compareWith(localDir, name, sql, File(rowsDir, s"${name}.rows"))
-                  .status
-                  .failed
+                DuckDBRows.compareWith(localDir, name, sql, File(rowsDir, s"${name}.rows"))
               }
-            same.toString
+              if c.status.failed then
+                info(s"${name}, local and distributed: ${c.detail}")
+              if c.status == ContentsStatus.Error then
+                s"not compared: ${c.detail}".replaceAll("\\s+", " ")
+              else
+                (!c.status.failed).toString
           case (Some(Left(local)), Left(err)) =>
             s"error: ${err}; local error: ${local}"
           case (Some(Left(local)), _) =>
@@ -702,18 +711,19 @@ object DistributedBench extends LogSupport:
     )
     if cluster.stats.lostWorkers.get() != 0L then
       throw BenchFailed(s"${cluster.stats.lostWorkers.get()} workers were lost")
-    if opts.expectedRows.nonEmpty &&
-      checks.result().forall(_._2.status == ContentsStatus.NotCompared)
-    then
-      throw BenchFailed(s"${opts.expectedRows} holds rows for none of the queries")
-    val failed = (checks.result().filter(_._2.status.failed).map(_._1) ++ unlike.result()).distinct
-    if failed.nonEmpty then
-      val other =
-        if opts.expectedRows.isEmpty then
-          "the local engine's rows"
-        else
-          "DuckDB's rows"
-      throw BenchFailed(s"Queries that failed or differ from ${other}: ${failed.mkString(", ")}")
+    def failures(names: Seq[String], other: String): Option[String] =
+      Option.when(names.nonEmpty)(
+        s"Queries that failed or differ from ${other}: ${names.mkString(", ")}"
+      )
+    val messages =
+      Option.when(
+        opts.expectedRows.nonEmpty &&
+          checks.result().forall(_._2.status == ContentsStatus.NotCompared)
+      )(s"${opts.expectedRows} holds rows for none of the queries") ++
+        failures(checks.result().filter(_._2.status.failed).map(_._1), "DuckDB's rows") ++
+        failures(unlike.result(), "the local engine's rows")
+    if messages.nonEmpty then
+      throw BenchFailed(messages.mkString("; "))
 
   end runQueries
 
