@@ -744,9 +744,15 @@ object FunctionInliner extends ContextLogSupport:
       val own = withOwnLambdas(definition)
       val e   =
         if LambdaNames.hasLambda(own) then
-          val replacements = (callerQualifier :: args.map(_._2)).map(LambdaNames.freeNames)
+          val values   = args.map((name, arg) => name.name -> (() => LambdaNames.freeNames(arg)))
+          val receiver =
+            base match
+              case _: DotRef =>
+                List(LambdaNames.Receiver -> (() => LambdaNames.freeNames(callerQualifier)))
+              case _ =>
+                Nil
           own.transformUpExpression(
-            LambdaNames.renaming(args.map(_._1.name).toSet, replacements.reduce(_ ++ _))
+            LambdaNames.renaming((values ++ receiver).toMap, args.map(_._1.name).toSet)
           )
         else
           own
@@ -1126,7 +1132,12 @@ object FunctionInliner extends ContextLogSupport:
         lambda
           .body
           .transformUpExpression(
-            LambdaNames.renaming(byName, args.flatMap(LambdaNames.freeNames).toSet)
+            LambdaNames.renaming(
+              bindings
+                .map((param, arg) => param.leafName -> (() => LambdaNames.freeNames(arg)))
+                .toMap,
+              byName
+            )
           )
       else
         lambda.body
@@ -1904,8 +1915,8 @@ object FunctionInliner extends ContextLogSupport:
     body
       .transformUpExpressions(
         LambdaNames.renaming(
-          paramNames.map(_.name).toSet,
-          paramMap.values.flatMap(LambdaNames.freeNames).toSet
+          paramMap.map((name, arg) => name.name -> (() => LambdaNames.freeNames(arg))).toMap,
+          paramNames.map(_.name).toSet
         )
       )
       .transformUpExpressions {

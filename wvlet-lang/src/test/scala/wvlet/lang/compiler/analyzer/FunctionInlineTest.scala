@@ -255,7 +255,39 @@ class FunctionInlineTest extends UniTest:
     sql shouldContain "([[1]][__wv_i_1][__wv_i] + [[10]][__wv_i_1][__wv_i])"
   }
 
+  test("rename a lambda's parameter in the SQL text that reads it") {
+    def call(body: String): String = generateSQL(s"""def f(xs: any, n: int) = ${body}
+         |${lists} select f(ys, x) as v
+         |""".stripMargin)
+    call("""xs.transform(x -> sql"abs(x) + ${n}")""") shouldContain "lambda x_1: abs(x_1) + x"
+    val text = call(
+      "sql\"${x} + x, list_transform(${xs}, lambda x: {x: x, 'x': x::x + ${n} + x(x) + t.x}," +
+        " '${n} x ', x)\""
+    )
+    text shouldContain "x + x, list_transform("
+    text shouldContain "lambda x_1: {x: x_1, 'x': x_1::x + x + x(x_1) + t.x}, 'x x ', x_1)"
+    // The value of a string, not SQL
+    call("""s"lambda x: x + ${n}"""") shouldContain "lambda x: x + "
+  }
+
+  test("find a new name that no lambda has") {
+    generateSQL(s"""def f(xs: array[int], n: int) = xs.zip_with(xs, (x, x_1) -> x + n)
+        |${lists} select f(ys, x) as v
+        |""".stripMargin) shouldContain "+ x)"
+    val nested = generateSQL(
+      s"""def f(xs: array[int], n: int) = xs.transform(x -> xs.transform(x_1 -> x + n))
+         |${lists} select f(ys, x) as v
+         |""".stripMargin
+    )
+    nested shouldContain "lambda x_2:"
+    nested shouldContain "lambda x_1:"
+    nested shouldContain "x_2 + x)"
+  }
+
   test("keep the names of lambdas that hide nothing") {
+    generateSQL(s"""def inc(xs: array[int], n: int) = xs.transform(x -> x + n)
+        |from [[[1, 2], 10]] as t(x, y) select inc(x, y) as v
+        |""".stripMargin) shouldContain "lambda x: x + y"
     generateSQL(s"""def add_to(xs: array[int], n: int) = xs.transform(e -> e + n)
         |${lists} select add_to(ys, x) as v
         |""".stripMargin) shouldContain "lambda e: e + x"
