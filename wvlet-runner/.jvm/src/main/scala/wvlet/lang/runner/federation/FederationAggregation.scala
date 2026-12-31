@@ -371,7 +371,7 @@ object FederationAggregation:
     yield Eager(input, site, qualifier, columns.filter(keys.contains).toList)
 
   private def nested(qualifier: String, refs: Set[FederationPushdown.Ref]): Boolean = refs.exists(
-    _.qualifier.exists(_.startsWith(s"${qualifier}."))
+    _.qualifier.exists(_.toLowerCase.startsWith(s"${qualifier.toLowerCase}."))
   )
 
   /** The inputs on SQL connectors under inner joins and filters, and the conditions above them */

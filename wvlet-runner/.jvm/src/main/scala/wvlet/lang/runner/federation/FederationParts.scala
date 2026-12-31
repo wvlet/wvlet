@@ -419,7 +419,10 @@ object FederationParts:
         )
         val fields = kept.map((_, f, name) => NamedType(Name.termName(name), f.dataType))
         if outerAlias.isEmpty then
-          named.foreach((q, f, name) => renames(refKey(q, f.name.name)) = (partAlias, name))
+          // Engines read the first of the columns whose names differ only in case
+          named.foreach((q, f, name) =>
+            renames.getOrElseUpdate(refKey(q, f.name.name), (partAlias, name))
+          )
         aliased(
           read(FederationPart(site, projected, fields)),
           outerAlias.getOrElse(UnquotedIdentifier(partAlias, span))
