@@ -434,6 +434,19 @@ class ConcurrentTransactionTest extends UniTest:
     }
   }
 
+  test("should send only the rows of a loop's last iteration, also in a block") {
+    withCounter(retries = 2) { (a, b) =>
+      val loop = s"for i in [1, 2, 3] {\n  ${oltpIncrement}\n  from app.kv where k = 1 select n\n}"
+      a.runInto(loop)._2 shouldBe Seq(3L)
+      a.onNextResult = Some(() => b.run("from app.kv where k = 1 update n = n + 10"))
+      a.runInto(s"transaction {\n  ${loop}\n}")._2 shouldBe Seq(16L)
+      a.runInto(
+          s"for i in [1, 2] {\n  transaction {\n    ${oltpIncrement}\n    from app.kv where k = 1 select n\n  }\n}"
+        )
+        ._2 shouldBe Seq(18L)
+    }
+  }
+
   /** How many times `block` ran when another client changes the counter during every run */
   private def runsOf(retries: Int, block: String): Int =
     withCounter(retries) { (a, b) =>
