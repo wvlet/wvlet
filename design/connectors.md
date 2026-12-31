@@ -14,7 +14,7 @@ This page owns how query execution reaches a database.
 
 ## Hive
 
-- `HiveConnector` talks to HiveServer2. Statements share one session, checked after a minute without use; flow stages and exports open their own.
+- `HiveConnector` talks to HiveServer2. Statements share one session, checked after a minute without use and after a failed statement, once no other runs; flow stages and exports open their own.
 - Hive has no name for a catalog and reads `a.b.c` as a metadata table `c` of `a.b`. The connector's `catalog` (its name by default) exists only in Wvlet: `DBType.supportCatalogNames` drops it from the SQL.
 - Metadata comes from JDBC's `DatabaseMetaData`, as `information_schema` exists only where an admin created it. `show tables` and the like fail at compile time for the same reason.
 - Hive reads a table whose name starts with `_` as empty, since its folder looks hidden. `HiveConnector.checkVisible` refuses to create one, so flows, whose tables are named `__wv_flow_*`, don't run on Hive. `run flow` and `call` in a query are refused before they run.
