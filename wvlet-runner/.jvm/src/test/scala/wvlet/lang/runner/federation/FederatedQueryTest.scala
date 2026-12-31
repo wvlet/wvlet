@@ -117,10 +117,15 @@ class FederatedQueryTest extends UniTest:
     threads.close()
     provider.close()
 
-  private def run(q: String): QueryResult =
+  private def run(q: String, language: Option[String] = None): QueryResult =
     val result =
       runner.runStatement(
-        QueryRequest(query = q, querySelection = QuerySelection.All, isDebugRun = true)
+        QueryRequest(
+          query = q,
+          querySelection = QuerySelection.All,
+          isDebugRun = true,
+          language = language
+        )
       )(using QueryProgressMonitor.noOp)
     result.getError.foreach(e => throw e)
     result
@@ -669,6 +674,64 @@ class FederatedQueryTest extends UniTest:
     FederationAggregation.worthPushing(DBType.Snowflake, None) shouldBe true
     FederationAggregation.worthPushing(DBType.DuckDB, Some(PartEstimate(100, 50))) shouldBe true
     FederationAggregation.worthPushing(DBType.Trino, Some(PartEstimate(100, 90))) shouldBe false
+  }
+
+  /** The rows of a query, which are the same whether parts drop columns or not */
+  private def rowsOf(q: String, language: Option[String] = None): List[String] =
+    def rows() = run(q, language).toTSV.linesIterator.drop(1).toList.sorted
+    val pruned = rows()
+    withOptions(FederationOptions().withDisabled(FederationOption.ColumnPruning)) {
+      rows() shouldBe pruned
+    }
+    pruned
+
+  test("should read columns by names in another case") {
+    val expected = List("alice\t1.00", "alice\t100.25", "bob\t7.50")
+    rowsOf("""from east.orders as o
+        |join west.customers as c on o.c_id = c.c_id
+        |select C.NAME, o.PRICE""".stripMargin) shouldBe expected
+    // From a part of several tables, whose columns have other names above it
+    rowsOf("""from east.orders as o
+        |join east.items as i on i.o_id = o.o_id
+        |join west.customers as c on o.c_id = c.c_id
+        |select c.name, O.PRICE""".stripMargin) shouldBe expected
+  }
+
+  test("should name columns by position under an alias with column names") {
+    // Division isn't sent to a connector, so the filter stays above the part
+    rowsOf("""model big = {
+        |  from east.orders where price / 2 > 3
+        |}
+        |from big as u(id, cust)
+        |join west.customers as c on u.cust = c.c_id
+        |select u.id, c.name""".stripMargin) shouldBe List("1\talice", "2\tbob")
+  }
+
+  test("should join on the shared columns of a natural join that nothing names") {
+    rowsOf(
+      "select c.name, o.price from east.orders o natural join west.customers c",
+      language = Some("sql")
+    ) shouldBe List("alice\t1.00", "alice\t100.25", "bob\t7.50")
+  }
+
+  test("should send no grouping without its aggregation, also under a filter or a limit") {
+    for having <- Seq("where c_id > 5", "limit 10") do
+      rowsOf(s"""from {
+          |  from east.orders
+          |  group by c_id
+          |  ${having}
+          |  select _.count as n
+          |} as x
+          |join west.customers as c on x.n * 10 = c.c_id
+          |select c.name, x.n""".stripMargin) shouldBe List("alice\t1", "bob\t2")
+      rowsOf(s"""from {
+          |  from east.orders
+          |  group by c_id
+          |  ${having}
+          |  select c_id, price.sum as s
+          |} as x
+          |join west.customers as c on x.c_id = c.c_id
+          |select c.name, x.s""".stripMargin) shouldBe List("alice\t101.25", "bob\t7.50")
   }
 
   test("should read disabled federation options by name") {

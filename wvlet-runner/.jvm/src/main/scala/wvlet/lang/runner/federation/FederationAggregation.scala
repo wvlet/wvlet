@@ -339,12 +339,9 @@ object FederationAggregation:
       columns = input.relationType.fields.map(_.name.name)
       ofInput =
         (rs: Set[FederationPushdown.Ref]) =>
-          rs.collect {
-            case FederationPushdown.Ref(Some(`qualifier`), n) if columns.contains(n) =>
-              n
-            case FederationPushdown.Ref(None, n) if columns.contains(n) =>
-              n
-          }
+          // Engines match names in any case
+          rs.filter(_.qualifier.forall(_.equalsIgnoreCase(qualifier)))
+            .flatMap(r => columns.find(_.equalsIgnoreCase(r.name)))
       keyRefs <-
         g.groupingKeys
           .foldLeft(Option(itemRefs)) { (acc, k) =>
