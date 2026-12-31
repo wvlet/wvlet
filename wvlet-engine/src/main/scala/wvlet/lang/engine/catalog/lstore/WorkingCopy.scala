@@ -101,6 +101,16 @@ class WorkingCopy private (
       w.useBranch(state.branch)
     w
 
+  /** The workspace this folder holds */
+  def workspace: String = state.workspace
+
+  /** The path of the database, as this folder was cloned from it */
+  def database: String = state.database
+
+  /** Whether this folder holds the workspace that `name` names, in any spelling */
+  private[lstore] def holds(name: String): Boolean =
+    name == state.workspace || warehouse.canonical(name) == warehouse.canonical(state.workspace)
+
   /** The branch this folder follows */
   def branch: String = state.branch
 
