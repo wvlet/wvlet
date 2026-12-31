@@ -692,7 +692,7 @@ object PushDownFilters extends Pass:
   /**
     * For each deterministic `or` among the conditions of an inner join tree that reads more than
     * one of its `inputs`, and each input, the `or` over its branches of each branch's conjuncts
-    * that read only that input, when every branch has one:
+    * that read only that input and can't fail, when every branch has one:
     * `(p.brand = 'a' and l.qty < 10 and ...) or (p.brand = 'b' and l.qty < 20 and ...)` implies
     * `p.brand = 'a' or p.brand = 'b'` on the part input. Where the `or` is TRUE, some branch is,
     * and with it its conjuncts, so the implied condition is TRUE too; the `or` stays, so the join
@@ -717,7 +717,7 @@ object PushDownFilters extends Pass:
             .foreach { ids =>
               val local = branches.map(
                 _.collect {
-                  case (e, r) if r.nonEmpty && r.subsetOf(ids) =>
+                  case (e, r) if r.nonEmpty && r.subsetOf(ids) && Selection.isSafe(e) =>
                     e
                 }
               )

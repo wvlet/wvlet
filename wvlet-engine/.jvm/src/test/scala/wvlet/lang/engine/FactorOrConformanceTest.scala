@@ -180,7 +180,7 @@ class FactorOrConformanceTest extends UniTest:
         List(other)
 
   test("factor each traced condition as the model does") {
-    cases.size shouldBe 21
+    cases.size shouldBe 28
     for c <- cases do
       val where = str(c("where"))
       debug(where)
