@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
+import wvlet.lang.engine.expr.Encoding
 import wvlet.lang.lstore.CommitBackoff
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogRootCodec
@@ -59,48 +60,26 @@ class CatalogTruncationTest extends UniTest:
       Some(LogFiles.checksum(bytes))
     )
 
-  // A random operation on the catalog's latest state, which may be rejected; clones and snapshots
-  // reach back far enough to cross the horizon
-  private def randomOps(c: LogCatalog, r: Random, n: Int): Seq[CatalogOp] =
-    val v                                     = c.latest
-    val tables                                = v.tables.toIndexedSeq
-    def pick[A](xs: IndexedSeq[A]): Option[A] = Option.when(xs.nonEmpty)(xs(r.nextInt(xs.size)))
-    val table                                 = pick(tables)
-    def back: Long                            = (c.head - r.nextInt(12)).max(1L)
-    r.nextInt(12) match
-      case 0 | 1 =>
-        Seq(CreateTable(s"t${n}", Seq(ColumnDef("id", "long"))))
-      case 2 | 3 | 4 =>
-        table
-          .map((id, t) =>
-            AddFiles(
-              id,
-              t.schemaVersion,
-              (0 to r.nextInt(3)).map(k => file(c.database, s"f${n}-${k}", n * 10))
-            )
-          )
-          .toSeq
-      case 5 =>
-        table
-          .flatMap((id, _) =>
-            pick(v.files(id).map(_._1).toIndexedSeq).map(f => RetireFiles(id, Seq(f)))
-          )
-          .toSeq
-      case 6 =>
-        table.map((id, _) => RetireAll(id)).toSeq
-      case 7 =>
-        table.map((id, _) => DropTable(id)).toSeq
-      case 8 =>
-        table.map((id, _) => RenameTable(id, s"r${n}")).toSeq
-      case 9 =>
-        table.map((id, _) => CloneTable(s"c${n}", id, back.max(id.seq))).toSeq
-      case 10 =>
-        Seq(CreateSnapshot(s"s${n}", table.map(_._1), back))
-      case _ =>
-        table.map((id, _) => SetProperties(id, Map("k" -> n.toString))).toSeq
-    end match
+  // A workspace file whose object is stored in `storage`, as `check` expects
+  private def entry(storage: LogStorage, path: String): WorkspaceEntry =
+    val bytes = path.getBytes("UTF-8")
+    storage.putIfAbsent(path, bytes)
+    WorkspaceEntry(path, bytes.length, LogFiles.checksum(bytes), Encoding.sha256(bytes))
 
-  end randomOps
+  // Clones and snapshots reach back far enough to cross the horizon
+  private def randomOps(c: LogCatalog, r: Random, n: Int): Seq[CatalogOp] = RandomCatalogOps.next(
+    c,
+    r,
+    n,
+    (name, lo) => file(c.database, name, lo),
+    (path, _) => entry(c.database, path),
+    maxBack = 11
+  )
+
+  // Commits `randomOps` as transaction `tx<n>`, whose workspace objects it names
+  private def step(c: LogCatalog, r: Random, n: Int): Unit = c.commitAll(
+    Seq(c.transaction(randomOps(c, r, n), Nil, txId = s"tx${n}"))
+  )
 
   // What a read at `s` sees; commits only at or above the horizon, which roots keep
   private def read(c: LogCatalog, s: Long, horizon: Long) =
@@ -111,7 +90,8 @@ class CatalogTruncationTest extends UniTest:
       v.snapshots.toSeq,
       v.sets.toSeq,
       v.partitions.toSeq.map((k, p) => (k, p.file.path, p.file.rows, p.schemaVersion)),
-      v.tables.toSeq
+      v.tables.toSeq.map((id, t) => (id, t, v.schema(id).toSeq)),
+      v.workspaces.toSeq.map((w, _) => (w, v.entries(w).toSeq))
     )
 
   // The versions a read may start at: at or above the horizon, and the snapshots'
@@ -141,7 +121,7 @@ class CatalogTruncationTest extends UniTest:
             other
           else
             c
-        w.commit(randomOps(w, r, n))
+        step(w, r, n)
         if r.nextInt(6) == 0 then
           c.compact()
         if n % 20 == 0 then
@@ -423,11 +403,16 @@ class CatalogTruncationTest extends UniTest:
     val storage = newStorage()
     val c       = LogCatalog.create(storage)
     val r       = Random(3)
-    for n <- 1 to 40 do
-      c.commit(randomOps(c, r, n))
+    for n <- 1 to 20 do
+      step(c, r, n)
+    c.commit(Seq(CreateSnapshot("early", None, c.head)))
+    for n <- 21 to 40 do
+      step(c, r, n)
     c.expire(keepLast(5), later).logBatches > 0 shouldBe true
+    // A snapshot pins a version below the horizon
+    c.latest.snapshots.exists(_._2.seq < c.latest.horizon) shouldBe true
     for n <- 41 to 50 do
-      c.commit(randomOps(c, r, n))
+      step(c, r, n)
     c.compact()
     val check = LogCatalogCheck.run(storage)
     check.issues shouldBe Nil
