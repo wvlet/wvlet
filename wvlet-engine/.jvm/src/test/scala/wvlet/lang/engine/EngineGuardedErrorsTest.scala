@@ -139,6 +139,17 @@ class EngineGuardedErrorsTest extends UniTest:
     )
   }
 
+  test("a correlated subquery finds its key in every branch of an OR") {
+    val s  = "(values (1, 1, 10), (2, 1, 20), (3, 1, 40), (2, 2, 5)) s(a, k, v)"
+    val t  = "(values (1), (2), (3)) t(k)"
+    val on = "(s.a = 1 and s.k = t.k) or (s.a = 2 and s.k = t.k)"
+    check(
+      s"select k, (select max(s.v) from ${s} where ${on}) as x from ${t} order by k",
+      s"select k from ${t} where exists (select 1 from ${s} where ${on}) order by k",
+      s"select k from ${t} where 20 in (select s.v from ${s} where ${on}) order by k"
+    )
+  }
+
   test("an OR of ANDs over a join evaluates a condition only where its guards hold") {
     // DuckDB fails on both: it moves the guarded condition
     def rows(q: String) =
