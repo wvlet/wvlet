@@ -23,8 +23,10 @@ import wvlet.uni.test.UniTest
 class OltpSimulationTest extends UniTest:
   import OltpSimulationTest.*
 
+  private val givenSeeds: Option[String] = sys.env.get(OltpSim.seedsEnv)
+
   private val runs: Seq[(SimWorkload, Long)] =
-    sys.env.get(OltpSim.seedsEnv) match
+    givenSeeds match
       case Some(s) =>
         val w = sys.env.get(OltpSim.workloadEnv).map(SimWorkload.parse).getOrElse(SimWorkload.Txns)
         parseSeeds(s).map(w -> _)
@@ -48,7 +50,9 @@ class OltpSimulationTest extends UniTest:
     }
 
   test("should keep every invariant on each seed") {
-    val failures = runs.map((w, s) => OltpSim.run(s, w)).filterNot(_.ok)
+    runs.nonEmpty shouldBe true
+    val results  = runs.map((w, s) => OltpSim.run(s, w))
+    val failures = results.filterNot(_.ok)
     failures.foreach(r => warn(r.report))
     if failures.nonEmpty then
       fail(
@@ -59,6 +63,20 @@ class OltpSimulationTest extends UniTest:
             .take(3)
             .mkString(" / ")}"
       )
+    // A single seed may draw no crashes or conflicts, so only the fixed seeds have floors
+    if givenSeeds.isEmpty then
+      results
+        .groupBy(_.workload)
+        .foreach { (w, rs) =>
+          val sum = rs.map(_.counts).reduce(_ + _)
+          info(s"${rs.size} runs of ${w.label}: ${sum}")
+          (w, sum.epochs > 2 * rs.size) shouldBe (w, true)
+          (w, sum.ackedLength > 500) shouldBe (w, true)
+          (w, sum.crashes > 10) shouldBe (w, true)
+          if w == SimWorkload.Txns then
+            (sum.committed > 500) shouldBe true
+            (sum.rejected > 50) shouldBe true
+        }
   }
 
   test("should replay the same history from the same seed") {

@@ -46,8 +46,16 @@ private[lstore] object LogFrame:
     LogBatchCodec.writeInt(out, crcPos, CRC32.compute(out, 0, crcPos))
     out
 
-  /** Unpacks the body with `unpack`; throws CORRUPTED_LOG_RECORD for bytes that fail a check */
-  def decode[A](magic: Array[Byte], what: String, bytes: Array[Byte])(unpack: Unpacker => A): A =
+  /**
+    * Unpacks the body with `unpack`; throws CORRUPTED_LOG_RECORD for bytes that fail a check, and
+    * `badMagic` for intact ones that start with another magic
+    */
+  def decode[A](
+      magic: Array[Byte],
+      what: String,
+      bytes: Array[Byte],
+      badMagic: StatusCode = StatusCode.CORRUPTED_LOG_RECORD
+  )(unpack: Unpacker => A): A =
     def corrupted(msg: String) = StatusCode
       .CORRUPTED_LOG_RECORD
       .newException(s"Corrupted ${what}: ${msg}")
@@ -57,7 +65,7 @@ private[lstore] object LogFrame:
     if CRC32.compute(bytes, 0, crcPos) != LogBatchCodec.readInt(bytes, crcPos) then
       throw corrupted("checksum mismatch")
     if !magic.indices.forall(i => bytes(i) == magic(i)) then
-      throw corrupted("bad magic")
+      throw badMagic.newException(s"Not a ${what}: bad magic")
     val u = MessagePack.newUnpacker(bytes, magic.length, crcPos - magic.length)
     try
       val a = unpack(u)
@@ -68,7 +76,7 @@ private[lstore] object LogFrame:
       case e: WvletLangException =>
         throw e
       case e: Exception =>
-        throw corrupted(e.getMessage)
+        throw StatusCode.CORRUPTED_LOG_RECORD.newException(s"Malformed ${what}: ${e.getMessage}", e)
     finally
       u.close()
 

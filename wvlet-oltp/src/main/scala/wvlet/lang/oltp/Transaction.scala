@@ -15,6 +15,7 @@ package wvlet.lang.oltp
 
 import wvlet.lang.api.StatusCode
 
+import java.util.concurrent.atomic.AtomicLong
 import scala.collection.mutable
 import scala.jdk.CollectionConverters.*
 
@@ -32,6 +33,39 @@ private[oltp] trait TransactionSource:
     */
   private[oltp] def reading[A](body: => A): A = body
 
+  /** What the open transactions of this source may keep in memory together */
+  private[oltp] val memory: TransactionMemory = TransactionMemory()
+
+/**
+  * The memory that open transactions share for what they write and for what they remember of their
+  * reads. Transactions take it in steps of [[TransactionMemory.Step]], and those that need less
+  * than one step aren't counted.
+  */
+private[oltp] class TransactionMemory(
+    val limit: Long = (Runtime.getRuntime.maxMemory() / 4).max(64L << 20)
+):
+  private val taken = AtomicLong(0)
+
+  /** The bytes taken now */
+  def used: Long = taken.get()
+
+  /** Takes `bytes`, unless less is left */
+  def take(bytes: Long): Boolean =
+    var now = taken.get()
+    while now + bytes <= limit && !taken.compareAndSet(now, now + bytes) do
+      now = taken.get()
+    now + bytes <= limit
+
+  def giveBack(bytes: Long): Unit = taken.addAndGet(-bytes)
+
+private[oltp] object TransactionMemory:
+  val Step: Long = 1L << 20
+
+  // The objects of a key and a value, and the entry of the map
+  private[oltp] val WriteOverhead = 160
+  // The objects of a key or a range, and the place in the list
+  private[oltp] val ReadOverhead = 80
+
 /**
   * A transaction reading the snapshot at `readVersion`. Writes are buffered and visible to its own
   * reads; reads from the snapshot are recorded for the commit-time check. Not thread-safe: one
@@ -46,10 +80,81 @@ class Transaction private[oltp] (
   private val pointReads = mutable.ArrayBuffer.empty[Bytes]
   private val rangeReads = mutable.ArrayBuffer.empty[KeyRange]
   private var open       = true
+  // About what the writes and the remembered reads take, and what of it is taken from the store's
+  // memory
+  private var writeBytes = 0L
+  private var readBytes  = 0L
+  private var taken      = 0L
+  // Only a serializable transaction that writes needs its reads. It forgets them when they take too
+  // much memory before it writes
+  private var remembersReads = iso == Isolation.SSI
+  // Why the transaction can't commit any more
+  private var refused = Option.empty[String]
 
   private def checkOpen(): Unit =
     if !open then
       throw StatusCode.UNEXPECTED_STATE.newException("The transaction is already finished")
+    refused.foreach(m => throw StatusCode.RESOURCE_EXHAUSTED.newException(m))
+
+  /** Takes memory for what is held now. False when the store has too little left */
+  private def hasMemory: Boolean =
+    val more = writeBytes + readBytes - taken
+    more < TransactionMemory.Step || {
+      val fits = store.memory.take(more)
+      if fits then
+        taken += more
+      fits
+    }
+
+  private def refuseForMemory(): Unit = refuse(
+    s"The open transactions need more than the ${store.memory.limit >> 20} MB of memory that " +
+      s"they can take together, and this one has ${(writeBytes + readBytes) >> 20} MB: write " +
+      "the rows in several transactions, or give the process a larger heap"
+  )
+
+  // Drops the writes at once, since other transactions wait for the memory
+  private def refuse(reason: String): Unit =
+    refused = Some(reason)
+    buffer.clear()
+    writeBytes = 0
+    forgetReads()
+    checkOpen()
+
+  private def forgetReads(): Unit =
+    remembersReads = false
+    pointReads.clear()
+    rangeReads.clear()
+    readBytes = 0
+    val unused = (taken - writeBytes).max(0)
+    store.memory.giveBack(unused)
+    taken -= unused
+
+  /** Remembers a read, which `add` adds, for the check of the commit */
+  private def remember(key: Bytes)(add: => Unit): Unit =
+    if remembersReads then
+      add
+      readBytes += key.length + TransactionMemory.ReadOverhead
+      if !hasMemory then
+        if buffer.isEmpty then
+          forgetReads()
+        else
+          refuseForMemory()
+
+  private def write(key: Bytes, value: Option[Bytes]): Unit =
+    checkOpen()
+    val old = buffer.put(key, value)
+    writeBytes += value.fold(0)(_.length)
+    if old == null then
+      writeBytes += key.length + TransactionMemory.WriteOverhead
+    else
+      writeBytes -= old.fold(0)(_.length)
+    if iso == Isolation.SSI && !remembersReads then
+      refuse(
+        "A serializable transaction can't write after reads that took too much memory to check " +
+          "at its commit: read fewer rows, or write in another transaction"
+      )
+    else if !hasMemory then
+      refuseForMemory()
 
   /** The value of `key` */
   def get(key: Bytes): Option[Bytes] =
@@ -57,7 +162,7 @@ class Transaction private[oltp] (
     if buffer.containsKey(key) then
       buffer.get(key)
     else
-      pointReads += key
+      remember(key)(pointReads += key)
       store.get(key, readVersion)
 
   /**
@@ -107,14 +212,14 @@ class Transaction private[oltp] (
             out += e
             n += 1
             last = Some(e._1)
-        val cut = n >= limit && (own.hasNext || snap.hasNext)
-        rangeReads += (
+        val cut  = n >= limit && (own.hasNext || snap.hasNext)
+        val read =
           if cut then
             // The successor of the last key: the scan read nothing after it
             KeyRange(from, last.map(_ ++ Bytes.wrap(Array[Byte](0))))
           else
             range
-        )
+        remember(from)(rangeReads += read)
         out.result()
       finally
         opened.close()
@@ -130,13 +235,14 @@ class Transaction private[oltp] (
     limit
   )
 
-  def put(key: Bytes, value: Bytes): Unit =
-    checkOpen()
-    buffer.put(key, Some(value))
+  /**
+    * Writes `value` under `key`. Fails with `RESOURCE_EXHAUSTED` when the open transactions of the
+    * store need too much memory together; nothing of this one can commit then
+    */
+  def put(key: Bytes, value: Bytes): Unit = write(key, Some(value))
 
-  def delete(key: Bytes): Unit =
-    checkOpen()
-    buffer.put(key, None)
+  /** Deletes `key`. See [[put]] */
+  def delete(key: Bytes): Unit = write(key, None)
 
   /**
     * Commits the writes and returns the commit version, or the read version for a transaction that
@@ -164,6 +270,8 @@ class Transaction private[oltp] (
 
   private def finish(): Unit =
     open = false
+    store.memory.giveBack(taken)
+    taken = 0
     store.closeSnapshot(readVersion)
 
 end Transaction

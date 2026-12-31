@@ -130,6 +130,11 @@ class QueryFuzzTest extends UniTest:
   )
 
   test("should end queries that failed with internal errors in rows or a clear error") {
+    survival.run(
+      "def regexp_extract(x: string): string = x\nselect regexp_extract('a') as y",
+      isSQL = false
+    )
+    survival.newSession()
     fixed.flatMap { (sql, message) =>
       (survival.run(sql, isSQL = true), message) match
         case (Ending.Rows(_), None) =>
@@ -150,6 +155,7 @@ class QueryFuzzTest extends UniTest:
   }
 
   test("should add hours to a time of day, which starts again at midnight") {
+    survival.newSession()
     def rows(time: String) = survival.run(
       s"select k from edge where date_add('hour', 3, time '22:30:00') = time '${time}'",
       isSQL = true
@@ -163,6 +169,7 @@ class QueryFuzzTest extends UniTest:
   }
 
   test("should name the column that a sort over a pivot doesn't have") {
+    survival.newSession()
     val q =
       """from 'books.json'
         |pivot on year in (1951, 1960)

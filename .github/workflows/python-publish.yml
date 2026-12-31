@@ -31,6 +31,7 @@ jobs:
       (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'test-wheels')) ||
       github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       TAG: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch || '' }}
     steps:
@@ -94,6 +95,7 @@ jobs:
         # The wheels are py3-none; test the oldest and newest supported Python
         python-version: ['3.11', '3.14']
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -129,6 +131,7 @@ jobs:
     needs: [build-wheels, test-wheels]
     if: ${{ github.event_name == 'workflow_run' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     environment:
       name: pypi
       url: https://pypi.org/p/wvlet

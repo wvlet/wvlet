@@ -79,15 +79,17 @@ If a write to the folder fails, for example because the disk is full, the commit
 
 You can add tables and add or remove indexes at any time. When Wvlet next opens the folder, it builds a new index from the rows that the table already has, so the first start takes longer for a large table.
 
-Only these column changes are safe for a table that has rows:
+A table that has rows takes only these column changes:
 
 - Rename a column, to a name that no column of the table had before the change
 - Remove the last column
 - Change an `int` column to `bigint`
 
 :::warning Other column changes need a new table
-Wvlet stores a row's values in the order of the columns, without their names. If you add a column, remove one that isn't the last, reorder columns, change another type, or change the primary key, Wvlet can't read the old rows, or reads wrong values from them without an error. Add a table with the new columns under another name instead, and copy the rows with `append to`.
+If you add a column, remove one that isn't the last, reorder columns, change another type, or change the primary key, the store doesn't open, and the error names the column. The rows stay as they are: take the change back, or add a table with the new columns under another name and copy the rows with `append to`.
 :::
+
+Versions up to 2026.12.3 don't check the columns, and may read wrong values from the old rows without an error. A newer version keeps the columns of each table in the file `schema` in the `path` folder. It writes the file when it first opens a folder, from the schema file that you have then, so upgrade before you change columns, not in the same step. If the old rows don't fit the columns, Wvlet logs a warning and leaves the table out of the file until they do. If you did both and the file has the wrong columns, correct the schema file, delete `schema` from the `path` folder, and start Wvlet again. Never delete it for another reason.
 
 Versions up to 2026.12.3 didn't build a new index from old rows, so queries by such an index can miss rows. To build an index again, take its `create index` statement out, start Wvlet and run a query on the table, and then put the statement back.
 
@@ -174,7 +176,7 @@ transaction {
   - **On `wvlet server`**, the server runs the block again, up to 10 times, before it answers with `COMMIT_CONFLICT`. It does this only when every statement in the block reads and writes OLTP tables or inline rows, so nothing else happens twice. You get the results of the run that committed.
   - **Everywhere else** (the CLI, the embedded API, and blocks that also use files, models, flows, or other tables), the block fails with `COMMIT_CONFLICT`. Run it again.
 - **One round trip on a server.** Send the whole block as one query, from JDBC, the CLI with `--host`, or the HTTP API: it runs, commits, and returns the rows of its last query in one request.
-- **Up to 1 GB per transaction**, or 256 MB with `logNodes`. A larger one fails with `RESOURCE_EXHAUSTED` and writes nothing. Load more rows with several statements.
+- **Up to 1 GB per transaction**, or 256 MB with `logNodes`. A larger one fails with `RESOURCE_EXHAUSTED` and writes nothing. The open transactions together can also use at most a quarter of the maximum heap. Load more rows with several statements.
 - **One store per block.** A block can read any tables, but it can write to only one store: one OLTP connector or one L-Store database. A block that writes to two fails before it commits anything.
 - **Any engine.** A block that writes only OLTP tables runs whichever engine is active, DuckDB and Snowflake too. On those engines, a write to any other table in the block fails with `NOT_IMPLEMENTED` and the block writes nothing; compile such a block to SQL (`BEGIN TRANSACTION … COMMIT`) instead. Reads of the engine's tables in the block aren't part of the OLTP transaction.
 - A single statement outside a block fails with `COMMIT_CONFLICT` on a conflict, on a server too. Put it in a block to have the server run it again.

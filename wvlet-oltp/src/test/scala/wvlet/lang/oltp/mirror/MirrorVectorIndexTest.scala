@@ -43,6 +43,8 @@ import scala.util.Random
 class MirrorVectorIndexTest extends UniTest:
   import MirrorFixture.commit
   import MirrorFixture.newWarehouse
+  import MirrorFixture.subscribed
+  import MirrorFixture.withStore
 
   private val dimension = 4
   private val vectors   = PType.ListT(PType.Float64)
@@ -119,23 +121,6 @@ class MirrorVectorIndexTest extends UniTest:
       case _ =>
         false
     }
-
-  // Runs one subscriber after another over a store and a warehouse without the table
-  private def withStore(name: String)(body: (OltpStore, LogWarehouse) => Unit): Unit =
-    val store = OltpStore.inMemory()
-    try body(store, newWarehouse(name))
-    finally store.close()
-
-  private def subscribed[A](store: OltpStore, w: LogWarehouse, c: MirrorConfig)(
-      body: MirrorSubscriber => A
-  ): A =
-    val sub = MirrorSubscriber(store, w, c)
-    try
-      val r = body(sub)
-      sub.awaitCompaction()
-      r
-    finally
-      sub.close()
 
   private def rowsOf(op: Operator): Seq[Seq[Any]] = op
     .drain()

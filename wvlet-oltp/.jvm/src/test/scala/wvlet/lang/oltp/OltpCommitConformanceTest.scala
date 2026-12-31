@@ -168,15 +168,7 @@ class OltpCommitConformanceTest extends UniTest:
       val List(lo, hi) = arr(r).map(num)
       (lo, hi)
     }
-    val writes = arr(t("writes")).map { w =>
-      arr(w) match
-        case List(k, _: JSONNull) =>
-          Write(key(num(k)), None)
-        case List(k, v) =>
-          Write(key(num(k)), Some(key(num(v))))
-        case other =>
-          fail(s"Bad write ${other}")
-    }
+    val writes = writesOf(t("writes")).map((k, v) => Write(key(k), v.map(key)))
     (iso, rv, reads, writes)
 
   private def request(
@@ -282,5 +274,17 @@ object OltpConformance:
         s
       case other =>
         throw AssertionError(s"Expected a string: ${other.toJSON}")
+
+  /** The writes of a traced transaction: `[key, value]` pairs, whose value is null for a delete */
+  def writesOf(v: JSONValue): List[(Long, Option[Long])] = arr(v)
+    .map(arr)
+    .map {
+      case List(k, _: JSONNull) =>
+        num(k) -> None
+      case List(k, v) =>
+        num(k) -> Some(num(v))
+      case other =>
+        throw AssertionError(s"Unexpected write: ${other}")
+    }
 
 end OltpConformance

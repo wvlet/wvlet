@@ -79,7 +79,15 @@ class CsvTypesTest extends UniTest:
 
   test("skip blank lines and a byte order mark") {
     columns("﻿\na,b\n\n1,2\n\n") shouldBe List("a" -> PType.Int64, "b" -> PType.Int64)
-    rows("a\n1\n\n\"\"\n2\n") shouldBe List(List(1L), List(2L))
+    rows("a,b\n1,2\n\n\"\"\n3,4\n") shouldBe List(List(1L, 2L), List(3L, 4L))
+  }
+
+  test("read a blank line of a file with one column as a null, as DuckDB does") {
+    val withNulls = List(List(1L), List(null), List(null), List(2L), List(null))
+    rows("\na\n1\n\n\"\"\n2\n\n") shouldBe withNulls
+    rows("a\r\n1\r\n\r\n\"\"\r\n2\r\n\r\n") shouldBe withNulls
+    rows("a\n\n") shouldBe List(List(null))
+    rows("a\n") shouldBe Nil
   }
 
   test("read malformed quoting as text, as DuckDB does") {

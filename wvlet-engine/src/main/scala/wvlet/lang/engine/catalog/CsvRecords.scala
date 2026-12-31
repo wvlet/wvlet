@@ -28,15 +28,16 @@ import java.nio.charset.StandardCharsets
   * Any text reads as records, as uni's lenient parser with ragged rows does: a quote inside an
   * unquoted field is text, a quoted field with text after its closing quote, or without one, is
   * read again as unquoted text, and lines end at `\n`, `\r\n`, or `\r`. A record of one empty value
-  * is skipped. What a record holds depends only on the text from its start, so that a text can be
-  * read from any record.
+  * is skipped, or with `keepBlank` read as such: it is a row of a file of one column. What a record
+  * holds depends only on the text from its start, so that a text can be read from any record.
   */
 private[catalog] final class CsvRecords(
     reader: TextInput.Reader,
     size: Long,
     delimiter: Byte,
     start: Long,
-    window: Int
+    window: Int,
+    keepBlank: Boolean = false
 ):
   import CsvRecords.*
 
@@ -134,7 +135,7 @@ private[catalog] final class CsvRecords(
           fill()
         else
           pos = end
-          found = fields > 1 || fieldStarts(0) < fieldEnds(0)
+          found = keepBlank || fields > 1 || fieldStarts(0) < fieldEnds(0)
           done = found
     found
 

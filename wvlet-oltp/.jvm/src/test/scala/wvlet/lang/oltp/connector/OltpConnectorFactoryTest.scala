@@ -127,6 +127,17 @@ class OltpConnectorFactoryTest extends UniTest:
     }
   }
 
+  test("should refuse to open a folder with columns that its rows can't be read with") {
+    val path  = Files.createTempDirectory("oltp-schema").toString
+    val three = "create table accounts (id bigint primary key, qty bigint, name text);"
+    withStore(path, three)(put(_, Array(1L, 5L, "alice")))
+    val e = intercept[WvletLangException](withStore(path, accounts)(_ => ()))
+    e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    e.getMessage shouldContain "accounts.name"
+    // The folder is free again, and its rows are as before
+    withStore(path, three + byName)(idsOf(_, "name", "alice")) shouldBe Seq(1L)
+  }
+
   test("should name the index that can't be built from the stored rows") {
     val path = Files.createTempDirectory("oltp-index").toString
     withStore(path, accounts)(put(_, Array(1L, "alice")))

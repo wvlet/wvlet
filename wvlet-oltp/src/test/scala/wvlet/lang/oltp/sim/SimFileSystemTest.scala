@@ -13,6 +13,7 @@
  */
 package wvlet.lang.oltp.sim
 
+import wvlet.uni.io.IOOperationException
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.OpenMode
 import wvlet.uni.io.OpenOptions
@@ -26,8 +27,8 @@ class SimFileSystemTest extends UniTest:
   private val dir  = IOPath.parse("/d")
   private val file = dir / "f"
 
-  private def withDir(keep: Double): SimFileSystem =
-    val fs = SimFileSystem(Random(1), crashRate = 0.0, keepUnsynced = keep)
+  private def withDir(keep: Double, random: Random = Random(1)): SimFileSystem =
+    val fs = SimFileSystem(random, crashRate = 0.0, keepUnsynced = keep)
     fs.createDirectory(dir)
     fs.syncDirectory(IOPath.parse("/"))
     fs
@@ -66,6 +67,7 @@ class SimFileSystemTest extends UniTest:
     fs.crash()
     val s = fs.readString(file)
     s.startsWith("abc") shouldBe true
+    (s.length > 3) shouldBe true
     "abcdefgh".startsWith(s) shouldBe true
   }
 
@@ -90,6 +92,67 @@ class SimFileSystemTest extends UniTest:
     h.truncate(4)
     fs.crash()
     fs.readString(file) shouldBe "abcd"
+  }
+
+  test("should leave the old or the new file after an unsynced rename over a synced name") {
+    // One generator for all rounds: the first numbers of small seeds are almost the same
+    val random    = Random(1)
+    val survivors = (0 until 40).map { _ =>
+      val fs  = withDir(0.5, random)
+      val tmp = dir / "tmp"
+      fs.writeBytes(file, "old".getBytes, WriteOptions().withSync(true))
+      fs.syncDirectory(dir)
+      fs.writeBytes(tmp, "new".getBytes, WriteOptions().withSync(true))
+      fs.atomicReplace(tmp, file)
+      fs.crash()
+      fs.readString(file)
+    }
+    survivors.toSet shouldBe Set("old", "new")
+  }
+
+  test("should bring back a synced file whose delete was not synced") {
+    val fs = withDir(0.0)
+    fs.writeBytes(file, "abc".getBytes, WriteOptions().withSync(true))
+    fs.syncDirectory(dir)
+    fs.delete(file) shouldBe true
+    fs.exists(file) shouldBe false
+    fs.crash()
+    fs.readString(file) shouldBe "abc"
+  }
+
+  test("should keep any of the pages that unsynced writes inside a file changed") {
+    val page      = 16
+    val random    = Random(1)
+    val survivors = (0 until 40).map { _ =>
+      val fs = withDir(1.0, random)
+      fs.writeBytes(file, ("a" * 4 * page).getBytes, WriteOptions().withSync(true))
+      fs.syncDirectory(dir)
+      fs.openFile(file, OpenOptions()).write(0, ("b" * 4 * page).getBytes)
+      fs.crash()
+      fs.readString(file).grouped(page).toList
+    }
+    survivors.flatten.toSet shouldBe Set("a" * page, "b" * page)
+    // Not only a prefix of the pages lands
+    survivors.exists(p => p.head == "a" * page && p.last == "b" * page) shouldBe true
+    survivors.exists(p => p.head == "b" * page && p.last == "a" * page) shouldBe true
+  }
+
+  test("should not write the pages of a failed sync with a later one, if it forgets them") {
+    Seq(true -> "abc", false -> "abcdef").foreach { (forget, survivor) =>
+      val fs = withDir(0.0)
+      fs.forgetFailedSyncs = forget
+      fs.writeBytes(file, "abc".getBytes, WriteOptions().withSync(true))
+      fs.syncDirectory(dir)
+      val h = fs.openFile(file, OpenOptions())
+      h.append("def".getBytes)
+      fs.failSyncs = true
+      intercept[IOOperationException](h.datasync())
+      fs.failSyncs = false
+      h.datasync()
+      fs.readString(file) shouldBe "abcdef"
+      fs.crash()
+      (forget, fs.readString(file)) shouldBe (forget, survivor)
+    }
   }
 
   test("should crash calls while armed") {

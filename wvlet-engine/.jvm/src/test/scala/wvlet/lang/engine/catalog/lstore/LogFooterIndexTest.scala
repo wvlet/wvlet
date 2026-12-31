@@ -506,15 +506,19 @@ class LogFooterIndexTest extends UniTest:
   }
 
   test("should ask for a lost index once") {
-    val w = newWideTable()
+    val w         = newManyColumns()
+    val (last, _) = sumOf(w, "c99")
     RemoteFiles.clear()
     val table = new LogWarehouse(w.root, LogWarehouse.open(w.root)).table("t")
     val spec  = ScanSpec(columns = Some(Seq("c0")), footerCache = true)
-    table.scan(spec).map(_.size).sum shouldBe 3 * Rows
+    table.scan(spec).map(_.size).sum shouldBe 60 * 300
     w.catalog.database.delete(indexes(w).head)
     requests.clear()
-    table.scan(ScanSpec(footerCache = true)).map(_.size).sum shouldBe 3 * Rows
-    requests.asScala.count(_.contains(" indexes/")) <= 1 shouldBe true
+    table
+      .scan(ScanSpec(footerCache = true))
+      .map(b => (0 until b.size).map(b.column(99).get(_).asInstanceOf[Long]).sum)
+      .sum shouldBe last
+    requests.asScala.count(_.contains(" indexes/")) shouldBe 1
   }
 
 end LogFooterIndexTest

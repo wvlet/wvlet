@@ -96,8 +96,15 @@ private[engine] case class CsvLayout(
         )
         .toArray
     input.reading { r =>
-      val records = CsvRecords(r, input.size, delimiter, part.start, CsvLayout.window(part))
-      var n       = 0
+      val records = CsvRecords(
+        r,
+        input.size,
+        delimiter,
+        part.start,
+        CsvLayout.window(part),
+        keepBlank = header.size == 1
+      )
+      var n = 0
       while records.next(part.end) do
         if (n & 4095) == 0 then
           QueryToken.check()
@@ -242,7 +249,8 @@ private[engine] object CsvLayout:
       else
         from - 1
       ,
-      math.max(0L, until - from).toInt + 1
+      math.max(0L, until - from).toInt + 1,
+      keepBlank = columns == 1
     )
     if !aligned then
       records.skipLine()

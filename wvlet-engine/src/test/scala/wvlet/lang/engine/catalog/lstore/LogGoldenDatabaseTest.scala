@@ -15,6 +15,8 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.lstore.LocalLogStorage
 import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+import wvlet.uni.io.ListOptions
 import wvlet.uni.test.UniTest
 
 import java.nio.charset.StandardCharsets
@@ -37,6 +39,15 @@ class LogGoldenDatabaseTest extends UniTest:
         LogGoldenDatabases.describe(db) shouldBe expected
       }
     }
+
+  test("should replay every folder of spec/lstore") {
+    val folder = IOPath.parse(LogGoldenDatabases.folder("1.0").path.stripSuffix("/1.0"))
+    FileSystem
+      .list(folder, ListOptions())
+      .filter(FileSystem.isDirectory)
+      .map(_.fileName)
+      .sorted shouldBe LogGoldenDatabases.releases.sorted
+  }
 
   test("should replace a root of an older format, keeping every read") {
     val src = LogGoldenDatabases.folder("1.0-binary")

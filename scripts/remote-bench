@@ -125,20 +125,21 @@ cancel() {
 }
 trap 'cancel 130' INT TERM HUP
 
-# Older in the line than the benchmark, so they are done before a machine is kept free for it. If one
-# failed or was canceled, the benchmark's own task builds
-for m in "${builders[@]}"; do
-  job=$(submit "Build for: $name" -m "$m" --cpus 6 --memory 12GB --time-limit 30m "$run --build-only$quoted")
-  [ -n "$job" ] || exit 1
-  jobs+=("$job")
-  echo "Job $job builds on $m" >&2
-done
 on=()
 if [ -n "$machine" ]; then
   on=(-m "$machine")
 elif [ "$(printf '%s\n' "$connected" | grep -c .)" -gt "${#builders[@]}" ]; then
   fail "The server has machines that aren't in WVLET_TEST_MACHINES. Name one with -m"
 fi
+
+# Older in the line than the benchmark, so they are done before a machine is kept free for it. If one
+# failed or was canceled, the benchmark's own task builds
+for m in "${builders[@]}"; do
+  job=$(submit "Build for: $name" -m "$m" --cpus 6 --memory 12GB --time-limit 30m "$run --build-only$quoted") || cancel 1
+  [ -n "$job" ] || cancel 1
+  jobs+=("$job")
+  echo "Job $job builds on $m" >&2
+done
 case "$smoke$machine" in
   1*) on+=(--cpus 6 --memory 32GB) ;;
   *-bench) ;;
@@ -164,11 +165,13 @@ for _ in $(seq 60); do
 done
 ran=$(show machine || true)
 results=$("${cli[@]}" logs "${server[@]}" "$job" | sed -n 's/^Results: //p' | head -n 1)
+copied=""
 for m in $machines; do
   if [ "${m%%=*}" = "${ran%-bench}" ] && [ -n "$results" ]; then
     mkdir -p "target/remote-bench/$job"
     # Also those of a run that failed
-    rsync -a "${m#*=}:$results/" "target/remote-bench/$job/" && echo "target/remote-bench/$job has the results of $ran" >&2
+    rsync -a "${m#*=}:$results/" "target/remote-bench/$job/" && copied=1 && echo "target/remote-bench/$job has the results of $ran" >&2
   fi
 done
 [ "$state" = FINISHED ] || fail "The job ended as ${state:-unknown}: wvlet job show $job"
+[ -n "$copied" ] || fail "The results weren't copied. They are on ${ran:-the machine} in ${results:-the folder that wvlet job logs $job names}"

@@ -20,23 +20,25 @@ class TableCodecTest extends UniTest:
   )
 
   test("should order encoded keys as their values") {
-    val longs = Seq(Long.MinValue, -5L, -1L, 0L, 1L, 42L, Long.MaxValue)
-    longs.map(TableCodec.key(ColumnType.Int8, _)) shouldBe
-      longs.map(TableCodec.key(ColumnType.Int8, _)).sorted
-    longs.foreach(v =>
-      TableCodec.decodeKey(ColumnType.Int8, TableCodec.key(ColumnType.Int8, v)) shouldBe v
+    val values = Seq[(ColumnType, Seq[Any])](
+      ColumnType.Int8   -> Seq(Long.MinValue, -5L, -1L, 0L, 1L, 42L, Long.MaxValue),
+      ColumnType.Int4   -> Seq(Int.MinValue, -1, 0, 7, Int.MaxValue),
+      ColumnType.Float8 ->
+        Seq(Double.NegativeInfinity, -2.5, 0.0, 1e-10, 3.0, Double.PositiveInfinity),
+      ColumnType.Bool -> Seq(false, true),
+      ColumnType.Text -> Seq("", "a", "a\u0000", "ab", "b", "\u00e9", "\u65e5")
     )
-    val doubles = Seq(Double.NegativeInfinity, -2.5, 0.0, 1e-10, 3.0, Double.PositiveInfinity)
-    doubles.map(TableCodec.key(ColumnType.Float8, _)) shouldBe
-      doubles.map(TableCodec.key(ColumnType.Float8, _)).sorted
-    doubles.foreach(v =>
-      TableCodec.decodeKey(ColumnType.Float8, TableCodec.key(ColumnType.Float8, v)) shouldBe v
-    )
+    values.foreach { (t, vs) =>
+      val keys = vs.map(TableCodec.key(t, _))
+      keys.distinct.size shouldBe vs.size
+      keys shouldBe keys.sorted
+      keys.map(TableCodec.decodeKey(t, _)) shouldBe vs
+    }
     TableCodec.key(ColumnType.Float8, -0.0) shouldBe TableCodec.key(ColumnType.Float8, 0.0)
-    val ints = Seq(Int.MinValue, -1, 0, 7, Int.MaxValue)
-    ints.foreach(v =>
-      TableCodec.decodeKey(ColumnType.Int4, TableCodec.key(ColumnType.Int4, v)) shouldBe v
-    )
+    // As in PostgreSQL, NaN is the greatest number
+    val nan = TableCodec.key(ColumnType.Float8, Double.NaN)
+    (nan > TableCodec.key(ColumnType.Float8, Double.PositiveInfinity)) shouldBe true
+    TableCodec.decodeKey(ColumnType.Float8, nan).asInstanceOf[Double].isNaN shouldBe true
   }
 
   test("should round-trip rows with NULLs") {

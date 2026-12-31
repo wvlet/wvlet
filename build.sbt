@@ -200,6 +200,16 @@ lazy val projectJVM    = project.settings(noPublish).aggregate(jvmProjects*)
 lazy val projectJS     = project.settings(noPublish).aggregate(jsProjects*)
 lazy val projectNative = project.settings(noPublish).aggregate(nativeProjects*)
 
+// The shards of the "Scala Native" job in test.yml. Without the engine: daily-tests.yml runs its
+// tests, and here its test program would be linked to run none
+lazy val nativeCliProjects: Seq[ProjectReference] = Seq(lang.native, cliCore.native, wvc)
+lazy val nativeOtherProjects                      = nativeProjects.diff(
+  nativeCliProjects :+ (engine.native: ProjectReference)
+)
+
+lazy val projectNativeCli    = project.settings(noPublish).aggregate(nativeCliProjects*)
+lazy val projectNativeOthers = project.settings(noPublish).aggregate(nativeOtherProjects*)
+
 // The library modules published to repo.wvlet.org on every v* tag (JVM only). The Release workflow
 // runs `projectPublish/publishSigned`, so only the modules listed here are ever published.
 lazy val publishedProjects: Seq[ProjectReference] = Seq(
@@ -514,59 +524,6 @@ lazy val wvcLib = project
   )
   .dependsOn(wvc)
 
-lazy val wvcLibStatic = project
-  .in(file("wvc-lib"))
-  .enablePlugins(ScalaNativePlugin)
-  .settings(
-    buildSettings,
-    skipPublish,
-    name   := "wvc-lib",
-    target := Def.uncached(target.value / "static"),
-    nativeConfig ~= { c =>
-      c.withBuildTarget(BuildTarget.libraryStatic).withBaseName("wvlet")
-    }
-  )
-  .dependsOn(wvc)
-
-/**
-  * @param name
-  * @param llvmTriple
-  *   https://clang.llvm.org/docs/CrossCompilation.html
-  * @return
-  */
-def nativeCrossProject(
-    name: String,
-    llvmTriple: String,
-    compileOptions: Seq[String] = Seq.empty,
-    linkerOptions: Seq[String] = Seq.empty
-) =
-  val id = s"wvc-${name}"
-  Project(id = id, file(s"wvlet-native-cli"))
-    .enablePlugins(ScalaNativePlugin)
-    .settings(noPublish)
-    .settings(
-      target := Def.uncached((ThisBuild / baseDirectory).value / id / "target"),
-      nativeConfig ~= { c =>
-        c.withTargetTriple(llvmTriple)
-          .withCompileOptions(c.compileOptions ++ compileOptions)
-          .withLinkingOptions(c.linkingOptions ++ linkerOptions)
-          .withBuildTarget(BuildTarget.libraryDynamic)
-      }
-    )
-    .dependsOn(wvcLib)
-
-// Cross compile for different platforms
-// Native libraries (include headers in C) will be necessary for nativeLink,
-// So we may need to use https://github.com/dockcross/dockcross to cross build native libraries
-// DEBUG: temporarily commented out for sbt 2 migration
-// lazy val nativeCliMacArm = nativeCrossProject(...)
-// lazy val nativeCliLinuxIntel = ...
-// lazy val nativeCliLinuxArm = ...
-// lazy val nativeCliWindowsArm = ...
-// lazy val nativeCliWindowsIntel = ...
-
-val packQuick = taskKey[Unit]("Run pack task quickly for faster development")
-
 // The JVM CLI (wvlet-cli-<version>.tar.gz): runs on the wvlet engine, Trino, and the other built-in
 // connectors. The DuckDB and Snowflake drivers are opt-in and used only by tests here, e.g.,
 // DuckDB as the conformance oracle. See design/connectors.md
@@ -591,21 +548,18 @@ lazy val cli = project
     // through a dedicated task key.
     packUiAssets := {
       // Install pnpm dependencies
-      scala
-        .sys
-        .process
-        .Process(List("pnpm", "install", "--silent"), (ThisBuild / baseDirectory).value)
-        .!
+      val root                      = (ThisBuild / baseDirectory).value
+      def pnpm(args: String*): Unit =
+        val command  = "pnpm" +: args
+        val exitCode = scala.sys.process.Process(command, root).!
+        if exitCode != 0 then
+          sys.error(s"${command.mkString(" ")} failed with exit code ${exitCode}")
+      pnpm("install", "--silent")
       // Trigger compilation from Scala.js to JS
       val _ = (uiMain / Compile / fullLinkJS).value
       // Package the web assets using Vite.js
-      scala
-        .sys
-        .process
-        .Process(List("pnpm", "run", "--silent", "build-ui"), (ThisBuild / baseDirectory).value)
-        .!
+      pnpm("run", "--silent", "build-ui")
     },
-    // Non-UI pack for faster development iteration
     // The GPU accelerator plugin (plugins/gpu, outside lib/): `wvlet install gpu` adds the cudf jar.
     // Compiling it needs cudf's classes, so the package has it only when CUDF_JAR names a cudf jar
     // (.github/scripts/cudf-classes.sh makes one without the native libraries)
@@ -623,8 +577,7 @@ lazy val cli = project
           }
           .value
       ),
-    packQuick := Def.uncached(pack.value),
-    pack      :=
+    pack :=
       Def.uncached {
         val dir     = pack.dependsOn(packUiAssets).value
         val plugins = dir / "plugins" / "gpu"

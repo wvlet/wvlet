@@ -14,12 +14,14 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.engine.catalog.lstore.LogWorkspaces.Upload
+import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.ListOptions
 import wvlet.uni.test.UniTest
 
 import java.nio.charset.StandardCharsets
+import scala.collection.mutable.ArrayBuffer
 
 class WorkspacePackTest extends UniTest:
   private val base = s"target/workspace-pack/${System.nanoTime()}"
@@ -188,20 +190,42 @@ class WorkspacePackTest extends UniTest:
   }
 
   test("should read an empty packed file and a few files of a large pack") {
-    val root = database()
-    val w    = writer(root)
+    val root                    = database()
+    val w                       = writer(root)
+    def content(i: Int): String = f"${i}%03d" * 400
     w.putFiles(
       "docs",
-      Seq(upload("empty.txt", "")) ++ (0 until 200).map(i => upload(f"f${i}%03d.txt", "x" * 1000))
+      Seq(upload("empty.txt", "")) ++ (0 until 200).map(i => upload(f"f${i}%03d.txt", content(i)))
     )
     headEntries(root)("empty.txt").offset.isDefined shouldBe true
     headText(root, "empty.txt") shouldBe ""
+    val es      = headEntries(root)
+    val pack    = es("f000.txt").objectPath
+    val storage = RecordingStorage()
+    storage.put(pack, w.catalog.database.read(pack).get)
+    def lengths(files: Int*): Seq[Long] =
+      storage.lengths.clear()
+      val entries = files.map(i => i -> es(f"f${i}%03d.txt"))
+      val found   = LogWorkspaces.readEntries(storage, entries.map(_._2))
+      entries.foreach((i, e) => String(found(e), StandardCharsets.UTF_8) shouldBe content(i))
+      storage.lengths.toSeq
     // Two files far apart in one pack are read as two ranges, not the whole pack
-    val es    = headEntries(root)
-    val picks = Seq(es("f000.txt"), es("f199.txt"))
-    LogWorkspaces.readEntries(w.catalog.database, picks).values.map(_.length).toSeq shouldBe
-      Seq(1000, 1000)
+    lengths(0, 199) shouldBe Seq(1200L, 1200L)
+    lengths(0, 1) shouldBe Seq(2400L)
   }
+
+  // Keeps the length of each read
+  private class RecordingStorage extends MemoryLogStorage:
+    val lengths = ArrayBuffer.empty[Long]
+
+    override def read(path: String): Option[Array[Byte]] =
+      val found = super.read(path)
+      found.foreach(b => lengths += b.length.toLong)
+      found
+
+    override def readRange(path: String, offset: Long, length: Long): Option[Array[Byte]] =
+      lengths += length
+      super.read(path).map(_.slice(offset.toInt, (offset + length).toInt))
 
   test("should leave large files out of a lazy clone until they are fetched or read") {
     val root = database()

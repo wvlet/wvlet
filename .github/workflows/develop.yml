@@ -45,14 +45,30 @@ jobs:
               - '**.scala'
               - '**.sbt'
               - SCALA_VERSION
+            docs:
+              - '.github/workflows/develop.yml'
+              - 'README.md'
+              - 'website/docs/**'
+              - 'website/scripts/**'
             scripts:
               - '.github/workflows/develop.yml'
               - 'scripts/**'
+              - 'project/release.rb'
       - name: Test the scripts
         if: ${{ steps.filter.outputs.scripts == 'true' }}
         run: |
+          python3 -m unittest discover scripts/test
           python3 -m unittest discover scripts/monitor/test
           python3 -m unittest discover scripts/flaky/test
+      - uses: actions/setup-node@v7
+        if: ${{ steps.filter.outputs.docs == 'true' }}
+        with:
+          node-version: 24
+      - name: Check the format of the marks of unreleased features
+        if: ${{ steps.filter.outputs.docs == 'true' }}
+        run: |
+          node --test website/scripts/*.test.mjs
+          node website/scripts/unreleased-marks.mjs --format
       - uses: actions/setup-java@v6
         if: ${{ steps.filter.outputs.src == 'true' }}
         with:

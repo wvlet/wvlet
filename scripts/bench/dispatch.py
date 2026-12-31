@@ -197,14 +197,32 @@ def queries(data):
             yield f"{data}/{q}", f"p{i}", path
 
 
+# The data sets whose tables an engine has, with statistics, by the file that lists them
+def made(path):
+    return json.load(open(path)) if os.path.exists(path) else []
+
+
+TRINO_MADE, HIVE_MADE = f"{D}/trino/made.json", f"{D}/hive/work/made.json"
+
+
 def setup():
     for d in o.data:
         data, folder = d.split("=")
-        for f in os.listdir(folder):
+        files = os.listdir(folder)
+        other(f"test -d {folder}")
+        # Files of an earlier setup would be read too. They are hard links to those in `folder`.
+        # Trino's tables of them go too, as their columns may be others
+        both(f"rm -rf {D}/tables/{data} {D}/trino-root/metastore/{schema(data)}")
+        if os.path.exists(f"{D}/columns-{data}.json"):
+            os.remove(f"{D}/columns-{data}.json")
+        for path in (TRINO_MADE, HIVE_MADE):
+            if data in made(path):
+                write(path, json.dumps([x for x in made(path) if x != data]))
+        for f in files:
             t = f.removesuffix(".parquet")
             if not t.startswith("_") and (f != t or os.path.isdir(f"{folder}/{f}")):
-                files = f"{folder}/{f}" if f != t else f"{folder}/{f}/*.parquet"
-                both(f"mkdir -p {D}/tables/{data}/{t} && ln -f {files} {D}/tables/{data}/{t}/")
+                from_ = f"{folder}/{f}" if f != t else f"{folder}/{f}/*.parquet"
+                both(f"mkdir -p {D}/tables/{data}/{t} && ln -f {from_} {D}/tables/{data}/{t}/")
     profiles = []
     for data in sorted(os.listdir(f"{D}/tables")):
         s = schema(data)
@@ -275,14 +293,15 @@ def start_trino(datas):
     other(trino_launcher(1, "start"))
     wait("two Trino nodes", 180, lambda: trino_rows("select count(*) from system.runtime.nodes where state = 'active'") == [[2]])
     for data in datas:
+        if data in made(TRINO_MADE):
+            continue
         s = schema(data)
         trino_rows(f"create schema if not exists hive.{s} with (location = 'local:///warehouse/{s}')")
         for t, cs in columns(data).items():
-            made = trino_rows(f"show tables from hive.{s} like '{t}'")
-            if not made:
-                trino_rows(f"create table hive.{s}.{t} ({', '.join(c + ' ' + sql_type(ty, 'varchar') for c, ty in cs)}) "
-                           f"with (format = 'PARQUET', external_location = 'local:///tables/{data}/{t}')")
-                trino_rows(f"analyze hive.{s}.{t}")
+            trino_rows(f"create table if not exists hive.{s}.{t} ({', '.join(c + ' ' + sql_type(ty, 'varchar') for c, ty in cs)}) "
+                       f"with (format = 'PARQUET', external_location = 'local:///tables/{data}/{t}')")
+            trino_rows(f"analyze hive.{s}.{t}")
+        write(TRINO_MADE, json.dumps([*made(TRINO_MADE), data]))
 
 
 def trino_rows(sql):
@@ -444,17 +463,15 @@ def start_hive(datas):
     except SystemExit:
         print(last[0][1][-3000:], file=sys.stderr)
         raise
-    made = f"{D}/hive/work/made.json"
-    done = json.load(open(made)) if os.path.exists(made) else []
     for data in datas:
-        if data not in done:
+        if data not in made(HIVE_MADE):
             s = schema(data)
             beeline(f"create database if not exists {s};")
             for t, cs in columns(data).items():
                 beeline(f"drop table if exists {s}.{t}; create external table {s}.{t} "
                         f"({', '.join(f'`{c}` ' + sql_type(ty, 'string') for c, ty in cs)}) stored as parquet location 'file://{D}/tables/{data}/{t}';"
                         f"analyze table {s}.{t} compute statistics; analyze table {s}.{t} compute statistics for columns;")
-            write(made, json.dumps(done := [*done, data]))
+            write(HIVE_MADE, json.dumps([*made(HIVE_MADE), data]))
 
 
 def stop_hive():
@@ -484,12 +501,48 @@ def stop():
     stop_hive()
 
 
+def lost_a_host(engine):
+    """Whether a process of the engine ended. Its own list of nodes shows that only minutes later"""
+    if engine == "trino":
+        checks = [trino_launcher(i, "status") + " > /dev/null 2>&1" for i in (0, 1)]
+    elif engine == "hive":
+        checks = [" && ".join(f"docker top dispatch-{c} > /dev/null 2>&1" for c in cs)
+                  for cs in (("nn", "rm", "hs2", "dn", "nm"), ("dn", "nm"))]
+    elif engine in ("cluster", "auto"):
+        checks = [f"grep -qa ClusterWorkerMain /proc/$(cat {D}/worker/pid)/cmdline 2>/dev/null"] * 2
+    else:
+        return False
+    if sh(checks[0], check=False).returncode != 0:
+        return True
+    for _ in range(5):
+        code = other(checks[1], check=False).returncode
+        if code != 255:
+            return code != 0
+        time.sleep(10)
+    print(f"ssh doesn't reach {o.ssh}, so check there that {engine} ran until the end", file=sys.stderr)
+    return False
+
+
+def set_aside(engine, runs, before):
+    """Moves the runs since `before` out of the results: some of them had one host only"""
+    if os.path.exists(runs) and os.path.getsize(runs) > before:
+        with open(runs, "r+b") as f, open(f"{runs}.lost-host", "ab") as lost:
+            f.seek(before)
+            lost.write(f.read())
+            f.truncate(before)
+        learned = ". The server also learned from them: go on with another --out" if engine == "auto" else ""
+        print(f"{engine} ended on a host during the run, so its results are in {runs}.lost-host{learned}", file=sys.stderr)
+
+
 def run(engine, wanted):
     datas = sorted({w.split("/")[0] for w in wanted}, key=lambda d: (int(d.split("-")[1]), d))
     lines = []
     for data in datas:
         only = {w.split("/")[1] for w in wanted if w.startswith(f"{data}/")}
         qs = [x for x in queries(data) if not only or x[0].split("/")[1] in only]
+        unknown = only - {x[0].split("/")[1] for x in qs}
+        if not o.list and (unknown or not qs):
+            sys.exit(f"{data} has no query {', '.join(sorted(unknown)) or 'to run'} with --parameters {o.parameters}")
         profile = f"{engine if engine in ('trino', 'hive') else 'wvlet'}-{data}"
         # Round 0 warms up the engine and the page cache, and isn't replayed. Hive starts processes
         # for each query, so it needs only one
@@ -497,6 +550,8 @@ def run(engine, wanted):
         lines += [f"{t}\t{ps}\t{engine}\t{r}\t{profile}\t{f}" for r in range(1 if o.no_warm_up else 0, o.rounds + 1) for t, ps, f in (qs if r else warm)]
     listed = f"{D}/list-{engine}.tsv"
     os.makedirs(f"{D}/work", exist_ok=True)
+    runs, code = f"{D}/{o.out}", 1
+    before = os.path.getsize(runs) if os.path.exists(runs) else 0
     write(listed, open(o.list).read() if o.list else "\n".join(lines) + "\n")
     try:
         if engine == "trino":
@@ -509,16 +564,22 @@ def run(engine, wanted):
             sys.exit(f"No engine {engine}")
         env = {**os.environ, "JAVA_HOME": o.jdk, "WVLET_HOME": f"{D}/home/.wvlet", "WVLET_CLUSTER_TOKEN": TOKEN, "BENCH_CLUSTER_HOST": MASTER}
         out = open(f"{D}/server-{engine}.log", "a")
-        r = subprocess.run([JAVA, f"-Xmx{o.server_memory or (o.memory if engine in ('local', 'auto') else 16)}g", *o.server_java.split(), f"-Duser.home={D}/home",
+        code = subprocess.run([JAVA, f"-Xmx{o.server_memory or (o.memory if engine in ('local', 'auto') else 16)}g", *o.server_java.split(), f"-Duser.home={D}/home",
                             # The copies of a file on two hosts may have other times
                             "-Dwvlet.engine.optimizer.disabled=distributed_local_versions", "-cp",
-                            f"{CP}:{os.path.abspath(o.bench_jar)}", "wvlet.lang.server.DispatchBench", D, listed, f"{D}/{o.out}", str(o.limit),
+                            f"{CP}:{os.path.abspath(o.bench_jar)}", "wvlet.lang.server.DispatchBench", D, listed, runs, str(o.limit),
                             str(CLUSTER if engine in ("local", "cluster", "auto") else 0), str(2 if engine in ("cluster", "auto") else 0)],
-                           env=env, cwd=f"{D}/work", stderr=out, stdin=subprocess.DEVNULL)
-        return r.returncode
+                           env=env, cwd=f"{D}/work", stderr=out, stdin=subprocess.DEVNULL).returncode
     finally:
+        # Also after a time limit, which a lost host often leads to
         if engine != "local":
-            stop()
+            try:
+                if lost_a_host(engine):
+                    code = code or 1
+                    set_aside(engine, runs, before)
+            finally:
+                stop()
+    return code
 
 
 # A time limit stops the client too, which would go on and record failures of an engine that is gone
@@ -527,5 +588,7 @@ if o.command == "setup":
     setup()
 elif o.command == "stop":
     stop()
+elif len(o.args) != 2:
+    p.error("run needs an engine and a list")
 else:
     sys.exit(run(o.args[0], o.args[1].split(",")))

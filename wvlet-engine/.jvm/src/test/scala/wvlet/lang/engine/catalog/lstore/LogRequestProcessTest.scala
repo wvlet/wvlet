@@ -20,6 +20,7 @@ import wvlet.uni.util.ULID
 
 import java.io.File
 import java.net.URLClassLoader
+import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 
@@ -115,7 +116,8 @@ class LogRequestProcessTest extends UniTest:
     val root = newRoot()
     LogWarehouse(root).replace("t", schema, rows(0))
     val requests = (1 to 20).map(_ => ULID.newULIDString)
-    val procs    = (0 until 3).map { _ =>
+    val logs     = (0 until 3).map(i => Path.of(s"${root}-process-${i}.log"))
+    val procs    = logs.map { log =>
       ProcessBuilder(
         (
           Seq(
@@ -128,15 +130,21 @@ class LogRequestProcessTest extends UniTest:
             root
           ) ++ requests
         )*
-      ).redirectErrorStream(true).start()
+      ).redirectErrorStream(true).redirectOutput(log.toFile).start()
     }
-    val outputs = procs.map { p =>
-      val out = String(p.getInputStream.readAllBytes())
-      p.waitFor(120, TimeUnit.SECONDS) shouldBe true
-      if p.exitValue() != 0 then
-        fail(s"An attempt failed:\n${out}")
-      out.linesIterator.filter(_.startsWith("version ")).toSeq
-    }
+    val outputs =
+      try procs
+          .zip(logs)
+          .map { (p, log) =>
+            val ended = p.waitFor(120, TimeUnit.SECONDS)
+            val out   = Files.readString(log)
+            if !ended then
+              fail(s"An attempt didn't end:\n${out}")
+            if p.exitValue() != 0 then
+              fail(s"An attempt failed:\n${out}")
+            out.linesIterator.filter(_.startsWith("version ")).toSeq
+          }
+      finally procs.foreach(_.destroyForcibly())
     outputs.head.size shouldBe requests.size
     // Every process learned the same version of each request
     outputs.distinct.size shouldBe 1

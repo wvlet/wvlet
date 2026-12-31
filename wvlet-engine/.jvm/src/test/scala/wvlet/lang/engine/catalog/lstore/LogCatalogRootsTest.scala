@@ -28,6 +28,7 @@ import wvlet.uni.test.UniTest
 
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import scala.util.Try
 
 /**
   * Writes through the engine compact an L-Store catalog once its inline rows pass the warehouse's
@@ -164,25 +165,34 @@ class LogCatalogRootsTest extends UniTest:
       building.countDown()
       go.await(30, TimeUnit.SECONDS)
     }
-    val first = Thread { () =>
-      w.compactIfDue()
-      ()
-    }
-    first.start()
+    // A thread that compacts `on`, and its result once it ended
+    class Compaction(on: => LogWarehouse):
+      @volatile
+      private var result: Option[Try[Option[CatalogRoot]]] = None
+
+      val thread = Thread(() => result = Some(Try(on.compactIfDue())))
+      thread.setDaemon(true)
+      thread.start()
+
+      def finish(): Option[CatalogRoot] =
+        thread.join(30000)
+        result.getOrElse(fail(s"The compaction is still ${thread.getState}")).get
+
+    val first = Compaction(w)
     building.await(30, TimeUnit.SECONDS) shouldBe true
     add(11)
-    val second = Thread { () =>
-      w.sibling().compactIfDue()
-      ()
-    }
-    second.start()
+    val second   = Compaction(w.sibling())
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
     // Blocked on the first one's lock, so it decided before that root was there
-    while second.getState != Thread.State.BLOCKED do
-      Thread.sleep(1)
-    go.countDown()
-    first.join()
-    second.join()
+    try
+      while second.thread.getState != Thread.State.BLOCKED do
+        if second.thread.getState == Thread.State.TERMINATED || System.nanoTime() > deadline then
+          fail(s"The second compaction is ${second.thread.getState}, not blocked")
+        Thread.sleep(1)
+    finally go.countDown()
+    val roots = Seq(first.finish(), second.finish()).flatten
     LogRootCodec.seqs(inner).size shouldBe 1
+    roots.map(_.seq).distinct shouldBe LogRootCodec.seqs(inner)
   }
 
   test("count only a branch's own commits, so that a short-lived branch writes no root") {

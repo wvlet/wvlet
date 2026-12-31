@@ -8,7 +8,12 @@ Wvlet uses semi-calendar versioning: `YYYY.(milestone month).(patch)`, e.g. `202
 
 ## Unified release cycle
 
-Pushing a tag `vX.Y.Z` publishes all artifacts, including the npm packages and the VS Code extension, at the tag's version; no commit bumps a version. For the extension:
+Pushing a tag `vX.Y.Z` publishes all artifacts, including the npm packages and the VS Code extension, at the tag's version; no commit bumps a version.
+
+- When a job fails, use "Re-run failed jobs". Don't dispatch the workflow again on the tag: that builds the archives again, and the Homebrew formula has the checksums of the first ones.
+- sbt takes the version from the tag only in a checkout without changes. Link before anything edits a tracked file, such as `pnpm version`; `npm-publish.yml` checks the version in the bundle of `@wvlet/cli`.
+
+For the extension:
 
 - `vscode-wvlet/scripts/release-version.mjs` sets `package.json`'s version from the tag before packaging, in the CI checkout only. The committed version is not bumped per release and only names local builds.
 - A suffixed tag (e.g. `v2026.4.0-rc1`) publishes the extension as a Marketplace pre-release; plain tags publish stable. The Marketplace takes only `X.Y.Z`, so the pre-release takes the base number, and a later stable tag of the same number is skipped as already published; cut the stable release as the next patch.
@@ -36,7 +41,7 @@ The site shows the docs of `main`, which is ahead of the newest release. A mark 
 - It is plain text and not a component, so it also stays in `llms.txt` and the `.md` copies of the pages.
 - **After each stable release**, run `node website/scripts/unreleased-marks.mjs --fix` on `main` and open a PR to `main`. It removes the marks that the released page has in the same place, and lists the others: remove those by hand if the release has the feature, or else name the new release in them.
 - `unreleased-marks.yml` runs the check on every `v*` tag and fails when a stable release made marks old, so a red run is expected after a release with new features. It is a workflow of its own: no job of the release waits for it, and `promote-main.yml` doesn't look at it.
-- `test-doc.yml` runs the script's tests and checks only the format of the marks, so an old mark never fails a PR.
+- "Develop check" and `test-doc.yml` run the script's tests and check only the format of the marks, so an old mark never fails a PR.
 
 ## JVM CLI packages
 
@@ -98,7 +103,7 @@ Every `v*` tag publishes the JVM library modules to the wvlet Maven repository, 
 - Coordinates are `org.wvlet.lang:<module>_3:<version>`, inside the verified `org.wvlet` namespace so a version can later be copied to Maven Central unchanged. Modules: `wvlet-api`, `wvlet-lstore`, `wvlet-lang`, `wvlet-engine`, `wvlet-oltp`, `wvlet-client`, `wvlet-runner`, `wvlet-connector`, `wvlet-jdbc`. Releases up to v2026.12.0 also published `wvlet-connector-duckdb` and `wvlet-connector-snowflake`, now folded into `wvlet-connector`.
 - Only the `projectPublish` aggregate in `build.sbt` is published. A new library module joins that list together with every module it depends on in compile scope; apps get `skipPublish`, build-only and test-only projects `noPublish`. A published POM must never depend in compile scope on an unpublished module.
 - A version already in the bucket is never overwritten (`maven_repo.py check`); artifacts go up before `maven-metadata.xml`. To redo a broken release, delete its version directories from the bucket first.
-- Before changing publish settings or the module list, run the Release workflow by hand with `dry_run` (the default) and check the attached `sona-staging` artifact: module list, POM dependencies, signatures. A dispatch with `dry_run` off is refused unless the ref is a `v*` tag. Re-dispatching an already published tag with `dry_run` off re-runs the CLI release, and its publish job fails on the no-overwrite check, as intended.
+- Before changing publish settings or the module list, run the Release workflow by hand with `dry_run` (the default) and check the attached `sona-staging` artifact: module list, POM dependencies, signatures. A dispatch with `dry_run` off is refused unless the ref is a `v*` tag. Its publish job fails for a version that is already in the bucket, as intended, but the CLI release runs again: see [above](#unified-release-cycle) why not to do that.
 - Secrets: `PGP_SECRET` and `PGP_PASSPHRASE` (the dry run needs only these), `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_ACCOUNT_ID`; the same as uni's.
 - `.github/scripts/maven_repo.py` and `central-release.sh` are copies of uni's; change both together.
 - Maven Central gets hand-picked versions, because it limits how much an organization publishes each month. Run the Release workflow on `main` with `central_version` to copy one from repo.wvlet.org. Copy the uni version it uses first, with uni's `central_version`; the job refuses a version whose uni dependency is not on Central.

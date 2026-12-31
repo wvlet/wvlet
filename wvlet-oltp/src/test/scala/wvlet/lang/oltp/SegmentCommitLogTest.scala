@@ -13,6 +13,8 @@
  */
 package wvlet.lang.oltp
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.uni.test.UniTest
 
 import wvlet.uni.io.FileSystem
@@ -125,9 +127,8 @@ class SegmentCommitLogTest extends UniTest:
     FileSystem.appendBytes(first, new Array[Byte](100))
     SegmentCommitLog(dir).readFrom(1).map(_.version).toList shouldBe (1L to 6L).toList
     FileSystem.appendBytes(first, Array[Byte](1))
-    intercept[wvlet.lang.api.WvletLangException] {
-      SegmentCommitLog(dir)
-    }
+    intercept[WvletLangException](SegmentCommitLog(dir)).statusCode shouldBe
+      StatusCode.CORRUPTED_LOG_RECORD
   }
 
   test("should refuse to open a log whose earlier segment is damaged") {
@@ -141,9 +142,8 @@ class SegmentCommitLogTest extends UniTest:
     // A byte in the first record's body
     bytes(20) = (bytes(20) ^ 1).toByte
     FileSystem.writeBytes(seg, bytes)
-    intercept[wvlet.lang.api.WvletLangException] {
-      SegmentCommitLog(dir)
-    }
+    intercept[WvletLangException](SegmentCommitLog(dir)).statusCode shouldBe
+      StatusCode.CORRUPTED_LOG_RECORD
   }
 
   test("should refuse an append after close") {
@@ -151,10 +151,10 @@ class SegmentCommitLogTest extends UniTest:
     val log = SegmentCommitLog(dir)
     log.append(IndexedSeq(record(1)))
     log.close()
-    val e = intercept[wvlet.lang.api.WvletLangException] {
+    val e = intercept[WvletLangException] {
       log.append(IndexedSeq(record(2)))
     }
-    e.statusCode shouldBe wvlet.lang.api.StatusCode.UNEXPECTED_STATE
+    e.statusCode shouldBe StatusCode.UNEXPECTED_STATE
     e.getMessage shouldContain "closed"
     // The refused append wrote no segment
     log.segmentPaths.size shouldBe 1

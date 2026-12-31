@@ -19,6 +19,7 @@ jobs:
       # write permission is required for autolabeler
       pull-requests: write
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       # Use the dedicated autolabeler sub-action. The top-level
       # release-drafter/release-drafter@v7 action is the drafter (creates

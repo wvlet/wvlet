@@ -15,6 +15,7 @@ package wvlet.lang.oltp.mirror
 
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.Field
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.Schema
@@ -76,20 +77,40 @@ object MirrorFixture:
     val root = FileSystem.createTempDirectory(prefix, Some(base)).toString
     new LogWarehouse(root, LogWarehouse.openOrCreate(root))
 
+  /** Runs `body` on a new store and a warehouse without tables */
+  def withStore(name: String)(body: (OltpStore, LogWarehouse) => Unit): Unit =
+    val store = OltpStore.inMemory()
+    try body(store, newWarehouse(name))
+    finally store.close()
+
+  /** Runs `body` on a new subscriber, waits for its compactions and index builds, and closes it */
+  def subscribed[A](store: OltpStore, w: LogWarehouse, c: MirrorConfig)(
+      body: MirrorSubscriber => A
+  ): A =
+    val sub = MirrorSubscriber(store, w, c)
+    try
+      val r = body(sub)
+      sub.awaitCompaction()
+      r
+    finally
+      sub.close()
+
+  /** The rows of batches of two integer columns */
+  def longs(batches: Iterator[Batch]): Seq[(Long, Long)] =
+    batches
+      .flatMap(b =>
+        (0 until b.size).map(i =>
+          b.column(0).get(i).asInstanceOf[Long] -> b.column(1).get(i).asInstanceOf[Long]
+        )
+      )
+      .toList
+
   /** The rows of both tables, sorted */
   def rows(w: LogWarehouse): Seq[(Long, Long)] =
     w.refresh()
     Seq(even, odd)
       .filter(t => w.catalog.latest.tableNamed(t.name).isDefined)
-      .flatMap { t =>
-        w.table(t.name)
-          .scan(ScanSpec())
-          .flatMap(b =>
-            (0 until b.size).map(i =>
-              b.column(0).get(i).asInstanceOf[Long] -> b.column(1).get(i).asInstanceOf[Long]
-            )
-          )
-      }
+      .flatMap(t => longs(w.table(t.name).scan(ScanSpec())))
       .sorted
 
   /** The rows the store holds at `version`, sorted */

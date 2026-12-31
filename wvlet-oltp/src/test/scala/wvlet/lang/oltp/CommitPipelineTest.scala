@@ -83,6 +83,25 @@ class CommitPipelineTest extends UniTest:
     s.close()
   }
 
+  test("should append the commits that wait for an append together") {
+    val log = HeldLog()
+    val s   = store(log)
+    val a   = commitLater(s, "a")
+    eventually("a is not appended")(log.written == 1)
+    val waiting = Seq("b", "c", "d").map(commitLater(s, _))
+    eventually("the commits are not checked during the append")(s.checkedVersion == 4)
+    // The conflict is found only after the last commit was handed to the log
+    val conflict = commitLater(s, "b")
+    eventually("the conflict is not found")(s.stats.aborts == 1)
+    log.finishAppend()
+    a.get(20, TimeUnit.SECONDS) shouldBe Success(1L)
+    eventually("the commits are not appended together")(log.written == 4)
+    log.finishAppend()
+    waiting.map(_.get(20, TimeUnit.SECONDS)).toSet shouldBe Set(2L, 3L, 4L).map(Success(_))
+    conflict.get(20, TimeUnit.SECONDS).isFailure shouldBe true
+    s.close()
+  }
+
   test("should fail every unacknowledged commit when an append fails, and write no more") {
     val log    = HeldLog()
     val s      = store(log)
@@ -214,7 +233,13 @@ class CommitPipelineTest extends UniTest:
     val (a, b) = twoInFlight(s, log)
     val closer = Thread(() => s.close())
     closer.start()
+    def closeWaits(): Unit =
+      closer.join(200)
+      closer.isAlive shouldBe true
+    closeWaits()
     log.finishAppend()
+    eventually("b is not appended")(log.written == 2)
+    closeWaits()
     log.finishAppend()
     closer.join(20000)
     closer.isAlive shouldBe false

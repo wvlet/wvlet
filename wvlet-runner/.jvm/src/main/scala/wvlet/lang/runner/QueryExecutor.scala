@@ -21,6 +21,7 @@ import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.udf.UdfCalls
 import wvlet.lang.connector.codec.JDBCCodec
 import wvlet.lang.api.UrlRedaction
+import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
@@ -2445,7 +2446,7 @@ class QueryExecutor(
             c
       compiled
         .flatMap { (executionPlan, newContext) =>
-          sameStatement(plan, executionPlan).map(_ -> newContext)
+          sameStatement(plan, executionPlan).map(_ -> withBoundNames(newContext))
         }
         .getOrElse {
           debug(s"Running a statement compiled for ${context.dbType} on ${dbType}")
@@ -2454,6 +2455,51 @@ class QueryExecutor(
     end if
 
   end forDialect
+
+  private def isConstant(e: Expression): Boolean =
+    e match
+      case _: Literal =>
+        true
+      case a: ArrayConstructor =>
+        a.values.forall(isConstant)
+      case c: Cast =>
+        isConstant(c.child)
+      case _ =>
+        false
+
+  /**
+    * A context for one run of a statement that was compiled again, with the vals and for-loop
+    * variables bound in the running one. The next iteration of a loop has other values
+    */
+  private def withBoundNames(recompiled: Context)(using context: Context): Context =
+    val ctx                             = recompiled.newContext(recompiled.owner)
+    lazy val valDefs: Map[Span, ValDef] =
+      val defs = Map.newBuilder[Span, ValDef]
+      recompiled
+        .compilationUnit
+        .resolvedPlan
+        .traverse { case v: ValDef =>
+          defs += v.span -> v
+        }
+      defs.result()
+    context
+      .scope
+      .getAllEntries
+      .reverse
+      .foreach { e =>
+        e.symbol.symbolInfo match
+          case v: ValSymbolInfo =>
+            e.symbol.tree match
+              case d: ValDef if !isConstant(v.expr) && valDefs.contains(d.span) =>
+                ValEvaluator.rebind(valDefs(d.span), v)(using ctx)
+              case _ =>
+                // A constant may be a new value in the recompiled unit, such as that of ulid_string
+                ctx.scope.add(e.name, e.symbol)
+          case _ =>
+      }
+    ctx
+
+  end withBoundNames
 
   // Off while a save runs, also for the inputs it ships
   private var limitsRemoteRows = true

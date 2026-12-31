@@ -290,6 +290,16 @@ class WvletEngineFileWriteTest extends UniTest:
     Files.readString(Path.of(workDir, "out/empty.csv")) shouldBe "id,s\n1,\"\"\n2,\n"
   }
 
+  for ext <- Seq("csv", "tsv") do
+    test(s"read every row of a .${ext} file of one column back, nulls included") {
+      run(s"""from [['a'], [null], ['b'], [null]] as t(s)
+             |save to 'out/one.${ext}'""".stripMargin).getError.foreach(e => throw e)
+      run(s"""from 'out/one.${ext}'
+             |test _.rows should be [['a'], [null], ['b'], [null]]""".stripMargin)
+        .getError
+        .foreach(e => throw e)
+    }
+
   test("append rows to a JSON lines file under the file's column names") {
     run("""from [[1, 'a']] as t(id, name)
           |save to 'out/append.jsonl'

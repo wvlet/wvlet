@@ -13,8 +13,6 @@
  */
 package wvlet.lang.lstore.index
 
-import wvlet.lang.lstore.LogBatchCodec
-import wvlet.lang.lstore.LogFrame
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogValue
 import wvlet.lang.lstore.LogValue.*
@@ -87,9 +85,11 @@ object VectorSegment:
     else
       math.min(MaxChunkRows, MaxChunkBytes / dimension)
 
-  private val magic       = "WVVI".getBytes("US-ASCII")
-  private val TrailerSize = 8
-  private val TailBytes   = 1 << 12
+  private val footers = SegmentFooter(
+    "WVVI".getBytes("US-ASCII"),
+    "vector index",
+    tailBytes = 1 << 12
+  )
 
   /** An encoded chunk, whose place in its segment isn't known yet */
   class EncodedChunk private[index] (
@@ -104,8 +104,8 @@ object VectorSegment:
   ): Unit =
     storage.putStream(path) { out =>
       val infos  = IndexedSeq.newBuilder[VectorChunkInfo]
-      var offset = magic.length.toLong
-      out.write(magic)
+      var offset = footers.magic.length.toLong
+      out.write(footers.magic)
       chunks.foreach { c =>
         infos += c.info.copy(offset = offset)
         c.parts()
@@ -120,39 +120,29 @@ object VectorSegment:
   private[index] def footer(
       settings: VectorIndexSettings,
       chunks: IndexedSeq[VectorChunkInfo]
-  ): Array[Byte] =
-    val body =
-      LogFrame.encode(magic) { p =>
-        LogBatchCodec.packValue(
-          p,
-          ArrayValue(
-            Seq(
-              LongValue(FormatVersion),
-              StringValue(settings.metric.name),
-              LongValue(settings.columnId),
-              ArrayValue(
-                chunks.map(c =>
-                  ArrayValue(
-                    Seq(
-                      LongValue(c.offset),
-                      LongValue(c.headBytes),
-                      LongValue(Integer.toUnsignedLong(c.headChecksum)),
-                      LongValue(c.rows),
-                      LongValue(c.dimension),
-                      LongValue(c.clusters)
-                    )
-                  )
-                )
+  ): Array[Byte] = footers.encode(
+    ArrayValue(
+      Seq(
+        LongValue(FormatVersion),
+        StringValue(settings.metric.name),
+        LongValue(settings.columnId),
+        ArrayValue(
+          chunks.map(c =>
+            ArrayValue(
+              Seq(
+                LongValue(c.offset),
+                LongValue(c.headBytes),
+                LongValue(Integer.toUnsignedLong(c.headChecksum)),
+                LongValue(c.rows),
+                LongValue(c.dimension),
+                LongValue(c.clusters)
               )
             )
           )
         )
-      }
-    val out = ByteSink(body.length + TrailerSize)
-    out.append(body, 0, body.length)
-    out.fixed(body.length, 4)
-    out.append(magic, 0, magic.length)
-    Arrays.copyOf(out.bytes, out.size)
+      )
+    )
+  )
 
   end footer
 
@@ -171,36 +161,21 @@ object VectorSegment:
   }
 
   /** The segment at `path`, with the settings that it says it has */
-  def read(storage: LogStorage, path: String): Option[VectorSegment] =
-    for
-      size <- storage.info(path).map(_.size)
-      tail <- storage.readRange(path, math.max(0, size - TailBytes), math.min(size, TailBytes))
-    yield
-      if size < magic.length + TrailerSize || tail.length != math.min(size, TailBytes) then
-        throw corrupted(s"${path} is too short")
-      val length = ByteReader(tail, tail.length - TrailerSize).fixed(4)
-      if !Arrays.equals(tail.takeRight(magic.length), magic) || length <= 0 ||
-        length > size - TrailerSize
-      then
-        throw corrupted(s"${path} has no footer")
-      val body =
-        if length + TrailerSize <= tail.length then
-          Arrays.copyOfRange(tail, tail.length - TrailerSize - length, tail.length - TrailerSize)
-        else
-          storage
-            .readRange(path, size - TrailerSize - length, length)
-            .getOrElse(throw corrupted(s"${path} is gone"))
-      val (settings, chunks) = decode(path, body)
+  def read(storage: LogStorage, path: String): Option[VectorSegment] = footers
+    .read(storage, path)
+    .map { (size, footer) =>
+      val (settings, chunks) = decode(path, footer)
       if chunks.exists(c =>
           c.offset < 0 || c.offset > size - c.headBytes || c.clusters > c.headBytes / 8
         )
       then
         throw corrupted(s"${path} has a chunk outside of its file")
       VectorSegment(storage, path, settings, chunks)
+    }
 
   private def decode(
       path: String,
-      footer: Array[Byte]
+      footer: LogValue
   ): (VectorIndexSettings, IndexedSeq[VectorChunkInfo]) =
     def malformed        = corrupted(s"${path} has a malformed footer")
     def int(v: LogValue) =
@@ -209,7 +184,7 @@ object VectorSegment:
           n.toInt
         case _ =>
           throw malformed
-    LogFrame.decode(magic, "vector index", footer)(LogBatchCodec.unpackValue) match
+    footer match
       case ArrayValue(
             Seq(LongValue(FormatVersion), StringValue(name), columnId, ArrayValue(chunks))
           ) =>

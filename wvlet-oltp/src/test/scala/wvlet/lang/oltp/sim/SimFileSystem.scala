@@ -44,7 +44,9 @@ class SimCrash(msg: String) extends RuntimeException(msg)
   * written with `sync`, and a directory's entries (names of files and folders, creates, renames,
   * deletes) when the directory is synced. [[crash]] keeps the durable state, plus, at random, some
   * of what was not synced: a torn prefix of unsynced appends, any subset of the pages that unsynced
-  * writes inside the file changed, and unsynced entry changes, each on its own.
+  * writes inside the file changed, and unsynced entry changes, each on its own. A rename never
+  * leaves a file under both names, but one to a new name may lose the file, which is harsher than a
+  * disk whose renames are atomic; one over a synced name leaves the old file or the new one.
   *
   * While [[armed]], each change may crash the caller with [[SimCrash]]: before it, after it, or in
   * the middle of a write, which then lands as unsynced bytes. Only the calls the OLTP log tier uses

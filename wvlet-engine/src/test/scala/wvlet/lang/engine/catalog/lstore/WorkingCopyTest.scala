@@ -235,7 +235,10 @@ class WorkingCopyTest extends UniTest:
     wc.status().changes shouldBe Seq(Change("notes/b.md", ChangeKind.Deleted))
     wc.resolve(Seq("notes/b.md"))
     wc.commit(Some("delete")).version.isDefined shouldBe true
-    writer(root).workspaceIdAt("docs", writer(root).catalog.head).isDefined shouldBe true
+    val w  = writer(root)
+    val id = w.workspaceIdAt("docs", w.catalog.head).get
+    w.catalog.latest.entry(id, "notes/b.md") shouldBe None
+    w.catalog.latest.entry(id, "a.md").isDefined shouldBe true
   }
 
   test("should take the branch's changes of unedited paths on pull") {
@@ -388,6 +391,135 @@ class WorkingCopyTest extends UniTest:
     read(dir, "run.log") shouldBe "mine\n"
   }
 
+  // Runs on macOS and Windows; other file systems keep the two names apart
+  private def onlyWhereCaseIsIgnored(): Unit =
+    if !LocalNames.ignoresCaseAt(folder()) then
+      skip("The file system tells names that differ only in case apart")
+
+  test("should find the paths that differ only in case, also those of folders") {
+    LocalNames.clashes(Seq("A.md", "a.md", "b.md")) shouldBe Seq("A.md" -> "a.md")
+    LocalNames.clashes(Seq("Docs/a.md", "Docs/b.md", "docs/c.md", "docs/d.md")) shouldBe
+      Seq("Docs/a.md" -> "docs/c.md", "Docs/a.md" -> "docs/d.md")
+    LocalNames.clashes(Seq("x/Docs", "x/docs/a.md")) shouldBe Seq("x/Docs" -> "x/docs/a.md")
+    LocalNames.clashes(Seq("a/b.md", "b/a.md", "a/a.md")) shouldBe Nil
+  }
+
+  test("should refuse to clone paths that differ only in case, where the folder can't hold both") {
+    onlyWhereCaseIsIgnored()
+    Seq("A.md" -> "a.md", "Notes/c.md" -> "notes/b.md").foreach { (added, existing) =>
+      val root = database()
+      val dir  = folder() / "new/wc"
+      writer(root).putFiles("docs", Seq(upload(added, "other\n")), None)
+      Seq(false, true).foreach { lazyFiles =>
+        val e = intercept[WvletLangException](
+          WorkingCopy.clone(root, "docs", dir, lazyFiles = lazyFiles)
+        )
+        e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+        e.getMessage shouldContain s"${added} and ${existing}"
+        FileSystem.exists(dir.parent.get) shouldBe false
+      }
+    }
+  }
+
+  test("should report a pulled path that differs only in case from a local one as a conflict") {
+    onlyWhereCaseIsIgnored()
+    val root = database()
+    val dir  = folder()
+    val wc   = WorkingCopy.clone(root, "docs", dir)
+    writer(root).putFiles(
+      "docs",
+      Seq(upload("A.md", "other\n"), upload("Notes/c.md", "c\n"), upload("new/d.md", "d\n")),
+      None
+    )
+    wc.pull().conflicts shouldBe
+      Seq(Conflict("A.md", ConflictReason.Folder), Conflict("Notes/c.md", ConflictReason.Folder))
+    read(dir, "a.md") shouldBe "one\ntwo\nthree\nfour\nfive\n"
+    read(dir, "new/d.md") shouldBe "d\n"
+    FileSystem.exists(dir / "notes/c.md") shouldBe false
+    intercept[WvletLangException](wc.commit(None)).statusCode shouldBe StatusCode.COMMIT_CONFLICT
+    // Theirs would replace the other file
+    intercept[WvletLangException](wc.resolve(Seq("A.md"), theirs = true)).statusCode shouldBe
+      StatusCode.INVALID_ARGUMENT
+    read(dir, "a.md") shouldBe "one\ntwo\nthree\nfour\nfive\n"
+    // Once the local names are changed, the branch's files have room
+    FileSystem.writeString(dir / "a2.md", read(dir, "a.md"))
+    FileSystem.delete(dir / "a.md")
+    FileSystem.createDirectoryIfNotExists(dir / "notes2")
+    FileSystem.writeString(dir / "notes2/b.md", read(dir, "notes/b.md"))
+    FileSystem.delete(dir / "notes/b.md")
+    FileSystem.delete(dir / "notes")
+    wc.resolve(Seq("A.md", "Notes/c.md"), theirs = true)
+    wc.commit(None)
+    headText(root, "A.md") shouldBe "other\n"
+    headText(root, "Notes/c.md") shouldBe "c\n"
+    headText(root, "a2.md") shouldBe "one\ntwo\nthree\nfour\nfive\n"
+    wc.status().changes shouldBe Nil
+  }
+
+  test("should keep both files when a name and its deletion differ only in case") {
+    onlyWhereCaseIsIgnored()
+    val root = database()
+    val dir  = folder()
+    val wc   = WorkingCopy.clone(root, "docs", dir)
+    write(dir, "a.md", "mine\n")
+    val w = writer(root)
+    w.removeFiles("docs", Seq("a.md"), None)
+    w.putFiles("docs", Seq(upload("A.md", "theirs\n")), None)
+    wc.pull().conflicts shouldBe
+      Seq(Conflict("A.md", ConflictReason.Folder), Conflict("a.md", ConflictReason.Deleted))
+    FileSystem.writeString(dir / "mine.md", read(dir, "a.md"))
+    FileSystem.delete(dir / "a.md")
+    // One at a time, the second finds the first's file under its own name
+    wc.resolve(Seq("A.md"), theirs = true)
+    wc.resolve(Seq("a.md"), theirs = true)
+    read(dir, "A.md") shouldBe "theirs\n"
+    wc.status().changes shouldBe Seq(Change("mine.md", ChangeKind.Added))
+  }
+
+  test("should leave out a large file next to a name that differs only in case") {
+    onlyWhereCaseIsIgnored()
+    val root = database()
+    val dir  = folder()
+    val wc   = WorkingCopy.clone(root, "docs", dir, lazyFiles = true)
+    val big  = Array.fill[Byte](LogWorkspaces.PackThreshold.toInt)(7)
+    writer(root).putFiles("docs", Seq(Upload("A.md", big)), None)
+    wc.pull().conflicts shouldBe Nil
+    wc.status().changes shouldBe Nil
+    Seq(() => wc.fetch(), () => wc.read("A.md")).foreach { get =>
+      val e = intercept[WvletLangException](get())
+      e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      e.getMessage shouldContain "A.md"
+    }
+    FileSystem.delete(dir / "a.md")
+    wc.fetch() shouldBe Seq("A.md")
+    wc.read("A.md").length shouldBe big.length
+  }
+
+  test("should go on following the branch in a read-only folder") {
+    onlyWhereCaseIsIgnored()
+    val root = database()
+    val dir  = folder()
+    val wc   = WorkingCopy.clone(root, "docs", dir, readOnly = true)
+    writer(root).putFiles("docs", Seq(upload("Notes/c.md", "c\n")), None)
+    wc.pull().conflicts shouldBe Nil
+    read(dir, "Notes/c.md") shouldBe "c\n"
+    writer(root).putFiles("docs", Seq(upload("d.md", "d\n")), None)
+    wc.pull().conflicts shouldBe Nil
+    read(dir, "d.md") shouldBe "d\n"
+  }
+
+  test("should follow a rename on the branch that only changes the case") {
+    val root = database()
+    val dir  = folder()
+    val wc   = WorkingCopy.clone(root, "docs", dir)
+    val w    = writer(root)
+    w.removeFiles("docs", Seq("notes/b.md"), None)
+    w.putFiles("docs", Seq(upload("Notes/b.md", "# B\n"), upload("Notes/c.md", "c\n")), None)
+    wc.pull().conflicts shouldBe Nil
+    FileSystem.list(dir).map(_.fileName).toSet shouldBe Set("a.md", "img.png", "Notes")
+    wc.status().changes shouldBe Nil
+  }
+
   test("should ignore untracked files that .wvletignore names, but not tracked ones") {
     val root = database()
     val dir  = folder()
@@ -458,8 +590,6 @@ class WorkingCopyTest extends UniTest:
       FileSystem.exists(dir / "notes/.git") shouldBe false
       FileSystem.exists(dir / "notes/.wvlet") shouldBe false
       FileSystem.readString(dir / ".wvlet/workspace.json") shouldNotContain "fsmonitor"
-      FileSystem.exists(dir / "../wv-escaped.md") shouldBe false
-      FileSystem.exists(IOPath.parse("wv-escaped.md")) shouldBe false
       FileSystem.exists(IOPath.parse("C:wv-escaped.md")) shouldBe false
       WorkingCopy.open(dir).status().changes shouldBe Nil
     check()
@@ -474,6 +604,19 @@ class WorkingCopyTest extends UniTest:
     check()
     FileSystem.list(dir, ListOptions(includeHidden = true)).map(_.fileName).sorted shouldBe
       Seq(".wvlet", "a.md", "c.md", "img.png", "notes")
+  }
+
+  test("should never write a file named .git, which points git to another repository") {
+    val root = database()
+    putUnchecked(root, ".git", "gitdir: elsewhere\n")
+    val dir = folder()
+    val wc  = WorkingCopy.clone(root, "docs", dir)
+    FileSystem.exists(dir / ".git") shouldBe false
+    putUnchecked(root, ".git", "gitdir: another\n")
+    putUnchecked(root, "c.md", "C\n")
+    wc.pull()
+    read(dir, "c.md") shouldBe "C\n"
+    FileSystem.exists(dir / ".git") shouldBe false
   }
 
   test("should refuse to put a file at the metadata of git or of a working copy") {

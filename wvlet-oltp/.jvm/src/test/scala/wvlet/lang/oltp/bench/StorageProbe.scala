@@ -53,7 +53,9 @@ object StorageProbe:
   private def seconds(from: Long): String = f"${(System.nanoTime() - from) / 1e9}%.2f"
 
   /**
-    * A counter of this process in /proc/self/io: bytes read from or written to the device, on Linux
+    * A counter of this process in /proc/self/io, on Linux: `read_bytes` from the device, or
+    * `write_bytes`, which counts more than reaches the device. For the bytes that do, compare
+    * `/proc/diskstats` before and after a run
     */
   private def deviceBytes(counter: String): Long =
     val f = IOPath.parse("/proc/self/io")

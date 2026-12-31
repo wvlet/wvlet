@@ -365,7 +365,7 @@ class WvletScriptRunner(
   ): LastOutput =
     def print: LastOutput =
       val str            = queryResult.toPrettyBox(maxColWidth = resultMaxColWidth)
-      val resultMaxWidth = str.split("\n").map(_.size).max
+      val resultMaxWidth = QueryResultFormat.widthOf(str)
       if !config.interactive || resultMaxWidth <= terminalWidth then
         // The result fits in the terminal width
         val output = queryResult.toPrettyBox(

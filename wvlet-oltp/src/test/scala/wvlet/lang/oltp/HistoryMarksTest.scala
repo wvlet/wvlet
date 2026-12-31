@@ -91,12 +91,22 @@ class HistoryMarksTest extends UniTest:
     val dir    = OltpTestDirs.newDir("marks-runs")
     val config = OltpConfig().withMemtableBytes(1).withMergeWidth(2)
     val marks  = (1 to 6).map { i =>
-      withStore(dir, config) { s =>
+      // One log segment per append, so that each flush drops the segments before the last
+      val s = OltpStore(
+        config,
+        SegmentCommitLog(dir / "log", segmentBytes = 1),
+        LsmStore.open(dir / "runs")
+      )
+      try
         put(s, s"k${i}")
         s.markAt(i).get
-      }
+      finally
+        s.close()
     }
     marks.distinct.size shouldBe 6
+    val log = SegmentCommitLog(dir / "log")
+    try (log.readFrom(1).next().version > 1) shouldBe true
+    finally log.close()
     withStore(dir, config) { s =>
       (1L to 6L).map(s.markAt(_).get) shouldBe marks
       all(s, 6) shouldBe (1 to 6).map(i => s"k${i}")
@@ -136,8 +146,7 @@ class HistoryMarksTest extends UniTest:
         val tx = store.begin()
         tx.put(Bytes(Array[Byte](0, 1)), Bytes("x"))
         tx.commit() shouldBe 2L
-        while replica.appliedVersion < 2 do
-          Thread.sleep(1)
+        replica.waitFor(2, 10000) shouldBe true
         Seq[TransactionSource](store, replica).foreach { s =>
           s.get(key, 2) shouldBe None
           s.scan(KeyRange(Bytes.empty, None), 2).size shouldBe 2

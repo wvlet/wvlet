@@ -95,6 +95,42 @@ class FileAccessControlTest extends UniTest:
     }
   }
 
+  test("should read back every grant that it writes, also on names with dots") {
+    withPolicyFile(policyText) { file =>
+      val ac     = FileAccessControl(file.toString)
+      val before = ac.listGrants(None)
+      val grants = Seq(
+        Grant(Privilege.run_job, SecurableObject.org("acme.com"), Grantee.Org("acme.com")),
+        Grant(Privilege.deploy, SecurableObject.project("Daily.Report"), Grantee.User("alice")),
+        Grant(Privilege.read, SecurableObject.location("files.eu"), Grantee.Group("a b")),
+        Grant(Privilege.usage, SecurableObject.catalog("my.db"), Grantee.User("alice"))
+      )
+      grants.foreach(ac.grant)
+      FileAccessControl(file.toString).listGrants(None) shouldBe before ++ grants
+      grants.foreach(ac.revoke)
+      FileAccessControl(file.toString).listGrants(None) shouldBe before
+    }
+  }
+
+  test("should refuse a grant that the file can't hold, and leave the file as it is") {
+    withPolicyFile(policyText) { file =>
+      val ac    = FileAccessControl(file.toString)
+      val reads =
+        Seq(
+          SecurableObject.schema("lake", "sales.eu"),
+          SecurableObject.table("my.db", "main", "orders")
+        ).map(Grant(Privilege.read, _, Grantee.User("alice"))) :+
+          Grant(Privilege.read, sales, Grantee.User("alice "))
+      val good = Grant(Privilege.read, sales, Grantee.User("bob"))
+      reads.foreach { g =>
+        val e = intercept[WvletLangException](ac.grantAll(Seq(good, g)))
+        e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+        e.getMessage shouldContain s"Can't store a grant on ${g.obj}"
+      }
+      Files.readString(file) shouldBe policyText
+    }
+  }
+
   test("should write grants and revokes back to the file") {
     withPolicyFile(policyText) { file =>
       val ac    = FileAccessControl(file.toString)

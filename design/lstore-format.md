@@ -5,7 +5,7 @@ The normative spec of an L-Store database on disk, format 1.0: every file, its e
 ## Gate
 
 - Any change to a codec (`LogProtocol`, `LogBatchCodec`, `LogRootCodec`, `LogSegmentCodec`, `CatalogCodec`, `CatalogRoots`, `CatalogSegments`, `PartitionSets`, `ColumnStatistics`, `LogBranches`, `CatalogStateHash`, `TextSegment`, `VectorSegment`) updates this page and adds a golden database (`spec/lstore/<release>/`) in the same PR.
-- A golden database is never edited or regenerated after merge. `LogGoldenDatabaseTest` replays every one on JVM, JS, and Native and compares its `expected.txt` (state hash at every version, the rows of every table at every version, and `check`). Add one with `WVLET_LSTORE_GOLDEN=<release> ./sbt "engineJVM/testOnly *LogGoldenWriteTest"` after extending `LogGoldenDatabases.write` with the new feature, and append the release to `LogGoldenDatabases.releases`; a name ending in `-truncated` is expired and truncated after the writes.
+- A golden database is never edited or regenerated after merge. `LogGoldenDatabaseTest` replays every one on JVM, JS, and Native and compares its `expected.txt` (state hash at every version, the rows of every table at every version of `main` and at the head of the other branches, and `check`). Add one with `WVLET_LSTORE_GOLDEN=<release> ./sbt "engineJVM/testOnly *LogGoldenWriteTest"` after extending `LogGoldenDatabases.write` with the new feature, and append the release to `LogGoldenDatabases.releases`; a name ending in `-truncated` is expired and truncated after the writes.
 - A change that older builds would misread needs a feature (see Protocol), not only a new golden database.
 
 | Golden database | Holds |
