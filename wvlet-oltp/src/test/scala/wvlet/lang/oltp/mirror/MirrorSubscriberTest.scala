@@ -342,6 +342,48 @@ class MirrorSubscriberTest extends UniTest:
       store.close()
   }
 
+  test("should pin the log again for a mirror that is up to date") {
+    val store = OltpStore.inMemory()
+    val w     = newWarehouse("pin-again")
+    val sub   = MirrorSubscriber(store, w, config)
+    try
+      commit(store, Seq(1L -> Some(10L)))
+      sub.cut() shouldBe Some(1L)
+      // As turning the mirror off does
+      store.dropPin(sub.pinName)
+      sub.cut() shouldBe None
+      store.pinned shouldBe Map(sub.pinName -> 1L)
+    finally
+      store.close()
+  }
+
+  test("should pin the log before a rebuild copies the tables, but never move the pin up first") {
+    val store = OltpStore.inMemory()
+    val w     = newWarehouse("pin-rebuild")
+    val pins  = scala.collection.mutable.ListBuffer.empty[Map[String, Long]]
+    val seen  = odd.copy(decodeRow =
+      (pk, v) =>
+        pins += store.pinned
+        odd.decodeRow(pk, v)
+    )
+    val sub = MirrorSubscriber(store, w, config.withTables(Seq(even, seen)))
+    try
+      commit(store, Seq(1L -> Some(10L)))
+      sub.cut() shouldBe Some(1L)
+      store.dropPin(sub.pinName)
+      pins.clear()
+      sub.rebuild() shouldBe 1L
+      pins.toList.distinct shouldBe List(Map(sub.pinName -> 1L))
+
+      commit(store, Seq(1L -> Some(11L)))
+      pins.clear()
+      sub.rebuild() shouldBe 2L
+      pins.toList.distinct shouldBe List(Map(sub.pinName -> 1L))
+      store.pinned shouldBe Map(sub.pinName -> 2L)
+    finally
+      store.close()
+  }
+
   private def expired(store: OltpStore, from: Long): Boolean =
     try
       store.changes(from, store.currentVersion)

@@ -226,6 +226,8 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
         if attempt > 0 then
           result = Some(to)
           onLanded
+        // The pin may be gone, as after the mirror was turned off and on again
+        if store.pinned.get(pinName).forall(_ < to) then
           store.pin(pinName, to)
         done = true
       else
@@ -349,8 +351,13 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
   private[mirror] def rebuildAt(to: Long): Long =
     // Keeps version `to` readable through the retries
     val snapshot = store.beginAt(to, Isolation.SI)
-    try dropAndSeed(to)
-    finally snapshot.rollback()
+    try
+      // A lower pin stays until the copy lands, since the old tables still need its changes
+      if store.pinned.get(pinName).forall(_ > to) then
+        store.pin(pinName, to)
+      dropAndSeed(to)
+    finally
+      snapshot.rollback()
     store.pin(pinName, to)
     afterCuts(landed = true)
     to
