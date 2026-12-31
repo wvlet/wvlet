@@ -640,8 +640,8 @@ class BatchExecutorTest extends UniTest:
       val releaser = Thread(() =>
         while !store.listItems(runId, "slots").exists(_.state == ItemState.Uncertain.stateName) do
           Thread.sleep(10)
-        // Longer than the limit, which must not count for the items that wait
-        Thread.sleep(1000)
+        // Longer than a poll of the batch and the limit, which must not count for the items that wait
+        Thread.sleep(2500)
         executor.released.countDown()
       )
       releaser.setDaemon(true)
