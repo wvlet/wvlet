@@ -200,7 +200,7 @@ Chosen per query; the levels differ in what an acknowledgement releases and what
 A task is *replayable* when every attempt over its fragment and splits produces the same pages: same buckets, same page boundaries, same seq numbers, same rows in the same order. Attempt switching, re-running a lost producer under the consumer's `next`, and taking any attempt's pages before the commit all depend on it.
 
 - `MorselOp` emits results in part order, and page cuts depend only on that order.
-- Everything that decides a task's rows is in its fragment. A runtime filter from another stage reaches a task only through its fragment, so a task that started before a build finished runs without it in every attempt.
+- Everything that decides a task's rows is in its fragment. A runtime filter from another stage reaches a task only through its fragment, so a task that started before a build finished runs without it in every attempt. Tasks deal the row groups that are left after a scan's filters, so a join filter inside a fragment must not come in time for some tasks only: it reaches just the scans that open after every build (`build_side_join_filters` is off there). Known gap: for a broadcast build of over 4M rows, a task short of memory may skip fewer row groups than the others.
 - A fragment is not replayable when its output depends on anything else: a non-deterministic function (`random`, `uuid`, …), or an operator whose output order depends on memory or spill timing. Its consumers never switch attempts mid-stream: such a task runs again only under `durable` and while no task that reads it was leased. Otherwise the query runs again.
 
 ## Task commit
