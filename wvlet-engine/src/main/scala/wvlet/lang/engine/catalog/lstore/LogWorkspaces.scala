@@ -646,23 +646,33 @@ object LogWorkspaces:
         s"${target}${rel}"
       else
         s"${target}/${rel}"
-    def filesUnder(dir: IOPath, matches: String => Boolean): Seq[Upload] = FileSystem
-      .list(dir, ListOptions(recursive = true))
+    def filesUnder(
+        dir: IOPath,
+        matches: String => Boolean,
+        maxDepth: Option[Int] = None
+    ): Seq[Upload] = FileSystem
+      .list(dir, ListOptions(recursive = true, maxDepth = maxDepth))
       .filter(FileSystem.isFile)
       .map(f => (f.relativeTo(dir).posixPath, f))
       .filter((rel, _) => matches(rel))
       .sortBy(_._1)
       .map((rel, f) => Upload(under(rel), FileSystem.readBytes(f)))
-    val wild  = source.indexWhere(c => c == '*' || c == '?')
     val files =
-      if wild >= 0 then
-        val cut = source.lastIndexOf('/', wild)
-        val dir =
-          if cut < 0 then
+      if source.exists(c => c == '*' || c == '?') then
+        val folder  = globFolder(source)
+        val pattern = source.substring(folder.length)
+        val dir     =
+          if folder.isEmpty then
             "."
           else
-            source.substring(0, cut)
-        filesUnder(IOPath.parse(resolve(dir)), glob(source.substring(cut + 1)))
+            folder
+        // Without `**`, a match has as many segments as the pattern
+        val maxDepth =
+          if pattern.contains("**") || pattern.endsWith("/") then
+            None
+          else
+            Some(pattern.split("/").length)
+        filesUnder(IOPath.parse(resolve(dir)), glob(pattern), maxDepth)
       else
         val path = IOPath.parse(resolve(source))
         if FileSystem.isDirectory(path) then

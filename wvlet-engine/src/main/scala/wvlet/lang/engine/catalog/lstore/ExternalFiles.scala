@@ -25,6 +25,8 @@ import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.ListOptions
 
+import scala.util.control.NonFatal
+
 /**
   * The data files that an L-Store database reads where they are, outside its folder: local files,
   * and objects on S3. The database never writes or deletes one. They are named by absolute paths,
@@ -101,13 +103,29 @@ object ExternalFiles:
     * replaced fails with what to do about it
     */
   def reading[A](f: DataFile, location: String)(body: ByteSource => A): A =
+    def gone(e: Exception): Boolean =
+      e match
+        case w: WvletLangException =>
+          w.statusCode == StatusCode.FILE_NOT_FOUND
+        case _ =>
+          try
+            !exists(f.path, location)
+          catch
+            case NonFatal(_) =>
+              false
     val source =
       try
-        open(f.path, location)
+        val s = open(f.path, location)
+        try
+          // The first request to an object store
+          s.size
+          s
+        catch
+          case NonFatal(e) =>
+            s.close()
+            throw e
       catch
-        case e: WvletLangException if e.statusCode != StatusCode.FILE_NOT_FOUND =>
-          throw e
-        case e: Exception =>
+        case e: Exception if gone(e) =>
           throw StatusCode
             .CORRUPTED_DATA_FILE
             .newException(
@@ -120,6 +138,8 @@ object ExternalFiles:
       body(source)
     finally
       source.close()
+
+  end reading
 
   /** The bytes of `source` in order, by chunks */
   def chunks(source: ByteSource): Iterator[Array[Byte]] =
@@ -183,6 +203,8 @@ object ExternalFiles:
     ObjectDatabases.storeOf(path) match
       case Some((store, uri)) =>
         store.head(uri).isDefined
+      case None if !RemoteAccess.isRemote(path) =>
+        FileSystem.exists(IOPath.parse(path))
       case None =>
         try
           ExternalObjects.open(path, settingsOf(location)).close()
@@ -196,11 +218,19 @@ object ExternalFiles:
     val slash          = pattern.lastIndexOf('/')
     val (folder, last) = (pattern.substring(0, slash), pattern.substring(slash + 1))
     val parent         = path.substring(0, path.lastIndexOf('/'))
-    path == pattern || parent == pattern.stripSuffix("/") ||
-    last.contains('*') && parent == folder && globOf(last).matches(nameOf(path))
+    path == pattern ||
+    !isHidden(path) && (
+      parent == pattern.stripSuffix("/") ||
+        last.contains('*') && parent == folder && globOf(last).matches(nameOf(path))
+    )
 
   private def globOf(name: String) =
     name.split("\\*", -1).map(java.util.regex.Pattern.quote).mkString(".*").r
+
+  // Files such as _SUCCESS, which a folder or a glob leaves out
+  private def isHidden(path: String): Boolean =
+    val name = nameOf(path)
+    name.startsWith(".") || name.startsWith("_")
 
   private def nameOf(path: String): String = path.substring(path.lastIndexOf('/') + 1)
 
@@ -219,6 +249,6 @@ object ExternalFiles:
           .list(IOPath.parse(folder), ListOptions())
           .filter(p => FileSystem.isFile(p))
           .map(p => s"${folder}/${p.fileName}")
-    files.filterNot(p => nameOf(p).startsWith(".") || nameOf(p).startsWith("_")).sorted
+    files.filterNot(isHidden).sorted
 
 end ExternalFiles
