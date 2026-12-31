@@ -79,12 +79,16 @@ class EngineGuardedErrorsTest extends UniTest:
       "date '2024-13-01'",
       "timestamp '2024-01-01 25:00:00'",
       "year(timestamp_s '2024-13-01 00:00:00')",
-      "date '2024-01-01' < 'abc'"
+      "date '2024-01-01' < 'abc'",
+      "d < 'abc'",
+      "d in ('2024-01-01', 'abc')",
+      "d between '2023-01-01' and 'abc'"
     )
-    check(bad.map(b => s"select case when i >= 5 then ${b} end as x from range(2) t(i)")*)
-    check(bad.map(b => s"select ${b} as x from range(0) t(i)")*)
+    val rows = "(values (0, date '2024-01-01'), (1, date '2024-01-02')) t(i, d)"
+    check(bad.map(b => s"select case when i >= 5 then ${b} end as x from ${rows}")*)
+    check(bad.map(b => s"select ${b} as x from ${rows} where i > 9")*)
     for b <- bad do
-      val q      = s"select ${b} as x from range(2) t(i)"
+      val q      = s"select ${b} as x from ${rows}"
       val (d, e) = runner.results(
         KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
       )

@@ -1492,7 +1492,12 @@ class Binder(
     else
       e match
         case Const(v, from) =>
-          castConst(v, from, t).getOrElse(CastExpr(e, t))
+          // Unlike an explicit cast, it keeps a DECIMAL past the precision, to compare with
+          try
+            Const(ValueOps.cast(v, from, t), t)
+          catch
+            case NonFatal(_) =>
+              CastExpr(e, t)
         case _ =>
           CastExpr(e, t)
 
@@ -2529,8 +2534,12 @@ class Binder(
     val bound = items.map(bind)
     val t     = PType.comparedOf(target.ptype +: bound.map(_.ptype))
     val tgt   = comparedIn(target, t)
-    if bound.forall(_.isInstanceOf[Const]) then
-      val values    = bound.map(b => comparedIn(b, t).asInstanceOf[Const].value)
+    val cast  = bound.map(comparedIn(_, t))
+    val const = cast.collect { case c: Const =>
+      c
+    }
+    if const.size == cast.size then
+      val values    = const.map(_.value)
       val hasNull   = values.contains(null)
       val set       = values.filter(_ != null).toSet
       val unwrapped =
@@ -2544,8 +2553,11 @@ class Binder(
         else
           unwrapped
       dateUnwrapped.getOrElse(InList(tgt, set, hasNull, negate))
+    else if bound.forall(_.isInstanceOf[Const]) then
+      // A constant that can't be cast comes first, so that it fails also for a row that matches
+      InExprs(tgt, cast.filterNot(_.isInstanceOf[Const]) ++ const, negate)
     else
-      InExprs(tgt, bound.map(b => comparedIn(b, t)), negate)
+      InExprs(tgt, cast, negate)
 
   private def tupleElements(e: Expression): List[Expression] =
     unwrapArg(e) match
