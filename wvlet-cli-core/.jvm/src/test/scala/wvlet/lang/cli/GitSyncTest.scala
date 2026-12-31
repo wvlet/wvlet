@@ -12,6 +12,7 @@ import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 import java.io.File
+import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.concurrent.Callable
@@ -571,10 +572,15 @@ class GitSyncTest extends UniTest:
   test("should read the history of signed commits when git log shows signatures") {
     val repo = Repo("signed")
     val key  = File(root, "signing-key")
-    val made = ProcessBuilder("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key.getPath)
-      .inheritIO()
-      .start()
-      .waitFor()
+    val made =
+      try
+        ProcessBuilder("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key.getPath)
+          .inheritIO()
+          .start()
+          .waitFor()
+      catch
+        case e: IOException =>
+          skip(s"No ssh-keygen: ${e.getMessage}")
     made shouldBe 0
     repo.write("a.txt", "a\n")
     git(repo.work, "add", "-A")
