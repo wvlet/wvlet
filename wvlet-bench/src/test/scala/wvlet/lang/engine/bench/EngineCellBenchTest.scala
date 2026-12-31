@@ -37,6 +37,11 @@ class EngineCellBenchTest extends UniTest:
     val planted = EngineCellBench.plant(rows)
     planted.rows.zip(rows.rows).count(_ != _) shouldBe 1
     BenchContents.compare(rows, planted, ResultOrder(false)).status shouldBe ContentsStatus.Mismatch
+    Seq("f-1.0", "f-0.0", "f-2.5", "n-1").foreach { cell =>
+      val one = BenchContents.Rows(IndexedSeq("a"), IndexedSeq(IndexedSeq(cell)))
+      BenchContents.compare(one, EngineCellBench.plant(one), ResultOrder(false)).status shouldBe
+        ContentsStatus.Mismatch
+    }
   }
 
   test("the engine's counters are found by type") {

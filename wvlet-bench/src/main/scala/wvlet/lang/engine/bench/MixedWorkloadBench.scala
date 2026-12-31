@@ -22,7 +22,7 @@ import wvlet.lang.model.plan.Relation
 import wvlet.uni.log.LogSupport
 
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
   * Short-query latency next to a long query, with and without `fair_task_scheduling` (`engine-bench
@@ -59,7 +59,7 @@ object MixedWorkloadBench extends LogSupport:
       Optimization.fromName(n).getOrElse(throw IllegalArgumentException(s"No toggle ${n}"))
     )
     info(s"off rounds disable ${toggles.map(_.name).mkString(", ")}")
-    val off    = on.withOptimizer(OptimizerOptions().withDisabled(toggles*))
+    val off    = on.withOptimizer(on.optimizer.withDisabled(toggles*))
     val pauses = GcPauses()
 
     val compiler = Compiler(
@@ -75,8 +75,11 @@ object MixedWorkloadBench extends LogSupport:
             .find(_.sourceFile.fileName == s"${name}.wv")
             .map(benchUnit(_, "spec/tpch", sf))
             .getOrElse(throw IllegalArgumentException(s"No spec/tpch/${name}.wv"))
-      val ctx = compiler.compileSingleUnit(unit).context
-      (queryOf(unit).get, ctx)
+      val result = compiler.compileSingleUnit(unit)
+      (
+        queryOf(unit).getOrElse(throw IllegalArgumentException(s"No query in ${name}")),
+        result.context
+      )
     val (longQ, longCtx)   = compiled(longName)
     val (shortQ, shortCtx) = compiled(shortName)
 
@@ -87,12 +90,15 @@ object MixedWorkloadBench extends LogSupport:
     // Short-query latencies, and the long query's runs that finished, with the long one in a loop
     def mixed(e: WvletEngine): (Seq[Double], Seq[Double]) =
       val stop    = AtomicBoolean(false)
-      val started = AtomicInteger(0)
       val longMs  = Seq.newBuilder[Double]
+      val failure = AtomicReference[Throwable]()
       val looper  = Thread(() =>
-        while !stop.get() do
-          started.incrementAndGet()
-          longMs += runMs(e, longQ, longCtx)
+        try
+          while !stop.get() do
+            longMs += runMs(e, longQ, longCtx)
+        catch
+          case t: Throwable =>
+            failure.set(t)
       )
       looper.start()
       // Let the long query queue its morsels first
@@ -101,6 +107,7 @@ object MixedWorkloadBench extends LogSupport:
         try shortStream(e)
         finally stop.set(true)
       looper.join()
+      Option(failure.get()).foreach(t => throw BenchFailed(s"${longName} failed: ${t}"))
       (shorts, longMs.result())
 
     def p90(xs: Seq[Double]): Double = xs.sorted.apply(((xs.size - 1) * 0.9).toInt)

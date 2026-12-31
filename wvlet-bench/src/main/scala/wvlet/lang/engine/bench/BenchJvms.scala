@@ -121,6 +121,12 @@ object BenchJvms extends LogSupport:
     val dirs    = (1 to n).map(i => reports.map(r => s"${r.outDir}/jvm${i}"))
     if n > 1 then
       dirs.flatten.foreach(d => deleteRecursively(File(d)))
+      // Not the reports of an earlier run beside those of this one
+      reports.foreach(r =>
+        (MergedReports ++ JoinedReports :+ ".spread.tsv" :+ ".env.txt").foreach(s =>
+          Files.deleteIfExists(r.file(r.outDir, s).toPath)
+        )
+      )
     (0 until n).foreach { i =>
       val props =
         Seq(s"-D${CommandProperty}=${encodeCommand(command)}", s"-D${JvmProperty}=${i + 1}/${n}") ++
@@ -142,7 +148,11 @@ object BenchJvms extends LogSupport:
         failed += s"JVM ${i + 1}/${n} exited with code ${code}"
     }
     if n > 1 then
-      reports.foreach(r => merge(r, dirs.flatten))
+      try
+        reports.foreach(r => merge(r, dirs.flatten))
+      catch
+        case e: BenchFailed =>
+          failed += e.getMessage
     failed.result() match
       case Seq() =>
         ()
@@ -176,12 +186,23 @@ object BenchJvms extends LogSupport:
     val missing = all.filterNot(k => maps.forall(_.contains(k))).map(_._1)
     (keys.filter(k => maps.forall(_.contains(k))).map(k => maps.map(_(k))), missing.distinct)
 
+  // The reports of queries, merged row by row, and those of single runs, one after the other
+  private val MergedReports = Seq(".tsv", "-ab.tsv", "-cluster.tsv")
+  private val JoinedReports = Seq(".runs.tsv", "-ab.runs.tsv", ".passes.tsv")
+
+  // Not `page_rows` and `result_rows` of a cluster: a retry sends rows again
+  private val RowCounts = Set("rows", "duckdb_rows", "engine_rows")
+
   /** Merge the reports the JVMs wrote to `dirs` into `r.outDir` */
   def merge(r: Reports, dirs: Seq[String]): Unit =
     Files.createDirectories(Paths.get(r.outDir))
     val mismatches = Seq.newBuilder[String]
-    Seq(".tsv", "-ab.tsv", "-cluster.tsv").foreach { suffix =>
+    MergedReports.foreach { suffix =>
       val files = dirs.map(r.file(_, suffix))
+      if files.exists(_.exists()) then
+        files
+          .filterNot(_.exists())
+          .foreach(f => mismatches += s"no ${f.getPath}, so there is no merged report")
       if files.nonEmpty && files.forall(_.exists()) then
         val tables = files.map(readTsv)
         val merged = mergeTables(tables)
@@ -201,7 +222,7 @@ object BenchJvms extends LogSupport:
             ).mkString("\n")
           )
     }
-    Seq(".runs.tsv", "-ab.runs.tsv", ".passes.tsv").foreach { suffix =>
+    JoinedReports.foreach { suffix =>
       val files = dirs.map(r.file(_, suffix)).zipWithIndex.filter(_._1.exists())
       if files.nonEmpty then
         val tables = files.map((f, i) => (readTsv(f), i + 1))
@@ -244,8 +265,8 @@ object BenchJvms extends LogSupport:
   private def number(s: String): Option[Double] = s.toDoubleOption
 
   /**
-    * The JVMs' tables merged row by row: numbers by their median, except row counts (`*_rows`),
-    * which must agree, as must every other column. A ratio of two merged times is recomputed
+    * The JVMs' tables merged row by row: numbers by their median, except [[RowCounts]], which must
+    * agree, as must every other column. A ratio of two merged times is recomputed
     */
   def mergeTables(tables: Seq[Table]): Merged =
     val header     = tables.head.header
@@ -261,8 +282,7 @@ object BenchJvms extends LogSupport:
         .map { c =>
           val values = cells.map(_.lift(c).getOrElse(""))
           val nums   = values.map(number)
-          if header(c).endsWith("_rows") || !nums.forall(_.isDefined) || values.forall(_.isEmpty)
-          then
+          if RowCounts(header(c)) || !nums.forall(_.isDefined) || values.forall(_.isEmpty) then
             if values.distinct.size == 1 then
               values.head
             else

@@ -108,11 +108,18 @@ class EngineBenchMainTest extends UniTest:
       )
       Files.readAllLines(Paths.get(opts.outDir, "tpch-sf1-ab.tsv")).size shouldBe 3
     }
-    // A database loaded at another scale isn't taken for this one
+    // Neither a database loaded at another scale nor one of another layout is taken for this one
     val nation = ParquetSource("nation", "spec/tpch/data/nation.parquet")
     intercept[BenchFailed](
       LStoreBench.loadOnce(LStoreBench.open(s"${out}/db"), "nation", nation, 10)
     )
+    LStoreBench.loadOnce(LStoreBench.open(s"${out}/db"), "nation", nation, 1)
+    intercept[BenchFailed](
+      LStoreBench.loadOnce(LStoreBench.open(s"${out}/db"), "nation", nation, 1, files = 2)
+    ).getMessage shouldContain "2 files"
+    intercept[BenchFailed](
+      LStoreBench.loadOnce(LStoreBench.open(s"${out}/db"), "nation", nation, 1, rowGroupRows = 10)
+    ).getMessage shouldContain "10 rows"
   }
 
   test("write the same rows as Parquet and MPC1 files, and time them") {
@@ -265,6 +272,23 @@ class EngineBenchMainTest extends UniTest:
       ).validate()
     ).getMessage shouldContain "distributed rows"
     intercept[WvletLangException](DuckDBRowsOption(data = "spec/tpch").validate())
+    // Rows of another scale factor, or none, compare nothing
+    val expected = Files.createDirectory(out.resolve("expected"))
+    def withRows = DistBenchOption(data = "spec/tpch", expectedRows = expected.toString)
+    intercept[WvletLangException](withRows.validate()).getMessage shouldContain "no rows"
+    Files.writeString(expected.resolve("q1.rows"), "a\n")
+    withRows.validate()
+    Files.writeString(expected.resolve("source.txt"), "suite tpch, sf 10.0, data /d\n")
+    intercept[WvletLangException](withRows.validate()).getMessage shouldContain "sf 10.0"
+    withRows.copy(sf = 10).validate()
+    intercept[WvletLangException](
+      DistBenchOption(
+        data = "spec/tpch",
+        workers = "ssh:h@a",
+        remoteCommand = "wvlet",
+        workerJvmOpts = Seq("-Xmx1g")
+      ).validate()
+    ).getMessage shouldContain "--remote-command"
   }
 
   test("pass the cluster's TLS files to workers on other hosts") {
@@ -318,7 +342,7 @@ class EngineBenchMainTest extends UniTest:
     duckdbRows("q14")
     Files.exists(out.resolve("rows/q14.rows")) shouldBe false
 
-    def dist(outDir: String): Unit = EngineBenchMain.run(
+    def dist(outDir: String, options: String*): Unit = EngineBenchMain.run(
       Seq(
         "dist",
         "--data",
@@ -329,7 +353,6 @@ class EngineBenchMainTest extends UniTest:
         "q1,q3,q6",
         "--runs",
         "0",
-        "--skip-local",
         "--disable",
         "distributed_mode_selection,distributed_race_local",
         "--worker-jvm-opt=-Xmx1g",
@@ -340,7 +363,7 @@ class EngineBenchMainTest extends UniTest:
         "--out-dir",
         out.resolve(outDir).toString,
         "--in-process"
-      )
+      ) ++ options
     )
     def column(outDir: String, name: String): Seq[String] =
       val lines = Files.readAllLines(out.resolve(s"${outDir}/tpch.tsv"))
@@ -351,10 +374,11 @@ class EngineBenchMainTest extends UniTest:
     // One run each, so a query's list of run times is its reported time
     column("same", "run_ms") shouldBe column("same", "distributed_ms")
     contents("same") shouldBe Seq("match", "not_compared", "match")
+    column("same", "matched") shouldBe Seq("true", "true", "true")
 
     val q6 = out.resolve("rows/q6.rows")
     Files.writeString(q6, Files.readString(q6).replaceAll("\nn[0-9]+", "\nn7"))
-    intercept[BenchFailed](dist("differ")).getMessage shouldContain "q6"
+    intercept[BenchFailed](dist("differ", "--skip-local")).getMessage shouldContain "q6"
     contents("differ") shouldBe Seq("match", "not_compared", "MISMATCH")
   }
 
@@ -469,6 +493,69 @@ class EngineBenchMainTest extends UniTest:
     )
     gap.rows shouldBe Seq(Seq("q2", "3.0", "3.0", "1.00", "1", "match"))
     gap.mismatches shouldBe Seq("not in every JVM's report: q1")
+  }
+
+  test("merge the reports of JVMs that a cluster ran in, and name a JVM without one") {
+    val out                                 = Files.createTempDirectory("bench-jvms")
+    val reports                             = Reports(out.toString, "tpch", 1)
+    val header                              = "query\tvariant\tmin_ms\trows\tpage_rows"
+    def write(jvm: Int, rows: String): Unit =
+      Files.createDirectories(out.resolve(s"jvm${jvm}"))
+      Files.writeString(out.resolve(s"jvm${jvm}/tpch-sf1-cluster.tsv"), s"${header}\n${rows}\n")
+    def mergeAll(): Unit = merge(reports, (1 to 2).map(i => out.resolve(s"jvm${i}").toString))
+    // A retry sends rows again
+    write(1, "q1\tw2\t10.0\t4\t100")
+    write(2, "q1\tw2\t20.0\t4\t140")
+    mergeAll()
+    Files.readAllLines(out.resolve("tpch-sf1-cluster.tsv")).asScala.last shouldBe
+      "q1\tw2\t15.0\t4\t120"
+    write(2, "q1\tw2\t20.0\t5\t100")
+    intercept[BenchFailed](mergeAll()).getMessage shouldContain "q1 rows: 4, 5"
+    Files.delete(out.resolve("jvm2/tpch-sf1-cluster.tsv"))
+    intercept[BenchFailed](mergeAll()).getMessage shouldContain "jvm2"
+  }
+
+  test("refuse options and queries that would measure nothing") {
+    def options(o: EngineBenchOption) = o.benchOptions(Nil)
+    intercept[IllegalArgumentException](
+      options(EngineBenchOption(ab = "fair_coordinators", cold = true))
+    ).getMessage shouldContain "--cold"
+    intercept[IllegalArgumentException](
+      EngineBench.runBench(
+        "tpch",
+        "spec/tpch",
+        "spec/tpch/data",
+        EngineBench.tables,
+        options(EngineBenchOption(queries = "q1,q99", runs = 1))
+      )
+    ).getMessage shouldContain "q99"
+  }
+
+  test("report a query that fails in an untimed pass, and fail after the reports") {
+    val out  = Files.createTempDirectory(Paths.get("target"), "engine-bench-failed").toString
+    val opts = EngineBenchOption(queries = "q6", runs = 1, passes = 2, timeout = 0, outDir = out)
+      .benchOptions(Nil)
+    intercept[BenchFailed](
+      EngineBench.runBench("tpch", "spec/tpch", "spec/tpch/data", EngineBench.tables, opts)
+    ).getMessage shouldContain "q6"
+    Files.readAllLines(Paths.get(out, "tpch-sf1.tsv")).get(1) shouldContain "in untimed pass 1"
+  }
+
+  test("report a query that doesn't compile, and time the others") {
+    val out  = Files.createTempDirectory("engine-bench")
+    val spec = Files.createDirectory(out.resolve("queries"))
+    Files.copy(Paths.get("spec/tpch/q6.wv"), spec.resolve("q6.wv"))
+    Files.writeString(spec.resolve("q7.wv"), "from lineitem select no_such_column\n")
+    def run(queries: String): Seq[String] =
+      val opts = EngineBenchOption(queries = queries, runs = 1, outDir = out.toString).benchOptions(
+        Nil
+      )
+      EngineBench.runBench("tpch", spec.toString, "spec/tpch/data", EngineBench.tables, opts)
+      Files.readAllLines(out.resolve("tpch-sf1.tsv")).asScala.toSeq
+    run("q6").count(_.startsWith("q6\t")) shouldBe 1
+    intercept[BenchFailed](run("q6,q7")).getMessage shouldContain "differ: q7"
+    val report = Files.readAllLines(out.resolve("tpch-sf1.tsv")).asScala.toSeq
+    report.find(_.startsWith("q7\t")).get shouldContain "no_such_column"
   }
 
   test("report the spread across JVMs per query and for the total") {
