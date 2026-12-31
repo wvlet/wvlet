@@ -14,7 +14,6 @@
 package wvlet.lang.connector.snowflake
 
 import wvlet.lang.catalog.SQLFunction
-import wvlet.uni.control.Control
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.connector.JdbcDriver
@@ -123,24 +122,34 @@ class SnowflakeConnector(val config: SnowflakeConfig, workEnv: WorkEnv)
     extends DBConnector(DBType.Snowflake, workEnv)
     with LogSupport:
 
-  private[connector] override lazy val newConnection: DBConnection =
+  // Statements share it, as opening one takes longer than a small query
+  private var shared: Option[DBConnection] = None
+
+  private[connector] override def newConnection: DBConnection = DBConnection(
+    connect(),
+    SnowflakeConnector.setQueryTag
+  )
+
+  /** Opens a connection of the driver */
+  protected def connect(): Connection =
     // Snowflake JDBC URL format:
     // jdbc:snowflake://<account>.snowflakecomputing.com/?warehouse=<warehouse>&db=<database>&schema=<schema>
     val jdbcUrl = s"jdbc:snowflake://${config.account}.snowflakecomputing.com/"
-
     trace(s"Connecting to Snowflake: ${jdbcUrl}")
+    JdbcDriver.snowflake.connect(jdbcUrl, config.jdbcProperties)
 
-    DBConnection(
-      JdbcDriver.snowflake.connect(jdbcUrl, config.jdbcProperties),
-      SnowflakeConnector.setQueryTag
-    )
+  private def sharedConnection: DBConnection = synchronized {
+    val c = shared.getOrElse(newConnection)
+    shared = Some(c)
+    c
+  }
 
-  override def close(): Unit = Control.closeResources(newConnection)
+  override protected def withConnection[U](body: DBConnection => U): U = body(sharedConnection)
 
-  override protected def withConnection[U](body: DBConnection => U): U =
-    val conn = newConnection
-    // Do not close the connection for reusing the connection
-    body(conn)
+  override def close(): Unit = synchronized {
+    shared.foreach(_.close())
+    shared = None
+  }
 
   def withConfig(newConfig: SnowflakeConfig): SnowflakeConnector =
     new SnowflakeConnector(newConfig, workEnv)
