@@ -117,7 +117,8 @@ object LogDatabases:
       new ObjectLogStorage(
         connect(root, uri, accessOf(uri, options, s3)),
         uri,
-        LogCatalog.parallelCalls
+        LogCatalog.parallelCalls,
+        RemoteHttp.newFilePut
       )
 
   /**
@@ -168,7 +169,12 @@ object LogDatabases:
   private[engine] def storage(d: ObjectDatabase): LogStorage =
     val uri = objectUri(d.root)
     RemoteAccess.check(uri.toString)
-    new ObjectLogStorage(connect(d.root, uri, d.access), uri, LogCatalog.parallelCalls)
+    new ObjectLogStorage(
+      connect(d.root, uri, d.access),
+      uri,
+      LogCatalog.parallelCalls,
+      RemoteHttp.newFilePut
+    )
 
   /**
     * The files of the folder `d`, which isn't a database: reads of it don't go through this store
@@ -176,7 +182,12 @@ object LogDatabases:
   private[engine] def unregistered(d: ObjectDatabase): LogStorage =
     val uri = objectUri(d.root)
     RemoteAccess.check(s"${uri}/")
-    new ObjectLogStorage(storeFor(uri, d.access), uri, LogCatalog.parallelCalls)
+    new ObjectLogStorage(
+      storeFor(uri, d.access),
+      uri,
+      LogCatalog.parallelCalls,
+      RemoteHttp.newFilePut
+    )
 
   /**
     * `d` with the region, endpoint, and account that this process resolved from its environment, so

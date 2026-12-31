@@ -13,6 +13,9 @@
  */
 package wvlet.lang.engine.catalog
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.exec.QueryToken
 import wvlet.uni.http.Http
 import wvlet.uni.http.HttpAsyncChannel
 import wvlet.uni.http.HttpChannel
@@ -38,7 +41,10 @@ class RemoteHttpTest extends UniTest:
       method: HttpMethod,
       failures: Int,
       error: => IOException,
-      async: Boolean
+      async: Boolean,
+      wrap: HttpClientConfig => HttpClientConfig = RemoteHttp.retryingReads,
+      url: String = "http://localhost/x",
+      headers: Seq[(String, String)] = Nil
   ): (Either[Throwable, Int], Int) =
     val sent               = AtomicInteger()
     def answer(): Response =
@@ -63,8 +69,8 @@ class RemoteHttpTest extends UniTest:
                     throw CompletionException(e)
               }
             override def sendStreaming(r: Request, c: HttpClientConfig): Rx[Array[Byte]] = Rx.empty
-    val config  = RemoteHttp.retryingReads(Http.client.withChannelFactory(failing))
-    val request = Request(method, "http://localhost/x")
+    val config  = wrap(Http.client.withChannelFactory(failing))
+    val request = headers.foldLeft(Request(method, url))((r, h) => r.setHeader(h._1, h._2))
     val result  =
       try
         Right(
@@ -109,5 +115,33 @@ class RemoteHttpTest extends UniTest:
         result.left.map(_.getMessage) shouldBe Left(e.getMessage)
         sent shouldBe 1
     }
+
+    test(s"should send only plain puts of files that are named as new again (${client})") {
+      val newFiles = RemoteHttp.retryingNewFiles(_: HttpClientConfig)(_.endsWith("/new"))
+      def sent(url: String, method: HttpMethod = HttpMethod.PUT, headers: (String, String)*) =
+        send(method, 1, closed, async, newFiles, s"http://localhost${url}", headers)._2
+      sent("/new") shouldBe 2
+      sent("/old") shouldBe 1
+      sent("/new", HttpMethod.POST) shouldBe 1
+      sent("/new", HttpMethod.PUT, "If-None-Match" -> "*") shouldBe 1
+      sent("/new", HttpMethod.PUT, "if-match" -> "v1") shouldBe 1
+      sent("/x?partNumber=1&uploadId=/new") shouldBe 1
+    }
+
+  end for
+
+  test("should send a read again, but not a new file, once the query is cancelled") {
+    def sent(method: HttpMethod, wrap: HttpClientConfig => HttpClientConfig): Int =
+      var n = 0
+      intercept[WvletLangException] {
+        QueryToken.asQuery { token =>
+          token.cancel()
+          n = send(method, 1, closed, async = false, wrap)._2
+        }
+      }.statusCode shouldBe StatusCode.QUERY_CANCELLED
+      n
+    sent(HttpMethod.GET, RemoteHttp.retryingReads) shouldBe 2
+    sent(HttpMethod.PUT, RemoteHttp.retryingNewFiles(_)(_ => true)) shouldBe 1
+  }
 
 end RemoteHttpTest

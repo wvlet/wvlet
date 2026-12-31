@@ -118,6 +118,16 @@ trait LogStorage:
     write(out)
     put(path, out.toByteArray)
 
+  /**
+    * [[put]] for a new file: only this call writes `path`, now or later. So a storage may send the
+    * bytes again after a lost connection, whether the first ones landed or not. Never call it for a
+    * name that another process, attempt, or later write may use
+    */
+  def putNew(path: String, bytes: Array[Byte]): Unit = put(path, bytes)
+
+  /** [[putStream]] for a new file, as [[putNew]] says. `write` runs once */
+  def putNewStream(path: String)(write: java.io.OutputStream => Unit): Unit = putStream(path)(write)
+
   /** Removes every path of `paths` that exists, as [[delete]] does one by one */
   def deleteAll(paths: Seq[String]): Unit = paths.foreach(delete)
 

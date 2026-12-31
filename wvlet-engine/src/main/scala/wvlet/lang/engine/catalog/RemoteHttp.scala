@@ -19,8 +19,10 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.compiler.remote.RemoteLocation
+import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.RemoteCall
 import wvlet.lang.engine.exec.RemoteTooLargeException
+import wvlet.lang.lstore.NewFilePut
 import wvlet.uni.cloud.CloudErrorCode
 import wvlet.uni.cloud.CloudException
 import wvlet.uni.cloud.parquet.ParquetException
@@ -86,14 +88,39 @@ private[catalog] object RemoteHttp:
   /**
     * `base` for a store that uni opens, sending a GET or HEAD again after the I/O errors that uni
     * takes as final, such as a closed connection. After the last attempt the error itself is
-    * raised. A write that failed may have landed, so uni's own rules decide about it
+    * raised. A write that failed may have landed, so uni's own rules decide about it, except for
+    * the new files of [[newFilePut]]
     */
   def retryingReads(base: HttpClientConfig): HttpClientConfig =
+    resending(base)(r => r.method == HttpMethod.GET || r.method == HttpMethod.HEAD)
+
+  /**
+    * `base`, sending a plain PUT again after the same errors if `isNew` tells from the request's
+    * URL that only this request writes the file. For stores whose puts Wvlet doesn't send itself:
+    * others use [[newFilePut]]. A conditional put, and a part of a multipart upload, are sent once
+    */
+  def retryingNewFiles(base: HttpClientConfig)(isNew: String => Boolean): HttpClientConfig =
+    resending(base)(r => isPlainPut(r) && isNew(r.uri))
+
+  private def isPlainPut(r: Request): Boolean =
+    r.method == HttpMethod.PUT && !r.uri.contains('?') && r.queryParams.isEmpty &&
+      Seq("If-None-Match", "If-Match").forall(r.header(_).isEmpty)
+
+  /** Sends the put of a new file again after a lost connection, as reads are */
+  val newFilePut: NewFilePut =
+    new NewFilePut:
+      override def apply(put: () => Unit): Unit =
+        resendingLost(mayResend = true, isWrite = true)(put())
+
+  private def resending(base: HttpClientConfig)(mayResend: Request => Boolean): HttpClientConfig =
     val factory = base.channelFactory
     base.withChannelFactory(
       new HttpChannelFactory:
-        override def newChannel: HttpChannel           = RetryingReads(factory.newChannel)
-        override def newAsyncChannel: HttpAsyncChannel = AsyncRetryingReads(factory.newAsyncChannel)
+        override def newChannel: HttpChannel           = Resending(factory.newChannel, mayResend)
+        override def newAsyncChannel: HttpAsyncChannel = AsyncResending(
+          factory.newAsyncChannel,
+          mayResend
+        )
     )
 
   /** The store of `scheme`, whose requests are sent as [[retryingReads]] says */
@@ -114,38 +141,54 @@ private[catalog] object RemoteHttp:
   // Not after a refused certificate, which stays refused, or a timeout, which was a long wait
   private val finalErrors = Seq("javax.net.ssl.", "java.net.http.HttpTimeoutException")
 
-  /** Whether `e`, or what an async client wrapped in it, lost a read that uni won't send again */
-  private def isLostRead(r: Request, e: Throwable): Boolean =
+  /**
+    * Whether `e`, or what an async client wrapped in it, lost a request that uni won't send again
+    */
+  private def isLost(e: Throwable): Boolean =
     val cause =
       e match
         case io: java.io.IOException =>
           io
         case _ =>
           e.getCause
-    (r.method == HttpMethod.GET || r.method == HttpMethod.HEAD) &&
     cause.isInstanceOf[java.io.IOException] &&
     !HttpExceptionClassifier.classifyExecutionFailure(e).isRetryable &&
     !finalErrors.exists(cause.getClass.getName.startsWith)
 
-  private class RetryingReads(channel: HttpChannel) extends HttpChannel:
+  /**
+    * Send, and with `mayResend` again after lost connections. A cancelled query sends no write
+    * again, but a read: a commit whose answer was lost is read back
+    */
+  private def resendingLost[A](mayResend: Boolean, isWrite: Boolean)(send: => A): A =
+    def checkQuery(): Unit =
+      if isWrite then
+        QueryToken.check()
+    def attempt(n: Int): A =
+      try
+        send
+      catch
+        case e: Exception if mayResend && n + 1 < MaxAttempts && isLost(e) =>
+          checkQuery()
+          RemoteCall.pause(100L << n)
+          checkQuery()
+          attempt(n + 1)
+    attempt(0)
+
+  private class Resending(channel: HttpChannel, mayResend: Request => Boolean) extends HttpChannel:
     override def send(request: Request, config: HttpClientConfig): Response =
-      def attempt(n: Int): Response =
-        try
-          channel.send(request, config)
-        catch
-          case e: Exception if n + 1 < MaxAttempts && isLostRead(request, e) =>
-            RemoteCall.pause(100L << n)
-            attempt(n + 1)
-      attempt(0)
+      resendingLost(mayResend(request), isWrite = request.method == HttpMethod.PUT)(
+        channel.send(request, config)
+      )
 
     override def close(): Unit = channel.close()
 
-  private class AsyncRetryingReads(channel: HttpAsyncChannel) extends HttpAsyncChannel:
+  private class AsyncResending(channel: HttpAsyncChannel, mayResend: Request => Boolean)
+      extends HttpAsyncChannel:
     override def send(request: Request, config: HttpClientConfig): Rx[Response] =
       def attempt(n: Int): Rx[Response] = channel
         .send(request, config)
         .recoverWith {
-          case e: Exception if n + 1 < MaxAttempts && isLostRead(request, e) =>
+          case e: Exception if n + 1 < MaxAttempts && mayResend(request) && isLost(e) =>
             Rx.delay(100L << n, TimeUnit.MILLISECONDS).flatMap(_ => attempt(n + 1))
         }
       attempt(0)
@@ -161,7 +204,7 @@ private[catalog] object RemoteHttp:
 
     override def close(): Unit = channel.close()
 
-  end AsyncRetryingReads
+  end AsyncResending
 
   private def isTransient(status: Int): Boolean =
     status == 408 || status == 429 || status == 500 || status == 502 || status == 503 ||
