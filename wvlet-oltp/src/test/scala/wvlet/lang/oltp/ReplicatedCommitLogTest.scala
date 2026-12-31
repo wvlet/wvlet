@@ -577,4 +577,89 @@ class ReplicatedCommitLogTest extends UniTest:
     c.close()
   }
 
+  test("should know the nodes by their disks when they come in another order") {
+    val c = Cluster()
+    val a = c.openLog("a")
+    a.append(records(1 to 3))
+    a.close()
+    def open(nodes: IndexedSeq[LogNodeClient], millis: Long = 5000) = ReplicatedCommitLog.open(
+      nodes,
+      c.archive,
+      "b",
+      millis,
+      checkMillis = 50
+    )
+    val b = open(IndexedSeq(c.nodes(2), c.nodes(0), c.nodes(1)))
+    b.append(records(4 to 4))
+    // A new disk takes the place of the lost one, not of the member at the same position
+    c.nodes(0).wipe()
+    val disks = c.nodes.map(_.node.get.disk).toSet
+    waitUntil(b.writer.members.toSet == disks)
+    b.append(records(5 to 5))
+    b.close()
+    // One node isn't a majority, however often it is named
+    statusOf(open(IndexedSeq.fill(3)(c.nodes(1)), 300)) shouldBe StatusCode.INTERNAL_ERROR
+    val d = c.openLog("d")
+    d.lastVersion shouldBe 5L
+    d.close()
+    c.close()
+  }
+
+  test("should answer an append as soon as a new member completes its majority") {
+    val c = Cluster()
+    val a = ReplicatedCommitLog.open(c.nodes, c.archive, "a", 20000, checkMillis = 60000)
+    a.append(records(1 to 3))
+    waitUntil(c.nodes.forall(_.node.get.length == 3L))
+    // Node 1 hangs, so that no other answer wakes the append
+    val hang = CountDownLatch(1)
+    c.nodes(1).beforeDelivery = _ => hang.await()
+    c.nodes(2).wipe()
+    // The claim takes longer than the deliveries
+    c.objects.beforeRequest = (_, _) => Thread.sleep(200)
+    val start = System.nanoTime()
+    a.append(records(4 to 4))
+    val millis = (System.nanoTime() - start) / 1000000
+    hang.countDown()
+    c.objects.beforeRequest = (_, _) => ()
+    (millis < 10000) shouldBe true
+    a.writer.members(2) shouldBe c.nodes(2).node.get.disk
+    a.close()
+    c.close()
+  }
+
+  test("should truncate a node that is always behind") {
+    val c = Cluster()
+    val a = c.openLog("a")
+    c.nodes(2).beforeDelivery = _ => Thread.sleep(20)
+    var v              = 0
+    def isCut: Boolean = c.nodes(2).node.get.readFrom(1).headOption.exists(_.version > 1)
+    val deadline       = System.currentTimeMillis() + 10000
+    while !isCut && System.currentTimeMillis() < deadline do
+      v += 1
+      a.append(records(v to v))
+      // Far behind what the node has: past that, it would get the log again from the archive's end
+      if v % 20 == 0 && v > 100 then
+        a.truncateBefore(v - 100)
+    isCut shouldBe true
+    a.close()
+    c.close()
+  }
+
+  test("should give up at the timeout when no log can be read") {
+    val c = Cluster()
+    val a = c.openLog("a")
+    a.append(records(1 to 5))
+    a.close()
+    val reads = java.util.concurrent.atomic.AtomicInteger()
+    c.nodes
+      .foreach(_.beforeRead =
+        () =>
+          reads.incrementAndGet()
+          throw java.io.IOException("The disk fails")
+      )
+    intercept[Exception](c.openLog("b", timeoutMillis = 500))
+    (reads.get < 20) shouldBe true
+    c.close()
+  }
+
 end ReplicatedCommitLogTest

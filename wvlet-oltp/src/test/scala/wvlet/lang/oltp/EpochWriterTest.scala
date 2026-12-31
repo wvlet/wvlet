@@ -57,6 +57,16 @@ class EpochWriterTest extends UniTest:
     w.admission() shouldBe Some(IndexedSeq("new", "b", "c"))
   }
 
+  test("should make a new disk a member although it is always behind the others") {
+    val w = recovered()
+    w.deliver(0, 2) shouldBe true
+    w.append(records(3 to 3))
+    w.deliver(1, 3) shouldBe true
+    w.deliver(2, 3) shouldBe true
+    w.ackIfHeld(3) shouldBe true
+    w.admission() shouldBe Some(IndexedSeq("new", "b", "c"))
+  }
+
   test("should need the old and the new members until it knows how its claim ended") {
     val w = recovered()
     w.deliver(0, 2)

@@ -30,7 +30,7 @@ import java.nio.charset.StandardCharsets
   * @param token
   *   tells this writer's claims from any other's, also when the answer to a claim was lost
   * @param members
-  *   the disk of the log node in each slot. Only these count for a majority
+  *   the disks of the log nodes. Only these count for a majority
   */
 case class EpochClaim(group: String, writer: String, token: String, members: IndexedSeq[String])
 

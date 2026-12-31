@@ -94,6 +94,7 @@ class ReplicatedCommitLog private (
     senders.foreach(_.start())
     val deadline  = deadlineOf()
     var recovered = false
+    var retry     = minPauseMillis
     while !recovered do
       waitFor("seal", deadline)(writer.isQuorum(writer.sealedNodes))
       writer
@@ -113,7 +114,11 @@ class ReplicatedCommitLog private (
                 // Another majority will do, or this node once it answers again
                 writer.forgetSeal(r.node)
                 toSend(r.node).signalAll()
+                if System.nanoTime() >= deadline then
+                  throw e
+                pause(answered, retry)
               }
+              retry = (retry * 2).min(maxPauseMillis)
         }
     // Versions read from the new log must survive the next failover
     sync(writer.length, deadlineOf())
@@ -229,10 +234,11 @@ class ReplicatedCommitLog private (
         Work.Wait
       else
         Work.Seal
+    else if truncated(i) < truncateTo && writer.tookBy(i) >= truncateTo then
+      // Before the next delivery, since a slow node always lacks something
+      Work.Truncate
     else if writer.tookBy(i) < 0 || writer.tookBy(i) < writer.length then
       Work.Deliver
-    else if truncated(i) < truncateTo then
-      Work.Truncate
     else if closing then
       Work.Stop
     else
@@ -297,6 +303,8 @@ class ReplicatedCommitLog private (
         locked {
           writer.admitted(claimed)
           lastClaim = Option.when(claimed)(e)
+          // The new members may already have what an append waits for
+          answered.signalAll()
         }
         if claimed then
           info(

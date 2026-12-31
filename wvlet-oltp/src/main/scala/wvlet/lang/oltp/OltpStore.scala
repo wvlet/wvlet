@@ -242,7 +242,11 @@ class OltpStore(
     !running.get() && logWriter.hasStopped &&
       Seq(background, compactor, uploader).forall(_.isTerminated)
 
-  /** The newest committed version, which new transactions read at */
+  /**
+    * The newest version that this store committed, which new transactions read at. Another store
+    * may have taken over the log and committed newer ones, which this one learns of at its next
+    * commit
+    */
   def currentVersion: Long = applied
 
   /**
@@ -371,7 +375,10 @@ class OltpStore(
       case e: Throwable =>
         error("Log truncation failed", e)
 
-  /** Starts a transaction reading the latest committed snapshot */
+  /**
+    * Starts a transaction reading the newest snapshot of this store, [[currentVersion]]. After
+    * another store took over the log, reads may be behind it, but a commit fails
+    */
   def begin(iso: Isolation = config.isolation): Transaction = Transaction(
     this,
     snapshots.open(applied),

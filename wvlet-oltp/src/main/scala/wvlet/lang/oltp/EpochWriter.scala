@@ -28,14 +28,14 @@ import scala.collection.mutable
   * [[archived]] when it holds none: the archive holds only acknowledged prefixes, and those are in
   * every later epoch's log, so the node's log becomes this log's prefix.
   *
-  * Each slot has a node, known by its disk. Every node gets deliveries, but only the answers of the
-  * disks that the last claim names as members count for a majority. A node that lost its disk
-  * answers with another one, and becomes a member with the writer's next claim.
+  * Each node is known by its disk, whatever its place in `nodes`. Every node gets deliveries, but
+  * only the answers of the disks that the last claim names as members count for a majority. A node
+  * that lost its disk answers with another one, and becomes a member with the writer's next claim.
   *
   * @param group
   *   the log's id
   * @param firstMembers
-  *   the members that this writer's claim names, one per slot
+  *   the members that this writer's claim names, as many as there are nodes
   */
 class EpochWriter(
     val epoch: Long,
@@ -74,14 +74,11 @@ class EpochWriter(
   /** The longest prefix acknowledged by a quorum */
   def acknowledged: Long = synchronized(durable)
 
-  /** The disks whose answers count, one per slot */
+  /** The disks whose answers count */
   def members: IndexedSeq[String] = synchronized(current)
 
-  /** Whether the nodes that `isIn` holds for are more than half of the slots */
-  private def isMajority(isIn: Int => Boolean): Boolean = 2 * nodes.indices.count(isIn) > nodes.size
-
-  /** Whether the slots `m` are more than half of them */
-  def isQuorum(m: Iterable[Int]): Boolean = isMajority(m.toSet)
+  /** Whether the nodes `m` are more than half of them */
+  def isQuorum(m: Iterable[Int]): Boolean = 2 * m.toSet.count(nodes.indices.contains) > nodes.size
 
   /**
     * Seals node `i`: applies before the writer recovered, when the node promised no later epoch.
@@ -108,7 +105,9 @@ class EpochWriter(
       false
     else
       observe(r.node, r.disk)
-      val counts = current(r.node) == r.disk
+      // A disk that two nodes answer with counts once
+      val counts =
+        current.contains(r.disk) && !replies.exists(o => o.disk == r.disk && o.node != r.node)
       if counts then
         replies += r
       counts
@@ -278,30 +277,25 @@ class EpochWriter(
   /** The longest log of this epoch that the disk in slot `i` took, or -1 when it took none */
   def tookBy(i: Int): Long = synchronized(slots(i).took)
 
-  /** Whether the first `n` versions are on more than half of the disks `of` */
-  private def isHeldBy(of: IndexedSeq[String], n: Long): Boolean = isMajority(i =>
-    slots(i).disk == of(i) && slots(i).took >= n
-  )
+  /** Whether the first `n` versions are on more than half of the disks `of`, by the nodes `in` */
+  private def isHeldBy(of: IndexedSeq[String], n: Long, in: Seq[Int] = nodes.indices): Boolean =
+    2 * of.count(d => in.exists(i => slots(i).disk == d && slots(i).took >= n)) > of.size
 
   /**
     * Acknowledges the first `n` versions once every node of `m` took them, and the members among
     * them are a quorum
     */
   def ack(n: Long, m: Seq[Int]): Boolean = synchronized {
-    if m.forall(i => nodes.indices.contains(i) && slots(i).took >= n) then
-      ackIfHeld(n, m.contains(_))
-    else
-      false
+    m.forall(i => nodes.indices.contains(i) && slots(i).took >= n) && ackIfHeldBy(m, n)
   }
 
   /** Acknowledges the first `n` versions once a quorum took them */
-  def ackIfHeld(n: Long): Boolean = ackIfHeld(n, _ => true)
+  def ackIfHeld(n: Long): Boolean = ackIfHeldBy(nodes.indices, n)
 
-  private def ackIfHeld(n: Long, isAsked: Int => Boolean): Boolean = synchronized {
-    def isHeld(of: IndexedSeq[String]) = isMajority(i =>
-      isAsked(i) && slots(i).disk == of(i) && slots(i).took >= n
-    )
-    if recovered && n <= archivedTo + tail.size && isHeld(current) && proposed.forall(isHeld) then
+  private def ackIfHeldBy(m: Seq[Int], n: Long): Boolean = synchronized {
+    if recovered && n <= archivedTo + tail.size &&
+      (current +: proposed.toSeq).forall(isHeldBy(_, n, m))
+    then
       durable = durable.max(n)
       true
     else
@@ -309,9 +303,11 @@ class EpochWriter(
   }
 
   /**
-    * The members with the disk that is new in one slot, for this writer's next claim, once a quorum
-    * of them holds everything that this writer acknowledged. From then on, a quorum of both the old
-    * and these members must take a version, until [[admitted]] tells how the claim ended.
+    * The members with a new disk in place of a lost one, for this writer's next claim, once the
+    * disk holds the log this writer recovered, and a quorum of these members everything it
+    * acknowledged. The disk itself may be behind that, or a slow one would never be a member. From
+    * then on, a quorum of both the old and these members must take a version, until [[admitted]]
+    * tells how the claim ended.
     */
   def admission(): Option[IndexedSeq[String]] = synchronized {
     // A claim whose outcome isn't known is made again before any other
@@ -320,11 +316,16 @@ class EpochWriter(
       proposed = nodes
         .indices
         .iterator
-        .filter(i => slots(i).took >= n && !current.contains(slots(i).disk))
-        .map(i => current.updated(i, slots(i).disk))
+        .filter(i => slots(i).took >= base && !current.contains(slots(i).disk))
+        .flatMap(i => lostMember(i).map(current.updated(_, slots(i).disk)))
         .find(isHeldBy(_, n))
     proposed
   }
+
+  /** The place of a member that no node answers with: the one node `i` had, when it is one */
+  private def lostMember(i: Int): Option[Int] = (i +: current.indices).find(j =>
+    !slots.exists(_.disk == current(j))
+  )
 
   /**
     * Ends an [[admission]]: the writer's claim with the new members was made, or can't be any more
