@@ -214,6 +214,23 @@ abstract class ItemStoreSuite extends UniTest:
     }
   }
 
+  test("delete the runs whose last item ended before a time") {
+    withStore { store =>
+      def ended(id: String, run: String, at: Option[Long], state: ItemState = ItemState.Succeeded) =
+        store.saveItem(item(id, state, run).copy(finishedAtMillis = at))
+      ended("a1", "old", Some(100L))
+      ended("a2", "old", Some(200L), ItemState.Cancelled)
+      ended("b1", "new", Some(100L))
+      ended("b2", "new", Some(900L))
+      ended("c1", "waits", Some(100L))
+      store.saveItem(item("c2", runId = "waits"))
+      ended("d1", "unknown", None)
+      store.deleteEndedRuns(500L)
+      Seq("a1", "a2", "b1", "b2", "c1", "c2", "d1").filter(store.getItem(_).isDefined) shouldBe
+        Seq("b1", "b2", "c1", "c2", "d1")
+    }
+  }
+
   test("let one of several concurrent claims win") {
     withStorage { open =>
       val stores = List.fill(4)(open())

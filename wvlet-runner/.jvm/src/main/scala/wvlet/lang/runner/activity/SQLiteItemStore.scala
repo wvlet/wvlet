@@ -262,6 +262,23 @@ class SQLiteItemStore(dbPath: Path) extends ItemStore with LogSupport:
     }
   }
 
+  override def deleteEndedRuns(endedBeforeMillis: Long): Unit = synchronized {
+    Using.resource(
+      conn.prepareStatement(
+        s"""delete from items where run_id in (
+          |  select run_id from items group by run_id
+          |  having count(*) = count(
+          |    case when finished_at < ? and state not in (${SQLiteItemStore
+            .activeStates}) then 1 end
+          |  )
+          |)""".stripMargin
+      )
+    ) { ps =>
+      ps.setLong(1, endedBeforeMillis)
+      ps.executeUpdate()
+    }
+  }
+
   override def close(): Unit = synchronized {
     conn.close()
   }

@@ -547,7 +547,10 @@ class TaskQueue(
       attemptId
     }
 
-  /** Run [[expireLeases]] periodically on a daemon thread until the queue is closed */
+  /**
+    * Run [[expireLeases]] periodically on a daemon thread until the queue is closed, and delete the
+    * items of old runs every hour
+    */
   def startLeaseSweeper(intervalMillis: Long): Unit = synchronized {
     if sweeper.isEmpty then
       val executor = Executors.newSingleThreadScheduledExecutor { r =>
@@ -566,6 +569,18 @@ class TaskQueue(
         intervalMillis,
         intervalMillis,
         TimeUnit.MILLISECONDS
+      )
+      executor.scheduleWithFixedDelay(
+        () =>
+          try
+            store.deleteEndedRuns(clock() - ItemStore.RetentionMillis)
+          catch
+            case NonFatal(e) =>
+              warn(s"Failed to delete old activity items: ${e.getMessage}")
+        ,
+        1,
+        1,
+        TimeUnit.HOURS
       )
       sweeper = Some(executor)
   }

@@ -15,7 +15,6 @@ package wvlet.lang.runner.activity
 
 import wvlet.uni.weaver.Weaver
 
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 /** Keeps the rows of a [[JournaledItemStore]] by key. One process at a time owns it */
@@ -37,14 +36,10 @@ case class JournaledItem(seq: Long, item: ItemRecord)
   * Renewed leases aren't written, since they come with every heartbeat. An attempt that runs when
   * the store opens gets a new lease instead, so a worker that lives on has time to report.
   *
-  * @param retentionMillis
-  *   when opening, runs are deleted whose last item ended before that
+  * When opening, runs are deleted whose last item ended more than [[ItemStore.RetentionMillis]] ago
   */
-class JournaledItemStore(
-    journal: ItemJournal,
-    retentionMillis: Long = TimeUnit.DAYS.toMillis(90),
-    clock: () => Long = () => System.currentTimeMillis()
-) extends ItemStore:
+class JournaledItemStore(journal: ItemJournal, clock: () => Long = () => System.currentTimeMillis())
+    extends ItemStore:
   import JournaledItemStore.*
 
   private val memory  = InMemoryItemStore()
@@ -55,20 +50,10 @@ class JournaledItemStore(
   open()
 
   private def open(): Unit =
-    val now             = clock()
-    val (expired, kept) = journal
+    val now = clock()
+    journal
       .load()
-      .map((key, json) => key -> weaver.fromJson(json))
-      .groupBy(_._2.item.runId)
-      .values
-      .partition(
-        _.forall((_, r) =>
-          r.item.isTerminal && r.item.finishedAtMillis.exists(_ < now - retentionMillis)
-        )
-      )
-    kept
-      .flatten
-      .map(_._2)
+      .map((_, json) => weaver.fromJson(json))
       .toSeq
       .sortBy(_.seq)
       .foreach { r =>
@@ -82,9 +67,7 @@ class JournaledItemStore(
           )
         )
       }
-    val gone = expired.flatten.map(_._1 -> None).toSeq
-    if gone.nonEmpty then
-      journal.write(gone)
+    deleteEndedRuns(now - ItemStore.RetentionMillis)
 
   end open
 
@@ -155,12 +138,19 @@ class JournaledItemStore(
     memory.refreshItemLease(itemId, attemptId, leaseExpiresAtMillis)
   }
 
-  override def deleteItems(runId: String): Unit =
-    val items = memory.listItemsOf(runId)
+  override def deleteItems(runId: String): Unit = delete(memory.listItemsOf(runId))
+
+  override def deleteEndedRuns(endedBeforeMillis: Long): Unit = delete(
+    memory.itemsOfEndedRuns(endedBeforeMillis)
+  )
+
+  private def delete(items: List[ItemRecord]): Unit =
     if items.nonEmpty then
       journal.write(items.map(keyOf(_) -> None))
-      memory.deleteItems(runId)
-      items.foreach(i => seqs.remove(i.itemId))
+      items.foreach { i =>
+        memory.deleteItem(i.itemId)
+        seqs.remove(i.itemId)
+      }
 
   override def getItem(itemId: String): Option[ItemRecord] = memory.getItem(itemId)
 

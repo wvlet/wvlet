@@ -112,7 +112,7 @@ class JournaledItemStoreTest extends ItemStoreSuite:
     ended("b2", "new", 900L)
     ended("c1", "waits", 100L)
     a.saveItem(item("c2", runId = "waits"))
-    val b = JournaledItemStore(journal, retentionMillis = 500L, clock = () => 1000L)
+    val b = JournaledItemStore(journal, clock = () => ItemStore.RetentionMillis + 500L)
     Seq("a1", "a2", "b1", "b2", "c1", "c2").filter(b.getItem(_).isDefined) shouldBe
       Seq("b1", "b2", "c1", "c2")
     journal.load().size shouldBe 4
