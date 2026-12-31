@@ -71,7 +71,8 @@ object Parallelizer:
       boundedMergeOutput: Boolean = true,
       aboveWindows: Boolean = true,
       topRowsBeforeSort: Boolean = true,
-      configureJoin: HashJoinOp => Unit = _ => ()
+      configureJoin: HashJoinOp => Unit = _ => (),
+      configureAgg: HashAggOp => Unit = _ => ()
   ): Operator =
     if runner.parallelism <= 1 then
       op
@@ -105,7 +106,8 @@ object Parallelizer:
         boundedMergeOutput,
         aboveWindows,
         topRowsBeforeSort,
-        configureJoin
+        configureJoin,
+        configureAgg
       )
       rewrite(op, runner)
 
@@ -149,7 +151,9 @@ object Parallelizer:
       aboveWindows: Boolean,
       topRowsBeforeSort: Boolean,
       // The planner's join toggles for the joins made here (the INTERSECT / EXCEPT joins)
-      configureJoin: HashJoinOp => Unit
+      configureJoin: HashJoinOp => Unit,
+      // The planner's toggles for the aggregations made here (the parts of a DISTINCT)
+      configureAgg: HashAggOp => Unit
   )
 
   /**
@@ -630,12 +634,15 @@ object Parallelizer:
       )
 
   /** An aggregation grouping by every column of op, with no aggregates: its distinct rows */
-  private def distinctAgg(op: Operator): Operator = HashAggOp(
-    op,
-    op.schema.fields.indices.map(i => ColRef(i, op.schema(i).ptype, op.schema(i).name)),
-    IndexedSeq.empty,
-    op.schema
-  )
+  private def distinctAgg(op: Operator)(using o: AboveBreakers): Operator =
+    val agg = HashAggOp(
+      op,
+      op.schema.fields.indices.map(i => ColRef(i, op.schema(i).ptype, op.schema(i).name)),
+      IndexedSeq.empty,
+      op.schema
+    )
+    o.configureAgg(agg)
+    agg
 
   /**
     * Whether DISTINCT over op can run as a two-phase aggregation: op is a scan pipeline, whose
