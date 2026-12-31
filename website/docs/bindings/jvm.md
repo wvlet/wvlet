@@ -143,7 +143,7 @@ Using.resource(WvletEmbed.open("data", Profile("app", Seq(app)))) { engine =>
 }
 ```
 
-- An [OLTP connector](../connectors/oltp.md) (`type: oltp`) reads and writes its tables in transactions, as the CLI does. It is in a module of its own: add `wvlet-oltp` to your dependencies, with the same version as `wvlet-runner`. Statements that differ only in literal values, such as point reads by key, reuse one compiled plan.
+- An [OLTP connector](../connectors/oltp.md) (`type: oltp`) reads and writes its tables in transactions, as the CLI does. It is in a module of its own: add `wvlet-oltp` to your dependencies, with the same version as `wvlet-runner`. *Not released yet: newer than 2026.12.3 (`wvlet-oltp`).* Statements that differ only in literal values, such as point reads by key, reuse one compiled plan.
 - Engines in one process share an OLTP store that has a `path`, if they give it the same tables and isolation.
 - With a profile, `openQuery(stream = true)` returns after the whole result is ready instead of streaming it.
 

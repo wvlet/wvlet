@@ -35,7 +35,7 @@ jdbc:wvlet:/path/to/data?profile=dev
 - Tools start in different folders, so give `schema` and `path` of an OLTP connector as absolute paths.
 - With a profile, `stream_results=true` has no effect: the first row arrives after the whole result is ready.
 - The connection fails if the profile isn't found.
-- Both the single jar and the Maven artifact `wvlet-jdbc` include the OLTP connector.
+- Both the single jar and the Maven artifact `wvlet-jdbc` include the OLTP connector. *Not released yet: newer than 2026.12.3 (in the Maven artifact).*
 
 ## Connect to a server
 
