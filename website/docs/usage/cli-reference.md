@@ -185,7 +185,7 @@ wvlet catalog import --profile production --schema sales
 
 ### `wvlet catalog diff`
 
-*JVM CLI.* Compare the `table` declarations of a project with the connected database, and print a `reshape` block for each table that differs. It exits with a non-zero status when tables differ, and with `--apply` when they still do after the changes. See [Detecting schema drift](./catalog-import.md#detecting-schema-drift).
+*JVM CLI.* Compare the `table` declarations of a project with the connected database, and print a `reshape` block for each table that differs. It exits with a non-zero status when tables differ or a `.wv` file has a syntax error, and with `--apply` when they still do after the changes. See [Detecting schema drift](./catalog-import.md#detecting-schema-drift).
 
 ```bash title="Usage"
 wvlet catalog diff [options]

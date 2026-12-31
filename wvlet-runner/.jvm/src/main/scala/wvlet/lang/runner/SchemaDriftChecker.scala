@@ -90,14 +90,12 @@ object SchemaDriftChecker extends LogSupport:
     val unread = compiler
       .localCompilationUnits
       .filter(u => u.isFailed && !u.isSQL && u.unresolvedPlan.isEmpty)
-      .flatMap(_.lastError)
+      .flatMap(u => u.lastError.map(e => s"${u.sourceFile.relativeFilePath}: ${e.getMessage}"))
     if unread.nonEmpty then
       throw StatusCode
         .COMPILATION_FAILURE
         .newException(
-          s"Can't check the table declarations of files with errors:\n${unread
-              .map(_.getMessage)
-              .mkString("\n")}"
+          s"Can't check the table declarations of files with errors:\n${unread.mkString("\n")}"
         )
 
     var checkedTables = 0
