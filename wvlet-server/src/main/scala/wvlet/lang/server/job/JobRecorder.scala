@@ -31,7 +31,6 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import scala.jdk.CollectionConverters.*
-import scala.util.control.NonFatal
 
 /**
   * Records the server's queries and native statements as jobs in a [[JobStore]], from their
@@ -120,29 +119,40 @@ class JobRecorder(store: JobStore) extends QueryEventListener with LogSupport:
     var running = true
     while running do
       val batch = java.util.ArrayList[Item]()
-      batch.add(pending.take())
-      pending.drainTo(batch, MaxBatch - 1)
-      val items  = batch.asScala.toSeq
-      val writes = items.collect { case Item.Write(w) =>
-        w
-      }
-      if writes.nonEmpty then
-        try
-          val applied = store.write(writes)
-          writes
-            .zip(applied)
-            .filterNot(_._2)
-            .foreach((w, _) => debug(s"Job store rejected a stale change: ${w}"))
-        catch
-          case NonFatal(e) =>
-            warn(s"Failed to record ${writes.size} job changes: ${e.getMessage}")
-      items.foreach {
+      try
+        batch.add(pending.take())
+        pending.drainTo(batch, MaxBatch - 1)
+        record(
+          batch
+            .asScala
+            .toSeq
+            .collect { case Item.Write(w) =>
+              w
+            }
+        )
+      catch
+        // Fatal ones too: without this thread, no job is recorded and `pending` only grows
+        case e: Throwable =>
+          warn(s"Failed to record a batch of ${batch.size} job changes: ${e}")
+      batch.forEach {
         case Item.Flush(done) =>
           done.countDown()
         case Item.Stop =>
           running = false
         case _ =>
       }
+
+  end run
+
+  private def record(writes: Seq[JobWrite]): Unit =
+    if writes.nonEmpty then
+      writes
+        .zip(write(writes))
+        .filterNot(_._2)
+        .foreach((w, _) => debug(s"Job store rejected a stale change: ${w}"))
+
+  /** Whether each change was applied */
+  protected def write(writes: Seq[JobWrite]): Seq[Boolean] = store.write(writes)
 
 end JobRecorder
 

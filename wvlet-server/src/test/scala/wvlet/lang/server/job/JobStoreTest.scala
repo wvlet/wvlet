@@ -19,10 +19,13 @@ import wvlet.lang.access.AccessControl
 import wvlet.lang.access.Principal
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.v1.flow.FlowApi
+import wvlet.lang.api.v1.flow.FlowApi.*
 import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.api.v1.job.JobKind
 import wvlet.lang.api.v1.job.JobListRequest
 import wvlet.lang.api.v1.job.JobRequest
+import wvlet.lang.api.v1.job.JobRetryRequest
 import wvlet.lang.api.v1.job.JobSpec
 import wvlet.lang.api.v1.job.JobState
 import wvlet.lang.api.v1.job.TaskSpec
@@ -49,11 +52,22 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.time.Duration
 import java.time.Instant
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipInputStream
 import scala.util.Try
 import scala.util.Using
+
+/** Flows of which runs can only be resumed */
+private class ResumeOnly(resume: () => FlowRunActionResult) extends FlowApi:
+  override def resumeRun(r: FlowRunRequest, a: RequestAttributes): FlowRunActionResult = resume()
+  override def listRuns(r: FlowRunListRequest, a: RequestAttributes): List[FlowRunSummary] = ???
+  override def getRun(r: FlowRunRequest, a: RequestAttributes): FlowRunDetail              = ???
+  override def cancelRun(r: FlowRunRequest, a: RequestAttributes): FlowRunActionResult     = ???
+  override def startRun(r: FlowStartRequest, a: RequestAttributes): FlowRunActionResult    = ???
+  override def getFlowGraph(r: FlowGraphRequest, a: RequestAttributes): FlowGraph          = ???
 
 class JobStoreTest extends UniTest:
   private val base = IOPath.of("target", "job-store-test")
@@ -234,6 +248,51 @@ class JobStoreTest extends UniTest:
       api.getJob(JobRequest("mine"), alice).ownerUser shouldBe "alice"
       val e = intercept[ServiceException](api.getJob(JobRequest("bobs"), alice))
       e.getMessage shouldContain "not found"
+    }
+  }
+
+  test("should answer a repeated retry of a flow run whose first one ended in a fatal error") {
+    withStore() { s =>
+      val run = job("run", kind = JobKind.FLOW_RUN)
+      s.write(
+        Seq(
+          JobWrite.Create(run.copy(spec = run.spec.copy(flowRunId = Some("r1")))),
+          JobWrite.Finish("run", "run-a1", JobState.FAILED, t0)
+        )
+      )
+      val resumes = AtomicInteger()
+      val flows   = ResumeOnly { () =>
+        if resumes.incrementAndGet() == 1 then
+          throw StackOverflowError("for this test")
+        FlowRunActionResult("r1", accepted = true, "resumed", jobId = Some("again"))
+      }
+      val api = JobApiImpl(
+        s,
+        AccessControl.allowAll,
+        queries = null,
+        flows,
+        JobAdmission(QueueLimits(), QueueConfig.default),
+        MachineTasks(s, MachineConfig.none, AccessControl.allowAll, AccessAudit.none)
+      )
+      val request    = JobRetryRequest("run")
+      val attributes = RequestAttributes.empty.updated(Authenticator.identity, Principal.admin)
+      // On a thread of its own, since a retry that never answers must fail the test
+      def retry(): Either[Throwable, String] =
+        val answer = CompletableFuture[Either[Throwable, String]]()
+        val t      = Thread(() =>
+          answer.complete(
+            try
+              Right(api.retryJob(request, attributes).jobId)
+            catch
+              case e: Throwable =>
+                Left(e)
+          ): Unit
+        )
+        t.setDaemon(true)
+        t.start()
+        answer.get(30, TimeUnit.SECONDS)
+      retry().isLeft shouldBe true
+      retry() shouldBe Right("again")
     }
   }
 
