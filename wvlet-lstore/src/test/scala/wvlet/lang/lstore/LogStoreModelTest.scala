@@ -157,6 +157,28 @@ class LogStoreModelTest extends UniTest:
     e.statusCode shouldBe StatusCode.CORRUPTED_LOG_RECORD
   }
 
+  test("should open a log that others append to while a window of it is read") {
+    val mem  = newStorage()
+    val node = Node(mem, "a")
+    node.committer.submit(tx("t1", Seq(put("k", 1L))))
+    // Reads batches 2 and 3 before they are there, and batch 4 after
+    var reads                                              = 0
+    def read(paths: Seq[String]): Seq[Option[Array[Byte]]] =
+      reads += 1
+      paths.map { p =>
+        if reads == 1 && p == LogStorage.logPath(4) then
+          for i <- 2 to 4 do
+            node.committer.submit(tx(s"t${i}", Seq(put("k", i.toLong))))
+        mem.read(p)
+      }
+    val opener = Follower(mem, LogState((_, _) => ()), Some(read))
+    opener.catchUpProbing() shouldBe 4
+    // Also when the opener read the first window itself
+    val batches    = (1 to 4).map(i => mem.read(LogStorage.logPath(i)))
+    val prefetched = Follower(mem, LogState((_, _) => ()))
+    prefetched.catchUpProbing(first = Some((0L, batches.updated(1, None)))) shouldBe 4
+  }
+
   test("should fail a catch-up that finds the log truncated past its seq") {
     val mem = newStorage()
     val a   = Node(mem, "a")

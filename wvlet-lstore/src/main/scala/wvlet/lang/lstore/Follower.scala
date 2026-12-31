@@ -88,9 +88,9 @@ class Follower(
     * Applies the whole tail after `appliedSeq` and returns the new `appliedSeq`, for opening, when
     * the tail may be long: reads the next batches by name in windows read together, from
     * [[Follower.FirstWindow]] up to `maxWindow` while each window is full, instead of one read per
-    * seq or a listing. A batch found after a missing one in a window means batches are missing; the
-    * first missing batch is the head by [[catchUp]]'s rule. `first`, a seq and the batches after it
-    * the opener already read, is the first window when the applied seq is that seq
+    * seq or a listing. A batch found after one that is missing, also when read again, means batches
+    * are missing; the first missing batch is the head by [[catchUp]]'s rule. `first`, a seq and the
+    * batches after it the opener already read, is the first window when the applied seq is that seq
     */
   def catchUpProbing(
       maxWindow: Int = 256,
@@ -108,7 +108,11 @@ class Follower(
     var fromStart = state.appliedSeq == 0
     while !done do
       val from  = state.appliedSeq
-      val found = opened.fold(read((1 to window).map(i => LogStorage.logPath(from + i))))(_._2)
+      val found = withoutGaps(
+        from,
+        opened.fold(read((1 to window).map(i => LogStorage.logPath(from + i))))(_._2),
+        read
+      )
       opened = None
       val n = found.takeWhile(_.isDefined).size
       if fromStart && n == 0 then
@@ -143,6 +147,23 @@ class Follower(
     state.appliedSeq
 
   end catchUpProbing
+
+  /**
+    * The batches after `from` that a window found, with those before its last one read again when
+    * they were missing: writers may have added several while the window was read. A batch is in the
+    * log before the ones after it, so one that is missing now isn't there
+    */
+  private def withoutGaps(
+      from: Long,
+      found: Seq[Option[Array[Byte]]],
+      read: Seq[String] => Seq[Option[Array[Byte]]]
+  ): Seq[Option[Array[Byte]]] =
+    val gaps = (0 until found.lastIndexWhere(_.isDefined)).filter(found(_).isEmpty)
+    if gaps.isEmpty then
+      found
+    else
+      val again = gaps.zip(read(gaps.map(i => LogStorage.logPath(from + 1 + i)))).toMap
+      found.zipWithIndex.map((b, i) => b.orElse(again.getOrElse(i, None)))
 
   /** Catches up and tells whether `appliedSeq` has reached `seq` */
   def catchUpTo(seq: Long): Boolean = state.appliedSeq >= seq || catchUp() >= seq
