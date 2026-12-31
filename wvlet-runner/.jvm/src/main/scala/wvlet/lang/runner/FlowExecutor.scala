@@ -785,10 +785,10 @@ class FlowExecutor(
               val target =
                 ls.body match
                   case Some(save: Save) =>
-                    GenSQL.bindSaveTarget(save).targetName
+                    Some(GenSQL.bindSaveTarget(save)).filter(_.isForTable).map(_.targetName)
                   case _ =>
-                    table
-              defaultEngine.hasCommitted(target, id)
+                    Some(table)
+              target.exists(defaultEngine.hasCommitted(_, id))
             }
             // The rows of an earlier attempt, which this one won't write again
             val committedBefore = ctx.global.isAccessControlled && hasCommitted

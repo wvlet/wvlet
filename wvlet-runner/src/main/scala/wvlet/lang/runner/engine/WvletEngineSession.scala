@@ -3398,7 +3398,7 @@ class WvletEngineSession private (
       case s: SaveSnapshot =>
         saveSnapshot(GenSQL.bindSaveTarget(s).asInstanceOf[SaveSnapshot])
         recordDefinition(s.targetName)
-      case s: SaveTo if building =>
+      case s: SaveTo if building && s.isForTable =>
         saveStatement(save)
         lock.synchronized(buildChanges(tableKey(s.targetName).toLowerCase) =
           WvletEngineSession.BuildChange.Rebuilt
@@ -3532,8 +3532,12 @@ class WvletEngineSession private (
         whyNotOnWorkers(bound).foreach(why =>
           ctx.queryProgressMonitor.engineQueryPlaced(s"the local engine: ${why}")
         )
-      // Creating a declared table above is a commit of its own, which an attempt may repeat
-      asRequest(tableName(bound), request.filter(_ => bound.isForTable))(writeRows(bound))
+      if bound.isForTable then
+        // Creating a declared table above is a commit of its own, which an attempt may repeat
+        asRequest(tableName(bound), request)(writeRows(bound))
+      else
+        // The dots of a path separate no table names
+        writeRows(bound)
     }
 
   end saveStatement
