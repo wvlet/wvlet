@@ -93,7 +93,7 @@ class ClaimedCheckpoints(store: ObjectStore, root: ObjectUri, claims: OwnClaims)
     * doesn't need, the archived log before the oldest one included. Fails, deleting nothing, once
     * another writer took over
     */
-  override def collect(floor: Long): CollectedObjects =
+  override def collect(floor: Long, openSince: Long): CollectedObjects =
     val before = versions
     // Also finds out whether an earlier claim was made, whose checkpoint may need these runs
     take(cs => cs.dropRight(1).filter(versionOf(_) >= floor) ++ cs.lastOption)
@@ -108,7 +108,7 @@ class ClaimedCheckpoints(store: ObjectStore, root: ObjectUri, claims: OwnClaims)
     val dropped = unusedRuns(runs, versions.lastOption.getOrElse(0L)).filter(mayDelete)
     dropped.foreach(n => store.delete(runUri(n)))
     // The log goes on from the oldest kept checkpoint
-    kept.headOption.foreach(c => claims.deleteOld(versionOf(c)))
+    kept.headOption.foreach(c => claims.deleteOld(versionOf(c).min(openSince)))
     CollectedObjects(before.diff(versions), dropped)
 
   private def mayDelete(name: String): Boolean = epochOf(name).exists(_ <= claims.epoch)

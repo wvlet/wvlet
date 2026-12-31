@@ -92,6 +92,8 @@ class CheckpointStore(val store: ObjectStore, val root: ObjectUri):
   // The files of large transactions that a store may need which opens from the newest checkpoint, by
   // the version of the commit, or `unanswered` (`SharedTxnFiles.lean`)
   private val txnFiles = java.util.concurrent.ConcurrentHashMap[String, Long]()
+  // Held by the client that uploads a file of a large transaction
+  private val uploading = Object()
 
   /** The name of the object that a commit uploads `f` as */
   protected def txnFileName(f: RunFile): String = f.name
@@ -109,8 +111,9 @@ class CheckpointStore(val store: ObjectStore, val root: ObjectUri):
       files
         .zip(names)
         .foreach { (f, n) =>
-          // Only this commit uses the name, so an object that is there came from a repeated request
-          store.putIfAbsent(runUri(n), f.readAll())
+          // Only this commit uses the name, so an object that is there came from a repeated request.
+          // One at a time, since the whole file is on the heap
+          uploading.synchronized(store.putIfAbsent(runUri(n), f.readAll()))
         }
       names
     catch
@@ -205,8 +208,12 @@ class CheckpointStore(val store: ObjectStore, val root: ObjectUri):
     * Deletes every checkpoint below `floor` but the newest, then every run no remaining checkpoint
     * names (`Checkpoints.lean`, `collect`). Checkpoints go first, so a remaining checkpoint never
     * names a deleted run. Called by one thread, the store's publishing thread, between publishes.
+    *
+    * @param openSince
+    *   the version that the oldest open transaction reads. An archived log after it stays, since a
+    *   large transaction is compared with it
     */
-  def collect(floor: Long): CollectedObjects =
+  def collect(floor: Long, openSince: Long = Long.MaxValue): CollectedObjects =
     val vs      = versions
     val dropped = vs.dropRight(1).filter(_ < floor)
     dropped.foreach(v => store.delete(checkpointUri(v)))

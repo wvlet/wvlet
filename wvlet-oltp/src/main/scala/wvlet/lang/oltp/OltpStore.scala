@@ -408,9 +408,10 @@ class OltpStore(
 
   // The log keeps the records a sorted run doesn't hold yet, and those after the lowest pin
   private def truncationPoint(v: Long): Long =
-    // An open transaction may become large, and is then compared with all commits since it began
+    // An open transaction may become large, and is then compared with all commits since it began.
+    // A log with an archive has them there, and would keep them on the heap here
     val kept =
-      if txnFiles.isEmpty then
+      if txnFiles.isEmpty || log.archives then
         v
       else
         v.min(snapshots.oldest(v) + 1)
@@ -675,6 +676,8 @@ class OltpStore(
       catch
         case e: NoSuchFileException =>
           debug(s"The log was truncated during the check of a large commit: ${e.getMessage}")
+        case e: WvletLangException if e.statusCode == StatusCode.VERSION_EXPIRED =>
+          debug(s"The archive was cut during the check of a large commit: ${e.getMessage}")
       if next <= to then
         throw conflict(
           s"The log no longer holds version ${next}, which a large transaction that read version " +
@@ -988,7 +991,7 @@ class OltpStore(
   private def publishCheckpoint(): Unit = publisher.foreach { p =>
     try
       lsm.holding(s => p.publish(s, horizon.min(s.flushedVersion)))
-      collector.foreach(_.collect())
+      collector.foreach(_.collect(snapshots.oldest(applied)))
     catch
       case e: Throwable =>
         // The next flush publishes and collects again

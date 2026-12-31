@@ -514,9 +514,19 @@ class SharedStoreTest extends UniTest:
       (1 until 200).foreach(commit(a, _))
       eventually("a checkpoint")(c.checkpoint > 100)
       commit(a, 200)
+      // In the archive, and not only on the heap of the writer
+      eventually("the archived log")(archived(c).exists(_ > 100))
+      archived(c).min <= 2 shouldBe true
       t.commit()
       t.close()
       rows(a).count(_._2.utf8 == "long") shouldBe 300
+      // The archive is cut once the transaction ended
+      var n = 201
+      eventually("the archive is cut") {
+        commit(a, n)
+        n += 1
+        archived(c).min > 100
+      }
       a.close()
     }
   }
