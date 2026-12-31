@@ -39,6 +39,8 @@ class WvletCompileTest extends UniTest:
     val out = captureStdout {
       WvletMain.main("""compile -w spec/basic -t hive "from person limit 10"""")
     }
+    out shouldContain "person"
+    out shouldContain "limit 10"
   }
 
 end WvletCompileTest

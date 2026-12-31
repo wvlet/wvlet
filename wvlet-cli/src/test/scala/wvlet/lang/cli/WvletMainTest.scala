@@ -42,14 +42,14 @@ class WvletMainTest extends UniTest:
   test("run REPL commands with wvlet repl") {
     capture(
       WvletMain.main(Array("repl", "-c", "from [[1, 'a']] as t(id, name) select name"))
-    ) shouldContain "name"
+    ) shouldContain "│ a "
   }
 
   test("print the last result as CSV with run --format csv") {
     val csv = capture(
       WvletMain.main(Array("run", "--format", "csv", "from [[1, 'a']] as t(id, name) select name"))
     )
-    csv shouldContain "name"
+    csv.trim shouldBe "name\na"
   }
 
   test("print every row with run --format csv") {

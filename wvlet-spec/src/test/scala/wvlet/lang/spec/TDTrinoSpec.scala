@@ -18,8 +18,6 @@ import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.QueryExecutor
-import wvlet.lang.connector.trino.TrinoConfig
-import wvlet.lang.connector.trino.TrinoConnector
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.runner.connector.ConnectorProvider
@@ -39,14 +37,6 @@ trait TDTrinoSpecRunner(specPath: String) extends WvletDITest:
   private val defaultCatalog = defaultEngine.catalog.getOrElse("td")
   private val defaultSchema  = defaultEngine.schema.getOrElse("default")
 
-  private val config = TrinoConfig(
-    catalog = defaultCatalog,
-    schema = defaultSchema,
-    hostAndPort = defaultEngine.host.getOrElse("localhost"),
-    user = defaultEngine.user,
-    password = defaultEngine.password
-  )
-
   private val workEnv = WorkEnv(
     path = specPath,
     logLevel = wvlet.uni.log.LogLevel(logger.getLogLevel.name)
@@ -65,8 +55,11 @@ trait TDTrinoSpecRunner(specPath: String) extends WvletDITest:
   )
 
   override def afterAll: Unit =
-    executor.close()
-    dbConnectorProvider.close()
+    try
+      executor.close()
+      dbConnectorProvider.close()
+    finally
+      super.afterAll
 
   // Need to tell it's Trino
   compiler.setDefaultCatalog(

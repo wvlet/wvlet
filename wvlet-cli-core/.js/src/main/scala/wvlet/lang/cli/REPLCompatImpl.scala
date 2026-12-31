@@ -66,7 +66,7 @@ private[cli] trait REPLCompatImpl extends REPLCompat:
       finally
         result match
           case Failure(e) if !WvletCliCommands.isSuccessfulExit(e) =>
-            Console.err.println(e.getMessage)
+            WvletCliCommands.printError(e)
             js.Dynamic.global.process.exitCode = 1
           case _ =>
     }

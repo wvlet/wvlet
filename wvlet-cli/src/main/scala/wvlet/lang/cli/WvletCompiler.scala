@@ -86,7 +86,8 @@ class WvletCompiler(
           debug(
             s"The ${defaultEngine.`type`} connector is not installed. Compiling without its catalog"
           )
-        available
+        // `compile -t hive` names no server
+        available && !(defaultEngine.dbType == DBType.Hive && defaultEngine.host.isEmpty)
       }
       .foreach { catalog =>
         val schema = defaultEngine.schema.getOrElse(defaultEngine.connectionSchema)

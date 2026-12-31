@@ -93,6 +93,7 @@ class WvletScriptRunner(
 
   override def getResultRowLimit: Int              = resultRowLimits
   override def setResultRowLimit(limit: Int): Unit = resultRowLimits = limit
+  override def getMaxColWidth: Int                 = resultMaxColWidth
   override def setMaxColWidth(size: Int): Unit     = resultMaxColWidth = size
 
   override def getCurrentCatalog: String = compiler.getDefaultCatalog.catalogName
