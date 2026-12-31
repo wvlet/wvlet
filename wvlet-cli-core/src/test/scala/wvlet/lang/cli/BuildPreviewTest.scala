@@ -535,6 +535,24 @@ class BuildPreviewTest extends UniTest with IncrementalBuildSupport:
     }
   }
 
+  test("count the rows of a model that reads a changed one in a subquery") {
+    val listed =
+      """model done_orders with { materialized: 'table' } = {
+        |  from [[1, 10, 2.5], [2, 10, 4.0], [3, 11, 1.0]] as t(order_id, customer_id, amount)
+        |  where order_id in (from stg_orders where status = 'done' select order_id)
+        |}
+        |""".stripMargin + marts.substring(marts.indexOf("model customer_totals"))
+    onEngines { shop =>
+      shop.write(staging, listed)
+      shop.build()
+      val p =
+        checkRows(shop, rowModels) {
+          shop.write(staging.replace("[2, 10, 'done', 4.0]", "[2, 10, 'open', 4.0]"), listed)
+        }
+      p.get("done_orders").flatMap(_.rows).map(r => (r.added, r.removed)) shouldBe Some((0L, 1L))
+    }
+  }
+
   test("match rows by the model's key, with the old and new values of changed ones") {
     onEngines { shop =>
       shop.write(keyed)

@@ -409,6 +409,26 @@ class SnapshotBuildTest extends UniTest:
         // An unchanged history isn't written, so the models reading it have nothing to do
         again shouldBe Some("no data")
     }
+
+    test(s"read the history from the subqueries of other models ${name}") {
+      val p = project(one + """
+            |model ids_of_history = { from history select id }
+            |
+            |model seen with { materialized: 'table' } = {
+            |  from [[1], [2], [3]] as t(id)
+            |  where id in (from history select id)
+            |    and id not in (from [[3]] as x(id) where id not in (from ids_of_history))
+            |}
+            |""".stripMargin)
+      val ann = "1,a@x.com,Ann,US,2026-01-01 00:00:00\n"
+      p.source(s"${header}${ann}2,b@x.com,Bob,JP,2026-01-02 00:00:00\n")
+      p.build()
+      p.rows("seen", List("id")).toSet shouldBe Set(List("1"), List("2"))
+      // The deleted row is only in the history
+      p.source(s"${header}${ann}")
+      p.build()
+      p.rows("seen", List("id")).toSet shouldBe Set(List("1"), List("2"))
+    }
   end for
 
   test("warn when a history is kept where it gets lost") {
