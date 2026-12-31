@@ -19,6 +19,7 @@ on:
       - 'wvlet-runner/**'
       - 'wvlet-stdlib/**'
       - 'wvlet-ui/**'
+      - 'SCALA_VERSION'
       - 'build.sbt'
       - 'project/**'
   # Allows you to run this workflow manually from the Actions tab
