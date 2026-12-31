@@ -397,7 +397,7 @@ class StoreMirrorTest extends UniTest:
     )
     val mirror = use.mirror.get
     await(mirror.status)(mirror.status.upToDateAt.isDefined)
-    val c = OltpConnector("app", () => use.store, setup.tables, () => use.release())
+    val c = OltpConnector("app", () => use.store.begin(), setup.tables, () => use.release())
     put(c, "accounts", Array(1L, "alice"))
     log.held = true
     def inThread[A](body: => A) = CompletableFuture.supplyAsync(() => body, r => Thread(r).start())
