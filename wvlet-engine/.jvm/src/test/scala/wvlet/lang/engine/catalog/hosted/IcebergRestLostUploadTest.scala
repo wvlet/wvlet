@@ -168,6 +168,8 @@ class IcebergRestLostUploadTest extends UniTest:
           c.writer.append("sales", "t", longs, rows(3))
         }
       }
+      // A cancelled query leaves the interrupt flag to its caller
+      Thread.interrupted() shouldBe true
       e.statusCode shouldBe StatusCode.QUERY_CANCELLED
       proxy.count("PUT", isMarker) shouldBe 1
       ids(c) shouldBe Seq(1L, 2L)
