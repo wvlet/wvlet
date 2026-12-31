@@ -64,6 +64,11 @@ class RpcStatusTest extends UniTest:
       text shouldNotContain "hunter2"
       text shouldNotContain "abcdef"
     }
+    // Without the status that getMessage starts with
+    RpcStatus
+      .responseOf(ServiceStatus.NOT_FOUND_U5.newException("no run x"))
+      .contentAsString
+      .get shouldContain "\"no run x\""
     RpcStatus.responseOf(NullPointerException()).contentAsString.get shouldContain
       "NullPointerException"
   }

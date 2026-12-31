@@ -1,6 +1,6 @@
 package wvlet.lang.server
 
-import wvlet.lang.api.{StatusCode, UrlRedaction}
+import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.remote.DuckDBFileAccess
 import wvlet.lang.compiler.remote.{RemoteAccess, RemoteAccessPolicy, RemoteLocation}
 import wvlet.lang.compiler.udf.UdfPolicy
