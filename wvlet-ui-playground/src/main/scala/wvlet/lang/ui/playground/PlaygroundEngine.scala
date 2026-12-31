@@ -376,8 +376,8 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
   end run
 
   /**
-    * The statement of the cell at a position: on a comment or a blank line, the one above it in the
-    * cell, or else the cell's first one. A plan without statements when the cell has none
+    * The statement of the cell at or near a position, as [[QuerySelector.statementNear]]. A plan
+    * without statements when the cell has none
     */
   private def select(
       unit: CompilationUnit,
@@ -388,11 +388,10 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
     if position.isEmpty then
       QuerySelector.selectQuery(unit, position, selection)
     else
-      val offset     = unit.sourceFile.offsetAt(position)
-      val start      = unit.sourceFile.offsetAt(LinePosition(firstLine, 1))
-      val statements = QuerySelector.statements(unit.unresolvedPlan).filter(_._2.start >= start)
-      statements.takeWhile(_._2.start <= offset).lastOption.orElse(statements.headOption) match
-        case Some((s, _)) =>
+      val offset = unit.sourceFile.offsetAt(position)
+      val start  = unit.sourceFile.offsetAt(LinePosition(firstLine, 1))
+      QuerySelector.statementNear(unit, offset, from = start) match
+        case Some(s) =>
           def selectIn(selection: QuerySelection) = QuerySelector.selectQuery(
             unit.resolvedPlan,
             offset.max(s.span.start).min(s.span.end),

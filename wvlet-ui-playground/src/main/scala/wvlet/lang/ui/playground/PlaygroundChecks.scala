@@ -133,7 +133,7 @@ class PlaygroundChecks(
       case ExecuteTest(t) =>
         Option.when(lineOf(t.testExpr.span) >= firstLine)(Step.Test(t)).toSeq
       case ExecuteDebug(d, debugPlan) =>
-        Seq(Step.DebugBlock(d, flatten(debugPlan)))
+        Option.when(lineOf(d.span) >= firstLine)(Step.DebugBlock(d, flatten(debugPlan))).toSeq
       // Saves, commands, and vals have side effects or are already defined by the run
       case _ =>
         Nil
