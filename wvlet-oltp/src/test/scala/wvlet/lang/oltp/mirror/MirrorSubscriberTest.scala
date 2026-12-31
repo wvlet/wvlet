@@ -446,7 +446,7 @@ class MirrorSubscriberTest extends UniTest:
 
       commit(store, Seq(4L -> Some(41L)))
       tries = 0
-      compactions = Int.MaxValue
+      compactions = 10
       val e = intercept[WvletLangException](sub.cut())
       e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
       e.getMessage shouldContain "after 3 tries"

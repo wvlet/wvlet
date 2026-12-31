@@ -52,20 +52,7 @@ class OltpReplicaConformanceTest extends UniTest:
       arr(c("log"))
         .zipWithIndex
         .map { (ws, i) =>
-          TxnRecord(
-            i + 1L,
-            arr(ws)
-              .map { w =>
-                arr(w) match
-                  case List(k, _: JSONNull) =>
-                    Write(key(num(k)), None)
-                  case List(k, v) =>
-                    Write(key(num(k)), Some(key(num(v))))
-                  case other =>
-                    throw AssertionError(s"${name}: bad write ${other}")
-              }
-              .toIndexedSeq
-          )
+          TxnRecord(i + 1L, writesOf(ws).map((k, v) => Write(key(k), v.map(key))).toIndexedSeq)
         }
         .toIndexedSeq
     val checkpoints = CheckpointStore(

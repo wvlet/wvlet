@@ -168,15 +168,7 @@ class OltpCommitConformanceTest extends UniTest:
       val List(lo, hi) = arr(r).map(num)
       (lo, hi)
     }
-    val writes = arr(t("writes")).map { w =>
-      arr(w) match
-        case List(k, _: JSONNull) =>
-          Write(key(num(k)), None)
-        case List(k, v) =>
-          Write(key(num(k)), Some(key(num(v))))
-        case other =>
-          fail(s"Bad write ${other}")
-    }
+    val writes = writesOf(t("writes")).map((k, v) => Write(key(k), v.map(key)))
     (iso, rv, reads, writes)
 
   private def request(
