@@ -82,7 +82,7 @@ class MergingKeySet(sets: Seq[DeleteKeySet], room: MergingKeySet.Room) extends D
   // Sets that don't merge aren't tried again
   private def merge(seen: Long): Unit =
     if room.admits(this, seen) then
-      merged = DeleteKeySet.merged(sets)
+      room.publish(this, DeleteKeySet.merged(sets))
     else
       rows.set(0L)
       building.set(false)
@@ -117,6 +117,15 @@ object MergingKeySet:
         fits
     }
 
+    // Unless `s` lost its place while it merged. A set that doesn't merge gives its place back
+    private[MergingKeySet] def publish(s: MergingKeySet, merged: Option[DeleteKeySet]): Unit =
+      synchronized {
+        if held.exists(_ eq s) then
+          s.merged = merged
+          if merged.isEmpty then
+            held = held.filterNot(_ eq s)
+      }
+
 end MergingKeySet
 
 /** Keys of any type: one value per key column for a single key column, else a list of the values */
@@ -149,7 +158,12 @@ object BoxedKeys:
   // The key of row `i` of `vecs`, or null when one of its values is null
   private def keyOf(vecs: Array[Vec], i: Int): Any =
     if vecs.length == 1 then
-      ZSet.valueKey(vecs(0).get(i))
+      // The two zeros are equal, but not as boxed numbers
+      ZSet.valueKey(vecs(0).get(i)) match
+        case d: Double if d == 0.0 =>
+          0.0
+        case v =>
+          v
     else
       val vs = vecs.map(v => ZSet.valueKey(v.get(i)))
       if vs.contains(null) then

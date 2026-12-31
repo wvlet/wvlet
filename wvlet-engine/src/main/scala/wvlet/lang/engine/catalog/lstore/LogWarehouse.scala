@@ -2720,8 +2720,9 @@ class LogWarehouse(
     * built the compaction from an older version. The merged file's rows are those the delete files
     * at `base` leave, dated as [[rewriteFiles]] dates them, so delete files committed after `base`
     * still hide them. Files not live at `base` are skipped. Fails with `COMMIT_CONFLICT` when a
-    * file is no longer live, or a retired delete file still hides a row a live file holds. Returns
-    * the commit's version, or None when there is nothing to commit
+    * file is no longer live, the table's schema changed after `base`, or a retired delete file
+    * still hides a row a live file holds. Returns the commit's version, or None when there is
+    * nothing to commit
     */
   def rewriteFilesAt(
       key: String,
@@ -2738,7 +2739,10 @@ class LogWarehouse(
     val picked    = files.toSet
     val group     = at.files(id).filter(f => picked.contains(f._1))
     Option.when(group.nonEmpty || retire.nonEmpty) {
-      commit(key, advancePin = false) { (tx, _) =>
+      commit(key, advancePin = false) { (tx, view) =>
+        // Columns go by name: values of a dropped one would come back in a new one of its name
+        if group.nonEmpty && view.table(id).exists(_.schemaVersion != row.schemaVersion) then
+          throw columnsChanged(key)
         val t      = tx.ref(id)
         val schema = Schema(
           at.schema(id).map((_, c) => Field(c.name, LogWarehouse.ptypeOf(c.dataType))).toIndexedSeq

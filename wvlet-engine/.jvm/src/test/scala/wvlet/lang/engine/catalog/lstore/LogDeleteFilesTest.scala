@@ -454,6 +454,16 @@ class LogDeleteFilesTest extends UniTest:
     w.table("t").scan(ScanSpec()).map(_.size).sum shouldBe 2
   }
 
+  test("hide a row of -0.0 by the key 0.0") {
+    val s                 = Schema(IndexedSeq(Field("x", PType.Float64)))
+    val w                 = LogWarehouse(newRoot())
+    def values(v: Double) = Seq(Batch(Array(Vec.fromValues(PType.Float64, Seq(v))), 1))
+    w.replace("t", s, values(-0.0))
+    w.upsertByKey("t", s, Seq("x"), values(0.0), Nil)
+    w.refresh()
+    w.table("t").scan(ScanSpec()).map(_.size).sum shouldBe 0
+  }
+
   test("compact chosen files from an older version, which later delete files still hide") {
     val w = LogWarehouse(newRoot())
     w.replace("t", schema, rows((1, 10), (2, 20)))
@@ -472,6 +482,28 @@ class LogDeleteFilesTest extends UniTest:
       StatusCode.COMMIT_CONFLICT
     val d = w.catalog.latest.deleteFiles(t).map(_._1)
     intercept[WvletLangException](w.rewriteFilesAt("t", w.catalog.head, Nil, d)).statusCode shouldBe
+      StatusCode.COMMIT_CONFLICT
+  }
+
+  test("refuse to compact files from a version whose columns changed since") {
+    val w = LogWarehouse(newRoot())
+    w.replace("t", schema, rows((1, 10), (2, 20)))
+    w.refresh()
+    val base  = w.catalog.head
+    val t     = tableId(w)
+    val files = w.catalog.latest.files(t).map(_._1)
+    // The column v is dropped, and another one gets its name
+    val id = w
+      .catalog
+      .latest
+      .schema(t)
+      .map((i, c) => SchemaColumn(Some(i), c.name, c.dataType))
+      .take(1)
+    Seq(id, id :+ SchemaColumn(None, "v", "long")).foreach { columns =>
+      val version = w.catalog.latest.table(t).get.schemaVersion
+      w.catalog.commit(Seq(CatalogOp.SetSchema(t, version, columns)))
+    }
+    intercept[WvletLangException](w.rewriteFilesAt("t", base, files, Nil)).statusCode shouldBe
       StatusCode.COMMIT_CONFLICT
   }
 
@@ -620,6 +652,18 @@ class LogDeleteFilesTest extends UniTest:
     (0 until 20).foreach(_ => look(t))
     (t.isMerged, s.isMerged) shouldBe (true, false)
     look(s)
+  }
+
+  test("give back the place of delete files whose keys don't merge") {
+    val room                             = MergingKeySet.Room(max = 1)
+    def look(s: MergingKeySet, b: Batch) =
+      s.mark(b.columns, Array.fill(b.size)(false))
+      s.isMerged
+    val names = Batch(Array(Vec.fromValues(PType.Str, (0 until 1000).map(i => s"k${i}"))), 1000)
+    val texts = MergingKeySet(Seq.fill(3)(DeleteKeySet.of(Seq(names))), room)
+    (0 until 10).exists(_ => look(texts, names)) shouldBe false
+    val ids = MergingKeySet(Seq.tabulate(3)(i => DeleteKeySet.of(keys(i, i + 10))), room)
+    look(ids, keys((0L until 20L).toSeq*).head) shouldBe true
   }
 
   test("hide the same rows with the keys of several delete files merged") {
