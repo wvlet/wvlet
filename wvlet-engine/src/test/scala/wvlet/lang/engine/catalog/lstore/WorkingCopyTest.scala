@@ -195,6 +195,23 @@ class WorkingCopyTest extends UniTest:
     headText(root, "a.md") shouldBe "one\nboth\nthree\nfour\nfive\n"
   }
 
+  test("should take a resolved text that has a line of equals signs") {
+    val root = database()
+    val dir  = folder()
+    val wc   = WorkingCopy.clone(root, "docs", dir)
+    writer(root).putFiles("docs", Seq(upload("a.md", "one\ntheirs\nthree\nfour\nfive\n")))
+    write(dir, "a.md", "one\nours\nthree\nfour\nfive\n")
+    wc.pull().conflicts.size shouldBe 1
+    Seq("<<<<<<< ours", "||||||| base", ">>>>>>> theirs").foreach { marker =>
+      write(dir, "a.md", s"both\n${marker}\n")
+      intercept[WvletLangException](wc.resolve(Seq("a.md"))).statusCode shouldBe
+        StatusCode.INVALID_ARGUMENT
+    }
+    write(dir, "a.md", "Title\n=======\nboth\n")
+    wc.resolve(Seq("a.md"))
+    wc.conflicted shouldBe Nil
+  }
+
   test("should keep the local version of a binary conflict, or take theirs on resolve") {
     val root = database()
     val dir  = folder()
