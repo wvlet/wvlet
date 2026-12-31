@@ -75,8 +75,8 @@ class LiveData(val conn: ServerConnection):
   /** What is open in the Machines view */
   val monitored: RxVar[Option[MonitorSelection]] = Rx.variable(None)
 
-  /** Attention cards a person has handled (by card id), hidden until the page reloads */
-  val dismissed: RxVar[Set[String]] = Rx.variable(Set.empty)
+  /** Attention cards a person has handled, by card id, with when each was last raised */
+  private val dismissed: RxVar[Map[String, Long]] = Rx.variable(Map.empty)
 
   /** Every attention card for the current state, most urgent first */
   val cards: RxVar[Seq[Attention]] = Rx.variable(Nil)
@@ -91,6 +91,9 @@ class LiveData(val conn: ServerConnection):
 
   private def recompute(): Unit =
     cards := Attention.of(queries.get, cluster.get, histories, now.get)
+    if dismissed.get.nonEmpty then
+      dismissed :=
+        Attention.stillDismissed(dismissed.get, cards.get.map(_.id).toSet, now.get.toEpochMilli)
 
   private var ticks: Long = 0L
   // Apart from `ticks`, so that the first page that shows flows doesn't wait for its turn
@@ -222,7 +225,7 @@ class LiveData(val conn: ServerConnection):
     .run()
 
   /** Hide an attention card */
-  def dismiss(id: String): Unit = dismissed := dismissed.get + id
+  def dismiss(id: String): Unit = dismissed := dismissed.get + (id -> now.get.toEpochMilli)
 
   /** Cancel a query; its card goes away on the next poll */
   def cancel(id: String): Unit = conn

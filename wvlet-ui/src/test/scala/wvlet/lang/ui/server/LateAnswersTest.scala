@@ -14,6 +14,10 @@
 package wvlet.lang.ui.server
 
 import org.scalajs.dom
+import wvlet.lang.api.v1.access.AccessApi.AuditEvent
+import wvlet.lang.api.v1.access.AccessApi.AuditEventList
+import wvlet.lang.api.v1.flow.FlowApi.FlowRunDetail
+import wvlet.lang.api.v1.flow.FlowApi.FlowRunSummary
 import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.api.v1.job.JobKind
 import wvlet.lang.api.v1.job.JobList
@@ -121,9 +125,7 @@ class LateAnswersTest extends UniTest:
       Page.go(Page.Queues(Some("t1")))
       shown(QueuesView(conn, live)) { node =>
         afterMillis(50).map { _ =>
-          val again =
-            node.querySelectorAll("button").toSeq.find(_.textContent.contains("Run again")).get
-          again.asInstanceOf[dom.HTMLElement].click()
+          click(node, "Run again")
           Page.go(Page.Audit)
         }
       }.flatMap(_ => afterMillis(150))
@@ -171,6 +173,102 @@ class LateAnswersTest extends UniTest:
             r.createdAfter.get.isAfter(start.minusSeconds(60)) shouldBe true
           }
         }
+    }
+  }
+
+  private def click(node: dom.Element, text: String): Unit = node
+    .querySelectorAll("button")
+    .toSeq
+    .find(_.textContent.contains(text))
+    .get
+    .asInstanceOf[dom.HTMLElement]
+    .click()
+
+  private def event(seq: Long, on: String) = AuditEvent(
+    seq,
+    Instant.now().toEpochMilli,
+    "ann",
+    None,
+    "decision",
+    "read",
+    "table",
+    on,
+    allowed = true
+  )
+
+  test("should read older events once, and drop them when the filter changes meanwhile") {
+    var older = 0
+    FakeServer.use { case FakeCall("listAuditEvents", body) =>
+      if body.contains("\"before\":7") then
+        older += 1
+        afterMillis(80).flatMap(_ => json(AuditEventList(List(event(6, "old")), hasMore = false)))
+      else if body.contains("\"deniedOnly\":true") then
+        json(AuditEventList(List(event(9, "denied")), hasMore = false))
+      else
+        json(AuditEventList(List(event(7, "first")), hasMore = true))
+    } {
+      shown(AuditView(ServerConnection())) { node =>
+        def rows = node.querySelector(".wv-events").textContent
+        for
+          _ <- afterMillis(50)
+          _ = click(node, "Older events")
+          _ = click(node, "Older events")
+          _ <- afterMillis(20)
+          _ = older shouldBe 1
+          _ = node.querySelector("input[type=checkbox]").asInstanceOf[dom.HTMLElement].click()
+          _ <- afterMillis(150)
+        yield
+          rows shouldContain "denied"
+          rows.contains("old") shouldBe false
+      }
+    }
+  }
+
+  test("should show the decisions on the object that is open") {
+    def at(name: String) = AccessObject.of("table", name)
+    FakeServer.use { case FakeCall("listAuditEvents", body) =>
+      if body.contains("w.s.a") then
+        afterMillis(80).flatMap(_ => json(AuditEventList(List(event(1, "a")), hasMore = false)))
+      else
+        json(AuditEventList(List(event(2, "b")), hasMore = false))
+    } {
+      val state = AccessState(ServerConnection())
+      state.select(Some(at("w.s.a")))
+      state.select(Some(at("w.s.b")))
+      afterMillis(150)
+        .map(_ => state.objectEvents.get.map(_.seq) shouldBe Seq(2L))
+        .andThen { case _ =>
+          Page.go(Page.Pulse)
+        }
+    }
+  }
+
+  test("should show the run that was picked last, whatever answers come later") {
+    val runs = List("r1", "r2").map(id =>
+      FlowRunSummary(id, s"flow-${id}", "f()", "success", Instant.now().toEpochMilli)
+    )
+    FakeServer.use {
+      case FakeCall("listRuns", _) =>
+        Future.successful(runs.map(Weaver.of[FlowRunSummary].toJson(_)).mkString("[", ",", "]"))
+      case FakeCall("getRun", body) =>
+        val run  = runs.find(r => body.contains(r.runId)).get
+        val wait =
+          if run.runId == "r1" then
+            80
+          else
+            0
+        afterMillis(wait).flatMap(_ => json(FlowRunDetail(run, Nil)))
+    } {
+      shown(FlowRunsPage(ServerConnection())) { node =>
+        for
+          _ <- afterMillis(50)
+          _ = node
+            .querySelectorAll("tbody tr")
+            .toSeq
+            .foreach(_.asInstanceOf[dom.HTMLElement].click())
+          _ <- afterMillis(150)
+        yield node.querySelector(".wv-section__head").textContent shouldContain "r2"
+      }
     }
   }
 

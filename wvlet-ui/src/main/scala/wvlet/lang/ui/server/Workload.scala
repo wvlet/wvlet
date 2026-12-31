@@ -32,12 +32,12 @@ case class SignatureGroup(
 ):
   /** Newest first */
   def latest: QuerySummary = queries.head
-  def failed: Int          = queries.count(_.status.isFailed)
+  def failed: Int          = queries.count(_.status == QueryStatus.FAILED)
   def running: Int         = queries.count(_.status == QueryStatus.RUNNING)
 
 /** The queries of one client: a session id, which stands in for an agent until clients name one */
 case class ClientGroup(client: String, queries: Seq[QuerySummary], signatures: Seq[SignatureGroup]):
-  def failed: Int     = queries.count(_.status.isFailed)
+  def failed: Int     = queries.count(_.status == QueryStatus.FAILED)
   def runMillis: Long = queries.map(q => q.runMillis.getOrElse(0L)).sum
 
 /** A flow of a deployed project, or of the server's work folder. Projects may share flow names */

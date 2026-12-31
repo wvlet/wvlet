@@ -17,6 +17,11 @@ import wvlet.lang.api.v1.flow.FlowApi.FlowGraphFlow
 import wvlet.lang.api.v1.flow.FlowApi.FlowGraphStage
 import wvlet.lang.api.v1.flow.FlowApi.FlowRunSummary
 import wvlet.lang.api.v1.flow.FlowApi.StageRunInfo
+import wvlet.lang.api.v1.frontend.ClusterInfo
+import wvlet.lang.api.v1.frontend.HeapInfo
+import wvlet.lang.api.v1.frontend.MemoryPoolInfo
+import wvlet.lang.api.v1.frontend.QueryCounts
+import wvlet.lang.api.v1.frontend.ThreadPoolLoad
 import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.api.v1.query.QuerySummary
 import wvlet.uni.test.UniTest
@@ -420,6 +425,74 @@ class WorkloadTest extends UniTest:
     onTime("queued", 60_000) shouldBe true
     onTime("failed", 100) shouldBe false
     onTime("cancelled", 100) shouldBe false
+  }
+
+  test("should not count canceled queries as failed") {
+    val g = SignatureGroup(
+      "from t",
+      Seq(
+        q("a", "from t", None, status = QueryStatus.CANCELED),
+        q("b", "from t", None, status = QueryStatus.FAILED)
+      ),
+      None
+    )
+    g.failed shouldBe 1
+    ClientGroup("agent-a", g.queries, Seq(g)).failed shouldBe 1
+  }
+
+  test("should raise cards for a failed flow run and for the state of the server") {
+    val run = FlowRunSummary(
+      "r1",
+      "daily",
+      "daily()",
+      "failed",
+      startedAtMillis = now.toEpochMilli - 5000,
+      stages = List(StageRunInfo("load", "failed", 1, error = Some("Disk full\nat x")))
+    )
+    val waiting = Seq(40_000L, 60_000L).map(ms =>
+      q(s"w${ms}", s"from t${ms}", None, status = QueryStatus.QUEUED, agoMillis = ms).copy(
+        startedAt = None,
+        queuedMillis = ms
+      )
+    )
+    val cluster = ClusterInfo(
+      "1",
+      "s",
+      now,
+      0,
+      8,
+      QueryCounts(4, 2, 0, 4, 100),
+      MemoryPoolInfo(92, Some(100), None, 4, 2, None),
+      ThreadPoolLoad(4, 4, 2),
+      ThreadPoolLoad(8, 8, 0),
+      HeapInfo(1, 1, 1)
+    )
+    val cards = Attention.of(
+      waiting,
+      Some(cluster),
+      Workload.flowHistories(Seq(run), now.toEpochMilli),
+      now
+    )
+    cards.map(_.severity).map(_.rank) shouldBe Seq(0, 1, 1, 2)
+    cards.head.title shouldBe "Flow daily failed at load"
+    cards.head.detail shouldContain "Disk full"
+    cards.head.detail.contains("at x") shouldBe false
+    val queued = cards.find(_.tag == "queue").get
+    queued.id shouldBe "queued-w60000"
+    queued.detail shouldContain "4 of 4 slots are busy"
+    cards.find(_.id == "memory-pool").get.title shouldContain "92% of the pool"
+    cards.last.title shouldContain "stopped 2 queries"
+    // Below the limit, and nothing killed
+    val calm = cluster.copy(memoryPool = MemoryPoolInfo(89, Some(100), None, 4, 0, None))
+    Attention.of(Nil, Some(calm), Map.empty, now) shouldBe Nil
+  }
+
+  test("should raise a dismissed card again once its cause was gone for a while") {
+    val seen = Attention.stillDismissed(Map("memory-pool" -> 0L), Set("memory-pool"), 50_000)
+    seen shouldBe Map("memory-pool" -> 50_000L)
+    // A pool that moves around the limit doesn't bring it back each time
+    Attention.stillDismissed(seen, Set.empty, 100_000) shouldBe seen
+    Attention.stillDismissed(seen, Set.empty, 110_000) shouldBe Map.empty
   }
 
 end WorkloadTest

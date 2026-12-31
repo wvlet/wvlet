@@ -15,6 +15,7 @@ package wvlet.lang.ui.server
 
 import org.scalajs.dom
 import wvlet.lang.api.v1.access.AccessApi.AccessOverview
+import wvlet.lang.api.v1.access.AccessApi.GrantInfo
 import wvlet.lang.api.v1.access.AccessApi.WhoAmI
 import wvlet.uni.dom.DomRenderer
 import wvlet.uni.test.UniTest
@@ -35,6 +36,24 @@ class AccessViewTest extends UniTest:
     finally
       unmount.cancel
       node.parentNode.removeChild(node)
+
+  test("should ask again before a revoke on another object") {
+    withView { (state, page) =>
+      def grant(table: String) = GrantInfo("read", "table", table, "group", "analysts")
+      state.overview :=
+        Some(
+          AccessOverview(
+            scope = "server",
+            grants = List(grant("wvlet.sales.orders"), grant("wvlet.sales.items"))
+          )
+        )
+      page.querySelector(".wv-chip__remove").asInstanceOf[dom.html.Button].click()
+      page.querySelector(".wv-confirm").textContent shouldContain
+        "Revoke read on table wvlet.sales.orders from group analysts?"
+      state.selected := Some(AccessObject("table", List("wvlet", "sales", "items")))
+      page.querySelector(".wv-confirm") shouldBe null
+    }
+  }
 
   test("should keep the focus in the grant form while someone types") {
     withView { (state, page) =>

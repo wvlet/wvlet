@@ -132,7 +132,7 @@ class AgentsView(live: LiveData, actions: UiActions) extends RxElement:
             .filter(q => now - q.createdAt.toEpochMilli <= WindowMillis)
             .map { q =>
               val tone =
-                if q.status.isFailed then
+                if q.status == QueryStatus.FAILED then
                   "bad"
                 else if q.status == QueryStatus.RUNNING || q.status == QueryStatus.QUEUED then
                   "run"
@@ -194,7 +194,7 @@ class AgentsView(live: LiveData, actions: UiActions) extends RxElement:
                   span()
               ),
               td(
-                if q.status.isFailed then
+                if q.status == QueryStatus.FAILED then
                   span(cls -> "wv-sigs__failed", s"latest ${q.status.toString.toLowerCase}")
                 else
                   SloBar(

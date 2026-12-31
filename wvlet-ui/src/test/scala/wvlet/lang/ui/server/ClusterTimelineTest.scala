@@ -307,6 +307,11 @@ class ClusterTimelineTest extends UniTest:
       to = 14_700
     )
     ClusterStory.of(a).headline shouldBe "This query waited 14.0 s for slots"
+    // Neither do those that had left before it came
+    val gone = worker("c", lostAt = Some(-5))
+    ClusterFinding.of(
+      a.copy(cluster = a.cluster.map(c => c.copy(workers = c.workers :+ gone)))
+    ) shouldBe ClusterFinding.of(a)
     // Workers that have left since say nothing about that time
     ClusterFinding.of(
       a.copy(cluster = a.cluster.map(_.copy(workers = Nil)), spans = a.spans.takeRight(1))
