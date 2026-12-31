@@ -37,4 +37,7 @@ class AvroWriterTest extends UniTest:
     val bytes = write(Seq(Seq(1L, "x")))
     val other = write(Seq(Seq(2L, "x")))
     bytes.takeRight(16).toSeq shouldNotBe other.takeRight(16).toSeq
+    // The marker also ends the header, which is all of a file without records
+    val header = write(Seq.empty).length
+    bytes.slice(header - 16, header).toSeq shouldBe bytes.takeRight(16).toSeq
   }

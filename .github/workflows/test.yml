@@ -361,6 +361,9 @@ jobs:
         run: |
           ./sbt "engineJVM/testOnly *S3Compatible*Test" "runnerJVM/testOnly *S3Compatible*Test" "server/testOnly *S3Compatible*Test" | tee /tmp/lstore-s3.log
           grep -Eq "[1-9][0-9]* tests, [1-9][0-9]* passed" /tmp/lstore-s3.log
+          grep -q "lstore.S3CompatibleStoreTest" /tmp/lstore-s3.log
+          grep -q "lstore.S3CompatibleIcebergExportTest" /tmp/lstore-s3.log
+          grep -q "distributed.S3CompatibleClusterTest" /tmp/lstore-s3.log
           grep -q "runner.S3CompatibleFlowRunStoreTest" /tmp/lstore-s3.log
           grep -q "runner.S3CompatibleFlowStagesTest" /tmp/lstore-s3.log
           grep -q "server.S3CompatibleFlowPoolTest" /tmp/lstore-s3.log

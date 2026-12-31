@@ -247,14 +247,27 @@ class LogCatalogTest extends UniTest:
 
   test("should refuse paths outside the catalog and references to later operations") {
     val (c, t) = withTable()
-    Seq("/abs.parquet", "../x.parquet", "s3://b/x.parquet", "data//x", "data/x/", "file:x")
-      .foreach { p =>
-        conflict(c.commit(Seq(AddFiles(t, 1, Seq(DataFile(p, 1, 1)))))) shouldContain
-          "invalid data file path"
-      }
+    Seq(
+      "/abs.parquet",
+      "../x.parquet",
+      "s3://b/x.parquet",
+      "data//x",
+      "data/x/",
+      "file:x",
+      "data\\x",
+      "data/./x"
+    ).foreach { p =>
+      conflict(c.commit(Seq(AddFiles(t, 1, Seq(DataFile(p, 1, 1)))))) shouldContain
+        "invalid data file path"
+    }
     conflict(
       c.commit(Seq(AddFiles(LogId.created(1), 1, Seq.empty), CreateTable("x", cols)))
     ) shouldContain "not before"
+    def attach(path: String) = c.commit(Seq(AttachPartitionSet(t, 1, PartitionSet(path, 1, 1, 0L))))
+    conflict(attach("data/x.parquet")) shouldContain "invalid partition set path"
+    conflict(attach("partition_sets/x.json")) shouldContain "invalid partition set path"
+    conflict(attach("partition_sets/../x.parquet")) shouldContain "invalid data file path"
+    committed(attach("partition_sets/x.parquet"))
   }
 
   test("should replay the same state in another process") {

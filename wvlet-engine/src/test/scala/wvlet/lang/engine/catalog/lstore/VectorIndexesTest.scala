@@ -63,7 +63,7 @@ class VectorIndexesTest extends UniTest:
   /**
     * Searches a table through its index and by a scan. With all clusters the rows are the same, and
     * with a part of them they are among the rows that a scan ranks, as many as it returns, at the
-    * same distances. False without a segment
+    * same distances. Returns the rows found or the error of both, or None without a segment
     */
   private def search(
       table: TableSource,
@@ -74,7 +74,7 @@ class VectorIndexesTest extends UniTest:
       cond: Option[VExpr],
       effort: NearestEffort,
       at: String
-  ): Boolean =
+  ): Option[Either[String, Seq[Seq[Any]]]] =
     val scan     = ScanOp(table, table.schema, None, None)
     val vector   = table.schema.names.indexOf(column)
     val columns  = table.schema.fields.indices.toArray
@@ -109,8 +109,8 @@ class VectorIndexesTest extends UniTest:
           val ranked  = all.getOrElse(Nil).map(_.toString)
           val missing = found.getOrElse(Nil).map(_.toString).diff(ranked)
           (about, missing) shouldBe (about, Nil)
+        found
       }
-      .isDefined
 
   end search
 
@@ -153,8 +153,8 @@ class VectorIndexesTest extends UniTest:
         w.dropVectorIndex(table, Some(names(gone.columnId).name), Some(gone.metric)) shouldBe true
 
     /**
-      * Searches a table by the metric of each of its indexes, and returns how many searches used
-      * one
+      * Searches a table by the metric of each of its indexes, and returns how many searches found
+      * rows by one
       */
     def searches(at: String): Int =
       val table = tables.toSeq.sorted.apply(random.nextInt(tables.size))
@@ -188,7 +188,7 @@ class VectorIndexesTest extends UniTest:
               cond,
               effort,
               at
-            )
+            ).exists(_.isRight)
           }
         }
         .sum
@@ -316,7 +316,7 @@ class VectorIndexesTest extends UniTest:
       CastExpr(ColRef(1, PType.Str, "code"), PType.Int64),
       Const(100L, PType.Int64)
     )
-    def searches(): Unit =
+    def found() =
       search(
         w.table("t"),
         "v",
@@ -326,14 +326,14 @@ class VectorIndexesTest extends UniTest:
         Some(cond),
         NearestEffort.All,
         "cast"
-      ) shouldBe true
+      ).get
     // Both fail while the row is there
-    searches()
+    found().isLeft shouldBe true
     val updated = batch(s, Seq(Seq(2L, "8", Seq(0.0, 2.0))))
     w.upsertByKey("t", s, Seq("id"), updated.map(_.select(Array(0))), updated)
     w.refresh()
     w.table("t").isInstanceOf[DeletedLogTable] shouldBe true
-    searches()
+    found().map(_.size) shouldBe Right(2)
   }
 
   test("should read the candidates of several row groups") {
@@ -371,16 +371,8 @@ class VectorIndexesTest extends UniTest:
         effort <- Seq(NearestEffort.All, NearestEffort(0.2, 10, 10, 10))
       do
         val query = Seq.fill(dimension)(random.nextGaussian())
-        search(
-          w.table("t"),
-          "v",
-          query,
-          VectorMetric.Euclidean,
-          10,
-          cond,
-          effort,
-          "row groups"
-        ) shouldBe true
+        search(w.table("t"), "v", query, VectorMetric.Euclidean, 10, cond, effort, "row groups")
+          .exists(_.isRight) shouldBe true
     searches()
     val changed = rows(0 until 30000 by 97)
     w.upsertByKey("t", s, Seq("id"), changed.map(_.select(Array(0))), changed)

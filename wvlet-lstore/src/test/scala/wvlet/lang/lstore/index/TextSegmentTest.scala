@@ -158,6 +158,35 @@ class TextSegmentTest extends UniTest:
       (6 - TextSegment.MaxChunkRows % 7 + 7) % 7
   }
 
+  test("should pass over the blocks of rows that can't score enough") {
+    val blocks = 20
+    val best   = 10 * TextSegment.BlockRows + 7
+    val rows   =
+      IndexedSeq.tabulate(blocks * TextSegment.BlockRows)(i =>
+        IndexedSeq(
+          if i == best then
+            "word word word word e f g h"
+          else
+            "word a b c d e f g"
+        )
+      )
+    val query  = SearchQuery.parse("word", Seq("c0"))
+    val source = segmentOf(rows, settingsOf(1)).chunks.head.source(0 until 1)
+    val bm25   = Bm25(SearchMatcher(query, source).statistics)
+    def scores(move: SearchMatcher => Boolean): Map[Int, Double] =
+      val m     = SearchMatcher(query, source)
+      val found = Map.newBuilder[Int, Double]
+      while move(m) do
+        found += m.row -> m.score(bm25)
+      found.result()
+    val all = scores(_.next())
+    all.size shouldBe rows.size
+    all.maxBy(_._2)._1 shouldBe best
+    val high = scores(_.nextAtLeast(bm25, all(best) * 0.999))
+    high.get(best) shouldBe all.get(best)
+    high.size <= 2 * TextSegment.BlockRows shouldBe true
+  }
+
   test("should write the same bytes for the same texts") {
     val random       = Random(3)
     val rows         = IndexedSeq.fill(300)(IndexedSeq(randomText(random, 9)))

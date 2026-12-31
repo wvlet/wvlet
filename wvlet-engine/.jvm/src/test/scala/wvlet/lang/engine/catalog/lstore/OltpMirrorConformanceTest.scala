@@ -74,14 +74,17 @@ class OltpMirrorConformanceTest extends UniTest:
     }
 
   private def rowsOf(w: LogWarehouse): Map[Long, Long] =
-    w.table("m")
-      .scan(ScanSpec())
-      .flatMap(b =>
-        (0 until b.size).map(i =>
-          b.column(0).get(i).asInstanceOf[Long] -> b.column(1).get(i).asInstanceOf[Long]
+    val rows =
+      w.table("m")
+        .scan(ScanSpec())
+        .flatMap(b =>
+          (0 until b.size).map(i =>
+            b.column(0).get(i).asInstanceOf[Long] -> b.column(1).get(i).asInstanceOf[Long]
+          )
         )
-      )
-      .toMap
+        .toSeq
+    rows.map(_._1).diff(rows.map(_._1).distinct) shouldBe Nil
+    rows.toMap
 
   // Commits the mirror's rows at `version` as the subscriber of source `src`
   private def commit(

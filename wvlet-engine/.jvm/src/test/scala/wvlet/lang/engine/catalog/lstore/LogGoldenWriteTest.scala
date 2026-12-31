@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.lstore.LocalLogStorage
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
@@ -60,7 +61,10 @@ class LogGoldenWriteTest extends UniTest:
   test("should pass check after expiry, and still report a missing file a retained version reads") {
     val root = s"target/lstore-golden-write/${System.nanoTime()}"
     LogGoldenDatabases.write(root)
+    def dataFiles = LocalLogStorage(root).list("data/", limit = Int.MaxValue).size
+    val written   = dataFiles
     LogGoldenDatabases.expire(root)
+    dataFiles < written shouldBe true
     val w = new LogWarehouse(root, LogWarehouse.open(root))
     w.checkNow().issues shouldBe Nil
     val live = w.table("events").asInstanceOf[LogTable].logFiles.head.path
@@ -79,9 +83,59 @@ class LogGoldenWriteTest extends UniTest:
     w.checkNow().issues shouldBe Nil
     val after = LogGoldenDatabases.describe(root)
     after shouldContain "truncated"
-    // Every version still read reads as before
-    val kept = before.split("\n").filter(_.startsWith("  version ")).filter(l => after.contains(l))
-    kept.nonEmpty shouldBe true
+    w.catalog.root.exists(_.seq >= h) shouldBe true
+    // Every version still read reads as before, except the tables that expired in it
+    val (old, now) = (versionsOf(before), versionsOf(after))
+    val kept       = old.keys.filter(v => now(v).hash != "truncated").toSeq
+    kept.size > 1 shouldBe true
+    kept.size < old.size shouldBe true
+    kept.foreach { v =>
+      val expired = now(v)
+        .parts
+        .collect {
+          case (name, Seq(line)) if line == s"    ${name} expired" =>
+            name
+        }
+      (v, now(v).hash, now(v).parts -- expired) shouldBe (v, old(v).hash, old(v).parts -- expired)
+    }
   }
+
+  // The lines of each table and workspace of a version, by its name
+  private case class Version(hash: String, parts: Map[String, Seq[String]])
+
+  // The versions of [[LogGoldenDatabases.describe]], by branch and number
+  private def versionsOf(description: String): Map[(String, String), Version] =
+    val out     = Map.newBuilder[(String, String), Version]
+    var branch  = ""
+    val lines   = description.linesIterator.toIndexedSeq
+    val markers = lines.indices.filter(i => !lines(i).startsWith("    ")) :+ lines.size
+    markers
+      .sliding(2)
+      .foreach { case Seq(from, until) =>
+        lines(from) match
+          case s"branch ${name} head ${_}" =>
+            branch = name
+          case s"  version ${v} ${hash}" =>
+            val body   = lines.slice(from + 1, until)
+            val starts = body.indices.filter(i => !body(i).startsWith("      ")) :+ body.size
+            val parts  =
+              starts
+                .sliding(2)
+                .collect { case Seq(a, b) =>
+                  val name =
+                    body(a).trim match
+                      case s"workspace ${name} ${_}" =>
+                        s"workspace ${name}"
+                      case s"${name} ${_}" =>
+                        name
+                  name -> body.slice(a, b)
+                }
+                .toMap
+            out += (branch, v) -> Version(hash, parts)
+          case _ =>
+      }
+    out.result()
+
+  end versionsOf
 
 end LogGoldenWriteTest

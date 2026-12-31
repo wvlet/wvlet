@@ -850,7 +850,7 @@ object IcebergExport:
         .flatten
         .foldLeft(Index(0, Nil))((_, next) => next)
 
-    private def decode(bytes: Array[Byte], path: String): Seq[String] =
+    private[lstore] def decode(bytes: Array[Byte], path: String): Seq[String] =
       val text    = String(bytes, StandardCharsets.UTF_8)
       def invalid = StatusCode
         .UNSUPPORTED_LOG_FORMAT

@@ -1191,8 +1191,8 @@ object LogGoldenDatabases:
 
   /**
     * The description of the database at `root` that a golden database must keep: per branch, the
-    * latest version, the [[CatalogStateHash]] at every version, and the rows of every table at
-    * every version; then the result of `check`
+    * latest version, the [[CatalogStateHash]] at every version, and the rows of every table, at
+    * every version of `main` and at the head of the other branches; then the result of `check`
     */
   def describe(root: String): String =
     val w              = new LogWarehouse(root, LogWarehouse.open(root))

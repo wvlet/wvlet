@@ -234,6 +234,12 @@ class LogChangesModelTest extends UniTest:
     .groupMapReduce(_._1)(c => sign(c._2))(_ + _)
     .filter(_._2 != 0)
 
+  private lazy val models: Seq[Model] = (1 to 12).map { seed =>
+    val m = Model(seed)
+    m.run(14)
+    m
+  }
+
   private def check(m: Model, from: Long, to: Long): Unit =
     val txs = m.changes(from, to, net = false)
     val net = m.changes(from, to, net = true)
@@ -242,9 +248,7 @@ class LogChangesModelTest extends UniTest:
     net.map(_._3).distinct.filter(_ != null) shouldBe Nil
 
   test("should carry the rows at from to the rows at to, per transaction and net") {
-    (1 to 12).foreach { seed =>
-      val m = Model(seed)
-      m.run(14)
+    models.foreach { m =>
       val head = m.w.catalog.head
       (1L until head).foreach { from =>
         check(m, from, head)
@@ -254,22 +258,37 @@ class LogChangesModelTest extends UniTest:
   }
 
   test("should read every kind of change at least once across the seeds") {
-    val kinds = (1 to 12).flatMap { seed =>
-      val m = Model(seed)
-      m.run(14)
-      m.changes(1, m.w.catalog.head, net = false).map(_._2)
-    }
+    val kinds = models.flatMap(m => m.changes(1, m.w.catalog.head, net = false).map(_._2))
     kinds.toSet shouldBe Set("insert", "delete", "update_before", "update_after")
   }
 
-  test("should commit schema changes and restores across the seeds") {
-    val ops = (1 to 12).flatMap { seed =>
-      val m = Model(seed)
-      m.run(14)
+  test("should commit every kind of operation across the seeds") {
+    val ops = models.flatMap(m =>
       LogChangesets.read(m.w.catalog, 0, m.w.catalog.head).flatMap(_.operations)
-    }
-    ops.count(_.isInstanceOf[SetSchema]) > 2 shouldBe true
-    ops.count(_.isInstanceOf[RestoreTable]) > 2 shouldBe true
+    )
+    val counts = Seq(
+      "schema changes" -> ops.count(_.isInstanceOf[SetSchema]),
+      "restores"       -> ops.count(_.isInstanceOf[RestoreTable]),
+      "deletes"        -> ops.count(_.isInstanceOf[AddDeletes]),
+      "retires"        -> ops.count(_.isInstanceOf[RetireFiles]),
+      "replaces"       -> ops.count(_.isInstanceOf[RetireAll]),
+      "compactions"    ->
+        ops.count {
+          case r: RewriteFiles =>
+            r.files.size == 2
+          case _ =>
+            false
+        },
+      "rewrites of a delete file" ->
+        ops.count {
+          case r: RewriteFiles =>
+            r.files.size == 1
+          case _ =>
+            false
+        }
+    )
+    debug(counts.mkString(", "))
+    counts.filter(_._2 <= 2) shouldBe Nil
   }
 
   test("should read the retained versions after expiry and fail on expired ones") {
@@ -278,9 +297,13 @@ class LogChangesModelTest extends UniTest:
     val head = m.w.catalog.head
     m.w.setRetention(None, Some(0.0), Some(3))
     m.run(4)
+    // Commits in the same millisecond get later times than the clock's
+    val latest = m.w.catalog.latest.commits.map(_._2.timeMillis).max
+    while System.currentTimeMillis() <= latest do
+      Thread.sleep(1)
     m.w.expireNow()
     val last     = m.w.catalog.head
-    val verified = (1L until last).count { from =>
+    val readable = (1L until last).filter { from =>
       try
         check(m, from, last)
         true
@@ -288,8 +311,8 @@ class LogChangesModelTest extends UniTest:
         case e: WvletLangException if e.statusCode == StatusCode.VERSION_EXPIRED =>
           false
     }
-    verified > 0 shouldBe true
-    verified < (last - 1) shouldBe true
+    // The policy keeps three versions
+    readable shouldBe Seq(last - 2, last - 1)
     head < last shouldBe true
   }
 

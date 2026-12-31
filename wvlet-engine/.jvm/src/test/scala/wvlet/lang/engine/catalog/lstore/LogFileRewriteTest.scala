@@ -102,14 +102,29 @@ class LogFileRewriteTest extends UniTest:
   }
 
   test("skip a stored sort column renamed since, sorting by the others") {
-    val w = appended(newWarehouse(), 2, 1)
-    w.rewriteFiles("t", RewriteOptions().withSortBy(Seq("id")))
-    w.alter("t", Seq(TableAlteration.RenameColumn("id", "key")), () => Nil, rewriteFiles = false)
-    w.append("t", Schema(IndexedSeq(Field("key", PType.Int64))), rows(0))
+    val w                      = newWarehouse()
+    def columns(first: String) = Schema(
+      IndexedSeq(Field(first, PType.Int64), Field("id", PType.Int64))
+    )
+    def pairs(rs: (Long, Long)*): Seq[Batch] = Seq(
+      Batch(
+        Array(Vec.fromValues(PType.Int64, rs.map(_._1)), Vec.fromValues(PType.Int64, rs.map(_._2))),
+        rs.size
+      )
+    )
+    w.replace("t", columns("a"), pairs(1L -> 30L))
+    w.append("t", columns("a"), pairs(2L -> 10L))
+    w.refresh()
+    w.rewriteFiles("t", RewriteOptions().withSortBy(Seq("a", "id")))
+    w.alter("t", Seq(TableAlteration.RenameColumn("a", "b")), () => Nil, rewriteFiles = false)
+    w.append("t", columns("b"), pairs(3L -> 20L, 0L -> 5L))
     w.refresh()
     w.rewriteFiles("t").filesMerged shouldBe 2
     w.refresh()
-    ids(w.table("t")) shouldBe Seq(0L, 1L, 2L)
+    w.table("t")
+      .scan(ScanSpec(columns = Some(Seq("id"))))
+      .flatMap(b => (0 until b.size).map(b.column(0).get(_)))
+      .toSeq shouldBe Seq(5L, 10L, 20L, 30L)
   }
 
   test("reject a RewriteFiles that retires no file") {
@@ -123,7 +138,7 @@ class LogFileRewriteTest extends UniTest:
           CatalogOp.RewriteFiles(t, Nil, 0)
         )
       )
-    }
+    }.getMessage shouldContain "a rewrite retires at least one file"
   }
 
   test("merge nothing when there are fewer than two small files") {
