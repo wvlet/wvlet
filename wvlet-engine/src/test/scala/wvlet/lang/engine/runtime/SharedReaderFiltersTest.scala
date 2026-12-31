@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.runtime
 
+import wvlet.lang.engine.expr.AndExpr
 import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.InList
 import wvlet.lang.engine.expr.RowFn
@@ -50,6 +51,13 @@ class SharedReaderFiltersTest extends UniTest:
   test("apply a conjunct every reader has once") {
     val c = InList(x, Set("F"), hasNullValue = false, negate = true)
     PushDownFilters.shared(Seq(cond(c), cond(c))).map(_.cond.expr) shouldBe Seq(c)
+  }
+
+  test("apply the or of conjuncts that can throw when no condition guards them") {
+    def starts(p: String) = TestRowFn(s"starts_${p}", Seq(x), PType.Bool, _ => true)
+    val guard             = InList(y, Set("F"), hasNullValue = false, negate = true)
+    PushDownFilters.shared(Seq(cond(starts("a")), cond(starts("b")))).size shouldBe 1
+    PushDownFilters.shared(Seq(cond(starts("a")), cond(AndExpr(guard, starts("b"))))) shouldBe Nil
   }
 
 end SharedReaderFiltersTest

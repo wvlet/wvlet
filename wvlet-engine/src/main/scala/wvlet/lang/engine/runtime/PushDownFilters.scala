@@ -754,26 +754,55 @@ object PushDownFilters extends Pass:
     *
     * Conjuncts over several columns that not every filter has stay with their readers. Each reader
     * keeps its own filter, so the body only needs to keep the rows some reader keeps.
+    *
+    * A conjunct that can throw may be guarded by those before it in its reader (`kind = 'n' and
+    * cast(s as int) > 3`). It is applied only when those are applied before it
     */
   def shared(filters: Seq[JoinCondition]): Seq[JoinCondition] =
     if filters.isEmpty then
       Nil
     else
-      // Each filter's deterministic conjuncts, with their literal counts
-      val branches = filters.map { f =>
-        conjuncts(f.cond.expr)
-          .filter(isDeterministic)
-          .map(c => JoinCondition(BExpr(c), f.literalCounts))
+      val written = filters.map { f =>
+        conjuncts(f.cond.expr).map(c => JoinCondition(BExpr(c), f.literalCounts))
       }
       // Deterministic conjuncts compare by `==`, which tells row functions over other subquery
       // rows apart (tuple_in), so two readers' different conjuncts can't share one
-      val common    = branches.map(_.map(_.cond.expr).toSet).reduce(_ intersect _)
-      val inAll     = branches.head.filter(c => common.contains(c.cond.expr))
-      val columns   = branches.flatMap(_.flatMap(_.cond.refs)).distinct.sortBy(_.value)
+      val common = written
+        .map(_.map(_.cond.expr).filter(isDeterministic).toSet)
+        .reduce(_ intersect _)
+      // Whether c may fail on a row that a condition before it in its reader excludes
+      def mayFail(c: JoinCondition, reader: Seq[JoinCondition], applied: Seq[JoinCondition]) =
+        !Selection.isSafe(c.cond.expr) &&
+          !reader
+            .takeWhile(_.cond.expr != c.cond.expr)
+            .forall(g => applied.exists(_.cond.expr == g.cond.expr))
+      val inAll =
+        written
+          .head
+          .foldLeft(List.empty[JoinCondition]) { (applied, c) =>
+            if common.contains(c.cond.expr) && !written.exists(mayFail(c, _, applied)) then
+              applied :+ c
+            else
+              applied
+          }
+      val columns = written
+        .flatten
+        .filter(c => isDeterministic(c.cond.expr))
+        .flatMap(_.cond.refs)
+        .distinct
+        .sortBy(_.value)
       val perColumn = columns.flatMap { col =>
-        val parts = branches.map(
-          _.filter(c => !common.contains(c.cond.expr) && c.cond.refs == Set(col))
-        )
+        val parts = written.map { reader =>
+          reader.foldLeft(List.empty[JoinCondition]) { (part, c) =>
+            val e = c.cond.expr
+            if !common.contains(e) && isDeterministic(e) && c.cond.refs == Set(col) &&
+              !mayFail(c, reader, inAll ++ part)
+            then
+              part :+ c
+            else
+              part
+          }
+        }
         if parts.exists(_.isEmpty) then
           None
         else
