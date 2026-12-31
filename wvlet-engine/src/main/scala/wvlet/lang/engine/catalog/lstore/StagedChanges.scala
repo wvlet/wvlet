@@ -55,11 +55,12 @@ class StagedChanges private (
     val metadata: Map[String, String] = Map.empty,
     trial: Boolean = false
 ):
-  private var overlayState       = Overlay(catalog.at(base))
-  private var ops                = Vector.empty[CatalogOp]
-  private var conditions         = Vector.empty[CatalogCondition]
-  private var recorded           = Map.empty[String, Long]
-  private var unchanged          = Map.empty[(LogId, String), Option[String]]
+  private var overlayState = Overlay(catalog.at(base))
+  private var ops          = Vector.empty[CatalogOp]
+  private var conditions   = Vector.empty[CatalogCondition]
+  private var recorded     = Map.empty[String, Long]
+  // What must stay as it was of a table: its part (a name for errors), how to read it, its value
+  private var unchanged          = Map.empty[(LogId, String), (TableRow => Any, Any)]
   private var closed             = false
   private var footers            = Vector.empty[Array[Byte]]
   private var minFooterBytes     = FooterIndex.MinBytes
@@ -329,19 +330,16 @@ class StagedChanges private (
     persist(ops, conditions)
 
   /**
-    * Makes the commit a conflict if another one changes this property of a table after the base,
-    * for a value made from the one there. Not kept for [[StagedChanges.resume]]
+    * Makes the commit a conflict if another one changes `part` of a table after the base, which
+    * `read` gives, for a value made from the one there. Not kept for [[StagedChanges.resume]]
     */
-  def requireUnchanged(table: LogId, property: String): Unit =
-    if !table.isRelative && !unchanged.contains((table, property)) then
-      unchanged += (table, property) -> propertyIn(catalog.at(base), table, property)
+  def requireUnchanged(table: LogId, part: String)(read: TableRow => Any): Unit =
+    if !table.isRelative && !unchanged.contains((table, part)) then
+      unchanged += (table, part) -> (read, catalog.at(base).table(table).map(read))
 
-  private def propertyIn(state: CatalogReader, table: LogId, property: String): Option[String] =
-    state.table(table).flatMap(_.properties.get(property))
-
-  private def changedProperty(state: CatalogReader): Option[String] = unchanged.collectFirst {
-    case ((t, p), before) if propertyIn(state, t, p) != before =>
-      s"another commit changed ${p} of the table after version ${base}; run it again"
+  private def changedPart(state: CatalogReader): Option[String] = unchanged.collectFirst {
+    case ((t, part), (read, before)) if state.table(t).map(read) != before =>
+      s"another commit changed ${part} of the table after version ${base}; run it again"
   }
 
   /**
@@ -361,7 +359,7 @@ class StagedChanges private (
         checkNotDiscarded()
         FooterIndex.put(catalog.database, footers, minFooterBytes)
         footers = Vector.empty
-        catalog.commitGuarded(toTransaction)(changedProperty) match
+        catalog.commitGuarded(toTransaction)(changedPart) match
           case CommitResult.Conflict(reason) =>
             committedSeq.map(CommitResult.Committed(_)).getOrElse(CommitResult.Conflict(reason))
           case u: CommitResult.Unknown =>

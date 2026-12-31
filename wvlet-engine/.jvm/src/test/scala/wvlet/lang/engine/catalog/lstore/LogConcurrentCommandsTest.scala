@@ -29,6 +29,7 @@ import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.ViewSource
+import wvlet.lang.engine.catalog.WarehouseTable
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.MemoryObjectStore
@@ -486,6 +487,79 @@ class LogConcurrentCommandsTest extends UniTest:
 
   end for
 
+  for
+    (what, op) <- Seq(
+      "sets another column not null" -> AlterOp.SetNotNull("k"),
+      // Rewrites the files
+      "adds a column with a default" ->
+        AlterOp.AddColumn(ColumnSpec("x", PType.Int64, 7L), ifNotExists = false)
+    )
+    inBlock <- Seq(false, true)
+  do
+    val command =
+      if inBlock then
+        s"a block ${what}"
+      else
+        s"a statement ${what}"
+    test(s"should keep the default that another command sets while ${command}") {
+      var set       = false
+      var conflicts = 0
+      interrupted { w =>
+        set = false
+        w.replace("t", schema, batches(1L -> 10L))
+        ()
+      } { w =>
+        val engine = WvletEngine()
+        w.tables.foreach(engine.catalog.register)
+        val writer = TableWriter(engine, _ => Some(w))
+        if inBlock then
+          w.beginTransaction()
+          var done = false
+          try
+            // Two statements on one table don't conflict with each other
+            writer.alterTable("t", Seq(op))
+            writer.alterTable("t", Seq(AlterOp.DropNotNull("v")))
+            done = true
+          finally
+            w.endTransaction(publish = done)
+        else
+          writer.alterTable("t", Seq(op))
+          ()
+      } { w =>
+        val engine = WvletEngine()
+        w.refresh()
+        w.tables.foreach(engine.catalog.register)
+        TableWriter(engine, _ => Some(w)).alterTable(
+          "t",
+          Seq(AlterOp.SetDefault("v", 5L, PType.Int64))
+        )
+        set = true
+      } { (w, failure) =>
+        failure.foreach { e =>
+          conflicts += 1
+          e.asInstanceOf[WvletLangException].statusCode shouldBe StatusCode.COMMIT_CONFLICT
+        }
+        val t    = w.table("t").asInstanceOf[WarehouseTable]
+        val spec = t
+          .properties
+          .get(TableWriter.SpecProperty)
+          .filter(_.nonEmpty)
+          .map(TableWriter.specFromJson(_, t.schema))
+        def column(name: String) = spec.flatMap(_.columns.find(_.name == name))
+        column("v").map(_.default) shouldBe
+          Some(
+            if set then
+              5L
+            else
+              null
+          )
+        failure.isEmpty shouldBe
+          column("k").exists(_.notNull) || column("x").exists(_.default == 7L)
+      }
+      conflicts > 0 shouldBe true
+    }
+  end for
+
   test("should restore the version it names while the table changes") {
     var restored = Seq.empty[(Long, Long)]
     // Version 2 has no rows, as the table when the restore starts
@@ -716,6 +790,52 @@ class LogConcurrentCommandsTest extends UniTest:
       }
       conflicts > 0 shouldBe true
     }
+
+  // Table t whose spec, as `create table` stores it, has the default `v` of column v
+  private def createTable(w: LogWarehouse, v: Any): Unit =
+    val spec = TableWriter.TableSpec(
+      Seq(ColumnSpec("k", PType.Int64), ColumnSpec("v", PType.Int64, v))
+    )
+    w.replace(
+      "t",
+      schema,
+      batches(1L                   -> 10L),
+      Map(TableWriter.SpecProperty -> TableWriter.specToJson(spec))
+    )
+    ()
+
+  private def alter(w: LogWarehouse, op: AlterOp): Unit =
+    w.refresh()
+    writing(w)(_.alterTable("t", Seq(op)))
+
+  test("should run a save of a table's own rows while another command sets a default") {
+    interrupted(createTable(_, 1L))(w => writing(w)(_.saveTo("t", scan("t"))))(
+      alter(_, AlterOp.SetDefault("v", 5L, PType.Int64))
+    ) { (w, failure) =>
+      failure shouldBe None
+      contentOf(w.table("t")) shouldBe Seq(1L -> 10L)
+    }
+  }
+
+  test("should run two alters at once that leave a table without constraints") {
+    interrupted(createTable(_, null))(alter(_, AlterOp.DropNotNull("v")))(
+      alter(_, AlterOp.DropNotNull("k"))
+    )((_, failure) => failure shouldBe None)
+  }
+
+  test("should not lose a default while another command renames its column") {
+    interrupted(createTable(_, null))(alter(_, AlterOp.SetDefault("v", 5L, PType.Int64)))(
+      alter(_, AlterOp.RenameColumn("v", "u"))
+    ) { (w, failure) =>
+      val t = w.table("t").asInstanceOf[WarehouseTable]
+      if failure.isEmpty then
+        TableWriter
+          .specFromJson(t.properties(TableWriter.SpecProperty), t.schema)
+          .columns
+          .last
+          .default shouldBe 5L
+    }
+  }
 
   test("should notice a target that only a subquery's filter reads") {
     interrupted(_.replace("t", schema, batches(1L -> 10L)))(w =>
