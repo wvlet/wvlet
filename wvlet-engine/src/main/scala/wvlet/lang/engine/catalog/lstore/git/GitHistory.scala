@@ -106,7 +106,9 @@ class GitHistory(
   ):
     private val c    = w.catalog
     private val head = c.head
-    private val wsId = w
+    // Exports are recorded on main
+    private lazy val mainWarehouse = open(LogBranches.Main)
+    private val wsId               = w
       .workspaceIdAt(workspace, head)
       .getOrElse(
         throw StatusCode
@@ -133,8 +135,8 @@ class GitHistory(
 
     private val commands = Seq.newBuilder[GitStreamCommand]
     private val emitted  = Seq.newBuilder[Emitted]
-    // The tree of each commit the walk passed, and the marks of commits with a recorded id
-    private val states   = mutable.Map.empty[Int, Map[String, WorkspaceEntry]]
+    // The commits that the walk passed, and the marks of those with a recorded id
+    private val written  = mutable.Map.empty[Int, Written]
     private val shaMarks = mutable.Map.empty[GitSha, Int]
     private val blobShas = mutable.Map.empty[(String, Boolean), GitSha]
     private val uploads  = mutable.LinkedHashMap.empty[GitLfsPointer, () => Array[Byte]]
@@ -190,8 +192,7 @@ class GitHistory(
           val g      = group.result()
           val second = recorded
             .flatMap(_ => importMerge(last))
-            .map(_._2)
-            .filterNot(m => from.contains(m))
+            .filterNot(x => from.contains(x.mark))
           val title = second.map(_ => last.message.getOrElse(s"Merge ${recorded.get.ref}"))
           val m     = emitGroup(g, second, title, recorded)
           recorded.foreach(r => shaMarks(GitSha(r.sha)) = m)
@@ -205,16 +206,16 @@ class GitHistory(
               from = Some(m)
             case None =>
               val changed = changes.contains(key)
-              importMerge(cs).filterNot((_, m) => from.contains(m)) match
-                case Some((x, m))
+              importMerge(cs).filterNot(x => from.contains(x.mark)) match
+                case Some(x)
                     if merged.contains(key) ||
-                      (pending.isEmpty && x.same(cs.merge.get.seq, live)) =>
+                      (pending.isEmpty && x.chain.same(cs.merge.get.seq, live)) =>
                   // main holds the imported commit's tree: the commit is its export
                   pending = Vector.empty
-                  from = Some(m)
-                case Some((_, m)) =>
+                  from = Some(x.mark)
+                case Some(x) =>
                   pending :+= cs
-                  emitGroup(pending, Some(m), Some(cs.message.getOrElse("Merge")), None)
+                  emitGroup(pending, Some(x), Some(cs.message.getOrElse("Merge")), None)
                   pending = Vector.empty
                 case None if changed =>
                   pending :+= cs
@@ -239,7 +240,7 @@ class GitHistory(
 
     private def emitGroup(
         group: Seq[Changeset],
-        second: Option[Int],
+        second: Option[ImportMerge],
         title: Option[String],
         recorded: Option[Row]
     ): Int =
@@ -261,11 +262,22 @@ class GitHistory(
         committer.getOrElse(committer0),
         msg0,
         from,
-        second,
-        imported = false
+        second.map(_.mark),
+        taken =
+          second.fold(Map.empty) { x =>
+            // What sync takes from the merged commit as it is
+            val theirs = written(x.mark)
+            x.paths
+              .iterator
+              .filter(p => isSame(live.get(p), theirs.tree.get(p)))
+              .map(p => p -> theirs.files.get(p))
+              .toMap
+          }
       )
       from = Some(m)
       m
+
+    end emitGroup
 
     private def emitImport(
         cs: Changeset,
@@ -288,8 +300,23 @@ class GitHistory(
       shaMarks(sha) = m
       m
 
+    // A file as a commit has it: the content of `entry`, or an LFS pointer to it
+    private case class GitFile(entry: WorkspaceEntry, isPointer: Boolean):
+      def isSame(that: GitFile): Boolean =
+        isPointer == that.isPointer && LogWorkspaces.keyOf(entry) == LogWorkspaces.keyOf(that.entry)
+
+    // A commit that the walk passed: the workspace's files, and those that git has. git keeps the
+    // last form of a file that a later commit skipped
+    private case class Written(tree: Map[String, WorkspaceEntry], files: Map[String, GitFile])
+
+    private object Written:
+      val empty: Written = Written(Map.empty, Map.empty)
+
     /**
-      * Writes a commit of `tree` on `parent` (and `second`), unless git has it: returns its mark
+      * Writes a commit of `tree` on `parent` (and `second`), unless git has it: returns its mark.
+      * An `imported` commit has every file, also a large one that LFS doesn't track. `taken` has
+      * the files, by path, that a merge takes from `second`, None for one that `second` doesn't
+      * have
       */
     private def write(
         identity: String,
@@ -300,72 +327,111 @@ class GitHistory(
         message: String,
         parent: Option[Int],
         second: Option[Int],
-        imported: Boolean
+        imported: Boolean = false,
+        taken: Map[String, Option[GitFile]] = Map.empty
     ): Int =
-      val m =
-        known.get(identity) match
-          case Some(m) =>
-            m
-          case None =>
-            val m = nextMark()
-            if parent.isEmpty then
-              // A root commit: a ref that exists already isn't its parent
-              commands += GitStreamCommand.Reset(ref, None)
-            val base = parent.flatMap(states.get)
-            commands +=
-              GitStreamCommand.Commit(
-                ref,
-                Some(m),
-                None,
-                Some(author),
-                committer,
-                message,
-                parent.map(GitCommitRef.Mark(_)),
-                second.map(GitCommitRef.Mark(_)).toSeq,
-                diff(base, tree, parent.isEmpty, imported)
-              )
-            known(identity) = m
-            emitted += Emitted(m, identity, w.branch, seq)
-            m
-      states(m) = tree
+      val base  = parent.fold(Written.empty)(written)
+      val isNew = !known.contains(identity)
+      val files = filesOf(
+        base,
+        tree,
+        imported,
+        taken,
+        why =>
+          if isNew then
+            warn(s"Skipped ${why}")
+      )
+      val m = known.getOrElseUpdate(
+        identity, {
+          val m = nextMark()
+          if parent.isEmpty then
+            // A root commit: a ref that exists already isn't its parent
+            commands += GitStreamCommand.Reset(ref, None)
+          commands +=
+            GitStreamCommand.Commit(
+              ref,
+              Some(m),
+              None,
+              Some(author),
+              committer,
+              message,
+              parent.map(GitCommitRef.Mark(_)),
+              second.map(GitCommitRef.Mark(_)).toSeq,
+              diff(base.files, files)
+            )
+          emitted += Emitted(m, identity, w.branch, seq)
+          m
+        }
+      )
+      written(m) = Written(tree, files)
       m
 
     end write
 
-    // The changes from `base` (unknown: every file anew) to `tree`, by path
-    private def diff(
-        base: Option[Map[String, WorkspaceEntry]],
+    // The files that a commit of `tree` on `base` has in git
+    private def filesOf(
+        base: Written,
         tree: Map[String, WorkspaceEntry],
-        root: Boolean,
-        imported: Boolean
-    ): Seq[GitFileChange] =
-      val old     = base.getOrElse(Map.empty)
-      val deletes =
-        if base.isEmpty && !root then
-          Seq(GitFileChange.DeleteAll)
-        else
-          old.keys.filterNot(tree.contains).toSeq.sorted.map(GitFileChange.Delete(_))
-      val puts = tree
-        .toSeq
-        .sortBy(_._1)
-        .collect {
-          case (p, e) if !old.get(p).exists(o => o.sha256 == e.sha256 && o.mode == e.mode) =>
-            (p, e)
-        }
+        imported: Boolean,
+        taken: Map[String, Option[GitFile]] = Map.empty,
+        onSkip: String => Unit = _ => ()
+    ): Map[String, GitFile] =
+      val changed = tree
+        .iterator
+        .filterNot((p, e) => isSame(base.tree.get(p), Some(e)))
         .flatMap { (p, e) =>
           exportAs(p, e, tree, imported) match
             case GitSync.ExportAs.Content =>
-              Some(GitFileChange.Modify(GitSync.modeOf(e), GitDataRef.Inline(w.readEntry(e)), p))
-            case GitSync.ExportAs.Pointer(ptr) =>
-              uploads.getOrElseUpdate(ptr, () => w.readEntry(e))
-              Some(GitFileChange.Modify(GitSync.modeOf(e), GitDataRef.Inline(ptr.toBytes), p))
+              Some(p -> GitFile(e, false))
+            case GitSync.ExportAs.Pointer(_) =>
+              Some(p -> GitFile(e, true))
             case GitSync.ExportAs.Skipped(why) =>
-              warn(s"Skipped ${why}")
+              onSkip(why)
               None
+        }
+      // Updates of the base's map, which the maps of all commits share
+      val own = (base.files -- base.files.keysIterator.filterNot(tree.contains)) ++ changed
+      taken.foldLeft(own) { case (files, (p, file)) =>
+        file.fold(files - p)(files.updated(p, _))
+      }
+
+    end filesOf
+
+    private def diff(old: Map[String, GitFile], neu: Map[String, GitFile]): Seq[GitFileChange] =
+      val deletes = old.keys.filterNot(neu.contains).toSeq.sorted.map(GitFileChange.Delete(_))
+      val puts    = neu
+        .toSeq
+        .filterNot((p, f) => old.get(p).exists(_.isSame(f)))
+        .sortBy(_._1)
+        .map { (p, f) =>
+          if f.isPointer then
+            uploads.getOrElseUpdate(pointerOf(f.entry), () => w.readEntry(f.entry))
+          GitFileChange.Modify(GitSync.modeOf(f.entry), GitDataRef.Inline(bytesOf(f)), p)
         }
       deletes ++ puts
 
-    end diff
+    private def pointerOf(e: WorkspaceEntry): GitLfsPointer = GitLfsPointer(e.sha256, e.bytes)
+
+    private def bytesOf(f: GitFile): Array[Byte] =
+      if f.isPointer then
+        pointerOf(f.entry).toBytes
+      else
+        w.readEntry(f.entry)
+
+    private def treeShaOf(files: Map[String, GitFile]): GitSha = GitObjects.buildTree(
+      files
+        .toSeq
+        .map((p, f) =>
+          (
+            p,
+            GitSync.modeOf(f.entry),
+            blobShas.getOrElseUpdate((f.entry.sha256, f.isPointer), GitObjects.blobSha(bytesOf(f)))
+          )
+        )
+    )
+
+    private def isSame(a: Option[WorkspaceEntry], b: Option[WorkspaceEntry]): Boolean =
+      a.map(LogWorkspaces.keyOf) == b.map(LogWorkspaces.keyOf)
 
     private def exportAs(
         path: String,
@@ -379,7 +445,7 @@ class GitHistory(
       if !imported then
         GitSync.exportAs(path, e, attributes, lfs.isDefined, noLfs, options)
       else if lfs.isDefined && GitAttributes.isLfs(path, attributes) then
-        GitSync.ExportAs.Pointer(GitLfsPointer(e.sha256, e.bytes))
+        GitSync.ExportAs.Pointer(pointerOf(e))
       else
         GitSync.ExportAs.Content
 
@@ -400,23 +466,36 @@ class GitHistory(
         }
     )
 
+    // New imports of `chain` that a changeset merged: the mark of the last one, and the paths they
+    // changed
+    private class ImportMerge(val chain: ImportChain, val mark: Int, val paths: Set[String])
+
     /**
-      * When `cs` merges new imports of a branch that takes them from git: that branch and the mark
-      * of the last one, written on demand
+      * The new imports that `cs` merges from a branch that takes them from git, written on demand
       */
-    private def importMerge(cs: Changeset): Option[(ImportChain, Int)] = cs
+    private def importMerge(cs: Changeset): Option[ImportMerge] = cs
       .merge
       .flatMap { m =>
         chainOf(m.branch).flatMap { x =>
-          val before = GitSync.mergedBefore(c, cs.seq, m.branch)
-          x.lastIn(before, m.seq).map(sha => (x, ensure(x, sha)))
+          val before  = GitSync.mergedBefore(c, cs.seq, m.branch)
+          val imports = x.between(before, m.seq)
+          imports
+            .lastOption
+            .map(i => ImportMerge(x, ensure(x, i.sha), imports.flatMap(_.paths).toSet))
         }
       }
 
+    private case class Imported(
+        changeset: Changeset,
+        sha: GitSha,
+        row: Row,
+        tree: Map[String, WorkspaceEntry],
+        paths: Seq[String]
+    )
+
     private class ImportChain(val x: LogWarehouse, rows: Map[GitSha, Row]):
-      private val id = x.workspaceIdAt(workspace, x.catalog.head).getOrElse(wsId)
-      // Each import, in order: its changeset, id, row, and tree
-      val imports: IndexedSeq[(Changeset, GitSha, Row, Map[String, WorkspaceEntry])] =
+      private val id                    = x.workspaceIdAt(workspace, x.catalog.head).getOrElse(wsId)
+      val imports: IndexedSeq[Imported] =
         val xc    = x.catalog
         val start = id.seq - 1
         val all   = LogChangesets.read(xc, start, xc.head)
@@ -424,29 +503,27 @@ class GitHistory(
         var tree = Map.empty[String, WorkspaceEntry]
         all
           .flatMap { cs =>
-            ch.getOrElse(keyOf(cs), Nil)
-              .foreach { p =>
-                tree = p.neu.fold(tree - p.path)(e => tree.updated(p.path, e))
-              }
+            val changed = ch.getOrElse(keyOf(cs), Nil)
+            changed.foreach { p =>
+              tree = p.neu.fold(tree - p.path)(e => tree.updated(p.path, e))
+            }
             cs.message
               .flatMap(GitTrailers.gitCommit)
               .filter(rows.contains)
-              .map(sha => (cs, sha, rows(sha), tree))
+              .map(sha => Imported(cs, sha, rows(sha), tree, changed.map(_.path)))
           }
           .toIndexedSeq
 
-      // The last import after version `after`, up to `seq`
-      def lastIn(after: Long, seq: Long): Option[GitSha] = imports
-        .takeWhile(_._1.seq <= seq)
-        .lastOption
-        .filter(_._1.seq > after)
-        .map(_._2)
+      /** The imports after version `after`, up to `seq` */
+      def between(after: Long, seq: Long): Seq[Imported] = imports.filter(i =>
+        i.changeset.seq > after && i.changeset.seq <= seq
+      )
 
       // Whether `tree` is what the branch held at its last import up to version `seq`
       def same(seq: Long, tree: Map[String, WorkspaceEntry]): Boolean = imports
-        .takeWhile(_._1.seq <= seq)
+        .takeWhile(_.changeset.seq <= seq)
         .lastOption
-        .exists(i => keys(i._4) == keys(tree))
+        .exists(i => keys(i.tree) == keys(tree))
 
     end ImportChain
 
@@ -459,62 +536,84 @@ class GitHistory(
         case Some(m) =>
           m
         case None =>
-          val upTo = x.imports.indexWhere(_._2 == sha)
+          val upTo = x.imports.indexWhere(_.sha == sha)
           var prev = Option.empty[GitSha]
           x.imports
             .take(upTo + 1)
-            .foreach { (cs, s, row, tree) =>
-              if !shaMarks.contains(s) then
-                val parent = parentOf(s, row, cs, tree, prev).orElse(prev.flatMap(shaMarks.get))
-                emitImport(cs, s, row, parent, tree)
-              prev = Some(s)
+            .foreach { i =>
+              if !shaMarks.contains(i.sha) then
+                val (parent, tree) = parentOf(x, i, prev)
+                emitImport(i.changeset, i.sha, i.row, parent, tree)
+              prev = Some(i.sha)
             }
           shaMarks(sha)
 
-    // The mark of the commit among those written so far that is the parent of import `sha`
+    /**
+      * The mark of the commit among those written so far that is the parent of import `i`, or else
+      * the import before it, and the tree of `i`. The branch may hold changes of main that the
+      * remote didn't have when it got the commit, so the tree is its parent's with the paths that
+      * the commit changed
+      */
     private def parentOf(
-        sha: GitSha,
-        row: Row,
-        cs: Changeset,
-        tree: Map[String, WorkspaceEntry],
+        x: ImportChain,
+        i: Imported,
         prev: Option[GitSha]
-    ): Option[Int] =
-      // The tree as the walk exports it: LFS pointers in place of their files
-      val t = GitObjects.buildTree(
-        tree
-          .toSeq
-          .flatMap((p, e) =>
-            exportAs(p, e, tree, imported = true) match
-              case GitSync.ExportAs.Content =>
-                Some(
-                  (
-                    p,
-                    GitSync.modeOf(e),
-                    blobShas.getOrElseUpdate((e.sha256, false), GitObjects.blobSha(w.readEntry(e)))
-                  )
-                )
-              case GitSync.ExportAs.Pointer(ptr) =>
-                Some(
-                  (
-                    p,
-                    GitSync.modeOf(e),
-                    blobShas.getOrElseUpdate((e.sha256, true), GitObjects.blobSha(ptr.toBytes))
-                  )
-                )
-              case GitSync.ExportAs.Skipped(_) =>
-                None
-          )
-      )
-      val message                         = originalMessage(cs.message.getOrElse(""), sha)
-      val author                          = GitIdent.parse(row.author)
-      val committer                       = GitIdent.parse(row.committer)
-      val candidates: Seq[Option[GitSha]] =
-        prev.toSeq.map(Some(_)) ++ shaMarks.keys.toSeq.map(Some(_)) :+ None
-      candidates
-        .find(p => GitObjects.commitSha(GitCommit(t, p.toSeq, author, committer, message)) == sha)
-        .flatMap(_.map(shaMarks))
+    ): (Option[Int], Map[String, WorkspaceEntry]) =
+      val message   = originalMessage(i.changeset.message.getOrElse(""), i.sha)
+      val author    = GitIdent.parse(i.row.author)
+      val committer = GitIdent.parse(i.row.committer)
+      def isChildOf(parent: Option[GitSha], tree: GitSha): Boolean =
+        GitObjects.commitSha(GitCommit(tree, parent.toSeq, author, committer, message)) == i.sha
+      def treeOn(parent: Int): Map[String, WorkspaceEntry] =
+        i.paths
+          .foldLeft(written(parent).tree)((t, p) => i.tree.get(p).fold(t - p)(e => t.updated(p, e)))
+      def isOn(parent: GitSha): Boolean =
+        val m = shaMarks(parent)
+        isChildOf(Some(parent), treeShaOf(filesOf(written(m), treeOn(m), imported = true)))
+      // What the remote's branch was at: the import before, or what main had exported by then
+      (prev.iterator ++ exportsAt(x, i))
+        .find(isOn)
+        .map(shaMarks)
+        .map(m => (Some(m), treeOn(m)))
+        .getOrElse {
+          val t          = treeShaOf(filesOf(Written.empty, i.tree, imported = true))
+          val candidates = shaMarks.keys.toSeq.map(Some(_)) :+ None
+          candidates.find(isChildOf(_, t)) match
+            case Some(p) =>
+              (p.map(shaMarks), i.tree)
+            case None =>
+              // Signed, or a merge, which can't be written again as it was
+              val m = prev.map(shaMarks)
+              (m, m.fold(i.tree)(treeOn))
+        }
 
     end parentOf
+
+    // The commits of main that the remote may have had when import `i` came in, the likeliest first:
+    // the last one that the sync table named in the version of main that the import branch had, then
+    // the latest up to that version, as a round that stopped after its push records them later
+    private def exportsAt(x: ImportChain, i: Imported): Iterator[GitSha] =
+      def exports(at: Long, upTo: Long): Seq[GitSha] = GitSync
+        .readRows(mainWarehouse, syncKey, at)
+        .filter(r =>
+          r.direction != GitSync.Import && r.remote == i.row.remote && r.ref == i.row.ref &&
+            r.version.exists(_ <= upTo)
+        )
+        .sortBy(r => (r.version.get, r.txOrdinal.get))
+        .reverse
+        .map(r => GitSha(r.sha))
+        .filter(shaMarks.contains)
+      def exportedBy(v: Long): Option[GitSha] =
+        try
+          exports(v, v).headOption
+        catch
+          case e: WvletLangException if e.statusCode == StatusCode.VERSION_EXPIRED =>
+            None
+      LogMerges
+        .clock(x.x.catalog, i.changeset.seq)
+        .get(LogBranches.Main)
+        .iterator
+        .flatMap(v => exportedBy(v).iterator ++ exports(mainWarehouse.catalog.head, v).take(8))
 
   end Walker
 

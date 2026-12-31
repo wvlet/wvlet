@@ -638,6 +638,78 @@ class GitSyncTest extends UniTest:
     a.show("b.md") shouldBe "two"
   }
 
+  test("should keep in a merge commit what a git commit has and a workspace can't hold") {
+    val a = Repo("links-merged")
+    a.write("a.md", "one\n")
+    a.write("b.md", "one\n")
+    a.write("to-link.md", "a file\n")
+    a.push(a.commit("Start"))
+    val db = Db()
+    db.sync(a)
+    db.agent("Agent edit", "a.md" -> "two\n")
+    Files.createSymbolicLink(File(a.work, "link.md").toPath, java.nio.file.Paths.get("a.md"))
+    File(a.work, "to-link.md").delete()
+    Files.createSymbolicLink(File(a.work, "to-link.md").toPath, java.nio.file.Paths.get("a.md"))
+    a.write("b.md", "two\n")
+    git(a.work, "add", "-A")
+    git(a.work, "update-index", "--add", "--cacheinfo", s"160000,${"2" * 40},vendor/lib")
+    git(a.work, "commit", "-q", "-m", "Human links")
+    a.push()
+    val r = db.sync(a)
+    r.imported.size shouldBe 1
+    r.conflicts shouldBe None
+    db.files() shouldBe Map("a.md" -> "two\n", "b.md" -> "two\n")
+    a.show("a.md") shouldBe "two"
+    a.show("b.md") shouldBe "two"
+    def entry(p: String) = git(a.bare, "ls-tree", "main", p).split("\\s+").take(3).toSeq
+    entry("link.md").head shouldBe "120000"
+    entry("to-link.md").head shouldBe "120000"
+    entry("vendor/lib") shouldBe Seq("160000", "commit", "2" * 40)
+    db.sync(a).exported shouldBe Nil
+  }
+
+  test("should keep a file of main at the name of a link that git changed") {
+    val a = Repo("links-taken")
+    a.write("a.md", "one\n")
+    a.write("dir/old.md", "old\n")
+    Files.createSymbolicLink(File(a.work, "link.md").toPath, java.nio.file.Paths.get("a.md"))
+    a.push(a.commit("Start"))
+    val db = Db()
+    db.sync(a)
+    db.agent("Agent files", "link.md" -> "agent\n", "dir/new.md" -> "new\n")
+    File(a.work, "link.md").delete()
+    Files.createSymbolicLink(File(a.work, "link.md").toPath, java.nio.file.Paths.get("dir"))
+    File(a.work, "dir/old.md").delete()
+    File(a.work, "dir").delete()
+    Files.createSymbolicLink(File(a.work, "dir").toPath, java.nio.file.Paths.get("a.md"))
+    a.push(a.commit("Human links"))
+    db.sync(a).conflicts shouldBe None
+    db.files() shouldBe Map("a.md" -> "one\n", "link.md" -> "agent\n", "dir/new.md" -> "new\n")
+    a.show("link.md") shouldBe "agent"
+    a.show("dir/new.md") shouldBe "new"
+  }
+
+  test("should keep files of main whose paths don't fit those that git changed") {
+    val a = Repo("folders")
+    a.write("a", "one\n")
+    a.write("b.md", "b\n")
+    a.push(a.commit("Start"))
+    val db = Db()
+    db.sync(a)
+    // A folder in place of a file that git deletes, and a file where git has a folder of a link
+    db.on("main").catalog.createBranch("agent")
+    db.on("agent").removeFiles("src", Seq("a"), Some("Agent delete"))
+    db.agent("Agent folder", "a/new.md" -> "new\n", "vendor" -> "agent\n")
+    File(a.work, "a").delete()
+    File(a.work, "vendor").mkdir()
+    Files.createSymbolicLink(File(a.work, "vendor/lib").toPath, java.nio.file.Paths.get("../b.md"))
+    a.push(a.commit("Human delete"))
+    db.sync(a).conflicts shouldBe None
+    db.files() shouldBe Map("b.md" -> "b\n", "a/new.md" -> "new\n", "vendor" -> "agent\n")
+    a.show("a/new.md") shouldBe "new"
+    a.show("vendor") shouldBe "agent"
+  }
+
   test("should refuse unrelated histories unless allowed") {
     val a = Repo("unrelated")
     a.write("a.md", "git\n")

@@ -545,6 +545,41 @@ class GitHubRemoteTest extends UniTest:
       }
   }
 
+  test("should keep the pointers and large files of a git commit in a merge commit") {
+    Seq(true, false).foreach { api =>
+      val a = Repo(s"lfs-merged-${api}")
+      a.server
+        .serve {
+          a.write(".gitattributes", "*.bin filter=lfs\n")
+          a.commit("Track bin files")
+          a.push()
+          val db     = Db()
+          def sync() = db.sync(
+            if api then
+              a.api()
+            else
+              a.local
+            ,
+            small,
+            a.lfs
+          )
+          sync()
+          db.agent("Agent edit", "a.md" -> bytes("one\n"))
+          val tiny = bytes("tiny\n")
+          a.server.lfs.put(Encoding.sha256(tiny), tiny)
+          a.writeBytes("tiny.bin", GitLfsPointer.of(tiny).toBytes)
+          a.writeBytes("big.dat", big)
+          a.commit("Human adds files")
+          a.push()
+          sync().imported.size shouldBe 1
+          db.files("tiny.bin") shouldBe tiny
+          GitLfsPointer.parse(a.show("tiny.bin")) shouldBe Some(GitLfsPointer.of(tiny))
+          a.show("big.dat") shouldBe big
+          text(a.show("a.md")) shouldBe "one\n"
+        }
+    }
+  }
+
   test("should export LFS pointers over local git too") {
     val a = Repo("lfs-git")
     a.server
