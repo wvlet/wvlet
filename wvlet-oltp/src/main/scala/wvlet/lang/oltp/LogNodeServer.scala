@@ -14,7 +14,9 @@
 package wvlet.lang.oltp
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.catalog.ConnectorConfig
 import wvlet.uni.http.Http
+import wvlet.uni.http.HttpHeader
 import wvlet.uni.http.HttpServer
 import wvlet.uni.http.HttpStatus
 import wvlet.uni.http.HttpSyncClient
@@ -41,7 +43,8 @@ import java.nio.charset.StandardCharsets.UTF_8
   *   - `/log/truncate?version=v`: no answer body.
   *
   * Every path starts with the version of this protocol, so that builds with another one refuse each
-  * other.
+  * other. A server with a token answers 401 to a request that doesn't carry it as
+  * `Authorization: Bearer <token>`.
   */
 object LogNodeWire:
   /** A part of a log has less, but for a single record, which may take this much */
@@ -137,14 +140,49 @@ end LogNodeWire
 
 /** Serves a [[LogNode]] over HTTP with uni's server; port 0 picks a free port */
 object LogNodeServer extends LogSupport:
-  def start(node: LogNodeClient, host: String = "127.0.0.1", port: Int = 0): HttpServer = Http
-    .server
-    .withName(s"oltp-log-node-${node.id}")
-    .withHost(host)
-    .withPort(port)
-    .withMaxContentLength(LogNodeWire.maxBodyBytes)
-    .withRxHandler((req: Request) => Rx.single(handle(node, req)))
-    .start()
+  /**
+    * @param token
+    *   what every request must carry. Whoever reaches a node without one can read and replace the
+    *   log, so another host than loopback needs it
+    */
+  def start(
+      node: LogNodeClient,
+      host: String = "127.0.0.1",
+      port: Int = 0,
+      token: Option[String] = None
+  ): HttpServer =
+    if token.exists(_.isBlank) || token.isEmpty && !ConnectorConfig.isLoopbackHost(host) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"A log node needs a token to listen on ${host}, which other hosts reach")
+    Http
+      .server
+      .withName(s"oltp-log-node-${node.id}")
+      .withHost(host)
+      .withPort(port)
+      .withMaxContentLength(LogNodeWire.maxBodyBytes)
+      .withRxHandler { (req: Request) =>
+        Rx.single(
+          if token.forall(isSentBy(req, _)) then
+            handle(node, req)
+          else
+            Response(HttpStatus.Unauthorized_401).withTextContent("The token is missing or wrong")
+        )
+      }
+      .start()
+
+  end start
+
+  private def isSentBy(req: Request, token: String): Boolean =
+    req.headerValues(HttpHeader.Authorization) match
+      case Seq(v) =>
+        isSame(v.getBytes(UTF_8), s"Bearer ${token}".getBytes(UTF_8))
+      case _ =>
+        false
+
+  // Takes as long whichever byte differs. Scala Native has no MessageDigest.isEqual
+  private def isSame(a: Array[Byte], b: Array[Byte]): Boolean =
+    a.length == b.length && a.indices.foldLeft(0)((d, i) => d | (a(i) ^ b(i))) == 0
 
   private def handle(node: LogNodeClient, req: Request): Response =
     def param(name: String): String = req
@@ -185,8 +223,12 @@ end LogNodeServer
   * A [[LogNodeClient]] for a node behind a [[LogNodeServer]] at `baseUri`. A request that fails or
   * times out throws, which the writer counts as a node that did not answer.
   */
-class RemoteLogNode(val id: Int, baseUri: String, timeoutMillis: Long = 10000)
-    extends LogNodeClient
+class RemoteLogNode(
+    val id: Int,
+    baseUri: String,
+    timeoutMillis: Long = 10000,
+    token: Option[String] = None
+) extends LogNodeClient
     with AutoCloseable:
   private val http: HttpSyncClient =
     Http
@@ -199,7 +241,10 @@ class RemoteLogNode(val id: Int, baseUri: String, timeoutMillis: Long = 10000)
       .newSyncClient
 
   private def post(path: String, body: Array[Byte] = Array.emptyByteArray): Array[Byte] =
-    val resp = http.send(Request.post(LogNodeWire.prefix + path).withBytesContent(body))
+    val req  = Request.post(LogNodeWire.prefix + path).withBytesContent(body)
+    val resp = http.send(
+      token.fold(req)(t => req.setHeader(HttpHeader.Authorization, s"Bearer ${t}"))
+    )
     if !resp.isSuccessful then
       throw StatusCode
         .INTERNAL_ERROR
