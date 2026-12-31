@@ -57,6 +57,9 @@ class DataFileTextTest extends UniTest:
       ("b", PType.Int64, 2L),
       ("d", PType.Float64, 1.0)
     ) shouldBe """{"i":1,"l":[1],"b":2,"d":1.0}""" + "\n"
+    val any = Seq[(String, PType, Any)](("a", PType.AnyT, 1), ("l", PType.AnyT, Seq(1, "x")))
+    written("jsonl", any*) shouldBe """{"a":1,"l":[1,"x"]}""" + "\n"
+    written("csv", any*) shouldBe "a,l\n1,\"[1,\"\"x\"\"]\"\n"
   }
 
 end DataFileTextTest

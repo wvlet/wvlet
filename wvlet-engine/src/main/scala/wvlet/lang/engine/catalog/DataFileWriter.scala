@@ -1023,6 +1023,8 @@ object DataFileWriter extends LogSupport:
         val sb = StringBuilder()
         appendJson(sb, v, ptype)
         sb.result()
+      case _ if ptype == PType.AnyT =>
+        ValueOps.untypedText(v)
       case _ =>
         ValueOps.toStr(v, ptype)
 
@@ -1057,6 +1059,8 @@ object DataFileWriter extends LogSupport:
       // Before Double: on Scala.js an integer also matches it
       case _ if ptype == PType.Int32 || ptype == PType.Int64 =>
         sb.append(ValueOps.toStr(v, ptype))
+      case i: Int if ptype == PType.AnyT =>
+        sb.append(i)
       case b: Boolean =>
         sb.append(b)
       case d: Double =>
