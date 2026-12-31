@@ -380,14 +380,7 @@ object TyperRules:
 
   private def isTemporal(t: Type): Boolean = isInstant(t) || isTime(t) || t == DurationType
 
-  private def isNumberOrNull(t: Type): Boolean = t.isInstanceOf[DecimalType] || isNumericOrNull(t)
-
-  private def isDays(t: Type): Boolean =
-    t match
-      case ByteType | ShortType | IntType | LongType =>
-        true
-      case _ =>
-        false
+  private def isNumberOrNull(t: Type): Boolean = TypeInference.isNumeric(t) || t == NullType
 
   private val plainTimestamp: Type = TimestampType(TimestampField.TIMESTAMP, withTimeZone = false)
 
@@ -397,14 +390,15 @@ object TyperRules:
     * time, and durations scaled by a number. NULL takes the other operand's type
     */
   private def temporalType(op: BinaryExprType, l: Type, r: Type): Option[Type] =
-    val add                        = op == BinaryExprType.Add
-    val sub                        = op == BinaryExprType.Subtract
-    def isNumber(t: Type): Boolean = isNumberOrNull(t) && t != NullType
-    if op == BinaryExprType.Multiply &&
-      (l == DurationType && isNumber(r) || isNumber(l) && r == DurationType)
+    val add = op == BinaryExprType.Add
+    val sub = op == BinaryExprType.Subtract
+    if op == BinaryExprType.Multiply && (
+        l == DurationType && TypeInference.isNumeric(r) ||
+          TypeInference.isNumeric(l) && r == DurationType
+      )
     then
       Some(DurationType)
-    else if op == BinaryExprType.Divide && l == DurationType && isNumber(r) then
+    else if op == BinaryExprType.Divide && l == DurationType && TypeInference.isNumeric(r) then
       Some(DurationType)
     else if !add && !sub then
       None
@@ -412,7 +406,7 @@ object TyperRules:
       Some(r)
     else if r == NullType && isTemporal(l) then
       Some(l)
-    else if l == DateType && isDays(r) || add && isDays(l) && r == DateType then
+    else if l == DateType && isInteger(r) || add && isInteger(l) && r == DateType then
       Some(DateType)
     else if sub && l == DateType && r == DateType then
       Some(LongType)
@@ -480,7 +474,7 @@ object TyperRules:
       case (_, e: ErrorType) =>
         e
       // Numeric comparisons
-      case (l, r) if isNumberOrNull(l) && isNumberOrNull(r) && l != NullType && r != NullType =>
+      case (l, r) if TypeInference.isNumeric(l) && TypeInference.isNumeric(r) =>
         BooleanType
       // String comparisons
       case (StringType, StringType) =>

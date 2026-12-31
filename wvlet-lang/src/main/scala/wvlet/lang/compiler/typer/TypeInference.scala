@@ -60,6 +60,8 @@ object TypeInference:
   /** A number other than a decimal */
   def isPlainNumeric(t: Type): Boolean = numericRank(t) >= 0
 
+  def isNumeric(t: Type): Boolean = t.isInstanceOf[DecimalType] || isPlainNumeric(t)
+
   /** The largest decimal precision of the supported engines */
   inline val MaxDecimalPrecision = 38
 
