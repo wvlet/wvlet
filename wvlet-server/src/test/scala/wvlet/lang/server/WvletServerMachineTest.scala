@@ -127,6 +127,34 @@ end WvletServerMachineTest
 class WvletServerMachineConfigTest extends UniTest:
   import WvletServerIdentityTest.*
 
+  test("refuse a local pool whose processes couldn't reach the server") {
+    def load(host: String, pool: String = "") = WvletServerConfig(
+      host = host,
+      machines = Some(
+        write(
+          "machines.jsonc",
+          s"""{"pools": {"small": {"launcher": "local", "cpus": 1, "memory": "1GB", "maxRunning": 1,
+             |  "command": ["python3", "/opt/runner.py"], "account": "wvlet-task"${pool}}}}"""
+            .stripMargin
+        )
+      )
+    ).loadMachineConfig()
+    val e = intercept[WvletLangException](load("192.0.2.5"))
+    e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    e.getMessage shouldContain "pool 'small'"
+    load("192.0.2.5", """, "server": "https://wvlet.example.com"""").isPool("small") shouldBe true
+    Seq("localhost", "127.0.0.1", "0.0.0.0", "::").foreach { host =>
+      load(host).isPool("small") shouldBe true
+    }
+  }
+
+  test("refuse a port that can't exist") {
+    val e = intercept[WvletLangException](WvletServer.unusedPortFrom(70000))
+    e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    e.getMessage shouldContain "from 0 to 65535"
+    WvletServer.unusedPortFrom(0) shouldBe 0
+  }
+
   test("run commands on machines only with authentication, on loopback too") {
     val machines = Some(
       write("machines.jsonc", """{"machines": {"box": {"cpus": 4, "memory": "8GB"}}}""")

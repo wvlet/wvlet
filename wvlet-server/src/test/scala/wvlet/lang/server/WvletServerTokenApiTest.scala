@@ -105,6 +105,14 @@ class WvletServerTokenApiTest extends WvletDITest:
     val t     = create(""","expiresInDays":7""")
     val token = text(t, "token")
     spec.requestFields("/v1/tokens") shouldBe TokenHttpApi.CreateFields.toSet
+    spec.requestLimits("/v1/tokens", "name") shouldBe
+      Map("minLength" -> 1L, "maxLength" -> ApiTokens.MaxNameLength.toLong)
+    spec.requestLimits("/v1/tokens", "expiresInDays") shouldBe
+      Map(
+        "minimum" -> 1L,
+        "maximum" -> ApiTokens.MaxLifetime.toDays,
+        "default" -> ApiTokens.DefaultLifetime.toDays
+      )
     text(post("/v1/queries", query, token), "status") shouldBe "FINISHED"
     // Also the RPC, which the UI and the CLI use
     post("/wvlet.lang.api.v1.access.AccessApi/whoAmI", """{"request":{}}""", token).get(

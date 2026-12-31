@@ -18,7 +18,8 @@ import wvlet.uni.json.JSON.*
 
 /**
   * Compares JSON with the schemas of an OpenAPI file, for the parts of OpenAPI that Wvlet's file
-  * uses. A schema with another keyword fails, so that nothing in the file goes unchecked
+  * uses. A schema with another keyword fails, so that nothing in the file goes unchecked. The tests
+  * compare the limits of the fields with those of the server ([[requestLimits]])
   */
 class OpenApiCheck(spec: JSONObject):
   import OpenApiCheck.*
@@ -46,15 +47,24 @@ class OpenApiCheck(spec: JSONObject):
     "$"
   )
 
-  /** The fields of the request of `path` */
-  def requestFields(path: String): Set[String] =
+  private def requestProperties(path: String): Seq[(String, JSONValue)] =
     resolve(at(operation(path), "requestBody", "content", "application/json", "schema"))
       .get("properties")
       .get
       .asInstanceOf[JSONObject]
       .v
-      .map(_._1)
-      .toSet
+
+  /** The fields of the request of `path` */
+  def requestFields(path: String): Set[String] = requestProperties(path).map(_._1).toSet
+
+  /** The numbers that the file gives for a field of the request of `path`, such as its `maximum` */
+  def requestLimits(path: String, field: String): Map[String, Long] =
+    resolve(requestProperties(path).toMap.apply(field))
+      .v
+      .collect { case (k, JSONLong(n)) =>
+        k -> n
+      }
+      .toMap
 
   private def resolve(schema: JSONValue): JSONObject =
     val o = schema.asInstanceOf[JSONObject]

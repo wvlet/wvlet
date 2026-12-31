@@ -210,7 +210,7 @@ object ServerFiles:
 
   end SettingValue
 
-  private val MaxPort = 65535
+  private[server] val MaxPort = 65535
 
   import QueryManagerConfig.parseBytes
   import QueryManagerConfig.parseKillerDelay

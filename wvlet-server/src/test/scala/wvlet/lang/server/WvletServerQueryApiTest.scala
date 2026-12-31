@@ -179,6 +179,17 @@ class WvletServerQueryApiTest extends WvletDITest:
     spec.requestFields(queries) shouldBe QueryHttpApi.SubmitFields.toSet
     spec.requestFields(status) shouldBe QueryHttpApi.StatusFields.toSet
     spec.requestFields(results) shouldBe QueryHttpApi.ResultFields.toSet
+    for path <- Seq(queries, status, results) do
+      val wait = spec.requestLimits(path, "waitMillis")
+      (wait - "default") shouldBe Map("minimum" -> 0L, "maximum" -> QueryHttpApi.MaxWaitMillis)
+    spec.requestLimits(queries, "requestId") shouldBe
+      Map("minLength" -> 1L, "maxLength" -> QueryHttpApi.MaxRequestIdLength.toLong)
+    spec.requestLimits(results, "maxRows") shouldBe
+      Map(
+        "minimum" -> 1L,
+        "maximum" -> QueryHttpApi.MaxPageRows,
+        "default" -> QueryHttpApi.DefaultPageRows
+      )
   }
 
   test("answer other users like for an unknown query, and never hand out rows by the id") {

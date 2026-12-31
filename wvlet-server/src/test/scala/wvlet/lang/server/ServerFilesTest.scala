@@ -346,14 +346,22 @@ class ServerFilesTest extends UniTest:
   }
 
   test("stop when a file is there but can't be read") {
-    val env = Env()
-    Files.createDirectories(env.folder)
-    Seq("server.jsonc", "api-keys.json", "access.json").foreach { name =>
+    val env   = Env()
+    val files = Seq("server.jsonc" -> "{}", "api-keys.json" -> keys, "access.json" -> policy)
+    files.foreach(env.add(_, _))
+    // Lets the server start without the keys
+    val withToken = WvletServerOptions(authToken = Some("t" * 32))
+    env.check(withToken)
+    files.foreach { (name, text) =>
+      val file = env.folder.resolve(name)
+      Files.delete(file)
       // To nowhere, as to a disk that is missing
-      val link = Files.createSymbolicLink(env.folder.resolve(name), env.home.resolve("gone"))
-      intercept[WvletLangException](env.check())
-      Files.delete(link)
+      Files.createSymbolicLink(file, env.home.resolve("gone"))
+      env.errorOf(env.check(withToken)) shouldContain name
+      Files.delete(file)
+      env.add(name, text)
     }
+    files.foreach((name, _) => Files.delete(env.folder.resolve(name)))
     Files.delete(env.folder)
     Files.writeString(env.folder, "")
     env.errorOf(env.load()) shouldContain "is not a folder"

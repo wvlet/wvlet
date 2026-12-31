@@ -13,6 +13,8 @@
  */
 package wvlet.lang.server
 
+import wvlet.lang.api.v1.access.AccessApi.AuditEventListRequest
+import wvlet.lang.api.v1.frontend.FrontendRPC
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.remote.RemoteAccess
@@ -20,6 +22,7 @@ import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.CatalogOp
 import wvlet.lang.engine.catalog.lstore.SchemaColumn
+import wvlet.lang.runner.connector.WvletServerClient
 import wvlet.lang.server.auth.ApiKeyAuthenticator
 import wvlet.uni.cloud.iceberg.IcebergNamespace
 import wvlet.uni.cloud.iceberg.IcebergRestCatalog
@@ -129,6 +132,11 @@ class IcebergHttpApiTest extends UniTest:
       headers.foreach((k, v) => b.header(k, v))
       http.send(b.build(), HttpResponse.BodyHandlers.ofString())
 
+    def rpc[A](user: String)(body: FrontendRPC.RPCSyncClient => A): A =
+      val client = WvletServerClient.newRPCClient(s"http://localhost:${port}", Some(keyOf(user)))
+      try body(client)
+      finally client.close()
+
     def get(path: String, user: String): JSONObject =
       val r = request(path, Some(user))
       if r.statusCode() != 200 then
@@ -229,6 +237,15 @@ class IcebergHttpApiTest extends UniTest:
           .replace("nowhr", "wages")
       c.request("v1/staff/namespaces/main/tables/orders", Some("gus")).statusCode() shouldBe 200
       c.request("v1/staff/namespaces/main/tables/orders", Some("eva")).statusCode() shouldBe 404
+
+      // Each load is audited
+      val reads = c
+        .rpc("root")(_.AccessApi.listAuditEvents(AuditEventListRequest(user = Some("eva"))))
+        .events
+        .filter(_.privilege == "read")
+        .map(e => e.objectName -> e.allowed)
+      reads shouldContain ("sales.main.orders" -> true)
+      reads shouldContain ("sales.main.wages"  -> false)
 
       // A revoked grant holds from the next request on
       c.sql("root", "revoke read on table sales.main.orders from user eva")

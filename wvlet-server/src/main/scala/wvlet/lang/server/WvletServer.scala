@@ -59,10 +59,12 @@ import wvlet.lang.api.v1.job.QueueApi
 import wvlet.lang.api.v1.job.MachineApi
 import wvlet.lang.server.job.LaunchCode
 import wvlet.lang.server.job.LaunchedQuerier
+import wvlet.lang.server.job.LocalLauncherConfig
 import wvlet.lang.server.job.MachineApiImpl
 import wvlet.lang.server.job.MachineConfig
 import wvlet.lang.server.job.MachineStagePools
 import wvlet.lang.server.job.MachineTasks
+import wvlet.lang.server.job.PoolConfig
 import wvlet.lang.server.job.QuerierLaunchers
 import wvlet.lang.api.v1.monitor.MonitorApi
 import wvlet.lang.server.monitor.MonitorApiImpl
@@ -360,7 +362,25 @@ case class WvletServerConfig(
   def loadQueueConfig(): QueueConfig = queues.fold(QueueConfig.default)(QueueConfig.load)
 
   /** The machines that run tasks; none without `machines.jsonc` */
-  def loadMachineConfig(): MachineConfig = machines.fold(MachineConfig.none)(MachineConfig.load)
+  def loadMachineConfig(): MachineConfig =
+    val config = machines.fold(MachineConfig.none)(MachineConfig.load)
+    config
+      .pools
+      .toSeq
+      .sortBy(_._1)
+      .collectFirst {
+        case (name, PoolConfig(l: LocalLauncherConfig, _)) if l.server.isEmpty =>
+          name
+      }
+      .filterNot(_ => WvletServerConfig.isReachedOnLocalhost(host))
+      .foreach { name =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"The processes of pool '${name}' call the server on localhost, but it listens only on ${host}. Set 'server' of the pool to the server's URL, or the server's host to 0.0.0.0"
+          )
+      }
+    config
 
   /** The folder of the projects deployed with `wvlet deploy` */
   def resolvedProjectsDir: String = projectsDir.getOrElse(
@@ -501,6 +521,15 @@ case class WvletServerConfig(
 end WvletServerConfig
 
 object WvletServerConfig:
+  /** Whether a server that listens on `host` answers calls to `localhost` */
+  private def isReachedOnLocalhost(host: String): Boolean =
+    host == "localhost" ||
+      Try(java.net.InetAddress.getByName(host))
+        .toOption
+        .forall { a =>
+          a.isAnyLocalAddress || java.net.InetAddress.getAllByName("localhost").contains(a)
+        }
+
   /** Refuses what isn't a host name, since it would never match, or would match every name */
   private def checkAllowedHost(name: String): Unit =
     val label = "[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?"
@@ -922,7 +951,8 @@ object WvletServer extends LogSupport:
 
   end run
 
-  private def unusedPortFrom(start: Int, counter: Int = 0): Int =
+  /** The first free port from `start` on. The system chooses one for 0 */
+  private[server] def unusedPortFrom(start: Int): Int =
     def isPortAvailable(port: Int): Boolean =
       Try(
         withResource(new java.net.ServerSocket(port)) { socket =>
@@ -930,13 +960,20 @@ object WvletServer extends LogSupport:
         }
       ).isSuccess
 
-    val p = start + counter
-    if isPortAvailable(p) then
-      if p > start then
-        warn(s"port:${start} was already used. Trying port:${p}")
-      p
-    else
-      unusedPortFrom(start, counter + 1)
+    if start < 0 || start > ServerFiles.MaxPort then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"${start} is not a port. Use one from 0 to ${ServerFiles.MaxPort}")
+    val p = (start to ServerFiles.MaxPort)
+      .find(isPortAvailable)
+      .getOrElse(
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"No port from ${start} to ${ServerFiles.MaxPort} is free")
+      )
+    if p > start then
+      warn(s"port:${start} was already used. Trying port:${p}")
+    p
 
   /**
     * The profile queries run with: the named one, or the in-process engine like `wvlet run` and

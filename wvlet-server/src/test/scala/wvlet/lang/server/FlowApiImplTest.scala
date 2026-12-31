@@ -19,12 +19,18 @@ import wvlet.lang.server.job.QueueConfig
 import wvlet.lang.server.job.QueueLimits
 import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.ServiceException
+import wvlet.uni.http.ServiceStatus
 
 import java.nio.file.Files
 
 class FlowApiImplTest extends WvletDITest:
 
   private val admin = RequestAttributes.empty.updated(Authenticator.identity, Principal.admin)
+
+  private def refused(status: ServiceStatus, text: String)(call: => Any): Unit =
+    val e = intercept[ServiceException](call)
+    e.status shouldBe status
+    e.getMessage shouldContain text
 
   private lazy val workDir: String =
     val dir = Files.createTempDirectory("wvlet-flow-api-test")
@@ -203,10 +209,9 @@ class FlowApiImplTest extends WvletDITest:
 
   test("report an unknown run id as not found") {
     val api = dep[FlowApi]
-    val e   = intercept[ServiceException] {
+    refused(ServiceStatus.NOT_FOUND_U5, "nosuchrun")(
       api.getRun(FlowApi.FlowRunRequest("nosuchrun"), admin)
-    }
-    e.getMessage shouldContain "nosuchrun"
+    )
   }
 
   test("request cancellation of a running run through the shared store") {
@@ -246,18 +251,16 @@ class FlowApiImplTest extends WvletDITest:
 
   test("report cancelling an unknown run as not found") {
     val api = dep[FlowApi]
-    val e   = intercept[ServiceException] {
+    refused(ServiceStatus.NOT_FOUND_U5, "nosuchrun")(
       api.cancelRun(FlowApi.FlowRunRequest("nosuchrun"), admin)
-    }
-    e.getMessage shouldContain "nosuchrun"
+    )
   }
 
   test("reject resuming a run still held by a live process") {
     val api = dep[FlowApi]
-    val e   = intercept[ServiceException] {
+    refused(ServiceStatus.INVALID_REQUEST_U1, "still running")(
       api.resumeRun(FlowApi.FlowRunRequest("run3"), admin)
-    }
-    e.getMessage shouldContain "still running"
+    )
   }
 
   test("report resuming a succeeded run as a no-op") {
@@ -269,28 +272,25 @@ class FlowApiImplTest extends WvletDITest:
 
   test("reject resuming a skipped run") {
     val api = dep[FlowApi]
-    val e   = intercept[ServiceException] {
+    refused(ServiceStatus.INVALID_REQUEST_U1, "skipped")(
       api.resumeRun(FlowApi.FlowRunRequest("run4"), admin)
-    }
-    e.getMessage shouldContain "skipped"
+    )
   }
 
   test("surface an unknown flow definition when resuming a failed run") {
     // run2's flow 'FlowB' is not defined in the workspace, so the synchronous compile step
     // reports the problem to the caller instead of failing silently in the background
     val api = dep[FlowApi]
-    val e   = intercept[ServiceException] {
+    refused(ServiceStatus.INVALID_REQUEST_U1, "FlowB")(
       api.resumeRun(FlowApi.FlowRunRequest("run2"), admin)
-    }
-    e.getMessage shouldContain "FlowB"
+    )
   }
 
   test("report resuming an unknown run as not found") {
     val api = dep[FlowApi]
-    val e   = intercept[ServiceException] {
+    refused(ServiceStatus.NOT_FOUND_U5, "nosuchrun")(
       api.resumeRun(FlowApi.FlowRunRequest("nosuchrun"), admin)
-    }
-    e.getMessage shouldContain "nosuchrun"
+    )
   }
 
 end FlowApiImplTest

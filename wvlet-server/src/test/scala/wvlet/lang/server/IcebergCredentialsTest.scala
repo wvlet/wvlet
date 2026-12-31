@@ -218,8 +218,8 @@ class IcebergCredentialsTest extends UniTest:
         )
         Files.writeString(settings.resolve("databases.json"), withRole)
         val (_, c) = load(port, "orders")
-        c("s3.session-token-expires-at-ms").toLong - System.currentTimeMillis() <= 3600_000 shouldBe
-          true
+        val life   = c("s3.session-token-expires-at-ms").toLong - System.currentTimeMillis()
+        (life > 0 && life <= 3600_000) shouldBe true
         // Only for those who ask
         load(port, "orders", delegation = None)._2 shouldBe Map.empty
         load(port, "orders", delegation = Some("remote-signing"))._2 shouldBe Map.empty
