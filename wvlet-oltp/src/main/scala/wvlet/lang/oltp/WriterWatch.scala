@@ -32,11 +32,9 @@ import scala.util.control.NonFatal
 class WriterWatch(nodes: IndexedSeq[LogNodeClient], takeoverMillis: Long, askMillis: Long = 500)
     extends AutoCloseable
     with LogSupport:
-  // Which nodes said last that the writer has been silent for long enough. Guarded by `this`
-  private val isSilent = Array.fill(nodes.size)(false)
-  // The epoch that each node promised, as it said last
-  private val promises = Array.fill(nodes.size)(0L)
-  private var closed   = false
+  // What each node said last, None when it didn't answer. Guarded by `this`
+  private val answers = Array.fill(nodes.size)(Option.empty[LogNodeInfo])
+  private var closed  = false
 
   // A node that doesn't answer must not hold up the others
   private val threads = nodes
@@ -51,20 +49,15 @@ class WriterWatch(nodes: IndexedSeq[LogNodeClient], takeoverMillis: Long, askMil
   private def ask(i: Int): Unit =
     var running = true
     while running do
-      val silent =
+      val answer =
         try
-          // Also of a node without a log: a new log needs its first writer
-          val info = nodes(i).info()
-          synchronized {
-            promises(i) = info.promised
-          }
-          info.silentMillis >= takeoverMillis
+          Some(nodes(i).info())
         catch
           case NonFatal(e) =>
             debug(s"Log node ${nodes(i).id} didn't answer: ${e.getMessage}")
-            false
+            None
       synchronized {
-        isSilent(i) = silent
+        answers(i) = answer
         notifyAll()
         if !closed then
           wait(askMillis)
@@ -72,19 +65,27 @@ class WriterWatch(nodes: IndexedSeq[LogNodeClient], takeoverMillis: Long, askMil
       }
 
   /**
+    * The last epoch that the silent nodes promised, when they are a majority: its writer is gone. A
+    * node without a log counts, too, since a new log needs its first writer
+    */
+  def silentEpoch: Option[Long] = synchronized {
+    val silent = answers.flatten.filter(_.silentMillis >= takeoverMillis)
+    Option.when(2 * silent.size > nodes.size)(silent.map(_.promised).max)
+  }
+
+  /** The last epoch that any node promised, as far as they answered */
+  def promised: Long = synchronized(answers.flatten.map(_.promised).maxOption.getOrElse(0L))
+
+  /**
     * Waits up to `millis` until the writer is gone. False when it isn't, or when this is closed
     */
   def awaitSilence(millis: Long): Boolean = synchronized {
     val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis)
     def left     = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
-    def isGone   = 2 * isSilent.count(identity) > nodes.size
-    while !closed && !isGone && left > 0 do
+    while !closed && silentEpoch.isEmpty && left > 0 do
       wait(left)
-    !closed && isGone
+    !closed && silentEpoch.isDefined
   }
-
-  /** The epoch of the last writer that reached a node, as far as the nodes said */
-  def promised: Long = synchronized(promises.max)
 
   override def close(): Unit = synchronized {
     closed = true

@@ -19,7 +19,9 @@ import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.lang.oltp.LogArchive
+import wvlet.lang.oltp.LogEpoch
 import wvlet.lang.oltp.OltpConfig
+import wvlet.lang.oltp.RemoteLogNode
 import wvlet.lang.oltp.table.TableDdl
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.test.UniTest
@@ -38,9 +40,23 @@ class ReplicatedStoreTest extends UniTest:
 
   private class Servers(takeover: FiniteDuration = 1.second, storeMillis: Long = 0):
     private val dir     = Files.createTempDirectory("replicated-store")
-    private val objects = MemoryObjectStore(beforeRequest = (_, _) => Thread.sleep(storeMillis))
-    val archive         = LogArchive(objects, ObjectUri("test", "app/log"))
-    val urls            = freePorts(3).map(p => s"http://127.0.0.1:${p}")
+    private val objects = MemoryObjectStore(beforeRequest =
+      (name, uri) =>
+        Thread.sleep(storeMillis)
+        if slowClaims && name == "get" && uri.key.contains("/epochs/") then
+          Thread.sleep(400)
+    )
+
+    @volatile
+    var slowClaims = false
+
+    /** The epochs that writers took so far */
+    def writers: Set[Long] =
+      slowClaims = false
+      (1L to archive.latestEpoch).map(archive.claimOf(_).epoch).toSet
+
+    val archive = LogArchive(objects, ObjectUri("test", "app/log"))
+    val urls    = freePorts(3).map(p => s"http://127.0.0.1:${p}")
 
     /** The epoch of the last writer */
     def epoch: Long = archive.claimOf(archive.latestEpoch).epoch
@@ -84,7 +100,8 @@ class ReplicatedStoreTest extends UniTest:
     val first   = writerOf(servers)
     (1L to 20L).foreach(k => put(first, k, s"v${k}"))
     val others = servers.filterNot(_ eq first)
-    // Only the writer answers, and the others tell where it is
+    // Only the writer answers, and the others tell where it is once they know
+    Thread.sleep(1500)
     val e = intercept[WvletLangException](rows(others.head))
     e.statusCode shouldBe StatusCode.UNEXPECTED_STATE
     e.getMessage shouldContain c.urls(servers.indexOf(first))
@@ -141,6 +158,43 @@ class ReplicatedStoreTest extends UniTest:
     rest.foreach(_.close())
   }
 
+  test("should not take the place of a server that just took over") {
+    val c       = Servers()
+    val servers = (0 to 2).map(c.start)
+    val first   = writerOf(servers)
+    put(first, 1L, "v1")
+    // The next claims are read slowly, so that the new writer reaches the nodes meanwhile
+    c.slowClaims = true
+    first.close()
+    val rest = servers.filterNot(_ eq first)
+    writerOf(rest)
+    Thread.sleep(1500)
+    c.writers.size shouldBe 2
+    rest.foreach(_.close())
+  }
+
+  test("should go on with two servers after a takeover that reached only one node") {
+    val c       = Servers()
+    val servers = (0 to 2).map(c.start)
+    val first   = writerOf(servers)
+    put(first, 1L, "v1")
+    val Seq(b, d) = servers.filterNot(_ eq first)
+    // Another server claimed an epoch, reached the node of b, and died
+    val (epoch, claim) = c.archive.claimNext("gone")(IndexedSeq.empty)
+    val node           = RemoteLogNode(0, c.urls(servers.indexOf(b)), token = Some("secret"))
+    node.seal(LogEpoch(claim.group, epoch)).isDefined shouldBe true
+    node.close()
+    Thread.sleep(1500)
+    put(first, 2L, "v2")
+    d.close()
+    val deadline = System.nanoTime() + 20.seconds.toNanos
+    while c.epoch <= epoch && System.nanoTime() < deadline do
+      Thread.sleep(20)
+    c.epoch > epoch shouldBe true
+    rows(writerOf(Seq(first, b))) shouldBe Seq((1L, "v1"), (2L, "v2"))
+    Seq(first, b).foreach(_.close())
+  }
+
   test("should not write with only one server left") {
     val c       = Servers()
     val servers = (0 to 2).map(c.start)
@@ -191,6 +245,11 @@ class ReplicatedStoreTest extends UniTest:
     refused(valid + ("logNodes" -> "http://db1:7070,http://db3:7070"), "3 or 5")
     refused(valid + ("logNodes" -> "http://db1,http://db2,http://db3"), "isn't like")
     refused(valid + ("logNodes" -> "http://a:secret-1@db1:7070"), "isn't like")
+    // The nodes don't speak TLS
+    refused(
+      valid + ("logNodes" -> "https://db1:7070,https://db2:7070,https://db3:7070"),
+      "isn't like"
+    )
     refused(valid + ("takeover" -> "10ms"), "takeover")
     def create(props: Map[String, Any]) = OltpConnectorFactory.create(
       ConnectorConfig(name = "app", `type` = "oltp", properties = props + ("ddl" -> ddl)),

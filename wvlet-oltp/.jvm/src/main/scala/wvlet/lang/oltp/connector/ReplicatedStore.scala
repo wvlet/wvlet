@@ -63,8 +63,6 @@ private[connector] case class Replication(
     token: Option[String],
     takeover: FiniteDuration = Replication.DefaultTakeover
 ):
-  def withTakeover(t: FiniteDuration): Replication = copy(takeover = t)
-
   // The token must not get into a message
   override def toString: String = s"Replication(${nodes.mkString(",")}, ${self}, ${shared})"
 
@@ -102,7 +100,13 @@ private[connector] class ReplicatedStore(
   @volatile
   private var writer: Option[Writer] = None
 
-  // Why this server could not take over the last time
+  // The epoch that another server claimed but no node promised yet, and when this one saw it
+  private var claimedByOther = Option.empty[(Long, Long)]
+  // The writer of the last epoch that this server knows of
+  @volatile
+  private var lastWriter = Option.empty[(Long, String)]
+
+  // Why this server could not take over since then
   @volatile
   private var lastFailure: Option[Throwable] = None
 
@@ -181,7 +185,9 @@ private[connector] class ReplicatedStore(
             s"can't take over: ${e.getMessage}"
         )
     while !isClosed do
-      if watch.awaitSilence(1000) then
+      val isSilent = watch.awaitSilence(1000)
+      findWriter()
+      if isSilent then
         try
           claimToFollow() match
             case Some(e) =>
@@ -198,7 +204,7 @@ private[connector] class ReplicatedStore(
             warn(s"Could not take over the OLTP store at ${path}: ${e.getMessage}")
             pause(500)
       writer.foreach { w =>
-        while !isClosed && !w.store.hasFailed && !w.log.isReplaced do
+        while !isClosed && !w.store.hasFailed && !w.log.isReplaced && !isStuck(w) do
           pause(100)
         if !isClosed then
           warn(s"This server no longer writes the OLTP store at ${path}")
@@ -206,9 +212,6 @@ private[connector] class ReplicatedStore(
       }
 
   end run
-
-  // The epoch that another server claimed but no node promised yet, and when this one saw it
-  private var claimedByOther = Option.empty[(Long, Long)]
 
   /**
     * The last claim, once this server may take the next. A server that claimed an epoch needs some
@@ -223,13 +226,40 @@ private[connector] class ReplicatedStore(
         0L
       else
         archive.claimOf(latest).epoch
-    if epoch <= watch.promised then
+    // After the claim was read: its writer may have reached the nodes just now
+    if watch.silentEpoch.exists(epoch <= _) then
       Some(latest)
     else
       val now = System.nanoTime()
       if !claimedByOther.exists(_._1 == epoch) then
         claimedByOther = Some((epoch, now))
       Option.when(now - claimedByOther.get._2 >= replication.takeover.toNanos)(latest)
+
+  // When the writer last had its lease
+  private var heldAt = 0L
+
+  /**
+    * Whether the writer has had too few nodes for a while, and one of them follows a later epoch.
+    * That one never comes back to it, so only another takeover helps, which this server's own node
+    * would keep from happening as long as the writer goes on
+    */
+  private def isStuck(w: Writer): Boolean =
+    val now = System.nanoTime()
+    if w.log.isHeld then
+      heldAt = now
+    w.log.isContested && now - heldAt >= replication.takeover.toNanos
+
+  /** Finds the name of a new writer, for messages */
+  private def findWriter(): Unit =
+    val epoch = watch.promised
+    if lastWriter.forall(_._1 < epoch) && epoch > 0 then
+      try
+        val claim = archive.claimOf(archive.latestEpoch)
+        lastWriter = Some((epoch, claim.writer))
+        lastFailure = None
+      catch
+        case NonFatal(e) =>
+          debug(s"Could not read the last claim: ${e.getMessage}")
 
   private def takeOver(after: Long): Unit =
     val log = ReplicatedCommitLog.open(
@@ -243,22 +273,26 @@ private[connector] class ReplicatedStore(
     val s = OltpStore.openShared(dir, log, store, checkpointRoot, config)
     try
       OltpConnector.checked(tables.foreach(IndexBuilder(s).align))
+      heldAt = System.nanoTime()
       writer = Some(Writer(log, s))
       info(s"This server writes the OLTP store at ${path} from now on, in epoch ${log.epoch}")
     catch
       case e: Throwable =>
-        s.close()
+        closeStore(s)
         throw e
 
   private def stepDown(w: Writer): Unit =
     writer = None
+    closeStore(w.store)
+
+  private def closeStore(s: OltpStore): Unit =
     try
-      w.store.close()
+      s.close()
     catch
       case NonFatal(e) =>
         warn(s"Could not close the OLTP store at ${path}: ${e.getMessage}")
     // Its files must be free before this server opens them again
-    while !w.store.hasStopped do
+    while !s.hasStopped do
       Thread.sleep(50)
 
   /** Whether this server writes the store now */
@@ -280,14 +314,7 @@ private[connector] class ReplicatedStore(
     tx
 
   private def notWriter: Throwable =
-    val other =
-      try
-        val e = archive.latestEpoch
-        Option.when(e > 0)(archive.claimOf(e).writer).filter(_ != replication.self)
-      catch
-        case NonFatal(e) =>
-          debug(s"Could not read the last claim: ${e.getMessage}")
-          None
+    val other   = lastWriter.map(_._2).filter(_ != replication.self)
     val failure = lastFailure.fold("")(e => s" Its last try to take over failed: ${e.getMessage}")
     StatusCode
       .UNEXPECTED_STATE
@@ -330,6 +357,8 @@ private[connector] object ReplicatedStore:
 
   private class Entry(val setup: AnyRef, val store: ReplicatedStore):
     var users = 0
+    // While the last connector closes it, which may take long
+    var closing = false
 
   private val entries = mutable.HashMap.empty[String, Entry]
 
@@ -339,27 +368,40 @@ private[connector] object ReplicatedStore:
     */
   def acquire(path: String, setup: AnyRef)(
       open: => ReplicatedStore
-  ): (ReplicatedStore, () => Unit) = synchronized {
+  ): (ReplicatedStore, () => Unit) =
     val key   = Path.of(path).toAbsolutePath.normalize.toString
-    val entry = entries.getOrElseUpdate(key, Entry(setup, open))
-    if entry.setup != setup then
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(
-          s"The OLTP store at ${path} is already open in this process with other settings: use " +
-            "the same ones, or close it first"
-        )
-    entry.users += 1
-    var released        = false
-    def release(): Unit = synchronized {
-      if !released then
-        released = true
-        entry.users -= 1
-        if entry.users == 0 then
-          entries.remove(key)
-          entry.store.close()
+    val entry = synchronized {
+      while entries.get(key).exists(_.closing) do
+        wait()
+      val e = entries.getOrElseUpdate(key, Entry(setup, open))
+      if e.setup != setup then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"The OLTP store at ${path} is already open in this process with other settings: use " +
+              "the same ones, or close it first"
+          )
+      e.users += 1
+      e
     }
+    var released        = false
+    def release(): Unit =
+      val isLast = synchronized {
+        val last = !released && entry.users == 1
+        if !released then
+          released = true
+          entry.users -= 1
+        entry.closing = entry.closing || last
+        last
+      }
+      if isLast then
+        try entry.store.close()
+        finally synchronized {
+            entries.remove(key)
+            notifyAll()
+          }
     (entry.store, () => release())
-  }
+
+  end acquire
 
 end ReplicatedStore

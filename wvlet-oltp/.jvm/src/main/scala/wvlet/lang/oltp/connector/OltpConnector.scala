@@ -191,7 +191,7 @@ object OltpConnectorFactory extends ConnectorFactory:
         catch
           case _: IllegalArgumentException =>
             throw invalid("has a log node that isn't a URL")
-      if !Set("http", "https").contains(uri.getScheme) || uri.getHost == null || uri.getPort <= 0 ||
+      if uri.getScheme != "http" || uri.getHost == null || uri.getPort <= 0 ||
         uri.getUserInfo != null || uri.getRawPath.nonEmpty || uri.getRawQuery != null
       then
         throw invalid("has a log node that isn't like http://host1:7070")

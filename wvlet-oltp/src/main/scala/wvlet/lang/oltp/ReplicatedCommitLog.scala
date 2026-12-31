@@ -157,6 +157,9 @@ class ReplicatedCommitLog private (
   /** Whether so many nodes promised a later epoch that this writer can't commit any more */
   def isReplaced: Boolean = locked(isFenced)
 
+  /** Whether a later writer reached some node, though maybe too few to go on */
+  def isContested: Boolean = locked(fencedBy.exists(_ > 0))
+
   private def isFenced: Boolean = !writer.isQuorum(nodes.indices.filter(fencedBy(_) == 0))
 
   override def append(records: IndexedSeq[TxnRecord]): Unit =
