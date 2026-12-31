@@ -107,7 +107,7 @@ case class SlowChoice(
   * times of its query on the engine that the policy chose; a failure costs its time and a run
   * elsewhere.
   *
-  * An engine that can't run a query, or returns other rows than most engines do, is no candidate
+  * An engine that can't run a query, or returns other rows than the default engine, is no candidate
   * for its template.
   */
 class DispatchReplay(

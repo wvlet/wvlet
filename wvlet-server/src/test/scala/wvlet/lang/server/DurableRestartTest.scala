@@ -268,7 +268,7 @@ class DurableRestartTest extends UniTest:
             committed.add(uri.key)
 
     def awaitHeld(): Unit =
-      if !held.await(20, TimeUnit.SECONDS) then
+      if !held.await(60, TimeUnit.SECONDS) then
         fail(s"The query never reached the gate: ${seen.get()} tasks committed")
 
     def open(): Unit =

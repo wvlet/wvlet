@@ -59,10 +59,10 @@ class OltpMirrorServerTest extends UniTest:
     )
 
     def rows: Long =
-      if !Files.exists(dir.resolve("lake")) then
+      if !LogWarehouse.exists(lake) then
         0L
       else
-        val w = new LogWarehouse(lake, LogWarehouse.openOrCreate(lake))
+        val w = new LogWarehouse(lake, LogWarehouse.open(lake))
         if w.catalog.latest.tableNamed("kv").isEmpty then
           0L
         else
