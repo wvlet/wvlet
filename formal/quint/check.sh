@@ -93,6 +93,11 @@ OltpSharedStore SharedThree     invariant safe           ok        large
 OltpSharedStore DeletesNewer    invariant safe           violation small
 OltpSharedStore TakesFreeNumber invariant safe           violation small
 OltpSharedStore DeletesBeforeClaim invariant safe        violation small
+OltpSharedStore Large           invariant safe           ok        small
+OltpSharedStore LargeTwo        invariant safe           ok        large
+OltpSharedStore ForgetsUnanswered invariant safe         violation small
+OltpSharedStore ForgetsLog      invariant safe           violation small
+OltpSharedStore Large           invariant neverLateAnswer violation small
 OltpSharedStore Shared          invariant neverLateDelete violation small
 OltpSharedStore Shared          invariant neverFreed     violation small
 OltpSplitLog SplitTwoWriters     invariant safe           ok        small

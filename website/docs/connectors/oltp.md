@@ -176,10 +176,10 @@ transaction {
   - **On `wvlet server`**, the server runs the block again, up to 10 times, before it answers with `COMMIT_CONFLICT`. It does this only when every statement in the block reads and writes OLTP tables or inline rows, so nothing else happens twice. You get the results of the run that committed.
   - **Everywhere else** (the CLI, the embedded API, and blocks that also use files, models, flows, or other tables), the block fails with `COMMIT_CONFLICT`. Run it again.
 - **One round trip on a server.** Send the whole block as one query, from JDBC, the CLI with `--host`, or the HTTP API: it runs, commits, and returns the rows of its last query in one request.
-- **Large transactions.** With a `path` and without `logNodes`, a transaction can be larger than memory: Wvlet writes its rows to files in that folder, which needs free disk space for about twice their size.
+- **Large transactions.** With a `path`, a transaction can be larger than memory: Wvlet writes its rows to files in that folder, which needs free disk space for about twice their size. With `logNodes`, it also uploads them to the `sharedStorage` before the commit.
   - An `update` or a merge (`append to … on … when`) still needs memory for the rows it changes.
-  - Without a `path`, a transaction can have up to 1 GB, and with `logNodes` up to 256 MB. The open transactions together can use at most a quarter of the maximum heap. A larger one fails with `RESOURCE_EXHAUSTED` and writes nothing. Load more rows with several statements.
-  - After the first large transaction, versions of Wvlet without this feature can't open the folder.
+  - Without a `path`, a transaction can have up to 1 GB. The open transactions together can use at most a quarter of the maximum heap. A larger one fails with `RESOURCE_EXHAUSTED` and writes nothing. Load more rows with several statements.
+  - After the first large transaction, versions of Wvlet without this feature can't open the folder. With `logNodes`, update Wvlet on every machine before the first one.
 - **One store per block.** A block can read any tables, but it can write to only one store: one OLTP connector or one L-Store database. A block that writes to two fails before it commits anything.
 - **Any engine.** A block that writes only OLTP tables runs whichever engine is active, DuckDB and Snowflake too. On those engines, a write to any other table in the block fails with `NOT_IMPLEMENTED` and the block writes nothing; compile such a block to SQL (`BEGIN TRANSACTION … COMMIT`) instead. Reads of the engine's tables in the block aren't part of the OLTP transaction.
 - A single statement outside a block fails with `COMMIT_CONFLICT` on a conflict, on a server too. Put it in a block to have the server run it again.

@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
+import wvlet.uni.io.FileSystem
 import wvlet.uni.test.UniTest
 
 class ClaimedCheckpointsTest extends UniTest:
@@ -52,6 +53,43 @@ class ClaimedCheckpointsTest extends UniTest:
 
   private def fenced(body: => Any): Unit =
     intercept[WvletLangException](body).statusCode shouldBe StatusCode.LOG_FENCED
+
+  test("should keep the files of a large transaction until a checkpoint has it") {
+    val s   = Shared()
+    val dir = OltpTestDirs.newDir("txn-files")
+    try
+      def file(): RunFile =
+        RunFile
+          .write(
+            Iterator(Versioned(key, 0, Some(Bytes("large")))),
+            0,
+            dir,
+            BlockCache(),
+            suffix = RunFile.txnSuffix
+          )
+          .head
+      val (a, _)    = s.writer("a")
+      val files     = Seq(file(), file())
+      val committed = a.publishTxnFiles(files.take(1))
+      val failed    = a.publishTxnFiles(files.drop(1))
+      publish(a, 3)
+      // The log may have both, as far as the writer knows
+      a.collect(3).runs shouldBe Nil
+      a.keepTxnFiles(committed, 4)
+      a.dropTxnFiles(failed)
+      a.collect(3).runs shouldBe failed
+
+      // The next writer finds it in the log
+      val (b, _) = s.writer("b")
+      b.keepTxnFiles(committed, 4)
+      b.collect(3).runs shouldBe Nil
+      publish(b, 4)
+      b.collect(4).runs.contains(committed.head) shouldBe true
+      files.foreach(_.close())
+    finally
+      FileSystem.deleteRecursively(dir)
+    end try
+  }
 
   test("should hand the kept checkpoints to the next writer") {
     val s      = Shared()

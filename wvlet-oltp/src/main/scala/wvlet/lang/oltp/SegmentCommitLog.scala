@@ -143,6 +143,8 @@ class SegmentCommitLog(
     if closed then
       throw StatusCode.UNEXPECTED_STATE.newException(s"The commit log at ${dir} is closed")
     if records.nonEmpty then
+      if !filesAllowed && records.exists(_.isLarge) then
+        allowFiles()
       val bytes = TxnRecordCodec.encode(records)
       if segments.isEmpty || handle == null || segments.last.end >= segmentBytes then
         val path  = dir / segmentName(records.head.version)
@@ -212,14 +214,13 @@ class SegmentCommitLog(
 
   private var filesAllowed = false
 
-  override def allowFiles(): Unit = synchronized {
-    if !filesAllowed then
-      val path = dir / filesMarker
-      if !fs.exists(path) then
-        fs.writeBytes(path, Array.emptyByteArray, WriteOptions.default.withSync(true))
-      fs.syncDirectory(dir)
-      filesAllowed = true
-  }
+  /** Makes builds that don't know records with files refuse the log from now on */
+  private def allowFiles(): Unit =
+    val path = dir / filesMarker
+    if !fs.exists(path) then
+      fs.writeBytes(path, Array.emptyByteArray, WriteOptions.default.withSync(true))
+    fs.syncDirectory(dir)
+    filesAllowed = true
 
   override def lastVersion: Long = synchronized(last)
 

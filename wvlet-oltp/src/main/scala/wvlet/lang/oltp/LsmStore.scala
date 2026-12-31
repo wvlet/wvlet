@@ -88,7 +88,8 @@ class LsmStore private (
     maxFileBytes: Long,
     fs: FileSystemBase,
     marksRequired: Boolean,
-    val startsFromCheckpoint: Boolean = false
+    val startsFromCheckpoint: Boolean = false,
+    checkpoints: Option[CheckpointStore] = None
 ) extends AutoCloseable
     with LogSupport:
   import LsmStore.*
@@ -145,20 +146,33 @@ class LsmStore private (
     val files = r
       .files
       .map { f =>
-        val path = d / f.name
-        try
-          RunFile.open(path, cache, fs)
-        catch
-          case e: NoSuchFileException =>
-            throw corrupted(
-              path,
-              s"the log names this file at version ${r.version}, but it is missing",
-              e
-            )
+        def missing(path: IOPath, e: Throwable = null) = corrupted(
+          path,
+          s"the log names this file at version ${r.version}, but it is missing",
+          e
+        )
+        checkpoints match
+          case None =>
+            val path = d / f.name
+            try
+              RunFile.open(path, cache, fs)
+            catch
+              case e: NoSuchFileException =>
+                throw missing(path, e)
+          case Some(cs) =>
+            // The machine that committed it has the file under its own name
+            Seq(f.name, ClaimedCheckpoints.fileNameOf(f.name)).map(d / _).find(fs.exists) match
+              case Some(path) =>
+                RunFile.open(path, cache, fs)
+              case None =>
+                val path = d / f.name
+                RunFile.openShared(path, cs.txnFile(f).getOrElse(throw missing(path)), cache, fs)
       }
     val run = FileRun(files.toVector, r.version)
     run.commitAt(r.version)
     run
+
+  end openTxnRun
 
   /** Whether transactions can write files into the folder */
   private[oltp] def hasFolder: Boolean = dir.nonEmpty
@@ -190,13 +204,7 @@ class LsmStore private (
     * after the replay, which finds the files that the log names, and before new transactions
     */
   private[oltp] def deleteUnusedTxnFiles(): Unit = dir.foreach { d =>
-    val s    = current
-    val used = (s.frozen ++ s.runs)
-      .collect { case r: FileRun =>
-        r.files.map(_.path.fileName)
-      }
-      .flatten
-      .toSet
+    val used = filesOf(current).map(_.name).toSet
     fs.list(d)
       .filter(p => p.fileName.endsWith(RunFile.txnSuffix) && !used.contains(p.fileName))
       .foreach(fs.deleteIfExists(_))
@@ -334,14 +342,21 @@ class LsmStore private (
   }
 
   /** Whether the folder has every run file */
-  private[oltp] def isInFolder: Boolean = current.runs.forall(_.files.forall(_.isInFolder))
+  private[oltp] def isInFolder: Boolean = filesOf(current).forall(_.isInFolder)
+
+  // Those of a large transaction that isn't flushed yet, too
+  private def filesOf(s: LsmState): Vector[RunFile] = (s.frozen ++ s.runs)
+    .collect { case r: FileRun =>
+      r.files
+    }
+    .flatten
 
   /**
     * Copies the run files that only the shared storage has into the folder, until `isStopped`.
     * Returns whether the folder has every file
     */
   private[oltp] def copyShared(isStopped: => Boolean): Boolean = holding { s =>
-    val files = s.runs.flatMap(_.files)
+    val files = filesOf(s)
     files.foreach(_.copyToFolder(isStopped))
     files.forall(_.isInFolder)
   }
@@ -519,9 +534,9 @@ object LsmStore:
     * @param maxFileBytes
     *   the size at which a run continues in another file
     * @param shared
-    *   the newest checkpoint on shared storage, which the folder starts from when it is empty,
-    *   older, or lacks a file that the checkpoint doesn't have either. Files that only the
-    *   checkpoint has are read from there until [[copyShared]] copied them
+    *   the shared storage. The folder starts from the newest checkpoint there when it is empty,
+    *   older, or lacks a file that the checkpoint doesn't have either. Files that only the shared
+    *   storage has are read from there until [[copyShared]] copied them
     * @throws wvlet.lang.api.WvletLangException
     *   CORRUPTED_DATA_FILE when this build can't read the files. An I/O error is thrown as it is,
     *   since the files may be fine
@@ -531,16 +546,18 @@ object LsmStore:
       cache: BlockCache = BlockCache(),
       maxFileBytes: Long = RunFile.defaultMaxBytes,
       fs: FileSystemBase = FileSystem,
-      shared: Option[(CheckpointStore, Checkpoint)] = None
+      shared: Option[CheckpointStore] = None
   ): LsmStore =
     // The log drops what the runs hold, so the folder's name must survive a power loss too
     SegmentCommitLog.createDirectoryDurably(fs, dir)
     // So must the manifest's: a process that died before syncing it leaves one that only the OS
     // has, while the deletes below and a truncation of the log rely on it
     fs.syncDirectory(dir)
-    val inFolder                          = fs.list(dir).map(_.fileName).toSet
+    val inFolder = fs.list(dir).map(_.fileName).toSet
+    // Before the first checkpoint, the log has everything
+    val newest = shared.map(s => s -> s.latest.getOrElse(Checkpoint(0, 0, IndexedSeq.empty)))
     val onlyThere: Map[String, SharedRun] =
-      shared.fold(Map.empty) { (store, c) =>
+      newest.fold(Map.empty) { (store, c) =>
         c.runs
           .map(r => fileOf(r, inFolder) -> SharedRun(r, store))
           .filterNot((n, _) => inFolder.contains(n))
@@ -548,7 +565,7 @@ object LsmStore:
       }
     var manifest       = readManifest(fs, dir)
     var fromCheckpoint = false
-    shared.foreach { (_, c) =>
+    newest.foreach { (_, c) =>
       val isWhole = manifest
         .runs
         .flatten
@@ -624,7 +641,8 @@ object LsmStore:
         maxFileBytes,
         fs,
         manifest.marked,
-        fromCheckpoint
+        fromCheckpoint,
+        shared
       )
     catch
       case e: Throwable =>
@@ -652,7 +670,12 @@ object LsmStore:
           else
             rs :+ Vector(r)
         }
-    Manifest(c.version, runs.map(_.map(fileOf(_, inFolder))), marked = true)
+    def listed(r: RunRef): String =
+      if r.isTxn then
+        s"${fileOf(r, inFolder)}${versionMark}${r.maxVersion}"
+      else
+        fileOf(r, inFolder)
+    Manifest(c.version, runs.map(_.map(listed)), marked = true)
 
   private def readManifest(fs: FileSystemBase, dir: IOPath): Manifest =
     val path = dir / manifestName

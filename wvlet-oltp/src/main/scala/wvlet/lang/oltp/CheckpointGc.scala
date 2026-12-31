@@ -122,8 +122,11 @@ class CheckpointCollector(
   private val supersededAt = scala.collection.mutable.Map.empty[Long, Long]
   private var swept        = false
 
-  /** Deletes what no reader needs; does nothing until the leases are [[CheckpointLeases.ready]] */
-  def collect(): CollectedObjects =
+  /**
+    * Deletes what no reader needs; does nothing until the leases are [[CheckpointLeases.ready]].
+    * `openSince` is the version that the oldest open transaction reads
+    */
+  def collect(openSince: Long = Long.MaxValue): CollectedObjects =
     if !retention.collect || !leases.ready then
       return CollectedObjects(Nil, Nil)
     val vs = checkpoints.versions
@@ -144,7 +147,7 @@ class CheckpointCollector(
     // Runs left by a publish that failed or by an earlier process are swept once
     if vs.head < floor || !swept then
       swept = true
-      val c = checkpoints.collect(floor)
+      val c = checkpoints.collect(floor, openSince)
       if c.checkpoints.nonEmpty || c.runs.nonEmpty then
         debug(s"Collected ${c.checkpoints.size} checkpoints and ${c.runs.size} runs below ${floor}")
       c
