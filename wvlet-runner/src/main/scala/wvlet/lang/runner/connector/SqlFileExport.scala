@@ -41,7 +41,7 @@ object SqlFileExport:
       writeBatches(
         path,
         schema,
-        pages.map(p => StringRows.toBatch(schema, p.rows.map(_.values))),
+        pages.map(p => StringRows.toBatch(schema, p.rows.map(_.values), connector.sendsBase64)),
         options
       )
     finally
