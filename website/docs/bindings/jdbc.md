@@ -68,6 +68,8 @@ jdbc:wvlet://wvlet.example.com?token=<api key>
 
 ## Query history
 
+*Not released yet: newer than 2026.12.3.*
+
 Queries are recorded in `~/.wvlet/history` on your computer, with their duration, status, and error, but without the values of parameters. [Query history](query-history.md) shows how to read, delete, and turn it off. To turn it off for one connection, add `history=false` to the URL. A server keeps its own history.
 
 ## Spark

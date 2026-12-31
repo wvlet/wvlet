@@ -12,6 +12,10 @@ Wvlet is a flow-style query language. It runs queries on its built-in engine and
 
 This page is written for AI coding agents and the people who prompt them. The whole documentation is also available as plain text at [llms.txt](https://wvlet.org/wvlet/llms.txt) (index) and [llms-full.txt](https://wvlet.org/wvlet/llms-full.txt) (all pages). Every user-facing doc page has a Markdown copy at the same URL with a `.md` suffix.
 
+**Check the installed version** with `wvlet --version`. This page and the other pages describe the newest code, and mark what the newest release doesn't have.
+
+*Not released yet: newer than 2026.12.3 (running queries from Rust and Node.js; `database`, parameters, and typed rows in Python, Java, and Scala; the query history; `zip::string` for the text of a CSV column, and `save to 's3://…'`; incremental refresh of models that use `with`; Hive connections; `sharedTables`; `mirror` of an OLTP connector; `a.div(b)`; and on a server, `locations.jsonc`, `databases.json`, `stateStore`, the `server-state` folder, `wvlet token`, `wvlet usage`, and the HTTP API).*
+
 ## How do I give my agent the Wvlet skill?
 
 The Wvlet repository ships an [Agent Skill](https://github.com/wvlet/wvlet/tree/main/plugins/wvlet/skills/wvlet) with the syntax, SQL mapping, test assertions, models, and CLI usage. It is released with the compiler, and CI compiles every example in it (and runs the ones with `test` assertions on DuckDB), so the syntax it teaches matches the current compiler.

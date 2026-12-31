@@ -14,6 +14,8 @@ Install `wvlet` to run queries from a terminal. Choose an option:
 
 To try Wvlet without installing anything, use the [playground](playground.md) in your browser.
 
+These docs describe the newest code, which can be ahead of the newest release. A note that starts with *Not released yet* names the release that doesn't have a feature. It covers the page or section that it opens, or else the sentence, list item, or table row that it ends. `wvlet version` shows which release you have.
+
 The Homebrew `wvlet` is the full command-line tool: the [REPL](repl.md), `run`, `build`, [flows](../syntax/flow.md), the [Web UI](ui.md), and the JDBC connectors.
 
 ## Homebrew (recommended)
@@ -56,6 +58,8 @@ It runs the same command lines on the in-process [Wvlet engine](../engines/wvlet
 Every `wvlet` runs queries on the Wvlet engine as installed. Add a driver only to run queries on DuckDB, Snowflake, or Hive, and the GPU plugin only to run joins and aggregations on an NVIDIA GPU.
 
 ### Adding DuckDB, Snowflake, or Hive {#adding-duckdb-or-snowflake}
+
+*Not released yet: newer than 2026.12.3 (Hive).*
 
 The [DuckDB](../engines/duckdb.md), [Snowflake](../engines/snowflake.md), and [Hive](../engines/hive.md) connectors need a JDBC driver that `wvlet` does not bundle. The first time a query uses one (`-t duckdb`, a profile connector, or `use connector`), `wvlet` downloads its driver from Maven Central, checks it against the SHA-256 that this `wvlet` version pins, and prints one line:
 

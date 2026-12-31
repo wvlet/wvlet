@@ -55,6 +55,8 @@ A `.wv` file holds a saved query, and `from 'my_query.wv'` reads its result. See
 
 ### Keep the text of codes in a CSV file
 
+*Not released yet: newer than 2026.12.3.*
+
 Wvlet infers the type of each CSV column from its values, so a zip code such as `007` can become the number 7. Cast the column to `string` to read the text in the file:
 
 ```wvlet

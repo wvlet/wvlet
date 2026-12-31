@@ -24,7 +24,7 @@ limit 10
 | DuckDB | `-t duckdb` (default) | Yes, see [DuckDB](../engines/duckdb.md) |
 | Trino | `-t trino` | Yes, see [Trino](../engines/trino.md) |
 | Snowflake | `-t snowflake` | Yes, see [Snowflake](../engines/snowflake.md) |
-| Hive | `-t hive` | Yes, see [Hive](../engines/hive.md) |
+| Hive | `-t hive` | Yes, see [Hive](../engines/hive.md) *Not released yet: newer than 2026.12.3 (running queries).* |
 | BigQuery | `-t bigquery` | No, run the SQL with your BigQuery client |
 
 ```bash

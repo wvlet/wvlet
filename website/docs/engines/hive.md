@@ -4,6 +4,8 @@ description: "Connect Wvlet to Hive with a profile in ~/.wvlet/profiles.json, an
 
 # Hive
 
+*Not released yet: newer than 2026.12.3.*
+
 Run Wvlet queries on tables in Hive. Wvlet compiles each query to Hive's SQL and sends it to HiveServer2. The JVM `wvlet` downloads the Hive JDBC driver the first time you use Hive. See [Adding DuckDB, Snowflake, or Hive](../usage/install.md#adding-duckdb-or-snowflake).
 
 ## Connecting to Hive
