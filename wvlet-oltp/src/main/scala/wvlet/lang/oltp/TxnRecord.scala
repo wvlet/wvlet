@@ -87,6 +87,17 @@ object TxnRecordCodec:
     records.foreach(encode(_, buf))
     buf.array()
 
+  /** How many of the first `records` take up to `maxBytes`, encoded, but at least 1 */
+  def countWithin(records: Iterator[TxnRecord], maxBytes: Long): Int =
+    var bytes = 0L
+    records
+      .takeWhile { r =>
+        bytes += encodedSize(r)
+        bytes <= maxBytes
+      }
+      .size
+      .max(1)
+
   /** The outcome of decoding one framed record */
   enum Decoded:
     case Record(record: TxnRecord, size: Int)

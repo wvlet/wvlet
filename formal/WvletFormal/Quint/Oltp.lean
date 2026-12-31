@@ -5,7 +5,9 @@ Replays a trace of `formal/quint/OltpFailover.qnt`: the log's epochs on `Oltp/Ep
 checks of commits on `Oltp/Commit.lean`. Agreement on sampled traces, not a proof.
 
 A commit is its transaction's number in the logs of `Epoch`, and a write of the only key in those of
-`Commit`. Lean's epoch 0, which starts with an empty log, isn't used.
+`Commit`. Lean's epoch 0, which starts with an empty log, isn't used. Lean numbers every claim, and
+the spec only those of writers, so `Replay.names` has Lean's number of each writer. Lean's node
+3 k + i is disk k of the spec's node i.
 -/
 import WvletFormal.Oltp.Commit
 import WvletFormal.Oltp.Epoch
@@ -20,7 +22,7 @@ open Wvlet.Oltp
 def nodes : List Nat := [0, 1, 2]
 def epochs : List Nat := [1, 2, 3]
 
-def quorums : Epoch.Quorums := Epoch.majority 3
+def disk (node d : Nat) : Nat := 3 * d + node
 
 /-- A transaction that reads the only key at version `rv`, and writes it. -/
 def txn (rv : Nat) : Txn Unit Nat :=
@@ -45,33 +47,65 @@ def writerOf (s : State) (e : Nat) : Result Json := do
   | none => throw s!"No writer {e}"
 
 structure Replay where
-  sys : Epoch.Sys := Epoch.init
+  sys : Epoch.Sys := Epoch.init nodes
+  names : List (Nat × Nat) := [(0, 0)]
   seen : List String := []
 
 /-- Takes a step that Lean must accept. -/
 def Replay.take (r : Replay) (name what : String) (a : Epoch.Action) : Result Replay :=
-  match Epoch.step quorums r.sys a with
-  | some sys => pure { sys, seen := name :: r.seen }
+  match Epoch.step Epoch.majority r.sys a with
+  | some sys => pure { r with sys, seen := name :: r.seen }
   | none => throw s!"The spec {what}, and Lean doesn't"
+
+/-- Lean's number of the spec's writer `e`. -/
+def Replay.lean (r : Replay) (e : Nat) : Result Nat :=
+  match r.names.lookup e with
+  | some n => pure n
+  | none => throw s!"No claim of writer {e}"
+
+/-- The disk that node `i` has in state `s`. -/
+def diskOf (s : State) (i : Nat) : Result Nat := do
+  pure (disk i (← nat (← field (← valueAt (← s.var "nodes") (int i)) "disk")))
+
+/-- Every node's disk among the members `j`. -/
+def membersOf (j : Json) : Result (List Nat) :=
+  nodes.mapM fun i => do pure (disk i (← nat (← valueAt j (int i))))
+
+/-- The disks that took the last group. -/
+def tookOf (w : Json) : Result (List Nat) := do
+  (← set (← field w "took")).mapM fun t => do
+    pure (disk (← nat (← field t "node")) (← nat (← field t "disk")))
 
 /-- The step from state `a` of a trace to `b`. -/
 def step (r : Replay) (a b : State) : Result Replay := do
-  let epoch := do nat (← b.pick "e")
+  let spec := do nat (← b.pick "e")
+  let epoch := do r.lean (← spec)
   match ← b.action with
-  | "claim" => r.take "start" "starts an epoch" (.start (← epoch))
+  | "claim" =>
+    let n := r.sys.next
+    let r ← r.take "start" "starts an epoch" (.start n)
+    pure { r with names := (← spec, n) :: r.names }
+  | "wipe" => pure { r with seen := "wipe" :: r.seen }
+  | "admit" =>
+    let w ← writerOf b (← spec)
+    r.take "admit" "changes the members"
+      (.admit (← epoch) (← membersOf (← field w "members")) (← nat (← field w "sent")) (← tookOf w))
   | "seal" =>
     let e ← epoch
-    let i ← nat (← b.pick "i")
+    let i ← diskOf a (← nat (← b.pick "i"))
     r.take "seal" s!"seals node {i} for epoch {e}" (.sealNode e i)
   | "recover" =>
     let e ← epoch
-    let replied ← (← set (← field (← writerOf a e) "replies")).mapM fun x => do nat (← field x "node")
+    let w ← writerOf a (← spec)
+    let members ← membersOf (← field w "members")
+    let replied ← (← set (← field w "replies")).mapM fun x => do
+      pure (members.getD (← nat (← field x "node")) 0)
     let r ← r.take "recover" s!"recovers epoch {e}" (.recover e replied)
     pure (if (r.sys.base e).isEmpty then r else { r with seen := "recover commits" :: r.seen })
   | "deliver" =>
     let e ← epoch
-    let i ← nat (← b.pick "i")
-    let n ← nat (← field (← writerOf a e) "sent")
+    let i ← diskOf a (← nat (← b.pick "i"))
+    let n ← nat (← field (← writerOf a (← spec)) "sent")
     let node := r.sys.node i
     -- The node has it already, and says so
     if node.epoch = e ∧ n ≤ node.log.length ∧ node.promised ≤ e then
@@ -79,15 +113,15 @@ def step (r : Replay) (a b : State) : Result Replay := do
     else r.take "deliver" s!"lets node {i} take {n} commits of epoch {e}" (.deliver e i n)
   | "publish" =>
     let e ← epoch
-    let w ← writerOf a e
-    let took ← (← set (← field w "took")).mapM nat
+    let w ← writerOf a (← spec)
+    let took ← tookOf w
     r.take "acknowledge" s!"acknowledges epoch {e}" (.ack e (← nat (← field w "sent")) took)
   | "commit" =>
     let e ← epoch
     let t ← nat (← b.pick "t")
-    let log ← logOf (← field (← writerOf a e) "log")
+    let log ← logOf (← field (← writerOf a (← spec)) "log")
     let rv ← nat (← field (← valueAt (← a.var "clients") (int t)) "read")
-    let accepted := (← logOf (← field (← writerOf b e) "log")).length > log.length
+    let accepted := (← logOf (← field (← writerOf b (← spec)) "log")).length > log.length
     if accepts log rv != accepted then
       throw s!"The spec {if accepted then "accepts" else "refuses"} a commit of {t}, and Lean doesn't"
     if accepted then r.take "commit" s!"appends to epoch {e}" (.append e [t])
@@ -99,21 +133,22 @@ def step (r : Replay) (a b : State) : Result Replay := do
 def agree (r : Replay) (s : State) : Result Unit := do
   for i in nodes do
     let n ← valueAt (← s.var "nodes") (int i)
-    let lean := r.sys.node i
+    let lean := r.sys.node (← diskOf s i)
     if (lean.promised, lean.epoch, lean.log) !=
-        (← nat (← field n "promised"), ← nat (← field n "epoch"), ← logOf (← field n "log")) then
+        (← r.lean (← nat (← field n "promised")), ← r.lean (← nat (← field n "epoch")),
+          ← logOf (← field n "log")) then
       throw s!"Node {i} differs"
   for e in epochs do
     match ← writer s e with
     | none => pure ()
     | some w =>
       let log ← if ← bool (← field w "recovered") then some <$> logOf (← field w "log") else pure none
-      if r.sys.wlog e != log then throw s!"The log of epoch {e} differs"
+      if (r.names.lookup e).bind r.sys.wlog != log then throw s!"The log of epoch {e} differs"
 
 /-- What traces must cover between them, or the check says little. -/
 def required : List String :=
   ["start", "seal", "recover", "recover commits", "deliver", "deliver again", "acknowledge", "commit",
-    "commit refused"]
+    "commit refused", "wipe", "admit"]
 
 def check (text : String) : Result (List String) := do
   match ← states text "writers" with

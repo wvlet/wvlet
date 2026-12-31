@@ -41,6 +41,9 @@ private[oltp] class HistoryMarks private (starts: TreeMap[Long, Long]):
 
   def isEmpty: Boolean = starts.isEmpty
 
+  /** The newest mark and the version it starts at */
+  def newest: Option[(Long, Long)] = starts.lastOption
+
   def added(start: Long, mark: Long): HistoryMarks = HistoryMarks(starts.updated(start, mark))
 
 end HistoryMarks
@@ -72,6 +75,13 @@ private[oltp] object HistoryMarks:
   )
 
   def isMark(key: Bytes): Boolean = key.startsWith(prefix)
+
+  /** The mark that `record` starts */
+  def startedBy(record: TxnRecord): Option[Long] = record
+    .writes
+    .find(w => isMark(w.key))
+    .flatMap(_.value)
+    .map(Bytes.readLong(_, 0))
 
   /** Rejects a commit that writes marks itself */
   def checkWrites(writes: IndexedSeq[Write]): Unit =

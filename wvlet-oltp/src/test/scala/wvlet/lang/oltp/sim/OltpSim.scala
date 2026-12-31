@@ -17,6 +17,9 @@ import wvlet.lang.oltp.Bytes
 import wvlet.lang.oltp.TxnRecord
 import wvlet.lang.oltp.Write
 
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
 /**
   * What a run drives the log with: made-up records appended densely (`records`), or clients'
   * transactions through sequencers and replicas (`txns`)
@@ -168,6 +171,10 @@ object OltpSim:
     every(loop, t.faults.nodeCrashEvery, "power loss", faulty) {
       t.nodes(rng.nextInt(t.nodes.size)).powerLoss()
     }
+    every(loop, t.faults.wipeEvery, "lost disk", faulty) {
+      if t.canWipe then
+        t.nodes(rng.nextInt(t.nodes.size)).wipe()
+    }
     txns.foreach(x =>
       every(loop, t.faults.nodeCrashEvery, "replica crash", faulty)(x.crashReplica())
     )
@@ -227,17 +234,31 @@ object OltpSim:
         SimWorkload.Records
       else
         SimWorkload.Txns
-    var failed = 0
-    var s      = from
-    while s < to do
-      val r = run(s, workload)
-      if !r.ok then
-        failed += 1
-      if !r.ok || verbose then
-        println(r.report)
-      s += 1
-    println(s"Ran seeds ${from} until ${to}: ${failed} failed")
-    if failed > 0 then
+    val failed = AtomicInteger()
+    val next   = AtomicLong(from)
+    // Runs share nothing, so each core takes the next seed
+    val threads = (1 to Runtime.getRuntime.availableProcessors().min((to - from).toInt)).map { i =>
+      val t = Thread(
+        () =>
+          var s = next.getAndIncrement()
+          while s < to do
+            val r = run(s, workload)
+            if !r.ok then
+              failed.incrementAndGet()
+            if !r.ok || verbose then
+              println(r.report)
+            s = next.getAndIncrement()
+        ,
+        s"sim-${i}"
+      )
+      t.start()
+      t
+    }
+    threads.foreach(_.join())
+    println(s"Ran seeds ${from} until ${to}: ${failed.get} failed")
+    if failed.get > 0 then
       sys.exit(1)
+
+  end main
 
 end OltpSim

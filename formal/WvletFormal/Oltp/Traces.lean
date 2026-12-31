@@ -36,7 +36,8 @@ and log entries are natural numbers.
 - `freshReads`: reads of the mirror after a cut at `cut` and the changes after it up to version `at`
   (`FreshRead.freshRead`), of the rows whose value is below `below` when given: the sorted rows,
   which are the store's at `at` (`fresh_read_snapshot`). Every cut and version of two logs.
-- `epochs`: runs of the epoch model over 3 nodes with majority quorums (`Epoch.step`): whether
+- `epochs`: runs of the epoch model over the disks of 3 nodes with majority quorums (`Epoch.step`),
+  where disk 3 k + i is the k-th that node i got after it lost one: whether
   each step applies, the log each recovery starts from, and each node's promise, epoch, and log
   and each writer's log at the end.
 - `replicas`: a client replica started from a checkpoint `gc h (replica log F)`
@@ -564,25 +565,28 @@ def filesGenerated : List (String × List (Writes Nat Nat) × List FTrace) :=
 open Wvlet.Oltp.Epoch in
 def jaction : Action → String
   | .start e => jobj [("start", toString e)]
+  | .admit e c n m => jobj [("admit", jarr [toString e, jnats c, toString n, jnats m])]
   | .sealNode e i => jobj [("seal", jnats [e, i])]
   | .recover e m => jobj [("recover", jarr [toString e, jnats m])]
   | .append e xs => jobj [("append", jarr [toString e, jnats xs])]
   | .deliver e i n => jobj [("deliver", jnats [e, i, n])]
   | .ack e n m => jobj [("ack", jarr [toString e, toString n, jnats m])]
 
+/-- How many disks each node may get in an epoch trace. -/
+def epochDisks : Nat := 3
+
 open Wvlet.Oltp.Epoch in
 def epochJson (name : String) (acts : List Action) : String :=
-  let q := majority 3
   let (results, s) := acts.foldl (fun (acc : List String × Sys) a =>
-    match step q acc.2 a with
+    match step majority acc.2 a with
     | some s' =>
       let extra := match a with
         | .recover e _ => [("log", jnats (s'.base e))]
         | _ => []
       (acc.1 ++ [jobj ([("applied", "true")] ++ extra)], s')
-    | none => (acc.1 ++ [jobj [("applied", "false")]], acc.2)) ([], init)
+    | none => (acc.1 ++ [jobj [("applied", "false")]], acc.2)) ([], init [0, 1, 2])
   jobj [("name", jstr name), ("steps", jarr (acts.map jaction)), ("results", jarr results),
-    ("nodes", jarr ((List.range 3).map fun i =>
+    ("nodes", jarr ((List.range (3 * epochDisks)).map fun i =>
       jobj [("promised", toString (s.node i).promised), ("epoch", toString (s.node i).epoch),
         ("log", jnats (s.node i).log)])),
     ("logs", jarr ((List.range s.next).filterMap fun e =>
@@ -619,7 +623,30 @@ def epochScenarios : List (String × List Action) :=
         .recover 1 [0, 1], .deliver 1 2 1, .deliver 1 2 2]),
     ("seals and recoveries of epochs not started are rejected",
       [.sealNode 1 0, .start 1, .recover 1 [0, 1], .sealNode 1 0, .recover 1 [0, 1],
-        .sealNode 1 1, .recover 1 [0, 1], .recover 1 [0, 1]])]
+        .sealNode 1 1, .recover 1 [0, 1], .recover 1 [0, 1]]),
+    ("a node that lost its disk takes the log and becomes a member, and its commits survive",
+      [.start 1, .sealNode 1 0, .sealNode 1 1, .recover 1 [0, 1], .append 1 [1, 2], .deliver 1 0 2,
+        .deliver 1 2 2, .ack 1 2 [0, 2], .append 1 [3], .deliver 1 5 3, .deliver 1 0 3,
+        .ack 1 3 [0, 5], .admit 1 [0, 1, 5] 3 [0, 5], .ack 1 3 [0, 5], .append 1 [4],
+        .deliver 1 5 4, .deliver 1 1 4, .ack 1 4 [1, 5], .start 3, .sealNode 3 0, .sealNode 3 5,
+        .recover 3 [0, 5]]),
+    ("an empty node's reply doesn't make a majority",
+      [.append 0 [1, 2], .deliver 0 0 2, .deliver 0 2 2, .ack 0 2 [0, 2], .start 1, .sealNode 1 1,
+        .sealNode 1 5, .recover 1 [1, 5], .sealNode 1 0, .recover 1 [0, 1]]),
+    ("a new disk isn't a member before a majority with it holds every acknowledged entry",
+      [.append 0 [1, 2, 3], .deliver 0 0 3, .deliver 0 2 3, .ack 0 3 [0, 2], .deliver 0 5 2,
+        .admit 0 [0, 1, 5] 3 [0, 5], .admit 0 [0, 1, 5] 2 [0, 5], .admit 0 [0, 1, 5] 3 [0],
+        .deliver 0 5 3, .admit 0 [0, 1, 5] 3 [0, 5]]),
+    ("a replaced writer can't change the members",
+      [.append 0 [1], .deliver 0 0 1, .deliver 0 1 1, .ack 0 1 [0, 1], .start 1, .sealNode 1 1,
+        .sealNode 1 2, .recover 1 [1, 2], .deliver 0 3 1, .admit 0 [3, 1, 2] 1 [3, 1],
+        .append 0 [2], .deliver 0 3 2, .deliver 0 0 2, .ack 0 2 [0, 3], .append 1 [5],
+        .deliver 1 2 2, .deliver 1 1 2, .ack 1 2 [1, 2]]),
+    ("every node loses its disk, one after another",
+      [.append 0 [1], .deliver 0 0 1, .deliver 0 1 1, .deliver 0 2 1, .ack 0 1 [0, 1, 2],
+        .deliver 0 3 1, .admit 0 [3, 1, 2] 1 [3, 1], .deliver 0 4 1, .admit 0 [3, 4, 2] 1 [3, 4],
+        .deliver 0 5 1, .admit 0 [3, 4, 5] 1 [4, 5], .append 0 [2], .deliver 0 4 2, .deliver 0 5 2,
+        .ack 0 2 [4, 5], .start 4, .sealNode 4 3, .sealNode 4 5, .recover 4 [3, 5]])]
 
 
 /-! ### Replicas -/

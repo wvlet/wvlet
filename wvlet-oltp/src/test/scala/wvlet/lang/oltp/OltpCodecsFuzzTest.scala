@@ -64,20 +64,23 @@ class OltpCodecsFuzzTest extends ReaderFuzzTest:
     )
     val seeds = Seq(
       0.toByte +: ReplicaWire.encodeRequest(request),
-      1.toByte +: LogNodeWire.encodeSeal(Some(SealReply(1, 2, 0, records))),
+      1.toByte +: LogNodeWire.encodeSeal(Some(SealReply(1, "disk", 2, 0, 5))),
       1.toByte +: LogNodeWire.encodeSeal(None),
-      2.toByte +: LogNodeWire.encodeDelivery(Delivery.Stale(1, 2)),
-      2.toByte +: LogNodeWire.encodeDelivery(Delivery.Taken(1))
+      2.toByte +: LogNodeWire.encodeDelivery(DeliveryReply("disk", Delivery.Stale(1, 2))),
+      2.toByte +: LogNodeWire.encodeDelivery(DeliveryReply("disk", Delivery.Taken(1))),
+      3.toByte +: LogNodeWire.encodeInfo(LogNodeInfo("disk", Some("log")))
     )
     def read(b: Array[Byte]): Any =
       val message = b.drop(1)
-      (b(0) & 0xff) % 3 match
+      (b(0) & 0xff) % 4 match
         case 0 =>
           ReplicaWire.decodeRequest(message)
         case 1 =>
           LogNodeWire.decodeSeal(message)
-        case _ =>
+        case 2 =>
           LogNodeWire.decodeDelivery(message)
+        case _ =>
+          LogNodeWire.decodeInfo(message)
     seeds.foreach(read)
     fuzz("oltp-messages").withSeedBytes(seeds*) { b =>
       if b.nonEmpty then

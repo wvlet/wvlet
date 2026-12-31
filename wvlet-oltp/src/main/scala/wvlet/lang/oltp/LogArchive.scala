@@ -20,27 +20,61 @@ import wvlet.uni.cloud.storage.ObjectUri
 import java.nio.charset.StandardCharsets
 
 /**
+  * What a writer writes to take an epoch (`Epoch.lean`). The claims are in one order, so they also
+  * order the changes of the members.
+  *
+  * @param group
+  *   the log's own id, drawn with its first claim. A log node takes requests of one log only
+  * @param writer
+  *   the name of the writer, for people
+  * @param token
+  *   tells this writer's claims from any other's, also when the answer to a claim was lost
+  * @param members
+  *   the disks of the log nodes. Only these count for a majority
+  */
+case class EpochClaim(group: String, writer: String, token: String, members: IndexedSeq[String])
+
+/**
   * The object-store side of the replicated log under `root`: the epoch claims (`epochs/<e>`) and
   * the archived log segments (`segments/<first version>`). Every object is created once with
   * put-if-absent and never changed.
   *
   * Epoch 0 is the initial state and has no object; a writer takes epoch e by creating `epochs/<e>`
-  * after `epochs/<e-1>` exists, so epochs are taken in order and each by one writer.
+  * after `epochs/<e-1>` exists, so epochs are taken in order and each by one writer. The writer of
+  * the last claim takes the next one, too, to change the members of the log.
   *
   * Only acknowledged prefixes are archived, so segments written by different epochs agree, and each
   * segment starts right after the previous one ends.
+  *
+  * @param segmentBytes
+  *   the encoded size at which a segment takes no further record. One record may be larger
   */
-class LogArchive(val store: ObjectStore, val root: ObjectUri):
+class LogArchive(val store: ObjectStore, val root: ObjectUri, segmentBytes: Long = 64L << 20):
   import LogArchive.*
 
   private def epochUri(e: Long): ObjectUri   = root.resolve(f"epochs/${e}%020d")
   private def segmentUri(v: Long): ObjectUri = root.resolve(f"segments/${v}%020d")
 
-  /** Takes epoch `e` when it is the next one; false when it is taken or an earlier one is not */
-  def claim(e: Long, writer: String): Boolean =
+  // The first and last version of a segment read or written here. Segments never change
+  @volatile
+  private var known: Option[(Long, Long)] = None
+
+  /**
+    * Takes epoch `e` when it is the next one; false when it is taken or an earlier one is not. True
+    * also when an earlier try with the same claim took it and its answer was lost
+    */
+  def claim(e: Long, c: EpochClaim): Boolean =
     e >= 1 &&
       (e == 1 || store.head(epochUri(e - 1)).isDefined) &&
-      store.putIfAbsent(epochUri(e), writer.getBytes(StandardCharsets.UTF_8)).isDefined
+      (store.putIfAbsent(epochUri(e), encodeClaim(c)).isDefined || isMine(e, c))
+
+  // Compares what is stored, since the encoding changes some names
+  private def isMine(e: Long, c: EpochClaim): Boolean = store
+    .get(epochUri(e))
+    .sameElements(encodeClaim(c))
+
+  /** What the writer of epoch `e`, which is taken, wrote */
+  def claimOf(e: Long): EpochClaim = decodeClaim(store.get(epochUri(e)), epochUri(e))
 
   /** The latest epoch taken, or 0 when none is */
   def latestEpoch: Long = store
@@ -49,26 +83,45 @@ class LogArchive(val store: ObjectStore, val root: ObjectUri):
     .maxOption
     .getOrElse(0L)
 
-  /** Takes the next epoch and returns it, retrying when another writer takes it first */
-  def claimNext(writer: String, maxTries: Int = 100): Long =
-    var tries   = 0
-    var e: Long = -1
-    while e < 0 do
-      if tries >= maxTries then
+  /**
+    * Takes the next epoch for `writer`, with the group and the members of the claim before it, and
+    * returns it with its claim; tries again when another writer takes it first
+    *
+    * @param firstMembers
+    *   the members of a log that has no claim yet
+    */
+  def claimNext(writer: String, maxTries: Int = 100)(
+      firstMembers: => IndexedSeq[String]
+  ): (Long, EpochClaim) =
+    val token = LogNode.randomId()
+    Iterator
+      .continually {
+        val latest = latestEpoch
+        val c      =
+          if latest == 0 then
+            EpochClaim(LogNode.randomId(), writer, token, firstMembers)
+          else
+            claimOf(latest).copy(writer = writer, token = token)
+        Option.when(claim(latest + 1, c))((latest + 1, c))
+      }
+      .take(maxTries)
+      .collectFirst { case Some(taken) =>
+        taken
+      }
+      .getOrElse {
         throw StatusCode
           .LOG_FENCED
-          .newException(s"Could not take an epoch at ${root} after ${tries} tries")
-      val next = latestEpoch + 1
-      if claim(next, writer) then
-        e = next
-      tries += 1
-    e
+          .newException(s"Could not take an epoch at ${root} after ${maxTries} tries")
+      }
+
+  end claimNext
 
   /**
-    * Archives `records`, which follow version `after`, as one segment. Returns the last version the
-    * archive holds from `after + 1` on: the records' last one, the end of a segment another writer
-    * archived there first, which may be shorter or longer, or the archive's end when it already
-    * holds versions past `after`.
+    * Archives the first of `records`, which follow version `after`, as one segment of up to
+    * `segmentBytes`. Returns the last version the archive holds from `after + 1` on: that of the
+    * segment, the end of a segment another writer archived there first, which may be shorter or
+    * longer, or the archive's end when it already holds versions past `after`. The caller goes on
+    * from there.
     */
   def write(after: Long, records: IndexedSeq[TxnRecord]): Long =
     require(records.nonEmpty && records.head.version == after + 1)
@@ -78,17 +131,27 @@ class LogArchive(val store: ObjectStore, val root: ObjectUri):
     if end > after then
       end
     else
-      val uri = segmentUri(after + 1)
-      if store.putIfAbsent(uri, TxnRecordCodec.encode(records)).isDefined then
-        records.last.version
+      val part = records.take(TxnRecordCodec.countWithin(records.iterator, segmentBytes))
+      if store.putIfAbsent(segmentUri(after + 1), TxnRecordCodec.encode(part)).isDefined then
+        known = Some((after + 1, part.last.version))
+        part.last.version
       else
-        decodeAll(store.get(uri), uri).last.version
+        lastOf(after + 1)
 
   /** The last archived version, or 0 when the archive is empty */
-  def lastVersion: Long = segmentFirsts
-    .lastOption
-    .map(v => decodeAll(store.get(segmentUri(v)), segmentUri(v)).last.version)
-    .getOrElse(0L)
+  def lastVersion: Long = segmentFirsts.lastOption.fold(0L)(lastOf)
+
+  /** The last version of the segment that starts at `first`, which is read only once */
+  private def lastOf(first: Long): Long = known
+    .filter(_._1 == first)
+    .map(_._2)
+    .getOrElse(readSegment(first).last.version)
+
+  private def readSegment(first: Long): IndexedSeq[TxnRecord] =
+    val uri = segmentUri(first)
+    val rs  = decodeAll(store.get(uri), uri)
+    known = Some((first, rs.last.version))
+    rs
 
   private def segmentFirsts: Seq[Long] =
     store.list(root.resolve("segments/")).flatMap(i => numberOf(i.uri)).sorted
@@ -119,7 +182,7 @@ class LogArchive(val store: ObjectStore, val root: ObjectUri):
             throw StatusCode
               .CORRUPTED_LOG_RECORD
               .newException(s"The archive at ${root} has no segment at version ${next}")
-          val rs = decodeAll(store.get(segmentUri(firsts(i))), segmentUri(firsts(i)))
+          val rs = readSegment(firsts(i))
           next = rs.last.version + 1
           rs.iterator.filter(r => r.version >= from && r.version <= until)
         }
@@ -135,6 +198,33 @@ class LogArchive(val store: ObjectStore, val root: ObjectUri):
 end LogArchive
 
 object LogArchive:
+  private val claimHeader = "wvlet-oltp-epoch 1"
+
+  private def encodeClaim(c: EpochClaim): Array[Byte] =
+    val fields =
+      Seq("group" -> c.group, "writer" -> c.writer.replaceAll("\\s", " "), "token" -> c.token) ++
+        c.members.map("member" -> _)
+    (claimHeader +: fields.map((k, v) => s"${k} ${v}"))
+      .mkString("", "\n", "\n")
+      .getBytes(StandardCharsets.UTF_8)
+
+  private def decodeClaim(bytes: Array[Byte], uri: ObjectUri): EpochClaim =
+    val lines = String(bytes, StandardCharsets.UTF_8).linesIterator.toIndexedSeq
+    def of(name: String): Seq[String] = lines
+      .drop(1)
+      .collect {
+        case l if l.startsWith(s"${name} ") =>
+          l.drop(name.length + 1)
+      }
+    (lines.headOption, of("group"), of("writer"), of("token"), of("member")) match
+      case (Some(`claimHeader`), Seq(group), Seq(writer), Seq(token), members)
+          if members.nonEmpty =>
+        EpochClaim(group, writer, token, members.toIndexedSeq)
+      case _ =>
+        throw StatusCode
+          .CORRUPTED_LOG_RECORD
+          .newException(s"${uri} is damaged, or a later version of Wvlet wrote it")
+
   private def numberOf(uri: ObjectUri): Option[Long] = uri.key.split('/').last.toLongOption
 
   private def decodeAll(bytes: Array[Byte], uri: ObjectUri): IndexedSeq[TxnRecord] =

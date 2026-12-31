@@ -164,6 +164,7 @@ class OltpStore(
       throw StatusCode
         .CORRUPTED_LOG_RECORD
         .newException(s"The log starts after its checkpoint, but the runs end at ${flushed}")
+    checkSameHistory(flushed)
     val base = checkpoint.fold(flushed)(_.version)
     applied = base
     // Flushes on the way, so that a long log doesn't have to fit in memory
@@ -200,6 +201,36 @@ class OltpStore(
 
   end recover
 
+  /** Fails when the log isn't the one that the runs, which end at `flushed`, were written from */
+  private def checkSameHistory(flushed: Long): Unit =
+    if log.lastVersion < flushed then
+      throw StatusCode
+        .CORRUPTED_LOG_RECORD
+        .newException(
+          s"The log ends at ${log.lastVersion}, before the runs, which end at ${flushed}"
+        )
+    val marksOfRuns = HistoryMarks.read(
+      lsm.scan(HistoryMarks.keys.from, HistoryMarks.keys.until, flushed)
+    )
+    for
+      (start, mark) <- marksOfRuns.newest
+      record        <-
+        try
+          log.readFrom(start, start).nextOption()
+        catch
+          // The log dropped it, which tells nothing
+          case e: WvletLangException if e.statusCode == StatusCode.VERSION_EXPIRED =>
+            None
+    do
+      if !HistoryMarks.startedBy(record).contains(mark) then
+        throw StatusCode
+          .CORRUPTED_LOG_RECORD
+          .newException(
+            s"The log has another version ${start} than the runs: it is another store's"
+          )
+
+  end checkSameHistory
+
   /** Whether a commit failed in a way that stopped the store: it still reads, but never commits */
   def hasFailed: Boolean = failure != null
 
@@ -211,7 +242,11 @@ class OltpStore(
     !running.get() && logWriter.hasStopped &&
       Seq(background, compactor, uploader).forall(_.isTerminated)
 
-  /** The newest committed version, which new transactions read at */
+  /**
+    * The newest version that this store committed, which new transactions read at. Another store
+    * may have taken over the log and committed newer ones, which this one learns of at its next
+    * commit
+    */
   def currentVersion: Long = applied
 
   /**
@@ -340,7 +375,10 @@ class OltpStore(
       case e: Throwable =>
         error("Log truncation failed", e)
 
-  /** Starts a transaction reading the latest committed snapshot */
+  /**
+    * Starts a transaction reading the newest snapshot of this store, [[currentVersion]]. After
+    * another store took over the log, reads may be behind it, but a commit fails
+    */
   def begin(iso: Isolation = config.isolation): Transaction = Transaction(
     this,
     snapshots.open(applied),
