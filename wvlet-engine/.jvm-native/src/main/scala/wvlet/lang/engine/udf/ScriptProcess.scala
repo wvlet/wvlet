@@ -30,6 +30,7 @@ import java.nio.file.Paths
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import scala.jdk.CollectionConverters.*
 import scala.util.control.NonFatal
 
@@ -54,25 +55,57 @@ private[udf] final class ScriptProcess private (
   daemon(s"wvlet-udf-${name}-out")(readLines(java.io.BufferedInputStream(proc.getInputStream)))
   daemon(s"wvlet-udf-${name}-err")(stderr.drain(proc.getErrorStream))
 
+  // Bytes of the lines not taken yet, each with its cost in the queue
+  private val waiting = AtomicLong()
+
   private def readLines(in: InputStream): Unit =
-    val max = policy.maxOutputBytes
-    val buf = java.io.ByteArrayOutputStream()
+    val max   = policy.maxOutputBytes
+    val chunk = new Array[Byte](8192)
+    val buf   = java.io.ByteArrayOutputStream()
+
+    /** Queue the line in `buf`, or the reason why reading ends */
+    def add(isLine: Boolean, more: Boolean): Boolean =
+      if buf.size() > max then
+        lines.put(End(s"wrote a line longer than ${max} bytes"))
+        false
+      else if !isLine then
+        true
+      else if waiting.addAndGet(buf.size() + LineCost) > max + WaitingBytes then
+        // Not read any further, so the full pipe holds the script back
+        lines.put(End("wrote lines that no row asked for"))
+        false
+      else
+        lines.put(Line(buf.toString(StandardCharsets.UTF_8), buf.size() + 1, more))
+        buf.reset()
+        true
+
     try
-      var c = in.read()
-      while c >= 0 do
-        if c == '\n' then
-          lines.put(Line(buf.toString(StandardCharsets.UTF_8), buf.size() + 1))
-          buf.reset()
-        else if buf.size() >= max then
-          lines.put(End(s"wrote a line longer than ${max} bytes"))
-          return
-        else
-          buf.write(c)
-        c = in.read()
-      lines.put(End(""))
+      var n    = in.read(chunk)
+      var open = true
+      while open && n >= 0 do
+        var from = 0
+        var i    = 0
+        while open && i < n do
+          if chunk(i) == '\n' then
+            buf.write(chunk, from, i - from)
+            from = i + 1
+            open = add(isLine = true, more = from < n)
+          i += 1
+        if open then
+          buf.write(chunk, from, n - from)
+          open = add(isLine = false, more = false)
+        if open then
+          n = in.read(chunk)
+      if open then
+        lines.put(End(""))
     catch
       case NonFatal(e) =>
         lines.put(End(""))
+
+  end readLines
+
+  /** The number of output lines that no call has taken yet */
+  private[udf] def waitingLines: Int = lines.size
 
   def isAlive: Boolean = proc.isAlive
 
@@ -81,7 +114,7 @@ private[udf] final class ScriptProcess private (
     // Lines past the last batch's answers would be read as this batch's
     lines.peek() match
       case _: Line =>
-        throw failure("wrote more lines than the rows it read")
+        throw failure(MoreLines)
       case _ =>
       // Nothing yet, or the script has ended, which the read below reports
     // Written from another thread, so that a script answering while it reads can't fill both pipes
@@ -107,13 +140,17 @@ private[udf] final class ScriptProcess private (
           s"took longer than ${policy.timeoutMillis} ms for ${input.size} rows (udf timeout)"
         )
       lines.poll(wait.min(TimeUnit.MILLISECONDS.toNanos(100)), TimeUnit.NANOSECONDS) match
-        case null       =>
-        case Line(l, n) =>
+        case null             =>
+        case Line(l, n, more) =>
+          waiting.addAndGet(-(n - 1L + LineCost))
           bytes += n
           if bytes > policy.maxOutputBytes then
             throw failure(s"wrote more than ${policy.maxOutputBytes} bytes for one batch")
           out += l
           count += 1
+          // The next batch's check is too late for a script whose last batch this is
+          if more && count == input.size then
+            throw failure(MoreLines)
         case End(why) =>
           val reason =
             if why.nonEmpty then
@@ -157,8 +194,16 @@ end ScriptProcess
 
 private[udf] object ScriptProcess extends LogSupport:
   private sealed trait Out
-  private case class Line(text: String, bytes: Int) extends Out
-  private case class End(why: String)               extends Out
+
+  /** `more`: the script wrote on after this line, in the same read */
+  private case class Line(text: String, bytes: Int, more: Boolean) extends Out
+  private case class End(why: String)                              extends Out
+
+  private val MoreLines = "wrote more lines than the rows it read"
+
+  // The heap that a queued line takes beside its text, and what may wait beyond one batch's output
+  private val LineCost     = 128
+  private val WaitingBytes = 1024 * 1024
 
   /** The last line a script wrote to stderr, for error messages */
   private class StderrTail:
@@ -252,7 +297,16 @@ private[udf] object ScriptProcess extends LogSupport:
       policy.env.foreach(k => sys.env.get(k).foreach(v => env.put(k, v)))
       info(s"Starting script function ${l.name}: ${l.key} (sha256 ${sha})")
       hook
-      val p = ScriptProcess(l.key, l.name, pb.start(), workDir, policy)
+      val proc = pb.start()
+      val p    =
+        try
+          ScriptProcess(l.key, l.name, proc, workDir, policy)
+        catch
+          // Its threads didn't start, for lack of memory
+          case e: Throwable =>
+            ProcessTree.kill(proc)
+            deleteTree(workDir)
+            throw e
       running.add(p)
       p
     catch
@@ -261,6 +315,8 @@ private[udf] object ScriptProcess extends LogSupport:
         throw StatusCode
           .UDF_ERROR
           .newException(s"Script function ${l.name} failed to start ${l.key}: ${e.getMessage}", e)
+
+  end start
 
   private def deleteTree(p: Path): Unit =
     try
