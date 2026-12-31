@@ -1,0 +1,4 @@
+POST /wvlet.lang.api.v1.job.JobApi/listJobs
+Authorization: Bearer root-key-0123456789
+
+{"request":{"request":{"kinds":[],"states":[],"labels":{"team":null}}}}
