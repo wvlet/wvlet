@@ -511,9 +511,13 @@ class QueryHttpApiTest extends UniTest:
       val (id, token) = a.submit("from [[1]] as t(a)")
       a.page(id, token)
       val (big, bigToken) = a.submit(trickle)
+      // One sweep drops both, in any order. Asking for a page would keep its result for longer
+      val results = Seq(id -> token, big -> bigToken).map((q, t) =>
+        a.service.nativeResult(q, t.takeWhile(_ != '.'), alice).get
+      )
       // Both the time without a reader and the sweep's period
       val deadline = System.nanoTime() + 20.seconds.toNanos
-      while !a.service.statusOf(big).isFinished && System.nanoTime() < deadline do
+      while !results.forall(_.isDropped) && System.nanoTime() < deadline do
         Thread.sleep(50)
       a.service.statusOf(big) shouldBe QueryStatus.CANCELED
       codeOf(a.page(id, token, status = 410)) shouldBe "RESULT_EXPIRED"

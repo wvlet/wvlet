@@ -63,7 +63,8 @@ class QueryInputLimitTest extends UniTest:
       as: Principal = alice,
       language: Option[String] = None
   ): QueryDetail =
-    val id =
+    val finished = service.stats.finished
+    val id       =
       service
         .enqueue(
           QueryRequest(query = query, querySelection = QuerySelection.All, language = language),
@@ -71,7 +72,8 @@ class QueryInputLimitTest extends UniTest:
         )
         .queryId
     val deadline = System.currentTimeMillis() + 60000
-    while !service.detail(id).summary.status.isFinished do
+    // The status changes before the usage is counted, and this number after it
+    while service.stats.finished == finished do
       if System.currentTimeMillis() > deadline then
         fail(s"Timed out: ${query}")
       Thread.sleep(10)
