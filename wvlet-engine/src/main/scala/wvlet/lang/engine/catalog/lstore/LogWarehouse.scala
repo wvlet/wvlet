@@ -54,6 +54,7 @@ import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.json.JSON
+import wvlet.uni.util.ULID
 
 import scala.collection.mutable
 import scala.util.control.NonFatal
