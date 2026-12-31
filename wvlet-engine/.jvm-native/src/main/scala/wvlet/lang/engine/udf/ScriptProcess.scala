@@ -79,8 +79,11 @@ private[udf] final class ScriptProcess private (
   /** The output lines for `input`, one per input line */
   def call(input: IndexedSeq[String]): IndexedSeq[String] =
     // Lines past the last batch's answers would be read as this batch's
-    if !lines.isEmpty then
-      throw failure("wrote more lines than the rows it read")
+    lines.peek() match
+      case _: Line =>
+        throw failure("wrote more lines than the rows it read")
+      case _ =>
+      // Nothing yet, or the script has ended, which the read below reports
     // Written from another thread, so that a script answering while it reads can't fill both pipes
     daemon(s"wvlet-udf-${name}-in") {
       try
