@@ -215,4 +215,46 @@ class FlowRunRetentionTest extends UniTest:
     store.list().map(_.runId) shouldBe List("newterm")
   }
 
+  test("keep the record of a run whose tables can't be dropped, and remove both later") {
+    val store = newStore()
+    store.save(terminalRun("undropped", "F", startedAt = 1L, finishedAt = 2L))
+    store.save(terminalRun("droppable", "F", startedAt = 3L, finishedAt = 4L, stage = "other"))
+    val table = FlowExecutor.stageTableName("undropped", "src")
+    // `drop table` fails for a view
+    connector.execute(s"""create or replace view "${table}" as select 1 as id""")
+    FlowRunRetention.clean(store, connector, includeStale = false) shouldBe 1
+    store.list().map(_.runId) shouldBe List("undropped")
+
+    connector.execute(s"""drop view "${table}"""")
+    createStageTable("undropped", "src")
+    FlowRunRetention.clean(store, connector, includeStale = false) shouldBe 1
+    store.list() shouldBe Nil
+    tableExists(table) shouldBe false
+  }
+
+  test("leave a run that was resumed after the sweep read it, with its tables") {
+    val store = newStore()
+    val done  = terminalRun("resumed1", "F", startedAt = 1L, finishedAt = 2L)
+    store.save(done)
+    val table    = createStageTable("resumed1", "src")
+    val resuming =
+      new FlowRunStore:
+        export store.{list as _, close as _, latestRunOf as _, *}
+        override def list(): List[FlowRunRecord] =
+          val runs = store.list()
+          store.start(
+            done.copy(
+              state = FlowRunRecord.STATE_RUNNING,
+              finishedAtMillis = None,
+              leaseExpiresAtMillis = Some(Long.MaxValue),
+              owner = Some("resumer")
+            ),
+            seen = Some(done)
+          ) shouldBe true
+          runs
+    FlowRunRetention.clean(resuming, connector, includeStale = false) shouldBe 0
+    store.get("resumed1").map(_.state) shouldBe Some(FlowRunRecord.STATE_RUNNING)
+    tableExists(table) shouldBe true
+  }
+
 end FlowRunRetentionTest

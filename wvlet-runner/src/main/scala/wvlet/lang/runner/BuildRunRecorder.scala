@@ -25,7 +25,7 @@ import scala.util.control.NonFatal
   * session` shows it while it runs and afterwards
   */
 private[runner] class BuildRunRecorder(
-    files: FlowRunFiles,
+    store: FlowRunStore,
     flowName: String,
     runId: String,
     steps: List[String]
@@ -44,6 +44,11 @@ private[runner] class BuildRunRecorder(
     owner = Some(ULID.newULIDString)
   )
 
+  // The store took the first record
+  private var isStarted = false
+  // Another process ended or deleted the run, such as when the machine slept. The build goes on
+  private var isLost = false
+
   save()
   private val heartbeat = Heartbeat.start(LeaseMillis / 3)(save())
 
@@ -51,7 +56,16 @@ private[runner] class BuildRunRecorder(
     if !record.isTerminal then
       record = record.copy(leaseExpiresAtMillis = Some(System.currentTimeMillis() + LeaseMillis))
     try
-      files.write(record)
+      if !isLost then
+        val accepted =
+          if isStarted then
+            store.save(record)
+          else
+            store.start(record, seen = None)
+        isStarted ||= accepted
+        isLost = !accepted
+        if isLost then
+          warn(s"The build ${runId} isn't recorded any more: another process ended or deleted it")
     catch
       // The tables matter more than the record of how they were built
       case NonFatal(e) =>
@@ -73,7 +87,7 @@ private[runner] class BuildRunRecorder(
   }
 
   /** Whether `wvlet flow session cancel` asked for the end of the build */
-  def isCancelRequested: Boolean = files.isCancelRequested(runId)
+  def isCancelRequested: Boolean = store.cancelRequested(runId)
 
   def started(step: String): Unit =
     update(step)(
@@ -115,7 +129,7 @@ private[runner] class BuildRunRecorder(
       save()
     }
     try
-      files.clearCancelRequest(runId)
+      store.clearCancelRequest(runId)
     catch
       case NonFatal(e) =>
         warn(s"Failed to remove the cancel request of the build ${runId}: ${e.getMessage}")

@@ -84,13 +84,8 @@ object FlowRunRetention extends LogSupport:
               r.finishedAtMillis.getOrElse(r.startedAtMillis) < nowMillis - ttl
             )
             if (overCap || expired) && !latestExecuted.contains(r.runId) then
-              try
-                FlowExecutor.dropRunTables(connector, r.runId, r.stages.map(_.name))
-                store.delete(r.runId)
+              if remove(store, connector, r) then
                 deleted += 1
-              catch
-                case NonFatal(e) =>
-                  warn(s"Failed to remove run ${r.runId} of flow ${flowName}: ${e.getMessage}")
           }
       }
 
@@ -115,15 +110,39 @@ object FlowRunRetention extends LogSupport:
     val runs = store
       .list()
       .filter(_.project.isEmpty)
-      .filter { r =>
-        r.isTerminal ||
-        (includeStale && r.isStaleAt(nowMillis) && finalizeStale(store, r, nowMillis).nonEmpty)
+      .flatMap { r =>
+        if r.isTerminal then
+          Some(r)
+        else if includeStale && r.isStaleAt(nowMillis) then
+          finalizeStale(store, r, nowMillis)
+        else
+          None
       }
-    runs.foreach { r =>
-      FlowExecutor.dropRunTables(connector, r.runId, r.stages.map(_.name))
-      store.delete(r.runId)
-    }
-    runs.size
+    runs.count(remove(store, connector, _))
+
+  /**
+    * Drops the tables of a finished run, then its record. Takes the run first, as a skipped one,
+    * which can't be resumed: a run that somebody resumed since it was read is left alone, and the
+    * record stays for the next sweep when a table can't be dropped
+    */
+  private def remove(store: FlowRunStore, connector: Connector, r: FlowRunRecord): Boolean =
+    val taken = r.copy(
+      state = FlowRunRecord.STATE_SKIPPED,
+      leaseExpiresAtMillis = None,
+      owner = Some(ULID.newULIDString)
+    )
+    try
+      if store.start(taken, seen = Some(r)) then
+        FlowExecutor.dropRunTables(connector, r.runId, r.stages.map(_.name))
+        store.delete(r.runId)
+        true
+      else
+        info(s"Run ${r.runId} of flow ${r.flowName} stays: it changed since it was read")
+        false
+    catch
+      case NonFatal(e) =>
+        warn(s"Failed to remove run ${r.runId} of flow ${r.flowName}: ${e.getMessage}")
+        false
 
   /**
     * Ends the stale run `r` as failed by taking it from its process, which may only be paused. None

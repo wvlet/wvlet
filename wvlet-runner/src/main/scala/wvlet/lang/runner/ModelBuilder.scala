@@ -257,7 +257,7 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv, recordsRun: Boolean = fal
     val recorder =
       Option.when(recordsRun)(
         BuildRunRecorder(
-          FlowRunFiles(FlowRunFiles.folderOf(workEnv)),
+          FileFlowRunStore.forWorkEnv(workEnv),
           ModelBuildPlanner.BuildFlowName,
           runId,
           plan
