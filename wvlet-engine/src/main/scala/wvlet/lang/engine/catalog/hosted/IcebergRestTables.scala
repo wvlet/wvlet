@@ -36,6 +36,7 @@ import wvlet.uni.cloud.iceberg.IcebergRestCatalog
 import wvlet.uni.cloud.iceberg.IcebergRestConfig
 import wvlet.uni.cloud.iceberg.IcebergTableId
 import wvlet.uni.http.Http
+import wvlet.uni.http.HttpRequest
 import wvlet.uni.json.JSON.JSONLong
 import wvlet.uni.util.ULID
 
@@ -223,6 +224,13 @@ private[engine] class IcebergRestTables(
     else
       throw unsupported(full, "the catalog sent an S3 endpoint that isn't an https URL")
 
+  // Refuses to write with the catalog's keys at an http endpoint that the user didn't set. A server
+  // never gets here: its `writer` refuses the catalog's keys
+  private def checkWriteEndpoint(full: String, settings: Map[String, String]): Unit = settings
+    .get("s3.endpoint")
+    .filterNot(url => s3.endpoint.contains(url.stripSuffix("/")))
+    .foreach(checkedEndpoint(full, _))
+
   override def writer: HostedTableWriter =
     // --allow-remote lists what queries may read
     if (RemoteAccess.policy ne RemoteAccessPolicy.Open) && (vended || !serverWrites) then
@@ -244,16 +252,16 @@ private[engine] class IcebergRestTables(
       requests,
       (schema, table) => IcebergTableId(namespaceOf(schema), table),
       connect = () => settings,
-      // Writes go by the rules of reads: S3 only, and no endpoint that isn't https
+      // Writes go by the rules of reads: S3 only, and no endpoint of the catalog that isn't https
       current =
         (schema, table) =>
           if vended then
+            val full = s"${name}.${schema}.${table}"
             // A table made again by the write takes the catalog's own
-            settings.get("s3.endpoint").foreach(checkedEndpoint(s"${name}.${schema}.${table}", _))
-            val full  = s"${name}.${schema}.${table}"
+            checkWriteEndpoint(full, settings)
             val found = load(schema, table)
             // The table's own endpoint wins over the connector's when uni writes
-            sentFor(found).get("s3.endpoint").foreach(checkedEndpoint(full, _))
+            checkWriteEndpoint(full, sentFor(found))
             found.map(sourceOf(_, full, table)).isDefined
           else
             writable(schema, table).isDefined
@@ -383,6 +391,38 @@ private[lang] object IcebergRestTables:
   /** Whether only one PUT of uni ever writes the file at `url` */
   private[hosted] def isNewFile(url: String): Boolean = newFiles.matches(url)
 
+  /**
+    * Lets no request signed with the catalog's S3 keys go to an http endpoint that the user didn't
+    * set. It sees the requests of uni's writer, which takes the endpoint of a table that it creates
+    * from the catalog's answer to the create
+    *
+    * @param own
+    *   the S3 endpoint that the user set
+    */
+  private def checkedS3Request(catalog: String, own: Option[String])(r: HttpRequest): HttpRequest =
+    val signedForS3 = r.header("Authorization").exists(_.contains("/s3/aws4_request"))
+    if signedForS3 then
+      val to = originOf(r.uri)
+      // The bucket is the first part of the host, or of the path
+      def isOwn = own
+        .map(originOf)
+        .exists(o =>
+          to.scheme == o.scheme && to.port == o.port &&
+            (to.host == o.host || to.host.endsWith(s".${o.host}"))
+        )
+      if !RemoteAccessPolicy.Open.allows(to) && !isOwn then
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"Can't write to ${catalog}: the catalog sent an S3 endpoint that isn't an https URL"
+          )
+    r
+
+  // Without the path and the query, which may hold any character
+  private def originOf(url: String): RemoteLocation =
+    val host = url.indexOf("://") + 3
+    RemoteLocation.parse(url.take(host) + url.drop(host).takeWhile(!"/?#".contains(_)) + "/")
+
   def of(c: ConnectorConfig): IcebergRestTables =
     val p      = CatalogProperties(c, properties)
     val http   = RemoteHttp.retryingNewFiles(Http.client)(isNewFile)
@@ -454,7 +494,11 @@ private[lang] object IcebergRestTables:
       p.guarded(
         IcebergRestCatalog(
           if vended then
-            signed.withVendedCredentials.withVendedWritesOnly.withProperties(forWrites.toMap)
+            signed
+              .withVendedCredentials
+              .withVendedWritesOnly
+              .withProperties(forWrites.toMap)
+              .withHttpClient(http.addRequestFilter(checkedS3Request(c.name, s3.endpoint)))
           else
             val keys = testKeys
               .toSeq
