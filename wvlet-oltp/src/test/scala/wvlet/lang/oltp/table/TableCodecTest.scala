@@ -65,6 +65,8 @@ class TableCodecTest extends UniTest:
     ColumnType.Int4.coerce(2.5) shouldBe 2
     ColumnType.Int4.coerce(3.5) shouldBe 4
     ColumnType.Text.coerce(12L) shouldBe "12"
+    ColumnType.Text.coerce(true) shouldBe "true"
+    ColumnType.Text.coerce(false) shouldBe "false"
     intercept[TableError](ColumnType.Int8.parseText("x")).state shouldBe
       SqlState.InvalidTextRepresentation
     intercept[TableError](ColumnType.Int4.coerce(1L << 40)).state shouldBe

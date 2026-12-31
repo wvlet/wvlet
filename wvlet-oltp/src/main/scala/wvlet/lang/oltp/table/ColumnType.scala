@@ -144,6 +144,9 @@ enum ColumnType(val sqlName: String):
               s
             case d: JBigDecimal =>
               d.toPlainString
+            // As PostgreSQL casts it to text, unlike the `t` that it prints for a boolean column
+            case b: Boolean =>
+              b.toString
             case other =>
               ColumnType.ofValue(other).formatText(other)
     end if
