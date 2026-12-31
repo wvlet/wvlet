@@ -58,7 +58,8 @@ class LocalGitRemote(remote: String, mirrors: IOPath) extends GitRemote:
         GitProcessCompat.run(Seq("init", "--bare", "-q", mirror.toString), None, Array.empty),
         "init"
       )
-    GitProcessCompat.run(Seq("-C", mirror.toString) ++ args, None, stdin)
+    // A git hook sets GIT_DIR for its commands, which only --git-dir overrides
+    GitProcessCompat.run(Seq("-C", mirror.toString, "--git-dir=.") ++ args, None, stdin)
 
   private def fail(o: GitProcessOutput, what: String): Nothing =
     throw StatusCode
@@ -97,6 +98,8 @@ class LocalGitRemote(remote: String, mirrors: IOPath) extends GitRemote:
             "log",
             "--first-parent",
             "-z",
+            // The user's log.showSignature prints lines before the format
+            "--no-show-signature",
             s"--max-count=${pageSize}",
             s"--skip=${skip}",
             "--format=%H %P%n%B",

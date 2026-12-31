@@ -383,27 +383,31 @@ trait WvletCliCommands extends LogSupport:
   }
 
   private def runQuery(opt: WvletCliCompileOption, runOpt: WvletCliRunOption): Unit =
-    val result = QueryCancel.withTimeout(runOpt.timeoutMillis)(execute(opt, runOpt))
-    val output =
+    // Before the query runs, as it may write
+    val isCsv =
       runOpt.format.toLowerCase match
         case "csv" =>
-          // CSV covers the final tabular result; test/command outcomes have no tabular shape
-          val table = WvletCliCommands.lastTableRows(result)
-          // A remote server returns at most its client's row limit
-          table
-            .filter(_.isTruncated)
-            .foreach { t =>
-              Console
-                .err
-                .println(f"Warning: wrote the first ${t.rows.size}%,d of ${t.rowCountText}")
-            }
-          table.map(WvletCliCommands.toCsv).getOrElse("")
+          true
         case "box" | "" =>
-          result.toPrettyBox()
-        case other =>
+          false
+        case _ =>
           throw StatusCode
             .INVALID_ARGUMENT
-            .newException(s"Unknown --format: ${other} (supported: box, csv)")
+            .newException(s"Unknown --format: ${runOpt.format} (supported: box, csv)")
+    val result = QueryCancel.withTimeout(runOpt.timeoutMillis)(execute(opt, runOpt))
+    val output =
+      if isCsv then
+        // CSV covers the final tabular result; test/command outcomes have no tabular shape
+        val table = WvletCliCommands.lastTableRows(result)
+        // A remote server returns at most its client's row limit
+        table
+          .filter(_.isTruncated)
+          .foreach { t =>
+            Console.err.println(f"Warning: wrote the first ${t.rows.size}%,d of ${t.rowCountText}")
+          }
+        table.map(WvletCliCommands.toCsv).getOrElse("")
+      else
+        result.toPrettyBox()
     print(output)
     if output.nonEmpty && !output.endsWith("\n") then
       println()
@@ -426,6 +430,14 @@ trait WvletCliCommands extends LogSupport:
         throw StatusCode
           .INVALID_ARGUMENT
           .newException("--var needs a query compiled here, not on a wvlet server")
+      // Only the options: the catalog of a profile may be meant for JDBC
+      if opt.catalog.isDefined || opt.schema.isDefined then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            "--catalog and --schema have no effect on a wvlet server. Write the names in the query, " +
+              "such as my_catalog.my_schema.my_table"
+          )
       WvletCliCommands.runOnRemoteServer(
         opt,
         engine,
@@ -445,6 +457,9 @@ trait WvletCliCommands extends LogSupport:
         // Other variables than the build's may give the models other rows
         readsBuiltModels = !runOpt.inlinesModels && opt.variables.isEmpty
       )
+    end if
+
+  end execute
 
 end WvletCliCommands
 
@@ -551,16 +566,7 @@ object WvletCliCommands:
       queue: Option[String] = None,
       clientTag: Option[String] = None
   ): QueryResult =
-    val query =
-      (opt.file, opt.query) match
-        case (Some(f), None) =>
-          wvlet.lang.compiler.SourceIO.readAsString(s"${opt.workFolder}/${f}".stripPrefix("./"))
-        case (None, Some(q)) =>
-          q
-        case _ =>
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException("Specify either --file or a query argument")
+    val source  = opt.inputUnit().sourceFile
     val baseUri = serverBaseUri(engine)
     val client  = WvletStatementClient(
       baseUri = baseUri,
@@ -576,7 +582,9 @@ object WvletCliCommands:
       source = Some("wvlet-cli")
     )
     try
-      client.execute(query).toQueryResult(maxRows = Option.when(!allRows)(RemoteDisplayRows))
+      client
+        .execute(source.getContentAsString, language = Option.when(source.isSQL)("sql"))
+        .toQueryResult(maxRows = Option.when(!allRows)(RemoteDisplayRows))
     catch
       case e: wvlet.lang.api.WvletLangException =>
         ErrorResult(e)

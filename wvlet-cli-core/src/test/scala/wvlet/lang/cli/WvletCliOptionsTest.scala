@@ -11,7 +11,10 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Profile
 import wvlet.uni.cli.launcher.Launcher
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
+import wvlet.uni.util.ULID
 
 /** The option set shared by the npm, Native, and JVM `wvlet` commands */
 class WvletCliOptionsTest extends UniTest:
@@ -115,6 +118,51 @@ class WvletCliOptionsTest extends UniTest:
       runCli("run", "--format", "json", "from [[1]] as t(id)")
     }
     e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+  }
+
+  test("reject an unknown --format before the query runs") {
+    val file = IOPath.parse(s"target/run-format-${ULID.newULIDString}.csv")
+    val run  = Seq("run", s"from [[1]] as t(id) save to '${file.path}'")
+    intercept[WvletLangException](runCli(run ++ Seq("--format", "json")*)).statusCode shouldBe
+      StatusCode.INVALID_ARGUMENT
+    FileSystem.exists(file) shouldBe false
+    // The same query writes the file with a known format
+    runCli(run*)
+    FileSystem.exists(file) shouldBe true
+    FileSystem.delete(file)
+  }
+
+  test("take a relative --file from the work folder, and an absolute one as it is") {
+    def path(file: String, folder: String) =
+      WvletCliCompileOption(file = Some(file), workFolder = folder).filePath
+    path("q.wv", "proj") shouldBe Some("proj/q.wv")
+    path("q.wv", ".") shouldBe Some("q.wv")
+    path("/tmp/q.wv", "proj") shouldBe Some("/tmp/q.wv")
+    path("/tmp/q.wv", ".") shouldBe Some("/tmp/q.wv")
+  }
+
+  test("refuse --catalog and --schema for a wvlet server") {
+    Seq("--catalog", "--schema").foreach { name =>
+      val e = intercept[WvletLangException](
+        runCli("run", "-t", "wvlet", "--host", "localhost", name, "s1", "from orders")
+      )
+      e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      e.getMessage shouldContain name
+    }
+  }
+
+  test("run a query that starts with a comment") {
+    def run(args: String*): String =
+      val out = java.io.ByteArrayOutputStream()
+      Console.withOut(out)(WvletCli.execute(WvletCli.launcher, args.toArray))
+      out.toString
+    run("run", "-- top customers\nfrom [[1]] as t(id)") shouldContain "id"
+    run("compile", "--\nfrom [[1]] as t(id)") shouldContain "id"
+    intercept[WvletLangException](run("run", "--formt", "csv", "from [[1]] as t(id)"))
+      .getMessage shouldContain "Unknown option"
+    // The arguments of a job are a command line of its own
+    val job = Array("job", "submit", "--", "psql", "-c", "-- a")
+    WvletCli.protectLeadingComment(job).toSeq shouldBe job.toSeq
   }
 
   test("run REPL commands with -c") {

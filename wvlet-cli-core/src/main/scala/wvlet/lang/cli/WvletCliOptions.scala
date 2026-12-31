@@ -8,6 +8,7 @@ import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.QueryTimeout
 import wvlet.lang.compiler.ProjectVariables
+import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.WvletProject
 import wvlet.lang.runner.ModelBuildPlan
 import wvlet.uni.cli.launcher.argument
@@ -189,8 +190,13 @@ case class WvletCliCompileOption(
           Profile.getProfile(profile, default = default)
     base.withEngineOverrides(catalog, schema)
 
-  /** The path of the query file, in the work folder */
-  private[cli] def filePath: Option[String] = file.map(f => s"${workFolder}/${f}".stripPrefix("./"))
+  /** The path of the query file. A relative one is in the work folder */
+  private[cli] def filePath: Option[String] = file.map(f =>
+    if SourceIO.isAbsolutePath(f) then
+      f
+    else
+      s"${workFolder}/${f}".stripPrefix("./")
+  )
 
   /** The query to compile: the file, or the query argument (as SQL with `forSQL`) */
   def inputUnit(forSQL: Boolean = false): CompilationUnit =

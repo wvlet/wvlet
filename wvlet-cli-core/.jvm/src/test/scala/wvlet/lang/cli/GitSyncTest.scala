@@ -568,6 +568,39 @@ class GitSyncTest extends UniTest:
     db.syncRows("main").filter(_._2 == GitSync.Export).map(_._1) shouldBe Seq(pushed)
   }
 
+  test("should read the history of signed commits when git log shows signatures") {
+    val repo = Repo("signed")
+    val key  = File(root, "signing-key")
+    val made = ProcessBuilder("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key.getPath)
+      .inheritIO()
+      .start()
+      .waitFor()
+    made shouldBe 0
+    repo.write("a.txt", "a\n")
+    git(repo.work, "add", "-A")
+    git(
+      repo.work,
+      "-c",
+      "gpg.format=ssh",
+      "-c",
+      s"user.signingkey=${key.getPath}",
+      "commit",
+      "-q",
+      "-S",
+      "-m",
+      "Signed"
+    )
+    repo.push()
+    val remote = repo.remote
+    val tip    = remote.readRef("main").get
+    // The settings of the mirror stand in for the user's
+    File(root, "mirrors")
+      .listFiles
+      .filter(_.isDirectory)
+      .foreach(m => git(m, "config", "log.showSignature", "true"))
+    remote.firstParents(tip).toSeq.map(_.message.trim) shouldBe Seq("Signed")
+  }
+
   test("should land each commit once when two rounds import at the same time") {
     val a = Repo("concurrent")
     a.write("a.md", "0\n")

@@ -13,6 +13,7 @@
  */
 package wvlet.lang.cli
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.server.WvletServer
 import wvlet.lang.test.WvletDITest
@@ -67,6 +68,31 @@ class WvletRemoteRunTest extends WvletDITest:
   test("should fail on a remote query error") {
     val e = intercept[WvletLangException](run("from table_that_does_not_exist"))
     e.getMessage shouldContain "table_that_does_not_exist"
+  }
+
+  test("should run a .sql file as SQL") {
+    val file = java.nio.file.Files.createTempFile("remote-run", ".sql")
+    try
+      java
+        .nio
+        .file
+        .Files
+        .writeString(
+          file,
+          "SELECT x % 2 AS r, count(*) AS n FROM (VALUES (1), (2), (3)) AS t(x) GROUP BY 1 HAVING count(*) > 1"
+        )
+      run(
+        "--format",
+        "csv",
+        "-w",
+        file.getParent.toString,
+        "-f",
+        file.getFileName.toString
+      ) shouldBe "r,n\n1,2\n"
+    finally
+      java.nio.file.Files.delete(file)
+    intercept[WvletLangException](run("-f", "no-such-file.wv")).statusCode shouldBe
+      StatusCode.FILE_NOT_FOUND
   }
 
 end WvletRemoteRunTest
