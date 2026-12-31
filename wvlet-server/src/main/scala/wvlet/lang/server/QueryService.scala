@@ -452,8 +452,7 @@ class QueryService(
     val requestKey = (principal, request.requestId)
     // Reads the profile file, so not under the lock
     val connector = connectorOf(request.profile, principal)
-    sessions.evictIdleSessions()
-    val admitted = lock.synchronized {
+    val admitted  = lock.synchronized {
       evictFinished(now)
       requestIndex.get(requestKey) match
         case Some(existing) =>

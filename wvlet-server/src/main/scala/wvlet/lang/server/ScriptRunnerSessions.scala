@@ -48,7 +48,7 @@ import scala.util.control.NonFatal
   * Sessions belong to a principal: the key includes it, so two users sending the same session id
   * get separate runners, each compiling as its own principal. Requests without a session id share
   * their principal's default session. Sessions in which no statement ran or waited for longer than
-  * the timeout are evicted on access, which bounds their number.
+  * the timeout are evicted when another statement runs, which bounds their number.
   */
 class ScriptRunnerSessions(
     workEnv: WorkEnv,
@@ -137,16 +137,20 @@ class ScriptRunnerSessions(
             .getOrElse {
               throw StatusCode.INVALID_ARGUMENT.newException(s"Unknown profile: ${name}")
             }
-    // Before the lookup: an eviction either sees the hold, or has removed the entry by then
+    // Before the lookup: an eviction either sees the hold, or has removed the entry by then.
+    // `computeIfAbsent` would not do, since it may return an entry that is being removed
     Using.resource(holdKey(key)) { _ =>
-      val entry = sessions.computeIfAbsent(
+      val entry = sessions.compute(
         key,
-        k =>
-          debug(s"Creating a new script-runner session: ${k}")
-          val connectors = connectorProvider.forClient(
-            Some(LocationCredentials(principal, config.accessControl))
-          )
-          Entry(newRunner(profile, principal, connectors), connectors)
+        (k, existing) =>
+          if existing != null then
+            existing
+          else
+            debug(s"Creating a new script-runner session: ${k}")
+            val connectors = connectorProvider.forClient(
+              Some(LocationCredentials(principal, config.accessControl))
+            )
+            Entry(newRunner(profile, principal, connectors), connectors)
       )
       body(entry.runner)
     }
