@@ -30,4 +30,25 @@ class ColumnNameCaseTest extends UniTest:
     sqlOf("from [['a', 1.7::double]] as t(X, x) select x.to_int as y") shouldContain "trunc(x)"
   }
 
+  test("read grouped columns and keys in another case") {
+    // The key x is a string, and the aggregate reads the column X
+    sqlOf(
+      "from [[1.7::double]] as t(X) group by X::string as x agg X.max.to_int as m"
+    ) shouldContain "trunc(max(X))"
+    sqlOf("from [['a']] as t(Name) group by t.name select t.name + 'b' as n") shouldContain
+      "concat("
+  }
+
+  test("prefer a model's parameter to a column in another case") {
+    sqlOf("""model m(limit_of: double) = {
+        |  from [['a']] as t(Limit_Of) select limit_of.to_int as x
+        |}
+        |from m(1.7::double)""".stripMargin) shouldContain "trunc("
+  }
+
+  test("read a field of a struct instead of calling a function of the name") {
+    sqlOf("from [[{Max: 1.7::double}]] as t(s) select s.max.to_int as y") shouldContain
+      "trunc(s.max)"
+  }
+
 end ColumnNameCaseTest
