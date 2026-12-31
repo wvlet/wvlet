@@ -53,8 +53,12 @@ object WvletJS:
         opts.target.getOrElse("duckdb").toLowerCase match
           case "trino" =>
             DBType.Trino
-          case _ =>
+          case "duckdb" =>
             DBType.DuckDB
+          case other =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(s"Unknown target '${other}'. Use one of duckdb, trino")
 
       val compiler = Compiler(CompilerOptions(workEnv = WorkEnv(path = "."), dbType = targetDB))
 
