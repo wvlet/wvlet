@@ -89,19 +89,22 @@ class DroppingProxy(port: Int) extends AutoCloseable:
       else
         val Array(method, path) = h.takeWhile(_ != '\r').split(' ').take(2)
         requests.add((method, path))
+        val length = h
+          .linesIterator
+          .collectFirst {
+            case l if l.toLowerCase.startsWith("content-length:") =>
+              l.substring(15).trim.toInt
+          }
+          .getOrElse(0)
+        // A reset while the client still sends the body gives it other errors, some of which uni
+        // sends again itself
+        val body    = in.readNBytes(length)
         val dropped = drop(method, path)
         if dropped.contains(Drop.BeforeSending) then
           reset(client)
           open = false
         else
-          val length = h
-            .linesIterator
-            .collectFirst {
-              case l if l.toLowerCase.startsWith("content-length:") =>
-                l.substring(15).trim.toInt
-            }
-            .getOrElse(0)
-          val answer = send(h, in.readNBytes(length))
+          val answer = send(h, body)
           if dropped.isDefined then
             reset(client)
             open = false
@@ -110,6 +113,7 @@ class DroppingProxy(port: Int) extends AutoCloseable:
             client.getOutputStream.flush()
             // The answer said so, as each request to the server has its own connection
             open = false
+    end while
   end serve
 
   private def send(head: String, body: Array[Byte]): Array[Byte] =

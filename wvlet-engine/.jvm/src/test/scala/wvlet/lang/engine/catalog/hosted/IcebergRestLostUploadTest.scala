@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog.hosted
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.engine.Drop
@@ -21,10 +22,15 @@ import wvlet.lang.engine.catalog.RemoteFiles
 import wvlet.lang.engine.catalog.RemoteS3TestConfig
 import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.distributed.PublishResult
+import wvlet.lang.engine.distributed.WriteFiles
+import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import scala.jdk.CollectionConverters.*
 
 /** Writes to an Iceberg REST catalog's table while S3 loses the connections of uploads */
 class IcebergRestLostUploadTest extends UniTest:
@@ -41,6 +47,8 @@ class IcebergRestLostUploadTest extends UniTest:
   private def isManifest(p: String) = p.matches(".*/wh/t/metadata/[0-9a-f-]+-m0\\.avro")
   private def isList(p: String)     = p.matches(".*/wh/t/metadata/snap-.*\\.avro")
   private def isMarker(p: String)   = p.endsWith(".writing")
+  private val Id                    = "01LOSTMARKER"
+  private def markers: Seq[String]  = fake.s3.objects.keySet.asScala.filter(isMarker).toSeq
   private val drops: Seq[Drop]      = Seq(Drop.BeforeSending, Drop.BeforeAnswer)
   // The error of the lost connection is told, or is a cause of what is
   private def loses(e: Throwable): Unit =
@@ -97,6 +105,7 @@ class IcebergRestLostUploadTest extends UniTest:
   for
     how          <- drops
     (name, what) <- Seq[(String, String => Boolean)](
+      "marker"        -> isMarker,
       "data file"     -> isData,
       "manifest"      -> isManifest,
       "manifest list" -> isList
@@ -109,6 +118,7 @@ class IcebergRestLostUploadTest extends UniTest:
         c.writer.append("sales", "t", longs, rows(3))
         proxy.count("PUT", what) shouldBe 2
         ids(c) shouldBe Seq(1L, 2L, 3L)
+        markers shouldBe Nil
       }
     }
 
@@ -133,15 +143,122 @@ class IcebergRestLostUploadTest extends UniTest:
     }
   }
 
-  test("should upload files once whose names another writer may use") {
-    // The marker of a write, which a coordinator that takes over writes again
+  test("should give up after 4 lost uploads of a marker, and leave the table as it was") {
     withCatalog(vended = false) { c =>
       c.writer.createWith("sales", "t", longs, rows(1, 2)) shouldBe true
-      lose(1, Drop.BeforeSending)(isMarker)
+      lose(100, Drop.BeforeSending)(isMarker)
       loses(intercept[Exception](c.writer.append("sales", "t", longs, rows(3))))
-      proxy.count("PUT", isMarker) shouldBe 1
+      proxy.count("PUT", isMarker) shouldBe 4
+      ids(c) shouldBe Seq(1L, 2L)
     }
-    // uni's own data files have short random names
+  }
+
+  test("should not send a marker again once its query is cancelled") {
+    withCatalog(vended = false) { c =>
+      c.writer.createWith("sales", "t", longs, rows(1, 2)) shouldBe true
+      proxy.requests.clear()
+      val e = intercept[WvletLangException] {
+        QueryToken.asQuery { token =>
+          proxy.drop =
+            (method, path) =>
+              Option.when(method == "PUT" && isMarker(path)) {
+                token.cancel()
+                Drop.BeforeSending
+              }
+          c.writer.append("sales", "t", longs, rows(3))
+        }
+      }
+      // A cancelled query leaves the interrupt flag to its caller
+      Thread.interrupted() shouldBe true
+      e.statusCode shouldBe StatusCode.QUERY_CANCELLED
+      proxy.count("PUT", isMarker) shouldBe 1
+      ids(c) shouldBe Seq(1L, 2L)
+    }
+  }
+
+  // Appends row 3 as write `Id`, as a coordinator does, which may take it over from another one
+  private def coordinate(c: HostedCatalog, attempt: Int)(
+      beforePublish: => Unit = ()
+  ): PublishResult =
+    val t = c.writer.fileTarget("sales", "t", Id, append = true, ifNotExists = false)
+    try
+      val sink  = t.sink(longs, longs.fields.indices)
+      val files = sink.write(WriteFiles.prefix(Id, 0, attempt), longs, rows(3).iterator)
+      t.share()
+      beforePublish
+      // The version that the journal has for all coordinators, from before any of them published
+      t.publish(0L, files)
+    finally
+      t.close()
+
+  for how <- drops do
+    test(s"should append once when a marker lost ${how} comes after another coordinator's write") {
+      withCatalog(vended = false) { c =>
+        c.writer.createWith("sales", "t", longs, rows(1, 2)) shouldBe true
+        val other = AtomicReference(Option.empty[Either[Throwable, PublishResult]])
+        val once  = AtomicInteger(1)
+        proxy.requests.clear()
+        proxy.drop =
+          (method, path) =>
+            Option.when(method == "PUT" && isMarker(path) && once.getAndDecrement() > 0) {
+              // The other one commits and deletes the marker before this one is sent again
+              other.set(
+                Some(
+                  try
+                    Right(coordinate(c, attempt = 1)())
+                  catch
+                    case e: Throwable =>
+                      Left(e)
+                )
+              )
+              how
+            }
+        var seen = Seq.empty[String]
+        coordinate(c, attempt = 0) {
+          seen = markers
+        } shouldBe PublishResult.Committed
+        other.get shouldBe Some(Right(PublishResult.Committed))
+        seen.size shouldBe 1
+        proxy.count("PUT", isMarker) shouldBe 3
+        ids(c) shouldBe Seq(1L, 2L, 3L)
+        markers shouldBe Nil
+      }
+    }
+
+  end for
+
+  test("should not mind a marker that lands after its write ended") {
+    withCatalog(vended = false) { c =>
+      c.writer.createWith("sales", "t", longs, rows(1, 2)) shouldBe true
+      coordinate(c, attempt = 0)() shouldBe PublishResult.Committed
+      val late = s"/bucket/wh/t/data/${Id}.writing"
+      fake.s3.put(late, Array.emptyByteArray, None)
+      markers shouldBe Seq(late)
+      ids(c) shouldBe Seq(1L, 2L, 3L)
+      c.writer.append("sales", "t", longs, rows(4))
+      ids(c) shouldBe Seq(1L, 2L, 3L, 4L)
+      // A coordinator that goes on with the ended write finds its commit
+      coordinate(c, attempt = 1)() shouldBe PublishResult.Committed
+      ids(c) shouldBe Seq(1L, 2L, 3L, 4L)
+      markers shouldBe Nil
+    }
+  }
+
+  test("should refuse a table created again, also when a late marker lands in its folder") {
+    withCatalog(vended = false) { c =>
+      c.writer.createWith("sales", "t", longs, rows(1, 2)) shouldBe true
+      coordinate(c, attempt = 0) {
+        c.writer.drop("sales", "t") shouldBe true
+        c.writer.createWith("sales", "t", longs, rows(7)) shouldBe true
+        fake.s3.put(s"/bucket/wh/t/data/${Id}.writing", Array.emptyByteArray, None)
+      } shouldMatch { case PublishResult.NotSent(e) =>
+        e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+      }
+      ids(c) shouldBe Seq(7L)
+    }
+  }
+
+  test("should upload uni's own data files once, whose short names another writer may use") {
     withCatalog(vended = true) { c =>
       c.writer.createWith("sales", "t", longs, rows(1, 2)) shouldBe true
       lose(1, Drop.BeforeSending)(isData)

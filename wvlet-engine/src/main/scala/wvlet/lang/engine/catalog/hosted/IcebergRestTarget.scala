@@ -173,7 +173,8 @@ private[hosted] class IcebergRestTarget(
           before.flatMap(uuidOf),
           tables.storeOf(root, before)
         )
-        plan.storage.put(marker, Array.emptyByteArray)
+        // A coordinator that takes over puts it too, always empty, and only this write reads it
+        plan.storage.putNew(marker, Array.emptyByteArray)
         planned = Some(plan)
       catch
         case e: Throwable =>
