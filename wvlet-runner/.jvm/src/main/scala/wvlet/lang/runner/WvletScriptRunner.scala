@@ -79,7 +79,7 @@ class WvletScriptRunner(
     config: WvletScriptRunnerConfig,
     queryExecutor: QueryExecutor,
     threadManager: ThreadManager
-) extends ScriptRunner
+) extends ResultDisplay(workEnv, config.interactive, config.resultLimit, config.maxColWidth)
     with LogSupport:
 
   // What the running statement compiled again for another engine
@@ -87,14 +87,6 @@ class WvletScriptRunner(
 
   // A CLI shows every result, while other clients ask per request
   private val previewsGroups = queryExecutor.isGroupPreview
-
-  private var resultRowLimits: Int   = config.resultLimit
-  private var resultMaxColWidth: Int = config.maxColWidth
-
-  override def getResultRowLimit: Int              = resultRowLimits
-  override def setResultRowLimit(limit: Int): Unit = resultRowLimits = limit
-  override def getMaxColWidth: Int                 = resultMaxColWidth
-  override def setMaxColWidth(size: Int): Unit     = resultMaxColWidth = size
 
   override def getCurrentCatalog: String = compiler.getDefaultCatalog.catalogName
   override def getCurrentSchema: String  = compiler.getDefaultSchema
@@ -285,7 +277,7 @@ class WvletScriptRunner(
               queryExecutor
                 // A request-level maxRows (e.g. remote clients fetching structured results)
                 // overrides the runner's interactive row limit
-                .setRowLimit(request.maxRows.getOrElse(resultRowLimits))
+                .setRowLimit(request.maxRows.getOrElse(getResultRowLimit))
                 .setGroupPreview(previewsGroups || request.groupPreview)
                 .executeSelectedStatement(
                   newUnit,
@@ -351,74 +343,17 @@ class WvletScriptRunner(
     try runStatement(request, placement)
     finally queryExecutor.setFinalQueryOutput(PlanExecutor.FinalQueryOutput.Display)
 
-  /**
-    * Print the query result to stdout, using `less` for results wider than the terminal in
-    * interactive mode
-    *
-    * @param terminalWidth
-    *   the number of terminal columns
-    */
-  override def displayOutput(
-      query: String,
-      queryResult: QueryResult,
-      terminalWidth: Int
-  ): LastOutput =
-    def print: LastOutput =
-      val str            = queryResult.toPrettyBox(maxColWidth = resultMaxColWidth)
-      val resultMaxWidth = QueryResultFormat.widthOf(str)
-      if !config.interactive || resultMaxWidth <= terminalWidth then
-        // The result fits in the terminal width
-        val output = queryResult.toPrettyBox(
-          maxWidth = Some(terminalWidth),
-          maxColWidth = resultMaxColWidth
-        )
-        if output.trim.nonEmpty then
-          println(output)
-      else
-        // Launch less command to enable scrolling of query results in the terminal
-        val proc = ProcessUtil.launchInteractiveProcess("less", "-FXRSn")
-        val out  =
-          new BufferedWriter(
-            new OutputStreamWriter(
-              // Need to use a FilterOutputStream to accept keyboard events for less command along with the query result string
-              new FilterOutputStream(proc.getOutputStream())
-            )
-          )
-        try
-          out.write(str)
-          out.close()
-        catch
-          case _: IOException =>
-          // The user quit less before it had read everything
-        // Blocks until the process is finished
-        proc.waitFor()
-
-      LastOutput(query, str, queryResult)
-    end print
-
-    queryResult.getError match
-      case None =>
-        print
-      case Some(e) =>
-        workEnv.logError(e)
-        LastOutput(query, e.getMessage, QueryResult.empty, error = Some(e))
-
-  end displayOutput
-
-  /**
-    * Render the query result as a box cut to `maxWidth` columns without printing it, e.g., to show
-    * it above the input being edited
-    */
-  override def renderOutput(query: String, queryResult: QueryResult, maxWidth: Int): LastOutput =
-    queryResult.getError match
-      case None =>
-        val str = queryResult.toPrettyBox(
-          maxWidth = Some(maxWidth),
-          maxColWidth = resultMaxColWidth
-        )
-        LastOutput(query, str, queryResult)
-      case Some(e) =>
-        workEnv.logError(e)
-        LastOutput(query, e.getMessage, QueryResult.empty, error = Some(e))
+  override protected def showWithPager(text: String): Boolean =
+    val proc = ProcessUtil.launchInteractiveProcess("less", "-FXRSn")
+    // `less` reads the keyboard only when its input isn't written through the process's own stream
+    val out = BufferedWriter(OutputStreamWriter(FilterOutputStream(proc.getOutputStream())))
+    try
+      out.write(text)
+      out.close()
+    catch
+      case _: IOException =>
+      // The user quit less before it had read everything
+    proc.waitFor()
+    true
 
 end WvletScriptRunner

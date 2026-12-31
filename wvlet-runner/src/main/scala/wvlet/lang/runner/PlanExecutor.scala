@@ -48,11 +48,11 @@ import scala.collection.mutable
   */
 class PlanExecutor(
     connectorProvider: SqlConnectorProvider,
-    defaultProfile: Profile,
+    profile: Profile,
     workEnv: WorkEnv,
     rowLimit: Int = 40,
     initialEngineSessions: Map[ConnectorConfig, WvletEngineSession] = Map.empty
-) extends BasePlanExecutor(workEnv):
+) extends BasePlanExecutor(workEnv, profile):
 
   // The engine statements execute on: the profile's default engine until `use <connector>`
   // switches it. Session-level state — one PlanExecutor per session.
@@ -230,69 +230,27 @@ class PlanExecutor(
 
   override protected def activeConnectorName: String = activeConfig.name
 
-  override protected def profileConnectorNames: Seq[String] = defaultProfile.connectors.map(_.name)
-
-  override protected def isProfileConnector(name: String): Boolean = defaultProfile
-    .connectors
-    .exists(_.name == name)
-
-  override protected def switchConnector(parts: List[String])(using context: Context): QueryResult =
-    val connectorName = parts.head
-    val config        = defaultProfile
-      .connectors
-      .find(_.name == connectorName)
-      .getOrElse(
-        throw StatusCode
-          .INVALID_ARGUMENT
-          .newException(
-            s"Connector '${connectorName}' is not defined in profile '${defaultProfile.name}' " +
-              s"(available: ${defaultProfile.connectors.map(_.name).mkString(", ")})"
-          )
-      )
-    checkRunsQueries(config)
-    val (catalogName, schemaName) =
-      parts.tail match
-        case Nil =>
-          (config.catalog, config.schema)
-        case schema :: Nil =>
-          (config.catalog, Some(schema))
-        case catalog :: schema :: Nil =>
-          (Some(catalog), Some(schema))
-        case _ =>
-          throw StatusCode
-            .SYNTAX_ERROR
-            .newException(
-              s"Invalid connector reference: ${parts.mkString(".")}. " +
-                "Expected format: <connector>, <connector>.<schema>, or <connector>.<catalog>.<schema>"
-            )
-    // Resolve the connector BEFORE committing state, so an unsupported type or connection
-    // failure leaves the previous engine fully active
+  override protected def connectTo(
+      config: ConnectorConfig,
+      catalogName: Option[String],
+      schemaName: Option[String],
+      written: List[String]
+  )(using Context): Unit =
     val engineSession = engineSessionOf(config)
     if engineSession.isEmpty then
       connectorProvider.getConnector(config)
     activeConfig = config
-    // Switch the SQL dialect along with the engine: SQL is generated at execution time from
-    // context.dbType (= defaultCatalog.dbType), so replacing the default catalog makes every
-    // statement after this `use` compile to the new engine's dialect. The thin CLIs run
-    // catalog-free, so an in-memory catalog carrying the dialect (and catalog/schema names for
-    // qualification) is all the switched engine needs
-    val newDBType = DBType.fromString(config.`type`)
-    context.global.defaultCatalog = engineSession
+    // The thin CLIs read no catalog of a SQL engine, so this one only carries names and the dialect
+    val catalog = engineSession
       .map(_.catalog)
       .getOrElse(
         InMemoryCatalog(
-          catalogName = catalogName.getOrElse(connectorName),
+          catalogName = catalogName.getOrElse(config.name),
           functions = Nil,
-          catalogDBType = newDBType
+          catalogDBType = config.dbType
         )
       )
-    context.global.useConnection(config, parts.tail.dropRight(1).headOption, parts.tail.lastOption)
-    // Raw SQL and names without a connector prefix now reach this connection
-    context.global.defaultConnectionName = Some(config.name)
-    workEnv.info(s"Switched to connector: ${connectorName} (dialect: ${newDBType})")
-    QueryResult.empty
-
-  end switchConnector
+    useCatalog(config, catalog, written)
 
 end PlanExecutor
 

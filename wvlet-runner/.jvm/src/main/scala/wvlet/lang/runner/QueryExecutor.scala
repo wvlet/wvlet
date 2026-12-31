@@ -132,10 +132,10 @@ case class QueryExecutorConfig(
 
 class QueryExecutor(
     dbConnectorProvider: ConnectorProvider,
-    defaultProfile: Profile,
+    profile: Profile,
     workEnv: WorkEnv,
     private var config: QueryExecutorConfig = QueryExecutorConfig()
-) extends BasePlanExecutor(workEnv):
+) extends BasePlanExecutor(workEnv, profile):
 
   override protected def finalQueryAllRows: Boolean =
     config.finalQueryAllRows || super.finalQueryAllRows
@@ -268,66 +268,16 @@ class QueryExecutor(
 
   // Resolve a profile connector name to a live connector, for per-stage `in <connector>` in
   // flows and cross-connector staging
-  private def profileEngineResolver(name: String): Connector = defaultProfile
-    .connectors
-    .find(_.name == name)
-    .map(connectorOf)
-    .getOrElse(
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(
-          s"Connector '${name}' is not defined in profile '${defaultProfile.name}' " +
-            s"(available: ${defaultProfile.connectors.map(_.name).mkString(", ")})"
-        )
-    )
+  private def profileEngineResolver(name: String): Connector = connectorOf(
+    requiredConnectorConfig(name)
+  )
 
-  /**
-    * Switch the active connector: `use <connector>[.<catalog>].<schema>`. Subsequent statements
-    * plan and execute on the selected connector, and its catalog drives name resolution and the SQL
-    * dialect
-    */
-  override protected def switchConnector(parts: List[String])(using context: Context): QueryResult =
-    val connectorName = parts.head
-    val config        = defaultProfile
-      .connectors
-      .find(_.name == connectorName)
-      .getOrElse(
-        throw StatusCode
-          .INVALID_ARGUMENT
-          .newException(
-            s"Connector '${connectorName}' is not defined in profile '${defaultProfile.name}' " +
-              s"(available: ${defaultProfile.connectors.map(_.name).mkString(", ")})"
-          )
-      )
-    checkRunsQueries(config)
-    val (catalogName, schemaName) =
-      parts.tail match
-        case Nil =>
-          (config.catalog, config.schema)
-        case schema :: Nil =>
-          (config.catalog, Some(schema))
-        case catalog :: schema :: Nil =>
-          (Some(catalog), Some(schema))
-        case _ =>
-          throw StatusCode
-            .SYNTAX_ERROR
-            .newException(
-              s"Invalid connector reference: ${parts.mkString(".")}. " +
-                "Expected format: <connector>, <connector>.<schema>, or <connector>.<catalog>.<schema>"
-            )
-    connectTo(config, catalogName, schemaName, parts.tail)
-    workEnv.info(s"Switched to connector: ${connectorName}")
-    QueryResult.empty
-
-  end switchConnector
-
-  /** Make `config` the active connection, with what a `use` statement wrote after its name */
-  private def connectTo(
+  override protected def connectTo(
       config: ConnectorConfig,
       catalogName: Option[String],
       schemaName: Option[String],
-      written: List[String] = Nil
-  )(using context: Context): Unit =
+      written: List[String]
+  )(using Context): Unit =
     val schema  = schemaName.getOrElse(config.connectionSchema)
     val catalog = catalogName
       .orElse(WvletEngineSession.defaultCatalogName(config))
@@ -345,10 +295,7 @@ class QueryExecutor(
     // failure leaves the previous engine fully active
     val newCatalog = ConnectorCatalogs.catalogOf(connectorOf(config), config, catalog, schema)
     activeEngine = config
-    context.global.defaultCatalog = newCatalog
-    context.global.useConnection(config, written.dropRight(1).headOption, written.lastOption)
-    // Raw SQL and names without a connector prefix now reach this connection
-    context.global.defaultConnectionName = Some(config.name)
+    useCatalog(config, newCatalog, written)
 
   end connectTo
 
@@ -883,12 +830,6 @@ class QueryExecutor(
       }
 
   override protected def activeConnectorName: String = activeEngine.name
-
-  override protected def profileConnectorNames: Seq[String] = defaultProfile.connectors.map(_.name)
-
-  override protected def isProfileConnector(name: String): Boolean = defaultProfile
-    .connectors
-    .exists(_.name == name)
 
   override protected def executeSave(save: Save)(using context: Context): QueryResult =
     trace(s"Executing save:\n${context.hideSecrets(save.pp)}")
@@ -1486,22 +1427,19 @@ class QueryExecutor(
           session
 
     def callConnectorTool(ct: CallTool, connectorName: String, toolName: String): List[String] =
-      val config = defaultProfile
-        .connectors
-        .find(_.name == connectorName)
-        .getOrElse(
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(
-              if WvletEngineSession.procedures.contains(toolName.toLowerCase) then
-                s"${toolName} is not supported by catalog ${connectorName}: only an L-Store " +
-                  "database imported on the wvlet engine has it"
-              else
-                s"Connector '${connectorName}' is not found in profile '${defaultProfile.name}'"
-              ,
-              ct.sourceLocation(using context)
-            )
-        )
+      val config = connectorConfig(connectorName).getOrElse(
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            if WvletEngineSession.procedures.contains(toolName.toLowerCase) then
+              s"${toolName} is not supported by catalog ${connectorName}: only an L-Store " +
+                "database imported on the wvlet engine has it"
+            else
+              s"Connector '${connectorName}' is not found in profile '${defaultProfile.name}'"
+            ,
+            ct.sourceLocation(using context)
+          )
+      )
       val target = connectorOf(config)
       if !target.tools.exists(_.name == toolName) then
         throw StatusCode
@@ -1662,10 +1600,6 @@ class QueryExecutor(
   def setRecompiler(
       f: (CompilationUnit, DBType, Context) => Option[(CompilationUnit, Context)]
   ): Unit = recompiler = Some(f)
-
-  private def connectorConfig(name: String): Option[ConnectorConfig] = defaultProfile
-    .connectors
-    .find(_.name == name)
 
   private def engineConfig: ConnectorConfig = inProcessEngines.head
 

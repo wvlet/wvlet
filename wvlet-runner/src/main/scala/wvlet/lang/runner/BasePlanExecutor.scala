@@ -13,6 +13,8 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.catalog.Catalog
+import wvlet.lang.catalog.Profile
 import wvlet.lang.access.AccessControl
 import wvlet.lang.access.Grant
 import wvlet.lang.api.LinePosition
@@ -52,7 +54,9 @@ import scala.util.control.NonFatal
   * to a clear not-supported error and are overridden by the JVM `QueryExecutor`. (The walk and
   * command handling moved verbatim from `QueryExecutor`.)
   */
-abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with AutoCloseable:
+abstract class BasePlanExecutor(val workEnv: WorkEnv, protected val defaultProfile: Profile)
+    extends LogSupport
+    with AutoCloseable:
 
   /** Run the compiled SQL of a query plan on the active engine and materialize the result. */
   protected def executeQuery(plan: LogicalPlan)(using Context): QueryResult
@@ -119,16 +123,72 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     withOpenedTables(plan)(executeQueryAllRows)
 
   /** Whether the active profile defines a connector named `name` */
-  protected def isProfileConnector(name: String): Boolean
+  protected def isProfileConnector(name: String): Boolean = connectorConfig(name).isDefined
+
+  protected def connectorConfig(name: String): Option[ConnectorConfig] = defaultProfile
+    .connectors
+    .find(_.name == name)
+
+  /** The settings of a connector that a query names */
+  protected def requiredConnectorConfig(name: String): ConnectorConfig = connectorConfig(name)
+    .getOrElse(
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Connector '${name}' is not defined in profile '${defaultProfile.name}' " +
+            s"(available: ${profileConnectorNames.mkString(", ")})"
+        )
+    )
 
   /** The name of the connector that statements run on now */
   protected def activeConnectorName: String
 
   /** The connector names of the active profile */
-  protected def profileConnectorNames: Seq[String]
+  protected def profileConnectorNames: Seq[String] = defaultProfile.connectors.map(_.name)
 
   /** Switch to the profile connector `parts.head`, then to its `[catalog.]schema` in the rest */
-  protected def switchConnector(parts: List[String])(using Context): QueryResult
+  private def switchConnector(parts: List[String])(using Context): QueryResult =
+    val config = requiredConnectorConfig(parts.head)
+    checkRunsQueries(config)
+    val (catalogName, schemaName) =
+      parts.tail match
+        case Nil =>
+          (config.catalog, config.schema)
+        case schema :: Nil =>
+          (config.catalog, Some(schema))
+        case catalog :: schema :: Nil =>
+          (Some(catalog), Some(schema))
+        case _ =>
+          throw StatusCode
+            .SYNTAX_ERROR
+            .newException(
+              s"Invalid connector reference: ${parts.mkString(".")}. " +
+                "Expected format: <connector>, <connector>.<schema>, or <connector>.<catalog>.<schema>"
+            )
+    connectTo(config, catalogName, schemaName, parts.tail)
+    workEnv.info(s"Switched to connector: ${config.name} (dialect: ${config.dbType})")
+    QueryResult.empty
+
+  /**
+    * Makes `config` the active connection, with what a `use` statement wrote after its name. A
+    * failure must leave the previous connection fully active
+    */
+  protected def connectTo(
+      config: ConnectorConfig,
+      catalogName: Option[String],
+      schemaName: Option[String],
+      written: List[String] = Nil
+  )(using Context): Unit
+
+  /** Sets what the compiler reads of the active connection, once it is open */
+  protected def useCatalog(config: ConnectorConfig, catalog: Catalog, written: List[String])(using
+      context: Context
+  ): Unit =
+    // The catalog also decides the dialect of the statements after this one
+    context.global.defaultCatalog = catalog
+    context.global.useConnection(config, written.dropRight(1).headOption, written.lastOption)
+    // Raw SQL and names without a connector prefix now reach this connection
+    context.global.defaultConnectionName = Some(config.name)
 
   /** Fails for a connector that runs no query: a catalog, whose tables the wvlet engine reads */
   protected def checkRunsQueries(c: ConnectorConfig): Unit =
