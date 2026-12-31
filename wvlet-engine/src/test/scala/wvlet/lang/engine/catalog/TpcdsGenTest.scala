@@ -476,15 +476,13 @@ class TpcdsGenTest extends UniTest:
   }
 
   test("should scan fact parts to the same rows as the whole scan") {
-    val s     = facts("web_returns")
-    val whole = values(s, s.schema.names*)
-    val parts =
-      s.scanSplits(ScanSpec()) match
-        case Some(sp) =>
-          sp.parts.flatMap(_()).flatMap(b => Iterator.range(0, b.size).map(b.row(_).toIndexedSeq))
-        case None =>
-          whole
-    parts shouldBe whole
+    val spec   = ScanSpec(columns = Some(Seq("sr_ticket_number", "sr_item_sk", "sr_return_amt")))
+    val s      = sources("store_returns")
+    val splits = s.scanSplits(spec).get.parts
+    splits.size > 1 shouldBe true
+    def rows(bs: Iterator[Batch]) =
+      bs.flatMap(b => Iterator.range(0, b.size).map(b.row(_).toIndexedSeq)).toSeq
+    rows(splits.iterator.flatMap(_())) shouldBe rows(s.scan(spec))
     val inv = facts("inventory")
     inv.scanSplits(ScanSpec()).get.rows shouldBe inv.partRanges("inv_date_sk").get.map(_.rows)
     // Estimates cover the inventory columns too

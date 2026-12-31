@@ -43,6 +43,27 @@ class SourceDescriptorTest extends UniTest:
     reopened(ParquetSource.ofFiles("t", "data/t", IndexedSeq("data/t/a.parquet")))
   }
 
+  test("should keep each reading flag of a Parquet source apart from the others") {
+    def flags(s: ParquetSource) = Seq(
+      s.folderFiles,
+      s.datasetFiles,
+      s.partitionRowFilters,
+      s.icebergRowGroups
+    )
+    Seq(
+      ParquetSource("t", "data/t", folderFiles = false),
+      ParquetSource("t", "data/t", datasetFiles = false),
+      ParquetSource("t", "data/t", partitionRowFilters = false),
+      ParquetSource("t", "data/t", icebergRowGroups = false)
+    ).zipWithIndex
+      .foreach { (s, off) =>
+        val expected = Seq.tabulate(4)(_ != off)
+        flags(s) shouldBe expected
+        flags(reopened(s).asInstanceOf[ParquetSource]) shouldBe expected
+        flags(s.reopened) shouldBe expected
+      }
+  }
+
   test("should open local text files and generated tables") {
     reopened(JsonSource("p", "spec/basic/person.json"))
     reopened(CsvSource("p", "spec/basic/people.csv"))

@@ -35,9 +35,12 @@ import wvlet.lang.model.plan.*
 import wvlet.uni.cloud.iceberg.Iceberg
 import wvlet.uni.cloud.parquet.ParquetException
 import wvlet.uni.cloud.parquet.ParquetFilter
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
+import java.nio.file.Path
 
 /**
   * Every kind of write to an Iceberg table against every kind of commit of another writer, which
@@ -46,6 +49,10 @@ import java.nio.file.Files
   * orders gives, or the write failed with COMMIT_CONFLICT and changed nothing
   */
 class IcebergSerialWritesTest extends UniTest:
+  private val base = Files.createDirectories(
+    Path.of(s"target/iceberg-serial-test/${System.nanoTime()}")
+  )
+
   private given Context = Context.testGlobalContext(".").getContextOf(CompilationUnit.empty)
 
   private val schema = Schema(IndexedSeq(Field("k", PType.Int64), Field("v", PType.Int64)))
@@ -324,7 +331,7 @@ class IcebergSerialWritesTest extends UniTest:
 
   // Files with keys 1 and 2, and with key 3. Partitioned by v, each row has its own file
   private def newTable(declared: Boolean, partitioned: Boolean): String =
-    val root    = Files.createTempDirectory("wvlet-iceberg-serial").toString
+    val root    = Files.createTempDirectory(base, "t").toString
     val w       = IcebergWarehouse(root)
     val columns = Seq(ColumnSpec("k", PType.Int64), ColumnSpec("v", PType.Int64))
     val spec    = TableWriter.TableSpec(columns, Seq(Seq("k")))
@@ -575,5 +582,7 @@ class IcebergSerialWritesTest extends UniTest:
     w.steps >= 5 shouldBe true
     contentOf(root)._2 shouldBe Seq("2,20", "3,30", "9,90")
   }
+
+  override protected def afterAll: Unit = FileSystem.deleteRecursively(IOPath.parse(base.toString))
 
 end IcebergSerialWritesTest
