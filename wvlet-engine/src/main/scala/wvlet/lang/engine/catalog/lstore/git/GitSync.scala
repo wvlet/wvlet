@@ -16,8 +16,10 @@ package wvlet.lang.engine.catalog.lstore.git
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.lstore.CatalogOp
 import wvlet.lang.engine.catalog.lstore.CatalogOp.AddFiles
 import wvlet.lang.engine.catalog.lstore.CatalogView
+import wvlet.lang.engine.catalog.lstore.LogCatalog
 import wvlet.lang.engine.catalog.lstore.LogChangesets
 import wvlet.lang.engine.catalog.lstore.LogChangesets.Changeset
 import wvlet.lang.engine.catalog.lstore.LogId
@@ -118,47 +120,37 @@ class GitSync(
               .branch}) have unrelated histories: " +
             "sync an empty workspace or an empty repository, or merge them with --allow-unrelated"
         )
-    // The version of main whose workspace is the one of `stop`, when that commit is an export
-    lazy val exported = stop.filter(isOurs).map(e => exportedVersion(e, wsId))
-    var result        = Result()
+    var result = Result()
     if chain.nonEmpty || hasImportBranch then
       if !hasImportBranch then
         // Unrelated histories start from the empty workspace, so the merge sees both sides added
-        val fork =
-          if unrelated then
-            Some(wsId.seq)
-          else
-            exported
+        val fork = Option.when(unrelated)(wsId.seq)
         main.catalog.createBranch(importBranch, fork)
       val imp = openImportBranch()
       // A round that stopped after its imports merges them first
-      if unmergedImports(imp) then
-        mergeImports() match
-          case Left(c) =>
-            return result.copy(conflicts = Some(c))
-          case Right(v) =>
-            result = result.copy(merged = v.toSeq)
+      mergeImports(imp) match
+        case Left(c) =>
+          return result.copy(conflicts = Some(c))
+        case Right(vs) =>
+          result = result.copy(merged = vs)
       if chain.nonEmpty then
-        exported.foreach { at =>
-          // The import branch takes the state that git has, so a merge that changes nothing on main
-          // since the export maps to the imported commit. With main's later changes, the content of
-          // an imported commit would undo them
-          imp.mergeBranch(LogBranches.Main, at = Some(at)) match
+        if stop.isDefined then
+          // The import branch takes main's state first, so a merge that changes nothing on main
+          // since the export maps to the imported commit
+          imp.mergeBranch(LogBranches.Main) match
             case c: StagedMerges.Outcome.Conflicts =>
               imp.abortMerge(Some(c.id))
               throw StatusCode
                 .UNEXPECTED_STATE
                 .newException(s"Branch ${importBranch} doesn't take main's changes cleanly")
             case _ =>
-        }
         val (imported, skipped) = importCommits(imp, stop.map(_.sha), tip.get, chain.reverse.toSeq)
         result = result.copy(imported = imported, skipped = skipped)
-        if imported.nonEmpty then
-          mergeImports() match
-            case Left(c) =>
-              return result.copy(conflicts = Some(c))
-            case Right(v) =>
-              result = result.copy(merged = result.merged ++ v.toSeq)
+        mergeImports(imp) match
+          case Left(c) =>
+            return result.copy(conflicts = Some(c))
+          case Right(vs) =>
+            result = result.copy(merged = result.merged ++ vs)
     end if
     exportChanges(wsId, tip) match
       case None =>
@@ -195,28 +187,9 @@ class GitSync(
     .changeset(e.message)
     .exists(t => t.databaseId == databaseId && t.branchId == mainId)
 
-  // The last version of main whose workspace `wsId` is as export `e` left it. The export's own
-  // version may have expired
-  private def exportedVersion(e: GitLogEntry, wsId: LogId): Long =
-    val c     = main.catalog
-    val head  = c.head
-    val since = GitTrailers.changeset(e.message).get.version
-    LogWorkspaces
-      .txChanges(c.at(since), wsId, LogChangesets.read(c, since, head))
-      .map(_.changeset.get.seq)
-      .minOption
-      .fold(head)(_ - 1)
-
   private def hasFiles(view: CatalogView, id: LogId): Boolean = view.entries(id).hasNext
 
   // ---- Import ----
-
-  // Whether the import branch has imports (changesets with a Git-Commit trailer) main hasn't merged
-  private def unmergedImports(imp: LogWarehouse): Boolean =
-    val merged = LogMerges
-      .clock(main.catalog, main.catalog.head)
-      .getOrElse(imp.catalog.branchId, 0L)
-    importsOf(imp).exists(_._1 > merged)
 
   // The import branch's imports of this workspace: (version, sha), in order
   private def importsOf(imp: LogWarehouse): Seq[(Long, GitSha)] =
@@ -228,14 +201,57 @@ class GitSync(
       .read(c, fork, head)
       .flatMap(cs => cs.message.flatMap(GitTrailers.gitCommit).filter(ours).map(cs.seq -> _))
 
-  private def mergeImports(): Either[StagedMerges.Outcome.Conflicts, Option[Long]] =
-    main.mergeBranch(importBranch, None, Some(s"Merge ${options.branch} of ${remote.url}")) match
-      case c: StagedMerges.Outcome.Conflicts =>
-        Left(c)
-      case StagedMerges.Outcome.Merged(v, _) =>
-        Right(Some(v))
-      case StagedMerges.Outcome.UpToDate =>
-        Right(None)
+  /**
+    * Merges the changesets of the import branch that main doesn't have: imports, and the states
+    * that `takeGitState` made for them, of which main keeps its own files. Returns the versions of
+    * main that brought imports
+    */
+  private def mergeImports(imp: LogWarehouse): Either[StagedMerges.Outcome.Conflicts, Seq[Long]] =
+    val c     = imp.catalog
+    val since = LogMerges
+      .clock(main.catalog, main.catalog.head)
+      .getOrElse(c.branchId, LogBranches.read(c.database, importBranch).fold(0L)(_.forkSeq))
+    val merged                            = Seq.newBuilder[Long]
+    var conflicts                         = Option.empty[StagedMerges.Outcome.Conflicts]
+    var waiting                           = false
+    def mergeUpTo(at: Option[Long]): Unit =
+      val message = s"Merge ${options.branch} of ${remote.url}"
+      main.mergeBranch(importBranch, None, Some(message), at) match
+        case c: StagedMerges.Outcome.Conflicts =>
+          conflicts = Some(c)
+        case StagedMerges.Outcome.Merged(v, _) =>
+          merged += v
+        case StagedMerges.Outcome.UpToDate =>
+      waiting = false
+    LogChangesets
+      .read(c, since, c.head)
+      .filter(cs => cs.merge.isEmpty && conflicts.isEmpty)
+      .foreach { cs =>
+        if cs.message.exists(_.startsWith(GitState)) then
+          if waiting then
+            mergeUpTo(Some(cs.seq - 1))
+          if conflicts.isEmpty then
+            main.mergeKeepingOurs(
+              importBranch,
+              cs.seq,
+              s"Keep the changes that ${options.branch} of ${remote.url} doesn't have yet"
+            )
+        else if cs.message.exists(GitTrailers.gitCommit(_).isDefined) ||
+          cs.operations
+            .exists {
+              case _: CatalogOp.PutFiles | _: CatalogOp.DeleteFiles =>
+                true
+              case _ =>
+                false
+            }
+        then
+          waiting = true
+      }
+    if waiting && conflicts.isEmpty then
+      mergeUpTo(None)
+    conflicts.toLeft(merged.result())
+
+  end mergeImports
 
   /**
     * Imports `commits` (oldest first, each above `after`) to the import branch, one changeset each,
@@ -258,15 +274,17 @@ class GitSync(
         bySha(c.originalOid.get) = c
       case _ =>
     }
+    def commitOf(e: GitLogEntry) = bySha.getOrElse(
+      e.sha,
+      throw StatusCode.UNEXPECTED_STATE.newException(s"git fast-export left out commit ${e.sha}")
+    )
+    after.foreach(takeGitState(imp, _, commits.map(commitOf)))
     var base     = imp.catalog.head
     var landed   = importedAt(imp, base)
     val imported = Seq.newBuilder[GitSha]
     val skipped  = Seq.newBuilder[String]
     commits.foreach { e =>
-      val c = bySha.getOrElse(
-        e.sha,
-        throw StatusCode.UNEXPECTED_STATE.newException(s"git fast-export left out commit ${e.sha}")
-      )
+      val c    = commitOf(e)
       var done = landed(e.sha)
       var n    = 0
       while !done do
@@ -314,6 +332,82 @@ class GitSync(
     (imported.result(), skipped.result())
 
   end importCommits
+
+  /**
+    * Gives the paths that `commits` touch the content they have in `parent`, the commit below them,
+    * on the import branch. It has main's changes, also those that git doesn't have yet, and an
+    * imported commit holds whole files, so it would undo them. Main then merges that state keeping
+    * its own files, which makes it the base for the merge of the imports
+    */
+  private def takeGitState(
+      imp: LogWarehouse,
+      parent: GitSha,
+      commits: Seq[GitStreamCommand.Commit]
+  ): Unit =
+    val shas       = commits.flatMap(_.originalOid).toSet
+    val touches    = touchedBy(commits.flatMap(_.changes))
+    lazy val inGit = remote.files(parent).filter((p, _) => touches(p))
+    var done       = false
+    var n          = 0
+    while !done do
+      val view = imp.catalog.latest
+      if importedAt(imp, view.seq).exists(shas) then
+        // Another importer is past this step
+        done = true
+      else
+        val id = imp.workspaceIdAt(workspace, view.seq).get
+        def isSame(p: String, mode: GitMode, sha: GitSha): Boolean = view
+          .entry(id, p)
+          .exists(e => modeOf(e) == mode && GitObjects.blobSha(imp.readEntry(e)) == sha)
+        val puts = inGit
+          .toSeq
+          .sortBy(_._1)
+          .collect {
+            case (p, (mode @ (GitMode.File | GitMode.Executable), sha)) if !isSame(p, mode, sha) =>
+              GitFileChange.Modify(mode, GitDataRef.Object(sha), p)
+          }
+        val deletes =
+          view
+            .entries(id)
+            .map(_._1)
+            .filter(p => touches(p) && !inGit.contains(p))
+            .map(GitFileChange.Delete(_))
+            .toSeq
+        val state = commits
+          .head
+          .copy(from = Some(GitCommitRef.Object(parent)), changes = deletes ++ puts)
+        val (changed, gone, _) = changesOf(imp, state, Map.empty)
+        if changed.isEmpty && gone.isEmpty then
+          done = true
+        else
+          try
+            imp.importChangeset(
+              workspace,
+              syncKey,
+              changed,
+              gone,
+              s"${GitState}${parent.abbreviated(10)} of ${remote.url}",
+              "wvlet",
+              schema,
+              Nil,
+              view.seq,
+              pathsSince = Some(view.seq)
+            )
+            done = true
+          catch
+            case x: WvletLangException if x.statusCode == StatusCode.COMMIT_CONFLICT && n < 3 =>
+              n += 1
+      end if
+    end while
+    mergeImports(imp)
+      .left
+      .foreach(c =>
+        throw StatusCode
+          .MERGE_CONFLICT
+          .newException(s"Merge ${c.id} of branch ${importBranch} has conflicts: settle them first")
+      )
+
+  end takeGitState
 
   private def changesOf(
       imp: LogWarehouse,
@@ -381,12 +475,14 @@ class GitSync(
                 cursor = cs
               }
     }
-    val imp                                      = Option.when(hasImportBranch)(openImportBranch())
-    val impId                                    = imp.map(_.catalog.branchId)
-    lazy val importsByVersion                    = imp.map(importsOf).getOrElse(Nil)
-    def importedAtSeq(seq: Long): Option[GitSha] = importsByVersion
+    val imp                   = Option.when(hasImportBranch)(openImportBranch())
+    val impId                 = imp.map(_.catalog.branchId)
+    lazy val importsByVersion = imp.map(importsOf).getOrElse(Nil)
+    // The last import that a merge at `at` of the import branch's version `seq` brought to main
+    def importedBy(at: Long, seq: Long): Option[GitSha] = importsByVersion
       .takeWhile(_._1 <= seq)
       .lastOption
+      .filter(_._1 > mergedBefore(c, at, impId.get))
       .map(_._2)
     val start      = (cursor._1 - 1).max(0L)
     val all        = LogChangesets.read(c, start, head)
@@ -464,7 +560,7 @@ class GitSync(
       val x       = cs
         .merge
         .filter(m => impId.contains(m.branch))
-        .flatMap(m => importedAtSeq(m.seq).map(m -> _))
+        .flatMap(m => importedBy(cs.seq, m.seq).map(m -> _))
       x match
         case Some((m, sha)) if !from.contains(GitCommitRef.Object(sha)) =>
           if emitted.isEmpty && pending.isEmpty && sameState(c.at(cs.seq), wsId, imp.get, m.seq)
@@ -614,6 +710,9 @@ object GitSync:
   val Export = "export"
   val Merge  = "merge"
 
+  // The start of the message of a changeset that gives files the content of a git commit
+  private val GitState = "Take the files that commits change from "
+
   private val ExportRef = "refs/wvlet/export"
 
   /**
@@ -668,6 +767,35 @@ object GitSync:
     else
       val h = Sha1().update(branch.getBytes(StandardCharsets.UTF_8)).hexDigest().take(7)
       s"github_${escaped}_${h}"
+
+  /**
+    * The version of branch `branchId` that `main` had merged before its version `seq`, 0 for none
+    */
+  def mergedBefore(main: LogCatalog, seq: Long, branchId: String): Long = LogMerges
+    .clock(main, seq - 1)
+    .getOrElse(branchId, 0L)
+
+  // Whether a path is one that `changes` write or delete, is under it, or is a folder of it
+  private def touchedBy(changes: Seq[GitFileChange]): String => Boolean =
+    def foldersOf(p: String): Seq[String] = p.split('/').toSeq.inits.map(_.mkString("/")).toSeq.tail
+    val paths                             =
+      changes
+        .flatMap {
+          case GitFileChange.Modify(_, _, p) =>
+            Seq(p)
+          case GitFileChange.Delete(p) =>
+            Seq(p)
+          case GitFileChange.Rename(from, to) =>
+            Seq(from, to)
+          case GitFileChange.Copy(from, to) =>
+            Seq(from, to)
+          case GitFileChange.DeleteAll =>
+            // The folder of everything
+            Seq("")
+        }
+        .toSet
+    val folders = paths.flatMap(foldersOf) - ""
+    p => paths(p) || folders(p) || foldersOf(p).exists(paths)
 
   /** The rows of sync table `syncKey` at version `seq` of `w`'s branch, none without the table */
   def readRows(w: LogWarehouse, syncKey: String, seq: Long): Seq[Row] =

@@ -306,6 +306,36 @@ class GitSyncTest extends UniTest:
     a.show("a.md") shouldBe numbered(1 -> "human").trim
   }
 
+  test("should merge both sides of two workspaces that follow branches of the same name") {
+    val (a, db) = bothEdit("workspace-1", 1 -> "one", 9 -> "nine")
+    // Workspace src2 of the same database, synced with another repository
+    val b = Repo("workspace-2")
+    b.write("b.md", numbered())
+    b.push(b.commit("Start"))
+    db.on("main").createWorkspace("src2", Map.empty, ifNotExists = false)
+    def sync2() = GitSync(db.on("main"), "src2", b.remote).round()
+    def text2() =
+      val w = db.on("main")
+      text(w.readFile("src2", "b.md", w.catalog.head)._2)
+    sync2().conflicts shouldBe None
+    db.on("main")
+      .putFiles(
+        "src2",
+        Seq(Upload("b.md", numbered(2 -> "zwei").getBytes(StandardCharsets.UTF_8))),
+        Some("edit")
+      )
+    b.write("b.md", numbered(8 -> "eight"))
+    b.push(b.commit("Human edit of b"))
+    sync2().conflicts shouldBe None
+    db.sync(a).conflicts shouldBe None
+    text2() shouldBe numbered(2 -> "zwei", 8 -> "eight")
+    db.files() shouldBe Map("a.md" -> numbered(1 -> "uno", 9 -> "nine"))
+    a.show("a.md") shouldBe numbered(1 -> "uno", 9 -> "nine").trim
+    b.show("b.md") shouldBe text2().trim
+    sync2().exported shouldBe Nil
+    db.sync(a).exported shouldBe Nil
+  }
+
   test("should converge when both sides change, without duplicates or loops") {
     val a = Repo("two-way")
     a.write("a.md", "one\n")
@@ -370,6 +400,7 @@ class GitSyncTest extends UniTest:
         def firstParents(tip: GitSha): Iterator[GitLogEntry] = r.firstParents(tip)
         def fetch(after: Option[GitSha], tip: GitSha)        = r.fetch(after, tip)
         def readBlob(sha: GitSha): Array[Byte]               = r.readBlob(sha)
+        def files(sha: GitSha)                               = r.files(sha)
         def push(b: String, c: Seq[GitStreamCommand], m: Int, e: Option[GitSha]): GitPushResult =
           r.push(b, c, m, e)
           throw IllegalStateException("crashed after the push")
@@ -548,6 +579,7 @@ class GitSyncTest extends UniTest:
         def firstParents(tip: GitSha): Iterator[GitLogEntry] = r.firstParents(tip)
         def fetch(after: Option[GitSha], tip: GitSha)        = r.fetch(after, tip)
         def readBlob(sha: GitSha): Array[Byte]               = r.readBlob(sha)
+        def files(sha: GitSha)                               = r.files(sha)
         def push(b: String, c: Seq[GitStreamCommand], m: Int, e: Option[GitSha]): GitPushResult = r
           .push(b, c, m, e)
 

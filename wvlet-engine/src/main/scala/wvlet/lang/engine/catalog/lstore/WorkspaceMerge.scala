@@ -923,6 +923,23 @@ object WorkspaceMerge:
       Option.unless(isMerged(source, head))(plan(source, head, resolutions))
     )
 
+  /**
+    * Records in `target` that it has `source`, and keeps all of its own files (git's `-s ours`), so
+    * that `source` is the base of the next merge of that branch
+    */
+  def runKeepingOurs(
+      source: Side,
+      target: LogCatalog,
+      mergeId: String,
+      message: String,
+      author: String
+  ): Result =
+    runPlan(s"the merge of ${source.label}", target, mergeId, message, author)(head =>
+      Option.unless(isMerged(source, head))(
+        plan(source, head).copy(conflicts = Nil, relations = Nil, paths = Nil, reused = Nil)
+      )
+    )
+
   /** Pick `p` on the head of `target` as transaction `mergeId`, as [[run]] does a merge */
   def runPick(
       p: Pick,

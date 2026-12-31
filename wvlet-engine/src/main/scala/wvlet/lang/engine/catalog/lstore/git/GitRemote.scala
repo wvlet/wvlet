@@ -45,6 +45,9 @@ trait GitRemote:
     */
   def fetch(after: Option[GitSha], tip: GitSha): Seq[GitStreamCommand]
 
+  /** The mode and object of each file of commit `sha`, by path; a submodule counts as a file */
+  def files(sha: GitSha): Map[String, (GitMode, GitSha)]
+
   /** The bytes of blob `sha`, for a change that names an object instead of a mark */
   def readBlob(sha: GitSha): Array[Byte]
 
