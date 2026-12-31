@@ -5367,7 +5367,13 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case s: StructValue
           if dbType == DBType.Trino &&
             !s.fields.forall(f => SqlGenerator.isNamedExactly(f.value.dataType)) =>
-        expr(structOf(s.fields.map(f => f.name -> f.value)))
+        // Quotes keep the case of a name. The cast below has none, so Trino reads it in lower case
+        def nameOf(f: StructField): String =
+          if NameExpr.isPlainName(f.name) then
+            f.name.toLowerCase
+          else
+            f.name
+        expr(structOf(s.fields.map(f => nameOf(f) -> f.value)))
       case s: StructValue if dbType.supportRowExpr =>
         // For Trino
         val fields = s

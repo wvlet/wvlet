@@ -15,3 +15,8 @@ select
   r.nested.n as n,
   r.nested.d::string as d
 test _.rows should be [['1.55', '2.4025', '2026-01-02 03:04:05.123456', 2, 3, '1.55']]
+;
+-- Structs with the same fields have one type, whatever the types of their values
+select [{userId: 1, v: 1.5}, {userId: 2, v: 3}] as arr
+select arr[1].userId as id, arr[1].v::string as v
+test _.rows should be [[1, '1.5']]

@@ -218,7 +218,7 @@ select {k1:1, k2:'v1'} as obj
 select obj.k1, obj.k2
 ```
 
-On Trino, a struct with a decimal, timestamp, list, or struct in a field needs Trino 479 or later.
+On Trino, structs need version 479 or later, unless all their fields are booleans, integers, floating-point numbers, strings, dates, or JSON.
 
 To turn an array into rows, use [Unnest](./unnest.md).
 
