@@ -81,12 +81,7 @@ object RemoteFragmentSource:
     val strings = stringColumns(schemaFields)
     source match
       case db: DBConnector =>
-        val table =
-          if db.dbType.supportCatalogNames then
-            qualifiedName
-          else
-            qualifiedName.takeRight(2)
-        val sql = s"select * from ${table.map(db.dbType.identifierQuote(_)).mkString(".")}"
+        val sql = SourceTableStaging.selectAll(db, qualifiedName)
         db.sqlConnector match
           case Some(sc) =>
             TrinoFragmentSource(name, db.name, sql, sc, declared, stringColumns = strings)

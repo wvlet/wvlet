@@ -37,6 +37,16 @@ import java.nio.file.Files
   */
 object SourceTableStaging extends LogSupport:
 
+  /** The query for all rows of a table */
+  private[connector] def selectAll(db: DBConnector, qualifiedName: List[String]): String =
+    val parts =
+      if db.dbType.supportCatalogNames then
+        qualifiedName
+      else
+        qualifiedName.takeRight(2)
+    // Quote each identifier part: source engines have their own casing/keyword rules
+    s"select * from ${parts.map(db.dbType.identifierQuote(_)).mkString(".")}"
+
   /**
     * Stream every row of a connector's table as JSON object strings through `body`, without
     * materializing the table. The iterator is only valid inside `body`
@@ -46,9 +56,7 @@ object SourceTableStaging extends LogSupport:
   ): U =
     source match
       case db: DBConnector =>
-        // Quote each identifier part: source engines have their own casing/keyword rules
-        val qualified = qualifiedName.map(db.dbType.identifierQuote(_)).mkString(".")
-        db.streamJsonRows(s"select * from ${qualified}")(body)
+        db.streamJsonRows(selectAll(db, qualifiedName))(body)
       case other =>
         val rows = other
           .catalog

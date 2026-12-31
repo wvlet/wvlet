@@ -2138,10 +2138,9 @@ class FlowExecutor(
       engine: FederatedStageEngine,
       engineName: String
   ): Unit =
-    val qualifiedName = table.name.catalog.toList ++ table.name.schema.toList :+ table.name.name
-    val rowCount      = engine.stageForeignTable(
+    val rowCount = engine.stageForeignTable(
       source,
-      qualifiedName,
+      table.name.qName,
       stagingTable,
       table.schema.fields,
       engineName

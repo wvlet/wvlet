@@ -141,6 +141,24 @@ class ConnectorNamespaceTest extends UniTest:
     run("from second.extra.main.remote_events").toTSV shouldContain "7"
   }
 
+  test("should save the rows of the tables that a statement names, not of others with their name") {
+    val db = provider.getDBConnector(second)
+    db.execute("create schema a")
+    db.execute("create schema b")
+    db.execute("create table a.orders as select 1 as id, 'a' as src")
+    db.execute("create table b.orders as select 1 as id, 'b' as src")
+    db.execute("create table main.orders as select 1 as id, 'main' as src")
+    run("use first") shouldBe QueryResult.empty
+    run("from second.extra.main.remote_events save to copied_events")
+    run("from copied_events").toTSV shouldContain "7"
+
+    run("""from second.a.orders as x
+        |join second.b.orders as y on x.id = y.id
+        |select x.src as x_src, y.src as y_src
+        |save to copied_orders""".stripMargin)
+    run("from copied_orders").toTSV shouldContain "a\tb"
+  }
+
   test("should join tables of two connectors on the wvlet engine") {
     run("use first") shouldBe QueryResult.empty
     provider
