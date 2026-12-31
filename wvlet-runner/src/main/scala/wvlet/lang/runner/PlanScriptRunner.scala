@@ -173,7 +173,7 @@ class PlanScriptRunner(
     queryResult.getError match
       case None =>
         val str      = queryResult.toPrettyBox(maxColWidth = resultMaxColWidth)
-        val maxWidth = str.split("\n").map(_.length).maxOption.getOrElse(0)
+        val maxWidth = QueryResultFormat.widthOf(str)
         // Page a result wider than the terminal, or cut it to the terminal width
         if !(interactive && maxWidth > terminalWidth && pager(str)) then
           val output = queryResult.toPrettyBox(

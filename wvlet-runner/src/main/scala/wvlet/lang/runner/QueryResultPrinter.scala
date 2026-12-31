@@ -41,6 +41,9 @@ object QueryResultFormat:
   def wcWidth(ch: Char): Int  = TextWidth.wcwidth(ch)
   def wcWidth(s: String): Int = stripAnsiCodes(s).map(wcWidth).sum
 
+  /** The terminal columns that the widest line takes */
+  def widthOf(lines: String): Int = lines.linesIterator.map(wcWidth).maxOption.getOrElse(0)
+
   def trimToWidth(s: String, colSize: Int): String =
     val wclen = wcWidth(s)
 
@@ -328,7 +331,7 @@ class PrettyBoxFormat(maxWidth: Option[Int], maxColWidth: Int)
     val formattedRows = rows
       .result()
       .map { row =>
-        trimToWidth(row, maxWidth.getOrElse(row.size))
+        maxWidth.fold(row)(trimToWidth(row, _))
       }
     formattedRows.mkString("\n")
 
