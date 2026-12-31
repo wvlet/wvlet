@@ -13,12 +13,21 @@ on:
       - 'pnpm-lock.yaml'
       - '.github/workflows/cli-node.yml'
   push:
+    # What the package bundles. A pull request is tested only for its own files
     branches:
       - main
     paths:
       - 'sdks/cli-node/**'
       - 'wvlet-cli-core/**'
-      - 'wvlet-lang/.js/**'
+      - 'wvlet-api/**'
+      - 'wvlet-client/**'
+      - 'wvlet-engine/**'
+      - 'wvlet-lang/**'
+      - 'wvlet-lstore/**'
+      - 'wvlet-runner/**'
+      - 'wvlet-stdlib/**'
+      - 'project/**'
+      - 'SCALA_VERSION'
       - 'build.sbt'
       - 'pnpm-lock.yaml'
       - '.github/workflows/cli-node.yml'

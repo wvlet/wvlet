@@ -5,63 +5,14 @@ on:
     paths:
       - '.github/workflows/formal.yml'
       - 'formal/**'
-      - 'wvlet-runner/src/main/scala/wvlet/lang/runner/activity/**'
-      - 'wvlet-runner/.jvm/src/main/scala/wvlet/lang/runner/activity/**'
-      - 'wvlet-runner/.jvm/src/test/resources/wvlet/lang/runner/activity/**'
-      - 'wvlet-runner/.jvm/src/test/resources/wvlet/lang/runner/federation/**'
-      - 'wvlet-lang/src/main/scala/wvlet/lang/compiler/typer/TypeInference.scala'
-      - 'wvlet-lang/src/main/scala/wvlet/lang/compiler/typer/TyperRules.scala'
-      - 'wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/typer/**'
-      - 'wvlet-lang/src/main/scala/wvlet/lang/compiler/pipeline/ModelOrder.scala'
-      - 'wvlet-lang/src/main/scala/wvlet/lang/compiler/pipeline/ModelBuild.scala'
-      - 'wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/pipeline/**'
-      - 'wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala'
-      - 'wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/codegen/sql-fold-traces.json'
-      - 'wvlet-lang/src/main/scala/wvlet/lang/compiler/transform/RewriteExpr.scala'
-      - 'wvlet-lang/src/main/scala/wvlet/lang/compiler/transform/TrinoRewritePivot.scala'
-      - 'wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/transform/**'
-      - 'wvlet-lang/src/main/scala/wvlet/lang/compiler/Scope.scala'
-      - 'wvlet-lang/src/main/scala/wvlet/lang/compiler/Context.scala'
-      - 'wvlet-lang/src/main/scala/wvlet/lang/compiler/GlobalSymbolIndex.scala'
-      - 'wvlet-lang/src/main/scala/wvlet/lang/compiler/typer/TyperRules.scala'
-      - 'wvlet-lang/src/main/scala/wvlet/lang/compiler/analyzer/RelationRefResolver.scala'
-      - 'wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/lookup/**'
-      - 'wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/PushDownFilters.scala'
-      - 'wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/RuntimeBinder.scala'
-      - 'wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/Normalize.scala'
-      - 'wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/ReduceSemiJoins.scala'
-      - 'wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/SelfJoinAggregate.scala'
-      - 'wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/AggregateWindows.scala'
-      - 'wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala'
-      - 'wvlet-engine/src/main/scala/wvlet/lang/engine/plan/Planner.scala'
-      - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/runtime/**'
-      - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/join-key-filter-traces.json'
-      - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/catalog/log-catalog-traces.json'
-      - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/distributed/**'
-      - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/incremental/**'
-      - 'wvlet-oltp/.jvm/src/test/resources/wvlet/lang/oltp/**'
-      - 'wvlet-server/src/main/scala/wvlet/lang/server/job/**'
-      - 'wvlet-server/src/test/resources/wvlet/lang/server/job/**'
+      - 'wvlet-*/**/*-traces.json'
   push:
     branches:
       - main
     paths:
       - '.github/workflows/formal.yml'
       - 'formal/**'
-      - 'wvlet-runner/.jvm/src/test/resources/wvlet/lang/runner/activity/**'
-      - 'wvlet-runner/.jvm/src/test/resources/wvlet/lang/runner/federation/**'
-      - 'wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/typer/**'
-      - 'wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/pipeline/**'
-      - 'wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/codegen/sql-fold-traces.json'
-      - 'wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/transform/**'
-      - 'wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/lookup/**'
-      - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/runtime/**'
-      - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/join-key-filter-traces.json'
-      - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/catalog/log-catalog-traces.json'
-      - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/distributed/**'
-      - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/incremental/**'
-      - 'wvlet-oltp/.jvm/src/test/resources/wvlet/lang/oltp/**'
-      - 'wvlet-server/src/test/resources/wvlet/lang/server/job/**'
+      - 'wvlet-*/**/*-traces.json'
   workflow_dispatch:
 
 permissions:
@@ -95,123 +46,15 @@ jobs:
       # --wfail turns every warning, including "declaration uses 'sorry'", into an error
       - name: Check proofs
         run: lake build --wfail
-      - name: Check activity conformance fixture freshness
+      # quint-traces writes no fixture: see formal/quint/check.sh
+      - name: Check that the conformance fixtures are fresh
         run: |
-          lake exe activity-traces
-          git diff --exit-code -- ../wvlet-runner/.jvm/src/test/resources/wvlet/lang/runner/activity/ \
-            || (echo "::error::The activity conformance fixture is stale. Run 'cd formal && lake exe activity-traces' and commit the result." && exit 1)
-      - name: Check typer conformance fixture freshness
-        run: |
-          lake exe typer-traces
-          git diff --exit-code -- ../wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/typer/ \
-            || (echo "::error::The typer conformance fixture is stale. Run 'cd formal && lake exe typer-traces' and commit the result." && exit 1)
-      - name: Check operator typing conformance fixture freshness
-        run: |
-          lake exe operator-traces
-          git diff --exit-code -- ../wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/typer/operator-traces.json \
-            || (echo "::error::The operator typing conformance fixture is stale. Run 'cd formal && lake exe operator-traces' and commit the result." && exit 1)
-      - name: Check model build conformance fixture freshness
-        run: |
-          lake exe model-build-traces
-          git diff --exit-code -- ../wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/pipeline/ \
-            || (echo "::error::The model build conformance fixture is stale. Run 'cd formal && lake exe model-build-traces' and commit the result." && exit 1)
-      - name: Check SQL block folding conformance fixture freshness
-        run: |
-          lake exe sql-fold-traces
-          git diff --exit-code -- ../wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/codegen/sql-fold-traces.json \
-            || (echo "::error::The SQL block folding conformance fixture is stale. Run 'cd formal && lake exe sql-fold-traces' and commit the result." && exit 1)
-      - name: Check expression rewrite conformance fixture freshness
-        run: |
-          lake exe rewrite-expr-traces
-          git diff --exit-code -- ../wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/transform/rewrite-expr-traces.json \
-            || (echo "::error::The expression rewrite conformance fixture is stale. Run 'cd formal && lake exe rewrite-expr-traces' and commit the result." && exit 1)
-      - name: Check pivot conformance fixture freshness
-        run: |
-          lake exe pivot-traces
-          git diff --exit-code -- ../wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/transform/pivot-traces.json \
-            || (echo "::error::The pivot conformance fixture is stale. Run 'cd formal && lake exe pivot-traces' and commit the result." && exit 1)
-      - name: Check name lookup conformance fixture freshness
-        run: |
-          lake exe name-lookup-traces
-          git diff --exit-code -- ../wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/lookup/ \
-            || (echo "::error::The name lookup conformance fixture is stale. Run 'cd formal && lake exe name-lookup-traces' and commit the result." && exit 1)
-      - name: Check filter pushdown conformance fixture freshness
-        run: |
-          lake exe pushdown-filter-traces
-          git diff --exit-code -- ../wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/runtime/ \
-            || (echo "::error::The filter pushdown conformance fixture is stale. Run 'cd formal && lake exe pushdown-filter-traces' and commit the result." && exit 1)
-      - name: Check NOT IN conformance fixture freshness
-        run: |
-          lake exe not-in-traces
-          git diff --exit-code -- ../wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/runtime/not-in-traces.json \
-            || (echo "::error::The NOT IN conformance fixture is stale. Run 'cd formal && lake exe not-in-traces' and commit the result." && exit 1)
-      - name: Check join-key filter conformance fixture freshness
-        run: |
-          lake exe join-key-filter-traces
-          git diff --exit-code -- ../wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/join-key-filter-traces.json \
-            || (echo "::error::The join-key filter conformance fixture is stale. Run 'cd formal && lake exe join-key-filter-traces' and commit the result." && exit 1)
-      - name: Check FactorOr conformance fixture freshness
-        run: |
-          lake exe factor-or-traces
-          git diff --exit-code -- ../wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/runtime/factor-or-traces.json \
-            || (echo "::error::The FactorOr conformance fixture is stale. Run 'cd formal && lake exe factor-or-traces' and commit the result." && exit 1)
-      - name: Check decorrelation conformance fixture freshness
-        run: |
-          lake exe decorrelate-traces
-          git diff --exit-code -- ../wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/runtime/decorrelate-traces.json \
-            || (echo "::error::The decorrelation conformance fixture is stale. Run 'cd formal && lake exe decorrelate-traces' and commit the result." && exit 1)
-      - name: Check scalar subquery conformance fixture freshness
-        run: |
-          lake exe scalar-subquery-traces
-          git diff --exit-code -- ../wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/runtime/scalar-subquery-traces.json \
-            || (echo "::error::The scalar subquery conformance fixture is stale. Run 'cd formal && lake exe scalar-subquery-traces' and commit the result." && exit 1)
-      - name: Check semi-join reduction conformance fixture freshness
-        run: |
-          lake exe semi-reduce-traces
-          git diff --exit-code -- ../wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/runtime/semi-reduce-traces.json \
-            || (echo "::error::The semi-join reduction conformance fixture is stale. Run 'cd formal && lake exe semi-reduce-traces' and commit the result." && exit 1)
-      - name: Check self-join aggregation conformance fixture freshness
-        run: |
-          lake exe self-join-aggregate-traces
-          git diff --exit-code -- ../wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/runtime/self-join-aggregate-traces.json \
-            || (echo "::error::The self-join aggregation conformance fixture is stale. Run 'cd formal && lake exe self-join-aggregate-traces' and commit the result." && exit 1)
-      - name: Check aggregate windows conformance fixture freshness
-        run: |
-          lake exe aggregate-windows-traces
-          git diff --exit-code -- ../wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/runtime/aggregate-windows-traces.json \
-            || (echo "::error::The aggregate windows conformance fixture is stale. Run 'cd formal && lake exe aggregate-windows-traces' and commit the result." && exit 1)
-      - name: Check L-Store catalog conformance fixture freshness
-        run: |
-          lake exe log-catalog-traces
-          git diff --exit-code -- ../wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/catalog/log-catalog-traces.json \
-            || (echo "::error::The L-Store catalog conformance fixture is stale. Run 'cd formal && lake exe log-catalog-traces' and commit the result." && exit 1)
-      - name: Check federated pushdown conformance fixture freshness
-        run: |
-          lake exe federation-pushdown-traces
-          git diff --exit-code -- ../wvlet-runner/.jvm/src/test/resources/wvlet/lang/runner/federation/ \
-            || (echo "::error::The federated pushdown conformance fixture is stale. Run 'cd formal && lake exe federation-pushdown-traces' and commit the result." && exit 1)
-      - name: Check exchange protocol conformance fixture freshness
-        run: |
-          lake exe exchange-traces
-          git diff --exit-code -- ../wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/distributed/ \
-            || (echo "::error::The exchange protocol conformance fixture is stale. Run 'cd formal && lake exe exchange-traces' and commit the result." && exit 1)
-      - name: Check incremental model conformance fixture freshness
-        run: |
-          lake exe incremental-traces
-          git diff --exit-code -- ../wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/incremental/ \
-            || (echo "::error::The incremental model conformance fixture is stale. Run 'cd formal && lake exe incremental-traces' and commit the result." && exit 1)
-      - name: Check OLTP conformance fixture freshness
-        run: |
-          lake exe oltp-traces
-          git diff --exit-code -- ../wvlet-oltp/.jvm/src/test/resources/wvlet/lang/oltp/ \
-            || (echo "::error::The OLTP conformance fixture is stale. Run 'cd formal && lake exe oltp-traces' and commit the result." && exit 1)
-      - name: Check job queue conformance fixture freshness
-        run: |
-          lake exe job-queue-traces
-          git diff --exit-code -- ../wvlet-server/src/test/resources/wvlet/lang/server/job/ \
-            || (echo "::error::The job queue conformance fixture is stale. Run 'cd formal && lake exe job-queue-traces' and commit the result." && exit 1)
-      - name: Check flow run ownership conformance fixture freshness
-        run: |
-          lake exe flow-run-traces
-          git diff --exit-code -- ../wvlet-runner/.jvm/src/test/resources/wvlet/lang/runner/flow-run-traces.json \
-            || (echo "::error::The flow run ownership conformance fixture is stale. Run 'cd formal && lake exe flow-run-traces' and commit the result." && exit 1)
+          for exporter in $(grep -oE '^name = "[a-z0-9-]+-traces"' lakefile.toml | cut -d '"' -f 2 | grep -v '^quint-traces$'); do
+            lake exe "$exporter"
+          done
+          stale=$(git status --porcelain -- ':(top,glob)wvlet-*/**/*-traces.json')
+          if [ -n "$stale" ]; then
+            echo "$stale"
+            echo "::error::These conformance fixtures are stale or not committed. Run 'cd formal && lake exe <name>-traces' and commit the result."
+            exit 1
+          fi
