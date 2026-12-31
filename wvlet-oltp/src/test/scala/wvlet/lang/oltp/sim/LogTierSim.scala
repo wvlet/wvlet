@@ -672,6 +672,7 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
 
   /** The number of acknowledged prefixes, crashes, and epochs, for the run summary */
   def summary: String =
-    s"epochs ${epochs}, acks ${acks.size}, acked length ${ackedLength}, crashes in calls ${crashes}, disks lost ${wipes}, admitted ${admissions}"
+    s"epochs ${epochs}, acks ${acks
+        .size}, acked length ${ackedLength}, crashes in calls ${crashes}, disks lost ${wipes}, admitted ${admissions}"
 
 end LogTierSim
