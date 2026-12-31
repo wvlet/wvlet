@@ -20,10 +20,10 @@ describe('WvletCompiler', () => {
 
   it('should support different targets', () => {
     const compiler = new WvletCompiler({ target: 'trino' });
-    const sql = compiler.compile('from users select name');
-    
-    expect(sql).toContain('select name');
-    expect(sql).toContain('from users');
+    const query = 'select [1, 2] as a';
+
+    expect(compiler.compile(query)).toContain('ARRAY[1, 2]');
+    expect(compiler.compile(query, { target: 'duckdb' })).not.toContain('ARRAY');
   });
 
   it('should handle compilation errors', () => {

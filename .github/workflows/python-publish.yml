@@ -115,6 +115,8 @@ jobs:
       - name: Install the wheel pip picks for this platform
         run: |
           pip install pytest
+          # For the tests of Arrow results. PyArrow has no wheel for Windows on ARM
+          if [ "${{ matrix.os }}" != windows-11-arm ]; then pip install --only-binary :all: pyarrow; fi
           pip install --only-binary :all: --no-index --find-links dist wvlet
       - name: Test the installed wheel
         # Outside the source tree, so that tests import the installed package
