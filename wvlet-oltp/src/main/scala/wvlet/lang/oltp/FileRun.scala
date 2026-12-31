@@ -122,7 +122,12 @@ class RunFile private (
 
   override protected def fetch(offset: Long, length: Int): Array[Byte] =
     if current == null then
-      shared.get.read(offset, length)
+      try
+        shared.get.read(offset, length)
+      catch
+        // Once the folder has the file, the store may merge it and delete the object
+        case NonFatal(_) if isInFolder =>
+          fetchFromFolder(offset, length)
     else
       fetchFromFolder(offset, length)
 

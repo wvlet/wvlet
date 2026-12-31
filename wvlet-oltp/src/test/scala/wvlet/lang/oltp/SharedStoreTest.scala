@@ -447,6 +447,59 @@ class SharedStoreTest extends UniTest:
     }
   }
 
+  test("should read a run from the folder when its object is deleted before the request arrives") {
+    withCluster { c =>
+      val eager = small.withCheckpointRetention(
+        CheckpointRetention(keepCheckpoints = 1, leaseMillis = 1, graceMillis = 0)
+      )
+      val a = c.open("a", eager)
+      (0 until 50).foreach(commit(a, _))
+      eventually("the last checkpoint")(c.checkpoint == a.stats.lsm.flushedVersion)
+      val expected = rows(a)
+      a.close()
+
+      val held    = java.util.concurrent.atomic.AtomicReference[ObjectUri]()
+      val reading = CountDownLatch(1)
+      val deleted = CountDownLatch(1)
+      c.objects.beforeRequest =
+        (name, uri) =>
+          if name == "getRange" && uri.key.contains("runs/") then
+            Thread.currentThread.getName match
+              case "oltp-compact" =>
+                // Copies nothing before the scan's request
+                reading.await(20, TimeUnit.SECONDS)
+              case "reader" | "oltp-scan-open" if held.compareAndSet(null, uri) =>
+                reading.countDown()
+                deleted.await(20, TimeUnit.SECONDS)
+              case _ =>
+                ()
+      val b              = c.open("b", eager)
+      val version        = b.currentVersion
+      val result         = java.util.concurrent.CompletableFuture[Vector[(Bytes, Bytes)]]()
+      val read: Runnable =
+        () =>
+          try
+            result.complete(b.scan(everything, version).toVector)
+            ()
+          catch
+            case e: Throwable =>
+              result.completeExceptionally(e)
+              ()
+      val reader = Thread(read, "reader")
+      reader.start()
+      reading.await(20, TimeUnit.SECONDS) shouldBe true
+      var n = 50
+      eventually("the object is deleted") {
+        commit(b, n)
+        n += 1
+        c.objects.head(held.get).isEmpty
+      }
+      deleted.countDown()
+      result.get(20, TimeUnit.SECONDS) shouldBe expected
+      b.close()
+    }
+  }
+
   test("should have all or nothing of a large transaction when the machine dies at any request") {
     val eager = small.withCheckpointRetention(
       CheckpointRetention(keepCheckpoints = 1, leaseMillis = 1, graceMillis = 0)
