@@ -198,7 +198,7 @@ jobs:
       - name: Install pnpm dependencies
         run: pnpm install --frozen-lockfile
       - name: Check the docs' examples, and compare the reference pages with the code
-        run: JVM_OPTS=-Xmx4g ./sbt "docsRunner/testOnly *DocExamplesTest" "runnerJVM/testOnly *DocPagesTest" "cli/testOnly *CliReferenceTest *BookPagesTest" "server/testOnly *SettingsReferenceTest *DocSettingsTest"
+        run: JVM_OPTS=-Xmx4g ./sbt "docsRunner/testOnly *DocExamplesTest" "runnerJVM/testOnly *DocPagesTest *StaticCatalogExportTest" "cli/testOnly *CliReferenceTest *BookPagesTest" "server/testOnly *SettingsReferenceTest *DocSettingsTest *DocServerPagesTest"
   test_js:
     name: Scala.js
     needs: changes

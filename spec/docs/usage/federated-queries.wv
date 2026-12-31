@@ -1,0 +1,19 @@
+create database 'data/crm' as crm
+from [[1, 'new'], [2, 'loyal']] as t(user_id, segment)
+save to crm.main.customers
+-- before: data/plans.csv
+use td
+from [
+  [1, '/cart', 1700000001],
+  [2, '/home', 1700000002],
+  [2, '/cart', 1600000000]
+] as t(user_id, path, time)
+save to www_access
+from [['Ann', 'Sales']] as t(name, department)
+save to employees
+use sf
+from [[1, 250], [2, 50]] as t(user_id, amount)
+save to orders
+use wvlet
+-- before: on a.user_id = o.user_id
+run flow daily_report

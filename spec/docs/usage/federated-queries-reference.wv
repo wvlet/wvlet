@@ -1,0 +1,5 @@
+-- before: recent_access
+use td
+from [[1, '/cart', 1700000001]] as t(user_id, path, time)
+save to www_access
+use wvlet
