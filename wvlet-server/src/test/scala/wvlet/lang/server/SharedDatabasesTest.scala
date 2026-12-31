@@ -240,6 +240,10 @@ class SharedDatabasesTest extends SharedDatabasesFixture:
             None
       }
       s.run(root, "from later.t", "new") shouldBe Seq("late row")
+      // A database that is moved or removed stays until the restart
+      for entry <- Seq("\"e1\": {\"path\": \"s3://lake/ops/later\"}", "") do
+        Files.writeString(file, s"{\"databases\": {${entry}}}")
+        s.run(root, "from e1.t") shouldBe Seq("database row")
     }
   }
 

@@ -185,4 +185,14 @@ class JobTimelineTest extends UniTest:
       Seq(hour / 2, hour * 3 / 2, hour * 5 / 2, hour * 7 / 2)
   }
 
+  test("should move the time read forward also when the caller sees no job") {
+    val old = job("a", 100, None, None)
+    JobTimeline.readUntil(Some(500_000), Nil, Some(1)) shouldBe Some(500_000)
+    JobTimeline.readUntil(Some(500_000), Seq(old), Some(1)) shouldBe Some(500_000)
+    // While the server's time isn't known
+    JobTimeline.readUntil(None, Seq(old), Some(1)) shouldBe Some(100_000)
+    JobTimeline.readUntil(None, Nil, Some(1)) shouldBe Some(1)
+    JobTimeline.readUntil(Some(400_000), Nil, Some(500_000)) shouldBe Some(500_000)
+  }
+
 end JobTimelineTest

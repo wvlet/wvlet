@@ -502,8 +502,8 @@ private class PreviewQuery(plan: ModelBuildPlan, profile: Profile):
         SnapshotModel.sourceOf(m.model.child)
       else
         m.model.child
-    ModelBuildPlanner
-      .readPersisted(body, graph)
+    // Other than in subqueries
+    def replace(q: Relation): Relation = q
       .transformOnce {
         case a @ AliasedRelation(Upstream(u), _, _, _) =>
           a.copy(child = bodyOf(u, typed))
@@ -517,6 +517,10 @@ private class PreviewQuery(plan: ModelBuildPlan, profile: Profile):
           AliasedRelation(bodyOf(u, typed), NameExpr.fromString(name, r.span), None, r.span)
       }
       .asInstanceOf[Relation]
+
+    replace(
+      ModelBuildPlanner.readPersisted(body, graph).mapSubqueries(replace).asInstanceOf[Relation]
+    )
 
   end bodyOf
 

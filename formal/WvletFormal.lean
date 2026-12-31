@@ -113,7 +113,10 @@ import WvletFormal.Incremental.Window
 import WvletFormal.Incremental.Traces
 import WvletFormal.Oltp.Commit
 import WvletFormal.Oltp.Pipeline
+import WvletFormal.Oltp.ReadLease
 import WvletFormal.Oltp.Replica
+import WvletFormal.Oltp.SharedCheckpoints
+import WvletFormal.Oltp.SharedLog
 import WvletFormal.Oltp.Compaction
 import WvletFormal.Oltp.Checkpoints
 import WvletFormal.Oltp.Mirror

@@ -28,11 +28,16 @@ object QuerySelector:
     * @param plan
     *   the unresolved plan, since a resolved one can hold spans of other files
     */
-  def runnableStatements(plan: LogicalPlan): List[(LogicalPlan, Span)] =
+  def runnableStatements(plan: LogicalPlan): List[(LogicalPlan, Span)] = statements(plan).filter(
+    (s, _) => isRunnable(s)
+  )
+
+  /** Like [[runnableStatements]], with the definitions */
+  def statements(plan: LogicalPlan): List[(LogicalPlan, Span)] =
     plan match
       case p: PackageDef =>
         p.statements
-          .filter(s => isRunnable(s) && s.span.exists)
+          .filter(_.span.exists)
           .map { s =>
             var range = s.span
             s.traverse {
@@ -47,6 +52,73 @@ object QuerySelector:
       case other =>
         Nil
 
+  /**
+    * The statement at an offset. In a comment or a blank line, it is the one that starts right
+    * below, or else the one above. Only the statements that start at the offset `from` or later
+    * count
+    */
+  def statementNear(unit: CompilationUnit, cursor: Int, from: Int = 0): Option[LogicalPlan] =
+    val offset = cursor.max(0).min(unit.sourceFile.length)
+    val all    = statements(unit.unresolvedPlan).filter(_._2.start >= from)
+    all
+      .find(_._2.containsInclusive(offset))
+      .orElse {
+        val text                      = unit.sourceFile.getContentAsString
+        def lines(from: Int, to: Int) = text.substring(from, to).split("\n", -1).toSeq
+        val above                     = all.findLast(_._2.end < offset)
+        val below                     = all.find(_._2.start > offset)
+        val isInLineOfAbove           = above.exists((_, r) => lines(r.end, offset).size == 1)
+        val isRightAbove              = below.exists((_, r) =>
+          // The first and the last part belong to the lines of the cursor and the statement
+          lines(offset, r.start).drop(1).dropRight(1).forall(_.trim.nonEmpty)
+        )
+        if isRightAbove && !isInLineOfAbove then
+          below
+        else
+          above.orElse(below)
+      }
+      .map(_._1)
+
+  /** The smallest query in `plan` that contains the offset */
+  private def subQueryAt(plan: LogicalPlan, offset: Int): Option[Relation] =
+    var subQuery: Option[Relation] = None
+    plan.traverse {
+      case r: Relation
+          if r.span.containsInclusive(offset) &&
+            (subQuery.isEmpty || subQuery.exists(x => r.span.size < x.span.size)) =>
+        subQuery = Some(r)
+    }
+    subQuery
+
+  /**
+    * The part of a statement that [[statementNear]] found for an offset: the innermost query there,
+    * or the statement's whole query from outside of it, such as from a comment. The statement
+    * itself when it has no query
+    */
+  def selectPart(statement: LogicalPlan, offset: Int, selection: QuerySelection): LogicalPlan =
+    // A save is a relation as well, but not one that can be read
+    val source =
+      statement match
+        case s: Save =>
+          s.child
+        case other =>
+          other
+    def query: Option[Relation] = subQueryAt(source, offset).orElse {
+      var whole: Option[Relation] = None
+      source.traverse {
+        case r: Relation if whole.isEmpty =>
+          whole = Some(r)
+      }
+      whole
+    }
+    selection match
+      case QuerySelection.Subquery =>
+        query.map(r => Query(r, statement.span.extendTo(r.span))).getOrElse(statement)
+      case QuerySelection.Describe =>
+        query.map(r => Describe(r, statement.span.extendTo(r.span))).getOrElse(statement)
+      case _ =>
+        statement
+
   def selectQuery(
       unit: CompilationUnit,
       linePosition: LinePosition,
@@ -56,7 +128,11 @@ object QuerySelector:
       if linePosition.isEmpty then
         unit.sourceFile.length - 1
       else
-        unit.sourceFile.offsetAt(linePosition)
+        val offset = unit.sourceFile.offsetAt(linePosition)
+        if selection == QuerySelection.Single then
+          statementNear(unit, offset).map(_.span.end).getOrElse(offset)
+        else
+          offset
 
     selectQuery(unit.resolvedPlan, targetOffset, selection)
 
@@ -74,24 +150,13 @@ object QuerySelector:
           l
       }
 
-    def extractSubQuery(plan: LogicalPlan): Option[Relation] =
-      // Find the smallest subquery that contains the target offset
-      var subQuery: Option[Relation] = None
-      plan.traverse {
-        case r: Relation
-            if r.span.containsInclusive(targetOffset) &&
-              (subQuery.isEmpty || subQuery.exists(x => r.span.size < x.span.size)) =>
-          subQuery = Some(r)
-      }
-      subQuery
-
     selection match
       case QuerySelection.Single =>
         findTargetStatement(inputPlan).getOrElse(inputPlan)
       case QuerySelection.Subquery =>
         findTargetStatement(inputPlan)
           .flatMap { stmt =>
-            extractSubQuery(stmt).map { r =>
+            subQueryAt(stmt, targetOffset).map { r =>
               Query(r, stmt.span.extendTo(r.span))
             }
           }
@@ -99,7 +164,7 @@ object QuerySelector:
       case QuerySelection.Describe =>
         findTargetStatement(inputPlan)
           .flatMap { stmt =>
-            extractSubQuery(stmt).map { r =>
+            subQueryAt(stmt, targetOffset).map { r =>
               Describe(r, stmt.span.extendTo(r.span))
             }
           }

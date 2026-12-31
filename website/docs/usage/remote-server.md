@@ -457,7 +457,7 @@ wvlet job submit --server https://wvlet.example.com -m small --memory 2GB --foll
 - `command` starts [`runner.py`](https://github.com/wvlet/wvlet/blob/main/scripts/runner/runner.py) as another user, `account`. The server's own account is refused, since commands could then read the server's keys and job history. For `sudo -n`, allow the server's user to run this command as `account` without a password.
 - A pool needs no token from you, and no `serve` grant. Each process gets a code that works once, and exchanges it for a token that can only report on that one command and stops working when the command ends.
 - Commands that run at the same time in one pool share `account`, so one may read the files, and on some hosts the memory, of another's processes, their tokens included. Give people who don't trust each other pools with different accounts.
-- `folder` (default `~`, the home of `account`) is where commands run that name no folder. `server` is the server's URL for the processes (default: its port on `localhost`).
+- `folder` (default `~`, the home of `account`) is where commands run that name no folder. `server` is the server's URL for the processes (default: its port on `localhost`). It is required if the server's `host` is one address other than `localhost`, since nothing listens on `localhost` then.
 - Only commands that name the pool (`-m`, or `machine:` of a flow's stage) go there. `--exclusive` isn't possible.
 - A process that doesn't start its command within `launchTimeoutSeconds` (default 300) is given up, and another one is started. After three launches the job fails with the reason (`LAUNCH_FAILED`).
 - However often a launch is repeated, the server lets one process run the command. If that process is killed, the job is `LOST` and isn't run again by itself.
@@ -1135,7 +1135,7 @@ Every request is a `POST` with the same bearer token as the RPC API:
 - Once the query finishes, each batch answer also carries `X-Wvlet-Batch-Count` and `X-Wvlet-Row-Count`. When the submit's answer holds every batch, the server keeps no rows, and the client needs no other request.
 - If the answer to a submit gets lost, send it again with the same `requestId`. A statement without a table result, such as `save to`, doesn't run twice: it gives the same answer again, and so does one that failed. A query whose rows were all in the lost answer gives 410; run it again with a new id.
 - `X-Wvlet-Crc32c` is the CRC32C of the body. A client should reject a batch whose checksum differs.
-- Each column's Wvlet type is in the Arrow field metadata `wvlet.type`. Lists, maps, and structs come as JSON text, marked with `wvlet.json`.
+- Each column's Wvlet type is in the Arrow field metadata `wvlet.type`. Lists, maps, and structs come as JSON text, marked with `wvlet.json`. In that text, NaN and infinities are the strings `NaN`, `Infinity`, and `-Infinity`.
 - The server drops a result 10 minutes after its last fetch, and when the query leaves the query history.
 - Queries on DuckDB, Trino, and other engines return at most 1,000,000 rows. A result cut there has `X-Wvlet-Truncated: true`.
 

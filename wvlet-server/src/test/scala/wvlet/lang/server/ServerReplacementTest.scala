@@ -284,6 +284,8 @@ class ServerReplacementTest extends UniTest:
           refusedBy(b) shouldBe true
           usageOn(b) shouldBe used
           eventually("the first server to notice")(a.send("/ready")._1 == 503)
+          a.send("/v1/tokens/list", root, Some(""))._1 shouldBe 503
+          b.send("/ready")._1 shouldBe 200
           a.kill()
           b.kill()
         }
@@ -366,30 +368,14 @@ class ServerReplacementTest extends UniTest:
     }
   }
 
-  test("stop answering without a pause too, when another server starts") {
-    withS3 { s3 =>
-      withHost(s3) { a =>
-        a.send("/ready")._1 shouldBe 200
-        withHost(s3) { b =>
-          eventually("the first server to notice")(a.send("/ready")._1 == 503)
-          a.send("/v1/tokens/list", root, Some(""))._1 shouldBe 503
-          b.send("/ready")._1 shouldBe 200
-        }
-      }
-    }
-  }
-
   test("leave the state to the server that has it when the settings of a new one have a mistake") {
     withS3 { s3 =>
       withHost(s3) { a =>
         for file <- Seq("databases.json", "queues.jsonc", "machines.jsonc", "access.json") do
           val before = s3.store.keys.filter(_.contains("/wvlet/state/"))
           val b      = Host(s3, Map(file -> "{oops"))
-          try
-            b.server.process.waitFor(60, TimeUnit.SECONDS) shouldBe true
-            (b.server.process.exitValue() == 0) shouldBe false
-          finally
-            b.close()
+          try (b.server.awaitExit() == 0) shouldBe false
+          finally b.close()
           s3.store.keys.filter(_.contains("/wvlet/state/")) shouldBe before
         a.query(root, read) shouldContain finished
         a.newToken(alice)

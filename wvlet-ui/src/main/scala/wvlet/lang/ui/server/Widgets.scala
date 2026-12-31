@@ -14,7 +14,6 @@
 package wvlet.lang.ui.server
 
 import org.scalajs.dom
-import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.uni.dom.RxElement
 import wvlet.uni.dom.all.{*, given}
 import wvlet.uni.rx.Cancelable
@@ -22,12 +21,6 @@ import wvlet.uni.rx.Rx
 
 /** Small building blocks shared by the server UI's pages */
 object Widgets:
-
-  /** A colored label of a query status */
-  def statusBadge(s: QueryStatus): RxElement = span(
-    cls -> s"wv-status wv-status--${s.toString.toLowerCase}",
-    s.toString.toLowerCase
-  )
 
   /** A horizontal bar filled to `percent`, turning warning past 80% and danger past 95% */
   def meter(percent: Int, label: String): RxElement =
@@ -131,10 +124,17 @@ trait Polling extends RxElement:
   protected def intervalMillis: Long = 1000L
   protected def refresh(): Unit
 
-  private var timer = Cancelable.empty
+  private var timer   = Cancelable.empty
+  private var mounted = false
+
+  /** Whether the user still sees this, for answers that come late */
+  protected def isMounted: Boolean = mounted
 
   override def onMount(node: Any): Unit =
+    mounted = true
     refresh()
     timer = Rx.intervalMillis(intervalMillis).map(_ => refresh()).subscribe()
 
-  override def beforeUnmount: Unit = timer.cancel
+  override def beforeUnmount: Unit =
+    mounted = false
+    timer.cancel

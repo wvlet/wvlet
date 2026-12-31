@@ -178,7 +178,8 @@ class WvletEngineSession private (
     baseDir: String,
     owner: Option[WvletEngineSession],
     shared: Option[WvletEngineSession]
-) extends LogSupport:
+) extends AutoCloseable
+    with LogSupport:
   def this(config: ConnectorConfig, baseDir: String) = this(config, baseDir, None, None)
 
   /** Held while changing the session, by all clients that share it */
@@ -284,10 +285,11 @@ class WvletEngineSession private (
   private val sharedNames: ConcurrentHashMap[String, Option[String]] =
     owner.orElse(shared).fold(ConcurrentHashMap[String, Option[String]]())(_.sharedNames)
 
-  private def isAttached(alias: String): Boolean = lock.synchronized {
-    val a = alias.toLowerCase
-    attached.contains(a) || memoryDatabases(a) || sharedNames.containsKey(a)
-  }
+  private def isAttached(alias: String): Boolean =
+    StatementClock.locked(lock) {
+      val a = alias.toLowerCase
+      attached.contains(a) || memoryDatabases(a) || sharedNames.containsKey(a)
+    }
 
   private val warnedNames = ConcurrentHashMap.newKeySet[String]()
 
@@ -550,7 +552,7 @@ class WvletEngineSession private (
     schemaDatabaseRoot
       .filter(_ => isOtherSchema(schema))
       .flatMap { root =>
-        lock.synchronized {
+        StatementClock.locked(lock) {
           val name = schema.toLowerCase
           schemaDatabases
             .get(name)
@@ -604,7 +606,8 @@ class WvletEngineSession private (
 
   // Whether `schema` names a database of the `lstoreSchemas` folder other than the connector's
   private def isOtherSchema(schema: String): Boolean =
-    schemaDatabaseRoot.isDefined && !lock.synchronized(replacedSchemas(schema.toLowerCase)) &&
+    schemaDatabaseRoot.isDefined &&
+      !StatementClock.locked(lock)(replacedSchemas(schema.toLowerCase)) &&
       !Warehouse.sameName(schema, schemaName) &&
       !Warehouse.sameName(schema, WvletEngineSession.SystemSchema) && !schema.startsWith("$")
 
@@ -848,8 +851,10 @@ class WvletEngineSession private (
     hosted.values
   )
 
-  /** Close the clients of the hosted catalogs */
-  def close(): Unit = hosted.values.foreach(_.close())
+  /** Close the clients of the hosted catalogs, and stop the processes of script functions */
+  def close(): Unit =
+    try hosted.values.foreach(_.close())
+    finally engine.catalog.scriptFunctions.close()
 
   /** Resolve a relative path against `baseDir` */
   def resolvePath(path: String): String =
@@ -2286,10 +2291,10 @@ class WvletEngineSession private (
           db,
           name,
           "ok",
-          w.buildIndex(indexKind(name), w.keyOfArg(args("table")), rebuild).toJSON
+          w.buildIndex(indexKind(name.toLowerCase), w.keyOfArg(args("table")), rebuild).toJSON
         )
       case "drop_text_index" | "drop_vector_index" =>
-        val isVector = name == "drop_vector_index"
+        val isVector = name.equalsIgnoreCase("drop_vector_index")
         val args     = tableArgs(
           c,
           if isVector then
@@ -2303,7 +2308,7 @@ class WvletEngineSession private (
           if isVector then
             w.dropVectorIndex(key, args.get("column"), metricArg(c, args))
           else
-            w.dropIndex(indexKind(name), key)
+            w.dropIndex(indexKind(name.toLowerCase), key)
         List(
           db,
           name,
@@ -2611,10 +2616,15 @@ class WvletEngineSession private (
 
   /**
     * Runs the catalog procedures a query calls (`call compact_catalog()`,
-    * `call <database>.compact_catalog()`) and replaces each with its one-row result. Calls of a
-    * connector's tools stay
+    * `call <database>.compact_catalog()`), and `body` with each replaced by its one-row result,
+    * which is dropped after `body`. Calls of a connector's tools stay
     */
-  def runProcedures(q: Relation)(using Context): Relation = q
+  def withProcedureResults[A](q: Relation)(body: Relation => A)(using Context): A =
+    val results = List.newBuilder[String]
+    try body(runProcedures(q, results += _))
+    finally results.result().foreach(dropTemporary)
+
+  private def runProcedures(q: Relation, created: String => Unit)(using Context): Relation = q
     .transformUp {
       case c: CallTool if c.qualifier.forall(q => isDatabase(q.fullName)) =>
         val schema = StringRows.schemaOf(
@@ -2623,6 +2633,7 @@ class WvletEngineSession private (
         val row  = callProcedure(c).map(Some(_))
         val name =
           s"${AccessCheck.CallResultPrefix}${wvlet.uni.util.ULID.newULIDString.toLowerCase}"
+        created(name)
         registerTemporary(MemTable(name, schema, Seq(StringRows.toBatch(schema, List(row)))))
         AccessCheck.allowOwnTable(name)
         TableRef(DoubleQuotedIdentifier(name, c.span), c.span)
@@ -3315,8 +3326,8 @@ class WvletEngineSession private (
         .foreach(n => LogSubscriptions.drop(l.catalog, n))
     }
 
-  /** Stop the processes of script functions, which a statement starts as it calls them */
-  def stopScriptFunctions(): Unit = engine.catalog.scriptFunctions.close()
+  /** Stop the processes of script functions, except those that another statement is using */
+  def stopScriptFunctions(): Unit = engine.catalog.scriptFunctions.stopIdle()
 
   /** Names of the registered tables */
   def tableNames: Seq[String] = engine.catalog.tableNames
@@ -3363,7 +3374,7 @@ class WvletEngineSession private (
     */
   def openStream(r: Relation)(using ctx: Context): StreamedRows =
     val stream = guarded(queryEngine.openStream(pinReads(r)))
-    StreamedRows(EngineTableRows.schemaOf(stream.schema), stream)
+    StreamedRows(EngineTableRows.schemaOf(stream.schema), stream, () => stopScriptFunctions())
 
   /**
     * The first `keep` rows of a query as engine values; its `rowCount` counts rows up to `keep`, so
@@ -4612,7 +4623,7 @@ class WvletEngineSession private (
         t
       // Names without a catalog part resolve in the current database (`use <alias>`)
       case (t :: Nil, Some(db))
-          if parts.size == 1 && !lock.synchronized(temporaries(t.toLowerCase)) =>
+          if parts.size == 1 && !StatementClock.locked(lock)(temporaries(t.toLowerCase)) =>
         s"${db}.main.${t}"
       case (s :: t :: Nil, Some(db))
           if parts.size == 2 && (

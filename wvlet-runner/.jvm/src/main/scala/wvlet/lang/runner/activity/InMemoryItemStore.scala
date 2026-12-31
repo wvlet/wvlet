@@ -37,6 +37,12 @@ class InMemoryItemStore extends ItemStore:
     items.values.filter(r => r.runId == runId && r.stageName == stageName).toList
   }
 
+  /** The items of the runs whose last item ended before that time */
+  private[activity] def itemsOfEndedRuns(endedBeforeMillis: Long): List[ItemRecord] = synchronized {
+    def isEnded(r: ItemRecord) = r.isTerminal && r.finishedAtMillis.exists(_ < endedBeforeMillis)
+    items.values.toList.groupBy(_.runId).values.filter(_.forall(isEnded)).flatten.toList
+  }
+
   private[activity] def listItemsOf(runId: String): List[ItemRecord] = synchronized {
     items.values.filter(_.runId == runId).toList
   }
@@ -123,6 +129,14 @@ class InMemoryItemStore extends ItemStore:
 
   override def deleteItems(runId: String): Unit = synchronized {
     items.filterInPlace((_, r) => r.runId != runId)
+  }
+
+  private[activity] def deleteItem(itemId: String): Unit = synchronized {
+    items.remove(itemId)
+  }
+
+  override def deleteEndedRuns(endedBeforeMillis: Long): Unit = synchronized {
+    itemsOfEndedRuns(endedBeforeMillis).foreach(r => items.remove(r.itemId))
   }
 
 end InMemoryItemStore

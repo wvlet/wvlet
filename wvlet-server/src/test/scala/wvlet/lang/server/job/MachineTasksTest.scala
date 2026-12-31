@@ -431,6 +431,10 @@ class MachineTasksTest extends UniTest:
       e.beat("big", l) shouldBe TaskHeartbeatResponse()
       e.pass(50)
       e.state(id) shouldBe JobState.RUNNING
+      // The server itself stood still, so the runner couldn't reach it
+      e.clock.addAndGet(3600 * 1000)
+      e.tasks.tick()
+      e.state(id) shouldBe JobState.RUNNING
       e.pass(15)
       (e.state(id), e.job(id).statusCode) shouldBe (JobState.LOST, Some("RUNNER_LOST"))
       // The runner comes back: it must stop the command, and its report comes too late

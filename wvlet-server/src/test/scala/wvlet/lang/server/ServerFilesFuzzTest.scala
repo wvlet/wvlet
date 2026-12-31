@@ -20,6 +20,8 @@ import wvlet.lang.server.job.EcsWorkerConfig
 import wvlet.lang.server.job.MachineConfig
 import wvlet.lang.server.job.QueueConfig
 import wvlet.lang.test.JsonMutator
+import wvlet.uni.json.JSON
+import wvlet.uni.json.JSON.*
 import wvlet.uni.log.LogLevel
 import wvlet.uni.log.Logger
 import wvlet.uni.test.UniTest
@@ -28,6 +30,7 @@ import wvlet.uni.test.check.Gen
 import java.nio.file.Files
 import java.nio.file.Path
 import scala.util.Random
+import scala.util.Try
 
 /**
   * A mistake in one of the server's files must stop the server with an error that names the file.
@@ -59,6 +62,23 @@ class ServerFilesFuzzTest extends UniTest:
 
   private var read = 0
 
+  /**
+    * The names and values in a JSON text, each by itself and without its escapes, or the text if it
+    * isn't JSON
+    */
+  private def textsOf(json: String): Seq[String] =
+    def walk(v: JSONValue): Seq[String] =
+      v match
+        case o: JSONObject =>
+          o.v.flatMap((k, x) => k +: walk(x))
+        case a: JSONArray =>
+          a.v.flatMap(walk)
+        case s: JSONString =>
+          Seq(s.v)
+        case _ =>
+          Nil
+    Try(walk(JSON.parse(json))).getOrElse(Seq(json))
+
   /** Runs `body`, which may only fail with an error that has one of the `names` */
   private def check(text: String, names: String*)(body: => Unit): Unit =
     try
@@ -68,7 +88,10 @@ class ServerFilesFuzzTest extends UniTest:
       case e: WvletLangException if !e.statusCode.isBug =>
         // A URL in the settings may hold a secret. A change may also make it no URL (`https:/u:p@h`)
         def isHidden(s: String) = !UrlRedaction.redact(s).contains("hunter2")
-        if names.contains(ServerFiles.Settings) && (isHidden(text) || isHidden(e.getMessage)) then
+        val secrets             = textsOf(text).filter(_.contains("hunter2"))
+        if names.contains(ServerFiles.Settings) &&
+          (secrets.nonEmpty && secrets.forall(isHidden) || isHidden(e.getMessage))
+        then
           e.getMessage shouldNotContain "hunter2"
         if !names.exists(e.getMessage.contains) then
           throw IllegalStateException(
@@ -79,9 +102,10 @@ class ServerFilesFuzzTest extends UniTest:
   private def fuzzFile(name: String, seeds: String*)(load: Path => Unit): Unit =
     val path                      = folder.resolve(name)
     def loadText(t: String): Unit =
-      // Files.writeString refuses half of a surrogate pair
-      Files.write(path, t.getBytes("UTF-8"))
-      try check(t, name)(load(path))
+      // Files.writeString refuses half of a surrogate pair, and getBytes replaces it
+      val bytes = t.getBytes("UTF-8")
+      Files.write(path, bytes)
+      try check(String(bytes, "UTF-8"), name)(load(path))
       finally Files.delete(path)
     seeds.foreach { s =>
       Files.writeString(path, s)

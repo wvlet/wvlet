@@ -45,6 +45,7 @@ import wvlet.uni.weaver.Weaver
 import scala.collection.immutable.ListMap
 import scala.collection.mutable
 import scala.util.Try
+import scala.util.Using
 import scala.util.control.NonFatal
 
 /**
@@ -67,6 +68,9 @@ import scala.util.control.NonFatal
   *   the name of the client program, which the queue rules can match too
   * @param reconnectMillis
   *   how long a fetch asks again while the server doesn't answer, e.g. as it restarts
+  * @param tokenSource
+  *   gives the token of each request instead of `token`, for one that may expire while a query
+  *   runs. Requests call it from several threads
   */
 class WvletStatementClient(
     baseUri: String,
@@ -78,12 +82,38 @@ class WvletStatementClient(
     queue: Option[String] = None,
     clientTag: Option[String] = None,
     source: Option[String] = None,
-    reconnectMillis: Long = WvletStatementClient.DefaultReconnectMillis
+    reconnectMillis: Long = WvletStatementClient.DefaultReconnectMillis,
+    tokenSource: Option[() => Option[String]] = None
 ) extends AutoCloseable
     with LogSupport:
 
   /** The server session of this client's queries */
   val sessionId: String = ULID.newULIDString
+
+  /**
+    * Whether the server answers its health check within `timeoutMillis`, or within 10 seconds when
+    * it is 0. It doesn't check the token
+    */
+  def isServerAlive(timeoutMillis: Long): Boolean =
+    val limit =
+      if timeoutMillis > 0 then
+        timeoutMillis
+      else
+        10_000L
+    try
+      Using.resource(
+        Http
+          .client
+          .withBaseUri(baseUri)
+          .withConnectTimeoutMillis(limit)
+          .withReadTimeoutMillis(limit)
+          .noRetry
+          .newSyncClient
+      )(_.send(Request.get("/health")).status.isSuccessful)
+    catch
+      case NonFatal(e) =>
+        debug(s"No answer from ${baseUri}: ${e.getMessage}")
+        false
 
   private val http =
     Http
@@ -92,10 +122,13 @@ class WvletStatementClient(
       .withRequestFilter { req =>
         // Batches are Arrow bytes; identity keeps the Native (libcurl) client from seeing gzip
         val r = req.setHeader("Accept-Encoding", "identity")
-        token.map(t => r.setHeader("Authorization", s"Bearer ${t}")).getOrElse(r)
+        tokenSource
+          .fold(token)(_())
+          .map(t => r.setHeader("Authorization", s"Bearer ${t}"))
+          .getOrElse(r)
       }
       .withReadTimeoutMillis(math.max(waitMillis, fetchWaitMillis) + 60000L)
-      .withMaxResponseBytes(Int.MaxValue)
+      .withMaxResponseBytes(Prefetch.maxResponseBytes)
       .noRetry
       .newSyncClient
 

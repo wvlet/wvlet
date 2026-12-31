@@ -397,6 +397,20 @@ trait LogicalPlan extends SyntaxTreeNode:
   end transformExpressions
 
   /**
+    * Applies `f` to each query in the expressions of this plan, the innermost ones first. `f` sees
+    * a query without having to enter its expressions
+    */
+  def mapSubqueries(f: Relation => Relation): LogicalPlan = transformUpExpressions {
+    case e: Expression =>
+      e.mapPlans {
+        case r: Relation =>
+          f(r)
+        case other =>
+          other
+      }
+  }
+
+  /**
     * Depth-first transformation of expression
     *
     * @param rule

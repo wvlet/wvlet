@@ -288,4 +288,39 @@ class GitRemoteLfsTest extends UniTest:
     }
   }
 
+  test("should give a clone the commits with time zones that git refuses by default") {
+    val bare = File(root, "zones.git")
+    bare.mkdirs()
+    git(bare, "init", "--bare", "-q")
+    val file = File(root, "zones.txt")
+    Files.write(file.toPath, bytes("text\n"))
+    val blob = git(bare, "hash-object", "-w", file.getPath)
+    val tree =
+      git(bare, "update-index", "--add", "--cacheinfo", s"100644,${blob},a.txt")
+      git(bare, "write-tree")
+    var parent = ""
+    // The second one has more digits, the third only a wrong value
+    Seq("+0900", "+051800", "-7500").foreach { tz =>
+      val who = s"A <a@example.com> 1000000000 ${tz}"
+      Files.write(
+        file.toPath,
+        bytes(s"tree ${tree}\n${parent}author ${who}\ncommitter ${who}\n\nIn ${tz}\n")
+      )
+      val sha = git(bare, "hash-object", "-t", "commit", "-w", "--literally", file.getPath)
+      parent = s"parent ${sha}\n"
+      git(bare, "update-ref", "refs/heads/main", sha)
+      val path = File(root, s"zones-db${tz}").getPath
+      LogWarehouse(path)
+      def main = new LogWarehouse(path, LogWarehouse.open(path))
+      main.createWorkspace("src", Map.empty, ifNotExists = false)
+      val remote = LocalGitRemote(bare.getPath, IOPath.parse(File(root, s"zones${tz}").getPath))
+      GitSync(main, "src", remote, GitSync.Options()).round()
+      val name = s"zones-clone${tz}"
+      git(root, "clone", "-q", s"wvlet::${path}#src", name)
+      git(File(root, name), "rev-parse", "HEAD") shouldBe sha
+      git(root, "clone", "-q", "--single-branch", s"wvlet::${path}#src", s"${name}-single")
+      git(File(root, s"${name}-single"), "rev-parse", "HEAD") shouldBe sha
+    }
+  }
+
 end GitRemoteLfsTest

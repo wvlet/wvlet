@@ -62,6 +62,13 @@ class SequentialFlowRunnerTest extends UniTest:
     def isCommitted(request: String): Boolean =
       LogWarehouse.open(folder.resolve("db").path).committedRequest(request).isDefined
 
+    /** Whether the database has the run table of a successful stage */
+    def hasTable(r: FlowExecutionResult, stage: String): Boolean =
+      val db = folder.resolve("db").path
+      new LogWarehouse(db, LogWarehouse.open(db))
+        .tableState(s"main.${r.stageResult(stage).get.table.get}")
+        .isDefined
+
     def record(r: FlowExecutionResult): FlowRunRecord = store.get(r.runId).get
 
     def rejects(call: String, message: String): Unit =
@@ -149,6 +156,20 @@ class SequentialFlowRunnerTest extends UniTest:
     }
   }
 
+  test("should end a wait at the timeout of its stage while another stage runs") {
+    withProject(
+      """flow F = {
+        |  stage late with { timeout: 300ms } = from [[1]] as t(id) | wait(1m)
+        |  stage slow = from [[2]] as t(id) | activate('probe')
+        |}""".stripMargin,
+      onDelivery = _ => wvlet.lang.runner.compat.Sleep.sleepMillis(600)
+    ) { p =>
+      val r = p.run("F")
+      states(r) shouldBe List("late: failed 1", "slow: success 1")
+      r.getAllErrors.head.getMessage shouldContain "Stage late timed out after 300ms"
+    }
+  }
+
   test("should not repeat a delivery that ended after the timeout") {
     withProject(
       """flow F = {
@@ -229,6 +250,34 @@ class SequentialFlowRunnerTest extends UniTest:
       r.stageResults.map(_.state) shouldBe List(StageState.Success, StageState.Cancelled)
       p.record(r).state shouldBe FlowRunRecord.STATE_CANCELLED
       p.store.cancelRequested(r.runId) shouldBe false
+    }
+  }
+
+  test("should keep the tables of a cancelled run, and tell only its on_finish hooks") {
+    var project: Project  = null
+    def flow(end: String) =
+      s"""flow F with {
+        |  on_success: activate('probe', kind: 'ok')
+        |  on_finish: activate('probe', kind: 'end')
+        |} = {
+        |  stage a in wvlet = from [[1]] as t(id)${end}
+        |  stage b in wvlet = from a
+        |}""".stripMargin
+    // A run that succeeds drops them, and tells both hooks
+    withProject(flow("")) { p =>
+      val r = p.run("F")
+      p.hasTable(r, "a") shouldBe false
+      p.delivered.size shouldBe 2
+    }
+    withProject(
+      flow(" | activate('probe')"),
+      onDelivery = _ => project.store.list().foreach(r => project.store.requestCancel(r.runId))
+    ) { p =>
+      project = p
+      val r = p.run("F")
+      r.stageResults.map(_.state) shouldBe List(StageState.Success, StageState.Cancelled)
+      p.hasTable(r, "a") shouldBe true
+      p.delivered.map(_.takeWhile(_ != ':')).toList shouldBe List("a", "F")
     }
   }
 
@@ -317,11 +366,29 @@ class SequentialFlowRunnerTest extends UniTest:
     }
   }
 
+  private val source =
+    new ActivationSource:
+      override def jsonRows(table: String, limit: Int): List[String]               = List("{}")
+      override def exportToFile(table: String, path: String, format: String): Unit = ()
+
+  test("should refuse a webhook's max_rows that is no number of rows") {
+    for n <- Seq("all", "-1", "2147483647") do
+      val e = intercept[WvletLangException] {
+        UniWebhookSink().activate(
+          ActivationRequest(
+            "webhook",
+            Map("url" -> "http://127.0.0.1:1/none", "max_rows" -> n),
+            "send",
+            "t",
+            source
+          )
+        )
+      }
+      e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      e.getMessage shouldContain s"stage send: max_rows must be a number of rows, not '${n}'"
+  }
+
   test("should fail with one line when a webhook can't be reached") {
-    val source =
-      new ActivationSource:
-        override def jsonRows(table: String, limit: Int): List[String]               = List("{}")
-        override def exportToFile(table: String, path: String, format: String): Unit = ()
     val e = intercept[WvletLangException] {
       UniWebhookSink().activate(
         ActivationRequest("webhook", Map("url" -> "http://127.0.0.1:1/none"), "a", "t", source)

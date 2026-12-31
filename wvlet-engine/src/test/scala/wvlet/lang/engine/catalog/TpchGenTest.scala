@@ -81,6 +81,18 @@ class TpchGenTest extends UniTest:
       true
   }
 
+  test("should declare no key that the rows repeat at a small scale factor") {
+    for sf <- Seq(0.001, 0.005, 0.01, 0.02409) do
+      val s    = TpchGen.sources(sf).find(_.name == "partsupp").get
+      val keys =
+        s.scan(ScanSpec(Some(Seq("ps_partkey", "ps_suppkey"))))
+          .flatMap(b => Iterator.range(0, b.size).map(b.row(_).toList))
+          .toSeq
+      s.uniqueKeys.nonEmpty shouldBe (keys.distinct.size == keys.size)
+      s.noNulls("ps_suppkey") shouldBe true
+    TpchGen.sources(0.01).find(_.name == "partsupp").get.uniqueKeys.size shouldBe 1
+  }
+
   test("should join line items to orders, parts, and suppliers") {
     val r = run("""from lineitem
         |left join orders on l_orderkey = o_orderkey
@@ -118,18 +130,17 @@ class TpchGenTest extends UniTest:
 
   test("should scan split parts to the same rows as the whole scan, in part order") {
     // At SF 0.01, orders and line items span 2 blocks of 10,000 orders
-    Seq("supplier", "orders", "lineitem", "partsupp").foreach { name =>
-      val s     = sources(name)
-      val whole = s.scan(ScanSpec()).flatMap(b => Iterator.range(0, b.size).map(b.row(_).toSeq))
-      val parts =
-        s.scanSplits(ScanSpec()) match
-          case Some(sp) =>
-            sp.parts
-              .iterator
-              .flatMap(_())
-              .flatMap(b => Iterator.range(0, b.size).map(b.row(_).toSeq))
-          case None =>
-            s.scan(ScanSpec()).flatMap(b => Iterator.range(0, b.size).map(b.row(_).toSeq))
+    // Parts and their suppliers come in blocks of 10,000 parts, so two blocks need SF 0.1
+    val partsupp = TpchGen.sources(0.1).find(_.name == "partsupp").get
+    Seq(sources("orders"), sources("lineitem"), partsupp).foreach { s =>
+      val name   = s.name
+      val whole  = s.scan(ScanSpec()).flatMap(b => Iterator.range(0, b.size).map(b.row(_).toSeq))
+      val splits = s.scanSplits(ScanSpec()).get.parts
+      (name, splits.size) shouldBe (name, 2)
+      val parts = splits
+        .iterator
+        .flatMap(_())
+        .flatMap(b => Iterator.range(0, b.size).map(b.row(_).toSeq))
       (name, parts.toSeq == whole.toSeq) shouldBe (name, true)
     }
     sources("orders").scanSplits(ScanSpec()).map(_.parts.size) shouldBe Some(2)

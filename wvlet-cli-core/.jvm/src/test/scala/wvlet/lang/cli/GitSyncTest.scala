@@ -12,6 +12,7 @@ import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 import java.io.File
+import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.concurrent.Callable
@@ -568,6 +569,44 @@ class GitSyncTest extends UniTest:
     db.syncRows("main").filter(_._2 == GitSync.Export).map(_._1) shouldBe Seq(pushed)
   }
 
+  test("should read the history of signed commits when git log shows signatures") {
+    val repo = Repo("signed")
+    val key  = File(root, "signing-key")
+    val made =
+      try
+        ProcessBuilder("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key.getPath)
+          .inheritIO()
+          .start()
+          .waitFor()
+      catch
+        case e: IOException =>
+          skip(s"No ssh-keygen: ${e.getMessage}")
+    made shouldBe 0
+    repo.write("a.txt", "a\n")
+    git(repo.work, "add", "-A")
+    git(
+      repo.work,
+      "-c",
+      "gpg.format=ssh",
+      "-c",
+      s"user.signingkey=${key.getPath}",
+      "commit",
+      "-q",
+      "-S",
+      "-m",
+      "Signed"
+    )
+    repo.push()
+    val remote = repo.remote
+    val tip    = remote.readRef("main").get
+    // The settings of the mirror stand in for the user's
+    File(root, "mirrors")
+      .listFiles
+      .filter(_.isDirectory)
+      .foreach(m => git(m, "config", "log.showSignature", "true"))
+    remote.firstParents(tip).toSeq.map(_.message.trim) shouldBe Seq("Signed")
+  }
+
   test("should land each commit once when two rounds import at the same time") {
     val a = Repo("concurrent")
     a.write("a.md", "0\n")
@@ -875,6 +914,80 @@ class GitSyncTest extends UniTest:
     GitSync.importBranchOf("release_1") shouldBe "github_release_1"
     GitSync.importBranchOf("feature/X").startsWith("github_feature_x_") shouldBe true
     GitSync.importBranchOf("feature/x") shouldNotBe GitSync.importBranchOf("feature_x")
+  }
+
+  test("should fail with the remote's message when it refuses a push to an unmoved branch") {
+    val a = Repo("protected")
+    a.write("a.md", "one\n")
+    a.push(a.commit("First"))
+    val db = Db()
+    db.sync(a)
+    val hook = File(a.bare, "hooks/pre-receive")
+    hook.getParentFile.mkdirs()
+    Files.write(hook.toPath, "#!/bin/sh\necho 'use a pull request' >&2\nexit 1\n".getBytes)
+    hook.setExecutable(true)
+    db.agent("Edit", "b.md" -> "two\n")
+    val e = intercept[WvletLangException](db.sync(a))
+    e.statusCode shouldBe StatusCode.PERMISSION_DENIED
+    e.getMessage shouldContain "use a pull request"
+    hook.delete()
+    db.sync(a).exported.size shouldBe 1
+  }
+
+  test("should keep the metadata and content type of a file that git changed") {
+    val a  = Repo("metadata")
+    val db = Db()
+    val m  = db.on("main")
+    m.catalog.createBranch("agent")
+    val metadata = Seq("owner" -> "docs")
+    db.on("agent")
+      .putFiles(
+        "src",
+        Seq("a.md", "b.md").map(p =>
+          Upload(p, s"${p} one\n".getBytes, Some("text/x-notes"), metadata = metadata)
+        ),
+        Some("Notes")
+      )
+    m.mergeBranch("agent", None, Some("Merge notes"))
+    db.sync(a)
+    a.pull()
+    a.write("a.md", "a.md two\n")
+    git(a.work, "mv", "b.md", "c.md")
+    a.push(a.commit("Human edit"))
+    db.sync(a).imported.size shouldBe 1
+    val c  = db.on("main").catalog.latest
+    val id = c.tableId("src").get
+    db.files() shouldBe Map("a.md" -> "a.md two\n", "c.md" -> "b.md one\n")
+    c.entry(id, "a.md").map(e => (e.contentType, e.metadata)) shouldBe
+      Some((Some("text/x-notes"), metadata))
+  }
+
+  test("should skip paths that a workspace can't hold, and import the rest of the commit") {
+    val a = Repo("odd-paths")
+    a.write("ok.md", "ok\n")
+    a.push(a.commit("Start"))
+    // Added to the index only, as not every file system can hold them
+    val blob  = git(a.work, "rev-parse", "HEAD:ok.md")
+    val index = File(root, "odd-paths-index")
+    Files.write(
+      index.toPath,
+      Seq("\"a\\\\b.txt\"", s"${"d/".repeat(600)}x.txt", "\"\\350.txt\"", "\"\\351.txt\"", "new.md")
+        .map(p => s"100644 ${blob}\t${p}\n")
+        .mkString
+        .getBytes(StandardCharsets.UTF_8)
+    )
+    val o = GitProcessCompat.run(
+      Seq("update-index", "--index-info"),
+      Some(a.work.getPath),
+      Files.readAllBytes(index.toPath)
+    )
+    (o.exitCode, o.stderr) shouldBe (0, "")
+    git(a.work, "commit", "-q", "-m", "Odd paths")
+    a.push()
+    val db = Db()
+    val r  = db.sync(a)
+    db.files() shouldBe Map("ok.md" -> "ok\n", "new.md" -> "ok\n")
+    r.skipped.count(_.endsWith("not a workspace path")) shouldBe 4
   }
 
   test("should drop credentials from remote URLs and resolve local paths") {

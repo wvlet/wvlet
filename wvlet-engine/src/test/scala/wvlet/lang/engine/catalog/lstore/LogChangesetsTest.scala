@@ -56,6 +56,47 @@ class LogChangesetsTest extends UniTest:
       )
   }
 
+  test("should show what a version did to one table when it changed others too") {
+    val w = new LogWarehouse("memory", LogCatalog.create(MemoryLogStorage()))
+    val c = w.catalog
+    committed(
+      c.commit(
+        Seq(
+          CreateTable("t", cols),
+          AddFiles(LogId.created(0), 1, Seq(file("data/t1.parquet"), file("data/t2.parquet"))),
+          CreateTable("u", cols),
+          AddFiles(LogId.created(2), 1, Seq(file("data/u1.parquet"))),
+          CreateSchema("s")
+        )
+      )
+    )
+    val t                  = c.latest.tableId("t").get
+    val u                  = c.latest.tableId("u").get
+    val key                = c.latest.columns(t, 1).head._1
+    val files              = c.latest.files(t).map(_._1)
+    val s                  = c.latest.schemaRows.head._1
+    val deletes            = AddDeletes(t, 1, Seq(key), file("data/d1.parquet"))
+    def changes(n: String) =
+      w.refresh()
+      val b = w.versionsTable(n, "v").scan(ScanSpec()).next()
+      (0 until b.size).map(i => b.column(2).get(i).toString)
+    committed(c.commit(Seq(deletes, AddFiles(u, 1, Seq(file("data/u2.parquet"))))))
+    committed(c.commit(Seq(deletes, SetProperties(u, Map("a" -> "1")))))
+    // Files of t are merged while u loses one, and t moves to another schema with its name
+    committed(
+      c.commit(
+        Seq(
+          RetireFiles(u, c.latest.files(u).take(1).map(_._1)),
+          AddFiles(t, 1, Seq(file("data/t3.parquet"))),
+          RewriteFiles(t, files, 1, Some(c.head))
+        )
+      )
+    )
+    committed(c.commit(Seq(RenameTable(u, "u", Some(s)))))
+    changes("t") shouldBe Seq("rewrite", "update", "update", "create")
+    changes("s.u") shouldBe Seq("rename", "update", "properties", "append", "create")
+  }
+
   test("should summarize a table's changes in one transaction") {
     val c = LogCatalog.create(MemoryLogStorage())
     committed(

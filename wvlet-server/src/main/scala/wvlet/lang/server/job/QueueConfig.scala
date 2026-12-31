@@ -15,12 +15,10 @@ package wvlet.lang.server.job
 
 import wvlet.lang.access.Principal
 import wvlet.lang.api.StatusCode
-import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.job.JobKind
 import wvlet.lang.compiler.QueryPlacement
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
-import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONArray
 import wvlet.uni.json.JSON.JSONBoolean
 import wvlet.uni.json.JSON.JSONDouble
@@ -31,7 +29,6 @@ import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.log.LogSupport
 
 import java.util.Locale
-import scala.util.control.NonFatal
 
 /**
   * What the queue rules see of a job
@@ -307,23 +304,9 @@ object QueueConfig extends LogSupport:
 
   /** Parses the text of a queues file, naming `path` in errors */
   def parse(text: String, path: String = "queues.jsonc"): QueueConfig =
-    def fail(msg: String): Nothing =
-      throw StatusCode.INVALID_ARGUMENT.newException(s"Invalid queues file ${path}: ${msg}")
-
-    def fields(v: JSONValue, what: String, known: Set[String]): Map[String, JSONValue] =
-      v match
-        case o: JSONObject =>
-          val names = o.v.map(_._1)
-          // A misspelled limit or condition must not be dropped: the queue would be wider than meant
-          names
-            .find(!known.contains(_))
-            .foreach { k =>
-              fail(s"unknown key '${k}' in ${what} (known: ${known.toSeq.sorted.mkString(", ")})")
-            }
-          names.diff(names.distinct).headOption.foreach(k => fail(s"'${k}' repeats in ${what}"))
-          o.v.toMap
-        case _ =>
-          fail(s"${what} must be an object")
+    val reader = ConfigReader(s"queues file ${path}")
+    import reader.fail
+    import reader.fields
 
     def number(m: Map[String, JSONValue], key: String, what: String, min: Int): Option[Int] = m
       .get(key)
@@ -426,14 +409,7 @@ object QueueConfig extends LogSupport:
         case _ =>
           fail(s"${key} of a selector must be a string or a list of strings")
 
-    val top =
-      try
-        fields(JSON.parse(text), "the file", topKeys)
-      catch
-        case e: WvletLangException =>
-          throw e
-        case NonFatal(e) =>
-          fail(s"malformed JSON (${e.getMessage})")
+    val top    = reader.parse(text, topKeys)
     val read   = top.get("queues").toSeq.flatMap(readQueues(_, QueuePath.root)).toMap
     val queues = QueueConfig.default.queues ++ read
 

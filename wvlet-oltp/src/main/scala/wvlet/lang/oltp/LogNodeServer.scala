@@ -14,7 +14,9 @@
 package wvlet.lang.oltp
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.catalog.ConnectorConfig
 import wvlet.uni.http.Http
+import wvlet.uni.http.HttpHeader
 import wvlet.uni.http.HttpServer
 import wvlet.uni.http.HttpStatus
 import wvlet.uni.http.HttpSyncClient
@@ -31,9 +33,12 @@ import java.nio.charset.StandardCharsets.UTF_8
   * and ids are in the query, with the log's `group` and the writer's `epoch` in all but the first,
   * and records are in the body, framed as in [[TxnRecordCodec]]:
   *
-  *   - `/log/info`: the answer is the node's disk and its log's group, or an empty one.
+  *   - `/log/info`: the answer is the node's disk, its log's group, or an empty one, for how many
+  *     milliseconds it hasn't heard from the writer, and the epoch it promised (8 bytes each). The
+  *     writer sends its `group` and `epoch`, and others don't.
   *   - `/log/seal`: the answer is 0 for a node that promised a later epoch, or 1, the node's id (4
-  *     bytes), its log's epoch, start, and length (8 bytes each), and its disk.
+  *     bytes), its log's epoch, start, and length, for how many milliseconds it hadn't heard from
+  *     the writer before (8 bytes each), and its disk.
   *   - `/log/read?version=v&bytes=n`: the answer is records from v on.
   *   - `/log/deliver?start=s&archived=0|1&base=b` with the records after `s`: the answer is a tag
   *     (0 taken, 1 stale, 2 fenced, 3 staged, 4 missing), the numbers of the [[Delivery]], and the
@@ -41,7 +46,8 @@ import java.nio.charset.StandardCharsets.UTF_8
   *   - `/log/truncate?version=v`: no answer body.
   *
   * Every path starts with the version of this protocol, so that builds with another one refuse each
-  * other.
+  * other. A server with a token answers 401 to a request that doesn't carry it as
+  * `Authorization: Bearer <token>`.
   */
 object LogNodeWire:
   /** A part of a log has less, but for a single record, which may take this much */
@@ -56,14 +62,14 @@ object LogNodeWire:
   def encodeInfo(i: LogNodeInfo): Array[Byte] =
     val disk  = i.disk.getBytes(UTF_8)
     val group = i.group.getOrElse("").getBytes(UTF_8)
-    val b     = ByteBuffer.allocate(8 + disk.length + group.length)
-    putText(putText(b, disk), group).array()
+    val b     = ByteBuffer.allocate(24 + disk.length + group.length)
+    putText(putText(b, disk), group).putLong(i.silentMillis).putLong(i.promised).array()
 
   def decodeInfo(a: Array[Byte]): LogNodeInfo =
     TxnRecordCodec.reading("The answer of a log node") {
       val b    = ByteBuffer.wrap(a)
       val disk = readText(b)
-      LogNodeInfo(disk, Some(readText(b)).filter(_.nonEmpty))
+      LogNodeInfo(disk, Some(readText(b)).filter(_.nonEmpty), b.getLong(), b.getLong())
     }
 
   def encodeSeal(r: Option[SealReply]): Array[Byte] =
@@ -72,8 +78,13 @@ object LogNodeWire:
         Array[Byte](0)
       case Some(r) =>
         val disk = r.disk.getBytes(UTF_8)
-        val b    = ByteBuffer.allocate(1 + 4 + 24 + 4 + disk.length)
-        b.put(1.toByte).putInt(r.node).putLong(r.epoch).putLong(r.start).putLong(r.length)
+        val b    = ByteBuffer.allocate(1 + 4 + 32 + 4 + disk.length)
+        b.put(1.toByte)
+          .putInt(r.node)
+          .putLong(r.epoch)
+          .putLong(r.start)
+          .putLong(r.length)
+          .putLong(r.silentMillis)
         putText(b, disk).array()
 
   def decodeSeal(a: Array[Byte]): Option[SealReply] =
@@ -86,11 +97,12 @@ object LogNodeWire:
         val epoch  = b.getLong()
         val start  = b.getLong()
         val length = b.getLong()
+        val silent = b.getLong()
         if start < 0 || length < start then
           throw StatusCode
             .CORRUPTED_LOG_RECORD
             .newException(s"A log node answered with a log from ${start} to ${length}")
-        Some(SealReply(node, readText(b), epoch, start, length))
+        Some(SealReply(node, readText(b), epoch, start, length, silent))
     }
 
   def encodeDelivery(r: DeliveryReply): Array[Byte] =
@@ -137,14 +149,49 @@ end LogNodeWire
 
 /** Serves a [[LogNode]] over HTTP with uni's server; port 0 picks a free port */
 object LogNodeServer extends LogSupport:
-  def start(node: LogNodeClient, host: String = "127.0.0.1", port: Int = 0): HttpServer = Http
-    .server
-    .withName(s"oltp-log-node-${node.id}")
-    .withHost(host)
-    .withPort(port)
-    .withMaxContentLength(LogNodeWire.maxBodyBytes)
-    .withRxHandler((req: Request) => Rx.single(handle(node, req)))
-    .start()
+  /**
+    * @param token
+    *   what every request must carry. Whoever reaches a node without one can read and replace the
+    *   log, so another host than loopback needs it
+    */
+  def start(
+      node: LogNodeClient,
+      host: String = "127.0.0.1",
+      port: Int = 0,
+      token: Option[String] = None
+  ): HttpServer =
+    if token.exists(_.isBlank) || token.isEmpty && !ConnectorConfig.isLoopbackHost(host) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"A log node needs a token to listen on ${host}, which other hosts reach")
+    Http
+      .server
+      .withName(s"oltp-log-node-${node.id}")
+      .withHost(host)
+      .withPort(port)
+      .withMaxContentLength(LogNodeWire.maxBodyBytes)
+      .withRxHandler { (req: Request) =>
+        Rx.single(
+          if token.forall(isSentBy(req, _)) then
+            handle(node, req)
+          else
+            Response(HttpStatus.Unauthorized_401).withTextContent("The token is missing or wrong")
+        )
+      }
+      .start()
+
+  end start
+
+  private def isSentBy(req: Request, token: String): Boolean =
+    req.headerValues(HttpHeader.Authorization) match
+      case Seq(v) =>
+        isSame(v.getBytes(UTF_8), s"Bearer ${token}".getBytes(UTF_8))
+      case _ =>
+        false
+
+  // Takes as long whichever byte differs. Scala Native has no MessageDigest.isEqual
+  private def isSame(a: Array[Byte], b: Array[Byte]): Boolean =
+    a.length == b.length && a.indices.foldLeft(0)((d, i) => d | (a(i) ^ b(i))) == 0
 
   private def handle(node: LogNodeClient, req: Request): Response =
     def param(name: String): String = req
@@ -157,7 +204,11 @@ object LogNodeServer extends LogSupport:
     try
       req.path.stripPrefix(LogNodeWire.prefix) match
         case "/info" =>
-          Response.ok.withBytesContent(LogNodeWire.encodeInfo(node.info()))
+          Response
+            .ok
+            .withBytesContent(
+              LogNodeWire.encodeInfo(node.info(req.getQueryParam("epoch").map(_ => to)))
+            )
         case "/seal" =>
           Response.ok.withBytesContent(LogNodeWire.encodeSeal(node.seal(to)))
         case "/read" =>
@@ -185,8 +236,12 @@ end LogNodeServer
   * A [[LogNodeClient]] for a node behind a [[LogNodeServer]] at `baseUri`. A request that fails or
   * times out throws, which the writer counts as a node that did not answer.
   */
-class RemoteLogNode(val id: Int, baseUri: String, timeoutMillis: Long = 10000)
-    extends LogNodeClient
+class RemoteLogNode(
+    val id: Int,
+    baseUri: String,
+    timeoutMillis: Long = 10000,
+    token: Option[String] = None
+) extends LogNodeClient
     with AutoCloseable:
   private val http: HttpSyncClient =
     Http
@@ -199,7 +254,10 @@ class RemoteLogNode(val id: Int, baseUri: String, timeoutMillis: Long = 10000)
       .newSyncClient
 
   private def post(path: String, body: Array[Byte] = Array.emptyByteArray): Array[Byte] =
-    val resp = http.send(Request.post(LogNodeWire.prefix + path).withBytesContent(body))
+    val req  = Request.post(LogNodeWire.prefix + path).withBytesContent(body)
+    val resp = http.send(
+      token.fold(req)(t => req.setHeader(HttpHeader.Authorization, s"Bearer ${t}"))
+    )
     if !resp.isSuccessful then
       throw StatusCode
         .INTERNAL_ERROR
@@ -208,7 +266,9 @@ class RemoteLogNode(val id: Int, baseUri: String, timeoutMillis: Long = 10000)
 
   private def query(to: LogEpoch): String = s"group=${to.group}&epoch=${to.epoch}"
 
-  override def info(): LogNodeInfo = LogNodeWire.decodeInfo(post("/info"))
+  override def info(by: Option[LogEpoch]): LogNodeInfo = LogNodeWire.decodeInfo(
+    post(by.fold("/info")(to => s"/info?${query(to)}"))
+  )
 
   override def seal(to: LogEpoch): Option[SealReply] = LogNodeWire.decodeSeal(
     post(s"/seal?${query(to)}")

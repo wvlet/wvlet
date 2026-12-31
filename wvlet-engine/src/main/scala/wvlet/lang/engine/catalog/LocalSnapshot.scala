@@ -29,7 +29,6 @@ import wvlet.uni.io.FileSystem
 import wvlet.uni.io.FileType
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.ListOptions
-import wvlet.uni.rx.Rx
 
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
@@ -50,38 +49,46 @@ object FileVersion:
   private val MaxLinks = 40
 
   /**
+    * Where `path` leads when it is a symbolic link, to a file that may not exist, or `path` itself;
+    * None for links in a circle
+    */
+  private[catalog] def withoutLinks(path: IOPath): Option[IOPath] =
+    def loop(p: IOPath, links: Int): Option[IOPath] =
+      if !FileSystem.info(p).isSymbolicLink then
+        Some(p)
+      else if links >= MaxLinks then
+        None
+      else
+        val target = FileSystem.readSymlink(p)
+        loop(
+          if target.isAbsolute then
+            target
+          else
+            p.parent.fold(target)(_.resolve(target))
+          ,
+          links + 1
+        )
+    loop(path, 0)
+
+  /**
     * The current version of the file at `path`, following symbolic links; None when no file is
     * there
     */
   private[catalog] def of(path: String): Option[FileVersion] =
-    def loop(p: IOPath, links: Int): Option[FileVersion] =
-      val info = FileSystem.info(p)
-      if info.isSymbolicLink then
-        if links >= MaxLinks then
-          None
-        else
-          val target = FileSystem.readSymlink(p)
-          loop(
-            if target.isAbsolute then
-              target
-            else
-              p.parent.fold(target)(_.resolve(target))
-            ,
-            links + 1
-          )
-      else if info.isFile then
-        info
-          .lastModified
-          .map(t => FileVersion(info.size, t.toEpochMilli))
-          .orElse(
-            throw StatusCode
-              .NOT_IMPLEMENTED
-              .newException(s"${path} has no modification time to tell its versions by")
-          )
-      else
-        None
     try
-      loop(IOPath.parse(path), 0)
+      withoutLinks(IOPath.parse(path))
+        .map(FileSystem.info)
+        .filter(_.isFile)
+        .flatMap(info =>
+          info
+            .lastModified
+            .map(t => FileVersion(info.size, t.toEpochMilli))
+            .orElse(
+              throw StatusCode
+                .NOT_IMPLEMENTED
+                .newException(s"${path} has no modification time to tell its versions by")
+            )
+        )
     catch
       case e: WvletLangException =>
         throw e
@@ -140,7 +147,7 @@ private[catalog] final class LocalSnapshot private (
   // Before any file was looked at
   private val takenAt = System.currentTimeMillis()
 
-  private def isParquetFile: Boolean = files.isEmpty && ParquetSource.isFilePath(path)
+  private val isParquetFile: Boolean = files.isEmpty && ParquetSource.isLocalFile(path)
 
   // The version of file `p`: as listed, or as first seen, before it is read
   private def versionOf(p: String): Option[FileVersion] = Option(versions.get(p)).orElse {
@@ -376,18 +383,6 @@ private[catalog] final class LocalSnapshot private (
     override def list(uri: ObjectUri, recursive: Boolean): Seq[ObjectInfo] = LocalSnapshot.this
       .list(pathOf(uri))
       .map((p, v) => ObjectInfo(ObjectUri.parse(uriOf(p)), v.size))
-
-    private def sync[A](a: => A): Rx[A] = Rx.single(()).map(_ => a)
-
-    override def headAsync(uri: ObjectUri): Rx[Option[ObjectInfo]] = sync(head(uri))
-    override def getAsync(uri: ObjectUri): Rx[Array[Byte]]         = sync(get(uri))
-    override def getRangeAsync(uri: ObjectUri, offset: Long, length: Long): Rx[Array[Byte]] = sync(
-      getRange(uri, offset, length)
-    )
-
-    override def listAsync(uri: ObjectUri, recursive: Boolean): Rx[Seq[ObjectInfo]] = sync(
-      list(uri, recursive)
-    )
 
     override def close(): Unit = ()
 

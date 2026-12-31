@@ -66,12 +66,21 @@ final class ValueCounts(
       // The join search asks for the same conditions many times per query
       ValueId.of(cond) match
         case Some(id) =>
-          estimates.computeIfAbsent(id, _ => evaluate(cond))
+          estimates
+            .get(id)
+            .getOrElse {
+              val r = evaluate(cond)
+              estimates.put(id, r, ValueCounts.MaxEstimates, Long.MaxValue)
+              r
+            }
         case None =>
           evaluate(cond)
 
   // Estimates by condition (conditions over one string column and constants only)
-  private val estimates = java.util.concurrent.ConcurrentHashMap[ValueId, Option[Double]]()
+  private val estimates = FooterLru[ValueId, Option[Double]](_ => 1L)
+
+  /** The number of estimates kept now */
+  private[catalog] def numEstimates: Int = estimates.keptChunks.toInt
 
   private def evaluate(cond: VExpr): Option[Double] =
     val n      = values.length
@@ -116,6 +125,9 @@ final class ValueCounts(
 end ValueCounts
 
 object ValueCounts:
+
+  // A sample is kept across queries, whose conditions differ
+  private[catalog] val MaxEstimates = 256
 
   /** The fewest non-null sampled rows for [[ValueCounts.sampledDistinct]] */
   val MinSaturatedRows: Long = 10000

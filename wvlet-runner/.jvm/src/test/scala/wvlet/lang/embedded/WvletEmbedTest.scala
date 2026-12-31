@@ -280,4 +280,51 @@ class WvletEmbedTest extends UniTest:
     }
   }
 
+  test("should keep the variants of a def for several engines") {
+    withEngine { engine =>
+      engine.query("def tag = add 'generic' as t\ndef tag in trino = add 'trino' as t")
+      def tagged = engine.query("from [[1]] as r(x) tag").rows.map(_(1))
+      tagged shouldBe IndexedSeq("generic")
+      // A later call replaces the variant of its engines only
+      engine.query("def tag in trino = add 'trino2' as t")
+      tagged shouldBe IndexedSeq("generic")
+      engine.query("def tag = add 'other' as t")
+      tagged shouldBe IndexedSeq("other")
+      // The other variants also apply within the call, and to the models that it types again
+      engine.query("model tagged_rows = { from [[1]] as r(x) tag }")
+      engine.query("def tag in trino = add 'trino3' as t\nfrom tagged_rows").rows.map(_(1)) shouldBe
+        IndexedSeq("other")
+      engine.query("from tagged_rows").rows.map(_(1)) shouldBe IndexedSeq("other")
+      val e = intercept[WvletLangException](
+        engine.query("def tag in trino = add 'trino4' as t\nfrom no_such_table")
+      )
+      e.sourceLocation.position.line shouldBe 2
+    }
+  }
+
+  test("should keep overloads of a def") {
+    withEngine { engine =>
+      engine.query("def total(a: int): int = a\ndef total(a: int, b: int): int = a + b")
+      engine.query("select total(1) as x, total(1, 2) as y").rows.map(_.map(_.toString)) shouldBe
+        IndexedSeq(IndexedSeq("1", "3"))
+    }
+  }
+
+  test("should keep a type and the mappings of the same name") {
+    withEngine { engine =>
+      engine.query("type job_run = { id: int }")
+      engine.query("""extend job_run as interval[int] = {
+          |  def interval_start = s
+          |  def interval_end = e
+          |}""".stripMargin)
+      engine.query("""extend job_run as edge[int] = {
+          |  def edge_src = s
+          |  def edge_dst = e
+          |}""".stripMargin)
+      val runs = "from [[1, 2], [2, 3]] as t(s, e) cast as job_run"
+      engine.query(s"${runs} apply interval_depth").rows.nonEmpty shouldBe true
+      engine.query(s"${runs} apply connected_components").rows.nonEmpty shouldBe true
+    }
+  }
+
 end WvletEmbedTest

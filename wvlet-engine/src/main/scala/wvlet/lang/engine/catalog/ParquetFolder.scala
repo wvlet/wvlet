@@ -574,22 +574,16 @@ private[catalog] final class ParquetFolder(
     * type). A mapped folder is schema-evolved, so `spec` has no row filter
     */
   private def inFile(i: Int, spec: ScanSpec): ScanSpec =
-    val cast                          = schema.names.filter(castFrom(i, _).isDefined).toSet
-    def held(column: String): Boolean = !cast(column) && !missing(i)(column)
+    val cast = schema.names.filter(castFrom(i, _).isDefined).toSet
     spec.copy(
       columns = spec.columns.map(_.map(physical(i, _))),
       filter = spec
         .filter
         .flatMap(ParquetFolder.withoutColumns(_, cast))
         .map(ParquetFolder.renamed(_, physical(i, _))),
-      keyFilters = spec
-        .keyFilters
-        .filter(k => held(k.column))
-        .map(k => k.copy(column = physical(i, k.column))),
-      stringKeyFilters = spec
-        .stringKeyFilters
-        .filter(k => held(k.column))
-        .map(k => k.copy(column = physical(i, k.column)))
+      // They name the folder's columns, and only other kinds of sources use them
+      keyFilters = Nil,
+      stringKeyFilters = Nil
     )
 
   /** File i's value of `column` when it is a partition key (null for the default partition) */

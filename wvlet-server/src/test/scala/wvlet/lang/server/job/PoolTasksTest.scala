@@ -223,11 +223,17 @@ class PoolTasksTest extends UniTest:
       (job.state, job.statusCode) shouldBe (JobState.FAILED, Some("LAUNCH_FAILED"))
       job.error.get shouldBe
         "pool could not start a querier in 3 launches. The last one: no space left"
-      // A start after a success isn't delayed by those failures
       e.launcher.problem = None
       e.pass(10)
-      e.submit()
-      e.launcher.launched.size shouldBe 1
+      val started = e.attempt(e.submit())
+      e.launcher.launched.toSeq shouldBe Seq(started)
+      e.start(started, "q1.1") shouldBe true
+      // After a start, the first failure pauses for one second again
+      e.launcher.problem = Some("no space left")
+      val next = e.submit()
+      e.launcher.problem = None
+      e.pass(2)
+      e.launcher.launched.toSeq shouldBe Seq(started, e.attempt(next))
     }
   }
 
@@ -276,6 +282,34 @@ class PoolTasksTest extends UniTest:
       e.job(id).error.get shouldContain "exit code 137"
       e.pass(200)
       e.launcher.launched.size shouldBe 1
+    }
+  }
+
+  test("should give the command of a killed querier time to stop, also after a short lease") {
+    withEnv(6) { e =>
+      val id = e.submit()
+      val a  = e.attempt(id)
+      e.start(a, "q1.1") shouldBe true
+      e.launcher.queriers(a) = LaunchedQueriers(0, Map("q1" -> "exit code 137"))
+      e.tasks.checkQueriers()
+      e.pass(14)
+      e.job(id).state shouldBe JobState.RUNNING
+      e.pass(2)
+      e.job(id).state shouldBe JobState.LOST
+    }
+  }
+
+  test("should keep running tasks when the server itself stood still") {
+    withEnv { e =>
+      val id = e.submit()
+      val a  = e.attempt(id)
+      e.start(a, "q1.1") shouldBe true
+      // As on a laptop that slept
+      e.clock.addAndGet(3600000)
+      e.tasks.tick()
+      e.job(id).state shouldBe JobState.RUNNING
+      e.beat(a)
+      e.finish(a) shouldBe true
     }
   }
 

@@ -19,6 +19,7 @@ import java.sql.Connection
 import java.sql.DriverManager
 import java.util.Properties
 import scala.util.Using
+import scala.util.control.NonFatal
 
 /**
   * A PostgreSQL-backed flow run store, sharing run records across machines: flow-level
@@ -33,14 +34,48 @@ import scala.util.Using
   */
 class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String) extends SqlFlowRunStore:
 
-  override protected val conn: Connection =
+  private var current: Connection = connect()
+  private var closed              = false
+
+  override protected def conn: Connection = current
+
+  private def connect(): Connection =
     val props = Properties()
     props.setProperty("user", user)
     props.setProperty("password", password)
     DriverManager.getConnection(jdbcUrl, props)
 
-  Using.resource(conn.createStatement()) { stmt =>
-    stmt.execute("""create table if not exists runs(
+  // The database may restart, and a proxy may close an idle connection. No transaction is open here
+  override protected def ensureConnected(): Unit =
+    if !closed && !current.isValid(PostgresFlowRunStore.ValidationTimeoutSec) then
+      warn("The connection of the flow run store is lost. Connecting again")
+      val next = connect()
+      try
+        current.close()
+      catch
+        case NonFatal(e) =>
+          debug(e)
+      current = next
+
+  try
+    inTransaction {
+      // `create table if not exists` fails when two processes create the same table
+      lock("schema")
+      createTables()
+    }
+  catch
+    case NonFatal(e) =>
+      current.close()
+      throw e
+
+  override def close(): Unit = synchronized {
+    closed = true
+    super.close()
+  }
+
+  private def createTables(): Unit =
+    Using.resource(conn.createStatement()) { stmt =>
+      stmt.execute("""create table if not exists runs(
         |  run_id           text primary key,
         |  flow_name        text not null,
         |  state            text not null,
@@ -54,7 +89,7 @@ class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String) exte
         |  revision         integer,
         |  owner            text
         |)""".stripMargin)
-    stmt.execute("""create table if not exists stages(
+      stmt.execute("""create table if not exists stages(
         |  run_id        text not null,
         |  ordinal       integer not null,
         |  name          text not null,
@@ -71,39 +106,39 @@ class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String) exte
         |  request_id    text,
         |  primary key(run_id, ordinal)
         |)""".stripMargin)
-    // Migrate tables created before later columns were introduced. Looked up first: even a
-    // no-op `alter table` needs the table's owner and locks out other processes
-    def columnsOf(table: String): Set[String] =
-      Using.resource(
-        conn.prepareStatement(
-          "select column_name from information_schema.columns where table_schema = current_schema() and table_name = ?"
-        )
-      ) { ps =>
-        ps.setString(1, table)
-        Using.resource(ps.executeQuery()) { rs =>
-          Iterator.continually(rs).takeWhile(_.next()).map(_.getString(1).toLowerCase).toSet
+      // Migrate tables created before later columns were introduced. Looked up first: even a
+      // no-op `alter table` needs the table's owner and locks out other processes
+      def columnsOf(table: String): Set[String] =
+        Using.resource(
+          conn.prepareStatement(
+            "select column_name from information_schema.columns where table_schema = current_schema() and table_name = ?"
+          )
+        ) { ps =>
+          ps.setString(1, table)
+          Using.resource(ps.executeQuery()) { rs =>
+            Iterator.continually(rs).takeWhile(_.next()).map(_.getString(1).toLowerCase).toSet
+          }
         }
-      }
-    val existingRunColumns = columnsOf("runs")
-    List("project" -> "text", "revision" -> "integer", "owner" -> "text")
-      .filterNot((column, _) => existingRunColumns.contains(column))
-      .foreach { (column, sqlType) =>
-        stmt.execute(s"alter table runs add column if not exists ${column} ${sqlType}")
-      }
-    val existingStageColumns = columnsOf("stages")
-    SqlFlowRunStore
-      .optionalStageColumns
-      .filterNot(existingStageColumns.contains)
-      .foreach { column =>
-        stmt.execute(s"alter table stages add column if not exists ${column} bigint")
-      }
-    SqlFlowRunStore
-      .optionalStageTexts
-      .filterNot(existingStageColumns.contains)
-      .foreach(column =>
-        stmt.execute(s"alter table stages add column if not exists ${column} text")
-      )
-  }
+      val existingRunColumns = columnsOf("runs")
+      List("project" -> "text", "revision" -> "integer", "owner" -> "text")
+        .filterNot((column, _) => existingRunColumns.contains(column))
+        .foreach { (column, sqlType) =>
+          stmt.execute(s"alter table runs add column if not exists ${column} ${sqlType}")
+        }
+      val existingStageColumns = columnsOf("stages")
+      SqlFlowRunStore
+        .optionalStageColumns
+        .filterNot(existingStageColumns.contains)
+        .foreach { column =>
+          stmt.execute(s"alter table stages add column if not exists ${column} bigint")
+        }
+      SqlFlowRunStore
+        .optionalStageTexts
+        .filterNot(existingStageColumns.contains)
+        .foreach(column =>
+          stmt.execute(s"alter table stages add column if not exists ${column} text")
+        )
+    }
 
   // PostgreSQL evaluates each read against a snapshot, so two concurrent transactions could
   // otherwise both pass a check
@@ -116,6 +151,8 @@ class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String) exte
 end PostgresFlowRunStore
 
 object PostgresFlowRunStore:
+  private val ValidationTimeoutSec = 5
+
   /** JDBC URL of the shared run-store database, e.g. jdbc:postgresql://host:5432/wvlet */
   val URL_ENV = "WVLET_FLOW_STORE_PG_URL"
 

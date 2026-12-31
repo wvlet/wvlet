@@ -177,6 +177,8 @@ class IcebergRestWriterTest extends UniTest:
       fails(StatusCode.COMMIT_CONFLICT)(c.writer.replace("sales", "t", ids, batch, reads))
       idsOf(c) shouldBe Seq(1L, 2L)
       c.columns("sales", "t").get.names shouldBe columns.names
+      // The file of the refused commit is gone, and those of the first two writes stay
+      fake.s3.objects.keySet.asScala.count(_.contains("/wh/t/data/")) shouldBe 2
     }
   }
 
@@ -260,6 +262,12 @@ class IcebergRestWriterTest extends UniTest:
         c.writer.replace("sales", "t", columns, rows(2L -> "b"))
       ) shouldContain "https"
     )
+    // Also when the connector names an endpoint, which the one that comes with the keys replaces
+    withCatalog("s3Endpoint" -> fake.s3.url)(c =>
+      fails(StatusCode.NOT_IMPLEMENTED)(
+        c.writer.replace("sales", "t", columns, rows(2L -> "b"))
+      ) shouldContain "https"
+    )
     fake.s3.count("PUT") shouldBe puts
     withCatalog("uri" -> s"${fake.uri}/wrong") { c =>
       fails(StatusCode.CATALOG_NOT_FOUND)(c.writer.drop("sales", "t"))
@@ -284,7 +292,7 @@ class IcebergRestWriterTest extends UniTest:
     fake.s3.objects.keySet.asScala.count(_.contains("/wh/t/data/place%3Da/")) shouldBe 2
   }
 
-  test("should say why a commit fails, and leave no data files") {
+  test("should say why a write fails before it uploads") {
     fresh()
     partitioned(
       ParquetSchema

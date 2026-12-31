@@ -138,8 +138,12 @@ end WvletServerClient
 
 object WvletServerClient:
   /** An RPC client of a wvlet server, sending the bearer token when given */
-  def newRPCClient(baseUri: String, token: Option[String]): FrontendRPC.RPCSyncClient = FrontendRPC
-    .newRPCSyncClient(
+  def newRPCClient(baseUri: String, token: Option[String]): FrontendRPC.RPCSyncClient =
+    newRPCClient(baseUri, () => token)
+
+  /** An RPC client that asks for the token of each request, for one that may expire meanwhile */
+  def newRPCClient(baseUri: String, token: () => Option[String]): FrontendRPC.RPCSyncClient =
+    FrontendRPC.newRPCSyncClient(
       Http
         .client
         .withBaseUri(baseUri)
@@ -147,7 +151,7 @@ object WvletServerClient:
         // the JVM client does; ask the server for identity encoding so all platforms decode alike
         .withRequestFilter { req =>
           val r = req.setHeader("Accept-Encoding", "identity")
-          token.map(t => r.setHeader("Authorization", s"Bearer ${t}")).getOrElse(r)
+          token().map(t => r.setHeader("Authorization", s"Bearer ${t}")).getOrElse(r)
         }
         .newSyncClient
     )

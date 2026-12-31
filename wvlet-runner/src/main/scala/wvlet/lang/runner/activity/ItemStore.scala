@@ -95,6 +95,13 @@ trait ItemStore extends AutoCloseable:
   /** Delete all item records for a run (cleanup) */
   def deleteItems(runId: String): Unit
 
+  /** Delete the items of the runs whose last item ended before that time */
+  def deleteEndedRuns(endedBeforeMillis: Long): Unit
+
   override def close(): Unit = ()
 
 end ItemStore
+
+object ItemStore:
+  /** How long the items of a run are kept after the last one ended */
+  val RetentionMillis: Long = 90L * 24 * 60 * 60 * 1000

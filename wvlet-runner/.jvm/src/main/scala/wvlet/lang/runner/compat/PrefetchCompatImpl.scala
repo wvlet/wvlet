@@ -20,6 +20,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 private[runner] trait PrefetchCompatImpl:
+  /** The most bytes of one response */
+  def maxResponseBytes: Int = Int.MaxValue
+
   /** Tasks run on `parallelism` daemon threads, dropped by [[Prefetcher.close]] */
   def newPrefetcher(parallelism: Int): Prefetcher =
     if parallelism <= 1 then

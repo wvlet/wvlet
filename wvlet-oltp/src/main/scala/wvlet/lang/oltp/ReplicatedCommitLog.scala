@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.uni.log.LogSupport
 
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLongArray
 import java.util.concurrent.locks.Condition
 import java.util.concurrent.locks.ReentrantLock
 import scala.util.control.NonFatal
@@ -38,14 +39,19 @@ import scala.util.control.NonFatal
   * @param timeoutMillis
   *   how long an append or the open waits for a majority
   * @param checkMillis
-  *   how often an idle writer asks the nodes for their disks, to find one that came back empty
+  *   how often the writer asks the nodes for their disks, to find one that came back empty
+  * @param leaseMillis
+  *   how long a majority of the nodes must not have heard from a writer before the next one opens.
+  *   A writer that answers reads only while it [[isHeld]] then never shows an old state
+  *   (`ReadLease.lean`). Every writer of the log needs the same. 0 for none
   */
 class ReplicatedCommitLog private (
     val writer: EpochWriter,
-    claim: EpochClaim,
+    val claims: OwnClaims,
     archive: LogArchive,
     timeoutMillis: Long,
-    checkMillis: Long
+    checkMillis: Long,
+    leaseMillis: Long
 ) extends CommitLog
     with LogSupport:
   import ReplicatedCommitLog.*
@@ -63,13 +69,15 @@ class ReplicatedCommitLog private (
   private val truncated  = Array.fill(nodes.size)(0L)
   // The later epoch that each node promised, or 0
   private val fencedBy = Array.fill(nodes.size)(0L)
+  // Until when each node's answer lets this writer answer reads, by `nanoTime`, or 0
+  private val heldUntil = AtomicLongArray(nodes.size)
+  // When each node that sealed won't have heard from the writer before for `leaseMillis`
+  private val silentAt = Array.fill(nodes.size)(0L)
   // The last failure of each node since it answered
   private val failures = Array.fill(nodes.size)(Option.empty[Throwable])
   // Nodes that answered the seal with a disk that isn't a member's, so aren't asked again
   private val isNewDisk = Array.fill(nodes.size)(false)
   private var closing   = false
-  // The last claim of this writer, or None once another writer took the one after it
-  private var lastClaim: Option[Long] = Some(writer.epoch)
   // Makes new disks members, when there are any. It waits for the archive, which commits must not
   private var admitter: Option[Thread] = None
 
@@ -122,13 +130,48 @@ class ReplicatedCommitLog private (
         }
     // Versions read from the new log must survive the next failover
     sync(writer.length, deadlineOf())
+    awaitSilence()
 
   end open
+
+  /** Waits until the writer before can't answer reads any more */
+  private def awaitSilence(): Unit =
+    // The time by which a majority of all nodes was silent for long enough
+    val at   = locked(writer.sealedNodes.map(silentAt(_)).sorted.apply(nodes.size / 2))
+    val left = TimeUnit.NANOSECONDS.toMillis(at - System.nanoTime()) + 1
+    if leaseMillis > 0 && left > 0 then
+      Thread.sleep(left)
+
+  /** Whether no later writer can have opened yet, so that reads see the last state */
+  def isHeld: Boolean =
+    val now = System.nanoTime()
+    writer.isQuorum(
+      nodes
+        .indices
+        .filter { i =>
+          val until = heldUntil.get(i)
+          until != 0 && until - now > 0
+        }
+    )
+
+  /** Whether so many nodes promised a later epoch that this writer can't commit any more */
+  def isReplaced: Boolean = locked(isFenced)
+
+  /** Whether a later writer reached some node, though maybe too few to go on */
+  def isContested: Boolean = locked(fencedBy.exists(_ > 0))
+
+  private def isFenced: Boolean = !writer.isQuorum(nodes.indices.filter(fencedBy(_) == 0))
 
   override def append(records: IndexedSeq[TxnRecord]): Unit =
     if records.nonEmpty then
       writer.append(records)
       sync(records.last.version, deadlineOf())
+
+  // A node may have taken them, and the next writer recovers from it
+  override def mayKeepFailedAppends: Boolean = true
+
+  // A node takes it in one request, and has to answer in time over a slow network, too
+  override def maxTransactionBytes: Long = 256L << 20
 
   private def deadlineOf(): Long = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
 
@@ -143,8 +186,7 @@ class ReplicatedCommitLog private (
     */
   private def waitFor(what: String, deadline: Long)(isDone: => Boolean): Unit = locked {
     while !isDone do
-      val left     = deadline - System.nanoTime()
-      val isFenced = !writer.isQuorum(nodes.indices.filter(fencedBy(_) == 0))
+      val left = deadline - System.nanoTime()
       if closing then
         throw StatusCode.UNEXPECTED_STATE.newException("The replicated log is closed")
       if isFenced || (left <= 0 && fencedBy.exists(_ > 0)) then
@@ -174,19 +216,20 @@ class ReplicatedCommitLog private (
 
   private def runSender(i: Int): Unit =
     var pauseMillis = 0L
-    var lastAnswer  = System.nanoTime()
+    var lastCheck   = System.nanoTime()
     var running     = true
     while running do
       val work = locked {
+        def left = checkMillis - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - lastCheck)
         var next = nextWork(i)
-        while next == Work.Wait do
-          val idle = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - lastAnswer)
-          if idle >= checkMillis then
-            next = Work.Check
-          else
-            toSend(i).await(checkMillis - idle, TimeUnit.MILLISECONDS)
-            next = nextWork(i)
-        next
+        while next == Work.Wait && left > 0 do
+          toSend(i).await(left, TimeUnit.MILLISECONDS)
+          next = nextWork(i)
+        // Also of a busy node, since only these answers renew the lease
+        if next != Work.Stop && next != Work.Seal && left <= 0 then
+          Work.Check
+        else
+          next
       }
       if work == Work.Stop then
         running = false
@@ -198,7 +241,8 @@ class ReplicatedCommitLog private (
           catch
             case e: Throwable =>
               Some(e)
-        lastAnswer = System.nanoTime()
+        if work == Work.Check then
+          lastCheck = System.nanoTime()
         locked {
           failures(i) = failure
           failure match
@@ -251,6 +295,10 @@ class ReplicatedCommitLog private (
       case Work.Seal =>
         node.seal(to) match
           case Some(r) =>
+            locked {
+              silentAt(i) =
+                System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(leaseMillis - r.silentMillis)
+            }
             if !writer.recordSeal(r.copy(node = i)) && !writer.hasLog then
               warn(s"Log node ${node.id} has another disk than before, so it doesn't count yet")
               locked {
@@ -272,9 +320,17 @@ class ReplicatedCommitLog private (
           truncated(i) = v
         }
       case Work.Check =>
-        writer.observe(i, node.info().disk)
+        val sentAt = System.nanoTime()
+        val answer = node.info(Some(to))
+        writer.observe(i, answer.disk)
+        if answer.promised > epoch then
+          fenced(i, answer.promised)
+        else if answer.promised == epoch && writer.members.contains(answer.disk) then
+          // A tenth less, as the clocks may not run equally fast
+          heldUntil.set(i, sentAt + TimeUnit.MILLISECONDS.toNanos(leaseMillis * 9 / 10))
         startAdmitter()
       case Work.Wait | Work.Stop =>
+    end match
 
   end run
 
@@ -287,7 +343,7 @@ class ReplicatedCommitLog private (
   private def startAdmitter(): Unit =
     if writer.admission().nonEmpty then
       locked {
-        if admitter.isEmpty && lastClaim.nonEmpty && !closing then
+        if admitter.isEmpty && !claims.isReplaced && !closing then
           val t = daemon("oltp-log-members")(admit())
           admitter = Some(t)
           t.start()
@@ -297,19 +353,19 @@ class ReplicatedCommitLog private (
   private def admit(): Unit =
     var next = nextAdmission()
     while next.nonEmpty do
-      val (e, members) = next.get
+      val members = next.get
       try
-        val claimed = archive.claim(e, claim.copy(members = members))
+        claims.take(_.withMembers(members))
+        // Not the answer of this call: another thread's may have found out that an earlier try,
+        // whose answer was lost, made the claim
+        val claimed = claims.last.members == members
         locked {
           writer.admitted(claimed)
-          lastClaim = Option.when(claimed)(e)
           // The new members may already have what an append waits for
           answered.signalAll()
         }
         if claimed then
-          info(
-            s"The log ${claim.group} has the members ${members.mkString(", ")} from claim ${e} on"
-          )
+          info(s"The log ${writer.group} has the members ${members.mkString(", ")} from now on")
       catch
         case NonFatal(e) =>
           // The claim may have been made, so the next try makes the same one
@@ -317,9 +373,13 @@ class ReplicatedCommitLog private (
           locked(pause(answered, maxPauseMillis))
       next = nextAdmission()
 
-  /** The next claim, or None when there is nothing to change, which ends the thread */
-  private def nextAdmission(): Option[(Long, IndexedSeq[String])] = locked {
-    val next = lastClaim.filter(_ => !closing).flatMap(e => writer.admission().map((e + 1, _)))
+  /** The next members, or None when there is nothing to change, which ends the thread */
+  private def nextAdmission(): Option[IndexedSeq[String]] = locked {
+    val next =
+      if closing || claims.isReplaced then
+        None
+      else
+        writer.admission()
     if next.isEmpty then
       admitter = None
     next
@@ -387,15 +447,20 @@ object ReplicatedCommitLog:
     * Takes the next epoch under `archive` as writer `writerId` and opens the log on `nodes`.
     * Returns once the recovered log is durable in the new epoch. The first open creates the log,
     * for which a majority of the nodes must answer, and none may be part of another log.
+    *
+    * @param after
+    *   take only the claim after this one ([[LogArchive.claimNext]])
     */
   def open(
       nodes: IndexedSeq[LogNodeClient],
       archive: LogArchive,
       writerId: String,
       timeoutMillis: Long = 30000,
-      checkMillis: Long = 5000
+      checkMillis: Long = 5000,
+      leaseMillis: Long = 0,
+      after: Option[Long] = None
   ): ReplicatedCommitLog =
-    val (e, claim) = archive.claimNext(writerId)(firstMembers(nodes))
+    val (e, claim) = archive.claimNext(writerId, after = after)(firstMembers(nodes))
     if claim.members.size != nodes.size then
       throw StatusCode
         .INVALID_ARGUMENT
@@ -404,10 +469,11 @@ object ReplicatedCommitLog:
         )
     val log = ReplicatedCommitLog(
       EpochWriter(e, nodes, claim.group, claim.members),
-      claim,
+      OwnClaims(archive, e, claim),
       archive,
       timeoutMillis,
-      checkMillis
+      checkMillis,
+      leaseMillis
     )
     try
       log.open()

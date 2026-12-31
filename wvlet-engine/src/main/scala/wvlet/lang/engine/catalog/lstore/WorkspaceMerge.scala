@@ -573,7 +573,9 @@ object WorkspaceMerge:
       .flatMap(_.operations)
       .foreach {
         case _: PutFiles | _: DeleteFiles | _: CommitMessage | _: MergeFrom |
-            _: TransactionMetadata =>
+            _: TransactionMetadata | _: SetHorizon =>
+          ()
+        case op: CreateTable if LogWarehouse.isSyncTable(op.name) =>
           ()
         case op: AddFiles if isSyncTable(op.table) =>
           ()
@@ -997,7 +999,7 @@ object WorkspaceMerge:
                   committedAs(target, mergeId)
                 else
                   throw StatusCode.COMMIT_CONFLICT.newException(s"Cannot commit ${what}: ${reason}")
-              case CommitResult.Unknown(txId) =>
+              case CommitResult.Unknown(txId, _) =>
                 Some(
                   committedAs(target, mergeId).getOrElse(
                     throw StatusCode

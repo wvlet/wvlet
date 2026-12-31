@@ -14,6 +14,8 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.UrlRedaction
+import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteLocation
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
@@ -88,6 +90,14 @@ object LogDatabases:
   /** Whether `root` is a database on an object store */
   def isObjectStore(root: String): Boolean = RemoteAccess.isRemote(root)
 
+  /** `root` without a slash at its end, and as an absolute path when it is a local folder */
+  def absoluteRoot(root: String): String =
+    val r = root.stripSuffix("/")
+    if isObjectStore(r) then
+      r
+    else
+      SourceIO.absolutePath(r)
+
   /**
     * The storage of the database at `root`. An object store's root is checked against this
     * process's remote access policy (a server's allowed prefixes); `s3` gives the engine's S3
@@ -133,6 +143,18 @@ object LogDatabases:
       uri,
       LogCatalog.parallelCalls
     )
+
+  /**
+    * The store and the URI of the folder `root` of an object store that a profile names, for files
+    * that aren't a database. Like [[operatorStorage]], it isn't open to queries
+    */
+  def profileFolder(root: String, s3: S3Settings): (ObjectStore, ObjectUri) =
+    if !isObjectStore(root) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"Not a folder under s3://, gs://, or az://: ${UrlRedaction.redact(root)}")
+    val uri = objectUri(root)
+    (storeFor(uri, accessOf(uri, DatabaseStoreOptions.default, s3)), uri)
 
   // An S3-compatible service is addressed as `endpoint/bucket/key`, since its host may be an IP
   // address
@@ -198,7 +220,7 @@ object LogDatabases:
     d.copy(access =
       objectUri(d.root).scheme match
         case "s3" =>
-          a.withS3(RemoteS3.resolved(a.s3))
+          a.withS3(RemoteS3.resolved(a.s3, Some(objectUri(d.root).bucket)))
         case "gs" =>
           a.withEndpoint(a.endpoint.getOrElse(GcsConfig.default.resolvedEndpoint))
         case _ =>
@@ -284,7 +306,7 @@ object LogDatabases:
 
   private def serviceStore(uri: ObjectUri, access: StoreAccess): ObjectStore =
     def s3 =
-      val c = RemoteS3.config(access.s3)
+      val c = RemoteS3.storeConfig(uri.bucket, access.s3)
       access.profile.fold(c)(p => c.withCredentials(AwsCredentialsProvider.profile(p)))
     RemoteHttp.openStore(
       uri.scheme,

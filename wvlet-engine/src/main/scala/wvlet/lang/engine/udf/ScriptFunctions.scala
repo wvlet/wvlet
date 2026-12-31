@@ -23,7 +23,7 @@ import wvlet.uni.json.JSON.*
 /**
   * The script functions (`def f(...): T = native '<path>'`) of an engine session. Each runs as
   * long-lived processes of its script, started when a statement first calls it and stopped by
-  * [[close]], which the host calls when a statement ends
+  * [[stopIdle]], which the host calls when a statement ends
   */
 trait ScriptFunctions:
   /**
@@ -36,6 +36,9 @@ trait ScriptFunctions:
       returnType: String,
       columns: Seq[UserFunctionParam]
   ): UserFunction
+
+  /** Stop the processes that no call uses. Functions start new ones when called again */
+  def stopIdle(): Unit
 
   /** Stop the processes of every function, which start again when called again */
   def close(): Unit

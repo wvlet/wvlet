@@ -621,7 +621,7 @@ class TableWriter private (
           val newBatches = result
             .batches
             .map(b => castBatch(b, result.schema, schema, sourceOf, nulls(schema)))
-          DataFileWriter.replace(path, schema, oldBatches ++ written(newBatches))
+          DataFileWriter.write(path, schema, oldBatches ++ written(newBatches))
         case format =>
           // The file's column names (JSON keys, CSV header); values keep their query types
           val fileSchema =

@@ -80,8 +80,8 @@ class HttpFuzzTest extends WvletDITest:
   private def withIds(request: String): String =
     ids.indices.foldLeft(request)((s, i) => s.replace(s"$$${i}", ids(i)))
 
-  /** The answer, or the empty text when the server closed the connection before all was sent */
-  private def send(request: String): String =
+  /** The answer, or None when the server closed the connection before all was sent */
+  private def answerOf(request: String): Option[String] =
     val (head, body) =
       request.indexOf("\n\n") match
         case -1 =>
@@ -98,11 +98,13 @@ class HttpFuzzTest extends WvletDITest:
       try
         s.getOutputStream.write(sent.mkString("", "\r\n", "\r\n\r\n").getBytes(ISO_8859_1) ++ bytes)
         s.getOutputStream.flush()
-        String(s.getInputStream.readAllBytes(), UTF_8)
+        Some(String(s.getInputStream.readAllBytes(), UTF_8))
       catch
         case _: SocketException =>
-          ""
+          None
     }
+
+  private def send(request: String): String = answerOf(request).getOrElse("")
 
   private def statusOf(answer: String): Int = answer.slice(9, 12).toIntOption.getOrElse(0)
 
@@ -129,21 +131,24 @@ class HttpFuzzTest extends WvletDITest:
     ).flatMap(filesOf)
 
   private def check(request: String, counts: Counts): Unit =
-    val sent   = withIds(request)
-    val before = state
-    val start  = System.nanoTime()
-    val answer =
+    val sent     = withIds(request)
+    val before   = state
+    val start    = System.nanoTime()
+    val received =
       try
-        send(sent)
+        answerOf(sent)
       catch
         case e: java.net.SocketTimeoutException =>
           fail(s"No answer in ${AnswerMillis} ms to:\n${sent}")
+    val answer = received.getOrElse("")
     val status = statusOf(answer)
     counts.add(status)
+    if received.isDefined && status == 0 then
+      fail(s"An end without an answer (${answer.take(100)}) to:\n${sent}")
     // 501 is an answer to something that the server doesn't do
     if status >= 500 && status != 501 || answer.contains("\tat ") then
       fail(s"${answer}\nis the answer to:\n${sent}")
-    if status >= 400 && state != before then
+    if (status >= 400 || received.isEmpty) && state != before then
       fail(s"Refused with ${status}, but changed the state:\n${sent}")
     if status == 200 then
       IdFields

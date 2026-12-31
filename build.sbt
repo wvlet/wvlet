@@ -51,6 +51,12 @@ Global / scalaVersion         := SCALA_3
 Global / concurrentRestrictions +=
   Tags.limit(org.scalajs.sbtplugin.ScalaJSPlugin.autoImport.ScalaJSTags.Link, 1)
 
+// Linkers keep their state for the next link, which CI never does: without it, the links of all test
+// programs fit into CI's heap
+Global / scalaJSLinkerConfig ~= {
+  _.withBatchMode(sys.env.get("CI").contains("true"))
+}
+
 // The same for Scala Native, whose CI job shares its machine with the test programs
 Global / concurrentRestrictions += Tags.limit(NativeTags.Link, 1)
 

@@ -17,9 +17,11 @@ import wvlet.lang.server.auth.ApiKeyAuthenticator
 import wvlet.lang.server.auth.ApiKeyEntry
 import wvlet.lang.access.*
 import wvlet.lang.api.v1.project.ProjectApi.*
+import wvlet.lang.engine.expr.Encoding
 import wvlet.uni.http.ServiceException
 import wvlet.uni.http.ServiceStatus
 import wvlet.uni.test.UniTest
+import wvlet.uni.util.Base64
 
 import java.io.IOException
 import java.nio.file.Files
@@ -162,9 +164,17 @@ class GrantProjectAuthorizerTest extends UniTest:
   test("should hide another principal's deploy in progress") {
     val (store, _) = newStore()
     val started    = store.startDeploy(
-      DeployStartRequest(manifest = manifest(), files = Nil, deployer = Some("x")),
+      DeployStartRequest(
+        manifest = manifest(),
+        files = List(DeployFile("a.wv", 1, Encoding.sha256("x"))),
+        deployer = Some("x")
+      ),
       alice
     )
+    val chunk = DeployChunkRequest(started.deployId, "a.wv", 0, Base64.encodeToString("x"))
+    intercept[ServiceException](store.uploadChunk(chunk, bob)).status shouldBe
+      ServiceStatus.NOT_FOUND_U5
+    store.uploadChunk(chunk, alice)
     intercept[ServiceException](store.finishDeploy(DeployFinishRequest(started.deployId), bob))
       .status shouldBe ServiceStatus.NOT_FOUND_U5
     store.finishDeploy(DeployFinishRequest(started.deployId), alice).revision shouldBe 1

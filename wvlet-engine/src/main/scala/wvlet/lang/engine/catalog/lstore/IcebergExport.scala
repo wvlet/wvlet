@@ -32,7 +32,6 @@ import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
 
 import java.nio.charset.StandardCharsets
-import scala.util.control.NonFatal
 
 /** The result of `call export_iceberg()`: the exported table, its folder, version, and contents */
 case class IcebergExportResult(

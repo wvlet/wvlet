@@ -539,6 +539,16 @@ class FlowExecutor(
 
     def beat(key: (String, Int)): Unit = lastBeats.put(key, System.currentTimeMillis())
 
+    // Attempts inside a call that can't beat, such as a statement, which their `timeout:` bounds
+    val busyAttempts                               = ConcurrentHashMap.newKeySet[(String, Int)]()
+    def busy[A](key: (String, Int))(body: => A): A =
+      busyAttempts.add(key)
+      try
+        body
+      finally
+        beat(key)
+        busyAttempts.remove(key)
+
     // Attempts that were told to stop, which may still run beside their retry
     val stoppedAttempts = ConcurrentHashMap.newKeySet[(String, Int)]()
 
@@ -595,7 +605,7 @@ class FlowExecutor(
         }
 
     def withStageSlot[A](key: (String, Int), stage: FlowLowering.LoweredStage)(body: => A): A =
-      val wait = slotWaits.computeIfAbsent(key, _ => StageSlots.Wait())
+      val wait = slotWaits.get(key)
       wait.begin()
       val slot =
         try
@@ -608,7 +618,7 @@ class FlowExecutor(
 
     // Where the wait for a process is one like the wait for a slot
     def progressOf(key: (String, Int), limit: RunTimeLimit): FlowStageProgress =
-      val launch = slotWaits.computeIfAbsent(key, _ => StageSlots.Wait())
+      val launch = slotWaits.get(key)
       new FlowStageProgress:
         override def isWaiting(): Unit =
           limit.pause()
@@ -650,14 +660,21 @@ class FlowExecutor(
           runner <- commandRunner
           ls     <- flowStages
           if ls.shell.isDefined
-          item <- activityItemStore.listItems(runId, ls.name)
-          if !item.isTerminal
         do
           try
-            Uninterruptible(runner.cancel(item.attemptId))
+            activityItemStore
+              .listItems(runId, ls.name)
+              .filterNot(_.isTerminal)
+              .foreach { item =>
+                try
+                  Uninterruptible(runner.cancel(item.attemptId))
+                catch
+                  case NonFatal(e) =>
+                    warn(s"Failed to stop the command of ${item.itemKey}: ${e.getMessage}")
+              }
           catch
             case NonFatal(e) =>
-              warn(s"Failed to stop the command of ${item.itemKey}: ${e.getMessage}")
+              warn(s"Failed to list the commands of stage ${ls.name}: ${e.getMessage}")
         for
           remote  <- remoteStages
           stage   <- resumeFrom.get.stages
@@ -668,7 +685,9 @@ class FlowExecutor(
           catch
             case NonFatal(e) =>
               warn(s"Failed to stop the task of stage ${stage.name}: ${e.getMessage}")
+      end if
       draining
+    end stopBatches
 
     def inFlightAttempts: Set[(String, Int)] =
       (activeStatements.keySet().asScala ++ activeFutures.keySet().asScala).toSet
@@ -823,7 +842,7 @@ class FlowExecutor(
                   beat(attemptKey)
                   reportPoll()
                   val sensorEngine = engineFor(ls)
-                  while !withStageSlot(attemptKey, ls)(hasRows(sensorEngine)) do
+                  while !withStageSlot(attemptKey, ls)(busy(attemptKey)(hasRows(sensorEngine))) do
                     sleepWithHeartbeat(interval)
                     beat(attemptKey)
                     reportPoll()
@@ -840,36 +859,38 @@ class FlowExecutor(
             val (typedStage, typedContext) = typed()
 
             def materialize(stage: FlowLowering.LoweredStage): Unit =
-              withStageSlot(attemptKey, stage) {
-                materializeStage(
-                  stage,
-                  stageNames,
-                  tableIn(typedContext),
-                  routeFilters,
-                  pinStages(_)(using typedContext),
-                  request,
-                  beforeSave =
-                    () =>
-                      // Another attempt may have committed the rows, and then nothing is written
-                      if ctx.global.isAccessControlled && !hasCommitted then
-                        ls.body
-                          .foreach {
-                            case s: Save =>
-                              AccessCheck.checkStageSave(ls.stage, s, engineFor(ls).targetExists(_))
-                            case _ =>
-                          },
-                  registerStatement =
-                    stmt =>
-                      checkMayWrite(attemptKey)
-                      beat(attemptKey)
-                      activeStatements.put(attemptKey, stmt)
-                  ,
-                  deregisterStatement =
-                    () =>
-                      activeStatements.remove(attemptKey)
-                      beat(attemptKey)
-                )(using typedContext)
-              }
+              withStageSlot(attemptKey, stage)(
+                busy(attemptKey) {
+                  materializeStage(
+                    stage,
+                    stageNames,
+                    tableIn(typedContext),
+                    routeFilters,
+                    pinStages(_)(using typedContext),
+                    request,
+                    beforeSave =
+                      () =>
+                        // Another attempt may have committed the rows, and then nothing is written
+                        if ctx.global.isAccessControlled && !hasCommitted then
+                          ls.body
+                            .foreach {
+                              case s: Save =>
+                                AccessCheck.checkStageSave(
+                                  ls.stage,
+                                  s,
+                                  engineFor(ls).targetExists(_)
+                                )
+                              case _ =>
+                            },
+                    registerStatement =
+                      stmt =>
+                        checkMayWrite(attemptKey)
+                        activeStatements.put(attemptKey, stmt)
+                    ,
+                    deregisterStatement = () => activeStatements.remove(attemptKey)
+                  )(using typedContext)
+                }
+              )
             val limit =
               new StatementLimit:
                 override def apply[A](body: => A): A = withinRunTime(attemptKey, ls)(body)
@@ -966,17 +987,19 @@ class FlowExecutor(
                       s"[activate] stage ${ls
                           .name}: delivering materialized output ${table} to '${spec.target}'"
                     )
-                    withinRunTime(attemptKey, ls) {
-                      sink.activate(
-                        ActivationRequest(
-                          spec.target,
-                          spec.params,
-                          ls.name,
-                          table,
-                          engineFor(ls).activationSource
+                    withinRunTime(attemptKey, ls)(
+                      busy(attemptKey) {
+                        sink.activate(
+                          ActivationRequest(
+                            spec.target,
+                            spec.params,
+                            ls.name,
+                            table,
+                            engineFor(ls).activationSource
+                          )
                         )
-                      )
-                    }
+                      }
+                    )
                   case None =>
                     workEnv.info(
                       s"[activate] stage ${ls.name}: sending materialized output ${table} to '${spec
@@ -1166,24 +1189,26 @@ class FlowExecutor(
         else
           stageConfigs(name).noTimeout().noHeartbeat()
       workEnv.info(s"Running stage ${name} (attempt ${attempt}/${stageConfig.retries + 1})")
-      // Attempts that wait for a slot hold the workers, so the time until a worker is free is part
-      // of the wait
-      if stageSlots ne StageSlots.unlimited then
-        val wait = StageSlots.Wait()
-        wait.begin()
-        slotWaits.put((name, attempt), wait)
+      // Until a worker is free
+      val slotWait = StageSlots.Wait()
+      slotWait.begin()
+      slotWaits.put((name, attempt), slotWait)
+      val clock =
+        new StatementClock:
+          override def start(): Unit =
+            beat((name, attempt))
+            slotWait.end()
+          override def pause(): Unit = slotWait.begin()
       val future = workerPool.submit(
         QueryAudit.inherit(
           new Runnable:
             override def run(): Unit =
               val result =
                 try
-                  Option(slotWaits.get((name, attempt))).foreach { wait =>
-                    beat((name, attempt))
-                    wait.end()
-                  }
+                  clock.start()
                   // Sinks read the table in the context of the run
-                  def runAttempt(): Unit = runBody(ls, tableIn(ctx)(name), (name, attempt))
+                  def runAttempt(): Unit =
+                    StatementClock.run(clock)(runBody(ls, tableIn(ctx)(name), (name, attempt)))
                   // A stopped attempt may outlive the build, whose end doesn't wait for it
                   if forBuild then
                     LogWarehouse.stagingOnly(runAttempt())
@@ -1206,8 +1231,7 @@ class FlowExecutor(
       activeFutures.put((name, attempt), future)
       beat((name, attempt))
       // Enforce the heartbeat interval: an attempt that produced no heartbeat within the
-      // interval is treated as a retryable failure, like a timeout. An executing SQL statement
-      // counts as alive (statement-level liveness approximation for SQL stages)
+      // interval is treated as a retryable failure, like a timeout. A busy attempt counts as alive
       stageConfig
         .heartbeatMillis
         .foreach { interval =>
@@ -1215,11 +1239,11 @@ class FlowExecutor(
           val check = timer.scheduleAtFixedRate(
             new Runnable:
               override def run(): Unit =
-                // Before the last beat: a wait that ends beats first
-                val waiting  = Option(slotWaits.get(key)).exists(_.isWaiting)
-                val last     = Option(lastBeats.get(key)).map(_.longValue).getOrElse(0L)
-                val sqlAlive = activeStatements.containsKey(key)
-                if !sqlAlive && !waiting && System.currentTimeMillis() - last > interval then
+                // Before the last beat: a wait or a busy attempt that ends beats first
+                val waiting = slotWait.isWaiting
+                val isBusy  = busyAttempts.contains(key)
+                val last    = Option(lastBeats.get(key)).map(_.longValue).getOrElse(0L)
+                if !isBusy && !waiting && System.currentTimeMillis() - last > interval then
                   eventQueue.put(
                     AttemptResult(
                       ls,
@@ -1248,12 +1272,11 @@ class FlowExecutor(
           def timeOutIn(delay: Long): Unit = timer.schedule(
             new Runnable:
               override def run(): Unit =
-                val wait      = Option(slotWaits.get((name, attempt)))
-                val waited    = wait.map(_.millis).getOrElse(0L)
+                val waited    = slotWait.millis
                 val remaining = submittedAt + timeout + waited - System.currentTimeMillis()
                 if !activeFutures.containsKey((name, attempt)) then
                   () // The attempt has ended
-                else if wait.exists(_.isWaiting) then
+                else if slotWait.isWaiting then
                   timeOutIn(remaining.max(100L))
                 else if waited > 0 && remaining > 0 then
                   timeOutIn(remaining)
@@ -1306,7 +1329,7 @@ class FlowExecutor(
     def handleFlowTimeout(timeoutMillis: Long): Unit =
       if !flowTimeoutDone && !cancellationDone then
         flowTimeoutDone = true
-        val message = s"Flow ${flow.name.name} timed out after ${timeoutMillis}ms (run: ${runId})"
+        val message = plan.flowTimeoutMessage(timeoutMillis)
         workEnv.error(message)
         stopBatches()
         inFlightAttempts.foreach(cancelAttempt)
@@ -1317,18 +1340,18 @@ class FlowExecutor(
     // Enforce the flow-level concurrency limit by atomically claiming a run slot in the run
     // store. Runs that started before own their slot (their record is re-marked as running)
     val slotClaimed =
-      (registry, scheduleConfig.concurrency) match
-        case (Some(reg), Some(limit)) if !hasStarted =>
-          // A run that can't be started any more would wait for a slot forever
-          def claim(): Boolean =
-            reg.claimRunSlot(runningRecord, limit, seen) match
-              case FlowRunStore.SlotClaim.Claimed =>
-                true
-              case FlowRunStore.SlotClaim.NoFreeSlot =>
-                false
-              case FlowRunStore.SlotClaim.RunLost =>
-                stopLostRun()
-          try
+      try
+        (registry, scheduleConfig.concurrency) match
+          case (Some(reg), Some(limit)) if !hasStarted =>
+            // A run that can't be started any more would wait for a slot forever
+            def claim(): Boolean =
+              reg.claimRunSlot(runningRecord, limit, seen) match
+                case FlowRunStore.SlotClaim.Claimed =>
+                  true
+                case FlowRunStore.SlotClaim.NoFreeSlot =>
+                  false
+                case FlowRunStore.SlotClaim.RunLost =>
+                  stopLostRun()
             var claimed = claim()
             if !claimed && waitForRunSlot then
               workEnv.info(
@@ -1345,14 +1368,14 @@ class FlowExecutor(
                     case NonFatal(e) if !FlowExecutor.isRunLost(e) =>
                       warn(s"Failed to claim a run slot for run ${runId}: ${e.getMessage}")
             claimed
-          catch
-            case e: Throwable =>
-              stopPools()
-              throw e
-        case _ =>
-          if !registry.forall(_.start(runningRecord, seen)) then
-            stopLostRun()
-          true
+          case _ =>
+            if !registry.forall(_.start(runningRecord, seen)) then
+              stopLostRun()
+            true
+      catch
+        case e: Throwable =>
+          stopPools()
+          throw e
     recorded = slotClaimed
     if !slotClaimed then
       stopPools()
@@ -1527,8 +1550,8 @@ class FlowExecutor(
 
     // Run tables of stages on non-default engines are unreachable for the retention job
     // (it only holds the flow's default connector), so drop them once the whole run
-    // succeeded. Failed runs keep them so `flow resume` can reuse successful stages
-    if result.isSuccess then
+    // succeeded. Failed and cancelled runs keep them so that a resume can reuse successful stages
+    if finishedRecord.state == FlowRunRecord.STATE_SUCCESS then
       flowStages
         .filter(_.stage.engine.isDefined)
         .foreach { ls =>
@@ -2200,16 +2223,18 @@ object FlowExecutor:
     stageName
   )
 
-  /** Drop the run-scoped tables of the given stages (best-effort cleanup) */
+  /** Drop the run-scoped tables of the given stages. Tries all, and then fails if one failed */
   def dropRunTables(connector: Connector, runId: String, stageNames: Seq[String]): Unit =
-    val engine = FederatedStageEngine.of(connector)
-    stageNames.foreach { name =>
+    val engine   = FederatedStageEngine.of(connector)
+    val failures = stageNames.flatMap { name =>
       try
         engine.dropTable(stageTableName(runId, name))
+        None
       catch
         case NonFatal(e) =>
-      // best-effort cleanup
+          Some(e)
     }
+    failures.headOption.foreach(e => throw e)
 
   private def runLost(runId: String): WvletLangException = StatusCode
     .FLOW_RUN_LOST

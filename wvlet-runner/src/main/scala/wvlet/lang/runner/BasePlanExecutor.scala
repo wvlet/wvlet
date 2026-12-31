@@ -342,6 +342,30 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           )
       }
 
+  /**
+    * Fail when `ddl`, run by the active in-process engine, drops a table of another connector. The
+    * engine doesn't know that table, so `if exists` would hide that it is kept
+    */
+  protected def checkDropsOwnTable(ddl: TopLevelStatement, connectors: Seq[ConnectorConfig])(using
+      Context
+  ): Unit =
+    ddl match
+      case d: DropTable =>
+        val parts = d.table.fullName.split("\\.").toList
+        connectors
+          .filter(c => parts.size > 2 && !c.isHostedCatalog)
+          .filter(c => c.name == parts.head && c.name != activeConnectorName)
+          .foreach { c =>
+            throw StatusCode
+              .NOT_IMPLEMENTED
+              .newException(
+                s"${d.table.fullName} is a table of connector ${c.name}: run `use connector ${c
+                    .name}` before dropping it",
+                d.sourceLocation
+              )
+          }
+      case _ =>
+
   /** Run a catalog statement (create/drop schema or table, truncate) as SQL on the engine */
   protected def executeDDL(ddl: TopLevelStatement)(using ctx: Context): QueryResult =
     val statements = GenSQL.generateDDLSQL(ddl, ctx)
@@ -519,14 +543,15 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     currentFinalQueryOutput = output
     this
 
-  private var inTransactionBlock = false
+  private var holding = false
 
   /**
     * Whether the final query's rows must be kept as [[SpooledRows]] instead of going to the
-    * caller's [[ResultSink]] now: the running transaction block may still conflict and run again.
-    * The sink gets them once the block ended
+    * caller's [[ResultSink]] now: the running transaction block may still conflict and run again,
+    * and a running loop may have a next iteration, whose rows are the result instead. The sink gets
+    * the last ones once the outermost block or loop ended
     */
-  protected def holdsFinalRows: Boolean = inTransactionBlock
+  protected def holdsFinalRows: Boolean = holding
 
   /** Spooled and streamed results not handed over by [[takeSpooled]] yet */
   protected val spooledResults = scala
@@ -760,6 +785,16 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
       countsRows = outerCounts
       finalQuery = outerFinal
       executing = nested
+      // A streamed result stops them when its query ends
+      if !nested && !spooledResults.exists(_.isInstanceOf[StreamedRows]) then
+        try
+          stopScriptFunctions()
+        catch
+          case NonFatal(e) =>
+            debug(s"Failed to stop script functions: ${e.getMessage}")
+
+  /** Stop the processes of script functions that the ended statements started */
+  protected def stopScriptFunctions(): Unit
 
   private def executePlan(
       executionPlan: ExecutionPlan,
@@ -861,6 +896,70 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
       else
         report(executeQuery(plan))
 
+    /**
+      * Runs `body` while the rows of the final query are held, and then sends the last ones to the
+      * caller's sink. `body` gets a function that drops all but the last ones held since its start
+      */
+    def holdingFinalRows(body: (() => Unit) => Unit): Unit =
+      val before                      = spooledResults.size
+      def heldRows: List[SpooledRows] =
+        finalQueryOutput match
+          case _: PlanExecutor.FinalQueryOutput.Consumed =>
+            spooledResults
+              .drop(before)
+              .collect { case rows: SpooledRows =>
+                rows
+              }
+              .toList
+          case _ =>
+            Nil
+
+      def drop(rows: SpooledRows): Unit =
+        spooledResults -= rows
+        rows.close()
+
+      def keepLast(): Unit = heldRows
+        .dropRight(1)
+        .foreach { rows =>
+          drop(rows)
+          results.filterInPlace(_ ne rows)
+        }
+
+      def send(sink: ResultSink): Unit =
+        keepLast()
+        heldRows.foreach { rows =>
+          val sent =
+            try rows.consumeInto(sink)
+            finally drop(rows)
+          results.mapInPlace(r =>
+            if r eq rows then
+              sent
+            else
+              r
+          )
+          if lastResult eq rows then
+            lastResult = sent
+        }
+
+      if holding then
+        body(() => keepLast())
+      else
+        holding = true
+        try
+          body(() => keepLast())
+        catch
+          case e: Throwable =>
+            heldRows.foreach(drop)
+            throw e
+        finally
+          holding = false
+        finalQueryOutput match
+          case PlanExecutor.FinalQueryOutput.Consumed(sink) =>
+            send(sink)
+          case _ =>
+
+    end holdingFinalRows
+
     def processTransaction(block: TransactionBlock, body: ExecutionPlan)(using Context): Unit =
       val (reportedBefore, spooledBefore) = (results.size, spooledResults.size)
       val (failedBefore, inputBefore)     = (failedTests, lastResult)
@@ -874,36 +973,8 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
         spooledResults.dropRightInPlace(spooled.size)
         spooled.foreach(_.close())
 
-      // The rows of the final query that waited for the block's end
-      def sendHeldRows(): Unit =
-        finalQueryOutput match
-          case PlanExecutor.FinalQueryOutput.Consumed(sink) =>
-            spooledResults
-              .drop(spooledBefore)
-              .toList
-              .foreach {
-                case rows: SpooledRows =>
-                  val sent =
-                    try
-                      rows.consumeInto(sink)
-                    finally
-                      spooledResults -= rows
-                      rows.close()
-                  results.mapInPlace(r =>
-                    if r eq rows then
-                      sent
-                    else
-                      r
-                  )
-                  if lastResult eq rows then
-                    lastResult = sent
-                case _ =>
-              }
-          case _ =>
-
       try
-        inTransactionBlock = true
-        try
+        holdingFinalRows { _ =>
           executeTransaction(block) { () =>
             discardRun()
             process(body)
@@ -912,8 +983,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
               workEnv.warn("A test in the transaction block failed, so its writes were discarded")
             passed
           }
-        finally inTransactionBlock = false
-        sendHeldRows()
+        }
       catch
         case e: Throwable =>
           discardRun()
@@ -983,10 +1053,13 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           val results = List.newBuilder[QueryResult]
           val values  = loopValues(loop).iterator
           var stopped = false
-          while !stopped && values.hasNext do
-            val iterCtx = GenSQL.loopIterationContext(loop, values.next())
-            results += process(body)(using iterCtx)
-            stopped = loop.until.exists(s => loopStops(loop, s)(using iterCtx))
+          holdingFinalRows { keepLast =>
+            while !stopped && values.hasNext do
+              val iterCtx = GenSQL.loopIterationContext(loop, values.next())
+              results += process(body)(using iterCtx)
+              keepLast()
+              stopped = loop.until.exists(s => loopStops(loop, s)(using iterCtx))
+          }
           QueryResult.fromList(results.result())
         case ExecuteNothing =>
           report(QueryResult.empty)

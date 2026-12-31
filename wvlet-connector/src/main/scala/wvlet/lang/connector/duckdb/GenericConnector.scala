@@ -11,20 +11,26 @@ import wvlet.lang.connector.DBConnector
 import java.sql.Connection
 
 class GenericConnector(workEnv: WorkEnv) extends DBConnector(Generic, workEnv):
-  private var _connector: DuckDBConnector = null
+  // The catalog loads its tables in the background, so two threads may need it first
+  private val lock                               = Object()
+  private var _connector: DuckDBConnector | Null = null
 
-  override def close(): Unit = Option(_connector).foreach(_.close())
+  override def close(): Unit = lock.synchronized(Option(_connector)).foreach(_.close())
+
+  // The database lives in this process
+  override def isHostedElsewhere: Boolean = false
 
   // Runs on an in-process DuckDB, so its catalog, functions, and types are DuckDB's
   override def defaultCatalogName: Option[String] = Some("memory")
   override def functionDialect: DBType            = DBType.DuckDB
 
-  private def getConnector: DuckDBConnector =
+  private def getConnector: DuckDBConnector = lock.synchronized {
     if _connector == null then
       // Use DuckDB as a fallback connector, but initialize it only when necessary
       // as loading duckdb-jdbc takes a few seconds
       _connector = DuckDBConnector(workEnv)
-    _connector
+    _connector.nn
+  }
 
   override private[connector] def newConnection: DBConnection = getConnector.newConnection
 
@@ -39,3 +45,5 @@ class GenericConnector(workEnv: WorkEnv) extends DBConnector(Generic, workEnv):
   override def listFunctions(catalog: String): List[SQLFunction] = getConnector.listFunctions(
     catalog
   )
+
+end GenericConnector

@@ -137,11 +137,20 @@ class TpchSource private[catalog] (val table: String, gen: TpchGen) extends Gene
 
   end estimatedDistinct
 
-  /** The primary key of the table in the TPC-H specification */
-  override def uniqueKeys: Seq[Seq[String]] = BenchmarkKeys.tpch(table)
+  /**
+    * The primary key of the table in the TPC-H specification, or none where the generator repeats
+    * it: a part's four suppliers aren't all different at some scale factors below 0.03
+    */
+  override def uniqueKeys: Seq[Seq[String]] =
+    if table == "partsupp" && !gen.hasDistinctSuppliers then
+      Nil
+    else
+      BenchmarkKeys.tpch(table)
 
   /** The generator writes no NULL into a key column */
-  override def noNulls(column: String): Boolean = uniqueKeys.exists(_.contains(column))
+  override def noNulls(column: String): Boolean = BenchmarkKeys
+    .tpch(table)
+    .exists(_.contains(column))
 
   // Tables of the same name at the same scale factor hold the same rows
   override def key: Any = ("tpch", gen.sf, table)

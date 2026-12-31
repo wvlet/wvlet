@@ -18,6 +18,7 @@ import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.PType
@@ -166,6 +167,15 @@ class EngineUnsignedParquetTest extends UniTest:
     r.schema.types shouldBe Seq(PType.UInt64)
     r.rows.map(_.toSeq.map(v => Option(v).map(_.toString).orNull)).toSeq shouldBe
       duckdb(sql.replace("from t", s"from '${p}'"))
+  }
+
+  test("give the ranges of UINT32 row groups past the range of an Int") {
+    val p = dir.resolve("uint32.parquet").toString
+    duckdb(s"""copy (select (2147480000 + i)::uinteger as u from range(10000) t(i) order by i)
+         |  to '${p}' (format parquet, row_group_size 2048)""".stripMargin)
+    val ranges = ParquetSource("t", p).partRanges("u").get
+    ranges.map(_.min).min shouldBe 2147480000L
+    ranges.map(_.max).max shouldBe 2147489999L
   }
 
   test("type nested values as the reader gives them") {

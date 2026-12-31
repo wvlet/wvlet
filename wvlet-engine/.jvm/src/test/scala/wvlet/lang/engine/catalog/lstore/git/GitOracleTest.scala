@@ -97,11 +97,6 @@ class GitOracleTest extends UniTest:
     contents.foreach { c =>
       val expected = text(gitIn(repo, c)("hash-object", "--stdin"))
       GitObjects.blobSha(c).hex shouldBe expected
-      GitObjects
-        .blobSha(c.length.toLong) { feed =>
-          c.grouped(777).foreach(piece => feed(piece, 0, piece.length))
-        }
-        .hex shouldBe expected
     }
   }
 

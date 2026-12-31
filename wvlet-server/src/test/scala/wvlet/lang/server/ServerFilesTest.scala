@@ -14,7 +14,6 @@ import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
-import java.util.concurrent.TimeUnit
 
 class ServerFilesTest extends UniTest:
 
@@ -274,9 +273,15 @@ class ServerFilesTest extends UniTest:
       """{"clusterMode": "https://u\r:p@h/x"}"""  -> "may hold a secret",
       """{"clusterMode": "https://u :p@h/x"}"""   -> "may hold a secret",
       """{"clusterMode": "https://u':p@h/x"}"""   -> "may hold a secret",
-      """{"https://u:p@h/x": 1}"""                -> "unknown key '***' in the file",
-      """["port"]"""                              -> "must be an object",
-      """{"port": """                             -> "malformed JSON"
+      """{"clusterMode": "https:///u:p@h/x"}"""   -> "may hold a secret",
+      """{"clusterMode": "HTTPS:/u:p@h/x"}"""     -> "may hold a secret",
+      """{"clusterMode": "https: //u:p@h/x"}"""   -> "may hold a secret",
+      """{"clusterMode": "https://u r:p/http:x/q@h"}""" -> "may hold a secret",
+      """{"clusterMode": "/data/http:/a@b"}"""          -> "Invalid clusterMode: /data/http:/a@b",
+      """{"clusterMode": "https://h/a@b"}"""            -> "Invalid clusterMode: https://h/a@b",
+      """{"https://u:p@h/x": 1}"""                      -> "unknown key '***' in the file",
+      """["port"]"""                                    -> "must be an object",
+      """{"port": """                                   -> "malformed JSON"
     ).foreach { (text, expected) =>
       env.settings(text)
       val e = env.errorOf(env.load())
@@ -340,14 +345,22 @@ class ServerFilesTest extends UniTest:
   }
 
   test("stop when a file is there but can't be read") {
-    val env = Env()
-    Files.createDirectories(env.folder)
-    Seq("server.jsonc", "api-keys.json", "access.json").foreach { name =>
+    val env   = Env()
+    val files = Seq("server.jsonc" -> "{}", "api-keys.json" -> keys, "access.json" -> policy)
+    files.foreach(env.add(_, _))
+    // Lets the server start without the keys
+    val withToken = WvletServerOptions(authToken = Some("t" * 32))
+    env.check(withToken)
+    files.foreach { (name, text) =>
+      val file = env.folder.resolve(name)
+      Files.delete(file)
       // To nowhere, as to a disk that is missing
-      val link = Files.createSymbolicLink(env.folder.resolve(name), env.home.resolve("gone"))
-      intercept[WvletLangException](env.check())
-      Files.delete(link)
+      Files.createSymbolicLink(file, env.home.resolve("gone"))
+      env.errorOf(env.check(withToken)) shouldContain name
+      Files.delete(file)
+      env.add(name, text)
     }
+    files.foreach((name, _) => Files.delete(env.folder.resolve(name)))
     Files.delete(env.folder)
     Files.writeString(env.folder, "")
     env.errorOf(env.load()) shouldContain "is not a folder"
@@ -387,12 +400,8 @@ class ServerFilesTest extends UniTest:
 
   private def outputOf(env: Env, home: Path, args: String*): String =
     val server = start(env, home, args*)
-    try
-      if !server.process.waitFor(60, TimeUnit.SECONDS) then
-        fail(s"The command didn't end:\n${server.output}")
-      server.output
-    finally
-      server.process.destroyForcibly()
+    server.awaitExit()
+    server.output
 
   test("stop when WVLET_HOME names a folder that doesn't exist") {
     val env = Env()

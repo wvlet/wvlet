@@ -39,6 +39,7 @@ import wvlet.lang.runner.compat.RunLease
 import wvlet.lang.runner.compat.Sleep
 import wvlet.lang.runner.connector.SqlConnectorProvider
 import wvlet.lang.runner.engine.WvletEngineSession
+import wvlet.uni.control.Control
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ULID
 
@@ -264,8 +265,10 @@ class SequentialFlowRunner(
     *   Whether the attempt starts when the wait ends
     */
   private class Attempt(val stage: LoweredStage, val number: Int, var isRetry: Boolean):
-    var startedAt              = 0L
-    var wakeAt                 = 0L
+    var startedAt = 0L
+    var wakeAt    = 0L
+    // The end of the stage's `wait`
+    var waitsUntil             = 0L
     var deadline: Option[Long] = None
     var passedSensors          = 0
     // Whether it wrote where a retry would write again: to a saved table or an activation target
@@ -345,34 +348,37 @@ class SequentialFlowRunner(
           if state != before then
             saveProgress()
         val finishedAt = now
-        save(state.finishedRecord(finishedAt))
+        val record     = state.finishedRecord(finishedAt)
+        save(record)
         store.clearCancelRequest(plan.runId)
         val result = state.result
         workEnv.info(s"Completed flow ${plan.flowName} (run: ${plan.runId})")
-        dropTablesOfOtherEngines(result)
+        if record.state == FlowRunRecord.STATE_SUCCESS then
+          dropTablesOfOtherEngines()
         FlowNotifier(engineOf(defaultEngineName), activationSinks, workEnv).notify(
           definition,
           result,
-          state.finishedRecord(finishedAt),
+          record,
           LocalTime.format(_, schedule.timezone)
         )
         result
       finally
         lease.foreach(_.close())
 
-    // The run tables on the default engine are cleaned up with their run
-    private def dropTablesOfOtherEngines(result: FlowExecutionResult): Unit =
-      if result.isSuccess then
-        lowered
-          .stages
-          .filter(_.stage.engine.isDefined)
-          .foreach { ls =>
-            try
-              engineOf(ls).dropTable(plan.tableOf(ls.name))
-            catch
-              case NonFatal(e) =>
-                debug(s"Failed to drop run table of stage ${ls.name}: ${e.getMessage}")
-          }
+    end run
+
+    // The run tables on the default engine are cleaned up with their run. A failed or cancelled run
+    // keeps all of them, since it can be resumed
+    private def dropTablesOfOtherEngines(): Unit = lowered
+      .stages
+      .filter(_.stage.engine.isDefined)
+      .foreach { ls =>
+        try
+          engineOf(ls).dropTable(plan.tableOf(ls.name))
+        catch
+          case NonFatal(e) =>
+            debug(s"Failed to drop run table of stage ${ls.name}: ${e.getMessage}")
+      }
 
     /** Take the next step of the run: end it, start or continue one attempt, or sleep */
     private def step(): Unit =
@@ -403,10 +409,7 @@ class SequentialFlowRunner(
 
     private def endByTimeout(): Unit =
       timedOut = true
-      val message =
-        s"Flow ${plan.flowName} timed out after ${schedule
-            .timeoutMillis
-            .getOrElse(0L)}ms (run: ${plan.runId})"
+      val message = plan.flowTimeoutMessage(schedule.timeoutMillis.getOrElse(0L))
       workEnv.error(message)
       state = state.failOpenStages(StatusCode.OPERATION_TIMED_OUT.newException(message))
 
@@ -416,9 +419,12 @@ class SequentialFlowRunner(
       a.isRetry = false
       a.startedAt = now
       a.deadline = config.timeoutMillis.map(a.startedAt + _)
-      val wakeAt = a.stage.waitMillis.fold(0L)(a.startedAt + _)
-      a.wakeAt = a.deadline.fold(wakeAt)(_.min(wakeAt))
+      a.waitsUntil = a.stage.waitMillis.fold(0L)(a.startedAt + _)
+      wakeAt(a, a.waitsUntil)
       a
+
+    /** Goes on at `time`, or when the attempt times out */
+    private def wakeAt(a: Attempt, time: Long): Unit = a.wakeAt = a.deadline.fold(time)(_.min(time))
 
     /** Run what the attempt has to do now. It ends, or sets when it goes on */
     private def continue(a: Attempt): Unit =
@@ -457,7 +463,13 @@ class SequentialFlowRunner(
           ended(a, None)
         // The other attempts couldn't go on meanwhile
         val spent = now - begin
-        attempts.filter(_ ne a).foreach(o => o.deadline = o.deadline.map(_ + spent))
+        attempts
+          .filter(_ ne a)
+          .foreach { o =>
+            o.deadline = o.deadline.map(_ + spent)
+            if o.waitsUntil > now then
+              wakeAt(o, o.waitsUntil)
+          }
       end if
 
     end continue
@@ -511,7 +523,7 @@ class SequentialFlowRunner(
           a.passedSensors += 1
         else
           val interval = plan.stageConfigs(a.name).pollIntervalMillis.max(1L)
-          a.wakeAt = a.deadline.fold(now + interval)(_.min(now + interval))
+          wakeAt(a, now + interval)
           state = state.sensorWaiting(a.name, a.startedAt, now)
           waits = true
       if !waits then
@@ -602,9 +614,7 @@ class SequentialFlowRunner(
 
   end Execution
 
-  override def close(): Unit =
-    sessions.values.foreach(_.close())
-    connectorProvider.close()
+  override def close(): Unit = Control.closeResources((sessions.values.toSeq :+ connectorProvider)*)
 
 end SequentialFlowRunner
 

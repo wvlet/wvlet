@@ -32,6 +32,7 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.nio.file.Path
+import scala.util.Try
 import scala.util.Using
 
 /** A pool of local queriers: real processes of `runner.py`, launched by a server */
@@ -97,6 +98,8 @@ class WvletServerPoolTest extends UniTest:
         ""
 
     def start(): Unit =
+      // Else the server would take the next one, for example while another program has it
+      await("the free port")(Try(ServerSocket(port).close()).isSuccess)
       val session =
         WvletServer
           .design(config)
@@ -112,8 +115,9 @@ class WvletServerPoolTest extends UniTest:
           )
           .newSession
       session.start
-      session.build[HttpServer]
       stopServer = () => session.shutdown
+      // Another process may have taken the port meanwhile
+      session.build[HttpServer].localPort shouldBe port
 
     def stop(): Unit =
       stopServer()

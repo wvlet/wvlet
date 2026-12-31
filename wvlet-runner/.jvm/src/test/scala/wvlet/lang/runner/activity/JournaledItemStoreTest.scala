@@ -112,10 +112,32 @@ class JournaledItemStoreTest extends ItemStoreSuite:
     ended("b2", "new", 900L)
     ended("c1", "waits", 100L)
     a.saveItem(item("c2", runId = "waits"))
-    val b = JournaledItemStore(journal, retentionMillis = 500L, clock = () => 1000L)
+    val b = JournaledItemStore(journal, clock = () => ItemStore.RetentionMillis + 500L)
     Seq("a1", "a2", "b1", "b2", "c1", "c2").filter(b.getItem(_).isDefined) shouldBe
       Seq("b1", "b2", "c1", "c2")
     journal.load().size shouldBe 4
+  }
+
+  test("keep an item that is queued again while its old run is deleted") {
+    var onDelete = () => ()
+    val journal  =
+      new MemoryItemJournal:
+        override def write(entries: Seq[(String, Option[String])]): Unit =
+          if entries.exists(_._2.isEmpty) then
+            onDelete()
+          super.write(entries)
+    val s = JournaledItemStore(journal)
+    s.saveItem(item("i1", ItemState.Failed).copy(finishedAtMillis = Some(100L)))
+    val resume = Thread(() => s.saveItem(item("i1")))
+    onDelete =
+      () =>
+        resume.start()
+        // It ends here only when the deletion doesn't hold it back
+        resume.join(500L)
+    s.deleteEndedRuns(500L)
+    resume.join(60_000L)
+    s.getItem("i1") shouldBe Some(item("i1"))
+    JournaledItemStore(journal).getItem("i1") shouldBe Some(item("i1"))
   }
 
 end JournaledItemStoreTest

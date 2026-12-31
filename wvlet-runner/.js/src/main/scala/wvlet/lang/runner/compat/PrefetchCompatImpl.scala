@@ -14,5 +14,8 @@
 package wvlet.lang.runner.compat
 
 private[runner] trait PrefetchCompatImpl:
+  /** The most bytes of one response, as uni's client on Node.js allocates them for each request */
+  def maxResponseBytes: Int = 256 * 1024 * 1024
+
   /** One request at a time: tasks run when their value is read */
   def newPrefetcher(parallelism: Int): Prefetcher = NoPrefetcher

@@ -8,8 +8,10 @@ import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.QueryTimeout
 import wvlet.lang.compiler.ProjectVariables
+import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.WvletProject
 import wvlet.lang.runner.ModelBuildPlan
+import wvlet.lang.skill.SkillEnv
 import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.option
 import wvlet.uni.io.FileSystem
@@ -189,8 +191,13 @@ case class WvletCliCompileOption(
           Profile.getProfile(profile, default = default)
     base.withEngineOverrides(catalog, schema)
 
-  /** The path of the query file, in the work folder */
-  private[cli] def filePath: Option[String] = file.map(f => s"${workFolder}/${f}".stripPrefix("./"))
+  /** The path of the query file. A relative one is in the work folder */
+  private[cli] def filePath: Option[String] = file.map(f =>
+    if SourceIO.isAbsolutePath(f) then
+      f
+    else
+      s"${workFolder}/${f}".stripPrefix("./")
+  )
 
   /** The query to compile: the file, or the query argument (as SQL with `forSQL`) */
   def inputUnit(forSQL: Boolean = false): CompilationUnit =
@@ -537,6 +544,11 @@ case class WvletProjectServerOption(
     val (url, token) = configured
     (url, token.orElse(ServerLogin.savedToken(url)))
 
+  /** Like [[endpoint]], for a command that may run longer than the token of a saved sign-in */
+  def lastingEndpoint: (String, () => Option[String]) =
+    val (url, token) = configured
+    (url, token.map(t => () => Some(t)).getOrElse(ServerLogin.tokenSource(url)))
+
   /** The server's URL */
   def baseUri: String = configured._1
 
@@ -544,7 +556,7 @@ case class WvletProjectServerOption(
   private def configured: (String, Option[String]) =
     server match
       case Some(url) =>
-        (url.stripSuffix("/"), sys.env.get(WvletProjectServerOption.TokenEnv).filter(_.nonEmpty))
+        (url.stripSuffix("/"), SkillEnv.get(WvletProjectServerOption.TokenEnv))
       case None =>
         val engine =
           Profile.getProfile(profile, default = Profile.defaultGenericProfile).defaultEngine

@@ -504,8 +504,8 @@ class QueryExecutor(
 
   end stageSourceTables
 
-  // Staged source tables are per-query scratch space; drop them so persistent engine databases do
-  // not accumulate them
+  // Staged source tables and the results of flows and calls are per-query scratch space; drop them
+  // so persistent engine databases do not accumulate them
   private def dropStaged(tables: List[String]): Unit = tables.foreach { staging =>
     try
       activeEngineSession match
@@ -620,6 +620,7 @@ class QueryExecutor(
       case _ =>
     activeEngineSession match
       case Some(session) =>
+        checkDropsOwnTable(ddl, defaultProfile.connectors)
         session.ddl(ddl)
         // Reads under a SQL connector go to localEngineSession, so only its databases are named
         if session eq localEngineSession then
@@ -890,15 +891,11 @@ class QueryExecutor(
   override protected def executeSave(save: Save)(using context: Context): QueryResult =
     trace(s"Executing save:\n${context.hideSecrets(save.pp)}")
     workEnv.trace(s"Executing save: ${context.hideSecrets(save.pp)}")
-    try
-      keyedTargetOf(save) match
-        case Some((connector, store, table)) =>
-          shippingForSave(executeKeyedSave(save, connector, store, table))
-        case None =>
-          executeSaveOnActive(save)
-    finally
-      if UdfCalls.inPlan(save) then
-        stopScriptFunctions()
+    keyedTargetOf(save) match
+      case Some((connector, store, table)) =>
+        shippingForSave(executeKeyedSave(save, connector, store, table))
+      case None =>
+        executeSaveOnActive(save)
 
   private def executeSaveOnActive(save0: Save)(using context: Context): QueryResult =
     checkOnlyKeyedWrites(s"a write to ${save0.targetName}")
@@ -1293,6 +1290,10 @@ class QueryExecutor(
               targetPath
             )}"
         )
+    if needsLocalEngine(save.child) then
+      workEnv.info("Auto-switched to the wvlet engine for local file read.")
+      localEngineSession.save(save)
+      return QueryResult.empty
     val options = localEngineSession.saveOptionsOf(save)
     // The Iceberg writer collects every row before committing, so it can't stream a remote result
     if DataFileFormat.of(targetPath, options.get("format").map(_.toString)) ==
@@ -1310,6 +1311,8 @@ class QueryExecutor(
     val n = LocalFileExport.write(activeDBConnector, baseSQL.sql, targetPath, options)
     workEnv.info(s"Saved ${n} rows to ${targetPath}")
     QueryResult.empty
+
+  end executeSaveToLocalFile
 
   /**
     * Resolve a `run flow <name>` reference to its flow definition via the symbol table
@@ -1331,7 +1334,9 @@ class QueryExecutor(
     * materialized flow-run summary table (stage, state, attempts, error), so that downstream query
     * operators and test statements read the summary rows
     */
-  private def runEmbeddedFlows(q: Relation)(using context: Context): Relation = q
+  private def runEmbeddedFlows(q: Relation, created: String => Unit)(using
+      context: Context
+  ): Relation = q
     .transformUp { case rf: RunFlow =>
       requireSummaryTables("run flow")
       val flow       = resolveFlow(rf)
@@ -1356,6 +1361,7 @@ class QueryExecutor(
           }
 
       val summaryTable = s"${AccessCheck.FlowTablePrefix}run_${flowResult.runId.toLowerCase}"
+      created(summaryTable)
       writeSummaryTable(
         summaryTable,
         List(
@@ -1389,7 +1395,9 @@ class QueryExecutor(
     * summary table (connector, tool, status, content), so that downstream query operators and test
     * statements read the result
     */
-  private def runEmbeddedToolCalls(q: Relation)(using context: Context): Relation =
+  private def runEmbeddedToolCalls(q: Relation, created: String => Unit)(using
+      context: Context
+  ): Relation =
     def jsonArgValue(toolName: String, e: Expression): JSON.JSONValue =
       e match
         case s: StringLiteral =>
@@ -1534,6 +1542,7 @@ class QueryExecutor(
               callConnectorTool(ct, ct.qualifier.get.fullName, ct.toolName.fullName)
         val summaryTable =
           s"${AccessCheck.CallResultPrefix}${wvlet.uni.util.ULID.newULIDString.toLowerCase}"
+        created(summaryTable)
         writeSummaryTable(
           summaryTable,
           List("connector", "tool", "status", "content").map(_ -> DataType.StringType),
@@ -2509,14 +2518,9 @@ class QueryExecutor(
       )
     }
 
-  // Script functions run on the active engine, or on the profile's engine when placed there
-  private def stopScriptFunctions(): Unit =
-    try
-      activeEngineSession.foreach(_.stopScriptFunctions())
-      engineSession.stopScriptFunctions()
-    catch
-      case scala.util.control.NonFatal(e) =>
-        debug(s"Failed to stop script functions: ${e.getMessage}")
+  override protected def stopScriptFunctions(): Unit = dbConnectorProvider
+    .openEngines
+    .foreach(_.session.stopScriptFunctions())
 
   // The session of the coordinator
   private def engineSession: WvletEngineSession =
@@ -2814,11 +2818,7 @@ class QueryExecutor(
   override protected def executeCommand(cmd: Command)(using context: Context): QueryResult =
     cmd match
       case e: ExplainPlan =>
-        val result =
-          try super.executeCommand(cmd)
-          finally
-            if UdfCalls.inPlan(e.child) then
-              stopScriptFunctions()
+        val result = super.executeCommand(cmd)
         explainFederation(e.child).foreach(printOutput)
         result
       case other =>
@@ -2834,8 +2834,6 @@ class QueryExecutor(
     finally
       dropCopies(mark)
       pinnedInputOwners.takeInPlace(owners)
-      if UdfCalls.inPlan(plan0) then
-        stopScriptFunctions()
 
   // Whether the query that starts next may run on another connector as a whole
   private var isSoleQuery = false
@@ -3175,7 +3173,39 @@ class QueryExecutor(
     try executeQuery(plan)
     finally config = savedConfig
 
+  /**
+    * Whether `r` reads only local files, and the active engine (e.g. Trino, Snowflake) can't see
+    * them, so the in-process wvlet engine runs it. DuckDB reads them itself
+    */
+  private def needsLocalEngine(r: Relation): Boolean =
+    def isRemotePath(p: String): Boolean = p.startsWith("s3://") || p.startsWith("https://")
+    var hasLocalFile                     = false
+    var hasNonFileInput                  = false
+    r.traverse {
+      case f: FileScan =>
+        if !isRemotePath(f.filePath) then
+          hasLocalFile = true
+      case f: FileRef =>
+        if !isRemotePath(f.filePath) then
+          hasLocalFile = true
+      case _: TableRef | _: TableScan | _: TableFunctionCall | _: RawSQL | _: ModelScan =>
+        hasNonFileInput = true
+    }
+    hasLocalFile && !hasNonFileInput && {
+      // Check the resolved connector: types without a runtime connector (e.g. -t hive) run on
+      // the generic DuckDB fallback, which reads local files itself
+      val dbType = activeDBConnector.dbType
+      dbType != DBType.DuckDB && dbType != DBType.Generic
+    }
+
   private def executeQueryPlan(plan: LogicalPlan)(using context: Context): QueryResult =
+    val summaryTables = List.newBuilder[String]
+    try executeQueryPlan(plan, summaryTables += _)
+    finally dropStaged(summaryTables.result())
+
+  private def executeQueryPlan(plan: LogicalPlan, createdSummary: String => Unit)(using
+      context: Context
+  ): QueryResult =
     trace(s"Executing query: ${context.hideSecrets(plan.pp)}")
     workEnv.trace(s"Executing plan: ${context.hideSecrets(plan.pp)}")
     // Execute any embedded flow runs and ad-hoc tool calls first, replacing them with their
@@ -3183,7 +3213,7 @@ class QueryExecutor(
     val rewritten =
       plan match
         case q: Relation =>
-          runEmbeddedToolCalls(runEmbeddedFlows(q))
+          runEmbeddedToolCalls(runEmbeddedFlows(q, createdSummary), createdSummary)
         case other =>
           other
     (rewritten, activeEngineSession) match
@@ -3205,31 +3235,11 @@ class QueryExecutor(
               session.execute(q, config.rowLimit, exactTotal = needsExactTotal)
         }
       case (q: Relation, None) =>
-        // A query reading only local files runs on the in-process wvlet engine when the active
-        // engine (e.g. Trino, Snowflake) can't see local files. DuckDB reads them itself
-        def isRemotePath(p: String): Boolean = p.startsWith("s3://") || p.startsWith("https://")
-        def readsOnlyLocalFiles(r: Relation): Boolean =
-          var hasLocalFile    = false
-          var hasNonFileInput = false
-          r.traverse {
-            case f: FileScan =>
-              if !isRemotePath(f.filePath) then
-                hasLocalFile = true
-            case f: FileRef =>
-              if !isRemotePath(f.filePath) then
-                hasLocalFile = true
-            case _: TableRef | _: TableFunctionCall | _: RawSQL | _: ModelScan =>
-              hasNonFileInput = true
-          }
-          hasLocalFile && !hasNonFileInput
-
-        // Check the resolved connector: types without a runtime connector (e.g. -t hive) run on
-        // the generic DuckDB fallback, which reads local files itself
-        val engineDBType          = activeDBConnector.dbType
-        val engineReadsLocalFiles = engineDBType == DBType.DuckDB || engineDBType == DBType.Generic
-        if !engineReadsLocalFiles && readsOnlyLocalFiles(q) then
+        if needsLocalEngine(q) then
           workEnv.info("Auto-switched to the wvlet engine for local file read.")
-          return localEngineSession.execute(q, config.rowLimit, exactTotal = needsExactTotal)
+          return sending(TestedError.Sent.Engine) {
+            localEngineSession.execute(q, config.rowLimit, exactTotal = needsExactTotal)
+          }
         val generatedSQL = GenSQL.generateSQLFromRelation(q)
         logStatement(s"Executing SQL:\n${context.hideSecrets(generatedSQL.sql)}")
         debug(s"Executing SQL:\n${context.hideSecrets(generatedSQL.sql)}")

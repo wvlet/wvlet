@@ -952,7 +952,7 @@ class MachineTasks(
               .flatMap(queriers.ended.get)
               .foreach { why =>
                 t.isGone = Some(cleaned(why.take(MaxErrorLength)))
-                t.leaseUntil = t.leaseUntil.min(clock() + StopMillis)
+                t.leaseUntil = clock() + StopMillis
               }
       }
     launcher.sweep((a, launchId) =>

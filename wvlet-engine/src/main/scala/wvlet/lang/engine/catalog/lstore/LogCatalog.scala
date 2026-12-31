@@ -116,7 +116,7 @@ class LogCatalog private (
 
   private val follower = Follower(storage, state, readAll)
 
-  private val committer = Committer(
+  private def newCommitter() = Committer(
     storage,
     follower,
     CatalogRules(relations, writable, guarded, isMain = branch == LogBranches.Main),
@@ -124,6 +124,29 @@ class LogCatalog private (
     maxBatch = maxBatch,
     backoff = backoff
   )
+
+  @volatile
+  private var committer = newCommitter()
+
+  // Of the committers before it
+  @volatile
+  private var earlierLostRaces = 0L
+
+  // An error other than I/O, such as a refused request, stops a committer for good. A new one goes
+  // on after it: it reads the log first, so it finds a batch of the old one that landed
+  private def submitAll(txs: Seq[LogTransaction]): Seq[CommitResult] =
+    val c = committer
+    try c.submitAll(txs)
+    finally c
+        .stoppedBy
+        .foreach { e =>
+          synchronized {
+            if committer eq c then
+              warn(s"The commit writer of branch ${branch} stopped, and a new one starts", e)
+              earlierLostRaces += c.lostRaces
+              committer = newCommitter()
+          }
+        }
 
   // The first batches after the adopted root, read together with its files
   private val tailWindow = CatalogRoots.TailWindow(Follower.FirstWindow)
@@ -199,21 +222,29 @@ class LogCatalog private (
   def batches(from: Long, to: Long): Seq[(Long, LogBatch)] = batchesAt(from to to)
 
   /** The batches of `seqs`, in their order, read as [[batches]] reads a range */
-  def batchesAt(seqs: Seq[Long]): Seq[(Long, LogBatch)] =
+  def batchesAt(seqs: Seq[Long]): Seq[(Long, LogBatch)] = readBatches(seqs).map { (seq, b) =>
+    seq ->
+      b.getOrElse(
+        throw StatusCode
+          .UNEXPECTED_STATE
+          .newException(s"Log batch ${seq} is missing; it may have been truncated")
+      )
+  }
+
+  /** Those batches of `seqs` that truncation hasn't deleted, read as [[batches]] reads a range */
+  def keptBatchesAt(seqs: Seq[Long]): Seq[(Long, LogBatch)] = readBatches(seqs).collect {
+    case (seq, Some(b)) =>
+      seq -> b
+  }
+
+  private def readBatches(seqs: Seq[Long]): Seq[(Long, Option[LogBatch])] =
     seqs
       .grouped(LogCatalog.batchWindow)
       .flatMap { seqs =>
         readAll
           .get(seqs.map(LogStorage.logPath))
           .zip(seqs)
-          .map { (bytes, seq) =>
-            val b = bytes.getOrElse(
-              throw StatusCode
-                .UNEXPECTED_STATE
-                .newException(s"Log batch ${seq} is missing; it may have been truncated")
-            )
-            seq -> LogBatchCodec.decode(b)
-          }
+          .map((bytes, seq) => seq -> bytes.map(LogBatchCodec.decode))
       }
       .toSeq
 
@@ -260,11 +291,11 @@ class LogCatalog private (
   ): CommitResult =
     val submitted = prepare(tx).copy()
     guards.updateAndGet((submitted, guard) :: _)
-    try committer.submitAll(Seq(submitted)).head
+    try submitAll(Seq(submitted)).head
     finally guards.updateAndGet(_.filterNot(_._1 eq submitted))
 
   /** Submits several transactions together, so they can share a batch; results are in order */
-  def commitAll(txs: Seq[LogTransaction]): Seq[CommitResult] = committer.submitAll(txs.map(prepare))
+  def commitAll(txs: Seq[LogTransaction]): Seq[CommitResult] = submitAll(txs.map(prepare))
 
   // ---- Protocol ----
 
@@ -624,7 +655,7 @@ class LogCatalog private (
   private val expireLock = Object()
 
   /** How many times another process took the seq this catalog tried */
-  def lostRaces: Long = committer.lostRaces
+  def lostRaces: Long = earlierLostRaces + committer.lostRaces
 
   // ---- Branches ----
 
@@ -643,7 +674,7 @@ class LogCatalog private (
         .INVALID_ARGUMENT
         .newException(s"Version ${at} of branch ${branch} doesn't exist (the latest is ${headSeq})")
     checkForkable(floor, at)
-    val created = LogBranches.create(database, name, branch, at)
+    val created = LogBranches.create(database, name, branch, at, openedId = Some(branchId))
     // Check again now that expiry passes find the branch: one that didn't has recorded its floors
     // (`Reuse.lean`)
     val f = floor
@@ -651,7 +682,7 @@ class LogCatalog private (
       checkForkable(f, at)
     catch
       case e: WvletLangException =>
-        dropBranch(name)
+        LogBranches.discard(database, created)
         throw e
     // The branch starts with this branch's floors, so its reads of expired versions fail too, but
     // for the fork, which a snapshot may retain below them
@@ -661,6 +692,8 @@ class LogCatalog private (
     RetentionRecord.update(database)(_.copy(branches = Map(created.id -> f.atMost(at))))
     checkNotOrphan(created)
     created
+
+  end createBranch
 
   // Fails, removing `created`, when a branch it starts from is gone: a drop that listed its children
   // before `created` was there may delete it at any time

@@ -22,8 +22,8 @@ import wvlet.uni.ui.DataTable
 /** One result row with its position, the key of the table */
 case class ResultRow(index: Int, values: IndexedSeq[Option[String]])
 
-/** The query result as a sortable table, or the error of the last run */
-class ResultPanel(state: PlaygroundState, maxColumnWidth: Int = 360) extends RxElement:
+/** Query results as sortable tables */
+class ResultPanel(maxColumnWidth: Int = 360):
 
   // Numbers sort numerically, NULLs first
   private given Ordering[Option[BigDecimal]] = Ordering.Option(using Ordering.BigDecimal)
@@ -97,30 +97,22 @@ class ResultPanel(state: PlaygroundState, maxColumnWidth: Int = 360) extends RxE
           .withRowLabel(r => r.values.map(_.getOrElse("null")).mkString(", "))
       )
 
-  override def render: RxElement = div(
-    cls -> "pg-result",
-    state
-      .output
-      .map { out =>
-        out.error match
-          case Some(err) =>
-            div(cls -> "pg-result__error", role -> "alert", pre(err))
-          case None =>
-            out.result match
-              case Some(r) =>
-                table(r)
-              case None =>
-                div(cls -> "pg-result__empty", "Run a query to see its result.")
-      }
-  )
-
 end ResultPanel
 
 object ResultPanel:
-  /** The rows as tab-separated text with a header line, for the clipboard (null as empty) */
-  def toTsv(r: ResultTable): String = (r.columns.map(_.name) +: r.rows.map(_.map(_.getOrElse(""))))
-    .map(_.mkString("\t"))
-    .mkString("\n")
+  /**
+    * The rows as tab-separated text with a header line, for the clipboard (null as empty). Values
+    * that would break the rows are quoted, as spreadsheets read them
+    */
+  def toTsv(r: ResultTable): String =
+    def cell(v: String): String =
+      if v.startsWith("\"") || v.exists(c => c == '\t' || c == '\n' || c == '\r') then
+        s"\"${v.replace("\"", "\"\"")}\""
+      else
+        v
+    (r.columns.map(_.name) +: r.rows.map(_.map(_.getOrElse(""))))
+      .map(_.map(cell).mkString("\t"))
+      .mkString("\n")
 
   /** Compact rows, so a result shows more of itself in a notebook cell */
   val rowHeight: Int = 26

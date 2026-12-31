@@ -54,6 +54,40 @@ class SQLiteFlowRunStoreTest extends FlowRunStoreSuite:
     val dir = Files.createTempDirectory("wv-flow-store-sqlite")
     body(() => SQLiteFlowRunStore(dir.resolve("registry.db")))
 
+  test("keep the stored run when a fatal error ends its save") {
+    val dbPath = Files.createTempDirectory("wv-flow-store-fatal").resolve("registry.db")
+    val store  = SQLiteFlowRunStore(dbPath)
+    val db     = java.sql.DriverManager.getConnection(s"jdbc:sqlite:${dbPath}")
+    // Fails after a save deleted the run's stages
+    val failing =
+      new SqlFlowRunStore:
+        override protected val conn: java.sql.Connection = java
+          .lang
+          .reflect
+          .Proxy
+          .newProxyInstance(
+            getClass.getClassLoader,
+            Array(classOf[java.sql.Connection]),
+            (_, method, args) =>
+              if args != null && args.headOption.exists(_.toString.startsWith("insert into stages"))
+              then
+                throw LinkageError("planted")
+              method.invoke(db, Option(args).toList.flatten*)
+          )
+          .asInstanceOf[java.sql.Connection]
+        override protected def lock(key: String): Unit = ()
+    try
+      val run = record("r1", "FlowA", FlowRunRecord.STATE_RUNNING, 100L).copy(stages =
+        List(StageRunRecord("a", "running", 1), StageRunRecord("b", "queued", 0))
+      )
+      store.save(run) shouldBe true
+      intercept[LinkageError](failing.save(run))
+      store.get("r1").get.stages.map(_.name) shouldBe List("a", "b")
+    finally
+      failing.close()
+      store.close()
+  }
+
   test("migrate a SQLite stages table created before the sensor-liveness and timing columns") {
     val dir    = Files.createTempDirectory("wv-flow-store-migrate-stages")
     val dbPath = dir.resolve("registry.db")

@@ -16,7 +16,6 @@ import scala.jdk.CollectionConverters.*
 class FakeIam(
     val role: String,
     externalId: Option[String] = None,
-    lifeSeconds: Long = 3600,
     serverIsAnonymous: Boolean = false,
     serverBuckets: Set[String] = Set.empty
 ):
@@ -52,7 +51,7 @@ class FakeIam(
         form("RoleSessionName"),
         tags,
         form.get("Policy"),
-        java.time.Instant.now().plusSeconds(lifeSeconds)
+        java.time.Instant.now().plusSeconds(3600)
       )
       sessions.put(s.key, s)
       assumed.add(s)

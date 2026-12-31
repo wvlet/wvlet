@@ -417,6 +417,27 @@ class StateStoreTest extends UniTest:
     r.close()
   }
 
+  test("write audit events that aren't urgent soon, and drop the oldest over the limit") {
+    val b    = Bucket()
+    val soon = AuditArchive(b.storageOf("audit"), flushMillis = 20)
+    soon.start(10)
+    soon.add(event(1), isUrgent = false)
+    val deadline = System.nanoTime() + 30_000_000_000L
+    while b.paths.isEmpty && System.nanoTime() < deadline do
+      Thread.sleep(10)
+    b.paths.size shouldBe 1
+    soon.close()
+
+    val full = Bucket()
+    val a    = AuditArchive(full.storageOf("audit"), flushMillis = 3_600_000L, maxWaiting = 2)
+    a.start(10)
+    (1 to 3).foreach(i => a.add(event(i), isUrgent = false))
+    a.close()
+    val r = AuditArchive(full.storageOf("audit"), flushMillis = 3_600_000L)
+    r.start(10).map(_.objectName) shouldBe Seq("t2", "t3")
+    r.close()
+  }
+
   private def jobsOn(b: Bucket): JobStore = JobStore.open(
     JobStoreConfig(host().toString).withLog(StateStore.jobLogOf(b.uri))
   )
@@ -432,6 +453,10 @@ class StateStoreTest extends UniTest:
     val late  = jobsOn(b)
     a.lookForLoss(() => late.isOwned()) shouldBe Some(StateStore.TakenOver)
     c.lookForLoss(() => jobsC.isOwned()) shouldBe Some(StateStore.JobsLost)
+    val stores = StateStores(Some(c))
+    codeOf(stores.watch(jobsC)) shouldBe StatusCode.LOG_FENCED
+    // Its supervisor starts it again
+    stores.brokenBecause shouldBe Some(StateStore.JobsLost.reason)
     // It starts again, and has both
     val again     = b.open()
     val jobsAgain = jobsOn(b)

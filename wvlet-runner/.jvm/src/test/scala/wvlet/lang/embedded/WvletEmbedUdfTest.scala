@@ -342,4 +342,19 @@ class WvletEmbedUdfTest extends UniTest:
     }
   }
 
+  test("should type the models that call a function again when it is replaced") {
+    withEngine { engine =>
+      engine.registerFunction(plusOne)
+      engine.query("model m = { from [[1]] as t(id) select plus_one(id) as y }")
+      engine.query("from m").columns.map(_.typeName) shouldBe IndexedSeq("long")
+      engine.registerFunction(
+        UserFunction.scalarRows("plus_one", Seq("x" -> "long"), "string")(_ => "a")
+      )
+      engine.query("from m where y = 'a'").rows shouldBe IndexedSeq(IndexedSeq("a"))
+      engine
+        .query("from information_schema.columns where table_name = 'm' select data_type")
+        .rows shouldBe IndexedSeq(IndexedSeq("string"))
+    }
+  }
+
 end WvletEmbedUdfTest

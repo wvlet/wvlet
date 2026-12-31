@@ -15,6 +15,8 @@ package wvlet.lang.oltp
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.uni.cloud.storage.ObjectStore
+import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.log.LogSupport
 
 import wvlet.uni.io.IOPath
@@ -153,8 +155,26 @@ class OltpStore(
   if lsm.current.frozen.nonEmpty then
     submit(background)(flush())
 
+  // On the thread of the merges, which would read a run that isn't copied yet block by block
+  if !lsm.isInFolder then
+    submit(compactor)(copyShared())
+
   scheduleCompaction()
   schedulePublish()
+
+  private def copyShared(): Unit =
+    var pauseMillis = OltpStore.minCopyPauseMillis
+    var done        = false
+    while !done && running.get() do
+      try
+        done = lsm.copyShared(!running.get())
+      catch
+        case NonFatal(e) =>
+          warn(s"Could not copy runs from the shared storage: ${e.getMessage}")
+          val until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(pauseMillis)
+          while running.get() && System.nanoTime() < until do
+            Thread.sleep(OltpStore.minCopyPauseMillis)
+          pauseMillis = (pauseMillis * 2).min(OltpStore.maxCopyPauseMillis)
 
   private def recover(): Unit =
     val flushed    = lsm.flushedVersion
@@ -164,7 +184,9 @@ class OltpStore(
       throw StatusCode
         .CORRUPTED_LOG_RECORD
         .newException(s"The log starts after its checkpoint, but the runs end at ${flushed}")
-    checkSameHistory(flushed)
+    // The claims of this log named the checkpoint, so its runs are this log's
+    if !lsm.startsFromCheckpoint || log.lastVersion < flushed then
+      checkSameHistory(flushed)
     val base = checkpoint.fold(flushed)(_.version)
     applied = base
     // Flushes on the way, so that a long log doesn't have to fit in memory
@@ -278,7 +300,7 @@ class OltpStore(
 
   /** The most bytes that a transaction may write to the log; tests lower it */
   @volatile
-  private[oltp] var maxTransactionBytes: Long = OltpStore.MaxTransactionBytes
+  private[oltp] var maxTransactionBytes: Long = log.maxTransactionBytes
 
   /** How long [[close]] waits for each background thread; tests shorten it */
   @volatile
@@ -336,7 +358,8 @@ class OltpStore(
 
   /**
     * Pins `version` under `name`: the log keeps every record after it until the pin moves or is
-    * dropped. A store with a folder keeps its pins across restarts.
+    * dropped. A store with a folder keeps its pins across restarts, and a store on shared storage
+    * hands them to the next writer.
     */
   def pin(name: String, version: Long): Unit =
     pins.set(name, version)
@@ -725,8 +748,19 @@ class OltpStore(
   /** Answers what waits in a failed store: the log may or may not hold these commits */
   private def failUnacknowledged(): Unit =
     logWriter.abandon()
+    val answer =
+      if log.mayKeepFailedAppends && unacknowledged.nonEmpty then
+        StatusCode
+          .COMMIT_RESULT_UNKNOWN
+          .newException(
+            "The commit may or may not last, since the store stopped before the log confirmed it. " +
+              s"Read the rows before you repeat it: ${failure.getMessage}",
+            failure
+          )
+      else
+        failure
     while unacknowledged.nonEmpty do
-      unacknowledged.head.result.completeExceptionally(failure)
+      unacknowledged.head.result.completeExceptionally(answer)
       unacknowledged.removeHead()
     answerRejected(Long.MaxValue)
 
@@ -746,9 +780,10 @@ class OltpStore(
       while flushed.nonEmpty do
         flushes.synchronized(flushes.notifyAll())
         log.truncateBefore(truncationPoint(flushed.get + 1))
+        // Not after the loop, which goes on as long as commits fill memtables
+        scheduleCompaction()
+        schedulePublish()
         flushed = flushOldest()
-      scheduleCompaction()
-      schedulePublish()
     catch
       case e: Throwable =>
         // Frozen memtables stay readable and are retried after the next freeze
@@ -833,11 +868,11 @@ class OltpStore(
 end OltpStore
 
 object OltpStore:
-  /** The log reads and writes a transaction as one array, which holds less than 2 GB */
-  private[oltp] val MaxTransactionBytes: Long = 1L << 30
-
   /** The default memory for the resolvers' recent writes, and for the replicas' recent records */
   private def defaultRecentBytes: Long = (Runtime.getRuntime.maxMemory() / 16).max(32L << 20)
+
+  private val minCopyPauseMillis = 100L
+  private val maxCopyPauseMillis = 30000L
 
   private def daemonThread(name: String): ExecutorService = Executors.newSingleThreadExecutor { r =>
     val t = Thread(r, name)
@@ -899,6 +934,36 @@ object OltpStore:
       )
       lsm = Some(runs)
       OltpStore(config, log, runs, check, LogPins.open(dir.resolve("pins")), checkpoints)
+    catch
+      case e: Throwable =>
+        lsm.foreach(_.close())
+        log.close()
+        throw e
+
+  /**
+    * The store in folder `dir` that commits to `log` and keeps its checkpoints under `root` of
+    * `objects`, so another machine can go on with it. A folder that is empty or behind starts from
+    * the newest checkpoint, and reads the runs from there while it copies them. The store closes
+    * `log`, also when it doesn't open.
+    */
+  def openShared(
+      dir: IOPath,
+      log: ReplicatedCommitLog,
+      objects: ObjectStore,
+      root: ObjectUri,
+      config: OltpConfig = OltpConfig(),
+      check: Option[CommitCheck] = None
+  ): OltpStore =
+    var lsm = Option.empty[LsmStore]
+    try
+      val checkpoints = ClaimedCheckpoints(objects, root, log.claims)
+      val runs        = LsmStore.open(
+        dir.resolve("runs"),
+        BlockCache(config.bufferBytes.getOrElse(BlockCache.defaultStoreBytes)),
+        shared = checkpoints.latest.map(c => (checkpoints, c))
+      )
+      lsm = Some(runs)
+      OltpStore(config, log, runs, check, LogPins.shared(log.claims), Some(checkpoints))
     catch
       case e: Throwable =>
         lsm.foreach(_.close())

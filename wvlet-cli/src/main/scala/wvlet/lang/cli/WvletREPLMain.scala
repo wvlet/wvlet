@@ -3,8 +3,6 @@ package wvlet.lang.cli
 import wvlet.uni.cli.launcher.Launcher
 import wvlet.uni.cli.launcher.command
 import wvlet.uni.design.Design
-import wvlet.lang.api.StatusCode
-import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Profile
 import wvlet.lang.cli.terminal.HeadlessTerminal
 import wvlet.lang.cli.terminal.UniTerminal
@@ -18,47 +16,33 @@ import wvlet.lang.runner.WvletScriptRunnerConfig
 import wvlet.lang.runner.activity.ItemStore
 import wvlet.lang.runner.activity.ItemStores
 import wvlet.lang.runner.connector.ConnectorProvider
-import wvlet.uni.log.LogSupport
 
 /**
   * The `wv` launcher: an alias of `wvlet repl`, kept for existing scripts and muscle memory
   */
-object WvletREPLMain extends LogSupport:
+object WvletREPLMain:
   def launcher = Launcher.of[WvletREPLMain]
 
-  private def wrap(body: => Unit): Unit =
-    try
-      body
-    catch
-      case e: IllegalArgumentException if e.getMessage.contains("exit successfully") =>
-      // Exit successfully
-      case e: WvletLangException if e.statusCode == StatusCode.EXIT_SUCCESSFULLY =>
-      // Exit successfully
-      case e: WvletLangException if e.statusCode.isUserError =>
-        error(e.getMessage())
-      case other =>
-        error(other)
-
-  def main(args: Array[String]): Unit = wrap {
+  def main(args: Array[String]): Unit = WvletMain.runMain {
     UnknownOption.reject(launcher, args.toSeq, program = "wv")
     launcher.execute(args)
   }
 
-  def main(argLine: String): Unit = wrap(launcher.execute(argLine))
+  def main(argLine: String): Unit = WvletMain.wrap(launcher.execute(argLine))
 
 @command(usage = "wv [options]", description = "Wvlet REPL (an alias of wvlet repl)")
 class WvletREPLMain(
     cliOption: WvletCliGlobalOption,
     replOpts: WvletREPLOption,
     udfOpts: WvletUdfOption = WvletUdfOption()
-) extends LogSupport:
+):
 
   @command(description = "Start REPL shell", isDefault = true)
   def repl(): Unit =
     udfOpts.configure()
     val inputScripts = replOpts.inputScripts
     replDesign(isInteractive = inputScripts.isEmpty).build[WvletREPL] { repl =>
-      repl.start(inputScripts)
+      repl.start(inputScripts).await
     }
 
   end repl

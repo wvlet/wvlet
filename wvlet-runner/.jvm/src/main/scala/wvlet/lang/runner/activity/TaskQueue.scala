@@ -118,7 +118,16 @@ class TaskQueue(
   private val waiters = ConcurrentHashMap[String, Waiter]()
   // Item ids of attempts whose lease expired, so a late result of the worker can still resolve
   // the uncertain item (the store fences it by attemptId)
-  private val expired = ConcurrentHashMap[String, String]()
+  private val expired = ConcurrentHashMap[String, TaskQueue.ExpiredAttempt]()
+  // Item ids of cancelled attempts by attemptId that the store still lists as queued
+  private val cancelled = ConcurrentHashMap[String, String]()
+
+  // Orders the report of an attempt and the end of its lease, which both write to the store before
+  // they take the attempt out of its map
+  private val outcomeLocks                                         = Array.fill(64)(Object())
+  private def decidingOutcome[A](attemptId: String)(body: => A): A = outcomeLocks(
+    Math.floorMod(attemptId.hashCode, outcomeLocks.length)
+  ).synchronized(body)
 
   // Guards `pending` and orders claims against cancellation
   private val lock      = ReentrantLock()
@@ -251,18 +260,23 @@ class TaskQueue(
   def dispatch(task: PendingTask, onHeartbeat: () => Unit): CompletableFuture[ActivityResult] =
     val waiter = Waiter(CompletableFuture[ActivityResult](), onHeartbeat)
     waiters.put(task.attemptId, waiter)
-    withLock {
-      if !isKnown(task.attemptId) then
-        // A resumed attempt may have finished while the caller was not waiting yet: report the
-        // stored outcome instead of enqueueing (and executing) the attempt again
-        store
-          .getItem(task.invocationId)
-          .filter(r => r.attemptId == task.attemptId && r.isTerminal) match
-          case Some(r) =>
-            complete(task.attemptId, resultOf(r))
-          case None =>
-            enqueue(task)
-    }
+    try
+      withLock {
+        if !isKnown(task.attemptId) then
+          // A resumed attempt may have finished while the caller was not waiting yet: report the
+          // stored outcome instead of enqueueing (and executing) the attempt again
+          store
+            .getItem(task.invocationId)
+            .filter(r => r.attemptId == task.attemptId && r.isTerminal) match
+            case Some(r) =>
+              complete(task.attemptId, resultOf(r))
+            case None =>
+              enqueue(task)
+      }
+    catch
+      case e: Throwable =>
+        waiters.remove(task.attemptId, waiter)
+        throw e
     waiter.result
 
   /** The activity result an item record in a terminal state represents */
@@ -310,7 +324,15 @@ class TaskQueue(
         val task        = pending.dequeueFirst(t => typeSet.contains(t.activityType)).get
         val now         = clock()
         val leaseMillis = leaseMillisFor(task.config)
-        if store.claimItem(task.invocationId, task.attemptId, workerId, now, now + leaseMillis) then
+        val isClaimed   =
+          try
+            store.claimItem(task.invocationId, task.attemptId, workerId, now, now + leaseMillis)
+          catch
+            case e: Throwable =>
+              // The next poll tries again
+              task +=: pending
+              throw e
+        if isClaimed then
           active.put(
             task.attemptId,
             ActiveAttempt(
@@ -328,6 +350,7 @@ class TaskQueue(
         else
           debug(s"Dropping task ${task.attemptId}: its item is no longer queued for this attempt")
       claimed
+    end tryTake
 
     withLock {
       var result    = tryTake()
@@ -354,33 +377,55 @@ class TaskQueue(
       output: Option[String],
       error: Option[String]
   ): Boolean =
-    Option(active.remove(attemptId)).map(_.itemId).orElse(Option(expired.remove(attemptId))) match
-      case None =>
-        debug(s"Rejecting result for unknown attempt: ${attemptId}")
-        false
-      case Some(itemId) =>
-        val (state, result) =
-          status match
-            case "completed" =>
-              ItemState.Succeeded.stateName ->
-                ActivityResult.Completed(output.map(ActivityJson.decode).getOrElse(Map.empty))
-            case "failed" =>
-              ItemState.Failed.stateName ->
-                ActivityResult.Failed(error.getOrElse("Activity failed"))
-            case "cancelled" =>
-              ItemState.Cancelled.stateName -> ActivityResult.Cancelled
-            case other =>
-              warn(s"Unknown result status '${other}' for attempt ${attemptId}, treating as failed")
-              ItemState.Failed.stateName ->
-                ActivityResult.Failed(error.getOrElse(s"Unknown result status: ${other}"))
-        val accepted = store.reportResult(itemId, attemptId, state, output, error, clock())
-        if !accepted then
-          debug(s"Store rejected result for attempt ${attemptId} (fenced)")
+    val outcome =
+      decidingOutcome(attemptId) {
+        Option(active.get(attemptId))
+          .map(_.itemId)
+          .orElse(Option(expired.get(attemptId)).map(_.itemId))
+          .map { itemId =>
+            val recorded = recordResult(itemId, attemptId, status, output, error)
+            active.remove(attemptId)
+            expired.remove(attemptId)
+            recorded
+          }
+      }
+    outcome match
+      case Some((accepted, result)) =>
         // The waiter fences on its own side; it needs the worker's outcome either way
         complete(attemptId, result)
         accepted
+      case None =>
+        debug(s"Rejecting result for unknown attempt: ${attemptId}")
+        false
 
   end reportResult
+
+  private def recordResult(
+      itemId: String,
+      attemptId: String,
+      status: String,
+      output: Option[String],
+      error: Option[String]
+  ): (Boolean, ActivityResult) =
+    val (state, result) =
+      status match
+        case "completed" =>
+          ItemState.Succeeded.stateName ->
+            ActivityResult.Completed(output.map(ActivityJson.decode).getOrElse(Map.empty))
+        case "failed" =>
+          ItemState.Failed.stateName -> ActivityResult.Failed(error.getOrElse("Activity failed"))
+        case "cancelled" =>
+          ItemState.Cancelled.stateName -> ActivityResult.Cancelled
+        case other =>
+          warn(s"Unknown result status '${other}' for attempt ${attemptId}, treating as failed")
+          ItemState.Failed.stateName ->
+            ActivityResult.Failed(error.getOrElse(s"Unknown result status: ${other}"))
+    val accepted = store.reportResult(itemId, attemptId, state, output, error, clock())
+    if !accepted then
+      debug(s"Store rejected result for attempt ${attemptId} (fenced)")
+    (accepted, result)
+
+  end recordResult
 
   /**
     * Renew the liveness lease of a running attempt.
@@ -424,14 +469,8 @@ class TaskQueue(
   def requestCancel(attemptId: String): Boolean = withLock {
     pending.dequeueFirst(_.attemptId == attemptId) match
       case Some(task) =>
-        store.reportResult(
-          task.invocationId,
-          attemptId,
-          ItemState.Cancelled.stateName,
-          None,
-          None,
-          clock()
-        )
+        cancelled.put(attemptId, task.invocationId)
+        recordCancelled(attemptId, task.invocationId)
         complete(attemptId, ActivityResult.Cancelled)
         true
       case None =>
@@ -446,6 +485,16 @@ class TaskQueue(
             false
   }
 
+  // A task stays off the queue also when this fails, and the next sweep tries again. A restart
+  // before that would run it
+  private def recordCancelled(attemptId: String, itemId: String): Unit =
+    try
+      store.reportResult(itemId, attemptId, ItemState.Cancelled.stateName, None, None, clock())
+      cancelled.remove(attemptId)
+    catch
+      case NonFatal(e) =>
+        warn(s"Could not record that attempt ${attemptId} is cancelled: ${e.getMessage}")
+
   /**
     * Resolve attempts whose lease expired: each becomes uncertain, since the worker stopped
     * heartbeating but its work may still have taken effect.
@@ -455,29 +504,53 @@ class TaskQueue(
     */
   def expireLeases(): List[String] =
     val now = clock()
+    expired.values().removeIf(_.expiredAtMillis < now - TaskQueue.LateResultMillis)
+    cancelled.asScala.toList.foreach(recordCancelled)
     active
       .values()
       .asScala
       .toList
       .filter(_.leaseExpiresAtMillis < now)
-      .filter(a => active.remove(a.attemptId, a))
-      .map { a =>
-        expired.put(a.attemptId, a.itemId)
-        val reason = s"Lease expired: worker ${a.workerId} stopped heartbeating"
-        warn(s"Attempt ${a.attemptId} of item ${a.itemId} is uncertain. ${reason}")
-        store.reportResult(
-          a.itemId,
-          a.attemptId,
-          ItemState.Uncertain.stateName,
-          None,
-          Some(reason),
-          now
-        )
-        complete(a.attemptId, ActivityResult.Uncertain(reason))
-        a.attemptId
+      .flatMap { a =>
+        try
+          expireLease(a.attemptId, now)
+        catch
+          case NonFatal(e) =>
+            // The next sweep tries again
+            warn(s"Could not record that attempt ${a.attemptId} is uncertain: ${e.getMessage}")
+            None
       }
 
-  /** Run [[expireLeases]] periodically on a daemon thread until the queue is closed */
+  private def expireLease(attemptId: String, now: Long): Option[String] =
+    val reason =
+      decidingOutcome(attemptId) {
+        Option(active.get(attemptId))
+          .filter(_.leaseExpiresAtMillis < now)
+          .map { a =>
+            val reason = s"Lease expired: worker ${a.workerId} stopped heartbeating"
+            store.reportResult(
+              a.itemId,
+              attemptId,
+              ItemState.Uncertain.stateName,
+              None,
+              Some(reason),
+              now
+            )
+            expired.put(attemptId, TaskQueue.ExpiredAttempt(a.itemId, now))
+            active.remove(attemptId)
+            warn(s"Attempt ${attemptId} of item ${a.itemId} is uncertain. ${reason}")
+            reason
+          }
+      }
+    reason.map { r =>
+      complete(attemptId, ActivityResult.Uncertain(r))
+      attemptId
+    }
+
+  /**
+    * Run [[expireLeases]] periodically on a daemon thread until the queue is closed, and delete the
+    * items of old runs every hour
+    */
   def startLeaseSweeper(intervalMillis: Long): Unit = synchronized {
     if sweeper.isEmpty then
       val executor = Executors.newSingleThreadScheduledExecutor { r =>
@@ -496,6 +569,18 @@ class TaskQueue(
         intervalMillis,
         intervalMillis,
         TimeUnit.MILLISECONDS
+      )
+      executor.scheduleWithFixedDelay(
+        () =>
+          try
+            store.deleteEndedRuns(clock() - ItemStore.RetentionMillis)
+          catch
+            case NonFatal(e) =>
+              warn(s"Failed to delete old activity items: ${e.getMessage}")
+        ,
+        1,
+        1,
+        TimeUnit.HOURS
       )
       sweeper = Some(executor)
   }
@@ -518,6 +603,11 @@ end TaskQueue
 
 object TaskQueue:
   val DefaultLeaseMillis: Long = 60_000L
+
+  /** How long after its lease expired a worker can still report the outcome of an attempt */
+  private val LateResultMillis: Long = 24 * 60 * 60 * 1000L
+
+  private case class ExpiredAttempt(itemId: String, expiredAtMillis: Long)
 
   /**
     * The lease granted to an attempt: three heartbeat intervals when the task declares one, so a

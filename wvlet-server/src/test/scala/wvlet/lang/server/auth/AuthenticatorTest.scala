@@ -169,21 +169,40 @@ object AuthenticatorTest:
     @volatile
     var tokenLifetimeSeconds: Long = 3600
 
+    /** The lifetime of ID tokens, when it differs from that of access tokens */
+    @volatile
+    var idTokenLifetimeSeconds: Option[Long] = None
+
+    /** Runs before the answer to a refresh */
+    @volatile
+    var onRefresh: () => Unit = () => ()
+
     val refreshes = java.util.concurrent.atomic.AtomicInteger(0)
+
+    // Each refresh token works once
+    private val usedRefreshTokens = java.util.concurrent.ConcurrentHashMap.newKeySet[String]()
 
     private[auth] def tokenResponse(form: Map[String, String]): Response =
       form.get("grant_type") match
         case Some("urn:ietf:params:oauth:grant-type:device_code")
             if form.get("device_code").contains("dc-1") =>
-          tokens(form.getOrElse("client_id", ""), "rt-1")
-        case Some("refresh_token") if form.get("refresh_token").exists(_.startsWith("rt-")) =>
+          tokens(form.getOrElse("client_id", ""), s"rt-${refreshes.get() + 1}")
+        case Some("refresh_token") if form.get("refresh_token").exists(isFirstUse) =>
           val n = refreshes.incrementAndGet()
           tokens(form.getOrElse("client_id", ""), s"rt-${n + 1}")
         case _ =>
           Response.badRequest.withJsonContent("""{"error":"invalid_grant"}""")
 
+    private def isFirstUse(refreshToken: String): Boolean =
+      onRefresh()
+      refreshToken.startsWith("rt-") && usedRefreshTokens.add(refreshToken)
+
     private def tokens(clientId: String, refreshToken: String): Response =
-      val id = token(deviceClaims, audience = clientId, expiresIn = tokenLifetimeSeconds)
+      val id = token(
+        deviceClaims,
+        audience = clientId,
+        expiresIn = idTokenLifetimeSeconds.getOrElse(tokenLifetimeSeconds)
+      )
       Response
         .ok
         .withJsonContent(

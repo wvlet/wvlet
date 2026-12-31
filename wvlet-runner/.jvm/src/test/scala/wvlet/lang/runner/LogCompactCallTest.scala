@@ -87,6 +87,21 @@ class LogCompactCallTest extends UniTest:
       e.close()
   }
 
+  test("leave no table of a call's result in the session") {
+    withProd { e =>
+      call(e, "call prod.compact_catalog()")(0) shouldBe "prod"
+      Seq(true, false).foreach { stream =>
+        val cursor = e.openQuery("call prod.compact_catalog()\nselect tool", stream = stream)
+        try cursor.toList.size shouldBe 1
+        finally cursor.close()
+      }
+      intercept[WvletLangException](
+        e.query("call prod.compact_catalog()\nselect cast(tool as int) as t")
+      )
+      e.query("show tables").rows shouldBe Nil
+    }
+  }
+
   test("compact the current database with no qualifier") {
     withProd { e =>
       e.query("use prod")

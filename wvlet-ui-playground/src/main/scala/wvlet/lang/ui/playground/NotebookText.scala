@@ -19,7 +19,9 @@ enum CellKind:
   case Markdown
 
 /** The source of a notebook cell */
-case class CellSource(kind: CellKind, text: String)
+case class CellSource(kind: CellKind, text: String):
+  /** The 1-origin line of the last non-blank line, where a run selects its statement */
+  def lastLine: Int = text.split("\n", -1).lastIndexWhere(_.trim.nonEmpty) + 1 max 1
 
 /**
   * A notebook in text form: a `.wv` (or `.sql`) file whose cells are separated by `-- %%` comment
@@ -131,6 +133,9 @@ object NotebookText:
                   .map { l =>
                     if l.isEmpty then
                       "--"
+                    else if isMarker(s"-- ${l}") then
+                      // Reads back as text, with a space more
+                      s"--  ${l}"
                     else
                       s"-- ${l}"
                   }

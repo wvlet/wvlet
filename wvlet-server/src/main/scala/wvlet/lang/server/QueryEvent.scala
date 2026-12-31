@@ -192,7 +192,9 @@ end JsonLinesQueryEventLogger
   * Appends lines to `<folder>/<prefix>-yyyy-MM-dd.jsonl`, starting a new file per UTC day. Lines
   * appended after [[close]] are dropped, so events still arriving at shutdown don't reopen a file.
   */
-class DailyJsonLines(folder: String, prefix: String) extends AutoCloseable with LogSupport:
+class DailyJsonLines(folder: String, prefix: String, clock: () => Instant = () => Instant.now())
+    extends AutoCloseable
+    with LogSupport:
   private val dayFmt  = DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(ZoneOffset.UTC)
   private var day     = ""
   private var current = Option.empty[BufferedWriter]
@@ -203,7 +205,7 @@ class DailyJsonLines(folder: String, prefix: String) extends AutoCloseable with 
 
   def append(line: String): Unit = synchronized {
     if !closed then
-      val w = writerFor(Instant.now())
+      val w = writerFor(clock())
       w.write(line)
       w.newLine()
       w.flush()

@@ -40,7 +40,7 @@ private[runner] class FlowNotifier(
       run: FlowRunRecord,
       timeText: Long => String
   )(using Context): Unit =
-    val hooks = FlowNotifyConfig.fromFlow(flow).hooksFor(result.hasError)
+    val hooks = FlowNotifyConfig.fromFlow(flow).hooksFor(run.state)
     if hooks.nonEmpty then
       val summaryTable = s"${AccessCheck.FlowTablePrefix}notify_${result.runId.toLowerCase}"
       AccessCheck.allowOwnTable(summaryTable)

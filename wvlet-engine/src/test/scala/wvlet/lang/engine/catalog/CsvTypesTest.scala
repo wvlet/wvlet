@@ -68,6 +68,15 @@ class CsvTypesTest extends UniTest:
     rows("a\tb\n\"1\t2\"\t3\n", "x.tsv") shouldBe List(List("1\t2", 3L))
   }
 
+  test("read a file as tab-separated by its extension, not by a folder's name") {
+    val expected = List("a" -> PType.Int64, "b" -> PType.Int64)
+    columns("a,b\n1,2\n", "x.tsv.d/o.csv") shouldBe expected
+    columns("a,b\n1,2\n", "https://example.com/o.csv?from=x.tsv") shouldBe expected
+    columns("a\tb\n1\t2\n", "o.TSV") shouldBe expected
+    columns("a\tb\n1\t2\n", "https://example.com/o.tsv?v=1") shouldBe expected
+    CsvLayout.delimiterOf("o.tsv.gz") shouldBe '\t'.toByte
+  }
+
   test("skip blank lines and a byte order mark") {
     columns("﻿\na,b\n\n1,2\n\n") shouldBe List("a" -> PType.Int64, "b" -> PType.Int64)
     rows("a\n1\n\n\"\"\n2\n") shouldBe List(List(1L), List(2L))
@@ -131,6 +140,34 @@ class CsvTypesTest extends UniTest:
       CsvSource("large", file).schema.fields.map(f => f.name -> f.ptype).toList
     // Written just now, so its modified time may not tell a rewrite
     CsvLayoutCache.contains(file) shouldBe false
+  }
+
+  test("should keep the layouts of the last text files, each for one version of its file") {
+    def check[A](cache: TextLayoutCache[A], first: String, second: String): Unit =
+      val written = System.currentTimeMillis() - 60000
+      var reads   = 0
+      def layout(path: String, text: String, lastModified: Long): A =
+        val bytes = text.getBytes("UTF-8")
+        cache.getOrElseUpdate(path, FileVersion(bytes.length, lastModified)) {
+          reads += 1
+          TextInput.ofBytes(bytes)
+        }
+      def path(i: Int) = s"/layout-cache-test/${i}"
+      val a            = layout(path(0), first, written)
+      layout(path(0), first, written) shouldBe a
+      reads shouldBe 1
+      // Rewritten with as many bytes
+      layout(path(0), second, written + 1) shouldNotBe a
+      reads shouldBe 2
+      // Written just now, so another write may get the same time
+      layout(path(1), first, System.currentTimeMillis())
+      cache.contains(path(1)) shouldBe false
+      (2 to 65).foreach(i => layout(path(i), first, written))
+      cache.contains(path(0)) shouldBe false
+      cache.contains(path(2)) shouldBe true
+
+    check(CsvLayoutCache, "a,b\n1,2\n", "a,b\n1,x\n")
+    check(JsonLayoutCache, "{\"a\":1}\n{\"a\":2}\n", "{\"b\":1}\n{\"b\":2}\n")
   }
 
 end CsvTypesTest

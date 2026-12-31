@@ -256,7 +256,7 @@ class LogWarehouse(
   private def nameOf(key: String): String = partsOf(key)._2
 
   /** The table key of `key`'s table as [[keyOf]] spells it, for comparing keys */
-  private def canonical(key: String): String =
+  private[lstore] def canonical(key: String): String =
     val (s, n) = partsOf(key)
     keyOf(n, s).toLowerCase
 
@@ -1215,7 +1215,33 @@ class LogWarehouse(
             s.seq
         }
         .toSet
-    LogSystemTables.versions(view, id, as, catalog.floor.of(id), pinned)
+    def changesOf(seqs: Seq[Long]): Map[Long, Set[String]] =
+      val first = LogChangesets.firstKept(catalog, view)
+      catalog
+        .keptBatchesAt(seqs.filter(_ >= first))
+        .map { (seq, batch) =>
+          seq ->
+            batch
+              .transactions
+              .zipWithIndex
+              .flatMap((tx, i) =>
+                LogChangesets.relations(
+                  view,
+                  LogChangesets.Changeset(seq, i, batch, tx),
+                  defaultSchema
+                )
+              )
+              .collect {
+                case Seq(relation, _, "table", change) if relation == id.toString =>
+                  change.split(",").toSeq
+              }
+              .flatten
+              .toSet
+        }
+        .toMap
+    LogSystemTables.versions(view, id, as, catalog.floor.of(id), pinned, changesOf)
+
+  end versionsTable
 
   private def systemRelation(
       c: LogCatalog,
@@ -1249,7 +1275,7 @@ class LogWarehouse(
         c.root,
         LogSystemTables.droppedRows(c, view.seq, defaultSchema),
         defaultSchema,
-        LogSystemTables.subscriptionRows(c)
+        LogSystemTables.subscriptionRows(c, defaultSchema = defaultSchema)
       )
 
   /** The relation `system.<name>` at the latest version of `branch` */
@@ -1979,9 +2005,12 @@ class LogWarehouse(
       if twice.nonEmpty then
         throw invalid(s"it settled ${twice.mkString(", ")} more than once")
       var out: StagedMerges.Outcome = StagedMerges.openOf(c, id)
-      planned.foreach { (x, using) =>
-        out = settle(c, x.workspace, x.path, using, Some(id))
-      }
+      // The merge commits once only folder conflicts are open, so those are settled first
+      planned
+        .sortBy((x, _) => x.reason != ConflictReason.Folder)
+        .foreach { (x, using) =>
+          out = settle(c, x.workspace, x.path, using, Some(id))
+        }
       out
     }
 
@@ -2263,16 +2292,18 @@ class LogWarehouse(
         seq
       case CommitResult.Conflict(reason) =>
         throw StatusCode.COMMIT_CONFLICT.newException(s"Cannot commit ${what}: ${reason}")
-      case CommitResult.Unknown(txId) =>
+      case CommitResult.Unknown(txId, cause) =>
         throw StatusCode
           .UNEXPECTED_STATE
           .newException(
-            s"The commit of ${what} (transaction ${txId}) may not have landed; " + (
-              if tx.isRequest then
-                "run it again with the same request id"
-              else
-                "read the tables to see whether it did"
-            )
+            s"The commit of ${what} (transaction ${txId}) may not have landed" +
+              cause.fold("")(e => s" (${e.getMessage})") + "; " + (
+                if tx.isRequest then
+                  "run it again with the same request id"
+                else
+                  "read the tables to see whether it did"
+              ),
+            cause.orNull
           )
 
   // The next refresh returns table `key`, whose own commit already moved the pinned version

@@ -17,6 +17,7 @@ import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.vector.Schema
 import wvlet.lang.model.expr.DoubleQuotedIdentifier
 import wvlet.lang.model.plan.FlowDef
+import wvlet.lang.model.plan.StageDef
 import wvlet.lang.model.plan.TableRef
 import wvlet.lang.runner.activity.ActivityExecutor
 import wvlet.lang.runner.activity.ActivityRequest
@@ -123,12 +124,37 @@ class EngineFlowExecutorTest extends UniTest:
     try
       isOverLimit(stages.tableExists("no_such_table")) shouldBe false
       isOverLimit(session.registerTemporary(table)) shouldBe false
+      isOverLimit(stages.hasCommitted("other.t", "request1")) shouldBe false
       // The time in the lock counts
       isOverLimit(StatementClock.locked(session)(Thread.sleep(1000))) shouldBe true
       isOverLimit(session.synchronized(())) shouldBe true
     finally
       session.dropTemporary("wait_for_lock")
       timer.shutdownNow()
+  }
+
+  test("not count the wait for the session's lock in a stage's timeout and heartbeat") {
+    val session     = engine.asInstanceOf[WvletEngineConnector].session
+    val (flow, ctx) = compileFlow("""flow LockedOutFlow = {
+        |  stage a with { timeout: 500ms, heartbeat: 200ms } = from [[1]] as t(id)
+        |}""".stripMargin)
+    val runner =
+      new FlowStageRunner:
+        // Another statement takes the lock when the stage already runs
+        override def run(stage: StageDef, targetTable: String)(using Context): Unit =
+          val isHeld           = CountDownLatch(1)
+          val holder: Runnable =
+            () =>
+              session.synchronized {
+                isHeld.countDown()
+                Thread.sleep(1500)
+              }
+          Thread(holder).start()
+          isHeld.await()
+          WvletStageEngine(session).tableExists("no_such_table") shouldBe false
+    val result = FlowExecutor(engine, workEnv, stageRunner = Some(runner)).execute(flow)(using ctx)
+    result.stageResults.map(r => (r.name, r.state, r.attempts)) shouldBe
+      List(("a", StageState.Success, 1))
   }
 
   test("route the rows of every case that names the same target to it") {

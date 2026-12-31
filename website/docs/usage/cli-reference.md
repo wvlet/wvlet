@@ -474,7 +474,7 @@ wvlet catalog expire data/prod
 
 ### `wvlet catalog remove-orphans`
 
-Remove the garbage of an L-Store database that is older than 3 days: data files and partition sets no version names (left by failed or discarded writes), stale staged changes of transaction blocks, the logs and roots of dropped branches, superseded roots, old retention records, and Iceberg export metadata that no current export names. It prints the files and bytes deleted, the staged changes discarded, and the dropped branches removed. `wvlet catalog expire` does this too; this command skips expiring versions. It is the same as `call remove_orphans()` in a query, and works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#garbage-collection).
+Remove the garbage of an L-Store database that is older than 3 days: data files and partition sets no version names (left by failed or discarded writes), temporary files of killed processes in a local database, stale staged changes of transaction blocks, the logs and roots of dropped branches, superseded roots, old retention records, and Iceberg export metadata that no current export names. It prints the files and bytes deleted, the staged changes discarded, and the dropped branches removed. `wvlet catalog expire` does this too; this command skips expiring versions. It is the same as `call remove_orphans()` in a query, and works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#garbage-collection).
 
 ```bash title="Usage"
 wvlet catalog remove-orphans [L-Store options] <database>
@@ -550,7 +550,7 @@ Besides these options, it takes the [query options](#query-options) and, for scr
 | Option | Description |
 |--------|-------------|
 | `--format <type>` | Output format: `box` (default, the first 40 rows; on the wvlet engine, results of more than 10,000 rows are not counted to the end) or `csv` (every row of the last result) |
-| `--host <name>`, `--port <port>`, `--user <name>`, `--https`, `--no-https` | Connect to a Trino coordinator, or with `-t wvlet` to a remote [wvlet server](remote-server.md). The connection uses HTTPS unless you pass `--no-https` or the profile sets `"useHttps": false`. A wvlet server on the same machine uses HTTP unless you pass `--https`. The port is 443 by default, and without HTTPS 8080 for Trino and 9090 for a wvlet server. `--user` is for Trino. Passwords and tokens come from the profile only |
+| `--host <name>`, `--port <port>`, `--user <name>`, `--https`, `--no-https` | Connect to a Trino coordinator, or with `-t wvlet` to a remote [wvlet server](remote-server.md). The connection uses HTTPS unless you pass `--no-https` or the profile sets `"useHttps": false`. A wvlet server on the same machine uses HTTP unless you pass `--https`. The port is 443 by default, and without HTTPS 8080 for Trino and 9090 for a wvlet server. `--user` is for Trino. Passwords and tokens come from the profile only. A wvlet server runs the query with its own catalogs, so `--catalog`, `--schema`, and `--var` are errors with it |
 | `--inline` | Run every model from its definition instead of [reading the tables of `wvlet build`](../syntax/model-pipelines.md#query-built-models) |
 | `--timeout <time>` | Stop the run after `500ms`, `30s`, `5m`, or `1h`, and exit with status 1 and an error that names the timeout (default: no timeout). It covers compiling and every statement of the run. On the npm `wvlet`, a DuckDB statement is not stopped midway |
 | `-q, --queue <name>`, `--client-tag <tag>` | With `-t wvlet`: the server [queue](./remote-server.md#queues) to wait in, if the server's rules allow it, and a tag its rules can match |
@@ -600,6 +600,8 @@ wvlet repl [options] [script function options]
 | `--catalog <name>`, `--schema <name>` | Override the default engine's catalog and schema |
 | `--timeout <time>` | Stop each query after `500ms`, `30s`, `5m`, or `1h` (default: no timeout) |
 | `--inline` | Run every model from its definition instead of [reading the tables of `wvlet build`](../syntax/model-pipelines.md#query-built-models), as `wvlet run` does with this option |
+
+With `-c` or `-f`, a failed statement, `test`, or shell command doesn't stop the commands after it, and the REPL then exits with status 1.
 
 It also takes the [script function options](#script-function-options).
 

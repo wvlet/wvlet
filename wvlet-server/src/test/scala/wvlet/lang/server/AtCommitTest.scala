@@ -17,7 +17,6 @@ import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 import java.nio.file.Path
-import java.util.concurrent.TimeUnit
 import scala.jdk.CollectionConverters.*
 
 /** `scripts/runner/at-commit` on a repository whose test script only tells how it was called */
@@ -50,9 +49,8 @@ class AtCommitTest extends UniTest:
       p.start()
 
     def end(p: Process): (Int, String) =
-      val out = String(p.getInputStream.readAllBytes())
-      p.waitFor(60, TimeUnit.SECONDS) shouldBe true
-      (p.exitValue(), out.trim)
+      val (code, out) = ProcessOutput.of(p)
+      (code, out.trim)
 
     def git(args: String*): String =
       val (code, out) = end(start(("git" +: args)*))

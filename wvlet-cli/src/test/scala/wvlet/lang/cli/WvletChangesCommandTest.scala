@@ -109,6 +109,27 @@ class WvletChangesCommandTest extends UniTest:
     ).statusCode shouldBe StatusCode.INVALID_ARGUMENT
   }
 
+  test("should keep a subscription where it was when standard output takes no more") {
+    val sub = s"target/cli-changes/closed-${System.nanoTime()}"
+    WvletMain.main(
+      Array(
+        "run",
+        s"create database '${sub}' as s\nuse s\nfrom [[1]] as t(id)\nsave to orders\n" +
+          "create subscription etl on orders\nfrom [[2]] as t(id)\nappend to orders"
+      )
+    )
+    val closed =
+      new java.io.OutputStream:
+        override def write(b: Int): Unit = throw java.io.IOException("Broken pipe")
+    intercept[WvletLangException](
+      Console.withOut(closed)(
+        // Unlike with an array, a failed task doesn't end the process
+        WvletMain.main(s"changes ${sub} orders --subscription etl")
+      )
+    ).statusCode shouldBe StatusCode.TASK_FAILED
+    output("changes", sub, "orders", "--subscription", "etl") shouldContain "\"id\":2"
+  }
+
   test("should post each transaction to a webhook and advance only after it answered") {
     import com.sun.net.httpserver.HttpServer
     import java.net.InetSocketAddress
@@ -143,6 +164,16 @@ class WvletChangesCommandTest extends UniTest:
         WvletMain.main(Array("changes", sub, "orders", "--subscription", "etl", "--sink", hook))
       )
       bodies.isEmpty shouldBe true
+      // Messages name the status and the host, but not the parts that may hold a secret
+      val at                              = s"127.0.0.1:${server.getAddress.getPort}"
+      def messageOf(sink: String): String =
+        intercept[WvletLangException](
+          WvletMain.main(Array("changes", sub, "orders", "--subscription", "etl", "--sink", sink))
+        ).getMessage
+      status = 503
+      val refused = messageOf(s"http://user:pw@${at}/hook?key=secret")
+      refused shouldContain s"http://${at} failed with status 503"
+      Seq("pw", "secret", "/hook").foreach(refused shouldNotContain _)
       status = 200
       output("changes", sub, "orders", "--subscription", "etl", "--sink", hook).trim shouldBe ""
       val posts = bodies.toArray.toSeq.map(_.toString)
@@ -154,6 +185,7 @@ class WvletChangesCommandTest extends UniTest:
       bodies.size shouldBe 2
     finally
       server.stop(0)
+    end try
   }
 
   test("should refuse a sink URI it can't send to") {

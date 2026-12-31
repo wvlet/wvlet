@@ -334,19 +334,4 @@ class PrettyBoxFormat(maxWidth: Option[Int], maxColWidth: Int)
 
   end printTableRows
 
-  private def print(row: Any): String =
-    row match
-      case m: Map[?, ?] =>
-        m.map: (k, v) =>
-            s"${k}: ${print(v)}"
-          .mkString(", ")
-      case a: Array[?] =>
-        a.map(print).mkString(", ")
-      case null =>
-        "null"
-      case s: String =>
-        s""""${s}""""
-      case x =>
-        x.toString
-
 end PrettyBoxFormat

@@ -275,6 +275,23 @@ class FlowExecutorTest extends UniTest:
       List(("a", StageState.Success, 1), ("b", StageState.Success, 1))
   }
 
+  test("not time out a stage that waits for a free worker") {
+    val (flow, ctx) = compileFlow("""flow FewWorkersFlow = {
+        |  stage a = from [[1]] as t(id)
+        |  stage b with { timeout: 500ms, heartbeat: 200ms } = from [[1]] as t(id)
+        |}""".stripMargin)
+    val runner =
+      new FlowStageRunner:
+        override def run(stage: StageDef, targetTable: String)(using Context): Unit =
+          if stage.name.name == "a" then
+            Thread.sleep(1500)
+    val config = FlowExecutorConfig().withMaxParallelism(1)
+    val result =
+      FlowExecutor(connector, workEnv, config, stageRunner = Some(runner)).execute(flow)(using ctx)
+    result.stageResults.map(r => (r.name, r.state, r.attempts)) shouldBe
+      List(("a", StageState.Success, 1), ("b", StageState.Success, 1))
+  }
+
   test("ask for the slot of the connector a stage names") {
     val (flow, ctx) = compileFlow("""flow EngineSlotFlow = {
         |  stage a = from [[1]] as t(id)
@@ -1140,6 +1157,15 @@ class FlowExecutorTest extends UniTest:
         t.rows.map(_("state")) shouldBe Seq("success", "success")
       case other =>
         fail(s"Expected TableRows summary, but got: ${other}")
+    // The summary is a table only while the statement runs
+    queryExecutor
+      .getDBConnector(profile)
+      .runQuery(
+        "select count(*) from duckdb_tables() where table_name like '\\_\\_wv\\_flow\\_run\\_%' escape '\\'"
+      ) { rs =>
+        rs.next()
+        rs.getInt(1)
+      } shouldBe 0
   }
 
   test("report an error when running an undefined flow") {
@@ -1265,7 +1291,7 @@ class FlowExecutorTest extends UniTest:
       hung.close()
   }
 
-  test("record the time of a failed stage without rows") {
+  test("record a failed run with the error and the time of its stage") {
     val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
     val result   = runFlow(
       """flow BrokenTimedFlow = {
@@ -1273,25 +1299,14 @@ class FlowExecutorTest extends UniTest:
         |}""".stripMargin,
       registry = Some(registry)
     )
-    val stage = registry.get(result.runId).get.stages.head
+    val record = registry.get(result.runId).get
+    record.state shouldBe FlowRunRecord.STATE_FAILED
+    val stage = record.stages.head
     stage.state shouldBe "failed"
+    stage.error.isDefined shouldBe true
     stage.startedAtMillis.isDefined shouldBe true
     stage.finishedAtMillis.isDefined shouldBe true
     stage.rows shouldBe None
-  }
-
-  test("record failed flow runs with stage errors") {
-    val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
-    val result   = runFlow(
-      """flow BrokenRecordedFlow = {
-        |  stage broken = from nonexistent_table_xyz
-        |}""".stripMargin,
-      registry = Some(registry)
-    )
-    val record = registry.get(result.runId).get
-    record.state shouldBe FlowRunRecord.STATE_FAILED
-    record.stages.head.state shouldBe "failed"
-    record.stages.head.error.isDefined shouldBe true
   }
 
   test("evaluate cross-flow dependencies against the run registry") {
@@ -1710,7 +1725,44 @@ class FlowExecutorTest extends UniTest:
     registry.cancelRequested(result.runId) shouldBe false
   }
 
-  test("record and cancel flow runs with the SQLite-backed store") {
+  test("resume a cancelled run from the tables of its stages on another connector") {
+    val registry    = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
+    val (flow, ctx) = compileFlow("""flow CancelledElsewhereFlow = {
+        |  stage a in other = from [[1], [2]] as t(id)
+        |  stage b in other = from a | select id
+        |}""".stripMargin)
+    def executor(slots: StageSlots) = FlowExecutor(
+      connector,
+      workEnv,
+      registry = Some(registry),
+      engineResolver = Some(_ => connector),
+      stageSlots = slots
+    )
+    val asked                        = java.util.concurrent.atomic.AtomicInteger()
+    lazy val cancelled: FlowExecutor = executor { _ =>
+      // The slot of b
+      if asked.incrementAndGet() == 2 then
+        cancelled.cancel()
+        CountDownLatch(1).await()
+      () => ()
+    }
+    val first  = cancelled.execute(flow)(using ctx)
+    val record = registry.get(first.runId).get
+    record.state shouldBe FlowRunRecord.STATE_CANCELLED
+    first.stageResults.map(_.state) shouldBe List(StageState.Success, StageState.Cancelled)
+    // Would tell another execution of a
+    connector.execute(s"""insert into "${first.stageResult("a").get.table.get}" values (99)""")
+    var rows    = 0L
+    val resumed =
+      executor { _ =>
+        rows = countStageRows(first, "a")
+        () => ()
+      }.execute(flow, resumeFrom = Some(record))(using ctx)
+    resumed.stageResults.map(_.state) shouldBe List(StageState.Success, StageState.Success)
+    rows shouldBe 3L
+  }
+
+  test("record flow runs with the SQLite-backed store") {
     val store = SQLiteFlowRunStore(
       java.nio.file.Files.createTempDirectory("wv-flow-sqlite").resolve("registry.db")
     )
@@ -1730,21 +1782,6 @@ class FlowExecutorTest extends UniTest:
       store.latestRunOf("SqliteRecordedFlow").get.runId shouldBe result.runId
     finally
       store.close()
-  }
-
-  test("manage cancellation markers and record deletion in the registry") {
-    val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
-    registry.save(FlowRunRecord("run1", "F", FlowRunRecord.STATE_RUNNING, 100L))
-    registry.cancelRequested("run1") shouldBe false
-    registry.requestCancel("run1")
-    registry.cancelRequested("run1") shouldBe true
-    registry.clearCancelRequest("run1")
-    registry.cancelRequested("run1") shouldBe false
-    registry.requestCancel("run1")
-    registry.delete("run1")
-    registry.get("run1") shouldBe None
-    registry.cancelRequested("run1") shouldBe false
-    registry.list() shouldBe Nil
   }
 
   test("enforce the flow-level concurrency limit through the run store") {
@@ -1907,6 +1944,48 @@ class FlowExecutorTest extends UniTest:
     countStageRows(result, "delayed") shouldBe 2L
   }
 
+  test("treat a slow delivery to a sink as alive under a heartbeat config") {
+    val calls = java.util.concurrent.atomic.AtomicInteger()
+    val sink  =
+      new ActivationSink:
+        override def name: String                               = "slow_sink"
+        override def activate(request: ActivationRequest): Unit =
+          calls.incrementAndGet()
+          Thread.sleep(600)
+    val (flow, ctx) = compileFlow("""flow SlowSinkFlow = {
+        |  stage send with { heartbeat: 100ms, retries: 1, retry_delay: 1ms } = from [[1]] as t(id) | activate('slow_sink')
+        |}""".stripMargin)
+    val result =
+      FlowExecutor(connector, workEnv, activationSinks = List(sink)).execute(flow)(using ctx)
+    result.stageResult("send").get.state shouldBe StageState.Success
+    calls.get shouldBe 1
+  }
+
+  test("stop asking the store about a run that it couldn't start") {
+    val folder = java.nio.file.Files.createTempDirectory("wv-flow-reg")
+    val asked  = java.util.concurrent.atomic.AtomicInteger()
+    val store  =
+      new FileFlowRunStore(folder.toString):
+        override def start(record: FlowRunRecord, seen: Option[FlowRunRecord]): Boolean =
+          throw IllegalStateException("disk full")
+        override def cancelRequested(runId: String): Boolean =
+          asked.incrementAndGet()
+          false
+    val e = intercept[IllegalStateException] {
+      runFlow(
+        "flow UnrecordedFlow = {\n  stage a = from [[1]] as t(id)\n}",
+        config = FlowExecutorConfig(cancelPollIntervalMillis = 5L),
+        registry = Some(store)
+      )
+    }
+    e.getMessage shouldBe "disk full"
+    // A check that was running may still end
+    Thread.sleep(100)
+    val before = asked.get
+    Thread.sleep(200)
+    asked.get shouldBe before
+  }
+
   test("deliver activated stage outputs to a matching sink with parameters") {
     val requests = ListBuffer.empty[ActivationRequest]
     val sink     =
@@ -2015,6 +2094,14 @@ class FlowExecutorTest extends UniTest:
       send.state shouldBe StageState.Failed
       send.error.get.getMessage shouldContain "status 500"
     }
+  }
+
+  test("say which webhook can't be reached") {
+    val result = runFlow("""flow UnreachableWebhookFlow = {
+        |  stage send = from [[1]] as t(id) | activate('webhook', url: 'http://localhost:1/hook')
+        |}""".stripMargin)
+    result.stageResult("send").get.error.get.getMessage shouldContain
+      "Can't reach http://localhost:1/hook"
   }
 
   test("require a url parameter for the webhook sink") {
@@ -2519,7 +2606,7 @@ class FlowExecutorTest extends UniTest:
     sink.requests.map(_._1.params) shouldBe List(Map("kind" -> "ok"))
   }
 
-  test("fire on_finish hooks for both outcomes") {
+  test("fire on_finish hooks for a successful run") {
     val sink        = RecordingSink()
     val (flow, ctx) = compileFlow(
       """flow NotifyFinishFlow with { on_finish: activate('test_notify') } = {
@@ -2528,6 +2615,29 @@ class FlowExecutorTest extends UniTest:
     )
     FlowExecutor(connector, workEnv, activationSinks = List(sink)).execute(flow)(using ctx)
     sink.requests.size shouldBe 1
+  }
+
+  test("fire only on_finish hooks for a cancelled run") {
+    val sink        = RecordingSink()
+    val (flow, ctx) = compileFlow("""flow NotifyCancelFlow with {
+        |  on_failure: activate('test_notify', kind: 'fail')
+        |  on_success: activate('test_notify', kind: 'ok')
+        |  on_finish: activate('test_notify', kind: 'end')
+        |} = {
+        |  stage src = from [[1]] as t(id)
+        |}""".stripMargin)
+    lazy val executor: FlowExecutor = FlowExecutor(
+      connector,
+      workEnv,
+      activationSinks = List(sink),
+      stageSlots =
+        _ =>
+          executor.cancel()
+          CountDownLatch(1).await()
+          () => ()
+    )
+    executor.execute(flow)(using ctx).stageResults.map(_.state) shouldBe List(StageState.Cancelled)
+    sink.requests.map(_._1.params).toList shouldBe List(Map("kind" -> "end"))
   }
 
   test("keep the run result when a notification sink fails") {

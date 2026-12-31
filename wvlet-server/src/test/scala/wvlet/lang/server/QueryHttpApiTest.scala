@@ -434,6 +434,7 @@ class QueryHttpApiTest extends UniTest:
     val start = System.nanoTime()
     api.page(id, token, ""","maxRows":1""").get("nextPageToken").isDefined shouldBe true
     (System.nanoTime() - start) / 1000000L < 10000L shouldBe true
+    api.service.statusOf(id) shouldBe QueryStatus.RUNNING
     api.json(s"/v1/queries/${id}/cancel", "")
   }
 
@@ -539,11 +540,13 @@ class QueryHttpApiTest extends UniTest:
       val (blocker, _) = a.submit(slow, as = bob)
       val (waiting, _) = a.submit("from [[1]] as t(a) save to unread_saved")
       val (native, _)  = a.service.enqueueNative(QueryRequest(query = "from [[1]] as t(a)"), alice)
-      Thread.sleep(2000)
+      // The control: a reader of the native protocol has to come
+      val deadline = System.nanoTime() + 30.seconds.toNanos
+      while a.service.statusOf(native) != QueryStatus.CANCELED && System.nanoTime() < deadline do
+        Thread.sleep(20)
+      a.service.statusOf(native) shouldBe QueryStatus.CANCELED
       a.service.statusOf(waiting) shouldBe QueryStatus.QUEUED
       a.service.statusOf(blocker) shouldBe QueryStatus.RUNNING
-      // The control: a reader of the native protocol has to come
-      a.service.statusOf(native) shouldBe QueryStatus.CANCELED
       a.service.cancel(blocker, bob)
       text(a.json(s"/v1/queries/${waiting}/status", """{"waitMillis":30000}"""), "status") shouldBe
         "FINISHED"

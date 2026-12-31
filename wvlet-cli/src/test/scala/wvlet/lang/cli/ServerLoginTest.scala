@@ -68,6 +68,42 @@ class ServerLoginTest extends UniTest:
           login.whoAmI(url, login.savedToken(url)).user shouldBe "alice@example.com"
           idp.refreshes.get() shouldBe before + 1
 
+          // A long command asks for the token of each request
+          idp.tokenLifetimeSeconds = 30
+          login.login(url, _ => ())
+          idp.tokenLifetimeSeconds = 31
+          val source = login.tokenSource(url)
+          val first  = source()
+          idp.tokenLifetimeSeconds = 3600
+          val second = source()
+          second shouldNotBe first
+          login.whoAmI(url, second).user shouldBe "alice@example.com"
+          val refreshes = idp.refreshes.get()
+          source() shouldBe second
+          idp.refreshes.get() shouldBe refreshes
+
+          // One that can't be refreshed is sent as it is
+          idp.tokenLifetimeSeconds = 30
+          login.login(url, _ => ())
+          val stuck = login.tokenSource(url)
+          val sent  = stuck()
+          login.logout(url) shouldBe true
+          stuck() shouldBe sent
+          idp.tokenLifetimeSeconds = 3600
+          login.login(url, _ => ())
+
+          // Another process refreshes the ID token between this one's read and its refresh
+          val tokenFile = s"${dir}/credentials/${ServerLogin.credentialKey(url)}.json"
+          idp.idTokenLifetimeSeconds = Some(30)
+          login.login(url, _ => ())
+          val old = FileSystem.readString(IOPath.parse(tokenFile))
+          idp.idTokenLifetimeSeconds = None
+          val byOther = login.savedToken(url)
+          val renewed = FileSystem.readString(IOPath.parse(tokenFile))
+          FileSystem.writeString(IOPath.parse(tokenFile), old)
+          idp.onRefresh = () => FileSystem.writeString(IOPath.parse(tokenFile), renewed)
+          login.savedToken(url) shouldBe byOther
+
           login.logout(url) shouldBe true
           login.savedToken(url) shouldBe None
           login.logout(url) shouldBe false

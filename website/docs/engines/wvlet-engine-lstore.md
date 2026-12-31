@@ -101,7 +101,7 @@ After `save to orders`, an `append to orders`, and a `delete`:
 ```
 
 - `change` says what the version did to this table: `create`, `append`, `replace` (all rows replaced, as `save to` does), `update` (rows deleted, as `delete` does), `alter` (a schema change, as `reshape` makes), `rename`, `properties`, `restore` (as `restore table` does), or `rewrite` (small files merged, with the same rows).
-- `row_count` is the table's row count at that version.
+- `row_count` is the table's row count at that version. It is null when a keyed upsert may have replaced rows that are still in the table's files, until the files are compacted. The `row_count` of `system.tables` and `system.dropped_tables` is, too.
 - `expired` is true for a version that [retention](#retention-and-expiry) no longer keeps. Its `row_count` is null.
 - History follows the table across a rename. A dropped and re-created name starts a new history, and a clone's history starts at the clone.
 
@@ -156,7 +156,7 @@ limit 10
 - `change` in `relations` is `create`, `drop`, `rename`, `alter` (a schema change), `append`, `delete`, `update` (rows deleted and added in one transaction), `replace` (every row replaced or removed, as `save to` and `truncate` do), `rewrite` ([merging small files](#rewrite-files), which keeps the rows), `restore` (a [restore](#restore)), or `properties`, as `show versions` names them, joined by commas when a transaction did several to one table.
 - `message` is the commit's message, if it has one. `merge_from` is the branch and version a merge took its changes from, such as `dev@12`, and null for other commits.
 - `metadata` is what the writer recorded about the transaction, as `[key, value]` pairs such as `[['attempt', '2'], ['task', 'load']]`, and null when it recorded nothing. Programs that write through the engine's API can set it. After the first commit with metadata, wvlet releases before the one that added it can't open the database.
-- For versions whose log entries [expiry](#retention-and-expiry) deleted, only the commit is known: their `tx_ordinal`, `relations`, and `metadata` are null.
+- For versions whose log entries [expiry](#retention-and-expiry) deleted, only the commit is known: their `tx_ordinal`, `relations`, and `metadata` are null. At the oldest version still listed with its `relations`, the name of something it dropped can be null.
 
 ### Row changes
 
@@ -400,7 +400,7 @@ Each round does three things:
 
 - It imports the branch's new commits (first parents only) as changesets on branch `github_main` (for git branch `feature/X`: `github_feature_x_` and a short hash), each with a `Git-Commit: <sha>` trailer, then merges that branch into `main`. A conflict stays staged as any merge's: settle it with `merge-resolve`, and the next round exports the result.
 - It exports `main`'s new changesets as git commits, each with a `Wvlet-Changeset` trailer. Changesets without a message fold into the next one with a message. A merge of imported commits that changed nothing else exports nothing; one with changes on both sides becomes a git merge commit.
-- It pushes only when the branch hasn't moved since the round read it. When someone pushed meanwhile, the round imports again and retries.
+- It pushes only when the branch hasn't moved since the round read it. When someone pushed meanwhile, the round imports again and retries. When the remote refuses the push although the branch hasn't moved, such as to a protected branch, the sync stops with the remote's message.
 
 Every commit crosses once, even after a crash or when two rounds run at once. The first round imports the whole branch into an empty workspace, or exports the whole workspace into an empty repository. When both have history, it stops unless you pass `--allow-unrelated`, which merges the two; paths both sides added differently conflict.
 
@@ -692,7 +692,7 @@ call prod.add_files('events', files: '/data/plazma/2026-12/*.mpc1')
 from prod.main.events
 ```
 
-- `files:` is one file, a folder (the files directly in it), or a path with `*` in its last part, on the local disk or on `s3://`. A relative path starts at the folder you run Wvlet in. A database on an object store can add only files on S3, and `gs://` and `az://` files aren't supported.
+- `files:` is one file, a folder (the files directly in it), or a path with `*` in its last part, on the local disk or on `s3://`. A folder or a `*` leaves out files whose names start with `.` or `_`: name such a file in full. A relative path starts at the folder you run Wvlet in. A database on an object store can add only files on S3, and `gs://` and `az://` files aren't supported.
 - A column of the table takes the values of the file's column with exactly the same name, and is NULL where the file has none. Renaming the column later keeps the values.
 - Columns can be `int`, `long`, `double`, `boolean`, `string`, or `binary`. MPC1 has no dates or decimals. Keep such values as they are stored, and convert them in a query.
 - `add_files` reads each file once. It fails, and adds nothing, when a value doesn't fit its column or when a file has a column that the table lacks. Pass `ignore_extra_columns: true` to leave those columns out.
@@ -809,6 +809,7 @@ Some files are named by no version at all: the files of a write that failed or c
 - A dropped branch's log and roots go 3 days after the first expiry that sees the drop.
 - Of each branch's roots, the latest one and those at or above the oldest retained version stay.
 - In an [Iceberg export](#iceberg-export)'s folder, the metadata files of earlier exports and of exports that failed or crashed go. The current export's files stay.
+- In a local database, the temporary files that a killed process left in the folder `.tmp` go, too.
 
 `call remove_orphans()` (`call prod.remove_orphans()` for an imported database) removes only the garbage, without expiring versions. It returns one row whose `content` counts the files and bytes deleted, the staged changes discarded, and the dropped branches removed, such as `{"orphan_files":2,"orphan_bytes":4096,"staging":1,"branches":0}`. From the shell, `wvlet catalog remove-orphans <database path>` does the same. Files a branch that still exists reads are never garbage: drop a branch you no longer need, so its own files go. [`show branches`](#forgotten-branches) shows what each branch holds alone.
 

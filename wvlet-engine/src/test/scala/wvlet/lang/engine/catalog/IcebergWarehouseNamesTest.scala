@@ -110,6 +110,14 @@ class IcebergWarehouseNamesTest extends UniTest:
     released shouldBe 5
   }
 
+  test("refuse a schema whose folder isn't listed, unless it is the default one") {
+    refused(w.createSchema("_staging"))
+    FileSystem.exists(IOPath.parse(s"${root}/_staging")) shouldBe false
+    val other = IcebergWarehouse(s"${root}-default", defaultSchema = "_own")
+    other.createSchema("_own")
+    other.hasSchema("_own") shouldBe true
+  }
+
   test("keep a schema that holds a table no name reaches") {
     val table = IOPath.parse(s"${root}/kept/orders.v1")
     FileSystem.createDirectory(table / "metadata")

@@ -14,9 +14,11 @@
 package wvlet.lang.cli
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.catalog.lstore.git.GitHubHttp
 import wvlet.uni.http.ContentType
 import wvlet.uni.http.Http
 import wvlet.uni.http.HttpException
+import wvlet.uni.http.HttpMaxRetryException
 import wvlet.uni.http.Request
 
 /**
@@ -49,7 +51,7 @@ object WvletChangeSink:
     if !uri.contains("://") then
       throw StatusCode
         .INVALID_ARGUMENT
-        .newException(s"wvlet changes --sink takes an http(s):// or kafka:// URI: ${uri}")
+        .newException("wvlet changes --sink takes an http(s):// or kafka:// URI")
     scheme match
       case "http" | "https" if WvletChangeSinkCompat.canBlock =>
         WebhookChangeSink(uri)
@@ -86,8 +88,9 @@ end WvletChangeSink
   */
 class WebhookChangeSink(uri: String) extends WvletChangeSink:
   private val client = Http.client.newSyncClient
-  // Webhook paths and queries often hold a secret, so messages name only the scheme and host
-  private val site = uri.split('/').take(3).mkString("/")
+  // Webhook paths and queries often hold a secret, and so may the user part of the address, so
+  // messages name only the scheme and host
+  private val site = GitHubHttp.originOf(uri)
 
   override def defaultFormat: WvletChangeFormat = WvletChangeFormat.Jsonl
 
@@ -96,23 +99,33 @@ class WebhookChangeSink(uri: String) extends WvletChangeSink:
       .post(uri)
       .withTextContent(lines.mkString("", "\n", "\n"))
       .withContentType(ContentType("application/x-ndjson"))
+    def failed(status: Option[Int], e: Exception) = StatusCode
+      .QUERY_EXECUTION_FAILURE
+      .newException(
+        s"The webhook at ${site} failed with ${status.fold("no answer")(c => s"status ${c}")}",
+        e
+      )
     val status =
       try
         client.send(req).status
       catch
         case e: HttpException =>
-          throw StatusCode
-            .QUERY_EXECUTION_FAILURE
-            .newException(
-              s"The webhook at ${site} failed with ${e
-                  .statusCode
-                  .fold("no answer")(c => s"status ${c}")}",
-              e
-            )
+          throw failed(e.statusCode, e)
+        // After the last retry
+        case e: HttpMaxRetryException =>
+          e.getCause match
+            case h: HttpException =>
+              throw failed(h.statusCode, e)
+            case null =>
+              throw failed(Some(e.response.statusCode), e)
+            case _ =>
+              throw failed(None, e)
     if !status.isSuccessful then
       throw StatusCode
         .QUERY_EXECUTION_FAILURE
         .newException(s"The webhook at ${site} answered ${status}")
+
+  end send
 
   override def close(): Unit = client.close()
 

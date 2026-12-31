@@ -26,7 +26,6 @@ import wvlet.lang.compiler.remote.LocationIdentity
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.compiler.udf.UdfCalls
-import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.plan.*
 import wvlet.lang.runner.FlowLowering.LoweredStage
 import wvlet.lang.runner.engine.WvletEngineSession
@@ -294,14 +293,10 @@ private[runner] object RemoteStages:
   def pinned(query: Relation, versions: Map[String, Long])(using Context): Relation =
     // As the session names the version of a table
     versions.foreach((table, version) => AccessCheck.allowOwnTable(s"${table}@${version}"))
-    def pin(plan: LogicalPlan): LogicalPlan = plan
-      .transformUp {
-        case t: TableRef if t.pin.isEmpty && versions.contains(t.name.fullName) =>
-          t.copy(pin = Some(TablePin.AtVersion(versions(t.name.fullName))))
-      }
-      .transformUpExpressions { case e: Expression =>
-        e.mapPlans(pin)
-      }
+    def pin(plan: LogicalPlan): LogicalPlan = plan.transformUp {
+      case t: TableRef if t.pin.isEmpty && versions.contains(t.name.fullName) =>
+        t.copy(pin = Some(TablePin.AtVersion(versions(t.name.fullName))))
+    }
     if versions.isEmpty then
       query
     else
@@ -326,41 +321,34 @@ private[runner] object RemoteStages:
     def file(path: String): Unit            =
       if !isShared(path) then
         found(s"it reads the local file ${path}")
-    def visit(plan: LogicalPlan): Unit =
-      plan.traverse {
-        case f: FileScan =>
-          file(f.path.unquotedValue)
-        case f: FileRef =>
-          file(f.filePath)
-        case s: Save if otherConnectors.contains(s.targetName.takeWhile(_ != '.')) =>
-          found(s"it writes ${s.targetName} of another connector")
-        // It lists what the user may see, and the other process has only the grants of the stage
-        case t: TableScan if isAccessControlled && isInformationSchema(t.name.fullName) =>
-          found(s"it reads ${t.name.fullName}")
-        case t: TableRef if isAccessControlled && isInformationSchema(t.name.fullName) =>
-          found(s"it reads ${t.name.fullName}")
-        case t: TableScan if isInDatabase(t.name.fullName) =>
-          found(s"it reads ${t.name.fullName} of a shared database")
-        case t: TableRef if isInDatabase(t.name.fullName) =>
-          found(s"it reads ${t.name.fullName} of a shared database")
-        case t: TableScan if t.connectorName.exists(otherConnectors) =>
-          found(s"it reads connector '${t.connectorName.get}'")
-        // A name that the compiler couldn't look up in its connector
-        case t: TableRef if otherConnectors.contains(t.name.fullName.takeWhile(_ != '.')) =>
-          found(s"it reads ${t.name.fullName} of another connector")
-        case t: TableFunctionCall if !pureTableFunctions.contains(t.name.fullName.toLowerCase) =>
-          found(s"it calls the table function ${t.name.fullName}")
-        case r: RawSQL =>
-          found("it runs raw SQL")
-        case m: ModelScan =>
-          found(s"it reads model ${m.name.name}, which runs on its own connector")
-      }
-      plan.traverseExpressions { case e: Expression =>
-        e.mapPlans { p =>
-          visit(p)
-          p
-        }
-      }
+    def visit(plan: LogicalPlan): Unit = plan.traverse {
+      case f: FileScan =>
+        file(f.path.unquotedValue)
+      case f: FileRef =>
+        file(f.filePath)
+      case s: Save if otherConnectors.contains(s.targetName.takeWhile(_ != '.')) =>
+        found(s"it writes ${s.targetName} of another connector")
+      // It lists what the user may see, and the other process has only the grants of the stage
+      case t: TableScan if isAccessControlled && isInformationSchema(t.name.fullName) =>
+        found(s"it reads ${t.name.fullName}")
+      case t: TableRef if isAccessControlled && isInformationSchema(t.name.fullName) =>
+        found(s"it reads ${t.name.fullName}")
+      case t: TableScan if isInDatabase(t.name.fullName) =>
+        found(s"it reads ${t.name.fullName} of a shared database")
+      case t: TableRef if isInDatabase(t.name.fullName) =>
+        found(s"it reads ${t.name.fullName} of a shared database")
+      case t: TableScan if t.connectorName.exists(otherConnectors) =>
+        found(s"it reads connector '${t.connectorName.get}'")
+      // A name that the compiler couldn't look up in its connector
+      case t: TableRef if otherConnectors.contains(t.name.fullName.takeWhile(_ != '.')) =>
+        found(s"it reads ${t.name.fullName} of another connector")
+      case t: TableFunctionCall if !pureTableFunctions.contains(t.name.fullName.toLowerCase) =>
+        found(s"it calls the table function ${t.name.fullName}")
+      case r: RawSQL =>
+        found("it runs raw SQL")
+      case m: ModelScan =>
+        found(s"it reads model ${m.name.name}, which runs on its own connector")
+    }
     end visit
     visit(query)
     if UdfCalls.inPlan(query) then

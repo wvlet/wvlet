@@ -32,13 +32,26 @@ import scala.util.control.NonFatal
 /**
   * One local file of a run, in the layout of [[BlockRun]]. It stays open until [[close]], so its
   * bytes stay readable after the file is deleted.
+  *
+  * @param shared
+  *   where a file that isn't in the folder yet is read, until [[copyToFolder]] ends
   */
-class RunFile private (val path: IOPath, cache: BlockCache, fs: FileSystemBase)
-    extends PagedRun(path.fileName, cache):
-  private var handle: FileHandle = fs.openFile(path, OpenOptions.readOnly)
-  private var closed             = false
+class RunFile private (
+    val path: IOPath,
+    cache: BlockCache,
+    fs: FileSystemBase,
+    shared: Option[SharedRun]
+) extends PagedRun(path.fileName, cache):
+  // Null while only the shared storage has the file
+  private var handle: FileHandle =
+    if shared.isEmpty then
+      fs.openFile(path, OpenOptions.readOnly)
+    else
+      null
 
-  override protected val fileSize: Long = handle.size
+  private var closed = false
+
+  override protected val fileSize: Long = shared.fold(handle.size)(_.size)
 
   /** The file's size in bytes */
   def bytes: Long = fileSize
@@ -63,6 +76,41 @@ class RunFile private (val path: IOPath, cache: BlockCache, fs: FileSystemBase)
     handle
   }
 
+  /** Whether the folder has the file */
+  def isInFolder: Boolean = synchronized(handle != null)
+
+  /**
+    * Copies the file from the shared storage into the folder, if it isn't there yet, and reads it
+    * from there afterwards. Gives up when `isStopped` or once the file is closed
+    */
+  def copyToFolder(isStopped: => Boolean): Unit =
+    def stopped = isStopped || synchronized(closed)
+    shared
+      .filter(_ => !isInFolder)
+      .foreach { s =>
+        val tmp  = path.parent.get / s"${name}.tmp"
+        val h    = fs.openFile(tmp, OpenOptions.default.withMode(OpenMode.Truncate))
+        var done = 0L
+        try
+          while done < s.size && !stopped do
+            val part = s.read(done, (s.size - done).min(RunFile.copiedBytes).toInt)
+            h.append(part)
+            done += part.length
+          h.datasync()
+        finally
+          h.close()
+        synchronized {
+          if done == s.size && !closed then
+            fs.atomicReplace(tmp, path)
+            fs.syncDirectory(path.parent.get)
+            handle = fs.openFile(path, OpenOptions.readOnly)
+          else
+            fs.deleteIfExists(tmp)
+        }
+      }
+
+  end copyToFolder
+
   // An interrupt during a read closes the JVM's file channel for every reader, so the reader that
   // finds it closed opens the file again
   private def reopen(failed: FileHandle): Unit = synchronized {
@@ -73,6 +121,12 @@ class RunFile private (val path: IOPath, cache: BlockCache, fs: FileSystemBase)
   }
 
   override protected def fetch(offset: Long, length: Int): Array[Byte] =
+    if current == null then
+      shared.get.read(offset, length)
+    else
+      fetchFromFolder(offset, length)
+
+  private def fetchFromFolder(offset: Long, length: Int): Array[Byte] =
     val a           = new Array[Byte](length)
     var interrupted = false
     var done        = false
@@ -98,7 +152,8 @@ class RunFile private (val path: IOPath, cache: BlockCache, fs: FileSystemBase)
   def close(): Unit = synchronized {
     if !closed then
       closed = true
-      handle.close()
+      if handle != null then
+        handle.close()
   }
 
   /** Deletes the file. Reads through this open file go on until [[close]] */
@@ -106,8 +161,24 @@ class RunFile private (val path: IOPath, cache: BlockCache, fs: FileSystemBase)
 
 end RunFile
 
+/** The object of a run that a checkpoint names */
+class SharedRun(val ref: RunRef, checkpoints: CheckpointStore):
+  def size: Long = ref.size
+
+  /** The `length` bytes at `offset` */
+  def read(offset: Long, length: Int): Array[Byte] =
+    val b = checkpoints.store.getRange(checkpoints.runUri(ref.name), offset, length)
+    if b.length != length then
+      throw StatusCode
+        .CORRUPTED_DATA_FILE
+        .newException(s"Sorted run ${ref.name} has ${b.length} of the ${length} bytes at ${offset}")
+    b
+
 object RunFile:
   val suffix = ".run"
+
+  /** The bytes of one request that copies a file from the shared storage */
+  private val copiedBytes: Long = 8L << 20
 
   /** The size at which a run continues in another file, so publishing one holds only so much */
   val defaultMaxBytes: Long = 128L << 20
@@ -116,8 +187,13 @@ object RunFile:
   def open(path: IOPath, cache: BlockCache, fs: FileSystemBase = FileSystem): RunFile = RunFile(
     path,
     cache,
-    fs
+    fs,
+    None
   )
+
+  /** The file at `path` that only the shared storage has so far */
+  def openShared(path: IOPath, run: SharedRun, cache: BlockCache, fs: FileSystemBase): RunFile =
+    RunFile(path, cache, fs, Some(run))
 
   /**
     * Writes `entries`, in (key, newest version first) order, to new files of about `maxBytes` in
@@ -155,7 +231,7 @@ object RunFile:
         if !fs.moveIfAbsent(tmp, dir / name) then
           throw StatusCode.UNEXPECTED_STATE.newException(s"Sorted run ${dir / name} already exists")
         unused = Some(dir / name)
-        out :+= RunFile(dir / name, cache, fs)
+        out :+= RunFile(dir / name, cache, fs, None)
         unused = None
       fs.syncDirectory(dir)
       out

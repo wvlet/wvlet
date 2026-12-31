@@ -16,9 +16,13 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogBranches
+import wvlet.lang.lstore.LocalLogStorage
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.MemoryLogStorage
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
+import wvlet.uni.util.ULID
 
 /**
   * Garbage collection: files of crashed and discarded writes, stale staged changesets, dropped
@@ -165,6 +169,23 @@ class LogCatalogOrphansTest extends UniTest:
     val r       = c.expire(now = afterGrace)
     r.orphans shouldBe Orphans(files = 2, bytes = 10L + created)
     r.toJSON shouldContain "\"orphan_files\":2"
+  }
+
+  test("should delete the temporary files of killed writes in a local database") {
+    if FileSystem.isBrowser then
+      skip("Browsers have no file system")
+    val dir = IOPath.parse(s"target/orphans-test/${ULID.newULIDString}")
+    val tmp = dir / LocalLogStorage.tmpFolder / "killed"
+    try
+      val c = LogCatalog.create(LocalLogStorage(dir.toString))
+      FileSystem.createDirectoryIfNotExists(dir / LocalLogStorage.tmpFolder)
+      FileSystem.writeBytes(tmp, Array.fill(7)(1.toByte))
+      c.removeOrphans() shouldBe Orphans()
+      FileSystem.isFile(tmp) shouldBe true
+      c.removeOrphans(now = afterGrace) shouldBe Orphans(files = 1, bytes = 7)
+      FileSystem.exists(tmp) shouldBe false
+    finally
+      FileSystem.deleteRecursively(dir)
   }
 
 end LogCatalogOrphansTest

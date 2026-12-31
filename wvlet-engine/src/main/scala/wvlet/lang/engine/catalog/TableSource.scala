@@ -18,6 +18,7 @@ import wvlet.lang.engine.udf.UserFunction
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.LayeredMap
+import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.compiler.remote.RemoteLocation
@@ -708,7 +709,7 @@ class ParquetSource(
     else if isRemote then
       RemoteFiles.isSingleFile(path)
     else
-      ParquetSource.isFilePath(path)
+      ParquetSource.isLocalFile(path)
 
   // When the folder was last listed (System.nanoTime), how long until it is listed again, its
   // listing, its files, and the ParquetSource.folderAppends it was listed at
@@ -1380,6 +1381,14 @@ class ParquetSource(
               4
             case _ =>
               8
+        // The bounds of UINT32 values from 2^31 on have the sign bit
+        val isUnsignedInt               = p.logicalType.contains(LogicalType.Integer(32, false))
+        def bound(b: Array[Byte]): Long =
+          val v = DecimalStats.littleEndian(b, n)
+          if isUnsignedInt then
+            v & 0xffffffffL
+          else
+            v
         val ranges = rowGroupMeta.map { rg =>
           rg.columns
             .lift(p.columnIndex)
@@ -1396,13 +1405,7 @@ class ParquetSource(
                       if min.length == n
                       max <- s.max
                       if max.length == n
-                    yield Some(
-                      ColumnPartRange(
-                        DecimalStats.littleEndian(min, n),
-                        DecimalStats.littleEndian(max, n),
-                        rg.numRows
-                      )
-                    )
+                    yield Some(ColumnPartRange(bound(min), bound(max), rg.numRows))
                 }
             }
         }
@@ -1581,12 +1584,16 @@ class ParquetSource(
         )
       }
     else
+      def perSource(d: => Option[A]): Option[A] = localStats
+        .synchronized(localStats.getOrElseUpdate((column, stat), d))
+        .asInstanceOf[Option[A]]
       fileVersion() match
         case None =>
           // A file whose rewrites can't be told apart: not shared with other queries
-          localStats
-            .synchronized(localStats.getOrElseUpdate((column, stat), computed))
-            .asInstanceOf[Option[A]]
+          perSource(computed)
+        case Some(v) if isRemote =>
+          // A query plans without what it couldn't read, and later ones read again
+          perSource(shared(statPath, v, keepsFailures = false))
         case Some(v) =>
           shared(statPath, v, keepsFailures = true)
 
@@ -2631,6 +2638,10 @@ object ParquetSource:
   private[catalog] def isFilePath(path: String): Boolean =
     path.endsWith(".parquet") && !path.exists(c => c == '*' || c == '{')
 
+  /** Whether a local `path` names one Parquet file, and not a folder that is named like one */
+  private[catalog] def isLocalFile(path: String): Boolean =
+    isFilePath(path) && !SourceIO.isDirectory(path)
+
   private[catalog] def isIcebergPath(path: String): Boolean =
     path.endsWith(".metadata.json") || IcebergWriter.isTable(path)
 
@@ -3361,7 +3372,7 @@ class EngineCatalog private (
 
   /**
     * The script functions (`= native '<path>'`) of this session, whose processes the host stops
-    * with `scriptFunctions.close()` when a statement ends
+    * with `scriptFunctions.stopIdle()` when a statement ends
     */
   lazy val scriptFunctions: ScriptFunctions = scripts()
 

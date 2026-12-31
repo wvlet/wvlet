@@ -173,10 +173,21 @@ object FileRewrite:
           hidden > 0 && hidden >= fraction * p.file.rows
       }
       .sortBy(_._1)
+    groupsOf(picked, targetBytes)
+
+  end covered
+
+  /**
+    * `files` in their order, in groups of up to `targetBytes`; a larger file is a group of its own
+    */
+  private def groupsOf(
+      files: Seq[(FileId, PartitionRow)],
+      targetBytes: Long
+  ): Seq[Seq[(FileId, PartitionRow)]] =
     val out   = Seq.newBuilder[Seq[(FileId, PartitionRow)]]
     var group = Vector.empty[(FileId, PartitionRow)]
     var bytes = 0L
-    picked.foreach { f =>
+    files.foreach { f =>
       val b = f._2.file.bytes
       if group.nonEmpty && bytes + b > targetBytes then
         out += group
@@ -188,8 +199,6 @@ object FileRewrite:
     if group.nonEmpty then
       out += group
     out.result()
-
-  end covered
 
   private def bySize(
       files: Seq[(FileId, PartitionRow)],
@@ -242,22 +251,9 @@ object FileRewrite:
   private def plain(
       small: Seq[(FileId, PartitionRow)],
       targetBytes: Long
-  ): Seq[Seq[(FileId, PartitionRow)]] =
-    val out   = Seq.newBuilder[Seq[(FileId, PartitionRow)]]
-    var group = Vector.empty[(FileId, PartitionRow)]
-    var bytes = 0L
-    small.foreach { f =>
-      val b = f._2.file.bytes
-      if group.nonEmpty && bytes + b > targetBytes then
-        out += group
-        group = Vector.empty
-        bytes = 0L
-      group :+= f
-      bytes += b
-    }
-    if group.nonEmpty then
-      out += group
-    out.result().filter(g => g.size >= 2 || g.exists(_._2.file.isExternal))
+  ): Seq[Seq[(FileId, PartitionRow)]] = groupsOf(small, targetBytes).filter(g =>
+    g.size >= 2 || g.exists(_._2.file.isExternal)
+  )
 
   /**
     * The delete files that, after a rewrite of `rewritten` into files dated from `dated`, hide no
@@ -291,15 +287,9 @@ object FileRewrite:
   private val chunkRows = 64 * 1024
 
   /**
-    * The rows of `batches` in batches of at most 64K rows, sorted by columns `sortBy` (ascending,
-    * nulls last) when given; the sort is stable, so ties keep their order
-    */
-  def ordered(schema: Schema, batches: Seq[Batch], sortBy: Seq[Int]): Seq[Batch] =
-    ordered(Batch.concat(schema, batches.filter(_.size > 0)), sortBy).toSeq
-
-  /**
-    * The rows of `all` in batches of at most 64K rows, sorted by columns `sortBy` as [[ordered]]
-    * does, each gathered only when the iterator reaches it
+    * The rows of `all` in batches of at most 64K rows, each gathered only when the iterator reaches
+    * it, sorted by columns `sortBy` (ascending, nulls last) when given; the sort is stable, so ties
+    * keep their order
     */
   def ordered(all: Batch, sortBy: Seq[Int]): Iterator[Batch] =
     val n      = all.size

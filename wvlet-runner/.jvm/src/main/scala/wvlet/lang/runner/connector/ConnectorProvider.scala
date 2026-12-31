@@ -88,6 +88,9 @@ class ConnectorProvider(
       connector
   )
 
+  /** The in-process engines that were used so far */
+  def openEngines: List[WvletEngineConnector] = ConnectorProvider.enginesOf(connectorCache)
+
   /**
     * The connectors of this provider for one client of a server. What `use` changes in a session of
     * the in-process engine holds for that client alone, and so do the `credentials` that it reads
@@ -166,6 +169,17 @@ object ConnectorProvider:
   /** The connector factories registered on the classpath through `META-INF/services` */
   def defaultFactories: Seq[ConnectorFactory] = ConnectorFactoryRegistry.factories
 
+  private def enginesOf(
+      connectors: ConcurrentHashMap[ConnectorConfig, ? <: Connector]
+  ): List[WvletEngineConnector] =
+    connectors
+      .values()
+      .asScala
+      .collect { case w: WvletEngineConnector =>
+        w
+      }
+      .toList
+
   private class OfClient(
       shared: ConnectorProvider,
       workEnv: WorkEnv,
@@ -186,6 +200,8 @@ object ConnectorProvider:
         case other =>
           other
 
+    override def openEngines: List[WvletEngineConnector] = enginesOf(sessions)
+
     override def isEngineType(connectorType: String): Boolean = shared.isEngineType(connectorType)
 
     override def isAvailable(connectorType: String): Boolean = shared.isAvailable(connectorType)
@@ -194,5 +210,7 @@ object ConnectorProvider:
       .forClient(credentials)
 
     override def close(): Unit = sessions.values().forEach(_.session.endClient())
+
+  end OfClient
 
 end ConnectorProvider

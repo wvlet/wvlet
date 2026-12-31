@@ -80,7 +80,7 @@ case class GitTreeEntry(name: String, mode: GitMode, sha: GitSha):
 
 /**
   * An author or committer: `Name <email> <epoch seconds> <tz>`, where `tz` is `+hhmm` or `-hhmm` as
-  * written (git keeps `-0000` apart from `+0000`)
+  * written (git keeps `-0000` apart from `+0000`, and old commits have zones of other lengths)
   */
 case class GitIdent(name: String, email: String, epochSeconds: Long, tz: String):
   if name.exists(c => c == '<' || c == '>' || c == '\n') ||
@@ -94,14 +94,6 @@ case class GitIdent(name: String, email: String, epochSeconds: Long, tz: String)
   /** The line body after `author ` or `committer ` */
   def format: String = s"${name} <${email}> ${epochSeconds} ${tz}"
 
-  /** The zone offset in minutes east of UTC */
-  def offsetMinutes: Int =
-    val m = tz.substring(1, 3).toInt * 60 + tz.substring(3, 5).toInt
-    if tz.startsWith("-") then
-      -m
-    else
-      m
-
 object GitIdent:
   /** An identity at `epochMillis`, truncated to seconds, in a zone `offsetMinutes` east of UTC */
   def at(name: String, email: String, epochMillis: Long, offsetMinutes: Int = 0): GitIdent =
@@ -114,7 +106,7 @@ object GitIdent:
     GitIdent(name, email, Math.floorDiv(epochMillis, 1000L), f"${sign}${m / 60}%02d${m % 60}%02d")
 
   private def isTz(s: String): Boolean =
-    s.length == 5 && (s(0) == '+' || s(0) == '-') && s.drop(1).forall(_.isDigit)
+    s.length > 1 && (s(0) == '+' || s(0) == '-') && s.drop(1).forall(_.isDigit)
 
   /** Parse `Name <email> <epoch seconds> <tz>`; the name may be empty */
   def parse(line: String): GitIdent =
@@ -153,21 +145,6 @@ object GitObjects:
 
   /** The id of a blob holding `content` */
   def blobSha(content: Array[Byte]): GitSha = hash("blob", content)
-
-  /**
-    * The id of a blob of `size` bytes read in pieces, for files too large to hold: `feed` passes
-    * each piece to its argument, in order, and the pieces must add up to `size`
-    */
-  def blobSha(size: Long)(feed: ((Array[Byte], Int, Int) => Unit) => Unit): GitSha =
-    val d    = Sha1().update(header("blob", size))
-    var seen = 0L
-    feed { (b, off, len) =>
-      d.update(b, off, len)
-      seen += len
-    }
-    if seen != size then
-      throw StatusCode.INVALID_ARGUMENT.newException(s"Blob of ${size} bytes was fed ${seen}")
-    GitSha.fromBytes(d.digest())
 
   /**
     * Entries in git's order: by name bytes, where a tree's name compares as if it ended with `/`.

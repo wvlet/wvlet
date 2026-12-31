@@ -64,7 +64,7 @@ class ReplicatedCommitLogTest extends UniTest:
     @volatile
     var beforeRead: () => Unit = () => ()
 
-    override def info() = up.info()
+    override def info(by: Option[LogEpoch]) = up.info(by)
 
     override def seal(to: LogEpoch) = up.seal(to)
 
@@ -138,11 +138,31 @@ class ReplicatedCommitLogTest extends UniTest:
     val acked = (1 to 5).map(i => put(a, s"k${i}", "a"))
     // A stays alive, as a writer that lost its lease but doesn't know yet
     val b = c.openStore("b")
-    statusOf(put(a, "late", "a")) shouldBe StatusCode.LOG_FENCED
+    statusOf(put(a, "late", "a")) shouldBe StatusCode.COMMIT_RESULT_UNKNOWN
     b.currentVersion shouldBe acked.last
     value(b, "late") shouldBe None
     put(b, "k6", "b") shouldBe 6L
     a.close()
+    b.close()
+    c.close()
+  }
+
+  test("should say that a commit's result is unknown when the next writer may find it") {
+    val c = Cluster()
+    val a = OltpStore(OltpConfig(), c.openLog("a", timeoutMillis = 1000), LsmStore.inMemory())
+    a.maxTransactionBytes shouldBe (256L << 20)
+    put(a, "k1", "v")
+    c.nodes(0).kill()
+    c.nodes(1).kill()
+    statusOf(put(a, "k2", "v")) shouldBe StatusCode.COMMIT_RESULT_UNKNOWN
+    // The store refuses this one, so it did fail
+    statusOf(put(a, "k3", "v")) shouldBe StatusCode.INTERNAL_ERROR
+    a.close()
+    // The next writer needs the node that has the commit
+    c.nodes(0).restart()
+    val b = c.openStore("b")
+    value(b, "k2") shouldBe Some("v")
+    value(b, "k3") shouldBe None
     b.close()
     c.close()
   }
@@ -164,7 +184,7 @@ class ReplicatedCommitLogTest extends UniTest:
     c.nodes(2).node.get.length shouldBe 11L
     c.nodes(1).kill()
     c.nodes(2).kill()
-    statusOf(put(s, "k12", "v")) shouldBe StatusCode.INTERNAL_ERROR
+    statusOf(put(s, "k12", "v")) shouldBe StatusCode.COMMIT_RESULT_UNKNOWN
     s.close()
     c.close()
   }
@@ -307,7 +327,7 @@ class ReplicatedCommitLogTest extends UniTest:
     servers(2).stop()
     put(a, "k11", "v11") shouldBe 11L
     val b = open("b")
-    statusOf(put(a, "late", "a")) shouldBe StatusCode.LOG_FENCED
+    statusOf(put(a, "late", "a")) shouldBe StatusCode.COMMIT_RESULT_UNKNOWN
     (1 to 11).foreach(i => value(b, s"k${i}") shouldBe Some(s"v${i}"))
     a.close()
     b.close()

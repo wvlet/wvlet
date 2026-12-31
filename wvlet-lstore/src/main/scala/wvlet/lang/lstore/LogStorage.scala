@@ -157,6 +157,14 @@ trait LogStorage:
   )(keep: (String, Option[LogFileInfo]) => Boolean): Seq[(String, Option[LogFileInfo])] =
     listInfo(prefix).iterator.filter((p, i) => keep(p, i)).toIndexedSeq
 
+  /**
+    * Removes the storage's own files of writes that a killed process left unfinished, when they
+    * were last written before `cutoffMillis`, and returns their names and sizes. No path names
+    * them, so [[list]] leaves them out. An object store has none, since a put there has no
+    * temporary file
+    */
+  def removeTemporary(cutoffMillis: Long): Seq[(String, Long)] = Nil
+
 end LogStorage
 
 /**

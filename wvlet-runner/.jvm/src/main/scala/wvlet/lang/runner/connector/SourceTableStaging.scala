@@ -154,7 +154,9 @@ object SourceTableStaging extends LogSupport:
 
   /**
     * Land JSON rows in `stagingTable` on the target engine, consuming the row iterator
-    * incrementally. Returns the number of loaded rows
+    * incrementally. Returns the number of loaded rows. Columns have the types of `schemaFields`,
+    * and those that JSON values of a source can't always be read as, such as arrays, the types that
+    * DuckDB finds in the rows
     */
   def loadJsonRows(
       engine: DBConnector,
@@ -188,40 +190,103 @@ object SourceTableStaging extends LogSupport:
         }
       if rowCount > 0 then
         engine.execute(
-          s"""create or replace table "${stagingTable}" as select * from read_json_auto(${engine
-              .dbType
-              .stringLiteral(filePath)})"""
+          s"""create or replace table "${stagingTable}" as select * from ${jsonRowsOf(
+              engine,
+              filePath,
+              schemaFields
+            )}"""
         )
       else
         val columns = schemaFields
-          .map(f => s"${engine.dbType.identifierQuote(f.name.name)} ${duckdbTypeOf(f.dataType)}")
+          .map { f =>
+            val tpe = duckdbTypeOf(f.dataType).getOrElse("VARCHAR")
+            s"${engine.dbType.identifierQuote(f.name.name)} ${tpe}"
+          }
           .mkString(", ")
         engine.execute(s"""create or replace table "${stagingTable}" (${columns})""")
       rowCount
     finally
       Files.deleteIfExists(file)
+    end try
 
   end loadJsonRows
 
-  // Best-effort mapping of resolved wvlet types to DuckDB column types for empty staging
-  // tables; anything uncommon degrades to VARCHAR (the staging table is empty anyway)
-  def duckdbTypeOf(dataType: DataType): String =
+  /** The table function for the rows of a JSON lines file, in the order of `schemaFields` */
+  private def jsonRowsOf(
+      engine: DBConnector,
+      filePath: String,
+      schemaFields: Seq[NamedType]
+  ): String =
+    val literal = engine.dbType.stringLiteral
+    val file    = s"${literal(filePath)}, format = 'newline_delimited'"
+    def guess(options: String): List[(String, String)] =
+      engine.runQuery(s"describe select * from read_json(${file}${options})") { rs =>
+        val columns = List.newBuilder[(String, String)]
+        while rs.next() do
+          columns += rs.getString("column_name") -> rs.getString("column_type")
+        columns.result()
+      }
+    // Reading with `columns` takes only ISO dates, so text like 01-02-2024 must stay text. With
+    // these formats, DuckDB doesn't find times with a zone, which can be read
+    val isoTypes =
+      guess(", dateformat = '%Y-%m-%d', timestampformat = '%Y-%m-%d %H:%M:%S.%f'").toMap
+    val guessed = guess("").map { (n, t) =>
+      n -> (
+        if t.contains("WITH TIME ZONE") then
+          t
+        else
+          isoTypes.getOrElse(n, t)
+      )
+    }
+    // The keys of the rows, as another name reads as NULL
+    val declared = schemaFields.map { f =>
+      val name  = f.name.name
+      val found = guessed.find(_._1 == name).orElse(guessed.find(_._1.equalsIgnoreCase(name)))
+      val tpe   =
+        (duckdbTypeOf(f.dataType), found.map(_._2)) match
+          // DuckDB's HUGEINT is a long in Wvlet, too
+          case (Some("BIGINT"), Some("HUGEINT" | "UBIGINT" | "DOUBLE")) =>
+            "HUGEINT"
+          case (declared, guess) =>
+            declared.orElse(guess.filter(_ != "\"NULL\"")).getOrElse("VARCHAR")
+      found.fold(name)(_._1) -> tpe
+    }
+    val others  = guessed.filterNot((n, _) => declared.exists(_._1 == n))
+    val columns = (declared ++ others).map((n, t) => s"${literal(n)}: ${literal(t)}")
+    s"read_json(${file}, columns = {${columns.mkString(", ")}})"
+
+  end jsonRowsOf
+
+  /**
+    * The DuckDB type that the JSON values of any source can be read as, which are numbers from JDBC
+    * and text from Trino. None for the others: arrays, maps, and structs may be text, and so may
+    * the zones of times, which DuckDB doesn't read
+    */
+  private def duckdbTypeOf(dataType: DataType): Option[String] =
     dataType match
+      case DataType.ByteType =>
+        Some("TINYINT")
+      case DataType.ShortType =>
+        Some("SMALLINT")
       case DataType.IntType =>
-        "INTEGER"
+        Some("INTEGER")
       case DataType.LongType =>
-        "BIGINT"
-      case DataType.FloatType =>
-        "FLOAT"
-      case DataType.DoubleType =>
-        "DOUBLE"
+        Some("BIGINT")
+      // A `float` of some engines has 64 bits
+      case DataType.FloatType | DataType.RealType | DataType.DoubleType =>
+        Some("DOUBLE")
+      case DataType.DecimalType(DataType.IntConstant(p), DataType.IntConstant(s))
+          if p >= 1 && p <= 38 && s >= 0 && s <= p =>
+        Some(s"DECIMAL(${p}, ${s})")
       case DataType.BooleanType =>
-        "BOOLEAN"
+        Some("BOOLEAN")
+      case DataType.StringType | _: DataType.VarcharType | _: DataType.CharType =>
+        Some("VARCHAR")
       case DataType.DateType =>
-        "DATE"
-      case _: DataType.TimestampType =>
-        "TIMESTAMP"
+        Some("DATE")
+      case DataType.TimestampType(DataType.TimestampField.TIMESTAMP, false, _) =>
+        Some("TIMESTAMP")
       case _ =>
-        "VARCHAR"
+        None
 
 end SourceTableStaging

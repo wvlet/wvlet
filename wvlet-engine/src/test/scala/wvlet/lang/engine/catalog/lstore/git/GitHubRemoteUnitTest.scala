@@ -81,6 +81,12 @@ class GitHubRemoteUnitTest extends UniTest:
     ) shouldBe false
     lfs("sub/a.psd", "sub/.gitattributes" -> "# comment\n\n*.[pP][sS][dD] filter=lfs\n") shouldBe
       true
+    // A space, as git lfs track writes it, or in a quoted pattern
+    val spaces = "my[[:space:]]file.bin\tfilter=lfs\n\"a b.bin\" filter=lfs\n[z-a].bin filter=lfs\n"
+    lfs("my file.bin", ".gitattributes" -> spaces) shouldBe true
+    lfs("a b.bin", ".gitattributes" -> spaces) shouldBe true
+    lfs("a.bin", ".gitattributes" -> spaces) shouldBe false
+    lfs("図　表.psd", ".gitattributes" -> "図　表.psd filter=lfs\n") shouldBe true
     // A folder pattern applies to no file
     lfs("data/a.bin", ".gitattributes" -> "data/ filter=lfs\n") shouldBe false
   }

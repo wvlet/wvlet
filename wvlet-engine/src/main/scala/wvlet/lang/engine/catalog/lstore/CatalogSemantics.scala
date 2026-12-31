@@ -25,6 +25,7 @@ import wvlet.lang.lstore.LogTransaction
 import wvlet.lang.lstore.LogValue
 import wvlet.lang.lstore.LogValue.*
 
+import java.io.IOException
 import java.nio.charset.StandardCharsets
 import scala.collection.immutable.TreeMap
 import scala.collection.immutable.TreeSet
@@ -166,9 +167,9 @@ private class Overlay(base: CatalogView) extends CatalogStore:
   private var schemas   = Map.empty[LogId, Option[String]]
   private var columns   = Map.empty[(LogId, Int), Seq[(Int, ColumnRow)]]
   private var changes   = Map.empty[LogId, TableChange]
-  private var files     = Map.empty[LogId, Map[FileId, Option[PartitionRow]]]
+  private var files     = Map.empty[LogId, TreeMap[FileId, Option[PartitionRow]]]
   private var tombs     = Set.empty[(LogId, FileId)]
-  private var sets      = Map.empty[LogId, Map[LogId, Option[PartitionSetRow]]]
+  private var sets      = Map.empty[LogId, TreeMap[LogId, Option[PartitionSetRow]]]
   private var allGone   = Map.empty[LogId, LogId]
   private var snapshots = Map.empty[String, SnapshotRow]
   private var txIds     = Set.empty[String]
@@ -303,14 +304,12 @@ private class Overlay(base: CatalogView) extends CatalogStore:
       case None =>
         base.ownFiles(id, from)
       case Some(delta) =>
-        val kept  = base.ownFiles(id, from).filterNot((f, _) => delta.contains(f))
-        val added = delta
-          .iterator
-          .collect {
-            case (f, Some(p)) if summon[Ordering[FileId]].gteq(f, from) =>
+        base.ownFiles(id, from).filterNot((f, _) => delta.contains(f)) ++
+          delta
+            .iteratorFrom(from)
+            .collect { case (f, Some(p)) =>
               f -> p
-          }
-        kept ++ added.toSeq.sortBy(_._1)
+            }
 
   override def ownSets(id: LogId, from: LogId): Iterator[(LogId, PartitionSetRow)] =
     sets.get(id) match
@@ -319,10 +318,9 @@ private class Overlay(base: CatalogView) extends CatalogStore:
       case Some(delta) =>
         val kept  = base.ownSets(id, from).filterNot((p, _) => delta.contains(p))
         val added = delta
-          .iterator
-          .collect {
-            case (p, Some(e)) if summon[Ordering[LogId]].gteq(p, from) =>
-              p -> e
+          .iteratorFrom(from)
+          .collect { case (p, Some(e)) =>
+            p -> e
           }
         (kept ++ added).toSeq.sortBy(_._1).iterator
 
@@ -365,10 +363,12 @@ private class Overlay(base: CatalogView) extends CatalogStore:
   override def setColumns(id: LogId, v: Int, cs: Seq[(Int, ColumnRow)]) = columns += (id, v) -> cs
 
   override def setFile(id: LogId, file: FileId, row: Option[PartitionRow]): Unit =
-    files += id -> (files.getOrElse(id, Map.empty) + (file -> row))
+    files +=
+      id -> (files.getOrElse(id, TreeMap.empty[FileId, Option[PartitionRow]]) + (file -> row))
 
   override def setPartitionSet(id: LogId, pointer: LogId, row: Option[PartitionSetRow]): Unit =
-    sets += id -> (sets.getOrElse(id, Map.empty) + (pointer -> row))
+    sets +=
+      id -> (sets.getOrElse(id, TreeMap.empty[LogId, Option[PartitionSetRow]]) + (pointer -> row))
 
   override def setWorkspace(id: LogId, row: Option[WorkspaceRow]): Unit = wss += id -> row
 
@@ -1628,13 +1628,6 @@ private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApp
                 paths.foreach(relations.preloadMatched(w, _))
               case _ =>
             }
-          tx.conditions
-            .map(CatalogCodec.decode)
-            .foreach {
-              case NoPathChangeSince(w, _, paths) if !w.isRelative =>
-                paths.foreach(relations.preloadMatched(w, _))
-              case _ =>
-            }
         }
 
   end prepare
@@ -1747,6 +1740,9 @@ private[lstore] class CatalogRules(
             remember(baseSeq, earlier.toVector :+ tx, trial)
           r
     catch
+      // Says nothing of the transaction: the committer checks it again
+      case e @ (_: IOException | _: InterruptedException) =>
+        throw e
       case e: Exception =>
         Some(s"invalid transaction ${tx.txId}: ${e.getMessage}")
   }

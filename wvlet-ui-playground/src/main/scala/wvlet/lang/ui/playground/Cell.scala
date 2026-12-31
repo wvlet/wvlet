@@ -47,11 +47,12 @@ class Cell(
     x
   }
 
-  /** The text of an unchanged example that a language switch converted */
-  var convertedExample: Option[String] = None
+  /** What the last switch from Wvlet to SQL did to this cell. None in Wvlet */
+  var switched: Option[SwitchedText] = None
 
   /** Whether the reader changed the text the cell started with */
-  def isChanged: Boolean = text.get != initial && !convertedExample.contains(text.get)
+  def isChanged: Boolean =
+    text.get != initial && !switched.exists(s => s.wvlet == initial && s.sql == text.get)
 
   /** An example of a function page that the reader didn't change */
   def isExampleAsIs: Boolean = example.isDefined && !isChanged
@@ -108,9 +109,7 @@ class Cell(
   def isEdited: Boolean = hasCode && text.get != lastRunText
 
   /** The 1-origin line of the cell's last non-blank line, where a run selects its statement */
-  def lastLine: Int =
-    val lines = text.get.split("\n", -1)
-    lines.lastIndexWhere(_.trim.nonEmpty) + 1 max 1
+  def lastLine: Int = source.lastLine
 
   /** Whether a position is in the cell's text, not in the blanks after its last statement */
   def isInText(p: LinePosition): Boolean =

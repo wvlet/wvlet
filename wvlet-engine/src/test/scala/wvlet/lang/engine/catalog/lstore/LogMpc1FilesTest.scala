@@ -133,6 +133,22 @@ class LogMpc1FilesTest extends UniTest:
     error(w.addFiles("t", s"${dir}/*.nothing")).statusCode shouldBe StatusCode.FILE_NOT_FOUND
   }
 
+  test("remove the files that a folder or a glob would add, and no hidden ones") {
+    val w      = newWarehouse()
+    val dir    = Mpc1TestFiles.folder()
+    val hidden = s"${dir}/_b.mpc1"
+    w.replace("t", schema, Nil, Map.empty)
+    w.refresh()
+    Seq(s"${dir}/", s"${dir}/*").foreach { files =>
+      Seq(s"${dir}/a.mpc1", hidden).foreach { f =>
+        Mpc1TestFiles.write(f, names, Seq(Seq(1L, "a", 0.5)))
+        w.addFiles("t", f, addAgain = true)
+      }
+      w.removeFiles("t", files).files shouldBe 1
+      w.removeFiles("t", hidden).files shouldBe 1
+    }
+  }
+
   test("refuse a file whose values would read as others than they are") {
     val w     = newWarehouse()
     val dir   = Mpc1TestFiles.folder()
@@ -383,6 +399,18 @@ class LogMpc1FilesTest extends UniTest:
     FileSystem.exists(IOPath.parse(file)) shouldBe true
   }
 
+  test("check each entry of a file that was replaced and added again") {
+    val (w, file) = mixed()
+    w.removeFiles("t", file)
+    Mpc1TestFiles.write(file, names, Seq(Seq(9L, "another row", 1.0)))
+    w.addFiles("t", file, addAgain = true)
+    // The version before still reads the first content
+    val issues = w.checkNow().issues
+    issues.map(i => (i.kind, i.path)) shouldBe Seq(("data_file", file))
+    w.catalog.expire(Some(RetentionPolicy(0, 1)), System.currentTimeMillis() + 1000)
+    w.checkNow().issues shouldBe Nil
+  }
+
   test("tell of a file that is gone or replaced, and take it out") {
     val (w, file) = mixed()
     val bytes     = FileSystem.readBytes(file)
@@ -540,6 +568,12 @@ class LogMpc1FilesTest extends UniTest:
       w.removeFiles("t", s"${dir}/in").files shouldBe 2
       rowsOf(latest(w)).size shouldBe 1
     }
+    // A file that is gone
+    remote.addFiles("t", s"${dir}/in/a.mpc1", addAgain = true)
+    store.delete(ObjectUri.parse(s"${dir}/in/a.mpc1"))
+    val gone = error(rowsOf(latest(remote)))
+    gone.statusCode shouldBe StatusCode.CORRUPTED_DATA_FILE
+    gone.getMessage shouldContain "remove_files"
     // Neither a file of this host for a database there, nor its own folder
     val local = Mpc1TestFiles.write(
       s"${Mpc1TestFiles.folder()}/a.mpc1",

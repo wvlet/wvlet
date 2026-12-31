@@ -228,10 +228,12 @@ class RemoteStagesTest extends UniTest:
   test("should read the tables of other stages at the versions they committed") {
     val p = RemoteStagesProject(
       Map(
-        "f.wv" -> """flow F = {
+        "f.wv" ->
+          """flow F = {
           |  stage src = from [[1], [2]] as t(id)
           |  stage remote = from src | select id + 10 as id
           |  stage nested = from [[1], [5]] as t(id) | where id in (from src select id)
+          |  stage deep = from [[1], [5]] as t(id) | where id in (from [[1], [2]] as u(id) where id in (from src select id) select id)
           |  stage local = from src | join 'ids.csv' as c on src.id = c.id | select src.id
           |}""".stripMargin,
         "ids.csv" -> "id\n1\n2\n99\n"
@@ -253,14 +255,16 @@ class RemoteStagesTest extends UniTest:
     p.rows(r, "src") shouldBe Seq(Seq(99))
     p.rows(r, "remote") shouldBe Seq(Seq(11), Seq(12))
     p.rows(r, "nested") shouldBe Seq(Seq(1))
+    p.rows(r, "deep") shouldBe Seq(Seq(1))
     p.rows(r, "local") shouldBe Seq(Seq(1), Seq(2))
-    launcher.stages shouldBe Set("src", "remote", "nested")
+    launcher.stages shouldBe Set("src", "remote", "nested", "deep")
   }
 
   test("should keep the stages here that another process can't run") {
     val p = RemoteStagesProject(
       Map(
-        "f.wv" -> """model from_file = {
+        "f.wv" ->
+          """model from_file = {
           |  from 'ids.csv'
           |}
           |flow F = {
@@ -268,6 +272,7 @@ class RemoteStagesTest extends UniTest:
           |  stage saved = from src | save to 'kept.parquet'
           |  stage in_model = from from_file | select id
           |  stage in_subquery = from src | where id in (from 'ids.csv' select id)
+          |  stage in_deep = from src | where id in (from src where id in (from 'ids.csv' select id) select id)
           |  stage last = from in_model | select id
           |}""".stripMargin,
         "ids.csv" -> "id\n1\n"
@@ -280,6 +285,7 @@ class RemoteStagesTest extends UniTest:
     launcher.stages shouldBe Set("src", "last")
     p.rows(r, "last") shouldBe Seq(Seq(1))
     p.rows(r, "in_subquery") shouldBe Seq(Seq(1))
+    p.rows(r, "in_deep") shouldBe Seq(Seq(1))
   }
 
   test("should read reused tables at their recorded versions when a run is resumed") {

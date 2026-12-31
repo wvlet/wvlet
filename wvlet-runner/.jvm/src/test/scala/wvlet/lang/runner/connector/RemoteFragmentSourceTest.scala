@@ -26,6 +26,7 @@ import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.JsonRows
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.vector.Blob
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
@@ -94,6 +95,18 @@ class RemoteFragmentSourceTest extends UniTest:
     b.columns.length shouldBe 2
     amountText(b.column(0).get(0)) shouldBe exact
     b.column(1).get(1) shouldBe 2
+  }
+
+  test("should read the bytes of a blob column") {
+    db.execute("create table blobs as select 'a\\x00c'::blob as b union all select null")
+    val declared = Seq(NamedType(Name.termName("b"), DataType.parse("blob")))
+    Seq(Nil, declared).foreach { fields =>
+      val source = RemoteFragmentSource.ofTable(db, "blobs_t", List("blobs"), fields)
+      source.schema.types shouldBe IndexedSeq(PType.BinaryT)
+      val b      = source.scan(ScanSpec()).toSeq.head.column(0)
+      val values = (0 until b.size).filterNot(b.isNull).map(b.get)
+      values shouldBe Seq(Blob.wrap(Array('a'.toByte, 0.toByte, 'c'.toByte)))
+    }
   }
 
   test("should count the rows of a scan of no columns") {

@@ -21,6 +21,13 @@ class ServerProcess private (val process: Process, log: Path) extends AutoClosea
       Thread.sleep(50)
     port.getOrElse(throw IllegalStateException(s"The server didn't start:\n${output}"))
 
+  /** Waits until the process has ended by itself, and returns its exit code */
+  def awaitExit(): Int =
+    if !process.waitFor(60, TimeUnit.SECONDS) then
+      process.destroyForcibly()
+      throw IllegalStateException(s"The server didn't end:\n${output}")
+    process.exitValue()
+
   /** Stops the server, and waits until it has let go of its files */
   override def close(): Unit =
     process.destroy()

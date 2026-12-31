@@ -138,9 +138,10 @@ private[engine] object CsvLayout:
   // The text of a part and the end of its last record, mostly
   private def window(p: CsvPart): Int = math.min(p.end - p.start, 1L << 28).toInt + 1
 
-  /** The delimiter of the file at `path` */
+  /** The delimiter of the file at `path`, which may be a URL with a query string */
   def delimiterOf(path: String): Byte =
-    if path.toLowerCase.contains(".tsv") then
+    val name = RemoteFiles.withoutQuery(path).toLowerCase
+    if name.endsWith(".tsv") || name.endsWith(".tsv.gz") then
       '\t'
     else
       ','

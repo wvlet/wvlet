@@ -31,8 +31,11 @@ import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONDouble
 import wvlet.uni.json.JSON.JSONLong
 import wvlet.uni.json.JSON.JSONObject
+import wvlet.uni.log.LogSupport
 import wvlet.uni.util.Base64
 import wvlet.uni.weaver.Weaver
+
+import scala.util.control.NonFatal
 
 /**
   * `wvlet login`: signs a user in to a wvlet server with the server's identity provider (OAuth
@@ -43,7 +46,7 @@ import wvlet.uni.weaver.Weaver
   *
   * Clients send the OIDC ID token, whose audience is the client id the server accepts.
   */
-class ServerLogin(credentialsDir: => String):
+class ServerLogin(credentialsDir: => String) extends LogSupport:
   import ServerLogin.*
 
   private def tokenFile(baseUri: String): String =
@@ -141,16 +144,55 @@ class ServerLogin(credentialsDir: => String):
           val rt = tokens
             .flatMap(_.refreshToken)
             .getOrElse(throw OAuthException(OAuthException.LoginRequired, "No refresh token"))
-          val fresh = LoginCompat.await(store.client.refresh(rt))
-          store.save(fresh.copy(refreshToken = fresh.refreshToken.orElse(Some(rt))))
-          fresh.idToken.getOrElse(throw OAuthException(OAuthException.LoginRequired, "No ID token"))
+          try
+            val fresh = LoginCompat.await(store.client.refresh(rt))
+            store.save(fresh.copy(refreshToken = fresh.refreshToken.orElse(Some(rt))))
+            fresh
+              .idToken
+              .getOrElse(throw OAuthException(OAuthException.LoginRequired, "No ID token"))
+          catch
+            // Another process may have used the refresh token just before, and saved new tokens
+            case e: OAuthException if e.error == "invalid_grant" =>
+              storeOf(saved, baseUri)
+                .tokens
+                .flatMap(_.idToken)
+                .filterNot(expiresSoon(_, store.client.clock()))
+                .getOrElse(throw e)
     catch
       case e: OAuthException
           if e.error == OAuthException.LoginRequired || e.error == "invalid_grant" =>
         throw StatusCode
           .UNAUTHENTICATED
           .newException(s"The sign-in to ${baseUri} expired; run wvlet login again")
+    end try
   }
+
+  /**
+    * The [[savedToken]] for each request of a long command: it is read once, and again when it is
+    * about to expire. When it can't be refreshed, as on Node.js, the requests keep sending the old
+    * one, which the server accepts or refuses. Fails like [[savedToken]] on the first read, which
+    * is now
+    */
+  def tokenSource(baseUri: String): () => Option[String] =
+    savedToken(baseUri) match
+      case None =>
+        () => None
+      case Some(first) =>
+        var token    = first
+        var isWarned = false
+        val lock     = Object()
+        () =>
+          lock.synchronized {
+            if expiresSoon(token, System.currentTimeMillis()) then
+              try
+                savedToken(baseUri).foreach(token = _)
+              catch
+                case NonFatal(e) =>
+                  if !isWarned then
+                    warn(s"Could not refresh the sign-in to ${baseUri}: ${e.getMessage}")
+                  isWarned = true
+            Some(token)
+          }
 
   // Whether the JWT's `exp` is within a minute of `nowMillis` (or the token can't be read)
   private def expiresSoon(jwt: String, nowMillis: Long): Boolean =

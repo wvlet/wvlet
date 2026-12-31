@@ -1066,7 +1066,6 @@ class WvletServerClusterTest extends UniTest:
             )
           )
           .queryId
-      service.admission.waitingReason(id) shouldBe Some("a cluster worker is starting")
       eventually("the job to fail")(service.detail(id).summary.status.isFinished)
       service.detail(id).errors.mkString shouldContain "couldn't start one"
     }

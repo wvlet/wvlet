@@ -152,4 +152,21 @@ class ReachMapTest extends UniTest:
     ServerUI.hostOf("https://login.example.com:8443/realms/x") shouldBe "login.example.com"
   }
 
+  test("should show the grants of an object that is listed with capital letters") {
+    val listed = AccessObject("table", List("Wvlet", "Sales", "Orders"))
+    val tree   = ReachMap.tree(overview, List(listed))
+    // Spelled as the engine lists them, with the grants of the policy
+    tree.map(n => (n.obj.name, n.grantCount)) shouldBe
+      List(("Wvlet", 1), ("Wvlet.Sales", 2), ("Wvlet.Sales.Orders", 1))
+    ReachMap.rows(overview, listed).flatMap(_.grants.map(_.grantee.name)).toSet shouldBe
+      Set("analysts", "bob", "carol")
+    ReachMap.reaches(overview, GranteeRef("user", "bob"), listed) shouldBe true
+    ReachMap.canGrant(WhoAmI("carol"), overview, listed) shouldBe true
+    listed.policyName shouldBe "wvlet.sales.orders"
+  }
+
+  test("should keep projects apart whose names differ in case only") {
+    AccessObject("project", List("Daily")) == AccessObject("project", List("daily")) shouldBe false
+  }
+
 end ReachMapTest

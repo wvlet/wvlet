@@ -13,7 +13,7 @@
  */
 package wvlet.lang.runner
 
-/** The time that the statement of a flow stage has run, which its limit bounds */
+/** The time that a flow stage, or one statement of it, has run, which its limits bound */
 private[runner] trait StatementClock:
   // Whether the statement holds a lock that it waited for. Only its thread reads this
   private var holdsLock = false
@@ -21,16 +21,19 @@ private[runner] trait StatementClock:
   /** Starts the time, unless it runs already */
   def start(): Unit
 
-  /** Stops the time, which the next start sets back to zero */
+  /** Stops the time while the statement waits for others */
   def pause(): Unit
 
 private[runner] object StatementClock:
-  private val current = ThreadLocal[StatementClock]()
+  // Those of the statement, and of the stage around it
+  private val current =
+    new ThreadLocal[List[StatementClock]]:
+      override def initialValue(): List[StatementClock] = Nil
 
-  /** Runs `body`, a statement of this thread, on `clock` */
+  /** Runs `body` of this thread on `clock`, besides the clocks around it */
   def run[A](clock: StatementClock)(body: => A): A =
     val outer = current.get()
-    current.set(clock)
+    current.set(clock :: outer)
     try body
     finally current.set(outer)
 
@@ -39,16 +42,15 @@ private[runner] object StatementClock:
     * one, whose time starts with the lock
     */
   def locked[A](lock: AnyRef)(body: => A): A =
-    val clock = current.get()
-    if clock == null || clock.holdsLock then
-      lock.synchronized(body)
-    else
-      clock.pause()
-      lock.synchronized {
+    val clocks = current.get().filterNot(_.holdsLock)
+    clocks.foreach(_.pause())
+    lock.synchronized {
+      clocks.foreach { clock =>
         clock.holdsLock = true
         clock.start()
-        try body
-        finally clock.holdsLock = false
       }
+      try body
+      finally clocks.foreach(_.holdsLock = false)
+    }
 
 end StatementClock

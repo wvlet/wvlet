@@ -53,8 +53,8 @@ class VectorIndexCallTest extends UniTest:
         Seq(Seq(3L), Seq(2L))
       val other = call(e, "call create_vector_index('docs', column: 'v', metric: 'euclidean')")
       other shouldContain "\"metric\":\"euclidean\""
-      call(e, "call drop_vector_index('docs')") shouldContain "\"dropped\":true"
-      call(e, "call build_text_index('docs')") shouldContain "\"files_built\":0"
+      call(e, "call DROP_VECTOR_INDEX('docs', column: 'v')") shouldContain "\"dropped\":true"
+      call(e, "call BUILD_TEXT_INDEX('docs')") shouldContain "\"files_built\":0"
     }
   }
 

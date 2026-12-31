@@ -93,6 +93,18 @@ case class QueueBand(
 
 /** Arranges jobs on a time axis, a band for each queue */
 object JobTimeline:
+
+  /**
+    * Until when every job has been read, after an answer with the newest `jobs` first. That is when
+    * it was asked, as the caller may not see the jobs of others that came since. Without the
+    * server's time, it is the newest job that the caller sees
+    *
+    * @param before
+    *   until when jobs had been read before
+    */
+  def readUntil(askedAt: Option[Long], jobs: Seq[JobInfo], before: Option[Long]): Option[Long] =
+    (askedAt.orElse(jobs.headOption.map(_.createdAt.toEpochMilli)) ++ before).maxOption
+
   val MaxRows: Int     = 10
   val MaxBars: Int     = 300
   val ColumnCount: Int = 96

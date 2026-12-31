@@ -44,6 +44,9 @@ trait SqlConnector extends AutoCloseable:
     try h.await()
     finally h.close()
 
+  /** Whether the values of binary columns arrive as base64 text, not as `\xAB` escapes */
+  def sendsBase64: Boolean = false
+
 end SqlConnector
 
 object SqlConnector:

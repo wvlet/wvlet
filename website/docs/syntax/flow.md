@@ -390,7 +390,7 @@ The daemon polls the `.wv` files of the working folder (every 5 seconds by defau
 
 Two flags cover scripting and missed windows:
 
-- `--once`: evaluate the schedules once against the current minute, run the matching flows, and exit. Use this to drive wvlet schedules from an external scheduler such as system cron.
+- `--once`: evaluate the schedules once against the current minute, run the matching flows, and exit, with a non-zero status if a run failed. Use this to drive wvlet schedules from an external scheduler such as system cron.
 - `--catchup`: on startup, trigger every scheduled flow whose most recent fire time has no recorded run at or after it (e.g. the fire was missed while the daemon was down). The catch-up run binds the **missed** fire time as its `run_time`/`run_date`, so the run computes the window it originally missed. Without this flag, missed windows are skipped silently. Combine with `--once` for a one-shot catch-up run.
 
 `concurrency: N` is enforced through the run store whenever a flow starts (scheduler, CLI, or `run flow`): a run atomically claims one of the flow's N slots and is recorded as `skipped` when all slots are taken by running runs. With the `sqlite` run store the claim is transactional across processes. On a server with a [queues file](../usage/remote-server.md#queues), a run over the limit waits for its turn instead of being skipped.
@@ -728,7 +728,7 @@ Both flows and stages support `with { }` blocks for configuration, with one `key
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
 | `retries` | Int | 0 | Max retry attempts |
-| `timeout` | Duration | none | Start-to-close timeout, with the time that the stage waits. Without one, a `wvlet server` still stops each statement after [`maxQueryRunTime`](../usage/remote-server.md) (2 days by default) |
+| `timeout` | Duration | none | Start-to-close timeout. It includes the time between the checks of a `wait until`, but not the time that the stage waits for a free worker, for a slot of a queue, or for other statements of the wvlet engine. Without one, a `wvlet server` still stops each statement after [`maxQueryRunTime`](../usage/remote-server.md) (2 days by default) |
 | `retry_delay` | Duration | 1s | Initial retry delay |
 | `backoff` | String | `'exponential'` | Backoff strategy (`'constant'`, `'linear'`, `'exponential'`) |
 | `max_retry_delay` | Duration | none | Cap on backoff delay |

@@ -71,6 +71,151 @@ class ModelExpansionTest extends UniTest:
     e.statusCode shouldBe StatusCode.RECURSIVE_MODEL_REFERENCE
   }
 
+  test("report a user error for models that read each other through a computed name") {
+    val e = intercept[WvletLangException] {
+      generateSQL("""model f(id: int) = {
+          |  from s`p_${id}`
+          |}
+          |
+          |from f(0)
+          |select as p_0
+          |
+          |from f(0)
+          |""".stripMargin)
+    }
+    e.statusCode shouldBe StatusCode.RECURSIVE_MODEL_REFERENCE
+    // The rows of p_0 stand in its place, so it isn't in the path
+    e.getMessage shouldContain "detected: f -> f"
+  }
+
+  test("report the path of models that read each other through a computed name") {
+    val e = intercept[WvletLangException] {
+      generateSQL("""model f(id: int) = {
+          |  from s`g_${id}`
+          |}
+          |
+          |model g_0 = {
+          |  from h
+          |}
+          |
+          |model h = {
+          |  from f(0)
+          |}
+          |
+          |from g_0
+          |""".stripMargin)
+    }
+    e.statusCode shouldBe StatusCode.RECURSIVE_MODEL_REFERENCE
+    e.getMessage shouldContain "g_0 -> h -> f -> g_0"
+  }
+
+  test("report the path of models from the one whose body names them") {
+    val e = intercept[WvletLangException] {
+      generateSQL("""model f(id: int) = {
+          |  from s`g_${id}`
+          |}
+          |
+          |model g_0 = {
+          |  from h
+          |}
+          |
+          |model h = {
+          |  from f(0)
+          |}
+          |
+          |from f(0)
+          |""".stripMargin)
+    }
+    e.statusCode shouldBe StatusCode.RECURSIVE_MODEL_REFERENCE
+    e.getMessage shouldContain "f -> g_0 -> h -> f -> g_0"
+  }
+
+  test("report every model of a cycle that reads one of them with several arguments") {
+    val e = intercept[WvletLangException] {
+      generateSQL("""model f(id: int) = {
+          |  from s`p_${id}`
+          |}
+          |
+          |model k(id: int) = {
+          |  from s`q_${id}`
+          |}
+          |
+          |from f(1)
+          |select as p_0
+          |
+          |from k(0)
+          |select as p_1
+          |
+          |from f(2)
+          |select as q_0
+          |
+          |from f(0)
+          |select as p_2
+          |
+          |from f(0)
+          |""".stripMargin)
+    }
+    e.statusCode shouldBe StatusCode.RECURSIVE_MODEL_REFERENCE
+    e.getMessage shouldContain "detected: f -> k -> f -> f -> f"
+  }
+
+  test("expand a chain of models that are read through a parameter") {
+    // Node.js and Scala Native have less stack to print the nested query
+    val length =
+      if isScalaJVM then
+        60
+      else
+        30
+    val chain = (1 to length).map(i => s"model m${i} = {\n  from f(m${i - 1})\n}").mkString("\n\n")
+    val sql   = generateSQL(s"""model f(tbl: any) = {
+         |  from tbl
+         |}
+         |
+         |model m0 = {
+         |  from [[7]] as t(x)
+         |}
+         |
+         |${chain}
+         |
+         |from m${length}
+         |""".stripMargin)
+    sql shouldContain "7"
+  }
+
+  test("read a model again with another argument through a computed name") {
+    val sql = generateSQL("""model f(id: int) = {
+        |  from s`p_${id}`
+        |}
+        |
+        |from [[7]] as t(x)
+        |select as p_0
+        |
+        |from f(0)
+        |select as p_1
+        |
+        |from f(1)
+        |""".stripMargin)
+    sql shouldContain "7"
+  }
+
+  test("read a model again in the model given as its argument") {
+    val sql = generateSQL("""model f(tbl: any) = {
+        |  from tbl
+        |}
+        |
+        |model nums = {
+        |  from [[7]] as t(x)
+        |}
+        |
+        |model g = {
+        |  from f(nums)
+        |}
+        |
+        |from f(g)
+        |""".stripMargin)
+    sql shouldContain "7"
+  }
+
   test("resolve model arguments passed through nested models") {
     val sql = generateSQL("""model nums = {
         |  from [[1], [2], [3]] as t(x)

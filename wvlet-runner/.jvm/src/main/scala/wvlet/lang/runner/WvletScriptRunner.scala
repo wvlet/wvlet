@@ -16,6 +16,7 @@ package wvlet.lang.runner
 import wvlet.lang.access.AccessAudit
 import wvlet.lang.access.AccessControl
 import wvlet.lang.access.Principal
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
@@ -33,6 +34,7 @@ import wvlet.uni.log.Logger
 
 import java.io.BufferedWriter
 import java.io.FilterOutputStream
+import java.io.IOException
 import java.io.OutputStreamWriter
 import java.sql.SQLException
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -91,6 +93,7 @@ class WvletScriptRunner(
 
   override def getResultRowLimit: Int              = resultRowLimits
   override def setResultRowLimit(limit: Int): Unit = resultRowLimits = limit
+  override def getMaxColWidth: Int                 = resultMaxColWidth
   override def setMaxColWidth(size: Int): Unit     = resultMaxColWidth = size
 
   override def getCurrentCatalog: String = compiler.getDefaultCatalog.catalogName
@@ -201,6 +204,7 @@ class WvletScriptRunner(
     catch
       case _: InterruptedException =>
         Thread.currentThread().interrupt()
+        throw StatusCode.QUERY_CANCELLED.newException("The query was cancelled")
       // Compilation failures are already logged inside the task. Any other failure will
       // resurface when the statement itself is compiled, so only record it for debugging
       case e: Exception =>
@@ -234,16 +238,18 @@ class WvletScriptRunner(
       queryProgressMonitor: QueryProgressMonitor
   ): QueryResult =
     val shape = Option.when(mayUsePlanCache(request))(StatementShape.of(request.query)).flatten
-    // The compiler must not be used concurrently with the background warm-up compilation
-    awaitPrecompile()
-    val cached  = shape.flatMap(plans.cachedUnitOf)
-    val newUnit =
+    val (newUnit, cached) =
       try
-        cached
+        // The compiler must not be used concurrently with the background warm-up compilation
+        awaitPrecompile()
+        val cached = shape.flatMap(plans.cachedUnitOf)
+        val unit   = cached
           .map(_._1)
           .getOrElse(QueryLanguage.unitOf(request.query, QueryLanguage.ofRequest(request.language)))
+        (unit, cached)
       catch
         case NonFatal(e) =>
+          queryProgressMonitor.close()
           return ErrorResult(e)
 
     try
@@ -378,9 +384,12 @@ class WvletScriptRunner(
               new FilterOutputStream(proc.getOutputStream())
             )
           )
-        out.write(str)
-        out.flush()
-        out.close()
+        try
+          out.write(str)
+          out.close()
+        catch
+          case _: IOException =>
+          // The user quit less before it had read everything
         // Blocks until the process is finished
         proc.waitFor()
 

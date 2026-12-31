@@ -542,7 +542,7 @@ class TrinoFragmentSource(
     val batches = handle
       .batches()
       .filter(_.rows.nonEmpty)
-      .map(page => StringRows.toBatch(schema, page.rows.map(_.values)))
+      .map(page => StringRows.toBatch(schema, page.rows.map(_.values), sc.sendsBase64))
     OpenedFragment(batches, handle, () => handle.close())
 
 end TrinoFragmentSource

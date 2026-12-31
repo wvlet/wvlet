@@ -84,6 +84,9 @@ trait ScriptRunner extends AutoCloseable:
   /** Set the maximum number of result rows to show */
   def setResultRowLimit(limit: Int): Unit
 
+  /** The maximum column width to show */
+  def getMaxColWidth: Int
+
   /** Set the maximum column width to show */
   def setMaxColWidth(size: Int): Unit
 

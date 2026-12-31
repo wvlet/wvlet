@@ -27,3 +27,6 @@ private[lstore] object CommitterCompat:
 
   // One thread can't wait for another committer; JS commits go straight on
   def sleep(millis: Long): Unit = ()
+
+  def clearInterrupt(): Boolean = false
+  def interrupt(): Unit         = ()

@@ -58,9 +58,8 @@ class BenchCommitsTest extends UniTest:
       p.start()
 
     def end(p: Process): (Int, String) =
-      val out = String(p.getInputStream.readAllBytes())
-      p.waitFor(60, TimeUnit.SECONDS) shouldBe true
-      (p.exitValue(), out.trim)
+      val (code, out) = ProcessOutput.of(p)
+      (code, out.trim)
 
     def git(args: String*): String =
       val (code, out) = end(start("", ("git" +: args)*))

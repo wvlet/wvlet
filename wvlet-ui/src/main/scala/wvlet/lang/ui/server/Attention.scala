@@ -30,7 +30,7 @@ enum AttentionAction(val label: String):
   case OpenQuery(id: String)            extends AttentionAction("Open query")
   case CancelQuery(id: String)          extends AttentionAction("Cancel")
   case ExploreQuery(id: String)         extends AttentionAction("Open in Explore")
-  case OpenFlow(name: String)           extends AttentionAction("Open in Flows")
+  case OpenFlow(flow: FlowKey)          extends AttentionAction("Open in Flows")
   case ResumeRun(runId: String)         extends AttentionAction("Resume")
   case OpenClient(client: String)       extends AttentionAction("Open client")
   case OpenQueries(status: QueryStatus) extends AttentionAction("Show queries")
@@ -65,10 +65,30 @@ object Attention:
   /** Failed queries looked at, by creation time */
   val RecentMillis: Long = 3600000L
 
+  /** A dismissed card may come back once its cause was gone for this long */
+  val GoneMillis: Long = 60000L
+
+  /**
+    * The dismissed cards that stay hidden, each with when it was last raised
+    *
+    * @param raised
+    *   the ids of the cards for the state at `nowMillis`
+    */
+  def stillDismissed(
+      dismissed: Map[String, Long],
+      raised: Set[String],
+      nowMillis: Long
+  ): Map[String, Long] = dismissed.collect {
+    case (id, _) if raised.contains(id) =>
+      id -> nowMillis
+    case (id, last) if nowMillis - last < GoneMillis =>
+      id -> last
+  }
+
   def of(
       queries: Seq[QuerySummary],
       cluster: Option[ClusterInfo],
-      flows: Map[String, FlowHistory],
+      flows: Map[FlowKey, FlowHistory],
       now: Instant
   ): Seq[Attention] =
     val cards = Seq.newBuilder[Attention]
@@ -89,21 +109,20 @@ object Attention:
                     s"flow-failed-${r.runId}",
                     Severity.Critical,
                     "flow",
-                    s"Flow ${h.flowName} failed" +
-                      failedStage.map(s => s" at ${s.name}").getOrElse(""),
+                    s"Flow ${h.flow} failed" + failedStage.map(s => s" at ${s.name}").getOrElse(""),
                     failedStage
                       .flatMap(_.error)
                       .map(firstLine)
                       .getOrElse("The latest run did not finish") +
                       s" (started ${Fmt.duration(nowMs - r.startedAtMillis)} ago)",
-                    Seq(AttentionAction.OpenFlow(h.flowName), AttentionAction.ResumeRun(r.runId)),
+                    Seq(AttentionAction.OpenFlow(h.flow), AttentionAction.ResumeRun(r.runId)),
                     Some(Instant.ofEpochMilli(r.startedAtMillis))
                   )
               case state @ ("running" | "success") =>
                 val ms      = Workload.runMillis(r, nowMs).toDouble
                 val running = state == "running"
                 h.baseline
-                  .filter(_.deviation(ms) == Deviation.Anomalous)
+                  .filter(_.isFarOver(ms))
                   .foreach { b =>
                     val verb =
                       if running then
@@ -115,7 +134,7 @@ object Attention:
                         s"flow-slow-${r.runId}",
                         Severity.Warning,
                         "SLO",
-                        s"Flow ${h.flowName} ${verb} far longer than usual",
+                        s"Flow ${h.flow} ${verb} far longer than usual",
                         s"${
                             if running then
                               "Running"
@@ -126,7 +145,7 @@ object Attention:
                           )} ± ${Fmt.duration(b.mad.toLong)} (${f"${b.distance(
                               ms
                             )}%.1f"} MAD over, ${b.count} earlier runs).",
-                        Seq(AttentionAction.OpenFlow(h.flowName)),
+                        Seq(AttentionAction.OpenFlow(h.flow)),
                         Some(Instant.ofEpochMilli(r.startedAtMillis))
                       )
                   }
@@ -144,7 +163,7 @@ object Attention:
         .foreach { q =>
           val ms = Workload.elapsedMillis(q, now).toDouble
           g.baseline
-            .filter(_.deviation(ms) == Deviation.Anomalous)
+            .filter(_.isFarOver(ms))
             .foreach { b =>
               cards +=
                 Attention(

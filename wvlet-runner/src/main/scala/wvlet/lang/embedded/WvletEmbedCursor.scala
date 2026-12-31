@@ -33,7 +33,7 @@ class WvletEmbedCursor private[lang] (
     source: Iterator[IndexedSeq[Any]],
     onClose: () => Unit,
     onCancel: () => Unit = () => (),
-    arrowWriter: ((Array[Byte], Long) => Unit) => Unit = _ => (),
+    arrowWriter: ((Array[Byte], Long) => Unit) => Unit = _ => throw WvletEmbedCursor.noArrow,
     private[embedded] val rowCount: Option[Long] = None,
     private[embedded] val isStreaming: Boolean = false
 ) extends Iterator[WvletEmbedRow]
@@ -152,3 +152,7 @@ object WvletEmbedCursor:
         def apply[A](body: (() => Boolean) => A): A = body(() => false)
 
   private def closedError = StatusCode.INVALID_ARGUMENT.newException("The query result is closed")
+
+  private def noArrow = StatusCode
+    .UNEXPECTED_STATE
+    .newException("This query result has no Arrow batches")

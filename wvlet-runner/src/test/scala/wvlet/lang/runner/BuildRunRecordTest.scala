@@ -87,7 +87,12 @@ class BuildRunRecordTest extends UniTest:
   test("should show a running build with a lease, and a request to cancel it") {
     withFolder("") { dir =>
       val files    = filesOf(dir)
-      val recorder = BuildRunRecorder(files, "build", "RUN1", List("a"))
+      val recorder = BuildRunRecorder(
+        FileFlowRunStore.forWorkEnv(WorkEnv(dir.path)),
+        "build",
+        "RUN1",
+        List("a")
+      )
       recorder.started("a")
       val running = files.read("run1").get
       running.state shouldBe FlowRunRecord.STATE_RUNNING
@@ -102,6 +107,29 @@ class BuildRunRecordTest extends UniTest:
       val cancelled = files.read("run1").get
       cancelled.state shouldBe FlowRunRecord.STATE_CANCELLED
       cancelled.stages.head.finishedAtMillis.isDefined shouldBe true
+    }
+  }
+
+  test("should leave a record that another process ended or deleted") {
+    withFolder("") { dir =>
+      val store = FileFlowRunStore.forWorkEnv(WorkEnv(dir.path))
+      List("taken", "deleted").foreach { runId =>
+        val recorder = BuildRunRecorder(store, "build", runId, List("a"))
+        val running  = store.get(runId).get
+        val ended    =
+          Option.when(runId == "taken")(
+            running.copy(
+              state = FlowRunRecord.STATE_FAILED,
+              leaseExpiresAtMillis = None,
+              owner = Some("another")
+            )
+          )
+        store.delete(runId)
+        ended.foreach(r => store.start(r, seen = None) shouldBe true)
+        recorder.finished(StageResult.cancelledInBuild("a", attempts = 1))
+        recorder.finish(succeeded = true)
+        store.get(runId) shouldBe ended
+      }
     }
   }
 

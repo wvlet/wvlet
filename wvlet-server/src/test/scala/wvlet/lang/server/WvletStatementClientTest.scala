@@ -13,6 +13,7 @@
  */
 package wvlet.lang.server
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.runner.connector.WvletStatementClient
 import wvlet.lang.test.WvletDITest
@@ -76,6 +77,7 @@ class WvletStatementClientTest extends WvletDITest:
   test("should report a failed query as an exception with its status code") {
     withClient { client =>
       val e = intercept[WvletLangException](client.execute("from table_that_does_not_exist"))
+      e.statusCode shouldBe StatusCode.TABLE_NOT_FOUND
       e.getMessage shouldContain "table_that_does_not_exist"
     }
   }

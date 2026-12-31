@@ -81,6 +81,8 @@ class WvletServerClientTest extends WvletDITest:
       val result = client.runQuery("""from [[1], [2]] as t(a) select a
                                      |test _.size should be 2""".stripMargin)
       result.hasError shouldBe false
+      client.runQuery("from [[1], [2]] as t(a) select a\ntest _.size should be 3").hasError shouldBe
+        true
     }
   }
 

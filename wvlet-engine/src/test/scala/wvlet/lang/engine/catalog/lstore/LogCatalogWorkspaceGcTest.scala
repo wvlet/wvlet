@@ -17,6 +17,7 @@ import wvlet.lang.engine.catalog.lstore.CatalogCondition.*
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.engine.expr.Encoding
 import wvlet.lang.lstore.CommitResult
+import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
@@ -80,6 +81,26 @@ class LogCatalogWorkspaceGcTest extends UniTest:
     r2.workspaces shouldBe Some(WorkspaceGc.Result(swept = 1, sweptBytes = 3))
     objects(storage) shouldBe Seq("workspaces/w/t2-0")
     storage.list(WorkspaceGc.MarkFolder) shouldBe Nil
+    LogCatalogCheck.run(storage).issues shouldBe Nil
+  }
+
+  test("should check a branch whose creation stopped before its floor was recorded") {
+    val (storage, c, w) = withDocs()
+    // Keeps the versions of the swept object in the log
+    commit(c, "t0b", Seq(CreateTable("t", Seq(ColumnDef("id", "long")))))
+    commit(
+      c,
+      "t0c",
+      Seq(SetProperties(c.latest.tableId("t").get, Map(RetentionPolicy.VersionsProperty -> "100")))
+    )
+    commit(c, "t1", Seq(PutFiles(w, Seq("a.md" -> upload(storage, "t1", "one")))))
+    commit(c, "t2", Seq(PutFiles(w, Seq("a.md" -> upload(storage, "t2", "two")))))
+    val first = afterGrace
+    c.expire(keepLast1, now = first)
+    c.expire(keepLast1, now = first + 4 * day)
+    objects(storage) shouldBe Seq("workspaces/w/t2-0")
+    LogCatalogCheck.run(storage).issues shouldBe Nil
+    LogBranches.create(storage, "b", LogBranches.Main, c.head)
     LogCatalogCheck.run(storage).issues shouldBe Nil
   }
 

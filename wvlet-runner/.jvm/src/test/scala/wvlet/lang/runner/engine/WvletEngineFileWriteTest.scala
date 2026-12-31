@@ -126,6 +126,53 @@ class WvletEngineFileWriteTest extends UniTest:
     result.getError.foreach(e => throw e)
   }
 
+  private def written(name: String): Path =
+    val p = Path.of(workDir, "out", name)
+    Files.createDirectories(p.getParent)
+    p
+
+  test("append a row on a line of its own to a file without a last line break") {
+    for (name, text, row, expected) <- Seq(
+        ("last.csv", "code,name\n007,bond", "['008', 'x']", "code,name\n007,bond\n008,x\n"),
+        ("last.jsonl", "{\"id\":1}", "[2]", "{\"id\":1}\n{\"id\":2}\n"),
+        ("ended.jsonl", "{\"id\":1}\n", "[2]", "{\"id\":1}\n{\"id\":2}\n")
+      )
+    do
+      Files.writeString(written(name), text)
+      run(s"from [${row}] append to 'out/${name}'").getError.foreach(e => throw e)
+      Files.readString(written(name)) shouldBe expected
+  }
+
+  test("refuse to append to a JSON file whose rows aren't one object per line") {
+    for text <- Seq("[{\"id\":1}]", "[\n{\"id\":1}\n]\n", "{\n  \"id\": 1\n}\n") do
+      Files.writeString(written("whole.json"), text)
+      intercept[WvletLangException] {
+        run("from [[2]] append to 'out/whole.json'").getError.foreach(e => throw e)
+      }.getMessage shouldContain "one JSON object per line"
+      Files.readString(written("whole.json")) shouldBe text
+  }
+
+  test("keep the old file when a save fails") {
+    for name <- Seq("kept.csv", "kept.json", "kept.parquet") do
+      Files.writeString(written(name), "old")
+      intercept[WvletLangException] {
+        run(s"from [[1]] as t(id) save to 'out/${name}' with no_such_option: 'x'")
+          .getError
+          .foreach(e => throw e)
+      }.getMessage shouldContain "no_such_option"
+      Files.readString(written(name)) shouldBe "old"
+  }
+
+  test("save to the file that a symbolic link points to") {
+    val file = written("linked.csv")
+    val link = written("link.csv")
+    Files.writeString(file, "old")
+    Files.createSymbolicLink(link, file.getFileName)
+    run("from [[1]] as t(id) save to 'out/link.csv'").getError.foreach(e => throw e)
+    Files.isSymbolicLink(link) shouldBe true
+    Files.readString(file) shouldBe "id\n1\n"
+  }
+
   test("append to a Parquet file") {
     val result = run(s"""from [[1, 'a']] as t(id, name)
                         |save to 'out/append.parquet'

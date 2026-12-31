@@ -3,6 +3,7 @@ package wvlet.lang.cli
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection.All
 import wvlet.lang.catalog.Profile
+import wvlet.lang.cli.terminal.HeadlessTerminal
 import wvlet.lang.cli.terminal.UniTerminal
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.query.QueryProgressMonitor
@@ -13,6 +14,8 @@ import wvlet.uni.cli.TerminalIO
 import wvlet.uni.io.IO
 import wvlet.uni.rx.Rx
 import wvlet.uni.test.UniTest
+
+import scala.util.Failure
 
 /**
   * Drives the REPL of the npm and Native `wvlet` (the cross-platform script runner) with replayed
@@ -44,6 +47,23 @@ class SharedREPLTest extends UniTest:
       r.screen shouldContain "wv> select 1 as answer;"
       r.io.isRawMode shouldBe false
     }
+  }
+
+  test("fail once every given command has run, when one of them failed") {
+    val workEnv = WorkEnv(path = IO.createTempDirectory(prefix = "shared-repl-test").path)
+    val runner  = PlanScriptRunner(workEnv, Profile.defaultWvletProfile, interactive = false)
+    val repl    = WvletREPL(runner, HeadlessTerminal())
+    repl
+      .start(List("from no_such_table", "from [[1]] as t(n) save to later"))
+      .transform { result =>
+        try
+          result shouldMatch { case Failure(_: WvletCliCommands.ReportedFailure) =>
+          }
+          run(runner, "from later") shouldContain "│   1 │"
+        finally
+          repl.close()
+          runner.close()
+      }
   }
 
   test("describe the query above the cursor with Ctrl-J Ctrl-D") {

@@ -30,6 +30,7 @@ import wvlet.lang.connector.KeyedTransaction
 import wvlet.lang.connector.ToolResult
 import wvlet.lang.connector.ToolSpec
 import wvlet.lang.engine.catalog.S3Settings
+import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.engine.catalog.lstore.MirroredTables
 import wvlet.lang.engine.catalog.lstore.MirrorSnapshot
 import wvlet.lang.model.DataType
@@ -53,6 +54,7 @@ import wvlet.uni.json.JSON.JSONObject
 import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.log.LogSupport
 
+import java.net.URI
 import java.nio.file.Path
 import scala.collection.mutable
 import scala.concurrent.duration.*
@@ -72,8 +74,12 @@ class OltpConnectorFactories extends ConnectorFactoryProvider:
   *   - `mirror`: the L-Store database (a folder or an object store URL) to copy the tables into;
   *     without it they aren't copied. Needs `path`
   *   - `mirrorInterval`: how long to wait between two copies of the changes, such as `5s`
-  *   - `s3Region`, `s3Endpoint`, `s3PathStyle`, `s3Anonymous`: how to reach a mirror on S3
-  *     ([[S3Settings]])
+  *   - `logNodes`: the URLs of the log nodes of a store that several servers keep together
+  *     ([[ReplicatedStore]]), `logNode`: the one of this server, `sharedStorage`: the folder of an
+  *     object store for its checkpoints, `logToken`: the secret the servers share, `takeover`: how
+  *     long the writer must be silent before another server takes over, such as `10s`
+  *   - `s3Region`, `s3Endpoint`, `s3PathStyle`, `s3Anonymous`: how to reach a mirror or the shared
+  *     storage on S3 ([[S3Settings]])
   */
 object OltpConnectorFactory extends ConnectorFactory:
   override def connectorType: String = "oltp"
@@ -112,8 +118,31 @@ object OltpConnectorFactory extends ConnectorFactory:
       property("buffer").fold(isolation)(v =>
         isolation.withBufferBytes(bufferBytes(config.name, v))
       )
+    val replication = replicationOf(config)
+    if replication.isDefined && (property("path").isEmpty || property("mirror").isDefined) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"OLTP connector '${config.name}' has logNodes, which need a path, the folder of this " +
+            "server's part, and can't be combined with mirror yet"
+        )
     property("path") match
+      case Some(path) if replication.isDefined =>
+        val r                = replication.get
+        val s3               = S3Settings.of(config)
+        val (store, release) =
+          ReplicatedStore.acquire(path, (tables, storeConfig, r, s3)) {
+            ReplicatedStore(path, tables, storeConfig, r, LogDatabases.profileFolder(r.shared, s3))
+          }
+        OltpConnector(config.name, () => store.begin(), tables, release)
       case Some(path) =>
+        if FileSystem.exists(IOPath.of(path).resolve(ReplicatedStore.NodeFolder)) then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"${path} is part of an OLTP store on several servers: set logNodes of connector " +
+                s"'${config.name}'"
+            )
         // As the `lstore` property of the `wvlet` connector, which names the same database
         val database = property("mirror").map { d =>
           if d.trim.isEmpty || d.contains("://") || Path.of(d).isAbsolute then
@@ -127,7 +156,7 @@ object OltpConnectorFactory extends ConnectorFactory:
         val shared = OpenStores.acquire(path, OpenStores.Setup(tables, storeConfig, mirror))
         OltpConnector(
           config.name,
-          () => shared.store,
+          () => shared.store.begin(),
           tables,
           () => shared.release(),
           () => shared.mirror
@@ -141,10 +170,68 @@ object OltpConnectorFactory extends ConnectorFactory:
                 "process, so set the folder that stores the tables too"
             )
         val store = OltpStore.inMemory(storeConfig)
-        OltpConnector(config.name, () => store, tables, () => store.close())
+        OltpConnector(config.name, () => store.begin(), tables, () => store.close())
     end match
 
   end create
+
+  private[connector] def replicationOf(config: ConnectorConfig): Option[Replication] =
+    def invalid(message: String) = StatusCode
+      .INVALID_ARGUMENT
+      .newException(s"OLTP connector '${config.name}' ${message}")
+    def property(key: String): Option[String] = config.properties.get(key).map(_.toString.trim)
+    def required(key: String, what: String)   = property(key)
+      .filter(_.nonEmpty)
+      .getOrElse(throw invalid(s"has logNodes but no ${key}: set ${what}"))
+    // The scheme, host, and port, which is what the servers compare
+    def urlOf(v: String): String =
+      val uri =
+        try
+          URI.create(v.trim.stripSuffix("/"))
+        catch
+          case _: IllegalArgumentException =>
+            throw invalid("has a log node that isn't a URL")
+      if uri.getScheme != "http" || uri.getHost == null || uri.getPort <= 0 ||
+        uri.getUserInfo != null || uri.getRawPath.nonEmpty || uri.getRawQuery != null
+      then
+        throw invalid("has a log node that isn't like http://host1:7070")
+      uri.toString.toLowerCase
+    val listed =
+      config.properties.get("logNodes") match
+        case Some(s: Seq[?]) =>
+          s.map(_.toString)
+        case other =>
+          other.toSeq.flatMap(_.toString.split(","))
+    val rest = Seq("logNode", "sharedStorage", "logToken", "takeover")
+    if !config.properties.contains("logNodes") then
+      rest
+        .find(config.properties.contains)
+        .foreach(k => throw invalid(s"has ${k} but no logNodes: list the servers' log nodes"))
+      None
+    else
+      val nodes = listed.map(urlOf)
+      if nodes.size < 3 || nodes.size % 2 == 0 || nodes.distinct.size != nodes.size then
+        throw invalid("needs 3 or 5 different logNodes, so that a majority is left without one")
+      val self = urlOf(required("logNode", "the one of logNodes that this server runs"))
+      if !nodes.contains(self) then
+        throw invalid(s"has the logNode ${self}, which isn't one of its logNodes")
+      val token = property("logToken").filter(_.nonEmpty)
+      if token.isEmpty && !nodes.forall(n => ConnectorConfig.isLoopbackHost(URI.create(n).getHost))
+      then
+        throw invalid(
+          "has logNodes on other hosts but no logToken: set a secret that the servers share"
+        )
+      val shared = required("sharedStorage", "a folder of an object store, such as s3://bucket/app")
+      val takeover =
+        property("takeover").fold(Replication.DefaultTakeover) { v =>
+          intervalOf(v)
+            .filter(_ >= Replication.MinTakeover)
+            .getOrElse(throw invalid(s"has takeover '${v}': use a time of 1s or more, such as 10s"))
+        }
+      Some(Replication(nodes, self, shared, token, takeover))
+    end if
+
+  end replicationOf
 
   private[connector] def mirrorOf(
       name: String,
@@ -399,14 +486,14 @@ private[connector] object OpenStores
   * A connector over an OLTP store opened in this process: its tables are typed for the compiler,
   * readable by the engine, and read and written in transactions through [[keyedTables]]
   *
-  * @param store
-  *   the store of the next transaction, which changes when a shared store is reopened
+  * @param beginOn
+  *   begins a transaction on the store, which changes when a shared store is reopened
   * @param mirror
   *   the store's mirror, which [[tools]] tell about and rebuild
   */
 class OltpConnector(
     val name: String,
-    store: () => OltpStore,
+    beginOn: () => Transaction,
     oltpTables: Seq[OltpTable],
     closeStore: () => Unit,
     mirror: () => Option[StoreMirror] = () => None
@@ -462,7 +549,7 @@ class OltpConnector(
   override val keyedTables: Option[KeyedTableStore] = Some(
     new KeyedTableStore with MirroredTables:
       override def tables: Seq[KeyedTable]              = keyed
-      override def begin(): KeyedTransaction            = OltpTransaction(store().begin())
+      override def begin(): KeyedTransaction            = OltpTransaction(beginOn())
       override def openMirror(): Option[MirrorSnapshot] = mirror().flatMap(_.open())
   )
 
@@ -484,7 +571,7 @@ class OltpConnector(
 
       override def scan(table: String): Seq[String] =
         val t   = oltpTable(table)
-        val txn = OltpTransaction(store().begin())
+        val txn = OltpTransaction(beginOn())
         try
           txn
             .scan(table)

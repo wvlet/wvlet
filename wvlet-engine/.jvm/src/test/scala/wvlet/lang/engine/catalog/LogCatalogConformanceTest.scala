@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.catalog
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.BranchFloor
 import wvlet.lang.engine.catalog.lstore.CatalogExpiry
 import wvlet.lang.engine.catalog.lstore.CatalogCondition
@@ -1057,33 +1059,50 @@ class LogCatalogConformanceTest extends UniTest:
       w.refresh()
       var writes = 0
       for (st, after) <- arr(c("steps")).map(obj).zip(arr(c("after")).map(obj)) do
-        if bool(after("applied")) then
-          def alter(op: AlterOp): Unit =
-            engine.catalog.register(w.table("t"))
-            writer.alterTable("t", Seq(op))
-          str(st("step")) match
-            case "write" =>
-              // Column id i of write k holds 100 * k + i: ids from the catalog's current schema
-              val ids  = w.catalog.latest.schema(w.catalog.latest.tableNamed("t").get._1).map(_._1)
-              val cols = schema
-                .fields
-                .zip(ids)
-                .map((f, i) =>
-                  Vec.fromValues(f.ptype, Seq(valueOf(f.ptype, JSONLong(100L * writes + i))))
-                )
-              w.append("t", schema, Seq(Batch(cols.toArray, 1)))
-              writes += 1
-            case "add" =>
-              alter(AlterOp.AddColumn(ColumnSpec(str(st("name")), ptypeOf(str(st("type"))))))
-            case "drop" =>
-              alter(AlterOp.DropColumn(str(st("name"))))
-            case "rename" =>
-              alter(AlterOp.RenameColumn(str(st("from")), str(st("to"))))
-            case "widen" =>
-              alter(AlterOp.SetType(str(st("name")), ptypeOf(str(st("type")))))
-            case other =>
-              fail(s"Unknown schema step: ${other}")
-          w.refresh()
+        def has(column: String)                      = schema.fields.exists(_.name == column)
+        def alter(op: AlterOp, column: String): Unit =
+          engine.catalog.register(w.table("t"))
+          def run(): Unit = writer.alterTable("t", Seq(op))
+          if bool(after("applied")) then
+            run()
+          else
+            op match
+              case AlterOp.SetType(c, _) if has(c) =>
+              // The engine rewrites the rows for a type that the model can't widen to
+              case _ =>
+                val expected =
+                  if has(column) then
+                    StatusCode.INVALID_ARGUMENT
+                  else
+                    StatusCode.COLUMN_NOT_FOUND
+                intercept[WvletLangException](run()).statusCode shouldBe expected
+        str(st("step")) match
+          case "write" =>
+            // Column id i of write k holds 100 * k + i: ids from the catalog's current schema
+            val ids  = w.catalog.latest.schema(w.catalog.latest.tableNamed("t").get._1).map(_._1)
+            val cols = schema
+              .fields
+              .zip(ids)
+              .map((f, i) =>
+                Vec.fromValues(f.ptype, Seq(valueOf(f.ptype, JSONLong(100L * writes + i))))
+              )
+            w.append("t", schema, Seq(Batch(cols.toArray, 1)))
+            writes += 1
+          case "add" =>
+            val name = str(st("name"))
+            alter(AlterOp.AddColumn(ColumnSpec(name, ptypeOf(str(st("type"))))), name)
+          case "drop" =>
+            val name = str(st("name"))
+            alter(AlterOp.DropColumn(name), name)
+          case "rename" =>
+            val from = str(st("from"))
+            alter(AlterOp.RenameColumn(from, str(st("to"))), from)
+          case "widen" =>
+            val name = str(st("name"))
+            alter(AlterOp.SetType(name, ptypeOf(str(st("type")))), name)
+          case other =>
+            fail(s"Unknown schema step: ${other}")
+        w.refresh()
         val columns = arr(after("columns")).map(col =>
           arr(col) match
             case List(n, t) =>

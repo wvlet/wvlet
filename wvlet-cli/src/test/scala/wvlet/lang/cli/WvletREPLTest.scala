@@ -63,7 +63,7 @@ class WvletREPLTest extends UniTest:
   test("continue a query on Enter until a semicolon") {
     val r = runRepl("select 1 as a\r", "select a + 1 as b;\r")
     r.screen shouldContain "│ select a + 1 as b;"
-    r.stdout shouldContain "b"
+    r.stdout shouldContain "│   2 │"
   }
 
   test("run a statement with Ctrl-J Ctrl-R") {
@@ -124,6 +124,8 @@ class WvletREPLTest extends UniTest:
     val workFolder = newWorkFolder()
     Files.createDirectory(File(workFolder, "data").toPath)
     Files.writeString(File(workFolder, "data/sales.json").toPath, "[]")
+    Files.createDirectory(File(workFolder, "it's").toPath)
+    Files.writeString(File(workFolder, "it's/a.csv").toPath, "x")
     val completer = LocalFileCompleter(WorkEnv(path = workFolder.getPath))
 
     val dir = completer.complete("from 'da", 8)
@@ -135,6 +137,30 @@ class WvletREPLTest extends UniTest:
     file.candidates.map(c => (c.value, c.complete)) shouldBe Seq(("data/sales.json'", true))
 
     // Keep an existing closing quote
+    // No string is open at the cursor
+    Seq(
+      "from 'data/sales.json'",
+      "from \"data/sales.json\"",
+      "-- don't\nfrom ",
+      "-- it's",
+      "from `it's` ",
+      "/* don't */ from ",
+      "/* don't",
+      "---\n it's\n---\nfrom ",
+      "select \"\"\"a \" b\"\"\", "
+    ).foreach { q =>
+      completer.complete(q, q.length).candidates shouldBe Nil
+    }
+    // A quote inside the string is part of the name
+    Seq(
+      "from 'it''s/",
+      "-- don't\nfrom 'it''s/",
+      "/* don't */ from 'it''s/",
+      "---\n it's\n---\nfrom 'it''s/"
+    ).foreach { q =>
+      completer.complete(q, q.length).candidates.map(_.value) shouldBe Seq("it''s/a.csv'")
+    }
+
     val quoted = completer.complete("from 'data/s'", 12)
     quoted.candidates.map(c => (c.value, c.complete)) shouldBe Seq(("data/sales.json", false))
 

@@ -13,10 +13,12 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.embedded.WvletEmbedResult
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.query.StatementProtocol
 import wvlet.lang.engine.vector.*
+import wvlet.lang.model.DataType
 import wvlet.uni.cloud.arrow.Arrow
 import wvlet.uni.cloud.arrow.ArrowField
 import wvlet.uni.cloud.arrow.ArrowSchema
@@ -58,6 +60,10 @@ case class DecodedRows(columns: IndexedSeq[ResultColumn], rows: IndexedSeq[Index
   * | timestamptz          | timestamp(us, UTC)                               |
   * | time, interval       | utf8, as text                                    |
   * | lists, maps, structs | utf8, as JSON text (field metadata `wvlet.json`) |
+  *
+  * JSON has no NaN and infinity: in JSON text they are the strings `NaN`, `Infinity`, and
+  * `-Infinity`. [[ResultArrow.decode]] reads them back in arrays of doubles; in maps and structs
+  * they stay strings.
   *
   * Every field carries its Wvlet type name in the metadata key
   * [[StatementProtocol.WvletTypeMetadataKey]].
@@ -326,12 +332,62 @@ object ResultArrow:
       case (PType.TimeT, _) =>
         textColumn(field, n, nulls, i => String.valueOf(ValueOps.toExternal(v.get(i), ptype)))
       case _ =>
-        textColumn(field, n, nulls, i => jsonOf(ValueOps.toExternal(v.get(i), ptype)))
+        val hasDoubles = mayHaveDoubles(ptype)
+        textColumn(
+          field,
+          n,
+          nulls,
+          i =>
+            val value = ValueOps.toExternal(v.get(i), ptype)
+            jsonOf(
+              if hasDoubles then
+                WvletEmbedResult.jsonValue(value)
+              else
+                value
+            )
+        )
     end match
 
   end columnOf
 
   private def jsonOf(v: Any): String = anyWeaver.toJson(v)
+
+  private def mayHaveDoubles(t: PType): Boolean =
+    t match
+      case PType.Float64 | PType.AnyT =>
+        true
+      case PType.ListT(e) =>
+        mayHaveDoubles(e)
+      case PType.MapT(k, v) =>
+        mayHaveDoubles(k) || mayHaveDoubles(v)
+      case PType.StructT(fields) =>
+        fields.exists((_, f) => mayHaveDoubles(f))
+      case _ =>
+        false
+
+  /** The numbers of an array of doubles, or of arrays of them, whose NaN and infinities are text */
+  private def withDoubles(v: Any): Any =
+    v match
+      case s: String =>
+        s.toDouble
+      case xs: Seq[?] =>
+        xs.map(withDoubles)
+      case _ =>
+        v
+
+  private def isArrayOfDoubles(typeName: String): Boolean =
+    def ofDoubles(t: DataType): Boolean =
+      t match
+        case DataType.ArrayType(e) =>
+          e == DataType.DoubleType || ofDoubles(e)
+        case _ =>
+          false
+    try
+      ofDoubles(DataType.parse(typeName))
+    catch
+      // Of a server with other types
+      case NonFatal(_) =>
+        false
 
   private def textColumn(
       field: ParquetField,
@@ -530,11 +586,19 @@ object ResultArrow:
           else
             JBigDecimal(BigInteger(c.getBytes(i)), s).toPlainString
       case (ArrowType.Utf8, c: ColumnVector.BinaryColumn) if json =>
+        val hasDoubles = field
+          .metadata
+          .get(StatementProtocol.WvletTypeMetadataKey)
+          .exists(isArrayOfDoubles)
         i =>
           if c.isNull(i) then
             null
           else
-            anyWeaver.fromJson(c.getString(i))
+            val value = anyWeaver.fromJson(c.getString(i))
+            if hasDoubles then
+              withDoubles(value)
+            else
+              value
       case (ArrowType.Utf8, c: ColumnVector.BinaryColumn) =>
         i =>
           if c.isNull(i) then

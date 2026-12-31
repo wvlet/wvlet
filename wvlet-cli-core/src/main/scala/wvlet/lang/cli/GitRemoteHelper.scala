@@ -193,22 +193,27 @@ class GitRemoteHelper(
     w.write(GitStreamCommand.Feature(s"import-marks-if-exists=${gitMarks}"))
     w.write(GitStreamCommand.Feature(s"export-marks=${gitMarks}"))
     w.write(GitStreamCommand.Feature("done"))
-    refs
-      .map(r =>
-        if r == "HEAD" then
-          LogBranches.Main
-        else
-          r.stripPrefix("refs/heads/")
-      )
-      .distinct
-      .foreach { branch =>
-        val ref  = privateRef(branch)
-        val walk = history.walk(branch, ref, known, groups, nextMark)
-        w.writeAll(walk.commands)
-        walk.tip.foreach(t => w.write(GitStreamCommand.Reset(ref, Some(GitCommitRef.Mark(t)))))
-        newMarks ++= walk.emitted
-        state(branch) = (walk.head, walk.tip)
-      }
+    val branches =
+      refs
+        .map(r =>
+          if r == "HEAD" then
+            LogBranches.Main
+          else
+            r.stripPrefix("refs/heads/")
+        )
+        .distinct
+    // Only when needed: git before 2.28 doesn't know this format. Of all branches, since the commits
+    // that a branch merged are recorded on the one that imported them
+    if history.branches.exists(history.hasUnusualZones) then
+      w.write(GitStreamCommand.Feature("date-format=raw-permissive"))
+    branches.foreach { branch =>
+      val ref  = privateRef(branch)
+      val walk = history.walk(branch, ref, known, groups, nextMark)
+      w.writeAll(walk.commands)
+      walk.tip.foreach(t => w.write(GitStreamCommand.Reset(ref, Some(GitCommitRef.Mark(t)))))
+      newMarks ++= walk.emitted
+      state(branch) = (walk.head, walk.tip)
+    }
     w.write(GitStreamCommand.Done)
     out.flush()
     appendOurMarks(newMarks.result().map(e => MarkRecord(e.mark, e.branch, e.seq, e.identity)))

@@ -21,19 +21,19 @@ class WvletRunTest extends UniTest:
   }
 
   test("q1") {
-    WvletMain.main("run -w spec/basic -f q1.wv")
+    captureStdout(WvletMain.main("run -w spec/basic -f q1.wv")) shouldContain "3 rows"
   }
 
   test("q2") {
-    WvletMain.main("run -w spec/basic -f q2.wv")
+    captureStdout(WvletMain.main("run -w spec/basic -f q2.wv")) shouldContain "1 rows"
   }
 
   test("query") {
-    WvletMain.main("run -w spec/basic -f query.wv")
+    captureStdout(WvletMain.main("run -w spec/basic -f query.wv")) shouldContain "person_name"
   }
 
   test("model1-q1") {
-    WvletMain.main("run -w spec/basic -f model/model1.wv")
+    captureStdout(WvletMain.main("run -w spec/basic -f model/model1.wv")) shouldContain "age_group"
   }
 
 end WvletRunTest

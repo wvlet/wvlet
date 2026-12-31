@@ -74,6 +74,16 @@ class DocSettingsTest extends UniTest:
       }
     WvletProject.parseManifest(text, "wvlet.json")
 
+  /** The reader only warns about a grant that means nothing, and says nothing of an unknown key */
+  private def loadAccess(text: String): Unit =
+    val keys = classOf[AccessPolicyFile].getDeclaredFields.map(_.getName).toSet
+    JSON.parse(text) match
+      case o: JSONObject =>
+        o.v.map(_._1).filterNot(keys) shouldBe Nil
+        AccessPolicyFile.parse(text).grants.size shouldBe objectsOf(o, "grants").size
+      case other =>
+        fail(s"Not an object: ${other}")
+
   private val readers: Map[String, String => Unit] = Map(
     "profiles.json" -> loadProfiles,
     "wvlet.json"    -> loadManifest,
@@ -87,7 +97,7 @@ class DocSettingsTest extends UniTest:
         val full = """([0-9a-f]+)…""".r.replaceAllIn(t, m => m.group(1).padTo(64, '0'))
         ApiKeyAuthenticator.load(temporaryFile("api-keys.json", full).toString)
     ),
-    "access.json"     -> (t => AccessPolicyFile.parse(t)),
+    "access.json"     -> loadAccess,
     "queues.jsonc"    -> (t => QueueConfig.parse(t)),
     "machines.jsonc"  -> (t => MachineConfig.parse(t)),
     "locations.jsonc" -> (t => LocationConfig.parse(t)),

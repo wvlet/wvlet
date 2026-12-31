@@ -51,11 +51,6 @@ class GitObjectsTest extends UniTest:
   test("hash blobs and trees") {
     GitObjects.blobSha(Array.emptyByteArray).hex shouldBe "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
     GitObjects.blobSha(utf8("hello\n")).hex shouldBe "ce013625030ba8dba906f756967f9e9ca394464a"
-    GitObjects.blobSha(6L)(feed => feed(utf8("xhello\n"), 1, 6)).hex shouldBe
-      "ce013625030ba8dba906f756967f9e9ca394464a"
-    intercept[WvletLangException] {
-      GitObjects.blobSha(7L)(feed => feed(utf8("hello\n"), 0, 6))
-    }
     GitObjects.treeSha(Nil) shouldBe GitSha.emptyTree
     // `b` is a tree, so it sorts as `b/`, after `b-c` and `b.txt`
     val entries = Seq(
@@ -71,6 +66,14 @@ class GitObjectsTest extends UniTest:
     intercept[WvletLangException](GitTreeEntry("a/b", GitMode.File, GitSha.emptyTree))
     intercept[WvletLangException](GitSha("ABC"))
     intercept[WvletLangException](GitMode.of("100600"))
+  }
+
+  test("keep identities as old or unusual commits have them") {
+    val line = "A <a@b> 1300000000 +051800"
+    GitIdent.parse(line).format shouldBe line
+    intercept[WvletLangException](GitIdent.parse("A <a@b> 1300000000 0900"))
+    val (name, email) = GitSync.identityOf("X <>")
+    GitIdent.at(name, email, 0L).format shouldBe s"X <${email}> 0 +0000"
   }
 
   test("parse a recorded fast-export stream and recompute its commit ids") {
@@ -93,7 +96,7 @@ class GitObjectsTest extends UniTest:
     }
     first.message shouldBe "First\n"
     first.author shouldBe Some(GitIdent("Ann Author", "ann@example.com", 1700000000L, "+0900"))
-    second.author.get.offsetMinutes shouldBe -330
+    second.author.map(_.tz) shouldBe Some("-0530")
     second.from shouldBe Some(GitCommitRef.Mark(4))
     second.changes.last shouldBe GitFileChange.Delete("dir/b.txt")
     GitTrailers.changeset(second.message) shouldBe Some(GitChangesetTrailer("01db", "01br", 3, 1))
