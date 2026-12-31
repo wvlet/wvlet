@@ -104,12 +104,13 @@ class NotebookTest extends UniTest:
   private def runLast(
       cells: Seq[CellSource],
       line: Option[Int] = None,
-      selection: QuerySelection = QuerySelection.Single
+      selection: QuerySelection = QuerySelection.Single,
+      column: Int = 1
   ): RunOutput =
     val (text, above) = NotebookText.upToCell(cells, cells.size - 1)
     engine.run(
       text,
-      position = LinePosition(above + line.getOrElse(cells.last.lastLine), 1),
+      position = LinePosition(above + line.getOrElse(cells.last.lastLine), column),
       selection = selection,
       firstLine = above + 1
     )
@@ -151,12 +152,14 @@ class NotebookTest extends UniTest:
   }
 
   test("should describe the query at the cursor, also in a save") {
-    def columns(cell: String, line: Int): Seq[String] =
-      val out = runLast(code("from nation", cell), Some(line), QuerySelection.Describe)
+    def columns(cell: String, line: Int, column: Int = 1): Seq[String] =
+      val out = runLast(code("from nation", cell), Some(line), QuerySelection.Describe, column)
       out.error shouldBe None
       out.result.get.rows.flatMap(_.head)
     val save = "from region\nselect r_name\nsave to r"
-    columns(save, 1) shouldContain "r_comment"
+    // On the name of the table
+    columns(save, 1, column = 7) shouldContain "r_comment"
+    columns(save, 1) shouldBe Seq("r_name")
     columns(save, 2) shouldBe Seq("r_name")
     columns(save, 3) shouldBe Seq("r_name")
     // From a comment, the whole query
