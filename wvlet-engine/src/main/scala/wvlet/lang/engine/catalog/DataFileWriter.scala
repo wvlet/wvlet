@@ -209,26 +209,43 @@ object DataFileWriter extends LogSupport:
   end writeLocal
 
   // Runs `write` on a new file next to `path`, which takes its place once it is complete, so that a
-  // failed write leaves the old file as it is
+  // failed write leaves the old file as it is. Streams, devices, and a file in a folder that takes
+  // no other file are written in place
   private def replacing(path: String)(write: String => Unit): Unit =
     // Replacing a link itself would leave the file that it points to as it was
-    FileVersion.withoutLinks(IOPath.parse(path)) match
-      case Some(target)
-          if !path.startsWith("/dev/") &&
-            (FileSystem.isFile(target) || !FileSystem.exists(target)) =>
-        val name = s".${target.fileName}.tmp-${ULID.newULIDString}"
-        val tmp  = target.parent.fold(IOPath.parse(name))(_.resolve(name))
+    val target = FileVersion.withoutLinks(IOPath.parse(path)).filter(t => !isStream(path, t))
+    target.flatMap(t => fileBeside(t).map(t -> _)) match
+      case Some((t, tmp)) =>
         try
+          // Before any row is written, as the old file may be private
+          if FileSystem.exists(t) then
+            FileSystem.info(t).permissions.foreach(FileSystem.setPermissions(tmp, _))
           write(tmp.path)
           if FileSystem.isBrowser then
-            FileSystem.copy(tmp, target, CopyOptions().withOverwrite(true))
+            FileSystem.copy(tmp, t, CopyOptions().withOverwrite(true))
           else
-            FileSystem.atomicReplace(tmp, target)
+            FileSystem.atomicReplace(tmp, t)
         finally
           FileSystem.deleteIfExists(tmp)
-      case _ =>
-        // A pipe or a device
+      case None =>
         write(path)
+
+  // `/dev/stdout` and the like may be links to a regular file that a shell writes to
+  private def isStream(path: String, target: IOPath): Boolean =
+    Seq("/dev/stdout", "/dev/stderr", "/dev/fd/", "/proc/").exists(p =>
+      path.startsWith(p) || target.path.startsWith(p)
+    ) || (FileSystem.exists(target) && !FileSystem.isFile(target))
+
+  // A new empty file in the folder of `target`, or None if only `target` itself can be written
+  private def fileBeside(target: IOPath): Option[IOPath] =
+    val name = s".${target.fileName}.tmp-${ULID.newULIDString}"
+    val tmp  = target.parent.fold(IOPath.parse(name))(_.resolve(name))
+    try
+      FileSystem.writeString(tmp, "")
+      Some(tmp)
+    catch
+      case _: java.io.IOException if FileSystem.exists(target) =>
+        None
 
   /**
     * Add rows to the end of an existing CSV / TSV / JSON lines file without rewriting its rows, so

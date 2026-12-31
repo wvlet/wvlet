@@ -17,6 +17,7 @@ import wvlet.lang.engine.vector.*
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.ListOptions
+import wvlet.uni.io.PermSet
 import wvlet.uni.test.UniTest
 
 /** A local file that is written again takes its new content only when all of it is there */
@@ -49,6 +50,31 @@ class DataFileReplaceTest extends UniTest:
       .list(IOPath.parse(dir), ListOptions.default.withIncludeHidden(true))
       .map(_.fileName)
       .sorted shouldBe Seq("t.csv", "t.jsonl", "t.parquet")
+  }
+
+  test("should keep the permissions of a file that is written again") {
+    val path = s"target/data-file-replace/${System.nanoTime()}/t.csv"
+    DataFileWriter.write(path, schema, Seq(batch(1)))
+    if FileSystem.info(path).permissions.isEmpty then
+      skip("This platform has no POSIX permissions")
+    for mode <- Seq("rw-------", "rw-rw-r--") do
+      FileSystem.setPermissions(path, PermSet(mode))
+      DataFileWriter.write(path, schema, Seq(batch(2)))
+      FileSystem.info(path).permissions shouldBe Some(PermSet(mode))
+  }
+
+  test("should write a file in a folder that takes no other file") {
+    val dir  = s"target/data-file-replace/${System.nanoTime()}"
+    val path = s"${dir}/t.csv"
+    DataFileWriter.write(path, schema, Seq(batch(1)))
+    if FileSystem.info(path).permissions.isEmpty then
+      skip("This platform has no POSIX permissions")
+    FileSystem.setPermissions(dir, PermSet("r-xr-xr-x"))
+    try
+      DataFileWriter.write(path, schema, Seq(batch(2)))
+      FileSystem.readString(path) shouldBe "id\n2\n"
+    finally
+      FileSystem.setPermissions(dir, PermSet("rwxr-xr-x"))
   }
 
 end DataFileReplaceTest
