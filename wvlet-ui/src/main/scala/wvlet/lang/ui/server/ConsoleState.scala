@@ -65,12 +65,30 @@ class ConsoleState(val conn: ServerConnection):
     limit = ConsoleState.ListLimit
   )
 
+  /** Forget what the last caller saw. The next [[refresh]] reads the selected query again */
+  def clear(): Unit =
+    // Drops the replies on their way
+    listSeq += 1
+    cluster     := None
+    history     := Vector.empty
+    list        := None
+    error       := None
+    session     := None
+    profile     := None
+    text        := ""
+    checked     := Set.empty
+    detail      := None
+    detailError := None
+    canceling   := Set.empty
+    notice      := None
+
   /** Reload the health, the list, and the selected query's detail */
   def refresh(): Unit =
     conn
       .rpc
       .FrontendApi
       .getClusterInfo
+      .filter(conn.isSameCaller)
       .map { c =>
         error   := None
         cluster := Some(c)
@@ -121,6 +139,7 @@ class ConsoleState(val conn: ServerConnection):
           .rpc
           .FrontendApi
           .getQueryDetail(QueryDetailRequest(id))
+          .filter(conn.isSameCaller)
           .map { d =>
             if selected.get.contains(id) then
               detailError := None

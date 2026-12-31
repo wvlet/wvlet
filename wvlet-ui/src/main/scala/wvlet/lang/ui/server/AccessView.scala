@@ -93,22 +93,29 @@ class AccessState(conn: ServerConnection):
   private var catalogsLoaded                    = false
   private var listedSession                     = -1
 
+  /** Forget what the last caller saw, once another one has signed in */
+  def clearForNewCaller(): Unit =
+    if conn.session.get != listedSession then
+      listedSession = conn.session.get
+      listed       := Nil
+      expanded     := Set.empty
+      overview     := None
+      viewAs       := None
+      objectEvents := Nil
+      error        := None
+      loadedChildren = Set.empty
+      catalogsLoaded = false
+
   /** Read the caller and the policy again, e.g. after a grant */
   def reload(): Unit =
     // Another caller sees other objects: list them again
-    if conn.session.get != listedSession then
-      listedSession = conn.session.get
-      listed   := Nil
-      expanded := Set.empty
-      overview := None
-      viewAs   := None
-      loadedChildren = Set.empty
-      catalogsLoaded = false
+    clearForNewCaller()
     conn.loadIdentity()
     conn
       .rpc
       .AccessApi
       .getAccessOverview
+      .filter(conn.isSameCaller)
       .map { o =>
         overview := Some(o)
         error    := None
@@ -159,6 +166,7 @@ class AccessState(conn: ServerConnection):
     .rpc
     .AccessApi
     .listAuditEvents(AuditEventListRequest(limit = 8, objectName = Some(o.name)))
+    .filter(conn.isSameCaller)
     .map(l => objectEvents := l.events)
     .recover { case _: Throwable =>
       objectEvents := Nil

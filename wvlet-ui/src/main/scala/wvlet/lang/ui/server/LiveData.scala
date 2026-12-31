@@ -104,6 +104,7 @@ class LiveData(val conn: ServerConnection):
       .rpc
       .FrontendApi
       .getClusterInfo
+      .filter(conn.isSameCaller)
       .map { c =>
         error   := None
         cluster := Some(c)
@@ -123,6 +124,7 @@ class LiveData(val conn: ServerConnection):
         .rpc
         .FrontendApi
         .listQueries(QueryListRequest(limit = LiveData.QueryLimit))
+        .filter(conn.isSameCaller)
         .map { l =>
           queriesError := None
           queries      := l.queries
@@ -140,6 +142,21 @@ class LiveData(val conn: ServerConnection):
     ticks += 1
 
   end refresh
+
+  /** Forget what the last caller saw, and read everything again at the next [[refresh]] */
+  def clear(): Unit =
+    cluster      := None
+    history      := Vector.empty
+    queries      := Nil
+    loaded       := false
+    graph        := None
+    runs         := Nil
+    cards        := Nil
+    notice       := None
+    error        := None
+    queriesError := None
+    runsError    := None
+    ticks = 0L
 
   /** Looks for a monitor again, e.g. for a caller who has just signed in */
   def findMonitor(): Unit = conn
@@ -171,6 +188,7 @@ class LiveData(val conn: ServerConnection):
     .rpc
     .FlowApi
     .getFlowGraph(FlowGraphRequest())
+    .filter(conn.isSameCaller)
     .map(g => graph := Some(g))
     .recover { case e: Throwable =>
       graph := Some(FlowGraph(Nil, List(conn.errorMessage(e))))
@@ -182,6 +200,7 @@ class LiveData(val conn: ServerConnection):
     .rpc
     .FlowApi
     .listRuns(FlowRunListRequest(limit = LiveData.RunLimit, stageRunsPerFlow = LiveData.StageRuns))
+    .filter(conn.isSameCaller)
     .map { rs =>
       runsError := None
       runs      := rs
