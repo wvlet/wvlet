@@ -105,6 +105,16 @@ class EngineVolatileConformanceTest extends UniTest:
     ) shouldContain "(0, boolean true, 0) (1, boolean true, 1) (2, boolean true, 3)"
   }
 
+  test("a DISTINCT aggregate over a volatile expression draws it once per row") {
+    // The input behind a sort with a limit isn't read in parallel, and its rows are then routed
+    val large = "(select i from range(400000) t(i) order by i limit 300000) t"
+    check(
+      Seq("range(300000) t(i)", large).map(input =>
+        s"select count(distinct floor(random() * 3)) as n, count(*) as c from ${input}"
+      )*
+    )
+  }
+
   test("a reduce over a list of draws or of decimals keeps the element type") {
     check(
       "select list_reduce(list_concat([random()], [random()]), lambda x, y: x + y) + 1 > 0 as ok",
