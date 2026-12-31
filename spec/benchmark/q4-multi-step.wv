@@ -39,3 +39,4 @@ order by case tier
 
 test _.columns should be ['tier', 'customer_count', 'avg_spend']
 test _.size should be 4
+test _.rows should be [['platinum', 1, 10500], ['gold', 1, 11000], ['silver', 1, 1500], ['bronze', 1, 150]]

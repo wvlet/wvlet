@@ -12,6 +12,6 @@ test _.size should be 1
 -- contents go together
 drop schema cascade_test with cascade: true
 
--- The schema can be recreated empty afterwards
-create schema cascade_test if not exists
+-- This fails unless the schema is gone
+create schema cascade_test
 drop schema cascade_test if exists with cascade: true

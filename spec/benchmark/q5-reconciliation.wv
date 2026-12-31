@@ -37,3 +37,8 @@ order by abs(discrepancy) desc
 
 test _.columns should be ['order_id', 'customer_id', 'expected_total', 'paid', 'discrepancy', 'discrepancy_type']
 test _.size should be 3
+test _.rows should be [
+  [2, 'C002', 69, 60, 9, 'underpaid'],
+  [4, 'C004', 96, 90, 6, 'underpaid'],
+  [1, 'C001', 145.80, 145, 0.80, 'underpaid']
+]

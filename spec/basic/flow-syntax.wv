@@ -1,4 +1,4 @@
--- Test flow syntax parsing (design only - execution support to be added later)
+-- Test flow syntax parsing. flow-run.wv runs flows
 
 -- Table types referenced by the flows below, so that stage bodies type-check
 table users = {
@@ -108,7 +108,6 @@ flow RetentionFlow = {
 ;
 
 -- Flow with data dependencies (stages reference other stages via 'from')
--- Note: Control dependencies via 'depends on' syntax are not yet fully implemented
 flow DataDependencyFlow = {
   stage load = from source | select *
   stage validate = from load | activate('validation_service')

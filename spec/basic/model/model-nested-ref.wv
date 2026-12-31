@@ -6,5 +6,5 @@ model model_nested1 = {
 from model_nested1
 group by id
 agg v.sum.round(1) as v2
-
-
+order by id
+test _.rows should be [[1, 5], [2, 7], [3, 9]]

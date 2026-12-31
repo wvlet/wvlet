@@ -6,3 +6,5 @@ join {
   as fruit_order(order_id, fruit_id, qty)
 }
 on fruit.id = fruit_order.fruit_id
+order by id
+test _.rows should be [[1, 'apple', 50, 'o1', 1, 10], [2, 'banana', 10, 'o2', 2, 5]]

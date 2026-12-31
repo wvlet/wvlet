@@ -1,9 +1,8 @@
 -- ---------------------------------------------------------------------------------------------
 -- Identity: a graph of typed keys, `c:` customer id, `d:` device (anonymous) id, `e:` email,
 -- `p:` phone. Edges link a customer to its email and phone (CRM) and a device to the customer it
--- was seen with (events). A component is named by its smallest node, so a component with a
--- customer is named `c:<customer_id>`. Components come from min-label propagation over a fixed
--- number of rounds; identity_conflicts lists the edges whose ends still disagree and must be empty.
+-- was seen with (events). REFERENCE.md describes how components are found
+-- and named; identity_conflicts lists the edges whose ends still disagree and must be empty.
 -- ---------------------------------------------------------------------------------------------
 
 model cdp_identity_nodes = {

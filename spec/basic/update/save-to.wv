@@ -6,6 +6,7 @@ from [
 save to person_copy
 
 from person_copy
+order by id
 test _.rows should be [
   [1, "alice", 10],
   [2, "bob", 20],

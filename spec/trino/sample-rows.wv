@@ -51,3 +51,13 @@ from { from [[1], [2], [3]] as x(id) sample 3 } as a
 join { from [[1], [2], [3]] as y(id) sample reservoir(3) } as b on a.id = b.id
 agg _.count as cnt
 test _.rows should be [[3]]
+
+from [[1], [2], [3], [4]] as t(id)
+sample system(100%)
+agg _.count as cnt
+test _.rows should be [[4]]
+
+from [[1], [2], [3], [4]] as t(id)
+sample bernoulli(100%)
+agg _.count as cnt
+test _.rows should be [[4]]

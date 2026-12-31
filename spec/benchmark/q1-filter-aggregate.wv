@@ -25,3 +25,4 @@ order by total_spend desc
 
 test _.columns should be ['customer_id', 'order_count', 'total_spend']
 test _.size should be 2
+test _.rows should be [['C001', 3, 2500], ['C002', 2, 1200]]

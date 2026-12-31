@@ -28,3 +28,4 @@ order by line_total desc
 
 test _.columns should be ['customer_name', 'product_name', 'quantity', 'unit_price', 'line_total']
 test _.size should be 3
+test _.rows should be [['Alice', 'Widget', 2, 50, 90], ['Alice', 'Gizmo', 3, 20, 48], ['Bob', 'Gadget', 1, 30, 30]]

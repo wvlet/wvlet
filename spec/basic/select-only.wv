@@ -6,7 +6,7 @@ select 1 as id
 concat {
   select 2 as id
 }
-test _.rows is [[1], [2]]
+test _.rows should be {[1], [2]}
 ;
 
 select 1 as id

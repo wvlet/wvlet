@@ -75,7 +75,6 @@ class StdLibLoaderTest extends UniTest:
         "td-trino",
         "tpch",
         "tpcds",
-        "cdp_simple",
         "cdp_behavior",
         "sql",
         "dbt",

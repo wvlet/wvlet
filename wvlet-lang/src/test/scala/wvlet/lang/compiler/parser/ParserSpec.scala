@@ -17,8 +17,6 @@ trait ParserSpec(specPath: String, ignoredSpec: Map[String, String] = Map.empty)
 
 // Basic Wvlet queries
 class ParserSpecBasic extends ParserSpec("spec/basic")
-// TD CDP simple queries written in Wvlet
-class ParserSpecCDPSimple extends ParserSpec("spec/cdp_simple")
 // TD CDP behavior queries written in Wvlet
 class ParserSpecCDPBehavior extends ParserSpec("spec/cdp_behavior")
 

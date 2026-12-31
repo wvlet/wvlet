@@ -10,6 +10,7 @@ where id = 2
 delete
 
 from person_copy_dlt
+order by id
 test _.rows should be [
   [1, "alice", 10],
   [3, "clark", 30],

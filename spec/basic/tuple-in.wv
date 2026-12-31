@@ -5,7 +5,8 @@ from [
   [4, 'd', 40]
 ] as t(id, name, value)
 where (id, name) in ((1, 'a'), (2, 'b'))
-test _.size should be 2
+test _.rows should be {[1, 'a', 10], [2, 'b', 20]}
 test _.columns should contain 'id'
 test _.columns should contain 'name'
 test _.columns should contain 'value'
+

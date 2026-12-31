@@ -1,4 +1,5 @@
 -- A struct literal inside an array literal becomes a Trino row value
 from [['a']] as t(k)
 select [{id: k::string, ns: 1}] as arr
-test _.size should be 1
+select arr[1].id as id, arr[1].ns as ns
+test _.rows should be [['a', 1]]

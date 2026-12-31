@@ -120,7 +120,6 @@ from products
 where price < 50
 test _.size should be 1
 
--- Join with table value constant (simplified for now)
 val categories(id, category) = [
   [1, "Electronics"],
   [2, "Electronics"],

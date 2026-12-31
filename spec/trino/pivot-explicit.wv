@@ -9,3 +9,5 @@ group by id
 agg cnt.sum
 exclude `2023-12`
 order by id
+test _.columns should be ['id', '2024-01', '2024-02']
+test _.rows should be [[1, 5, null], [2, 10, null], [3, null, null], [4, null, 3]]

@@ -82,12 +82,14 @@ from for_loop_many
 agg _.count as cnt
 test _.rows should be [[100]]
 
--- A multi-column query iterable binds each row; its columns are accessed as fields. Each row
--- carries its expected result, so one test checks every iteration
+-- A multi-column query iterable binds each row; its columns are accessed as fields.
 for p in (from [[1, 10], [2, 20]] as t(id, expected) select id, expected) {
   select p.id * 10 = p.expected as ok
-  test _.rows should be [[true]]
+  append to for_loop_fields
 }
+
+from for_loop_fields
+test _.rows should be [[true], [true]]
 
 -- Iterate over an array computed by the engine, e.g. a range of integers
 for i in range(1, 4) {
@@ -96,14 +98,19 @@ for i in range(1, 4) {
 }
 
 from for_loop_range
+order by v
 test _.rows should be [[10], [20], [30]]
 
 -- A val holding an engine-computed array is also iterated through the engine
 val evens = range(0, 6, 2)
 for i in evens {
-  select i % 2 = 0 and i between 0 and 4 as ok
-  test _.rows should be [[true]]
+  select i as v
+  append to for_loop_evens
 }
+
+from for_loop_evens
+order by v
+test _.rows should be [[0], [2], [4]]
 
 -- An empty range runs nothing: this test would fail if the body ran
 for i in range(3, 1) {

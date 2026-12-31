@@ -25,4 +25,13 @@ asof join asof_quotes
 add
   executed_price - bid_price as price_vs_bid,
   executed_price - ask_price as price_vs_ask
-order by asof_trades.symbol, trade_time
+select symbol, trade_time, price_vs_bid.round(2) as vs_bid, price_vs_ask.round(2) as vs_ask
+order by symbol, trade_time
+test _.rows should be [
+  ["AAPL", "2024-01-15 09:30:45", 0.05, -0.05],
+  ["AAPL", "2024-01-15 09:31:30", 0.05, -0.05],
+  ["AAPL", "2024-01-15 09:33:15", 0.05, -0.05],
+  ["GOOGL", "2024-01-15 09:31:00", 0.50, -0.50],
+  ["GOOGL", "2024-01-15 09:33:00", 0.25, -0.75],
+  ["GOOGL", "2024-01-15 09:35:00", 0.50, -0.50]
+]
