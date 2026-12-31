@@ -49,8 +49,8 @@ object DuckDBValueText:
         case v =>
           textOf(v)
     catch
-      case _: DateTimeException =>
-        // The only time that Java doesn't have
+      // The only time that Java doesn't have
+      case _: DateTimeException if rs.getMetaData.getColumnTypeName(i) == "TIME" =>
         "24:00:00"
 
   def textOf(v: Any): String =
@@ -94,7 +94,15 @@ object DuckDBValueText:
         d.getYear
       else
         1 - d.getYear
-    f"${year}%04d-${d.getMonthValue}%02d-${d.getDayOfMonth}%02d"
+    s"${padded(year, 4)}-${padded(d.getMonthValue, 2)}-${padded(d.getDayOfMonth, 2)}"
+
+  // Faster than a format string: large results have many dates
+  private def padded(n: Int, width: Int): String =
+    val s = n.toString
+    if s.length < width then
+      s"${"0" * (width - s.length)}${s}"
+    else
+      s
 
   private def eraOf(d: LocalDate): String =
     if d.getYear > 0 then
@@ -107,7 +115,8 @@ object DuckDBValueText:
       if t.getNano == 0 then
         ""
       else
-        "." + f"${t.getNano}%09d".reverse.dropWhile(_ == '0').reverse
-    f"${t.getHour}%02d:${t.getMinute}%02d:${t.getSecond}%02d${fraction}"
+        val digits = padded(t.getNano, 9)
+        s".${digits.substring(0, digits.lastIndexWhere(_ != '0') + 1)}"
+    s"${padded(t.getHour, 2)}:${padded(t.getMinute, 2)}:${padded(t.getSecond, 2)}${fraction}"
 
 end DuckDBValueText

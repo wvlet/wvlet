@@ -56,6 +56,11 @@ class TrinoOtherCatalogTest extends UniTest:
     trino.listTableDefs("other", "sales").map(_.columns.map(_.name)) shouldBe List(columns)
     trino.getTableDef("other", "sales", "orders").map(_.columns.map(_.name)) shouldBe Some(columns)
     trino.getTableDef("memory", "sales", "orders") shouldBe None
+    // No such catalog
+    trino.listSchemaNames("nope") shouldBe Nil
+    trino.listTables("nope", "sales") shouldBe Nil
+    trino.listTableDefs("nope", "sales") shouldBe Nil
+    trino.getTableDef("nope", "sales", "orders") shouldBe None
   }
 
   test("query a table of another catalog, and show what the catalog has") {

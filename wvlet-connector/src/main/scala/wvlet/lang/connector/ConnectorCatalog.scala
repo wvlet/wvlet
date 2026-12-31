@@ -26,6 +26,8 @@ import wvlet.uni.weaver.Weaver
 import wvlet.uni.weaver.codec.PrimitiveWeaver.given
 
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.HexFormat
 import java.util.concurrent.TimeUnit
 
 class ConnectorCatalog(
@@ -174,6 +176,8 @@ class ConnectorCatalog(
 end ConnectorCatalog
 
 object ConnectorCatalog:
+  private val MaxNameLength = 200
+
   /**
     * A file name for any name of a server, catalog, or schema, which may hold `/` and `..`, and may
     * differ from another one only in its case
@@ -188,4 +192,9 @@ object ConnectorCatalog:
         else
           b.append(f"%%${c & 0xff}%02X")
       }
-    b.result()
+    if b.length <= MaxNameLength then
+      b.result()
+    else
+      // File systems limit a name to 255 bytes. `~` is in no other name
+      val hash = MessageDigest.getInstance("SHA-256").digest(name.getBytes(StandardCharsets.UTF_8))
+      s"${b.take(MaxNameLength - 65)}~${HexFormat.of().formatHex(hash)}"

@@ -61,7 +61,17 @@ class ConnectorCatalogCacheTest extends UniTest:
       val catalog = Server("one", env).getCatalog("lake", "main")
       // Makes the folder of the catalog
       catalog.listTables("main").size shouldBe 1
-      for schema <- List("../../../../../out", "/x", "a.b", "日本", "a b", "Sales", "sales") do
+      for schema <- List(
+          "../../../../../out",
+          "/x",
+          "a.b",
+          "日本",
+          "a b",
+          "Sales",
+          "sales",
+          "日本" * 50
+        )
+      do
         catalog.listTables(schema).size shouldBe 1
       catalog.listTables("missing") shouldBe Nil
       val cached = jsonFiles(dir).filterNot(_.startsWith(Path.of(env.cacheFolder)))

@@ -24,6 +24,8 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.analyzer.trino.TrinoConfig as TrinoXPConfig
 import wvlet.lang.compiler.analyzer.trino.TrinoSqlConnector
 import wvlet.lang.compiler.connector.QueryResult
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.connector.SqlConnector
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.model.DataType
@@ -220,7 +222,7 @@ class TrinoConnector(val config: TrinoConfig, workEnv: WorkEnv)
     r.rows.flatMap(_.values.headOption.flatten).toList
 
   override def listSchemas(catalog: String): List[TableSchema] =
-    val r = http(
+    val r = listed(
       s"select schema_name from ${informationSchema(catalog)}.schemata where catalog_name = ${lit(
           catalog
         )}"
@@ -234,7 +236,7 @@ class TrinoConnector(val config: TrinoConfig, workEnv: WorkEnv)
   ).find(_.name == schema)
 
   override def listTables(catalog: String, schema: String): List[TableName] =
-    val r = http(
+    val r = listed(
       s"select table_name from ${informationSchema(catalog)}.tables where table_catalog = ${lit(
           catalog
         )} and table_schema = ${lit(schema)}"
@@ -245,7 +247,7 @@ class TrinoConnector(val config: TrinoConfig, workEnv: WorkEnv)
       .toList
 
   override def listTableDefs(catalog: String, schema: String): List[Catalog.TableDef] =
-    val r = http(s"""select table_name, column_name, ordinal_position, data_type
+    val r = listed(s"""select table_name, column_name, ordinal_position, data_type
          |from ${informationSchema(catalog)}.columns
          |where table_catalog = ${lit(catalog)} and table_schema = ${lit(schema)}""".stripMargin)
     val idx = columnIndex(r)
@@ -269,7 +271,7 @@ class TrinoConnector(val config: TrinoConfig, workEnv: WorkEnv)
       schema: String,
       table: String
   ): Option[Catalog.TableDef] =
-    val r = http(
+    val r = listed(
       s"""select column_name, ordinal_position, data_type
          |from ${informationSchema(catalog)}.columns
          |where table_catalog = ${lit(catalog)} and table_schema = ${lit(
@@ -327,6 +329,14 @@ class TrinoConnector(val config: TrinoConfig, workEnv: WorkEnv)
       .toList
 
   // -------- helpers ----------------------------------------------------------------------------
+
+  /** The rows of an `information_schema`: none for a catalog that doesn't exist */
+  private def listed(sql: String): QueryResult =
+    try
+      http(sql)
+    catch
+      case e: WvletLangException if e.statusCode == StatusCode.CATALOG_NOT_FOUND =>
+        QueryResult(Nil, Nil)
 
   /** Without the catalog, Trino reads the one of the session, which lists only its own tables */
   private def informationSchema(catalog: String): String = quoted(catalog, "information_schema")

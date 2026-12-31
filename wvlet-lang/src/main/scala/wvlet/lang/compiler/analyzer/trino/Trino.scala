@@ -230,6 +230,8 @@ object Trino extends LogSupport:
         StatusCode.OPERATION_TIMED_OUT
       case "USER_CANCELED" | "ADMINISTRATIVELY_KILLED" =>
         StatusCode.QUERY_CANCELLED
+      case "CATALOG_NOT_FOUND" =>
+        StatusCode.CATALOG_NOT_FOUND
       case _ =>
         StatusCode.QUERY_EXECUTION_FAILURE
 

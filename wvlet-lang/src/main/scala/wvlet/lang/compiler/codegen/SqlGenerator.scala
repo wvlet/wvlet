@@ -1134,7 +1134,6 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       TyperRules.isInteger(a.left.dataType) && TyperRules.isInteger(a.right.dataType) &&
       !TyperRules.isInteger(a.tpe) && (a.tpe == DataType.DoubleType || !ofSqlText)
 
-  /** The catalog or schema of the session, if the SQL is printed within one */
   /** A table of `information_schema`. In Trino it lists only the catalog that it is read from */
   private def informationSchema(table: String, catalog: Option[String]): String =
     val name = s"information_schema.${table}"
@@ -1144,6 +1143,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case _ =>
         name
 
+  /** The catalog or schema of the session, if the SQL is printed within one */
   private def defaultOf(name: CompilerOptions => Option[String]): Option[String] =
     if ctx eq Context.NoContext then
       None
