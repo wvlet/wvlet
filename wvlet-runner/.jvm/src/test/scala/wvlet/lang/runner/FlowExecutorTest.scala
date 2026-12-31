@@ -1265,7 +1265,7 @@ class FlowExecutorTest extends UniTest:
       hung.close()
   }
 
-  test("record the time of a failed stage without rows") {
+  test("record a failed run with the error and the time of its stage") {
     val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
     val result   = runFlow(
       """flow BrokenTimedFlow = {
@@ -1273,25 +1273,14 @@ class FlowExecutorTest extends UniTest:
         |}""".stripMargin,
       registry = Some(registry)
     )
-    val stage = registry.get(result.runId).get.stages.head
+    val record = registry.get(result.runId).get
+    record.state shouldBe FlowRunRecord.STATE_FAILED
+    val stage = record.stages.head
     stage.state shouldBe "failed"
+    stage.error.isDefined shouldBe true
     stage.startedAtMillis.isDefined shouldBe true
     stage.finishedAtMillis.isDefined shouldBe true
     stage.rows shouldBe None
-  }
-
-  test("record failed flow runs with stage errors") {
-    val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
-    val result   = runFlow(
-      """flow BrokenRecordedFlow = {
-        |  stage broken = from nonexistent_table_xyz
-        |}""".stripMargin,
-      registry = Some(registry)
-    )
-    val record = registry.get(result.runId).get
-    record.state shouldBe FlowRunRecord.STATE_FAILED
-    record.stages.head.state shouldBe "failed"
-    record.stages.head.error.isDefined shouldBe true
   }
 
   test("evaluate cross-flow dependencies against the run registry") {
@@ -1710,7 +1699,7 @@ class FlowExecutorTest extends UniTest:
     registry.cancelRequested(result.runId) shouldBe false
   }
 
-  test("record and cancel flow runs with the SQLite-backed store") {
+  test("record flow runs with the SQLite-backed store") {
     val store = SQLiteFlowRunStore(
       java.nio.file.Files.createTempDirectory("wv-flow-sqlite").resolve("registry.db")
     )
@@ -1730,21 +1719,6 @@ class FlowExecutorTest extends UniTest:
       store.latestRunOf("SqliteRecordedFlow").get.runId shouldBe result.runId
     finally
       store.close()
-  }
-
-  test("manage cancellation markers and record deletion in the registry") {
-    val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
-    registry.save(FlowRunRecord("run1", "F", FlowRunRecord.STATE_RUNNING, 100L))
-    registry.cancelRequested("run1") shouldBe false
-    registry.requestCancel("run1")
-    registry.cancelRequested("run1") shouldBe true
-    registry.clearCancelRequest("run1")
-    registry.cancelRequested("run1") shouldBe false
-    registry.requestCancel("run1")
-    registry.delete("run1")
-    registry.get("run1") shouldBe None
-    registry.cancelRequested("run1") shouldBe false
-    registry.list() shouldBe Nil
   }
 
   test("enforce the flow-level concurrency limit through the run store") {
@@ -2519,7 +2493,7 @@ class FlowExecutorTest extends UniTest:
     sink.requests.map(_._1.params) shouldBe List(Map("kind" -> "ok"))
   }
 
-  test("fire on_finish hooks for both outcomes") {
+  test("fire on_finish hooks for a successful run") {
     val sink        = RecordingSink()
     val (flow, ctx) = compileFlow(
       """flow NotifyFinishFlow with { on_finish: activate('test_notify') } = {

@@ -174,6 +174,20 @@ class FlowShellTest extends UniTest:
     )
     .map(ActivityJson.decode)
 
+  /** The values of a stage's table on any engine, as text, in the order of the first column */
+  private def valuesOf(
+      c: wvlet.lang.connector.Connector,
+      runId: String,
+      stage: String,
+      columns: String*
+  ): List[List[String]] =
+    given Context = compile("flow none = {\n  stage a = from [[1]] as t(x)\n}")._2
+    FederatedStageEngine
+      .of(c)
+      .rowValues(FlowExecutor.stageTableName(runId, stage), columns.toList)
+      .map(_.map(_.getOrElse("null")))
+      .sortBy(_.head)
+
   private def errorOf(r: FlowExecutionResult, stage: String): WvletLangException = r
     .stageResult(stage)
     .flatMap(_.error)
@@ -232,23 +246,28 @@ class FlowShellTest extends UniTest:
       )
       (r.stageResult("a").flatMap(_.error), r.isSuccess) shouldBe (None, true)
       m.texts shouldBe List("run a 1", "run b 2")
+      valuesOf(
+        c,
+        r.runId,
+        "a",
+        "item_key",
+        "state",
+        "attempts",
+        "output",
+        "error",
+        "exit_code",
+        "machine"
+      ) shouldBe List("a", "b").map(List(_, "succeeded", "1", "null", "null", "0", "m1"))
+      val List(List(_, jobId, startedAt), _) =
+        valuesOf(c, r.runId, "a", "item_key", "job_id", "started_at"): @unchecked
+      m.outcomeOf(jobId).isDefined shouldBe true
+      // JDBC shows the time in the zone of this machine
       if c eq duckdb then
-        val result = rows(r.runId, "a")
-        result.map(_("item_key")) shouldBe List("a", "b")
-        m.outcomeOf(result.head("job_id").toString).isDefined shouldBe true
-        List("state", "attempts", "output", "error", "exit_code", "machine", "started_at").map(c =>
-          String.valueOf(result.head(c))
-        ) shouldBe
-          List(
-            "succeeded",
-            "1",
-            "null",
-            "null",
-            "0",
-            "m1",
-            Instant.parse("2026-12-24T01:02:03.456Z").toEpochMilli.toString
-          )
-        rows(r.runId, "none") shouldBe Nil
+        rows(r.runId, "a").head("started_at").toString shouldBe
+          Instant.parse("2026-12-24T01:02:03.456Z").toEpochMilli.toString
+      else
+        startedAt shouldBe "2026-12-24 01:02:03.456+00"
+      valuesOf(c, r.runId, "none", "item_key") shouldBe Nil
   }
 
   // The example in flow.md
@@ -276,13 +295,8 @@ class FlowShellTest extends UniTest:
         args("bench('c1')")
       )
       r.getAllErrors shouldBe Nil
-      if c eq duckdb then
-        def table(stage: String) = duckdb
-          .asInstanceOf[wvlet.lang.connector.DBConnector]
-          .queryJsonRows(s"""select * from "${FlowExecutor.stageTableName(r.runId, stage)}"""")
-          .map(ActivityJson.decode(_).view.mapValues(String.valueOf).toMap)
-        table("result") shouldBe List(Map("item_key" -> "q1", "best_ms" -> "20"))
-        table("measure").count(_("output") == "null") shouldBe 1
+      valuesOf(c, r.runId, "result", "item_key", "best_ms") shouldBe List(List("q1", "20"))
+      valuesOf(c, r.runId, "measure", "output").count(_ == List("null")) shouldBe 1
   }
 
   test("go on with other commands after a failure, and repeat only the failed one") {
