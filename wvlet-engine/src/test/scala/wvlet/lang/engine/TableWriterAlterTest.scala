@@ -64,6 +64,22 @@ class TableWriterAlterTest extends UniTest:
       writer.alterTable("t", Seq(AlterOp.SetNotNull("a")))
     }
 
+    test(s"check the rows of a column that takes the name of a not-null one, ${label}") {
+      val (writer, engine) = setup()
+      writer.alterTable("t", Seq(AlterOp.SetNotNull("a")))
+      intercept[WvletLangException] {
+        writer.alterTable(
+          "t",
+          Seq(
+            AlterOp.DropColumn("a"),
+            AlterOp.RenameColumn("b", "a", false),
+            AlterOp.SetNotNull("a")
+          )
+        )
+      }.getMessage shouldContain "NOT NULL"
+      engine.catalog.find("t").get.schema.names shouldBe Seq("a", "b")
+    }
+
     test(s"find columns ignoring case and cast defaults with the column, ${label}") {
       val (writer, engine) = setup()
       val t                = writer.alterTable(
