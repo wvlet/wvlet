@@ -241,6 +241,8 @@ class LogWorkspacesTest extends UniTest:
     FileSystem.writeString(IOPath.parse(s"${dir.path}/a.txt"), "a")
     FileSystem.createDirectory(IOPath.parse(s"${dir.path}/sub"))
     FileSystem.writeString(IOPath.parse(s"${dir.path}/sub/b.txt"), "b")
+    FileSystem.createDirectory(IOPath.parse(s"${dir.path}/sub/deep"))
+    FileSystem.writeString(IOPath.parse(s"${dir.path}/sub/deep/b.txt"), "b")
     def uploads(source: String): (String, Seq[String]) =
       var asked = ""
       val files = LogWorkspaces.localUploads(
@@ -253,10 +255,12 @@ class LogWorkspacesTest extends UniTest:
       (asked, files.map(_.path))
     // The root folder, not the working folder
     uploads("/*.txt") shouldBe ("/", Seq("a.txt"))
-    uploads("/x/*.txt") shouldBe ("/x", Seq("a.txt"))
+    uploads("/x/*.txt") shouldBe ("/x/", Seq("a.txt"))
     uploads("*.txt") shouldBe (".", Seq("a.txt"))
-    uploads("/x/**.txt") shouldBe ("/x", Seq("a.txt", "sub/b.txt"))
-    uploads("/x/s*/b.txt") shouldBe ("/x", Seq("sub/b.txt"))
+    uploads("C:/*.txt") shouldBe ("C:/", Seq("a.txt"))
+    uploads("/x/**.txt") shouldBe ("/x/", Seq("a.txt", "sub/b.txt", "sub/deep/b.txt"))
+    uploads("/x/s*/b.txt") shouldBe ("/x/", Seq("sub/b.txt"))
+    uploads("/x/s*/") shouldBe ("/x/", Seq("sub/b.txt", "sub/deep/b.txt"))
   }
 
   test("should match globs by path segment") {
