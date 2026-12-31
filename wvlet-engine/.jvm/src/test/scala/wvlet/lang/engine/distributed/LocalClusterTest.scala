@@ -148,6 +148,54 @@ class LocalClusterTest extends UniTest:
       cluster.close()
   }
 
+  test("should run a query over TIME and BINARY values on the cluster") {
+    val e       = engine(OptimizerOptions().withDisabled(Optimization.DistributedModeSelection))
+    val cluster = LocalCluster(e, ClusterOptions().withWorkers(2).withTasks(2))
+    try
+      val dist = e.withAccelerator(ClusterAccelerator(cluster))
+      Seq(
+        "select l_shipmode::blob as b, max('10:20:30'::time) as t, count(*) as c from lineitem group by 1",
+        """select l_orderkey, array_agg(l_shipmode::blob order by l_linenumber) as bs
+          |from lineitem where l_orderkey < 40 group by l_orderkey""".stripMargin
+      ).foreach { sql =>
+        withSql(sql) { q =>
+          val x                                   = GenSQL.expand(q, summon[Context])
+          def rowsOf(e: WvletEngine): Seq[String] =
+            e.execute(x).toExternalRows().map(_.mkString("|")).sorted
+          dist.physicalPlan(x).explain() shouldContain "Distributed"
+          rowsOf(dist) shouldBe rowsOf(e)
+        }
+      }
+    finally
+      cluster.close()
+  }
+
+  test("should filter only the read of a CTE that a join filter is for") {
+    // Both reads join on another column of the same scan
+    val sql =
+      """with x as (select o_orderkey as k, o_custkey as c from orders)
+        |select u.i, u.a, u.b
+        |from (select 1 as i, k as a, c as b from x union all select 2, c, k from x) u
+        |join customer on u.a = c_custkey where c_nationkey = 3""".stripMargin
+    val e       = engine(OptimizerOptions().withDisabled(Optimization.DistributedModeSelection))
+    val cluster = LocalCluster(
+      e,
+      ClusterOptions().withWorkers(2).withBroadcastRows(5000).withBroadcastBytes(0)
+    )
+    try
+      val dist = e.withAccelerator(ClusterAccelerator(cluster))
+      withSql(sql) { q =>
+        val x                                   = GenSQL.expand(q, summon[Context])
+        def rowsOf(e: WvletEngine): Seq[String] =
+          e.execute(x).toExternalRows().map(_.mkString("|")).sorted
+        val local = rowsOf(e)
+        local.count(_.startsWith("1|")) shouldBe 12
+        rowsOf(dist) shouldBe local
+      }
+    finally
+      cluster.close()
+  }
+
   test("should reject a grouped scalar subquery on the cluster, as the local engine does") {
     val e       = engine()
     val cluster = LocalCluster(e, ClusterOptions().withWorkers(2))

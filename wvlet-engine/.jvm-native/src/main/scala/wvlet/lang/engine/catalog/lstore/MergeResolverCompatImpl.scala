@@ -59,7 +59,7 @@ trait MergeResolverCompatImpl extends MergeResolverCompat:
     t
 
   def runCommand(command: String, input: Seq[String], timeoutMillis: Long): Seq[String] =
-    val proc     = ProcessBuilder("sh", "-c", command).start()
+    val proc     = ProcessTree.shell(command).start()
     val deadline = System.currentTimeMillis() + timeoutMillis
     def timedOut = StatusCode
       .OPERATION_TIMED_OUT

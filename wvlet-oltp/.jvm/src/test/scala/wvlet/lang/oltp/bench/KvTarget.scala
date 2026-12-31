@@ -87,11 +87,24 @@ trait KvTarget extends AutoCloseable:
 end KvTarget
 
 /**
-  * The prototype store. With a replica, transactions read on the replica and commit through the
-  * store, waiting until the replica has their commit (read-your-writes)
+  * The prototype store. With `replicaOf`, the checkpoints that the store publishes, transactions
+  * read on a client replica and commit through the store's HTTP server, waiting until the replica
+  * has their commit (read-your-writes)
   */
-class OltpTarget(val name: String, val store: OltpStore, useReplica: Boolean) extends KvTarget:
-  private val replica = Option.when(useReplica)(store.newReplica())
+class OltpTarget(val name: String, val store: OltpStore, replicaOf: Option[CheckpointStore] = None)
+    extends KvTarget:
+  private val server = replicaOf.map(_ => ReplicaServer.start(store))
+  private val client =
+    for
+      checkpoints <- replicaOf
+      s           <- server
+    yield ReplicaClient(
+      RemoteStore(s"http://127.0.0.1:${s.localPort}"),
+      checkpoints,
+      isolation = store.config.isolation
+    )
+
+  private val replica = client.map(_.replica)
 
   override protected def attempt[A](body: KvTxn => A): Option[A] =
     val t = replica.map(_.begin()).getOrElse(store.begin())
@@ -141,28 +154,28 @@ class OltpTarget(val name: String, val store: OltpStore, useReplica: Boolean) ex
   override def sampleReplicaLagMicros(): Option[Long] = replica.map { r =>
     val v     = store.currentVersion
     val start = System.nanoTime()
-    r.waitFor(v)
+    r.waitFor(v, 60000)
     (System.nanoTime() - start) / 1000
   }
 
   override def close(): Unit =
-    replica.foreach(_.close())
+    client.foreach(_.close())
+    server.foreach(_.stop())
     store.close()
 
 end OltpTarget
 
 object OltpTarget:
-  def inMemory(config: OltpConfig, replica: Boolean = false): OltpTarget = OltpTarget(
-    "oltp-memory",
-    OltpStore.inMemory(config),
-    replica
-  )
+  private def checkpointsFor(replica: Boolean): Option[CheckpointStore] =
+    Option.when(replica)(CheckpointStore(MemoryObjectStore(), ObjectUri("bench", "checkpoints")))
 
-  def onDisk(dir: IOPath, config: OltpConfig, replica: Boolean = false): OltpTarget = OltpTarget(
-    "oltp-disk",
-    OltpStore.open(dir, config),
-    replica
-  )
+  def inMemory(config: OltpConfig, replica: Boolean = false): OltpTarget =
+    val checkpoints = checkpointsFor(replica)
+    OltpTarget("oltp-memory", OltpStore.inMemory(config, checkpoints = checkpoints), checkpoints)
+
+  def onDisk(dir: IOPath, config: OltpConfig, replica: Boolean = false): OltpTarget =
+    val checkpoints = checkpointsFor(replica)
+    OltpTarget("oltp-disk", OltpStore.open(dir, config, checkpoints = checkpoints), checkpoints)
 
   /**
     * The store on a log replicated on 3 [[LogNode]]s in folders `node-0..2` under a new folder in
@@ -203,7 +216,8 @@ object OltpTarget:
         "oltp-replicated"
       else
         "oltp-replicated-local"
-    new OltpTarget(name, OltpStore(config, log, lsm), replica):
+    val checkpoints = checkpointsFor(replica)
+    new OltpTarget(name, OltpStore(config, log, lsm, checkpoints = checkpoints), checkpoints):
       override def close(): Unit =
         super.close()
         remotes.foreach(_.close())

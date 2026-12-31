@@ -43,15 +43,18 @@ case class BetweenExpr(
   )
 
   def eval(b: Batch): Vec =
-    val v      = Materialized(child.eval(b))
+    // A column of the batch, so that the rows a guard selects are taken from it too
+    val value  = child.eval(b)
+    val v      = ColRef(b.numColumns, value.ptype, "between")
+    val over   = b ++ Batch(Array(value), b.size)
     val inside = AndExpr(
       Compare(CmpOp.Ge, BetweenExpr.comparedIn(v, loType), lo),
       Compare(CmpOp.Le, BetweenExpr.comparedIn(v, hiType), hi)
     )
     if negate then
-      NotExpr(inside).eval(b)
+      NotExpr(inside).eval(over)
     else
-      inside.eval(b)
+      inside.eval(over)
 
   /** This expression with `f` applied to each child */
   def mapChildren(f: VExpr => VExpr): VExpr = copy(child = f(child), lo = f(lo), hi = f(hi))

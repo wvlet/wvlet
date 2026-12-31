@@ -33,14 +33,14 @@ trait CommitLog extends AutoCloseable:
   /** The most bytes that one transaction may have in this log, which writes it as one array */
   def maxTransactionBytes: Long = 1L << 30
 
-  /** Whether the log takes records of large transactions, whose files are in the store's folder */
+  /** Whether the log takes records of large transactions, whose writes are in files */
   def takesFiles: Boolean = false
 
   /**
-    * Makes builds that don't know records with files refuse the log from now on. Called before the
-    * first such record
+    * Whether [[truncateBefore]] moves the records to an archive, which [[readFrom]] reads too. A
+    * collection of checkpoints cuts it
     */
-  def allowFiles(): Unit = ()
+  def archives: Boolean = false
 
   /** The records with a version of at least `version`, in order */
   def readFrom(version: Long): Iterator[TxnRecord]

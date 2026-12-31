@@ -292,10 +292,12 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
 
   end cut
 
-  private def newColumn(name: String, ptype: PType): Column =
-    val c = Column(ColumnId(nextId), name, ptype)
+  private def newId(): ColumnId =
+    val id = ColumnId(nextId)
     nextId += 1
-    c
+    id
+
+  private def newColumn(name: String, ptype: PType): Column = Column(newId(), name, ptype)
 
   private def cutNode(p: RuntimePlan): (RuntimePlan, Dist) =
     p match
@@ -1295,10 +1297,14 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
     walk(plan)
     order
 
-  /** A read of a shared CTE as the CTE's body, which this reader computes again */
+  /**
+    * A read of a shared CTE as the CTE's body, which this reader computes again, with column ids of
+    * its own: a runtime filter of one reader's scan must not find the scan of another
+    */
   private def inlineCTE(r: CTERef): RuntimePlan =
+    val (body, _) = RenewColumnIds(r.cte.body, () => newId())
     // A reader reads the first columns of the body: the body may carry more (CTEJoinKeys)
-    Project(r.cte.body, r.columns.indices.map(i => BExpr.ref(r.cte.body.output(i))), r.columns)
+    Project(body, r.columns.indices.map(i => BExpr.ref(body.output(i))), r.columns)
 
   // How many times each shared CTE is read, in the plan and in the bodies of CTEs it reads
   private def countCTEReads(plan: RuntimePlan): Map[SharedCTE, Int] =

@@ -54,6 +54,14 @@ class FragmentCodecTest extends UniTest:
       Some(Const("small", PType.Str)),
       PType.Str
     ),
+    BetweenExpr(
+      n,
+      Const(2.0, PType.Float64),
+      Const(3L, PType.Int64),
+      PType.Float64,
+      PType.Int64,
+      negate = true
+    ),
     InList(s, Set("a_x", "c"), hasNullValue = false, negate = true),
     InList(s, Set("10", "c"), hasNullValue = true, negate = false, asciiBytes = true),
     LikeExpr(s, "a!_%", negate = false, escape = Some('!')),
@@ -208,6 +216,37 @@ class FragmentCodecTest extends UniTest:
     val p = RuntimePlan.Project(values, IndexedSeq(BExpr(m)), IndexedSeq(col(10, "m", PType.Int32)))
     // A materialized vector's signature is its identity, so only its values compare
     rowsOf(FragmentCodec.decode(FragmentCodec.encode(p))) shouldBe rowsOf(p)
+  }
+
+  test("should decode columns of every type, with binary values also inside lists") {
+    val blob  = Blob.wrap(Array[Byte](0, -1, 65))
+    val types = Seq[(PType, Any)](
+      PType.Bool                                -> true,
+      PType.Int32                               -> 1,
+      PType.Int64                               -> 2L,
+      PType.Float64                             -> 1.5,
+      PType.Str                                 -> "a",
+      PType.Date                                -> 3,
+      PType.Timestamp                           -> 4L,
+      PType.TimestampTz                         -> 5L,
+      PType.TimeT                               -> 6L,
+      PType.IntervalT                           -> Interval(1, 2, 3L),
+      PType.BinaryT                             -> blob,
+      PType.Null                                -> null,
+      PType.AnyT                                -> List(blob, null),
+      PType.Decimal(10, 2)                      -> java.math.BigDecimal("1.50"),
+      PType.ListT(PType.TimeT)                  -> List(6L, null),
+      PType.MapT(PType.Str, PType.BinaryT)      -> Map("k" -> blob),
+      PType.StructT(List("b" -> PType.BinaryT)) -> Map("b" -> blob)
+    )
+    val columns = types.indices.map(i => col(i, s"c${i}", types(i)._1))
+    val batch   = Batch(types.map((t, v) => Vec.fromValues(t, Seq(v, null))).toArray, 2)
+    FragmentCodec.decode(FragmentCodec.encode(RuntimePlan.Values(columns, batch))) shouldMatch {
+      case RuntimePlan.Values(cs, b) =>
+        cs.map(_.ptype) shouldBe columns.map(_.ptype)
+        b.columns.toSeq.map(_.get(0)) shouldBe batch.columns.toSeq.map(_.get(0))
+        b.columns.forall(_.isNull(1)) shouldBe true
+    }
   }
 
   test("should re-open a scanned source from its descriptor") {

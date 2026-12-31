@@ -94,6 +94,14 @@ object DateTimeFunctions:
   /** The full English month name (January, ...) */
   def monthName(micros: Long): String = monthNames(ValueOps.civilFromDays(dayOf(micros))._2 - 1)
 
+  /** The ISO-8601 week, 1 to 53, of the year that [[isoYear]] gives */
+  def isoWeek(day: Int): Long =
+    // Thursday of the same ISO week decides the year
+    val thursday  = day - isoDow(day) + 4
+    val (y, _, _) = ValueOps.civilFromDays(thursday)
+    val jan1      = ValueOps.daysFromCivil(y, 1, 1)
+    ((thursday - jan1) / 7 + 1).toLong
+
   /** The ISO-8601 week-numbering year: the year of the Thursday in the same ISO week */
   def isoYear(micros: Long): Long =
     val day = dayOf(micros)
@@ -178,6 +186,142 @@ object DateTimeFunctions:
   private def parseError(s: String, format: String) = StatusCode
     .INVALID_ARGUMENT
     .newException(s"Could not parse string \"${s}\" according to format specifier \"${format}\"")
+
+  /**
+    * A timestamp in the codes that DuckDB's `strftime` knows, failing for others. `zoned` says that
+    * it is an instant, whose zone %Z names
+    */
+  def strftime(micros: Long, format: String, zoned: Boolean): String =
+    val day         = dayOf(micros)
+    val rest        = Math.floorMod(micros, MicrosPerDay)
+    val (y, m, d)   = ValueOps.civilFromDays(day)
+    val yearDay     = day - ValueOps.daysFromCivil(y, 1, 1)
+    val seconds     = (rest / ValueOps.MicrosPerSecond).toInt
+    val fraction    = (rest        % ValueOps.MicrosPerSecond).toInt
+    val hour        = seconds / 3600
+    val minute      = seconds / 60 % 60
+    val second      = seconds      % 60
+    val monday      = isoDow(day)
+    def two(x: Int) = ValueOps.pad(x, 2)
+    // A year before 0 keeps its sign, without zeros
+    def year(x: Int) =
+      if x < 0 then
+        x.toString
+      else
+        ValueOps.pad(x, 4)
+    def date = s"${year(y)}-${two(m)}-${two(d)}"
+    def time = s"${two(hour)}:${two(minute)}:${two(second)}"
+
+    def unknown(code: String) = StatusCode
+      .INVALID_ARGUMENT
+      .newException(s"strftime: unknown format code ${code}")
+
+    // The value of a code that %- writes without leading zeros, or -1 for another code
+    def number(c: Char): Int =
+      c match
+        case 'y' =>
+          math.abs(y % 100)
+        case 'm' =>
+          m
+        case 'd' =>
+          d
+        case 'j' =>
+          yearDay + 1
+        case 'H' =>
+          hour
+        case 'I' =>
+          (hour + 11) % 12 + 1
+        case 'M' =>
+          minute
+        case 'S' =>
+          second
+        case _ =>
+          -1
+
+    def text(c: Char): String =
+      c match
+        case 'Y' =>
+          year(y)
+        case 'g' =>
+          ValueOps.pad(fraction / 1000, 3)
+        case 'f' =>
+          ValueOps.pad(fraction, 6)
+        case 'n' =>
+          ValueOps.pad(fraction * 1000, 9)
+        case 'p' =>
+          if hour < 12 then
+            "AM"
+          else
+            "PM"
+        case 'B' =>
+          monthName(micros)
+        case 'b' =>
+          monthName(micros).take(3)
+        case 'A' =>
+          dayName(micros)
+        case 'a' =>
+          dayName(micros).take(3)
+        case 'u' =>
+          monday.toString
+        case 'w' =>
+          (monday % 7).toString
+        case 'G' =>
+          year(isoYear(micros).toInt)
+        case 'V' =>
+          two(isoWeek(day).toInt)
+        case 'U' =>
+          two((yearDay + 7 - monday % 7) / 7)
+        case 'W' =>
+          two((yearDay + 8 - monday) / 7)
+        case 'x' =>
+          date
+        case 'X' | 'T' =>
+          time
+        case 'c' =>
+          s"${date} ${time}"
+        case 'z' =>
+          "+00"
+        case 'Z' =>
+          if zoned then
+            "UTC"
+          else
+            ""
+        case '%' =>
+          "%"
+        case other =>
+          throw unknown(s"%${other}")
+
+    val sb = StringBuilder()
+    var i  = 0
+    while i < format.length do
+      val c = format.charAt(i)
+      if c != '%' then
+        sb.append(c)
+        i += 1
+      else if i + 1 == format.length then
+        throw unknown("%")
+      else if format.charAt(i + 1) == '-' then
+        val code = format.slice(i, i + 3)
+        val n    = number(code.last)
+        if n < 0 then
+          throw unknown(code)
+        sb.append(n)
+        i += 3
+      else
+        val code = format.charAt(i + 1)
+        val n    = number(code)
+        if n < 0 then
+          sb.append(text(code))
+        else
+          if code == 'j' && n < 100 then
+            sb.append('0')
+          if n < 10 then
+            sb.append('0')
+          sb.append(n)
+        i += 2
+    sb.toString
+
+  end strftime
 
   /**
     * Parse `s` with strftime codes, as DuckDB's `strptime`: the whole string must match. Returns

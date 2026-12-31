@@ -118,7 +118,7 @@ The engine that runs the query, or the database you compile it for, picks the va
 
 Pattern strings stay engine-specific even when Wvlet maps the function name:
 
-- `format` of a date or a timestamp takes a strftime-style pattern (`'%Y-%m-%d %H:%M'`) on the Wvlet engine, DuckDB, BigQuery, Trino, and Hive, and a SQL format model on Snowflake (`'YYYY-MM-DD'`). On Trino and Hive, use only these codes: `%Y %y %m %d %H %I %M %S %f %j %p %B %b %A %a`. Others may give other text there. *Not released yet: newer than 2026.12.3 (for Trino and Hive; in 2026.12.3, write the pattern of that engine).*
+- `format` of a date or a timestamp takes a strftime-style pattern (`'%Y-%m-%d %H:%M'`) on the Wvlet engine, DuckDB, BigQuery, Trino, and Hive, and a SQL format model on Snowflake (`'YYYY-MM-DD'`). The Wvlet engine and DuckDB know the same codes and fail for others; `%g` is the milliseconds there, and `%n` the nanoseconds. On Trino and Hive, use only these codes: `%Y %y %m %d %H %I %M %S %f %j %p %B %b %A %a`. Others may give other text there. *Not released yet: newer than 2026.12.3 (for Trino and Hive; in 2026.12.3, write the pattern of that engine).*
 - Snowflake's JSON paths omit the leading `$.`.
 - `a.div(b)` divides two integers and drops the remainder, on every engine. *Not released yet: newer than 2026.12.3.*
 

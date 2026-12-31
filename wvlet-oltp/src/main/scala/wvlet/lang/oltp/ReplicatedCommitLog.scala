@@ -170,6 +170,11 @@ class ReplicatedCommitLog private (
   // A node may have taken them, and the next writer recovers from it
   override def mayKeepFailedAppends: Boolean = true
 
+  // The store uploads the files, so that the next writer finds them
+  override def takesFiles: Boolean = true
+
+  override def archives: Boolean = true
+
   // A node takes it in one request, and has to answer in time over a slow network, too
   override def maxTransactionBytes: Long = 256L << 20
 

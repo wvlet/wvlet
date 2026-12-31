@@ -102,8 +102,7 @@ class CheckpointGcConformanceTest extends UniTest:
           val (keep, bound) = pair("collect")
           val floor         = CheckpointCollector.floor(
             CheckpointCollector.newestKept(checkpoints.versions, keep.toInt),
-            bound,
-            None
+            bound
           )
           // The model lets a replica lease below an earlier floor, which `renew` refuses, so each
           // collection gets a table of its own

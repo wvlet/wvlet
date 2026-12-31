@@ -139,22 +139,17 @@ class HistoryMarksTest extends UniTest:
     val store = OltpStore.inMemory()
     try
       put(store, "a")
-      val key     = HistoryMarks.write(1, 1).key
-      val replica = store.newReplica()
-      try
-        // The simulator and applications may use other keys that start with 0x00
-        val tx = store.begin()
-        tx.put(Bytes(Array[Byte](0, 1)), Bytes("x"))
-        tx.commit() shouldBe 2L
-        replica.waitFor(2, 10000) shouldBe true
-        Seq[TransactionSource](store, replica).foreach { s =>
-          s.get(key, 2) shouldBe None
-          s.scan(KeyRange(Bytes.empty, None), 2).size shouldBe 2
-          s.scan(HistoryMarks.keys, 2).size shouldBe 0
-          s.scan(KeyRange(Bytes("a"), None), 2).size shouldBe 1
-        }
-      finally
-        replica.close()
+      val key = HistoryMarks.write(1, 1).key
+      // The simulator and applications may use other keys that start with 0x00
+      val other = store.begin()
+      other.put(Bytes(Array[Byte](0, 1)), Bytes("x"))
+      other.commit() shouldBe 2L
+      Seq[TransactionSource](store, TailReplica.of(store)).foreach { s =>
+        s.get(key, 2) shouldBe None
+        s.scan(KeyRange(Bytes.empty, None), 2).size shouldBe 2
+        s.scan(HistoryMarks.keys, 2).size shouldBe 0
+        s.scan(KeyRange(Bytes("a"), None), 2).size shouldBe 1
+      }
       store.changes(0, 1) shouldBe
         Seq(TxnRecord(1, IndexedSeq(Write(Bytes("a"), Some(Bytes("a"))))))
       val tx = store.begin()
