@@ -14,7 +14,7 @@ from order_lines as l
 left join cancelled as c on c.order_id = l.order_id
 left join returned as r on r.order_id = l.order_id and r.line_no = l.line_no
 where l.arrival_sec <= run_cutoff
-select l.order_id, l.line_no, l.product_id,
+select l.order_id, l.line_no, l.product_id, l.quantity, l.unit_price,
   if c.order_id is not null then 'cancelled'
   else if r.order_id is not null then 'returned'
   else 'kept' as status

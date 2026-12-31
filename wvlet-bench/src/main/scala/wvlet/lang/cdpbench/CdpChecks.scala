@@ -146,11 +146,6 @@ object CdpChecks:
     val cols = outputColumns.toMap.apply(table).mkString(", ")
     text(a.rows(s"from cdp.main.${table}\nselect ${cols}\norder by ${cols}"))
 
-  def events(a: CdpBenchArm): Seq[Seq[String]] = text(a.rows("""from cdp.main.events
-        |select event_id, customer_id, event_type, campaign_id, event_sec, arrival_sec, sealed_epoch,
-        |  is_late
-        |order by event_id""".stripMargin))
-
   def identityMap(a: CdpBenchArm): Seq[Seq[String]] = text(a.rows("""from cdp.main.identity_map
         |select key_type, key_value, node, component_id
         |order by node""".stripMargin))
@@ -211,7 +206,7 @@ object CdpChecks:
   def outputs(a: CdpBenchArm, e: CdpEpoch): Seq[(String, Any)] =
     // In pipeline order, so the first table that differs is the closest to the cause
     Seq(
-      "events"                 -> events(a),
+      "events"                 -> compared(a, "events"),
       "identity_map"           -> identityMap(a),
       "id_lookup"              -> idLookup(a),
       "unify_source_key_stats" -> sourceKeyStats(a),

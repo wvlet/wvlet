@@ -4,6 +4,7 @@ select
   event_id.to_string as event_id,
   anonymous_id.to_string as anonymous_id,
   customer_id.to_string as customer_id,
+  session_id.to_string as session_id,
   source.to_string as source,
   event_type.to_string as event_type,
   product_id.to_string as product_id,

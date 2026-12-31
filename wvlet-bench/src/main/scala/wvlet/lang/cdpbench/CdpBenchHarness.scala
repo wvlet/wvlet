@@ -921,7 +921,7 @@ class CdpBenchArm(
   private var prepCommitSec: Double = 0
   // (arrival, event) times of the events the last prep accepted
   private var acceptedTimes: Seq[(Long, Long)] = Nil
-  // Arrivals and attribute updates the last offer landed
+  // Rows of every kind that the last offer landed
   private var lastSealed: Long = 0
   // The data files of each output table after the last step, and the versions seen
   private val tableStates   = collection.mutable.Map.empty[String, CdpTableState]

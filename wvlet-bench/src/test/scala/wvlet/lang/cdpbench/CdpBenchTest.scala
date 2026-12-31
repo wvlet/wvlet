@@ -841,8 +841,9 @@ class CdpBenchTest extends UniTest:
       if e.epoch == 5 then
         keys shouldBe Seq.empty
         profiles(ref).map(_.head) shouldNotContain "c:c005"
-        events(ref).map(_.head).filter(Set("e005", "e108", "e109", "e112", "e113")) shouldBe
-          Seq.empty
+        compared(ref, "events")
+          .map(_.head)
+          .filter(Set("e005", "e108", "e109", "e112", "e113")) shouldBe Seq.empty
         cartWindow(ref).map(_(1)) shouldNotContain "c005"
         journeyState(ref).map(_.head) shouldNotContain "c005"
         recoveryState(ref).map(_.head) shouldNotContain "c005"

@@ -119,6 +119,8 @@ object CdpGraphBench:
   ): Unit =
     if runs < 1 then
       throw StatusCode.INVALID_ARGUMENT.newException(s"--runs must be at least 1: ${runs}")
+    if people.isEmpty then
+      throw StatusCode.INVALID_ARGUMENT.newException("--people needs a number of people")
     val absRoot = root.toAbsolutePath
     val file    = absRoot
       .resolve("cdp-graph-bench")

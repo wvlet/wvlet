@@ -183,7 +183,26 @@ class CdpSweepResumeTest extends UniTest:
           Files.createDirectories(db.resolve("log"))
           Files.writeString(db.resolve("log").resolve("99999999999999999999"), "not a batch")
         }
+        // And the states of a check that isn't recorded as finished
+        val dir      = Paths.get("target", "cdp-bench", runId)
+        val progress = CdpCellStore(dir, CdpCellIdentity.of(run, strategies)).progress
+        for
+          s     <- strategies.filter(_.lazyStats)
+          epoch <- progress.lastEpoch(s.name)
+          if !progress.checked(epoch)
+        do
+          Files.writeString(
+            dir
+              .resolve("checkpoint")
+              .resolve(s.name)
+              .resolve(epoch.toString)
+              .resolve(CdpCellStore.CheckedState),
+            "not a state"
+          )
+    end while
     (cell.get, chunks)
+
+  end runInChunks
 
   private def checkSameCell(run: CdpRun, strategies: Seq[CdpStrategy]): Unit =
     val id     = s"resume-${System.nanoTime()}"

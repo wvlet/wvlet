@@ -114,7 +114,7 @@ object CdpSweepCellRun:
               a  <- arms
               if a.strategy.lazyStats
             do
-              st.saveState(a, unit.epoch)
+              st.saveCheckedState(a, unit.epoch)
           progress = progress.add(unit, (System.nanoTime() - t0) / 1e9)
           store.foreach(_.saveProgress(progress))
           budget.finishedUnit()
