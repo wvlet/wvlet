@@ -156,4 +156,19 @@ class EngineSqlBinderTest extends UniTest:
     )
   }
 
+  test("LIMIT and OFFSET apply in the order of the query, also with the largest limit") {
+    val five = "(values (3), (1), (2), (5), (4)) t(x)"
+    sameRows(s"(select x from ${five} order by x limit 3) offset 2", "(3)")
+    sameRows(s"select x from (select x from ${five} order by x limit 3) offset 2", "(3)")
+    sameRows(s"select x from ${five} order by x limit 3 offset 2", "(3) (4) (5)")
+    sameRows(
+      s"select x from ${five} order by x limit 9223372036854775807 offset 1",
+      "(2) (3) (4) (5)"
+    )
+    sameRows(
+      s"select count(*) as n from (select x from ${five} limit 9223372036854775807 offset 1)",
+      "(4)"
+    )
+  }
+
 end EngineSqlBinderTest
