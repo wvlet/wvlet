@@ -100,7 +100,7 @@ class WvletCatalogCompactTest extends UniTest:
     out shouldContain "iceberg_scan("
     runCli("catalog", "export-iceberg", db, "orders", "--at", "1") shouldContain
       "Exported orders at version 1"
-    runCli("run", s"from '${db}/iceberg/orders'") shouldContain "1"
+    runCli("run", "--format", "csv", s"from '${db}/iceberg/orders'").trim shouldBe "id\n1"
   }
 
   test("should open an s3:// database with --profile, and refuse it for a local folder") {
