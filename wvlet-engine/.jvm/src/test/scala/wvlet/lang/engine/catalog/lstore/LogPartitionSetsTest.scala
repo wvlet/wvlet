@@ -18,8 +18,14 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.vector.*
+import wvlet.lang.lstore.LocalLogStorage
+import wvlet.lang.lstore.LogValue.LongValue
 import wvlet.uni.cloud.parquet.ParquetFilter
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
+
+import java.util.concurrent.ConcurrentLinkedQueue
+import scala.jdk.CollectionConverters.*
 
 /**
   * Writes whose inline rows would exceed `maxInlineFileBytes` list their data files in a partition
@@ -108,8 +114,25 @@ class LogPartitionSetsTest extends UniTest:
     ids(follower.table("t")) shouldBe Seq(1L, 2L, 5L, 6L, 10L, 11L)
   }
 
+  // Keeps the partition sets that were read
+  private class CountingStorage(root: String) extends LocalLogStorage(IOPath.parse(root)):
+    val sets = ConcurrentLinkedQueue[String]()
+
+    override def read(path: String): Option[Array[Byte]] =
+      if path.startsWith("partition_sets/") then
+        sets.add(path)
+      super.read(path)
+
   test("prune partition sets by their statistics before reading them") {
-    val w = threeFiles(warehouse())
+    val root    = threeFiles(warehouse()).root
+    val storage = CountingStorage(root)
+    val c       = LogCatalog.open(storage)
+    val id      = c.latest.tableId("t").get
+    storage.sets.clear()
+    // Listed by a filter, only the sets that may match are read
+    c.latest.files(id, Seq(ColumnRange(0, LongValue(6), LongValue(Long.MaxValue)))).size shouldBe 2
+    storage.sets.asScala.toSet.size shouldBe 2
+    val w = new LogWarehouse(root, c, maxInlineFileBytes = 0)
     val t = w.table("t").asInstanceOf[LogTable]
     val p = t.pruned(ParquetFilter.col("id") >= 6L).asInstanceOf[LogTable]
     p.logFiles.size shouldBe 2

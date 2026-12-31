@@ -66,7 +66,7 @@ class FakeIcebergRest extends AutoCloseable:
   @volatile
   var expiresAt = Option.empty[Long]
 
-  /** The S3 endpoint sent with vended credentials */
+  /** The S3 endpoint sent with vended credentials, none when empty */
   @volatile
   var endpoint = s3.url
 
@@ -409,10 +409,15 @@ class FakeIcebergRest extends AutoCloseable:
   private def credential: Option[String] =
     Option.when(vend) {
       val expires = expiresAt.map(e => s""", "s3.session-token-expires-at-ms": "${e}"""").mkString
+      val sentEndpoint =
+        if endpoint.isEmpty then
+          ""
+        else
+          s""""s3.endpoint": ${q(endpoint)},"""
       s"""{"prefix": "s3://bucket/", "config": {"s3.access-key-id": "VENDED${keys
           .incrementAndGet()}",
        |"s3.secret-access-key": "vended-secret", "s3.session-token": "vended-session",
-       |"s3.region": ${q(region)}, "s3.endpoint": ${q(endpoint)},
+       |"s3.region": ${q(region)}, ${sentEndpoint}
        |"s3.path-style-access": "true"${expires}}}""".stripMargin
     }
 

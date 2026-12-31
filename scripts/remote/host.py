@@ -173,8 +173,8 @@ def finish(steps, limit):
 
 
 def reports(source, since):
-    """The number of tests in the JUnit reports written since then, of skipped ones, and the failures"""
-    tests, skipped, failures = 0, 0, []
+    """The number of tests in the JUnit reports written since then, of skipped ones, the failures, and the classes"""
+    tests, skipped, failures, classes = 0, 0, [], set()
     for folder, _, files in os.walk(source):
         if not folder.endswith("test-reports"):
             continue
@@ -187,11 +187,24 @@ def reports(source, since):
                 failures.append(f"unreadable report {file.name}")
                 continue
             for case in root.iter("testcase"):
+                classes.add(root.get("name"))
                 tests += 1
                 skipped += case.find("skipped") is not None
                 if case.find("failure") is not None or case.find("error") is not None:
                     failures.append(f"{case.get('classname')}: {case.get('name')}")
-    return tests, skipped, sorted(failures)
+    return tests, skipped, sorted(failures), classes
+
+
+def unmatched(commands, classes):
+    """The patterns of testOnly commands that no class with a test matches: sbt succeeds without running any"""
+    missing = []
+    for command in ";".join(commands).split(";"):
+        test_only = re.match(r"(?:.*[\s/])?testOnly(?:\s+(.*))?$", re.split(r"\s--(?:\s|$)", command)[0].strip(), re.DOTALL)
+        if test_only:
+            patterns = [p for p in (test_only[1] or "").split() if not p.startswith("-")] or ["*"]
+            missing += [p for p in patterns
+                        if not any(re.fullmatch(".*".join(map(re.escape, p.split("*"))), c) for c in classes)]
+    return missing
 
 
 def show_errors(step):
@@ -299,17 +312,18 @@ def main(args):
 
     ok, tests, skipped = True, 0, 0
     for step, succeeded in finish(steps, TEST_LIMIT + (0 if full else COMPILE_LIMIT)).items():
-        count, skips, failures = reports(folders[step], since)
+        count, skips, failures, classes = reports(folders[step], since)
+        # A plain test runs nothing when all its classes are cached, which is fine
+        missing = [] if full else unmatched(args, classes)
         tests, skipped = tests + count, skipped + skips
         for failure in failures:
             say("FAILED", failure)
         if not succeeded:
             say(f"{step}'s errors, from {logs / step}.log:")
             show_errors(step)
-        elif failures or count == 0 and (full or "testOnly" in " ".join(args)):
-            # A testOnly pattern that matches nothing succeeds in sbt. So does a plain test whose
-            # classes are all cached, which is fine
-            say(f"{step}: " + ("failures in the reports" if failures else "no test ran"))
+        elif failures or missing or full and count == 0:
+            say(f"{step}: " + ("failures in the reports" if failures else
+                               " ".join(["no test ran", *(["for", *missing] if missing else [])])))
             succeeded = False
         ok &= succeeded
     if not full and home.exists():
@@ -321,18 +335,19 @@ def main(args):
     return 0 if ok else 1
 
 
-commit, ref = sys.argv[1:3]
-image = "wvlet-test:" + hashlib.sha256((BIN / "Dockerfile").read_bytes()).hexdigest()[:12]
-for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-    signal.signal(s, lambda *_: leave(130))
-code = 1
-try:
-    code = main(sys.argv[3:])
-except subprocess.CalledProcessError as e:
-    say("ERROR", " ".join(map(str, e.cmd)), e.stderr[-1500:])
-except BrokenPipeError:
-    code = 130  # the ssh client is gone
-except Exception:
-    say("ERROR", traceback.format_exc())
-finally:
-    leave(code)
+if __name__ == "__main__":
+    commit, ref = sys.argv[1:3]
+    image = "wvlet-test:" + hashlib.sha256((BIN / "Dockerfile").read_bytes()).hexdigest()[:12]
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, lambda *_: leave(130))
+    code = 1
+    try:
+        code = main(sys.argv[3:])
+    except subprocess.CalledProcessError as e:
+        say("ERROR", " ".join(map(str, e.cmd)), e.stderr[-1500:])
+    except BrokenPipeError:
+        code = 130  # the ssh client is gone
+    except Exception:
+        say("ERROR", traceback.format_exc())
+    finally:
+        leave(code)

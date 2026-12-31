@@ -70,7 +70,7 @@ agg _.count as repairs
 |-----|--------|
 | Cmd/Ctrl + Enter | Run the statement at the cursor |
 | Shift + Enter | Describe the columns of the query at the cursor |
-| Ctrl + Enter | Run the innermost subquery at the cursor |
+| Ctrl + Enter (macOS only) | Run the innermost subquery at the cursor |
 | Ctrl + Space | Suggest keywords and columns |
 
 ## Limitations

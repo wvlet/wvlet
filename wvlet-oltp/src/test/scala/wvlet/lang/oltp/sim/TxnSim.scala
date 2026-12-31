@@ -436,10 +436,10 @@ class TxnSim(loop: SimLoop, net: SimNet, tier: LogTierSim):
 
   end finalCheck
 
-  def summary: String =
-    val committed = txns.count(_.outcome.isInstanceOf[Outcome.Committed])
-    val rejected  = txns.count(_.outcome == Outcome.Rejected)
-    s"txns ${txns.size}, committed ${committed}, rejected ${rejected}"
+  def committed: Long = txns.count(_.outcome.isInstanceOf[Outcome.Committed])
+  def rejected: Long  = txns.count(_.outcome == Outcome.Rejected)
+
+  def summary: String = s"txns ${txns.size}, committed ${committed}, rejected ${rejected}"
 
 end TxnSim
 

@@ -33,7 +33,7 @@ jobs:
     steps:
       # Only for the push of main: one with GITHUB_TOKEN would start no website deploy, native
       # build, or other workflow of main. Not for the pull request: opened by the app, it would run
-      # full CI again, and auto-merge.yml would squash it
+      # full CI again
       - name: Generate token
         if: ${{ !inputs.dry_run }}
         uses: actions/create-github-app-token@v3

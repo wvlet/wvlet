@@ -79,15 +79,17 @@ If a write to the folder fails, for example because the disk is full, the commit
 
 You can add tables and add or remove indexes at any time. When Wvlet next opens the folder, it builds a new index from the rows that the table already has, so the first start takes longer for a large table.
 
-Only these column changes are safe for a table that has rows:
+A table that has rows takes only these column changes:
 
 - Rename a column, to a name that no column of the table had before the change
 - Remove the last column
 - Change an `int` column to `bigint`
 
 :::warning Other column changes need a new table
-Wvlet stores a row's values in the order of the columns, without their names. If you add a column, remove one that isn't the last, reorder columns, change another type, or change the primary key, Wvlet can't read the old rows, or reads wrong values from them without an error. Add a table with the new columns under another name instead, and copy the rows with `append to`.
+If you add a column, remove one that isn't the last, reorder columns, change another type, or change the primary key, the store doesn't open, and the error names the column. The rows stay as they are: take the change back, or add a table with the new columns under another name and copy the rows with `append to`.
 :::
+
+Versions up to 2026.12.3 don't check the columns, and may read wrong values from the old rows without an error. A newer version keeps the columns of each table in the file `schema` in the `path` folder. It writes the file when it first opens a folder, from the schema file that you have then, so upgrade before you change columns, not in the same step. If the old rows don't fit the columns, Wvlet logs a warning and leaves the table out of the file until they do. If you did both and the file has the wrong columns, correct the schema file, delete `schema` from the `path` folder, and start Wvlet again. Never delete it for another reason.
 
 Versions up to 2026.12.3 didn't build a new index from old rows, so queries by such an index can miss rows. To build an index again, take its `create index` statement out, start Wvlet and run a query on the table, and then put the statement back.
 

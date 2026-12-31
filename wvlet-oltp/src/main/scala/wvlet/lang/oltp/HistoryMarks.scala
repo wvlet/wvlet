@@ -39,8 +39,6 @@ private[oltp] class HistoryMarks private (starts: TreeMap[Long, Long]):
     .flatMap((start, _) => starts.minAfter(start + 1))
     .map(_._1 - 1)
 
-  def isEmpty: Boolean = starts.isEmpty
-
   /** The newest mark and the version it starts at */
   def newest: Option[(Long, Long)] = starts.lastOption
 
@@ -110,8 +108,6 @@ end HistoryMarks
 /** Marks the first commit of an open store. One thread, the one that orders commits, uses it */
 private[oltp] class HistoryMarker(draw: () => Long):
   private var marked = false
-
-  def isMarked: Boolean = marked
 
   /** The writes of the commit at `version`, with the row of a new mark in the first one */
   def apply(version: Long, writes: IndexedSeq[Write])(

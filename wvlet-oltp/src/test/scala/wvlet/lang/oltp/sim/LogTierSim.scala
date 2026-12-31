@@ -664,12 +664,15 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
       s"A new disk is not a member at the end: ${w.writer.members}"
     )
 
+  def epochs: Long      = writers.size
+  def ackedLength: Long = acks.map(_._2.size.toLong).maxOption.getOrElse(0L)
+
+  /** The crashes injected in file calls */
+  def crashes: Long = nodes.map(_.fs.injectedCrashes.toLong).sum
+
   /** The number of acknowledged prefixes, crashes, and epochs, for the run summary */
   def summary: String =
-    val crashes = nodes.map(_.fs.injectedCrashes).sum
-    s"epochs ${writers.size}, acks ${acks.size}, acked length ${acks
-        .map(_._2.size)
-        .maxOption
-        .getOrElse(0)}, crashes in calls ${crashes}, disks lost ${wipes}, admitted ${admissions}"
+    s"epochs ${epochs}, acks ${acks
+        .size}, acked length ${ackedLength}, crashes in calls ${crashes}, disks lost ${wipes}, admitted ${admissions}"
 
 end LogTierSim

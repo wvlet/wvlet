@@ -30,6 +30,7 @@ jobs:
       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
       (github.event_name == 'workflow_dispatch' && inputs.package == 'typescript-sdk')
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
@@ -108,6 +109,7 @@ jobs:
       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
       (github.event_name == 'workflow_dispatch' && inputs.package == 'cli-node')
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
@@ -152,6 +154,18 @@ jobs:
         run: |
           pnpm version ${{ inputs.version }} --no-git-tag-version
 
+      # sbt takes the version from the tag only while no tracked file is changed, so the bundle
+      # must be linked before `pnpm version`
+      - name: Check that the bundle has the tag's version
+        if: github.event_name == 'push'
+        working-directory: sdks/cli-node
+        run: |
+          version=$(node bin/wvlet.js version)
+          if [ "$version" != "wvlet ${GITHUB_REF_NAME#v}" ]; then
+            echo "::error::The bundle says '$version', not ${GITHUB_REF_NAME#v}"
+            exit 1
+          fi
+
       - name: Upgrade npm CLI for trusted publishing
         run: npm install -g npm@latest
 
@@ -165,6 +179,7 @@ jobs:
       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
       (github.event_name == 'workflow_dispatch' && inputs.package == 'prismjs-wvlet')
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
@@ -218,6 +233,7 @@ jobs:
       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
       (github.event_name == 'workflow_dispatch' && inputs.package == 'highlightjs-wvlet')
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write

@@ -13,6 +13,7 @@
  */
 package wvlet.lang.oltp
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
@@ -73,6 +74,39 @@ class RunFileTest extends UniTest:
     run.files.foreach(_.close())
   }
 
+  // Computed from the documented layout by a separate program. Stores and replicas read runs of
+  // this layout, so it must never change
+  private val goldenRun =
+    "0000000161000000000000000300000002613300000001610000000000000001000000026131000000016200" +
+      "00000000000002ffffffff000000016300000000000000040000000000000001ff0000000000000005000000" +
+      "017a0000000106f930cc41b04810000000016100000000000000000000001000000000000000000000002606" +
+      "507b3000000001620000000000000000000000100000000000000026000000228553ce7400000001ff000000" +
+      "000000000000000010000000000000004800000012186ec42400000000000000050000000000000005000000" +
+      "01ff0000000161000000000000000000000010000000000000005a0000006fd830680a00000000000000c900" +
+      "000036d2211064000000000000000557564f32"
+
+  test("should write and read the same bytes as earlier builds") {
+    val es = Seq(
+      Versioned(Bytes("a"), 3, Some(Bytes("a3"))),
+      Versioned(Bytes("a"), 1, Some(Bytes("a1"))),
+      Versioned(Bytes("b"), 2, None),
+      Versioned(Bytes("c"), 4, Some(Bytes.empty)),
+      Versioned(Bytes(Array[Byte](-1)), 5, Some(Bytes("z")))
+    )
+    // Three data blocks
+    val bytes = BlockRun.encode(es.iterator, 5, blockBytes = 40).bytes
+    bytes.map(b => f"${b & 0xff}%02x").mkString shouldBe goldenRun
+    val path = OltpTestDirs.newDir("golden") / "golden.run"
+    FileSystem.writeBytes(path, goldenRun.grouped(2).map(Integer.parseInt(_, 16).toByte).toArray)
+    val f = RunFile.open(path, BlockCache())
+    try
+      (f.size, f.maxVersion) shouldBe (5L, 5L)
+      f.entries.toSeq shouldBe es
+      es.foreach(e => f.get(e.key, e.version) shouldBe Some(e))
+    finally
+      f.close()
+  }
+
   test("should answer most reads of missing keys from the filter") {
     val cache = BlockCache()
     val es    = (0 until 5000).map(i => Versioned(k(i * 2), 1, Some(Bytes("x" * 100))))
@@ -131,7 +165,7 @@ class RunFileTest extends UniTest:
         val f = RunFile.open(path, BlockCache())
         try f.entries.foreach(_ => ())
         finally f.close()
-      }
+      }.statusCode shouldBe StatusCode.CORRUPTED_DATA_FILE
   }
 
   test("should leave no file when writing a run fails") {

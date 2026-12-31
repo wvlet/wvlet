@@ -119,4 +119,23 @@ class QueryResultFormatTest extends UniTest:
     QueryResultFormat.wcWidth(centered1) shouldBe 10
   }
 
+  test("print rows with wide characters whole, unless a width is given") {
+    val city = NamedType(Name.termName("city"), DataType.StringType)
+    val rows = TableRows.ofPositional(
+      DataType.SchemaType(None, Name.NoTypeName, List(city)),
+      Seq("東京都", "서울", "Paris").map(IndexedSeq(_)),
+      3
+    )
+    val box = rows.toPrettyBox()
+    box shouldContain "│ 東京都 │"
+    box shouldContain "│ 서울   │"
+    box shouldNotContain "…"
+    box.linesIterator.map(QueryResultFormat.wcWidth).toSet shouldBe Set(10)
+    QueryResultFormat.widthOf("東京都\nabc") shouldBe 6
+
+    val cut = rows.toPrettyBox(maxWidth = Some(8))
+    cut shouldContain "│ 東京…"
+    QueryResultFormat.widthOf(cut) shouldBe 8
+  }
+
 end QueryResultFormatTest

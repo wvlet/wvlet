@@ -19,6 +19,17 @@ import wvlet.uni.io.FileSystem
 import wvlet.uni.io.WriteMode
 import wvlet.uni.test.UniTest
 
+/** The storage contract over local folders */
+class LocalLogStorageContractTest extends MemoryLogStorageTest:
+  private var dirs = List.empty[String]
+
+  override protected def newStorage(): LogStorage =
+    val dir = FileSystem.createTempDirectory("lstore-test").path
+    dirs = dir :: dirs
+    LocalLogStorage(dir)
+
+  override protected def afterAll: Unit = dirs.foreach(FileSystem.deleteRecursively(_))
+
 /** [[LocalLogStorage]] on every platform with a file system: the JVM, Node.js, and Native */
 class LocalLogStorageTest extends UniTest:
   import LocalLogStorageTest.*
@@ -94,12 +105,22 @@ class LocalLogStorageTest extends UniTest:
     }
   }
 
-  test("should delete a path, and ignore a missing one") {
+  test("should delete several paths, and ignore missing ones") {
     withStorage { (_, s) =>
-      s.put("staging/tx", Array[Byte](1))
-      s.delete("staging/tx")
-      s.read("staging/tx") shouldBe None
-      s.delete("staging/tx")
+      Seq("data/a", "data/b", "data/c", "roots/1").foreach(s.put(_, Array[Byte](1)))
+      s.deleteAll(Seq("data/a", "data/none", "data/c", "roots/1"))
+      s.list("") shouldBe Seq("data/b")
+    }
+  }
+
+  test("should tell the size of a file and when it was written") {
+    withStorage { (_, s) =>
+      s.put("data/a", Array[Byte](1, 2, 3))
+      val info = s.info("data/a").get
+      info.size shouldBe 3L
+      (info.modifiedMillis > 0) shouldBe true
+      s.info("data/none") shouldBe None
+      s.info("data") shouldBe None
     }
   }
 

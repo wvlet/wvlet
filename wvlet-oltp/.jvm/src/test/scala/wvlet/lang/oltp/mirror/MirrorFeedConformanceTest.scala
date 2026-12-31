@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit
   * attempt, the log is truncated through the trace's `lo` and the archive keeps only versions
   * `archive[0]`+1..`archive[1]`. The store's change feed must give the model's result (`ok`,
   * `expired`, or `gap`), and each cut must land or be rejected as the model decides, leaving its
-  * rows and cursor. The subscriber's cuts are copy-on-write; the model's file layout isn't
+  * rows and cursor. The subscriber's cuts are merge-on-read; the model's file layout isn't
   * compared.
   */
 class MirrorFeedConformanceTest extends UniTest:
@@ -76,21 +76,7 @@ class MirrorFeedConformanceTest extends UniTest:
     val w    = newWarehouse("feed")
     val sub  = MirrorSubscriber(s.store, w, config)
     try
-      arr(c("log")).foreach { ws =>
-        commit(
-          s.store,
-          arr(ws)
-            .map(arr)
-            .map {
-              case List(k, _: JSONNull) =>
-                num(k) -> None
-              case List(k, v) =>
-                num(k) -> Some(num(v))
-              case other =>
-                fail(s"Unexpected write: ${other}")
-            }
-        )
-      }
+      arr(c("log")).foreach(ws => commit(s.store, writesOf(ws)))
       sub.reseed(0) shouldBe true
       arr(c("attempts"))
         .map(obj)

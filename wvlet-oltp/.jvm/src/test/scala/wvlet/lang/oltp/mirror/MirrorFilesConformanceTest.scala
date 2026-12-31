@@ -64,15 +64,7 @@ class MirrorFilesConformanceTest extends UniTest:
 
   private def tableRows(w: LogWarehouse): Seq[(Long, Long)] =
     w.refresh()
-    w.table("t")
-      .scan(ScanSpec())
-      .flatMap(b =>
-        (0 until b.size).map(i =>
-          b.column(0).get(i).asInstanceOf[Long] -> b.column(1).get(i).asInstanceOf[Long]
-        )
-      )
-      .toSeq
-      .sorted
+    longs(w.table("t").scan(ScanSpec())).sorted
 
   private def deleteKeys(w: LogWarehouse, path: String): Seq[Long] =
     ParquetSource("d", s"${w.root.stripSuffix("/")}/${path}")
@@ -95,21 +87,7 @@ class MirrorFilesConformanceTest extends UniTest:
       val mor   = MirrorSubscriber(store, w, single)
       val cow   = MirrorSubscriber(store, w, single.withCopyOnWrite())
       try
-        arr(c("log")).foreach { ws =>
-          put(
-            store,
-            arr(ws)
-              .map(arr)
-              .map {
-                case List(k, _: JSONNull) =>
-                  num(k) -> None
-                case List(k, v) =>
-                  num(k) -> Some(num(v))
-                case other =>
-                  fail(s"Unexpected write: ${other}")
-              }
-          )
-        }
+        arr(c("log")).foreach(ws => put(store, writesOf(ws)))
         mor.reseed(0) shouldBe true
         val tableId = w.catalog.latest.tableNamed("t").get._1
         // The model's seq of each L-Store commit that made one, and the version after each attempt

@@ -16,6 +16,7 @@ package wvlet.lang.runner
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.ValSymbolInfo
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.pipeline.IncrementalSources
 import wvlet.lang.model.DataType
@@ -43,11 +44,31 @@ object ValEvaluator extends LogSupport:
     expr =>
       val parts = Changing.partsOf(expr)
       if parts.isEmpty || !isRead(v) then
-        expr
+        (expr, Nil)
       else
-        val values = evaluate(v, parts, query).iterator
-        Changing.replaceParts(expr)(_ => values.next())
+        withValues(expr, evaluate(v, parts, query))
   )
+
+  /**
+    * Binds a val of a unit that was compiled again for another dialect, with the values that
+    * [[bind]] computed for `bound`. The other parts are written in the new dialect
+    */
+  def rebind(v: ValDef, bound: ValSymbolInfo)(using ctx: Context): Unit = GenSQL.bindVal(
+    v,
+    expr =>
+      if Changing.partsOf(expr).size == bound.evaluatedParts.size then
+        withValues(expr, bound.evaluatedParts)
+      else
+        // The body of a function for this dialect has more or fewer of them
+        (bound.expr, bound.evaluatedParts)
+  )
+
+  private def withValues(
+      expr: Expression,
+      values: List[Option[Expression]]
+  ): (Expression, List[Option[Expression]]) =
+    val next = values.iterator
+    (Changing.replaceParts(expr)(part => next.next().getOrElse(part)), values)
 
   /**
     * Whether another part of the file has the name of the val, so that an unused val costs nothing
@@ -65,7 +86,7 @@ object ValEvaluator extends LogSupport:
 
   private def evaluate(v: ValDef, parts: List[Expression], query: Relation => QueryResult)(using
       ctx: Context
-  ): List[Expression] =
+  ): List[Option[Expression]] =
     val columns =
       try
         valuesOf(v, parts, query)
@@ -102,12 +123,12 @@ object ValEvaluator extends LogSupport:
               arrayValues.next()
             case _ =>
               value
-        literalOf(exact, dataType, part).getOrElse {
+        val literal = literalOf(exact, dataType, part)
+        if literal.isEmpty then
           warn(
             s"val ${v.name.name} is evaluated on each use: can't keep a value of type ${dataType}"
           )
-          part
-        }
+        literal
       }
 
   end evaluate

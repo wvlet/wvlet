@@ -15,6 +15,7 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.lstore.LogValue.*
+import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.test.UniTest
 
 class PartitionSetsTest extends UniTest:
@@ -64,6 +65,12 @@ class PartitionSetsTest extends UniTest:
     all.size shouldBe 200
     val predicate = Seq(ColumnRange(0, LongValue(1500), LongValue(1519)))
     PartitionSets.decode(bytes, 1, predicate).map(_._1) shouldBe Seq(150, 151)
+    // The same without the pages of the first row group, which only a read of it notices
+    val groups  = Parquet.open(bytes).rowGroups
+    val damaged = bytes.clone()
+    (4 until groups(1).columns.map(_.startOffset).min.toInt).foreach(damaged(_) = 0)
+    intercept[Exception](PartitionSets.decode(damaged, 1))
+    PartitionSets.decode(damaged, 1, predicate).map(_._1) shouldBe Seq(150, 151)
   }
 
   test("should check the footer and checksum against the pointer") {

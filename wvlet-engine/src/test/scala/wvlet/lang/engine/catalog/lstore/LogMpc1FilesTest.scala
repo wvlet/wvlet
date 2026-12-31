@@ -364,7 +364,7 @@ class LogMpc1FilesTest extends UniTest:
     w.cloneTable("copy", "t", None)
     w.refresh()
     w.catalog.createBranch("dev", None)
-    // The table's own files go, and the clone and the branch still read the file
+    // The clone and the branch still read the file
     w.drop("t")
     clean()
     rowsOf(latest(w, "copy")) shouldBe mixedRows
@@ -376,10 +376,10 @@ class LogMpc1FilesTest extends UniTest:
     clean()
     w.catalog.dropBranch("dev")
     clean()
-    // A restore after the drop reads it again
-    w.setRetention(None, Some(30.0), Some(10), Some(7.0))
     w.drop("copy")
     clean()
+    // The passes do delete the table's own files
+    w.catalog.database.list("data/", limit = Int.MaxValue) shouldBe Nil
     w.catalog.latest.tables.isEmpty shouldBe true
     w.checkNow().issues shouldBe Nil
   }
@@ -584,8 +584,13 @@ class LogMpc1FilesTest extends UniTest:
     error(remote.addFiles("t", s"${dir}/db/data")).getMessage shouldContain "in the folder"
     error(remote.addFiles("t", s"S3${dir.stripPrefix("s3")}/db/data")).getMessage shouldContain
       "in the folder"
-    error(newWarehouse(s"${newRoot()}").addFiles("t", "gs://bucket/a.mpc1")).statusCode shouldBe
-      StatusCode.TABLE_NOT_FOUND
+    val here = newWarehouse()
+    here.replace("t", schema, Nil, Map.empty)
+    here.refresh()
+    for path <- Seq("gs://bucket/a.mpc1", "az://bucket/a.mpc1") do
+      val e = error(here.addFiles("t", path))
+      e.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+      e.getMessage shouldContain "reads local files and s3:// objects"
   }
 
   test("search a table with a text index whose MPC1 files have no segment") {
@@ -603,7 +608,7 @@ class LogMpc1FilesTest extends UniTest:
     w.checkNow().issues shouldBe Nil
   }
 
-  test("let one of two adds of a file at the same time win") {
+  test("refuse a commit of a file that another one added since the version it read") {
     val w    = newWarehouse()
     val file = Mpc1TestFiles.write(
       s"${Mpc1TestFiles.folder()}/a.mpc1",

@@ -247,10 +247,13 @@ class WorkingCopy private (
             index.entries.get(path).map(_.mode).getOrElse(WorkspaceEntry.FileMode)
       path -> LocalState(sha, mode, f, hashedAt)
     }
+    val names     = LocalNames(dir)
     val unfetched = index
       .entries
       .collect {
-        case (p, e) if e.lazyFile && !state.contains(p) && !FileSystem.exists(dir / p) =>
+        case (p, e)
+            if e.lazyFile && !state.contains(p) &&
+              (!FileSystem.exists(dir / p) || names.hasOther(p)) =>
           p -> LocalState(e.sha256, e.mode, LocalFile(0L, None, None), 0L, unfetched = true)
       }
     if refreshed then
@@ -749,18 +752,31 @@ class WorkingCopy private (
   }
 
   private def resolveLocked(paths: Seq[String], theirs: Boolean): Unit =
-    val byPath = conflicts.map(c => c.path -> c).toMap
-    paths.foreach { p =>
+    val byPath                                         = conflicts.map(c => c.path -> c).toMap
+    def branchEntry(p: String): Option[WorkspaceEntry] = catalog
+      .at(state.base)
+      .entry(state.workspaceId, p)
+    // Deletions first: they may make room for a name that differs only in case
+    val ordered =
+      if theirs then
+        paths.sortBy(branchEntry(_).nonEmpty)
+      else
+        paths
+    ordered.foreach { p =>
       val c = byPath.getOrElse(
         p,
         throw StatusCode.INVALID_ARGUMENT.newException(s"No conflict at ${p}")
       )
       if theirs then
-        catalog.at(state.base).entry(state.workspaceId, p) match
+        val other = LocalNames(dir).hasOther(p)
+        branchEntry(p) match
+          case Some(_) if other =>
+            throw caseClash(Seq(p))
           case Some(e) =>
             writeFile(p, warehouse.readEntry(e), e.mode)
           case None =>
-            deleteFile(p)
+            if !other then
+              deleteFile(p)
       else if c.reason == ConflictReason.Text && FileSystem.isFile(dir / p) &&
         hasMarkers(FileSystem.readString(dir / p))
       then
@@ -770,6 +786,8 @@ class WorkingCopy private (
     }
     conflicts = conflicts.filterNot(c => paths.contains(c.path))
     save()
+
+  end resolveLocked
 
   /**
     * Downloads the files a lazy clone left out that match one of `globs` (every one without), as of
@@ -800,20 +818,27 @@ class WorkingCopy private (
       CatalogExpiry.checkRetained(catalog, Some(state.workspaceId), state.base, state.workspace)
       val found   = paths.flatMap(p => view.entry(state.workspaceId, p).map(p -> _))
       val written = mutable.Set.empty[String]
+      val clashes = mutable.ArrayBuffer.empty[String]
+      val names   = LocalNames(dir)
       found
         .groupBy(_._2.objectPath)
         .foreach { (_, group) =>
           val bytes = warehouse.readEntries(group.map(_._2))
           group.foreach { (p, e) =>
             // A file that someone made here during the download stays, as a local change
-            if !FileSystem.exists(dir / p) then
+            if names.hasOther(p) then
+              clashes += p
+            else if !FileSystem.exists(dir / p) then
               val at = System.currentTimeMillis()
               val f  = writeFile(p, bytes(e), e.mode)
               index = index.record(p, index.entries(p), f, e.sha256, at)
+              names.add(p)
               written += p
           }
         }
       save()
+      if clashes.nonEmpty then
+        throw caseClash(clashes.toSeq.sorted)
       found.map(_._1).filter(written)
 
   /**
@@ -822,7 +847,9 @@ class WorkingCopy private (
     */
   def read(path: String): Array[Byte] = locked {
     val f = dir / path
-    if !FileSystem.isFile(f) && index.entries.get(path).exists(_.lazyFile) then
+    if index.entries.get(path).exists(_.lazyFile) &&
+      (!FileSystem.isFile(f) || LocalNames(dir).hasOther(path))
+    then
       fetchPaths(Seq(path))
     if !FileSystem.isFile(f) then
       throw StatusCode.FILE_NOT_FOUND.newException(s"No file at ${path} in ${dir}")
@@ -966,9 +993,11 @@ class WorkingCopy private (
         deleteFile(p)
         updated += p
     }
+    val names = LocalNames(dir)
     takes.foreach { p =>
       val e = theirs(p)
-      if blocked(p, local) then
+      // A read-only folder commits nothing, so there the file can share the other name's folder
+      if blocked(p, local) || !state.readOnly && names.hasOther(p) then
         found += Conflict(p, ConflictReason.Folder)
       else if editedSince(p) then
         if parks then
@@ -978,6 +1007,7 @@ class WorkingCopy private (
       else
         val at = System.currentTimeMillis()
         clean(p) = (writeFile(p, taken(e), e.mode), at)
+        names.add(p)
         updated += p
     }
     merges.foreach(merge(_, _))
@@ -1034,6 +1064,14 @@ class WorkingCopy private (
       if FileSystem.isFile(f) then
         setWritable(f, true)
     }
+
+  private def caseClash(paths: Seq[String]) = StatusCode
+    .INVALID_ARGUMENT
+    .newException(
+      s"${paths.mkString(
+          ", "
+        )} can't be written next to a name that differs only in case: rename " + "that one first"
+    )
 
   private def deleteFile(p: String): Unit =
     FileSystem.deleteIfExists(dir / p)
@@ -1147,7 +1185,10 @@ object WorkingCopy:
     /** One side deleted a file the other changed */
     case Deleted
 
-    /** A file on one side is a folder, or an untracked file, on the other */
+    /**
+      * A file on one side is a folder, or an untracked file, on the other, or the folder has a name
+      * that differs only in case and its file system takes the two as one
+      */
     case Folder
 
     /**
@@ -1237,8 +1278,24 @@ object WorkingCopy:
           .newException(s"Workspace not found at version ${seq}: ${workspace}")
       )
     CatalogExpiry.checkRetained(c, Some(id), seq, workspace)
+    val all     = SortedMap.from(c.at(seq).entries(id).filterNot((p, _) => isReserved(p)))
+    val clashes = LocalNames.clashes(all.keys)
+    if clashes.nonEmpty && LocalNames.ignoresCaseAt(dir) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Can't clone ${workspace} to ${dir}, whose file system ignores case. Rename one of each " +
+            s"pair in the workspace first: ${clashes
+                .take(10)
+                .map((a, b) => s"${a} and ${b}")
+                .mkString(", ")}${
+                if clashes.size > 10 then
+                  s", and ${clashes.size - 10} more"
+                else
+                  ""
+              }"
+        )
     FileSystem.createDirectoryIfNotExists(dir)
-    val all = SortedMap.from(c.at(seq).entries(id).filterNot((p, _) => isReserved(p)))
     // A lazy clone leaves out the files stored one per object, at least PackThreshold bytes
     val (later, files) = all.partition((_, e) => lazyFiles && isLarge(e))
     val written        = SortedMap.newBuilder[String, (WorkspaceEntry, LocalFile)]

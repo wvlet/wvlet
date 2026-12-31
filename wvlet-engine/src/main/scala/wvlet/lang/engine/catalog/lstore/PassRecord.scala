@@ -88,7 +88,7 @@ private[lstore] object PassRecord extends LogSupport:
       case NonFatal(e) =>
         warn(s"${path} can't be written: ${e.getMessage}")
 
-  private def decode(bytes: Array[Byte]): PassRecord =
+  private[lstore] def decode(bytes: Array[Byte]): PassRecord =
     JSON.parse(String(bytes, StandardCharsets.UTF_8)) match
       case JSONObject(fields) =>
         val m                                 = fields.toMap

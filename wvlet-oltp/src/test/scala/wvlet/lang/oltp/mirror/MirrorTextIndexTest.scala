@@ -44,6 +44,8 @@ import scala.util.Random
 class MirrorTextIndexTest extends UniTest:
   import MirrorFixture.commit
   import MirrorFixture.newWarehouse
+  import MirrorFixture.subscribed
+  import MirrorFixture.withStore
 
   private val schema = Schema(IndexedSeq(Field("k", PType.Int64), Field("body", PType.Str)))
 
@@ -359,23 +361,6 @@ class MirrorTextIndexTest extends UniTest:
         false
     }
 
-  // Runs one subscriber after another over a store and a warehouse without the table
-  private def withStore(name: String)(body: (OltpStore, LogWarehouse) => Unit): Unit =
-    val store = OltpStore.inMemory()
-    try body(store, newWarehouse(name))
-    finally store.close()
-
-  private def subscribed[A](store: OltpStore, w: LogWarehouse, c: MirrorConfig)(
-      body: MirrorSubscriber => A
-  ): A =
-    val sub = MirrorSubscriber(store, w, c)
-    try
-      val r = body(sub)
-      sub.awaitCompaction()
-      r
-    finally
-      sub.close()
-
   test("should declare the configured index with the first copy") {
     withStore("text-config-first") { (store, w) =>
       commit(store, (0L until 20L).map(k => k -> Some(k)))
@@ -499,8 +484,7 @@ class MirrorTextIndexTest extends UniTest:
 
   test("should search as the scan does while cuts, builds, and compactions overlap") {
     Seq(false, true).foreach { cow =>
-      val random  = Random(7)
-      var indexed = 0
+      val random = Random(7)
       mirrored("text-race", config.withCopyOnWrite(cow).withCompactAt(0.1)) { (store, w, sub) =>
         commit(store, (0L until 200L).map(k => k -> Some(k)))
         sub.cut() shouldBe Some(1L)
@@ -513,21 +497,25 @@ class MirrorTextIndexTest extends UniTest:
             )
           )
           sub.cut() shouldBe Some(v)
+          // On a busy machine, no build may end before the next cut. After a wait, all files have a
+          // segment
+          val built = v % 10 == 0
+          if built then
+            sub.awaitCompaction()
           w.refresh()
-          val table = w.table("docs")
-          indexed +=
-            Seq(
-              checkSearch(table, s"w${random.nextInt(7)}", None),
-              checkSearch(table, s"w${random.nextInt(7)} OR all", Some(5L))
-            ).count(identity)
+          val table   = w.table("docs")
+          val indexed = Seq(
+            checkSearch(table, s"w${random.nextInt(7)}", None),
+            checkSearch(table, s"w${random.nextInt(7)} OR all", Some(5L))
+          )
+          if built then
+            indexed shouldBe Seq(true, true)
         }
         sub.awaitCompaction()
         lacking(w) shouldBe Nil
         w.checkNow().issues shouldBe Nil
         w.refresh()
         checkSearch(w.table("docs"), "all", Some(10L)) shouldBe true
-        // Most of the searches in between had some segments to use
-        (indexed > 0) shouldBe true
       }
     }
   }

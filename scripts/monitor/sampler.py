@@ -216,10 +216,10 @@ class Tasks:
     def __init__(self, machine, host, locks, test_dir):
         self.machine, self.host, self.locks, self.test_dir = machine, host, locks, test_dir
         self.owners = {}  # the pid of a lock record -> (the process that locks, the task's id)
-        self.reported = {}  # a finished test run -> the time of its status file
+        self.reported = {}  # the task's id of a finished test run -> the time of its status file
 
     def sample(self):
-        runs = self.test_runs()
+        runs, changes = self.test_runs()
         tasks, seen = list(runs.values()), set()
         for path in self.locks:
             records = self.machine.lock_records(path)
@@ -233,7 +233,11 @@ class Tasks:
                     tasks.append(self.lock_user(path, pid, exclusive, waiting, waiters))
         self.owners = {pid: owner for pid, owner in self.owners.items() if pid in seen}
         # Unfinished ones first, should there be too many
-        return sorted(tasks, key=lambda t: t["state"] == "ended")[:MAX_TASKS]
+        tasks = sorted(tasks, key=lambda t: t["state"] == "ended")[:MAX_TASKS]
+        for task in tasks:
+            if task["id"] in changes:
+                self.reported[task["id"]] = changes[task["id"]]
+        return tasks
 
     def lock_user(self, path, pid, exclusive, waiting, waiters):
         m = self.machine
@@ -266,15 +270,16 @@ class Tasks:
         return task
 
     def test_runs(self):
-        """The runs of scripts/remote-test by their pid: live ones, and those that finished since the last sample"""
-        runs, finished = {}, 0
+        """The runs of scripts/remote-test by their pid: live ones, and those that finished and aren't
+        reported yet. Also the times of the status files of the finished ones, by the task's id"""
+        runs, changes = {}, {}
         if not self.test_dir:
-            return runs
+            return runs, changes
         logs = self.machine.root / self.test_dir.lstrip("/") / "logs"
         try:
             folders = [f for f in logs.iterdir() if re.fullmatch(r"\d+-\d+", f.name)]
         except OSError:
-            return runs
+            return runs, changes
         for folder in folders:
             pid, created = map(int, folder.name.split("-"))
             argv = self.machine.argv(pid)
@@ -293,17 +298,16 @@ class Tasks:
                 changed, status = None, self.old_status(pid, created, argv, folder)
             if status["state"] == "ended" or not alive:
                 old = changed < self.machine.now() - FINISHED_DAYS * 86400
-                if old or self.reported.get(folder.name) == changed or finished == MAX_FINISHED:
+                if old or self.reported.get(task["id"]) == changed or len(changes) == MAX_FINISHED:
                     continue
-                self.reported[folder.name] = changed
-                finished += 1
+                changes[task["id"]] = changed
             if status["state"] != "ended" and not alive:
                 status.update(state="ended", result="lost", ended_at=int(changed * 1000))
             task.update({k: status.get(k) for k in
                          ("state", "waits_for", "step", "result", "queued_at", "started_at", "ended_at")})
             task["command"] = command_text(["remote-test", *status["command"]])
             runs[pid if task["state"] != "ended" else folder.name] = task
-        return runs
+        return runs, changes
 
     def old_status(self, pid, created, argv, folder):
         records = [r for path in self.locks for r in self.machine.lock_records(path) if r[0] == pid]

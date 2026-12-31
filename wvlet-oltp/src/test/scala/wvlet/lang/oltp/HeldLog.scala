@@ -47,6 +47,20 @@ class HeldLog(log: CommitLog = MemoryCommitLog()) extends CommitLog:
 
 end HeldLog
 
+/** Writes a group to the log and then fails, as a failed sync does, while `failing` */
+class FailingLog(log: CommitLog, failing: () => Boolean) extends CommitLog:
+  override def append(records: IndexedSeq[TxnRecord]): Unit =
+    log.append(records)
+    if failing() then
+      throw java.io.IOException("injected sync failure")
+
+  override def readFrom(version: Long): Iterator[TxnRecord] = log.readFrom(version)
+  override def lastVersion: Long                            = log.lastVersion
+  override def truncateBefore(version: Long): Unit          = log.truncateBefore(version)
+  override def close(): Unit                                = log.close()
+
+end FailingLog
+
 /** A log whose truncations, which follow a flush, wait until the test lets them end */
 class HeldTruncations(log: CommitLog) extends CommitLog:
   private val open = java.util.concurrent.CountDownLatch(1)

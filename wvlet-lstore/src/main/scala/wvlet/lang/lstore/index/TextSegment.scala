@@ -15,8 +15,6 @@ package wvlet.lang.lstore.index
 
 import wvlet.lang.lstore.CheckedBytes.byteAt
 import wvlet.lang.api.search.*
-import wvlet.lang.lstore.LogBatchCodec
-import wvlet.lang.lstore.LogFrame
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogValue
 import wvlet.lang.lstore.LogValue.*
@@ -100,10 +98,11 @@ object TextSegment:
   /** The unit of checksums */
   final val PageBytes = 1 << 16
 
-  private val magic       = "WVTI".getBytes("US-ASCII")
-  private val TrailerSize = 8
-  // Most footers are smaller, so that one read finds them
-  private val TailBytes = 1 << 16
+  private val footers = SegmentFooter(
+    "WVTI".getBytes("US-ASCII"),
+    "text index",
+    tailBytes = 1 << 16
+  )
 
   /** An encoded chunk, whose place in its segment isn't known yet */
   class EncodedChunk private[index] (
@@ -143,8 +142,8 @@ object TextSegment:
   ): Unit =
     storage.putStream(path) { out =>
       val infos  = IndexedSeq.newBuilder[TextChunkInfo]
-      var offset = magic.length.toLong
-      out.write(magic)
+      var offset = footers.magic.length.toLong
+      out.write(footers.magic)
       chunks.foreach { c =>
         out.write(c.bytes)
         infos += c.info.copy(offset = offset)
@@ -158,52 +157,43 @@ object TextSegment:
       chunks: IndexedSeq[TextChunkInfo]
   ): Array[Byte] =
     def numbers(ns: Iterable[Long]) = ArrayValue(ns.map(LongValue(_)).toSeq)
-    val body                        =
-      LogFrame.encode(magic) { p =>
-        LogBatchCodec.packValue(
-          p,
+    footers.encode(
+      ArrayValue(
+        Seq(
+          LongValue(FormatVersion),
+          StringValue(settings.analyzer.name),
+          LongValue(TextAnalyzer.Version),
+          numbers(settings.columnIds.map(_.toLong)),
           ArrayValue(
-            Seq(
-              LongValue(FormatVersion),
-              StringValue(settings.analyzer.name),
-              LongValue(TextAnalyzer.Version),
-              numbers(settings.columnIds.map(_.toLong)),
+            chunks.map { c =>
               ArrayValue(
-                chunks.map { c =>
+                Seq(
+                  LongValue(c.offset),
+                  LongValue(c.bytes),
+                  LongValue(c.rows),
                   ArrayValue(
-                    Seq(
-                      LongValue(c.offset),
-                      LongValue(c.bytes),
-                      LongValue(c.rows),
-                      ArrayValue(
-                        c.fields
-                          .map(f =>
-                            numbers(
-                              Seq(
-                                f.length,
-                                f.terms,
-                                f.lengthsAt,
-                                f.dictionaryAt,
-                                f.postingsAt,
-                                f.postingsBytes
-                              )
-                            )
+                    c.fields
+                      .map(f =>
+                        numbers(
+                          Seq(
+                            f.length,
+                            f.terms,
+                            f.lengthsAt,
+                            f.dictionaryAt,
+                            f.postingsAt,
+                            f.postingsBytes
                           )
-                      ),
-                      numbers(c.pageChecksums.toSeq.map(Integer.toUnsignedLong))
-                    )
-                  )
-                }
+                        )
+                      )
+                  ),
+                  numbers(c.pageChecksums.toSeq.map(Integer.toUnsignedLong))
+                )
               )
-            )
+            }
           )
         )
-      }
-    val out = ByteSink(body.length + TrailerSize)
-    out.append(body, 0, body.length)
-    out.fixed(body.length, 4)
-    out.append(magic, 0, magic.length)
-    Arrays.copyOf(out.bytes, out.size)
+      )
+    )
 
   end footer
 
@@ -219,27 +209,10 @@ object TextSegment:
     }
 
   /** The segment at `path`, with the settings that it says it has */
-  def read(storage: LogStorage, path: String): Option[TextSegment] =
-    for
-      size <- storage.info(path).map(_.size)
-      tail <- storage.readRange(path, math.max(0, size - TailBytes), math.min(size, TailBytes))
-    yield
-      if size < magic.length + TrailerSize || tail.length != math.min(size, TailBytes) then
-        throw corrupted(s"${path} is too short")
-      val trailer = ByteReader(tail, tail.length - TrailerSize)
-      val length  = trailer.fixed(4)
-      if !Arrays.equals(tail.takeRight(magic.length), magic) || length <= 0 ||
-        length > size - TrailerSize
-      then
-        throw corrupted(s"${path} has no footer")
-      val body =
-        if length + TrailerSize <= tail.length then
-          Arrays.copyOfRange(tail, tail.length - TrailerSize - length, tail.length - TrailerSize)
-        else
-          storage
-            .readRange(path, size - TrailerSize - length, length)
-            .getOrElse(throw corrupted(s"${path} is gone"))
-      val (settings, chunks) = decode(path, body)
+  def read(storage: LogStorage, path: String): Option[TextSegment] = footers
+    .read(storage, path)
+    .map { (size, footer) =>
+      val (settings, chunks) = decode(path, footer)
       // So that no more is made for the rows of a chunk than its bytes can tell
       if chunks.exists(c =>
           c.offset < 0 || c.offset > size - c.bytes || c.rows < 0 || c.rows > MaxChunkRows ||
@@ -250,10 +223,11 @@ object TextSegment:
       then
         throw corrupted(s"${path} has a chunk outside of its file")
       TextSegment(storage, path, settings, chunks)
+    }
 
   private def decode(
       path: String,
-      footer: Array[Byte]
+      footer: LogValue
   ): (TextIndexSettings, IndexedSeq[TextChunkInfo]) =
     def int(v: LogValue): Int =
       v match
@@ -261,7 +235,7 @@ object TextSegment:
           n.toInt
         case _ =>
           throw corrupted(s"${path} has a malformed footer")
-    LogFrame.decode(magic, "text index", footer)(LogBatchCodec.unpackValue) match
+    footer match
       case ArrayValue(
             Seq(
               LongValue(FormatVersion),

@@ -17,6 +17,8 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.engine.catalog.DataFileWriter
+import wvlet.lang.compiler.remote.RemoteAccess
+import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.engine.catalog.IcebergWriter
 import wvlet.lang.engine.catalog.RemoteFiles
 import wvlet.lang.engine.catalog.ScanSpec
@@ -273,6 +275,53 @@ class IcebergRestWriterTest extends UniTest:
       fails(StatusCode.CATALOG_NOT_FOUND)(c.writer.drop("sales", "t"))
       fails(StatusCode.CATALOG_NOT_FOUND)(c.writer.append("sales", "t", columns, rows(1L -> "a")))
     }
+  }
+
+  test("should write to the plain http endpoint that the connector names") {
+    fresh()
+    // The catalog names none. This one is the same server, but not a loopback address by its name
+    fake.endpoint = ""
+    val own = fake.s3.url.replace("localhost", "0.0.0.0")
+    own shouldContain "http://0.0.0.0:"
+    Seq(own, s"${own}/").foreach { url =>
+      withCatalog("s3Endpoint" -> url) { c =>
+        c.writer.replace("sales", "t", columns, rows(1L -> "a"))
+        c.writer.append("sales", "t", columns, rows(2L -> "b"))
+        idsOf(c) shouldBe Seq(1L, 2L)
+        c.writer.createWith("sales", s"new${url.length}", columns, rows(1L -> "a")) shouldBe true
+      }
+    }
+    val puts = fake.s3.count("PUT")
+    // One that the catalog sends must be https, whatever the connector names
+    fake.endpoint = "http://minio.internal:9000"
+    withCatalog("s3Endpoint" -> own)(c =>
+      fails(StatusCode.NOT_IMPLEMENTED)(
+        c.writer.append("sales", "t", columns, rows(3L -> "c"))
+      ) shouldContain "https"
+    )
+    // The write learns the endpoint of a table that it creates only from the catalog's answer
+    Seq(Seq("s3Endpoint" -> own), Nil).foreach { settings =>
+      withCatalog(settings*)(c =>
+        Seq[() => Any](
+          () => c.writer.createWith("sales", "refused", columns, rows(1L -> "a")),
+          () => c.writer.append("sales", "refused", columns, rows(1L -> "a")),
+          () => c.writer.replace("sales", "refused", columns, rows(1L -> "a"))
+        ).foreach(write => fails(StatusCode.NOT_IMPLEMENTED)(write()) shouldContain "https")
+      )
+    }
+    // A server never writes with the catalog's keys
+    fake.endpoint = ""
+    val before = RemoteAccess.policy
+    try
+      RemoteAccess.setProcessPolicy(RemoteAccessPolicy.allowPrefixes(Seq("s3://bucket/")))
+      withCatalog("s3Endpoint" -> own)(c =>
+        fails(StatusCode.PERMISSION_DENIED)(
+          c.writer.append("sales", "t", columns, rows(3L -> "c"))
+        ) shouldContain "server"
+      )
+    finally
+      RemoteAccess.setProcessPolicy(before)
+    fake.s3.count("PUT") shouldBe puts
   }
 
   test("should keep a table's partitions") {

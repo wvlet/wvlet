@@ -50,6 +50,7 @@ CSV and TSV files are read as follows:
 - The first row is the header. Quoting follows RFC 4180.
 - Each column's type is `long`, `double`, `boolean`, or `string`, from every value in the file. A value in a `string` column keeps its text.
 - A code such as `007` in a column of integers is the number 7. To read it as written, cast the column to `string`: `zip::string` gives `007`, and `amt::string` gives `1.50`. See [Keep the text of codes in a CSV file](../syntax/rows-and-columns.md#keep-the-text-of-codes-in-a-csv-file). *Not released yet: newer than 2026.12.3 (in 2026.12.3, the cast gives `7`).*
+- An empty value is `NULL`. A blank line is a row with `NULL` if the file has one column, as in DuckDB, and is skipped otherwise. *Not released yet: newer than 2026.12.3 (2026.12.3 always skips blank lines).*
 - Malformed quoting reads as text, as in DuckDB: `1"2"3` stays `1"2"3`, and an unclosed quote ends at the line break.
 
 Options of `save to '<path>' with`:

@@ -59,6 +59,16 @@ class MemoryLogStorageTest extends UniTest:
     s.delete("staging/tx")
   }
 
+  test("should read a range of a path, up to its end") {
+    val s = newStorage()
+    s.put("seg/a", Array[Byte](1, 2, 3, 4, 5))
+    def range(offset: Long, length: Long) = s.readRange("seg/a", offset, length).map(_.toSeq)
+    range(1, 3) shouldBe Some(Seq[Byte](2, 3, 4))
+    range(3, 10) shouldBe Some(Seq[Byte](4, 5))
+    range(9, 2) shouldBe Some(Seq.empty[Byte])
+    s.readRange("seg/none", 0, 1) shouldBe None
+  }
+
   test("should name logs with a fixed width") {
     LogStorage.logPath(42) shouldBe "log/00000000000000000042"
     LogStorage.seqOf(LogStorage.logPath(Long.MaxValue)) shouldBe Long.MaxValue

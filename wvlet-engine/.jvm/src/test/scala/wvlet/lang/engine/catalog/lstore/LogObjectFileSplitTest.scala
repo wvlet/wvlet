@@ -113,6 +113,8 @@ class LogObjectFileSplitTest extends UniTest:
     val w = newWarehouse(Some(1L))
     w.replace("t", schema, longs(0, Rows), Map.empty)
     w.upsertByKey("t", schema, Seq("id"), longs(0, Rows), longs(0, 3))
+    val v = w.catalog.latest
+    v.deleteFiles(v.tableId("t").get).size shouldBe 4
     ids(w) shouldBe Seq(0L, 1L, 2L)
   }
 

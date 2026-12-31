@@ -598,12 +598,18 @@ class LogCatalogExpiryTest extends UniTest:
   }
 
   test("should check every partition set again 30 days after the last full check") {
-    val storage = CountingStorage()
-    val c       = checkedTables(storage)
-    PassRecord.read(storage, System.currentTimeMillis() + 7 * day).isDefined shouldBe true
-    PassRecord.read(storage, System.currentTimeMillis() + 37 * day) shouldBe None
+    val storage                = CountingStorage()
+    val c                      = checkedTables(storage)
+    def readAt(days: Int): Int =
+      storage.reads.clear()
+      c.expire(keepLast(1), now = System.currentTimeMillis() + days * day).files shouldBe 0
+      storage.reads.distinct.size
+    readAt(7) shouldBe 0
+    readAt(14) shouldBe 0
+    readAt(37) shouldBe 10
+    PassRecord.read(storage, System.currentTimeMillis() + 38 * day).isDefined shouldBe true
     storage.put(PassRecord.path, "{".getBytes)
-    PassRecord.read(storage, System.currentTimeMillis() + 7 * day) shouldBe None
+    PassRecord.read(storage, System.currentTimeMillis() + 38 * day) shouldBe None
   }
 
 end LogCatalogExpiryTest
