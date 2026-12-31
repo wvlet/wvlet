@@ -60,6 +60,23 @@ class WvletEmbedUdfTest extends UniTest:
     }
   }
 
+  test("should call a registered function in a delete and in the clauses of a merge") {
+    val dir = java.nio.file.Files.createTempDirectory("wvlet-embed-udf").toString
+    Using.resource(WvletEmbed.open(WvletEmbedConfig(dir).withDatabase("db"))) { engine =>
+      engine.registerFunction(plusOne)
+      engine.query("from [[1, 10], [2, 20], [3, 30]] as t(id, x) save to t")
+      engine.query("from t where plus_one(id) = 3 delete")
+      engine.query("from t order by id select id").rows shouldBe
+        IndexedSeq(IndexedSeq(1L), IndexedSeq(3L))
+      engine.query("""from [[1, 11], [3, 31]] as s(id, x)
+          |append to t on id
+          |  when matched and plus_one(new.id) = 4 then update x = new.x
+          |""".stripMargin)
+      engine.query("from t order by id select x").rows shouldBe
+        IndexedSeq(IndexedSeq(10L), IndexedSeq(31L))
+    }
+  }
+
   test("should name an unaliased call's column after the call") {
     withEngine { engine =>
       engine.registerFunction(plusOne)
