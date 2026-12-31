@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.exec
 
+import wvlet.lang.engine.vector.Blob
 import wvlet.lang.engine.vector.Interval
 
 import java.io.ByteArrayOutputStream
@@ -106,10 +107,10 @@ object SpillValues:
         out.writeInt(iv.months)
         out.writeInt(iv.days)
         out.writeLong(iv.micros)
-      case b: Array[Byte] =>
+      case b: Blob =>
         out.writeByte(VBytes)
         out.writeInt(b.length)
-        out.write(b)
+        out.write(b.array)
       case m: scala.collection.Map[?, ?] =>
         out.writeByte(VMap)
         out.writeInt(m.size)
@@ -159,7 +160,7 @@ object SpillValues:
       case VInterval =>
         Interval(in.readInt(), in.readInt(), in.readLong())
       case VBytes =>
-        WireInput.bytes(in)
+        Blob.wrap(WireInput.bytes(in))
       case VMap =>
         in.nested(ListMap.from(Entries(in, WireInput.count(in, 2))))
       case VList =>

@@ -165,7 +165,7 @@ class SpillBlocksTest extends UniTest:
       ListMap(10  -> "ten", 3 -> Seq.empty, 7                            -> true),
       "plain",
       java.lang.Double.valueOf(1.5),
-      Array[Byte](1, 2, 3)
+      Blob(Array[Byte](1, 2, 3))
     )
     val n     = values.length
     val nulls = Array.tabulate(n)(_ == 1)
@@ -175,11 +175,11 @@ class SpillBlocksTest extends UniTest:
     )
     val r = roundTrip(schema, b)
     r.column(0).ptype shouldBe PType.AnyT
-    rowsOf(r).take(n - 1).map(_.toString) shouldBe rowsOf(b).take(n - 1).map(_.toString)
+    rowsOf(r).map(_.toString) shouldBe rowsOf(b).map(_.toString)
     r.column(0).get(1) shouldBe null
     // Keys keep their order, which a struct's fields need
     r.column(0).get(2).asInstanceOf[Map[?, ?]].keys.toSeq shouldBe Seq("b", "a", "n")
-    r.column(0).get(n - 1).asInstanceOf[Array[Byte]].toSeq shouldBe Seq[Byte](1, 2, 3)
+    r.column(0).get(n - 1) shouldBe values.last
   }
 
   private val any = Schema(IndexedSeq(Field("a", PType.AnyT)))
