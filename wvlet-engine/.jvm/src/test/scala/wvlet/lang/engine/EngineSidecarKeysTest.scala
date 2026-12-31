@@ -102,6 +102,8 @@ class EngineSidecarKeysTest extends UniTest:
       val s = WvletEngine().engineFileSource(path).get
       s.uniqueKeys shouldBe Seq(Seq("r_regionkey"))
       s.scan(ScanSpec()).map(_.size).sum shouldBe 5
+    ParquetSource("t", dir.toString).pinned().asInstanceOf[ParquetSource].isSingleFile shouldBe
+      false
   }
 
   test("read the keys next to a file named without a folder") {

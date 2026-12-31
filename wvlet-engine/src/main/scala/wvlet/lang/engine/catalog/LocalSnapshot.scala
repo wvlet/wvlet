@@ -140,7 +140,7 @@ private[catalog] final class LocalSnapshot private (
   // Before any file was looked at
   private val takenAt = System.currentTimeMillis()
 
-  private def isParquetFile: Boolean = files.isEmpty && ParquetSource.isFilePath(path)
+  private val isParquetFile: Boolean = files.isEmpty && ParquetSource.isLocalFile(path)
 
   // The version of file `p`: as listed, or as first seen, before it is read
   private def versionOf(p: String): Option[FileVersion] = Option(versions.get(p)).orElse {

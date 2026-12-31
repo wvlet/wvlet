@@ -5383,14 +5383,7 @@ object WvletEngineSession:
     val lower                                   = path.toLowerCase
     def endsWithAny(suffixes: String*): Boolean = suffixes.exists(lower.endsWith)
     if isDirectory || endsWithAny(".parquet", ".metadata.json") || lower.contains("*.parquet") then
-      Some(
-        ParquetSource(
-          name,
-          ParquetSource.folderPath(path),
-          s3 = s3,
-          binaryAsString = binaryAsString
-        )
-      )
+      Some(ParquetSource(name, path, s3 = s3, binaryAsString = binaryAsString))
     else if RemoteAccess.isRemote(path) && RemoteText.isTextFile(path) then
       Some(RemoteText.source(name, path, s3))
     else if endsWithAny(".json", ".jsonl", ".ndjson", ".json.gz", ".jsonl.gz", ".ndjson.gz") then
