@@ -90,9 +90,14 @@ jobs:
           cache: pnpm
           cache-dependency-path: ./pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
+      # As in a release, this package has the GPU plugin. The packages above leave it out
+      - run: .github/scripts/cudf-classes.sh target/cudf-classes.jar
       - name: Package wvlet-cli
+        env:
+          CUDF_JAR: target/cudf-classes.jar
         run: |
           JVM_OPTS=-Xmx4g ./sbt cli/packArchiveTgz
+          test -f wvlet-cli/target/pack/plugins/gpu/wvlet-engine-gpu.jar
           .github/scripts/add-jlink-runtime.sh wvlet-cli/target/wvlet-cli-*.tar.gz \
             target/image/wvlet-cli-amd64.tar.gz
       - name: Build the container image, and one with data for the tests

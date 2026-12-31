@@ -12,6 +12,7 @@ jobs:
   auto-merge-dependabot:
     name: Auto-Merge Dependabot PRs
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     if: ${{ github.actor == 'dependabot[bot]' }}
     steps:
       - name: Generate token
@@ -32,7 +33,9 @@ jobs:
   auto-merge-scala-steward:
     name: Auto-Merge Scala Steward PRs
     runs-on: ubuntu-latest
-    if: ${{ github.actor == 'xerial-bot' || github.actor == 'scala-steward-wvlet[bot]' }}
+    timeout-minutes: 10
+    # The branch, too: flaky-tests.yml opens its PRs with the same app, and a maintainer merges those
+    if: ${{ (github.actor == 'xerial-bot' || github.actor == 'scala-steward-wvlet[bot]') && startsWith(github.event.pull_request.head.ref, 'update/') }}
     steps:
       - name: Generate token
         uses: actions/create-github-app-token@v3
@@ -40,13 +43,15 @@ jobs:
         with:
           app-id: ${{ vars.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
-      - name: Enable auto-merge PR for minor updates
-        if: ${{ !contains(github.event.pull_request.labels.*.name, 'semver-spec-major') && !contains(github.event.pull_request.labels.*.name, 'early-semver-major') }}
-        run: gh pr merge --squash --auto "${{ github.event.pull_request.html_url }}"
+      - name: Turn auto-merge on, or off for major updates
+        # The labels now, not those of the event: the runs of one PR can start in any order
+        run: |
+          labels=$(gh pr view "$PR" --json labels --jq '.labels[].name')
+          if grep -qxE 'semver-spec-major|early-semver-major' <<< "$labels"; then
+            gh pr merge --disable-auto "$PR" || true
+          else
+            gh pr merge --squash --auto "$PR"
+          fi
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-      - name: Disable auto-merge PR for major updates
-        if: ${{ contains(github.event.pull_request.labels.*.name, 'semver-spec-major') || contains(github.event.pull_request.labels.*.name, 'early-semver-major') }}
-        run: gh pr merge --disable-auto "${{ github.event.pull_request.html_url }}" || true
-        env:
+          PR: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ steps.app-token.outputs.token }}

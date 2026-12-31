@@ -11,19 +11,17 @@ ARGS:="--help"
 export WVLET_HISTORY=off
 
 clean:
-	rm -rf $(TARGET)/test-* $(OUT_DIR)/*.a $(OUT_DIR)/*.so
+	rm -rf $(TARGET)/test-* $(OUT_DIR)/*.so
 
 # check is Mac OS
 ifeq ($(shell uname),Darwin)
 LIB_DIRS:=$(OUT_DIR):/opt/homebrew/lib:/usr/lib
 RUN_OPTS:=DYLD_LIBRARY_PATH=$(LIB_DIRS):${DYLD_LIBRARY_PATH}
 LIB_SHARED:=$(OUT_DIR)/libwvlet.dylib
-LIB_STATIC:=$(OUT_DIR)/libwvlet.a
 else
 LIB_DIRS:=$(OUT_DIR)
 RUN_OPTS:=LD_LIBRARY_PATH=$(LIB_DIRS):${LD_LIBRARY_PATH}
 LIB_SHARED:=$(OUT_DIR)/libwvlet.so
-LIB_STATIC:=$(OUT_DIR)/libwvlet.a
 endif
 
 LIB_NAME:=wvlet
@@ -43,10 +41,6 @@ $(TARGET):
 
 $(LIB_SHARED):
 	cd .. && ./sbt "wvcLib/nativeLink"
-
-# Ensure the static library is built
-$(STATIC_LIB):
-	cd .. && ./sbt "wvcLib/nativeLinkStatic"
 
 rust: $(TARGET)/test-rust
 	$(RUN_OPTS) $< $(ARGS)

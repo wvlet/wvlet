@@ -10,9 +10,8 @@
 //
 // wvcLib therefore builds with -DSCALANATIVE_NO_DYLIB_CTOR, and this file then
 // starts the runtime on the first call into this API, from the host's own call
-// stack, whose frames unwind cleanly. Other builds (the static library, whose
-// host calls ScalaNativeInit itself, or dynamic builds that keep the
-// constructor) only forward the calls.
+// stack, whose frames unwind cleanly. Builds that keep the constructor only
+// forward the calls.
 
 #ifdef _WIN32
 #include <windows.h>
