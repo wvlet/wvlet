@@ -53,7 +53,6 @@ BLOB is kept as text	types/nested/map/map_from_entries/data_types.test	157	rows 
 DATE plus INTERVAL and date_trunc of DATE give DATE	function/date/date_trunc_stats_out_of_range.test	11	rows differ	a21fa099ffdb	1
 DATE plus INTERVAL and date_trunc of DATE give DATE	function/date/date_trunc_stats_out_of_range.test	16	rows differ	3f6b2173019c	1
 DATE plus INTERVAL and date_trunc of DATE give DATE	function/date/test_date_trunc.test	85	rows differ	b2d63925d76d	1
-FLOAT is computed as DOUBLE	function/numeric/test_round_double_exact_midpoint.test	26	rows differ	aeca05ee22e2	1
 FLOAT is computed as DOUBLE	function/numeric/test_trunc_precision.test	14	rows differ	c94ecdf74b88	1
 FLOAT is computed as DOUBLE	function/numeric/test_trunc_precision.test	19	rows differ	11bcb537a4ac	1
 FLOAT is computed as DOUBLE	function/numeric/test_trunc_precision.test	39	rows differ	38b11873655f	1
@@ -266,8 +265,6 @@ dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast
 dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	102	rows differ	dcf8f2f69328	1
 dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	87	rows differ	42d3e9e563f2	1
 decimal types, rounding and precision	function/numeric/decimal_mod.test	27	same values, other class	fb51f38290e8	1
-decimal types, rounding and precision	function/numeric/test_round_double_exact_midpoint.test	20	rows differ	0bbe4c8f9214	1
-decimal types, rounding and precision	function/numeric/test_round_double_exact_midpoint.test	32	rows differ	d4927012c8fe	1
 decimal types, rounding and precision	types/decimal/test_decimal.test	54	rows differ	e8bf4dd91e6d	1
 distances of FLOAT[] are computed in doubles	function/list/list_cosine_similarity.test	17	rows differ	209bdce87995	1
 distances of FLOAT[] are computed in doubles	function/list/list_distance.test	17	rows differ	867d6bb015a1	1
