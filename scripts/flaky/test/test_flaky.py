@@ -1,7 +1,11 @@
 """Run with: python3 -m unittest discover scripts/flaky/test"""
 import json
+import os
+import signal
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -210,6 +214,26 @@ class ReproduceTest(unittest.TestCase):
         self.assertNotEqual(self.note, reproduce.GONE)
         # Another test of the suite failed: the fix isn't checked
         self.assertEqual(results([[ok, ok]] * 9, code=1, most=9, stop_at_failure=True), [True, True])
+
+    def test_an_interrupt_ends_sbt(self):
+        with tempfile.TemporaryDirectory() as folder:
+            sbt = Path(folder, "sbt")
+            sbt.write_text("#!/bin/sh\necho $$ > pid.part && mv pid.part pid\nexec sleep 60\n")
+            sbt.chmod(0o755)
+            # A process in the background may ignore SIGINT
+            script = ("import signal, sys; from pathlib import Path; signal.signal(signal.SIGINT, signal.default_int_handler); "
+                      f"sys.path.insert(0, {str(Path(reproduce.__file__).parent)!r}); import reproduce; "
+                      "reproduce.run_sbt(['test'], 60, Path('log'))")
+            run = subprocess.Popen([sys.executable, "-c", script], cwd=folder, stderr=subprocess.DEVNULL)
+            self.addCleanup(run.kill)
+            end = time.time() + 30
+            while not Path(folder, "pid").exists() and time.time() < end:
+                time.sleep(0.05)
+            pid = int(Path(folder, "pid").read_text())
+            run.send_signal(signal.SIGINT)
+            self.assertNotEqual(run.wait(30), 0)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
 
 
 FILE = "wvlet-engine/.jvm/src/test/scala/wvlet/lang/engine/catalog/SmallReadsTest.scala"
