@@ -112,7 +112,7 @@ def test_params_are_not_query_text(conn):
     ("it's", "string", "it's"),
     (7, "int", 7),
     (2**53 + 1, "long", 2**53 + 1),
-    (-(2**63), None, None),
+    (-(2**63), "long", -(2**63)),
     (12345678901234567890123, "decimal[23,0]", "12345678901234567890123"),
     (1.0, "double", 1.0),
     (1e-7, "double", 1e-7),
@@ -228,6 +228,8 @@ def test_ctrl_c_stops_the_query(conn, method):
         with pytest.raises(KeyboardInterrupt):
             getattr(conn, method)(LONG_QUERY)
     finally:
+        timer.cancel()
+        timer.join()
         signal.signal(signal.SIGINT, previous)
     assert time.monotonic() - start < 20
     # The session still works, and keeps its connection
@@ -255,7 +257,7 @@ def test_interrupt_while_the_query_thread_starts(conn, monkeypatch, error):
         time.sleep(0.2)
         # The query ended, or never started, when the error was raised
         assert conn.query("from log").rows == rows
-        assert rows.count((2,)) <= 1
+        assert rows.count((2,)) <= (0 if before else 1)
         conn.query("from [[1]] as t(a) save to log")
 
 

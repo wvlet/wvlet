@@ -113,9 +113,7 @@ class PlanScriptRunner(
       case NonFatal(e) =>
         debug(e)
 
-  override def close(): Unit =
-    executor.close()
-    connectorProvider.close()
+  override def close(): Unit = CloseAll(executor, connectorProvider)
 
   override def runStatement(request: QueryRequest, placement: Option[QueryPlacement])(using
       queryProgressMonitor: QueryProgressMonitor

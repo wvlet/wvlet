@@ -34,6 +34,30 @@ class SharedRunFileSchemaTest extends UniTest:
       s"select d::date as d, p::decimal[15, 2] as p, c\nsave to '${path}'"
   )
 
+  test("save, append, and read at paths with several dots") {
+    val dir = newFolder()
+    for path <- Seq(
+        "v1.2.3/t.parquet",
+        "t.a.b.c.parquet",
+        "./v1.2.3/../u.parquet",
+        s"${dir}/v.1.2/t.csv"
+      )
+    do
+      run(dir, s"from [[1]] as t(a) save to '${path}'")
+      if path.endsWith(".parquet") then
+        run(dir, s"from [[2]] as t(a) append to '${path}'")
+        run(dir, s"from '${path}' order by a test _.rows should be [[1], [2]]")
+      else
+        run(dir, s"from '${path}' test _.rows should be [[1]]")
+  }
+
+  test("refuse a table name of four parts") {
+    intercept[wvlet.lang.api.WvletLangException](
+      run(newFolder(), "from [[1]] as t(a) save to a.b.c.d")
+    ).getMessage shouldContain
+      "A table name has at most a catalog, a schema, and a table: 'a.b.c.d'"
+  }
+
   test("resolve methods on the date, decimal, and string columns of a Parquet file") {
     val dir = newFolder()
     saveTo(dir, s"${dir}/t.parquet")

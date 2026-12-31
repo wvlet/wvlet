@@ -155,7 +155,7 @@ class Connection:
         KeyboardInterrupt
             On Ctrl-C, once the engine has stopped the query.
         """
-        text = query.encode("utf-8")
+        text = _c_text(query)
         options = self._query_options(params, language)
         with self._locked():
             if options is None:
@@ -203,7 +203,7 @@ class Connection:
                 return 1
 
         callback = ARROW_BATCH_CALLBACK(on_batch)
-        text = query.encode("utf-8")
+        text = _c_text(query)
         options = self._query_options(params, language)
         with self._locked():
             if options is None:
@@ -351,8 +351,9 @@ class Connection:
 
     def drop_function(self, name: str) -> None:
         """Removes a function registered on this connection. Unknown names are ignored."""
+        text = _c_text(name)
         with self._locked():
-            self._lib.wvlet_engine_drop_function(self._handle, name.encode("utf-8"))
+            self._lib.wvlet_engine_drop_function(self._handle, text)
             self._functions.pop(name, None)
 
     def _register(self, spec: Dict[str, Any], compute: Callable,
@@ -418,6 +419,13 @@ def _json_options(**options: Any) -> Optional[bytes]:
     """The options that are set as JSON, or None when there are none."""
     given = {k: v for k, v in options.items() if v is not None}
     return json.dumps(given).encode("utf-8") if given else None
+
+
+def _c_text(text: str) -> bytes:
+    """The text for the library, which reads it up to the first NUL character."""
+    if "\0" in text:
+        raise QueryError("INVALID_ARGUMENT", "The text has a NUL character")
+    return text.encode("utf-8")
 
 
 def _needs_newer_library(what: str) -> NotImplementedError:

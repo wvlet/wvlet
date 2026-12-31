@@ -10,6 +10,18 @@ on:
       - 'wvlet-ui-playground/**'
       - 'wvlet-ui-docs-runner/**'
       - 'prismjs-wvlet/**'
+      # The compiler and the engine that the playground and the docs runner link
+      - 'wvlet-api/**'
+      - 'wvlet-client/**'
+      - 'wvlet-engine/**'
+      - 'wvlet-lang/**'
+      - 'wvlet-lstore/**'
+      - 'wvlet-runner/**'
+      - 'wvlet-stdlib/**'
+      - 'wvlet-ui/**'
+      - 'SCALA_VERSION'
+      - 'build.sbt'
+      - 'project/**'
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
 

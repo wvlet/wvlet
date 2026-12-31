@@ -21,6 +21,7 @@ import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.BasePlanExecutor
+import wvlet.lang.runner.CloseAll
 import wvlet.lang.runner.QueryExecutor
 import wvlet.lang.runner.QueryExecutorConfig
 import wvlet.lang.runner.StatementPlans
@@ -91,8 +92,6 @@ private class QueryExecutorBackend(workEnv: WorkEnv, profile: Profile) extends E
 
   override def cachedPlanHits: Long = plans.map(_.hits).getOrElse(0L)
 
-  override def close(): Unit =
-    queryExecutor.close()
-    provider.close()
+  override def close(): Unit = CloseAll(queryExecutor, provider)
 
 end QueryExecutorBackend

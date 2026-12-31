@@ -41,7 +41,10 @@ class SortOp(
     runner: TaskRunner = TaskRunner.Sequential,
     minParallelRows: Int = SortOp.MinParallelRows
 ) extends Operator:
-  private var result: Iterator[Batch]  = null
+  private var result: Iterator[Batch] = null
+  // The output ranges being merged, which a reader may leave before the last one
+  private var merges: TaskRunner.Results[?] = TaskRunner.Results.empty
+
   def schema: Schema                   = child.schema
   override def children: Seq[Operator] = Seq(child)
   override def name: String            =
@@ -63,6 +66,10 @@ class SortOp(
       result = Iterator.empty
       memory.release()
       null
+
+  override def close(): Unit =
+    merges.stop()
+    super.close()
 
   /**
     * Whether an input past the query's spill threshold is sorted in runs written to spill files and
@@ -126,7 +133,9 @@ class SortOp(
       val tasks  = (0 until ranges).map { t =>
         runner.submit(() => emit(SortOp.mergeRange(sortedRuns, cmp, cuts(t), cuts(t + 1))))
       }
-      tasks.iterator.map(_.get())
+      val results = TaskRunner.Results(tasks)
+      merges = results
+      results
     end if
 
   end sortedRanges

@@ -64,8 +64,8 @@ def load_native_library() -> Tuple[Optional[ctypes.CDLL], Optional[str]]:
         return None, f"failed to load {lib_path}: {e}"
 
     # Returned strings are char* owned by the library; free them with wvlet_free_string
-    lib.wvlet_compile_query.restype = ctypes.c_void_p
-    lib.wvlet_compile_query.argtypes = [ctypes.c_char_p]
+    lib.wvlet_compile_query_json.restype = ctypes.c_void_p
+    lib.wvlet_compile_query_json.argtypes = [ctypes.c_char_p]
     lib.wvlet_engine_open.restype = ctypes.c_int64
     lib.wvlet_engine_open.argtypes = [ctypes.c_char_p]
     lib.wvlet_engine_query_json.restype = ctypes.c_void_p

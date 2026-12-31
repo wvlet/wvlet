@@ -63,12 +63,12 @@ class BenchmarkEligibilityTest extends UniTest:
         c.setDefaultSchema("s")
         val unit = CompilationUnit.fromWvletString(Files.readString(Paths.get(path)))
         val r    = c.compileSingleUnit(unit)
-        !r.hasFailures && {
-          val v =
-            EngineEligibility.of(unit, connector(from), Seq(connector(to)))(using r.context).head
-          debug(s"${bench} ${from}-${to} ${name}: ${v.reasons.mkString("; ")}")
-          v.isEligible
-        }
+        // A query that doesn't compile isn't one that the check refuses
+        s"${name}: ${r.hasFailures}" shouldBe s"${name}: false"
+        val v =
+          EngineEligibility.of(unit, connector(from), Seq(connector(to)))(using r.context).head
+        debug(s"${bench} ${from}-${to} ${name}: ${v.reasons.mkString("; ")}")
+        v.isEligible
       }
       .map(_._1)
       .toList

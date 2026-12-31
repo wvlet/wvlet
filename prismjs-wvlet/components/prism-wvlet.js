@@ -6,8 +6,12 @@ Category: data
 */
 
 Prism.languages.wvlet = {
-	// Comments (both doc and line comments)
+	// Comments (block, doc, and line comments)
 	'comment': [
+		{
+			pattern: /\/\*[\s\S]*?\*\//,
+			greedy: true
+		},
 		{
 			// Doc comments (highest priority)
 			pattern: /---[\s\S]*?---/,
@@ -18,7 +22,8 @@ Prism.languages.wvlet = {
 		},
 		{
 			// Line comments
-			pattern: /--.*$/m
+			pattern: /--.*$/m,
+			greedy: true
 		}
 	],
 
@@ -82,30 +87,13 @@ Prism.languages.wvlet = {
 	},
 
 	// Keywords
-	'keyword': /\b(?:model|def|type|extends|native|inline|val|from|select|where|group|by|having|order|limit|agg|join|left|right|full|inner|cross|asof|on|pivot|unpivot|apply|partition|over|rows|range|add|exclude|rename|shift|drop|describe|concat|dedup|intersect|except|all|distinct|save|append|delete|truncate|update|create|replace|reshape|table|trait|schema|view|import|export|package|execute|use|run|test|should|be|contain|debug|show|explain|sample|count|if|then|else|end|case|when|and|or|not|is|like|between|exists|in|as|with|to|for|let|this|flow|stage|route|fork|merge|depends|wait|activate|escape|nulls)\b/i,
+	'keyword': /\b(?:model|def|type|extends|native|inline|val|from|select|where|group|by|having|order|limit|agg|join|left|right|full|inner|cross|asof|on|pivot|unpivot|apply|partition|over|rows|add|exclude|rename|shift|drop|describe|concat|dedup|intersect|except|all|distinct|save|append|delete|truncate|update|create|replace|reshape|table|trait|schema|view|import|export|package|execute|use|run|test|should|be|contain|debug|show|explain|sample|count|if|then|else|end|case|when|and|or|not|is|like|between|exists|in|as|with|to|for|let|this|flow|stage|route|fork|merge|depends|wait|activate|activity|each|call|escape|nulls)\b/i,
 
 	// Literals
 	'boolean': /\b(?:true|false|null)\b/i,
 
 	// Built-in functions and keywords
 	'builtin': /\b(?:asc|desc|nulls|first|last|of|map)\b/i,
-
-	// Test assertions
-	'annotation': {
-		pattern: /^test\b.*$/m,
-		inside: {
-			'keyword': /\b(?:test|should|be|contain)\b/
-		}
-	},
-
-	// From statements with file paths
-	'url': {
-		pattern: /\bfrom\s+(?:'[^']*'|"[^"]*")/,
-		inside: {
-			'keyword': /^from/,
-			'string': /'[^']*'|"[^"]*"/
-		}
-	},
 
 	// Function calls
 	'function': {

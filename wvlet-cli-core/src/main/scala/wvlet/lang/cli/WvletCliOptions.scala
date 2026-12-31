@@ -184,9 +184,9 @@ case class WvletCliCompileOption(
         case (Some(_), Some(target)) =>
           Profile
             .getProfile(profile, default = default)
-            .updateDefaultEngine(_.withType(target.toLowerCase))
+            .updateDefaultEngine(_.withType(DBType.ofTarget(target).toString.toLowerCase))
         case (None, Some(target)) =>
-          Profile.defaultProfileFor(DBType.fromString(target))
+          Profile.defaultProfileFor(DBType.ofTarget(target))
         case _ =>
           Profile.getProfile(profile, default = default)
     base.withEngineOverrides(catalog, schema)
@@ -376,7 +376,7 @@ case class WvletREPLOption(
           throw StatusCode
             .INVALID_ARGUMENT
             .newException("Specify either -t (--target) or --profile")
-        Profile.defaultProfileFor(DBType.fromString(target)).withEngineOverrides(catalog, schema)
+        Profile.defaultProfileFor(DBType.ofTarget(target)).withEngineOverrides(catalog, schema)
       case None =>
         Profile.getProfile(profile, catalog, schema, Profile.defaultWvletProfile)
 

@@ -70,6 +70,12 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
   /** The number of crashes injected in calls */
   var injectedCrashes: Int = 0
 
+  /** The number of changes since the start */
+  var changes: Int = 0
+
+  /** The change that crashes the caller for certain, counted from 1 */
+  var crashAtChange: Option[Int] = None
+
   /** Whether writes through file handles fail with an I/O error */
   var failWrites: Boolean = false
 
@@ -123,7 +129,8 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
   private def crashPoint(what: String): Option[CrashAt] =
     if dead then
       throw SimCrash(s"${what} after the crash")
-    if armed && rng.nextDouble() < crashRate then
+    changes += 1
+    if crashAtChange.contains(changes) || armed && rng.nextDouble() < crashRate then
       injectedCrashes += 1
       dead = true
       Some(CrashAt.fromOrdinal(rng.nextInt(CrashAt.values.length)))

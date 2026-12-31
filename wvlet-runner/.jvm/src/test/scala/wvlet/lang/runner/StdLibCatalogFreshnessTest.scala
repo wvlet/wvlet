@@ -67,7 +67,7 @@ class StdLibCatalogFreshnessTest extends UniTest:
   }
 
   test("bundled Trino function catalog matches the embedded server") {
-    val server = TestTrinoServer().withCustomMemoryPlugin
+    val server = TestTrinoServer().withMemoryPlugin
     val trino  = StdLibTrinoFunctionCatalogGenerator.newTrinoConnector(server)
     try assertCatalogIsFresh(
         StdLibTrinoFunctionCatalogGenerator.targetPath,

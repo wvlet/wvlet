@@ -6,7 +6,7 @@ This is a doc comment
 
 <span class="hljs-comment">-- Single line comment</span>
 <span class="hljs-function"><span class="hljs-keyword">model</span> <span class="hljs-title">user</span> </span>= {
-  from &#x27;<span class="hljs-string">users.parquet</span>&#x27;
+  <span class="hljs-keyword">from</span> <span class="hljs-string">&#x27;users.parquet&#x27;</span>
 }
 
 <span class="hljs-comment">-- String literals</span>
@@ -31,7 +31,7 @@ This is a doc comment
 <span class="hljs-keyword">from</span> products
 <span class="hljs-keyword">where</span> price <span class="hljs-operator">&gt;</span> <span class="hljs-number">100.0</span> <span class="hljs-keyword">and</span> category <span class="hljs-operator">=</span> <span class="hljs-string">&#x27;Electronics&#x27;</span>
 <span class="hljs-keyword">group</span> <span class="hljs-keyword">by</span> brand
-<span class="hljs-keyword">having</span> <span class="hljs-keyword">count</span>(<span class="hljs-operator">*</span>) <span class="hljs-operator">&gt;</span> <span class="hljs-number">5</span>
+<span class="hljs-keyword">having</span> <span class="hljs-built_in">count</span>(<span class="hljs-operator">*</span>) <span class="hljs-operator">&gt;</span> <span class="hljs-number">5</span>
 <span class="hljs-keyword">order</span> <span class="hljs-keyword">by</span> total_sales <span class="hljs-built_in">desc</span>
 <span class="hljs-keyword">limit</span> <span class="hljs-number">20</span>
 
@@ -58,11 +58,11 @@ This is a doc comment
 <span class="hljs-keyword">end</span>
 
 <span class="hljs-comment">-- Lambda expressions</span>
-transform x <span class="hljs-operator">=</span><span class="hljs-operator">&gt;</span> x <span class="hljs-operator">*</span> <span class="hljs-number">2</span>
+transform x <span class="hljs-operator">=&gt;</span> x <span class="hljs-operator">*</span> <span class="hljs-number">2</span>
 
 <span class="hljs-comment">-- Test assertions</span>
-<span class="hljs-meta"><span class="hljs-keyword">test</span> <span class="hljs-variable">output</span> <span class="hljs-variable">should</span> <span class="hljs-variable">be</span> <span class="hljs-string">&quot;&quot;</span><span class="hljs-string">&quot;
+<span class="hljs-meta"><span class="hljs-keyword">test</span> output <span class="hljs-keyword">should</span> <span class="hljs-keyword">be</span> <span class="hljs-string">&quot;&quot;&quot;
 | id | name    |
 |----|---------|
 | 1  | Alice   |
-&quot;</span><span class="hljs-string">&quot;&quot;</span></span>
+&quot;&quot;&quot;</span></span>

@@ -28,6 +28,7 @@ import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.cloud.storage.StorageException
 import wvlet.uni.test.UniTest
 
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -134,6 +135,35 @@ class LocalClusterDurableTest extends UniTest:
       cluster.stats.queryRetries.get() shouldBe 0L
     finally
       cluster.close()
+  }
+
+  test("should run a query again when a re-planning decision can't be recorded") {
+    val local = rows(engine(), "q1")
+    // The request fails, or its answer is lost after the record was written
+    for lostAnswer <- Seq(false, true) do
+      val store                                      = MemoryObjectStore()
+      val e                                          = engine()
+      val cluster                                    = LocalCluster(e, options(store))
+      val failed                                     = AtomicBoolean(false)
+      def failOnce(op: String, uri: ObjectUri): Unit =
+        if op == "putIfAbsent" && uri.key.contains("/_journal/decision/buckets-") &&
+          failed.compareAndSet(false, true)
+        then
+          throw StorageException("ConnectionReset", "connection reset")
+      if lostAnswer then
+        store.afterWrite = failOnce
+      else
+        store.beforeRequest = failOnce
+      try
+        val query = CompletableFuture.supplyAsync(() =>
+          rows(e.withAccelerator(ClusterAccelerator(cluster)), "q1")
+        )
+        query.get(30, TimeUnit.SECONDS) shouldBe local
+        failed.get() shouldBe true
+        cluster.stats.queryRetries.get() shouldBe 1L
+        objects(store) shouldBe Nil
+      finally
+        cluster.close()
   }
 
   test("should end a query in the store although its thread is interrupted meanwhile") {

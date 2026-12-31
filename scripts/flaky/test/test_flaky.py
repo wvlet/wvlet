@@ -1,6 +1,9 @@
 """Run with: python3 -m unittest discover scripts/flaky/test"""
+import contextlib
+import io
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -8,6 +11,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import ci_logs
@@ -171,6 +175,22 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(len(detect.report([test], [], [], []).splitlines()), 7)
 
 
+class EvidenceTest(unittest.TestCase):
+    def test_a_failed_job_shows_only_what_its_log_names(self):
+        test, failed = {"suite": SUITE, "test": TEST}, {"id": 1, "conclusion": "failure"}
+        for parsed, result in (({}, "unknown"), ({1: {"failures": [], "passed": []}}, "unknown"),
+                               ({1: {"failures": [], "passed": [TEST]}}, "passed"), ({1: {"failures": [test], "passed": []}}, "failed")):
+            self.assertEqual(detect.result_of(test, failed, parsed), result)
+
+    def test_reads_every_artifact_name_that_the_workflow_writes(self):
+        workflow = (Path(__file__).resolve().parents[3] / ".github/workflows/flaky-tests.yml").read_text()
+        results = re.findall(r'echo "found=([\w-]+)"', workflow)
+        self.assertEqual(len(results), 5)
+        artifacts = [{"name": f"flaky-reproduction-{r}-0123456789", "created_at": "2026"} for r in results]
+        with mock.patch.object(detect, "pages", lambda path, *_, **__: artifacts if "artifacts" in path else [{"id": 1}]):
+            self.assertEqual(detect.fetch_attempts(7), {"0123456789": dict.fromkeys(results, "2026")})
+
+
 class ReproduceTest(unittest.TestCase):
     def test_counts_only_the_test(self):
         text = ASSERTION + log(f"[info]   + {TEST} (4ms)", f"[info]   + {TEST} and more (4ms)")
@@ -243,6 +263,21 @@ def patch(*lines, file=FILE):
     return f"diff --git a/{file} b/{file}\nindex 1..2 100644\n--- a/{file}\n+++ b/{file}\n@@ -1,2 +1,2 @@\n" + "\n".join(lines) + "\n"
 
 
+class MustPassTest(unittest.TestCase):
+    def test_exit_codes(self):
+        needed = reproduce.runs_needed(5, 10)
+        with tempfile.TemporaryDirectory() as folder:
+            candidate, before = Path(folder) / "candidate.json", Path(folder) / "before.json"
+            candidate.write_text(json.dumps({"key": "k", "suite": SUITE, "test": TEST, "module": "engineJVM", "job": "test"}))
+            before.write_text(json.dumps({"failed": 5, "runs": 10}))
+            for results, note, code in (([True] * needed, "", 0), ([True] * (needed - 1), "", 1),
+                                        ([True] * needed + [False], "", 1), ([True] * needed, "stopped", 1)):
+                argv = ["reproduce.py", str(candidate), "--out", folder, "--must-pass", str(before)]
+                with mock.patch.object(sys, "argv", argv), mock.patch.object(reproduce, "repeat", lambda *_: (results, note)), \
+                        mock.patch.object(reproduce, "test_command", lambda _: "test"), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(reproduce.main(), code, (len(results), note))
+
+
 class RepairTest(unittest.TestCase):
     def refused(self, text):
         return bool(repair.check(text)[0])
@@ -261,8 +296,19 @@ class RepairTest(unittest.TestCase):
                       ["     x shouldBe", "-      List(1, 2)", "+      List(1)"], ["+    /*", "     x shouldBe 1", "+    */"],
                       ["+    if false then"], ["+    return"], ["+    catch case e: AssertionError => ()"], ["+    Try {"],
                       ["+    val n = 1;\fThread.sleep(1)"], ["+    val n = 1;\rThread.sleep(1)"], ['+    log(" // "); Thread.sleep(1000)'],
-                      ["   val knownGaps = Set(", '+    "q1",']):
+                      ["   val knownGaps = Set(", '+    "q1",'], ["+  val tag = Flaky"], ["+    assume(n > 1)"],
+                      ["+  excludeFilter := x"], ['+    System.getenv("CI")'], ["+    case NonFatal(e) => n"]):
             self.assertTrue(self.refused(patch(*lines)), lines)
+
+    def test_exit_codes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            good, bad = Path(folder) / "good", Path(folder) / "bad"
+            good.write_text(patch("+  val a = b"))
+            bad.write_text(patch('+  val key = "sk-ant-abc"'))
+            for command in ("check", "scan"):
+                for file, code in ((good, 0), (bad, 1)):
+                    with mock.patch.object(sys, "argv", ["repair.py", command, str(file)]), contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(repair.main(), code, (command, file.name))
 
     def test_refuses_other_files(self):
         for file in (".github/workflows/test.yml", "build.sbt", "wvlet-engine/../build.scala", "scripts/flaky/repair.py",

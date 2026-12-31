@@ -140,7 +140,7 @@ class StdLibAgreementTest extends UniTest:
   end compare
 
   test("should give the same rows on Trino", Integration) {
-    val server = TestTrinoServer().withCustomMemoryPlugin
+    val server = TestTrinoServer().withMemoryPlugin
     try compare(
         ConnectorConfig(
           name = "trino",

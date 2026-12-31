@@ -61,12 +61,7 @@ class CompilationError(Exception):
         super().__init__(message)
 
 
-from ._native import load_native_library, require_native_library, take_string
-
-
-def _load_native_library():
-    """Returns the native library, or None when it is unavailable."""
-    return load_native_library()[0]
+from ._native import require_native_library, take_string
 
 
 class WvletCompiler:
@@ -141,14 +136,13 @@ class WvletCompiler:
         Returns
         -------
         str
-            The compiled SQL query string.
+            The compiled SQL query string. Empty if the text has only definitions,
+            such as a ``model``.
 
         Raises
         ------
         CompilationError
             If the query has syntax errors or cannot be compiled.
-        ValueError
-            If the compilation process fails for other reasons.
             
         Examples
         --------
@@ -178,9 +172,9 @@ class WvletCompiler:
         
         # Call native function
         args_json = json.dumps(args).encode('utf-8')
-        result = take_string(self._lib.wvlet_compile_query(args_json))
-
-        if not result:
-            raise CompilationError("Failed to compile query")
-
-        return result
+        response = json.loads(take_string(self._lib.wvlet_compile_query_json(args_json)))
+        if not response["success"]:
+            error = response["error"]
+            location = error.get("location") or {}
+            raise CompilationError(error["message"], location.get("line"), location.get("column"))
+        return response.get("sql") or ""

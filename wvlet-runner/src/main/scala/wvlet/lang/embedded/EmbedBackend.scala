@@ -22,6 +22,7 @@ import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.BasePlanExecutor
+import wvlet.lang.runner.CloseAll
 import wvlet.lang.runner.PlanExecutor
 import wvlet.lang.runner.connector.SqlConnectorProvider
 import wvlet.lang.runner.engine.WvletEngineSession
@@ -115,8 +116,6 @@ private class PlanExecutorBackend(baseDir: String, workEnv: WorkEnv, profile: Pr
   override def configure(compiler: Compiler, compile: CompilationUnit => CompileResult): Unit =
     session.registerHostedCatalogs(compiler)
 
-  override def close(): Unit =
-    executor.close()
-    connectorProvider.close()
+  override def close(): Unit = CloseAll(executor, connectorProvider)
 
 end PlanExecutorBackend

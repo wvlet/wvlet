@@ -12,7 +12,7 @@ This directory contains test files for Hive SQL parsing and generation that are 
 
 These files are tested by:
 - `SqlHiveSpec` - Custom test that focuses on parsing and SQL generation without execution
-  - Located in `wvlet-runner/src/test/scala/wvlet/lang/runner/SqlHiveSpec.scala`
+  - Located in `wvlet-runner/.jvm/src/test/scala/wvlet/lang/runner/SqlHiveSpec.scala`
   - Tests both Wvlet queries and SQL queries
   - Verifies Hive-specific SQL syntax generation
 

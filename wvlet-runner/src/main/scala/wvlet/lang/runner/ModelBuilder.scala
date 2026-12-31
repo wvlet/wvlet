@@ -342,8 +342,8 @@ class ModelBuilder(profile: Profile, workEnv: WorkEnv, recordsRun: Boolean = fal
   end buildModels
 
   override def close(): Unit =
-    engineSessions.values.foreach(_.close())
+    val sessions = engineSessions.values.toSeq
     engineSessions.clear()
-    connectorProvider.close()
+    CloseAll((sessions :+ connectorProvider)*)
 
 end ModelBuilder

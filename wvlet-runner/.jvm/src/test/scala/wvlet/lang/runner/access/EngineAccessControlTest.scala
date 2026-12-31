@@ -195,8 +195,8 @@ class EngineAccessControlTest extends UniTest:
 
   test("should hide the tables of a schema without usage") {
     val outsider = Principal("eve")
-    intercept[WvletLangException](run(outsider, "from acl_orders")).statusCode shouldNotBe
-      StatusCode.PERMISSION_DENIED
+    intercept[WvletLangException](run(outsider, "from acl_orders")).statusCode shouldBe
+      StatusCode.TABLE_NOT_FOUND
     run(outsider, "show tables") shouldBe Nil
     run(alice, "show tables").flatten shouldContain "acl_orders"
   }

@@ -15,6 +15,8 @@ package wvlet.lang.oltp.mirror
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.oltp.OltpStore
+import wvlet.lang.oltp.OltpTestDirs
 import wvlet.uni.test.UniTest
 
 class MirrorCatchUpTest extends UniTest:
@@ -60,6 +62,25 @@ class MirrorCatchUpTest extends UniTest:
       sub.version shouldBe Some(9L)
       s.store.pinned.get(sub.pinName) shouldBe Some(9L)
     }
+  }
+
+  test("should copy the tables again after a transaction whose writes are in files") {
+    val store = OltpStore.open(OltpTestDirs.newDir("mirror-large"))
+    store.memory.spillBytes = 4000
+    val w   = newWarehouse("mirror-large")
+    val sub = MirrorSubscriber(store, w, config)
+    try
+      commit(store, (0L until 10L).map(k => k -> Some(k)))
+      sub.cut() shouldBe Some(1L)
+      commit(store, (5L until 300L).map(k => k -> Option.when(k % 7 > 0)(k * 10)))
+      sub.cut() shouldBe Some(2L)
+      rows(w) shouldBe storeRows(store, 2)
+      // The next cuts take the changes again
+      commit(store, Seq(8L -> None, 9L -> Some(1L)))
+      sub.cut() shouldBe Some(3L)
+      rows(w) shouldBe storeRows(store, 3)
+    finally
+      store.close()
   }
 
 end MirrorCatchUpTest

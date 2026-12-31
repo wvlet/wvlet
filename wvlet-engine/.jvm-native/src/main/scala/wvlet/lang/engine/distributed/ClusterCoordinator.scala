@@ -47,6 +47,7 @@ import wvlet.uni.log.LogSupport
 import java.util.concurrent.atomic.AtomicLong
 import java.time.Instant
 import scala.collection.mutable
+import scala.util.control.NonFatal
 
 /**
   * How a cluster runs queries: `workers` worker engines with `slots` task threads each, `tasks`
@@ -1423,7 +1424,12 @@ class ClusterCoordinator(
               )
             }
           if !run.isDone then
-            run.advance()
+            try
+              run.advance()
+            catch
+              // The task is committed and won't report again, so nobody else would go on
+              case NonFatal(e) =>
+                run.fail(e, retry = run.durable)
         }
       lock.notifyAll()
     }

@@ -144,7 +144,9 @@ class SortSpillTest extends UniTest:
     rowsOf(run(engineOf(), q)) shouldBe rowsOf(run(engineOf(off), q))
 
     val sample = "from lineitem order by random() limit 10"
-    withRelation(sample)(engineOf().explain(_)).contains("TopRows") shouldBe false
+    val drawn  = withRelation(sample)(engineOf().explain(_))
+    drawn shouldContain "TopRows"
+    drawn.linesIterator.count(_.contains("random()")) shouldBe 1
     val large = "from lineitem order by l_orderkey limit 5000"
     withRelation(large)(engineOf().explain(_)).contains("TopRows") shouldBe false
   }

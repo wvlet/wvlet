@@ -111,6 +111,12 @@ trait KeyedTransaction extends AutoCloseable:
     */
   def storedKey(table: String, key: Seq[Any]): Seq[Any]
 
+  /** Whether the transaction has written anything yet */
+  def hasWrites: Boolean
+
+  /** Whether the transaction has written or deleted the row with key `key`, given in key order */
+  def hasWritten(table: String, key: Seq[Any]): Boolean
+
   /** The rows whose indexed `column` equals `value` */
   def lookup(table: String, column: String, value: Any): Iterator[Array[Any]]
 

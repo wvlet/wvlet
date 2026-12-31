@@ -26,7 +26,7 @@ import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 
-/** Statements that write an L-Store table which they read, while another process changes it */
+/** Statements that write an L-Store table which they read */
 class LogReadTargetTest extends UniTest:
   private given QueryProgressMonitor = QueryProgressMonitor.noOp
 

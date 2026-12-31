@@ -151,9 +151,11 @@ class EngineFileSchemaTest extends UniTest:
   }
 
   test("report a missing file when the query runs") {
-    intercept[Exception] {
+    val e = intercept[WvletLangException] {
       run(newFolder(), "from 'missing.parquet'\nselect n.sqrt as a")
     }
+    // Node.js reports it with another status code
+    e.getMessage shouldContain "missing.parquet"
   }
 
   private def compiler(dir: String): Compiler = Compiler(

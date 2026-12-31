@@ -111,9 +111,10 @@ class WvletEmbedCursorTest extends UniTest:
   test("should release the spooled result of a failed text") {
     withSpillingEngine { (engine, dir) =>
       // The save fails after the last query ran
-      intercept[Exception] {
-        engine.openQuery(s"from '${lineitem}'\nfrom 'no_such_file.parquet' save to t")
+      val e = intercept[WvletLangException] {
+        engine.openQuery(s"from '${lineitem}'\nfrom [['x']] as t(s) select s::int as n save to t")
       }
+      e.getMessage shouldContain "'x'"
       spillFolders(dir) shouldBe Nil
     }
   }

@@ -71,6 +71,8 @@ class PartitionedAggOp(
     s"(keys=[${keys.map(_.display).mkString(", ")}], aggs=[${aggs.map(_.display).mkString(", ")}])"
 
   private var result: Iterator[Batch] = null
+  // The partitions being aggregated, which a reader may leave before the last one
+  private var partitions: TaskRunner.Results[Seq[Batch]] = TaskRunner.Results.empty
 
   /** Whether decimal keys are grouped and packed as their unscaled Long values */
   var longDecimalKeys: Boolean = true
@@ -282,6 +284,10 @@ class PartitionedAggOp(
       memory.release()
       null
 
+  override def close(): Unit =
+    partitions.stop()
+    super.close()
+
   private def aggregate(): Iterator[Batch] =
     // Deferred columns are gathered by the tasks that route the batches
     val input = readInput()
@@ -454,7 +460,8 @@ class PartitionedAggOp(
           val groups = (expectedGroups.toLong * rows / math.max(1L, total)).toInt
           runner.submit(() => aggregateAll(r.map(i => input(i).compact()), groups))
         }
-        return handles.iterator.flatMap(_.get())
+        partitions = TaskRunner.Results(handles)
+        return partitions.flatten
       case None =>
     val parallelRuns = parallelPartitioning && input.size > 1
     // Contiguous runs of input batch positions, about two per thread, routed as tasks
@@ -570,7 +577,8 @@ class PartitionedAggOp(
       val ps = routed.flatMap(_(p))
       runner.submit(() => aggregateAll(ps, expectedGroups / parts, packing))
     }
-    val groups = handles.iterator.flatMap(_.get())
+    partitions = TaskRunner.Results(handles)
+    val groups = partitions.flatten
     // Every partition finished once its groups are taken: the routed rows are dropped
     new Iterator[Batch]:
       def hasNext: Boolean =

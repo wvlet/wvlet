@@ -142,7 +142,7 @@ class FederationPushdownConformanceTest extends UniTest:
     else
       fail(s"Unknown plan node: ${plan.keys.mkString(", ")}")
 
-  test("should give every table a site by how it is named") {
+  test("the fixture gives every table a site by how it is named") {
     val active = fixture.s("active")
     tables
       .values
@@ -162,7 +162,7 @@ class FederationPushdownConformanceTest extends UniTest:
       }
   }
 
-  test("should move a conjunct over a join only to an input it may filter") {
+  test("the fixture names a side, a kind, and rows for each join") {
     val cases = fixture.list("joins").map(obj)
     cases.nonEmpty shouldBe true
     cases.foreach { c =>
@@ -186,7 +186,7 @@ class FederationPushdownConformanceTest extends UniTest:
     }
   }
 
-  test("should check the eager aggregation cases' shape") {
+  test("the fixture gives keys only to the aggregations that move") {
     val cases = fixture.list("aggregations").map(obj)
     cases.foreach { c =>
       List("left", "right", "none") shouldContain c.s("side")
@@ -195,7 +195,7 @@ class FederationPushdownConformanceTest extends UniTest:
     }
   }
 
-  test("should cut each statement into single-connector remote parts") {
+  test("the fixture cuts each statement into remote parts of one connector") {
     val plans = fixture.list("plans").map(obj)
     plans.nonEmpty shouldBe true
     plans.foreach { p =>
@@ -485,7 +485,7 @@ class FederationPushdownConformanceTest extends UniTest:
     .map(obj)
     .filterNot(p => hasSemiOrAnti(obj(p("plan"))))
 
-  test("should keep every table of a statement through shipping and the cut") {
+  test("the fixture keeps every table of a statement through shipping and the cut") {
     val statements = fixture.list("ships").map(obj)
     statements.nonEmpty shouldBe true
     statements.foreach { p =>

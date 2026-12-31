@@ -131,9 +131,11 @@ end SeveralConnectors
   * table holds the name of its catalog
   */
 class ConnectorDatabaseAccessTest extends SeveralConnectors:
-  test("should check the names of each connector where that connector reads them") {
+  override def beforeAll: Unit =
     createTables()
     run(admin, "use database d2")
+
+  test("should check the names of each connector where that connector reads them") {
     val names = Seq("t", "main.t", "w1.t", "w1.main.t", "w2.t", "duck.t", "d2.t", "d2.main.t")
     val forms =
       names.map(n => s"from ${n}") ++
@@ -175,6 +177,7 @@ class ConnectorDatabaseAccessTest extends SeveralConnectors:
   }
 
   test("should not list all databases to the owner of one") {
+    var listed = Set.empty[String]
     for connector <- Seq("w1", "w2", "duck") do
       run(admin, s"use connector ${connector}")
       try
@@ -185,14 +188,25 @@ class ConnectorDatabaseAccessTest extends SeveralConnectors:
         // Only a Wvlet engine leaves out what the user may not see
         (connector, connector != "duck") shouldBe (connector, true)
         (connector, rows.filterNot(_.startsWith("d2."))) shouldBe (connector, Nil)
+        listed ++= rows
       catch
         case e: WvletLangException =>
           Set(StatusCode.PERMISSION_DENIED, StatusCode.TABLE_NOT_FOUND) shouldContain e.statusCode
+    listed.isEmpty shouldBe false
   }
 
   test("should check the names of a flow's stages where their connector reads them") {
     val outputs = Seq("wvlet" -> "w1.main.out", "w2cat" -> "w2.main.out", "d2" -> "d2.main.out")
     var count   = 0
+    var reached = Set.empty[(String, String)]
+    // The owners may use the connections, so only the names in a stage can stop it
+    for
+      c          <- catalogs
+      connection <- Seq("w1", "w2")
+    do
+      access.grant(
+        Grant(Privilege.usage, SecurableObject.connection(connection), Grantee.User(s"${c}_owner"))
+      )
     for
       active <- Seq("w1", "w2")
       stage  <- Seq("w1", "w2")
@@ -201,10 +215,10 @@ class ConnectorDatabaseAccessTest extends SeveralConnectors:
     do
       val id   = s"out${count}"
       val flow =
-        s"flow f = {\n  stage a in ${stage} = from ${name} save to ${out.replace(
+        s"flow f${count} = {\n  stage a in ${stage} = from ${name} save to ${out.replace(
             "out",
             id
-          )}\n}\nrun flow f"
+          )}\n}\nrun flow f${count}"
       count += 1
       for c <- catalogs do
         run(admin, s"use connector ${active}")
@@ -223,6 +237,7 @@ class ConnectorDatabaseAccessTest extends SeveralConnectors:
         }
         // Read and written only in the user's own catalog
         (active, flow, c, seen.filter(_ != (c -> c))) shouldBe (active, flow, c, Nil)
+        reached ++= seen
         outputs.foreach { (_, table) =>
           val connector =
             if table.startsWith("w2.") then
@@ -233,6 +248,8 @@ class ConnectorDatabaseAccessTest extends SeveralConnectors:
           run(admin, s"drop table ${table.replace("out", id)} if exists")
         }
     end for
+    // Flows of owners ran, so that the missing rows above mean something
+    reached shouldBe Set("w2cat" -> "w2cat", "d2" -> "d2")
   }
 
 end ConnectorDatabaseAccessTest

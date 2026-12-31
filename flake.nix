@@ -86,7 +86,7 @@
         devShells.python = pkgs.mkShell {
           name = "wvlet-python";
           nativeBuildInputs = [
-            (pkgs.python3.withPackages (ps: [ ps.pytest ps.pyarrow ]))
+            (pkgs.python3.withPackages (ps: [ ps.pytest ps.pyarrow ps.pandas ]))
             pkgs.gnumake
           ];
         };

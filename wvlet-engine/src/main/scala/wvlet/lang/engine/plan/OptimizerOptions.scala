@@ -1215,7 +1215,8 @@ enum Optimization(val name: String):
     * or anti join below the probe side, not only its probe input: dropping a build row there only
     * drops output rows whose key has no match above. Such a filter is set before the scan reads
     * when the join above builds first (an outer join in a UNION ALL input, TPC-DS q05's
-    * `web_returns`); a scan that starts earlier reads without it. Needs `runtime_join_filters`
+    * `web_returns`); a scan that starts earlier reads without it. Needs `runtime_join_filters`. Not
+    * used in the tasks of a cluster, which must all see the same row groups
     */
   case BuildSideJoinFilters extends Optimization("build_side_join_filters")
 

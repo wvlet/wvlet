@@ -32,7 +32,7 @@ import java.nio.file.Path
 
 /** `save to '<local file>'` on Trino, which can't write local files, in each supported format */
 class TrinoSaveToFileTest extends UniTest:
-  private val server  = TestTrinoServer().withCustomMemoryPlugin
+  private val server  = TestTrinoServer().withMemoryPlugin
   private val workEnv = WorkEnv(".")
   private val trino   = ConnectorConfig(
     name = "trino",

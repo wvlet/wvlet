@@ -20,16 +20,29 @@ describe('WvletCompiler', () => {
 
   it('should support different targets', () => {
     const compiler = new WvletCompiler({ target: 'trino' });
-    const sql = compiler.compile('from users select name');
-    
-    expect(sql).toContain('select name');
-    expect(sql).toContain('from users');
+    const query = 'select [1, 2] as a';
+
+    expect(compiler.compile(query)).toContain('ARRAY[1, 2]');
+    expect(compiler.compile(query, { target: 'duckdb' })).not.toContain('ARRAY');
+  });
+
+  it('should refuse a target that it cannot compile for', () => {
+    const compiler = new WvletCompiler({ target: 'snowflake' as 'trino' });
+
+    expect(() => compiler.compile('select 1')).toThrow("Unknown target 'snowflake'. Use one of duckdb, trino");
   });
 
   it('should handle compilation errors', () => {
     const compiler = new WvletCompiler();
     
     expect(() => compiler.compile('invalid query syntax')).toThrow(CompilationError);
+  });
+
+  it('should compile a text with only definitions to no SQL', () => {
+    const compiler = new WvletCompiler();
+
+    expect(compiler.compile('model m = { from [[1]] as t(a) }')).toBe('');
+    expect(compiler.compile('')).toBe('');
   });
 
   it('should get compiler version', () => {

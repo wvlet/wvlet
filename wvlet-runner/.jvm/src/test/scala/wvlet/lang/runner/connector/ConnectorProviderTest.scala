@@ -18,6 +18,8 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.connector.Connector
+import wvlet.lang.connector.ConnectorFactory
 import wvlet.lang.connector.ConnectorFactoryRegistry
 import wvlet.lang.connector.duckdb.DuckDBConnector
 import wvlet.lang.connector.duckdb.DuckDBConnectorFactory
@@ -43,6 +45,24 @@ class ConnectorProviderTest extends UniTest:
       connector.engine shouldBe defined
     finally
       provider.close()
+  }
+
+  test("should close every connector, also after one fails to close") {
+    var closed = Set.empty[String]
+    object Failing extends ConnectorFactory:
+      override def connectorType: String                                        = "failing"
+      override def create(config: ConnectorConfig, workEnv: WorkEnv): Connector =
+        new GenericConnector(workEnv):
+          override def close(): Unit =
+            closed += config.name
+            throw IllegalStateException(s"${config.name} can't close")
+    val provider = ConnectorProvider(WorkEnv(), factories = Seq(Failing))
+    val names    = Set("a", "b", "c")
+    names.foreach(n => provider.getConnector(ConnectorConfig(name = n, `type` = "failing")))
+    val e = intercept[IllegalStateException](provider.close())
+    closed shouldBe names
+    // The other failures aren't lost
+    e.getSuppressed.length shouldBe 2
   }
 
   test("should fall back to the generic connector for unknown types") {

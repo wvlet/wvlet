@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   CHECK_INTERVAL_MS,
   compareVersions,
@@ -82,6 +83,9 @@ describe("isUpdateCheckDisabled", () => {
     assert.equal(isUpdateCheckDisabled({ ...enabled, version: "0.0.0" }), true);
     const npx = path.join(path.sep, "home", "u", ".npm", "_npx", "abc", "node_modules", "@wvlet", "cli");
     assert.equal(isUpdateCheckDisabled({ ...enabled, packagePath: npx }), true);
+    // The dependencies of this repository
+    const project = fileURLToPath(new URL("../../../node_modules/@wvlet/cli", import.meta.url));
+    assert.equal(isUpdateCheckDisabled({ ...enabled, packagePath: project }), true);
   });
 });
 

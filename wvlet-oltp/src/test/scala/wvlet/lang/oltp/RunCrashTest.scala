@@ -349,4 +349,118 @@ class RunCrashTest extends UniTest:
     }
   }
 
+  /** The states that a store with two large transactions goes through, and how far it came */
+  private class LargeWork(fs: SimFileSystem):
+    private def key(i: Int): Bytes        = Bytes(f"key-${i}%03d")
+    var states: Vector[Map[Bytes, Bytes]] = Vector(Map.empty)
+    var acked: Int                        = 0
+
+    def open(): OltpStore =
+      val s = OltpStore(
+        OltpConfig().withMemtableBytes(600).withMergeWidth(2),
+        SegmentCommitLog(logs, segmentBytes = 512, fs = fs, preallocateBytes = 64),
+        LsmStore.open(dir, BlockCache(4096), maxFileBytes = 1000, fs = fs)
+      )
+      s.memory.spillBytes = 1500
+      s
+
+    def rows(s: OltpStore): Map[Bytes, Bytes] =
+      val t = s.begin(Isolation.SI)
+      try t.scan(Bytes.empty).toMap
+      finally t.close()
+
+    private def commit(s: OltpStore, writes: Seq[(Int, Option[String])]): Unit =
+      val t = s.begin(Isolation.SI)
+      try
+        writes.foreach {
+          case (i, Some(v)) =>
+            t.put(key(i), Bytes(v))
+          case (i, None) =>
+            t.delete(key(i))
+        }
+        states :+=
+          writes.foldLeft(states.last) {
+            case (m, (i, Some(v))) =>
+              m.updated(key(i), Bytes(v))
+            case (m, (i, None)) =>
+              m.removed(key(i))
+          }
+        t.commit()
+        acked = states.size - 1
+      finally
+        t.close()
+
+    private def in(body: OltpStore => Unit): Unit =
+      val s = open()
+      try
+        body(s)
+        s.close()
+      finally
+        try
+          s.close()
+        catch
+          case NonFatal(_) =>
+            ()
+        // A thread of the dead process must not write to the disk of the next one
+        while !s.hasStopped do
+          Thread.sleep(1)
+
+    def run(): Unit =
+      in { s =>
+        commit(s, (0 until 5).map(i => i * 7 -> Some("small")))
+        commit(s, (0 until 30).map(i => i -> Option.when(i % 5 > 0)(s"a${i}")))
+        (0 until 5).foreach(i => commit(s, Seq(i -> Some("b" * 100))))
+      }
+      in { s =>
+        commit(s, (20 until 50).map(i => i -> Option.when(i % 4 > 0)(s"c${i}")))
+        commit(s, Seq(21 -> Some("d")))
+      }
+
+  end LargeWork
+
+  test("should keep a large transaction whole when the power fails at any write") {
+    def disk(seed: Int, keepUnsynced: Double) = SimFileSystem(Random(seed), 0, keepUnsynced)
+    val whole                                 = disk(0, 0)
+    val all                                   = LargeWork(whole)
+    all.run()
+    // The number of changes differs a little between runs, since flushes run beside commits
+    val last       = whole.changes + 20
+    var unfinished = 0
+    val seenCrash  = scala.collection.mutable.Set.empty[Int]
+    (1 to last).foreach { at =>
+      for
+        keep <- Seq(0.0, 0.5, 1.0)
+        seed <- 0 until 3
+      do
+        val fs   = disk(at * 10 + seed, keep)
+        val work = LargeWork(fs)
+        fs.crashAtChange = Some(at)
+        try
+          work.run()
+        catch
+          case NonFatal(_) =>
+            ()
+        fs.crashAtChange = None
+        if fs.injectedCrashes > 0 then
+          seenCrash += at
+        fs.crash()
+        (0 until 2).foreach { _ =>
+          val s   = work.open()
+          val now = work.rows(s)
+          val i   = work.states.lastIndexOf(now)
+          if i < work.acked then
+            fail(s"change ${at}, keep ${keep}, seed ${seed}: state ${i} after ${work.acked}")
+          if i < work.states.size - 1 then
+            unfinished += 1
+          // What was read must stay
+          work.acked = i
+          s.close()
+          while !s.hasStopped do
+            Thread.sleep(1)
+        }
+    }
+    (1 to whole.changes - 20).filterNot(seenCrash) shouldBe Nil
+    (unfinished > 0) shouldBe true
+  }
+
 end RunCrashTest

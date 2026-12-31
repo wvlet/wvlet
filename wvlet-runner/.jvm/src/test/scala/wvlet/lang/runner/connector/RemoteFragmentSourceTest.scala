@@ -36,6 +36,8 @@ import wvlet.lang.model.plan.ExecutionPlan
 import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
+import scala.util.control.NonFatal
+
 /**
   * Reading a connector's table as an engine table through [[RemoteFragmentSource]]. DuckDB stands
   * in for a JDBC connector (e.g. Snowflake)
@@ -120,15 +122,26 @@ class RemoteFragmentSourceTest extends UniTest:
   }
 
   test("should close a scan stopped before its end") {
-    val source = amounts
-    val it     = source.scan(ScanSpec())
-    it.hasNext shouldBe true
+    db.execute(
+      s"create table many as select i from range(${3 * ResultSetBatches.batchSize}) as t(i)"
+    )
+    val source = RemoteFragmentSource.ofTable(
+      db,
+      "many_t",
+      List("many"),
+      Seq(NamedType(Name.termName("i"), DataType.LongType))
+    )
+    val it = source.scan(ScanSpec())
+    it.next().size shouldBe ResultSetBatches.batchSize
     source.close()
-    // A closed scan fails or ends; it never returns rows of a closed result set
-    try
-      it.hasNext && it.next().size > 0 shouldBe false
-    catch
-      case _: Exception =>
+    // A closed scan fails or ends
+    val more =
+      try
+        it.map(_.size).sum
+      catch
+        case NonFatal(_) =>
+          0
+    more shouldBe 0
   }
 
   private val compiler = Compiler(

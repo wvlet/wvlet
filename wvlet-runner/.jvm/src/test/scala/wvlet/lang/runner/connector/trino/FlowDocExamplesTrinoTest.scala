@@ -5,7 +5,7 @@ import wvlet.lang.catalog.Profile
 import wvlet.lang.runner.FlowDocExamples
 
 class FlowDocExamplesTrinoTest extends FlowDocExamples:
-  private lazy val server = TestTrinoServer().withCustomMemoryPlugin
+  private lazy val server = TestTrinoServer().withMemoryPlugin
 
   override protected lazy val profile: Profile = Profile(
     name = s"local-trino@${server.address}",

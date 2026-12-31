@@ -44,6 +44,67 @@ class EngineVolatileConformanceTest extends UniTest:
     )
   }
 
+  test(
+    "a group key over a volatile function is drawn once per row, also in a parallel aggregation"
+  ) {
+    // Enough rows for an aggregation that routes them to partitions by their keys
+    def groups(calls: String, from: String): String =
+      s"select count(*) as n, count(distinct g) as d, sum(c)::bigint as rows from (select (random() * 4)::int as g, count(*) as c, ${calls} from ${from} group by 1) s"
+    check(
+      groups("median(i) as m", "range(300000) t(i)"),
+      groups("sum(i) as m", "range(300000) t(i)"),
+      groups("count(distinct i) as m", "range(300000) t(i)"),
+      "select count(*) as n, sum(c)::bigint as rows from (select i % 3 as k, (random() * 4)::int as g, count(*) as c, median(i) as m from range(300000) t(i) group by 1, 2) s",
+      "select count(*) as n from (select distinct (random() * 4)::int as g from range(300000) t(i)) s"
+    )
+  }
+
+  test("a volatile key of a rollup or of grouping sets is drawn once per row") {
+    // One row per group and set. The input behind a sort with a limit isn't read in parallel
+    val large = "(select i from range(400000) t(i) order by i limit 300000) t"
+    check(
+      Seq("range(300000) t(i)", large).flatMap(input =>
+        Seq(
+          s"select count(*) as n, sum(c)::bigint as rows from (select (random() * 4)::int as g, count(*) as c from ${input} group by rollup (1)) s",
+          s"select count(*) as n, sum(c)::bigint as rows from (select i % 3 as k, (random() * 4)::int as g, count(*) as c from ${input} group by grouping sets ((1, 2), (1), ())) s"
+        )
+      )*
+    )
+  }
+
+  // The engine's rows alone: DuckDB refuses window keys such as random()
+  private def engineRows(q: String): String =
+    runner.results(KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", ""))._2
+
+  test("the first rows by a volatile key are a fair sample of all rows") {
+    // The last 5 rows are a batch of their own: 40 samples of 10 rows keep 0.5 of them on average
+    val input = "(select i from range(4096) t(i) union all select i + 4096 from range(5) t(i)) u"
+    Seq(
+      s"(select i, row_number() over (order by random()) as r from ${input}) s where r <= 10",
+      s"(select i from ${input} order by random() limit 10) s"
+    ).foreach { sample =>
+      val kept = (0 until 40).count { _ =>
+        !engineRows(s"select count(*) as n, count(*) filter (where i >= 4096) as m from ${sample}")
+          .endsWith("(10, 0)")
+      }
+      kept < 10 shouldBe true
+    }
+  }
+
+  test("a volatile window key is drawn once per row") {
+    // Each partition has one first row
+    engineRows(
+      "select count(*) as n, count(distinct g) as d from (select (random() * 4)::int as g, i from range(300000) t(i)) s"
+    ) shouldContain "(300000, 5)"
+    engineRows(
+      "select count(*) as n from (select row_number() over (partition by (random() * 4)::int order by i) as r from range(300000) t(i)) s where r = 1"
+    ) shouldContain "(5)"
+    // The columns of the input and of the other calls keep their places
+    engineRows(
+      "select i, r between 1 and 3 as ok, s from (select i, row_number() over (order by random()) as r, sum(i) over (order by i) as s from range(3) t(i)) q order by i"
+    ) shouldContain "(0, boolean true, 0) (1, boolean true, 1) (2, boolean true, 3)"
+  }
+
   test("a reduce over a list of draws or of decimals keeps the element type") {
     check(
       "select list_reduce(list_concat([random()], [random()]), lambda x, y: x + y) + 1 > 0 as ok",

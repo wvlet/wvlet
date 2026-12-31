@@ -11,13 +11,20 @@ on:
       - 'pnpm-lock.yaml'
       - '.github/workflows/typescript-test.yml'
   push:
+    # What the package bundles. A pull request is tested only for its own files
     branches:
       - main
     paths:
       - 'sdks/typescript/**'
-      - 'wvlet-lang/.js/**'
-      - 'wvlet-runner/.js/**'
-      - 'wvlet-runner/src/main/scala/wvlet/lang/embedded/**'
+      - 'wvlet-api/**'
+      - 'wvlet-client/**'
+      - 'wvlet-engine/**'
+      - 'wvlet-lang/**'
+      - 'wvlet-lstore/**'
+      - 'wvlet-runner/**'
+      - 'wvlet-stdlib/**'
+      - 'project/**'
+      - 'SCALA_VERSION'
       - 'build.sbt'
       - 'pnpm-lock.yaml'
       - '.github/workflows/typescript-test.yml'
