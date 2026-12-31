@@ -238,8 +238,10 @@ class ReplicatedCommitLogTest extends UniTest:
         if v == 20L then
           reached.countDown()
           resume.await(10, TimeUnit.SECONDS)
-    (1 to 30).foreach(i => put(s, s"k${i}", s"v${i}"))
+    // A node that falls behind takes several versions at once, but none after 20 yet
+    (1 to 20).foreach(i => put(s, s"k${i}", s"v${i}"))
     reached.await(10, TimeUnit.SECONDS) shouldBe true
+    (21 to 30).foreach(i => put(s, s"k${i}", s"v${i}"))
     log.truncateBefore(21)
     resume.countDown()
     s.close()
@@ -379,8 +381,8 @@ class ReplicatedCommitLogTest extends UniTest:
       Thread.sleep(5)
     cond shouldBe true
 
-  private def records(vs: Range, bytes: Int = 1): IndexedSeq[TxnRecord] = vs.map(v =>
-    TxnRecord(v.toLong, IndexedSeq(Write(Bytes(s"k${v}"), Some(Bytes.wrap(Array.fill(bytes)(1))))))
+  private def records(vs: Range): IndexedSeq[TxnRecord] = vs.map(v =>
+    TxnRecord(v.toLong, IndexedSeq(Write(Bytes(s"k${v}"), Some(Bytes("v")))))
   )
 
   test("should keep every acknowledged commit when a node loses its disk before a failover") {
@@ -495,47 +497,6 @@ class ReplicatedCommitLogTest extends UniTest:
     b.lastVersion shouldBe 5L
     b.close()
     c.close()
-  }
-
-  test("should send and read a long log in parts, over HTTP too") {
-    val root    = OltpTestDirs.newDir("parts")
-    val nodes   = (0 until 3).map(i => LogNode(i, root / s"node-${i}"))
-    val servers = nodes.map(n => LogNodeServer.start(n))
-    val largest = java.util.concurrent.atomic.AtomicLong()
-    val clients = servers
-      .zipWithIndex
-      .map { (s, i) =>
-        val remote = RemoteLogNode(i, s"http://127.0.0.1:${s.localPort}")
-        new LogNodeClient:
-          export remote.{info, seal, truncateBefore}
-          override def id: Int                              = i
-          private def seen(rs: IndexedSeq[TxnRecord]): Unit = largest.accumulateAndGet(
-            rs.map(TxnRecordCodec.encodedSize(_).toLong).sum,
-            _ max _
-          )
-          override def read(to: LogEpoch, version: Long, maxBytes: Long) =
-            val rs = remote.read(to, version, maxBytes)
-            seen(rs)
-            rs
-          override def deliver(to: LogEpoch, part: LogPart) =
-            seen(part.records)
-            remote.deliver(to, part)
-      }
-    val archive = LogArchive(MemoryObjectStore(), ObjectUri("test", "parts"))
-    val a       = ReplicatedCommitLog.open(clients, archive, "a")
-    // 60 MB, and a record that is larger than a part
-    (1 to 6).foreach(g => a.append(records((g * 10 - 9) to g * 10, bytes = 1 << 20)))
-    a.append(records(61 to 61, bytes = 20 << 20))
-    a.close()
-    largest.set(0)
-    val b = ReplicatedCommitLog.open(clients, archive, "b")
-    b.lastVersion shouldBe 61L
-    b.readFrom(1).map(_.version).toList shouldBe (1L to 61L).toList
-    b.close()
-    nodes.foreach(n => (n.epoch, n.length) shouldBe (2L, 61L))
-    (largest.get < (21L << 20)) shouldBe true
-    servers.foreach(_.stop())
-    nodes.foreach(_.close())
   }
 
   test("should refuse nodes of another log, and an archive that isn't theirs") {

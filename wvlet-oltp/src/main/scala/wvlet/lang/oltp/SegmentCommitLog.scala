@@ -76,7 +76,7 @@ class SegmentCommitLog(
     segments = found
       .zipWithIndex
       .map { case ((first, path), i) =>
-        val bytes   = fs.readBytes(path)
+        val bytes   = readFile(path, None)
         val (rs, n) = decodePrefix(bytes, bytes.length, cutAfter.getOrElse(Long.MaxValue))
         val tail    = endOfData(bytes)
         if n < tail then
@@ -230,13 +230,17 @@ class SegmentCommitLog(
     if s.end == 0 then
       Array.emptyByteArray
     else
-      val h = fs.openFile(s.path, OpenOptions.default.withMode(OpenMode.Read))
-      try
-        val buf = new Array[Byte](s.end.toInt)
-        h.readFully(0, buf, 0, buf.length)
-        buf
-      finally
-        h.close()
+      readFile(s.path, Some(s.end))
+
+  // Not with readBytes, which takes many times the file's size of memory on Scala Native
+  private def readFile(path: IOPath, length: Option[Long]): Array[Byte] =
+    val h = fs.openFile(path, OpenOptions.default.withMode(OpenMode.Read))
+    try
+      val buf = new Array[Byte](Math.toIntExact(length.getOrElse(h.size)))
+      h.readFully(0, buf, 0, buf.length)
+      buf
+    finally
+      h.close()
 
   private def closeHandle(): Unit =
     if handle != null then
