@@ -34,7 +34,8 @@ import scala.util.control.NonFatal
   *   until a slot is freed by completion
   * @param timeoutMillis
   *   Per-item timeout. A timed-out item transitions to uncertain (not failed) and does not free its
-  *   slot until the executor confirms termination or the lease expires
+  *   slot until its attempt ends or a lease of `leaseTimeoutMillis` has passed. The same goes for
+  *   an item that missed its heartbeat
   * @param heartbeatMillis
   *   Per-item heartbeat interval. An item that produces no heartbeat within the interval is treated
   *   as a liveness failure
@@ -300,6 +301,8 @@ class BatchExecutor(
     val runningItems  = ConcurrentHashMap[String, ItemRecord]()
     val lastBeats     = ConcurrentHashMap[String, java.lang.Long]()
     val heartbeatJobs = ConcurrentHashMap[String, java.util.concurrent.Future[?]]()
+    // Attempts that were given up but may still work, with the time until which each keeps its slot
+    val abandoned = mutable.Map.empty[String, Long]
 
     val threadFactory =
       new ThreadFactory:
@@ -308,11 +311,9 @@ class BatchExecutor(
           t.setDaemon(true)
           t
 
-    val workerPool = Executors.newFixedThreadPool(
-      config.concurrency.max(resumable.size).max(1),
-      threadFactory
-    )
-    val timer = Executors.newSingleThreadScheduledExecutor(threadFactory)
+    // admitNext bounds the running items. The thread of an abandoned attempt may never return
+    val workerPool = Executors.newCachedThreadPool(threadFactory)
+    val timer      = Executors.newSingleThreadScheduledExecutor(threadFactory)
 
     // The mutable state of each item, keyed by itemId
     val itemStates = mutable.Map.from(allItems.map(r => r.itemId -> r))
@@ -456,8 +457,11 @@ class BatchExecutor(
       Option(heartbeatJobs.remove(itemId)).foreach(_.cancel(false))
 
     def admitNext(): Unit =
+      val now = System.currentTimeMillis()
+      abandoned.filterInPlace((_, until) => now < until)
       def hasRoom =
-        runningItems.size() < config.concurrency || resumable.contains(pending.head.itemId)
+        runningItems.size() + abandoned.size < config.concurrency.max(1) ||
+          resumable.contains(pending.head.itemId)
       // A completion can arrive together with the interruption that ends this batch. An item admitted
       // then would be recorded as running without ever starting
       def goesOn = !cancelRequested && !Thread.currentThread().isInterrupted
@@ -534,6 +538,12 @@ class BatchExecutor(
         settle(terminalRecord(current, result))
         cleanupItem(itemId)
 
+    // Ends an attempt without knowing its outcome. Its work may go on, so it keeps its slot
+    def giveUp(current: ItemRecord, reason: String): Unit =
+      settle(terminalRecord(current, ActivityResult.Uncertain(reason)))
+      cleanupItem(current.itemId)
+      abandoned(current.attemptId) = System.currentTimeMillis() + config.leaseTimeoutMillis
+
     def handleCancelRequest(): Unit =
       if cancelRequested && !cancellationHandled then
         cancellationHandled = true
@@ -579,9 +589,9 @@ class BatchExecutor(
 
         eventQueue.poll(1, TimeUnit.SECONDS) match
           case null =>
-            if runningItems.isEmpty && pending.nonEmpty && !cancelRequested then
-              admitNext()
+            admitNext()
           case ItemCompleted(itemId, attemptId, result) =>
+            abandoned.remove(attemptId)
             complete(itemId, attemptId, result)
             // No-op after a cancellation: admission has stopped
             admitNext()
@@ -589,9 +599,7 @@ class BatchExecutor(
           case HeartbeatMissed(itemId, attemptId) =>
             val current = itemStates(itemId)
             if current.attemptId == attemptId && current.state == ItemState.Running.stateName then
-              settle(terminalRecord(current, ActivityResult.Uncertain("Heartbeat missed")))
-              cleanupItem(itemId)
-              admitNext()
+              giveUp(current, "Heartbeat missed")
 
           case ItemTimedOut(itemId, attemptId) =>
             val current = itemStates(itemId)
@@ -600,8 +608,7 @@ class BatchExecutor(
                   current.state == ItemState.Cancelling.stateName
               )
             then
-              settle(terminalRecord(current, ActivityResult.Uncertain("Activity timed out")))
-              cleanupItem(itemId)
+              giveUp(current, "Activity timed out")
         end match
       end while
       handleCancelRequest()

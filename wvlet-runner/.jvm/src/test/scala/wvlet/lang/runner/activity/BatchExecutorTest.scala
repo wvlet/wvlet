@@ -1,5 +1,6 @@
 package wvlet.lang.runner.activity
 
+import wvlet.lang.engine.exec.Uninterruptible
 import wvlet.uni.test.UniTest
 import wvlet.uni.util.ULID
 
@@ -611,6 +612,61 @@ class BatchExecutorTest extends UniTest:
         item.error.get shouldContain "timed out"
       }
     store.close()
+  }
+
+  // Item `a` works on until `released`, whatever the batch does; the others end at once
+  private class StuckItemExecutor extends ActivityExecutor:
+    val started               = ConcurrentHashMap.newKeySet[String]()
+    val released              = CountDownLatch(1)
+    override def name: String = "stuck"
+
+    override def execute(request: ActivityRequest, heartbeat: () => Unit): ActivityResult =
+      val key = request.input("item").toString
+      started.add(key)
+      if key == "a" then
+        Uninterruptible(released.await(30, TimeUnit.SECONDS))
+      ActivityResult.Completed(Map("overlap" -> (key != "a" && released.getCount > 0)))
+
+    override def cancel(attemptId: String): CancelAck = CancelAck.Unknown
+
+  Seq(
+    "timeout"   -> BatchConfig(concurrency = 1, timeoutMillis = Some(500L)),
+    "heartbeat" -> BatchConfig(concurrency = 1, heartbeatMillis = Some(500L))
+  ).foreach { (limit, config) =>
+    test(s"should keep the slot of an item over its ${limit} until its work ends") {
+      val store    = newStore()
+      val executor = StuckItemExecutor()
+      val runId    = ULID.newULIDString
+      val releaser = Thread(() =>
+        while !store.listItems(runId, "slots").exists(_.state == ItemState.Uncertain.stateName) do
+          Thread.sleep(10)
+        // Longer than the limit, which must not count for the items that wait
+        Thread.sleep(1000)
+        executor.released.countDown()
+      )
+      releaser.setDaemon(true)
+      releaser.start()
+      val items =
+        BatchExecutor(executor, store, config)
+          .execute(runId, "slots", "stuck", List("a", "b", "c"))
+          .items
+      items.tail.map(_.state) shouldBe List.fill(2)(ItemState.Succeeded.stateName)
+      items.tail.flatMap(_.output).foreach(_ shouldContain "false")
+      store.close()
+    }
+
+    test(s"should free the slot of an item over its ${limit} after its lease") {
+      val store    = newStore()
+      val executor = StuckItemExecutor()
+      val items    =
+        BatchExecutor(executor, store, config.withLeaseTimeoutMillis(1000L))
+          .execute(ULID.newULIDString, "lease", "stuck", List("a", "b"))
+          .items
+      items.map(_.state) shouldBe List(ItemState.Uncertain.stateName, ItemState.Succeeded.stateName)
+      items.last.output.get shouldContain "true"
+      executor.released.countDown()
+      store.close()
+    }
   }
 
   test("should handle heartbeat loss") {
