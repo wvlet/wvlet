@@ -54,6 +54,7 @@ import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.json.JSON
+import wvlet.uni.util.ULID
 
 import scala.collection.mutable
 import scala.util.control.NonFatal
@@ -1829,14 +1830,32 @@ class LogWarehouse(
   end commitPaths
 
   /**
-    * Merges the workspaces of branch `source` into branch `into` (the current one without): one
-    * commit, or a staged merge when paths conflict ([[StagedMerges.merge]])
+    * Merges the workspaces of branch `source` (at its version `at`, or its head) into branch `into`
+    * (the current one without): one commit, or a staged merge when paths conflict
+    * ([[StagedMerges.merge]])
     */
   def mergeBranch(
       source: String,
       into: Option[String] = None,
-      message: Option[String] = None
-  ): StagedMerges.Outcome = onMergeTarget(into)(StagedMerges.merge(_, source, message))
+      message: Option[String] = None,
+      at: Option[Long] = None
+  ): StagedMerges.Outcome = onMergeTarget(into)(StagedMerges.merge(_, source, message, at = at))
+
+  /**
+    * Merges version `at` of branch `source` into the current branch, keeping all files of the
+    * current one ([[WorkspaceMerge.runKeepingOurs]])
+    */
+  private[lstore] def mergeKeepingOurs(source: String, at: Long, message: String): Unit =
+    onMergeTarget(None) { c =>
+      WorkspaceMerge.runKeepingOurs(
+        WorkspaceMerge.Side(c.onBranch(source), at),
+        c,
+        ULID.newULIDString,
+        message,
+        "wvlet"
+      )
+    }
+    ()
 
   /**
     * Reverts or cherry-picks (`op`) the changeset at `version` of branch `from` (the target without
@@ -3592,8 +3611,8 @@ class LogWarehouse(
     * workspace doesn't hold are left out), `message`, and `row` appended to its sync table
     * `syncKey` (columns `schema`), as one transaction under `NoFileChangeSince(base)` on that
     * table, so of two importers that read it at `base`, one fails with `COMMIT_CONFLICT`. With
-    * `pathsSince`, it fails too when any path of the workspace changed after that version. Returns
-    * the version
+    * `pathsSince`, it fails too when any path of the workspace changed after that version. An empty
+    * `row` appends nothing. Returns the version
     */
   def importChangeset(
       key: String,
@@ -3627,8 +3646,9 @@ class LogWarehouse(
         Seq(CatalogCondition.NoFileChangeSince(g, base)) ++
           pathsSince.map(v => CatalogCondition.NoPathChangeSince(w, v, Seq("/")))
       )
-      val files = writeFiles(tx, g, schema, Seq(LogSystemTables.batchOf(schema, Seq(row))))
-      tx.append(filesOp(tx, g, grow.schemaVersion, files))
+      if row.nonEmpty then
+        val files = writeFiles(tx, g, schema, Seq(LogSystemTables.batchOf(schema, Seq(row))))
+        tx.append(filesOp(tx, g, grow.schemaVersion, files))
     catch
       case e: Throwable =>
         tx.discard()

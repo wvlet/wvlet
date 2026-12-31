@@ -206,20 +206,21 @@ object StagedMerges extends LogSupport:
     case Conflicts(id: String, conflicts: Seq[Conflict], changed: Boolean)
 
   /**
-    * Merges the head of branch `source` into branch `c`: one commit, or with conflicts, a staged
-    * merge. A merge of the same branch that is staged already runs again from the source's head,
-    * keeping the resolutions whose sides didn't change
+    * Merges the head of branch `source`, or its version `at`, into branch `c`: one commit, or with
+    * conflicts, a staged merge. A merge of the same branch that is staged already runs again from
+    * that version, keeping the resolutions whose sides didn't change
     */
   def merge(
       c: LogCatalog,
       source: String,
       message: Option[String] = None,
-      author: String = "wvlet"
+      author: String = "wvlet",
+      at: Option[Long] = None
   ): Outcome =
     if source == c.branch then
       throw StatusCode.INVALID_ARGUMENT.newException(s"Can't merge branch ${source} into itself")
     val from   = c.onBranch(source)
-    val side   = Side(from, from.head)
+    val side   = Side(from, at.getOrElse(from.head))
     val staged = of(c).filter(s => s.run.pick.isEmpty && s.run.sourceId == from.branchId).lastOption
     staged match
       case Some(s) =>

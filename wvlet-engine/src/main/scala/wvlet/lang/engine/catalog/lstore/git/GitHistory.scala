@@ -401,12 +401,17 @@ class GitHistory(
     )
 
     /**
-      * When `cs` merges a branch that took imports from git: that branch and the mark of its last
-      * import the merge holds, written on demand
+      * When `cs` merges new imports of a branch that takes them from git: that branch and the mark
+      * of the last one, written on demand
       */
     private def importMerge(cs: Changeset): Option[(ImportChain, Int)] = cs
       .merge
-      .flatMap(m => chainOf(m.branch).flatMap(x => x.lastAt(m.seq).map(sha => (x, ensure(x, sha)))))
+      .flatMap { m =>
+        chainOf(m.branch).flatMap { x =>
+          val before = GitSync.mergedBefore(c, cs.seq, m.branch)
+          x.lastIn(before, m.seq).map(sha => (x, ensure(x, sha)))
+        }
+      }
 
     private class ImportChain(val x: LogWarehouse, rows: Map[GitSha, Row]):
       private val id = x.workspaceIdAt(workspace, x.catalog.head).getOrElse(wsId)
@@ -430,9 +435,11 @@ class GitHistory(
           }
           .toIndexedSeq
 
-      def lastAt(seq: Long): Option[GitSha] = imports
+      // The last import after version `after`, up to `seq`
+      def lastIn(after: Long, seq: Long): Option[GitSha] = imports
         .takeWhile(_._1.seq <= seq)
         .lastOption
+        .filter(_._1.seq > after)
         .map(_._2)
 
       // Whether `tree` is what the branch held at its last import up to version `seq`

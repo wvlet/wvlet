@@ -127,6 +127,7 @@ class GitHubRemoteTest extends UniTest:
         def firstParents(tip: GitSha): Iterator[GitLogEntry] = r.firstParents(tip)
         def fetch(after: Option[GitSha], tip: GitSha)        = r.fetch(after, tip)
         def readBlob(sha: GitSha): Array[Byte]               = r.readBlob(sha)
+        def files(sha: GitSha)                               = r.files(sha)
         def push(b: String, c: Seq[GitStreamCommand], m: Int, e: Option[GitSha]): GitPushResult = r
           .push(b, c, m, e)
 
@@ -286,6 +287,7 @@ class GitHubRemoteTest extends UniTest:
             def firstParents(tip: GitSha): Iterator[GitLogEntry] = oracle.firstParents(tip)
             def fetch(after: Option[GitSha], tip: GitSha)        = oracle.fetch(after, tip)
             def readBlob(sha: GitSha): Array[Byte]               = oracle.readBlob(sha)
+            def files(sha: GitSha)                               = oracle.files(sha)
             def push(
                 br: String,
                 c: Seq[GitStreamCommand],

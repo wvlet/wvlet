@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.lstore.git.GitFastExport
 import wvlet.lang.engine.catalog.lstore.git.GitFastImport
 import wvlet.lang.engine.catalog.lstore.git.GitLogEntry
+import wvlet.lang.engine.catalog.lstore.git.GitMode
 import wvlet.lang.engine.catalog.lstore.git.GitPushResult
 import wvlet.lang.engine.catalog.lstore.git.GitRemote
 import wvlet.lang.engine.catalog.lstore.git.GitSha
@@ -121,6 +122,19 @@ class LocalGitRemote(remote: String, mirrors: IOPath) extends GitRemote:
       ) ++ after.map(a => s"^${a.hex}").toSeq :+ ref
     try GitFastExport.parse(check(gitIn(args, Array.emptyByteArray), "fast-export").stdout)
     finally git("update-ref", "-d", ref)
+
+  override def files(sha: GitSha): Map[String, (GitMode, GitSha)] =
+    // Each entry is `<mode> <type> <id>\t<path>`
+    check(git("ls-tree", "-r", "-z", "--full-tree", sha.hex), "ls-tree")
+      .text
+      .split('\u0000')
+      .filter(_.nonEmpty)
+      .map { entry =>
+        val tab                 = entry.indexOf('\t')
+        val Array(mode, _, oid) = entry.substring(0, tab).split(' ')
+        entry.substring(tab + 1) -> (GitMode.of(mode), GitSha(oid))
+      }
+      .toMap
 
   override def readBlob(sha: GitSha): Array[Byte] =
     check(git("cat-file", "blob", sha.hex), "cat-file").stdout

@@ -264,6 +264,230 @@ class GitSyncTest extends UniTest:
     db.files() shouldBe Map("a.md" -> "a\n", "vendor/a.c" -> "code\n")
   }
 
+  private def numbered(edits: (Int, String)*): String = (1 to 9)
+    .map(i => edits.toMap.getOrElse(i, i.toString))
+    .mkString("", "\n", "\n")
+
+  // A repository and a database with a.md of 9 lines, whose line 1 an export changed last, and a
+  // commit of `edits` on top of it while main changed line 1 again
+  private def bothEdit(name: String, edits: (Int, String)*): (Repo, Db) =
+    val a  = Repo(name)
+    val db = Db()
+    a.write("a.md", numbered())
+    a.push(a.commit("Start"))
+    db.sync(a)
+    db.agent("one", "a.md" -> numbered(1 -> "one"))
+    db.sync(a).exported.size shouldBe 1
+    a.pull()
+    db.agent("two", "a.md" -> numbered(1 -> "uno"))
+    a.write("a.md", numbered(edits*))
+    a.push(a.commit("Human edit"))
+    (a, db)
+
+  test("should merge a file that both sides changed since the last export") {
+    val (a, db) = bothEdit("same-file", 1 -> "one", 9 -> "nine")
+    db.sync(a).conflicts shouldBe None
+    val both = numbered(1 -> "uno", 9 -> "nine")
+    db.files() shouldBe Map("a.md" -> both)
+    a.show("a.md") shouldBe both.trim
+    // The next commit starts from the merged state
+    a.pull()
+    db.agent("three", "a.md" -> numbered(1 -> "eins", 9 -> "nine"))
+    a.write("a.md", numbered(1 -> "uno", 5 -> "five", 9 -> "nine"))
+    a.push(a.commit("Human again"))
+    db.sync(a).conflicts shouldBe None
+    a.show("a.md") shouldBe numbered(1 -> "eins", 5 -> "five", 9 -> "nine").trim
+  }
+
+  test("should stage a conflict when both sides changed a line since the last export") {
+    val (a, db) = bothEdit("same-line", 1 -> "human")
+    db.sync(a).conflicts.map(_.conflicts.map(_.path)) shouldBe Some(Seq("a.md"))
+    db.files() shouldBe Map("a.md" -> numbered(1 -> "uno"))
+    a.show("a.md") shouldBe numbered(1 -> "human").trim
+  }
+
+  test("should merge both sides of two workspaces that follow branches of the same name") {
+    val (a, db) = bothEdit("workspace-1", 1 -> "one", 9 -> "nine")
+    // Workspace src2 of the same database, synced with another repository
+    val b = Repo("workspace-2")
+    b.write("b.md", numbered())
+    b.push(b.commit("Start"))
+    db.on("main").createWorkspace("src2", Map.empty, ifNotExists = false)
+    def sync2() = GitSync(db.on("main"), "src2", b.remote).round()
+    def text2() =
+      val w = db.on("main")
+      text(w.readFile("src2", "b.md", w.catalog.head)._2)
+    sync2().conflicts shouldBe None
+    db.on("main")
+      .putFiles(
+        "src2",
+        Seq(Upload("b.md", numbered(2 -> "zwei").getBytes(StandardCharsets.UTF_8))),
+        Some("edit")
+      )
+    b.write("b.md", numbered(8 -> "eight"))
+    b.push(b.commit("Human edit of b"))
+    sync2().conflicts shouldBe None
+    db.sync(a).conflicts shouldBe None
+    text2() shouldBe numbered(2 -> "zwei", 8 -> "eight")
+    db.files() shouldBe Map("a.md" -> numbered(1 -> "uno", 9 -> "nine"))
+    a.show("a.md") shouldBe numbered(1 -> "uno", 9 -> "nine").trim
+    b.show("b.md") shouldBe text2().trim
+    sync2().exported shouldBe Nil
+    db.sync(a).exported shouldBe Nil
+  }
+
+  test("should take an amended commit in place of the one that a force-push dropped") {
+    val a  = Repo("amended")
+    val db = Db()
+    a.write("a.md", numbered())
+    a.write("b.md", numbered())
+    a.push(a.commit("Start"))
+    db.sync(a)
+    def amend(files: (String, String)*): Unit =
+      git(a.work, "reset", "-q", "--hard", "HEAD~1")
+      files.foreach(a.write(_, _))
+      a.push(a.commit("Amended"))
+    a.write("a.md", numbered(1 -> "one"))
+    a.write("new.md", "one\n")
+    a.push(a.commit("Edit"))
+    db.sync(a).imported.size shouldBe 1
+    amend("a.md" -> numbered(1 -> "uno"), "new.md" -> "uno\n")
+    db.sync(a).conflicts shouldBe None
+    db.files() shouldBe
+      Map("a.md" -> numbered(1 -> "uno"), "b.md" -> numbered(), "new.md" -> "uno\n")
+    // Main's own change of such a file is a conflict, and one of another file stays
+    db.agent("own", "a.md" -> numbered(1 -> "eins"), "b.md" -> numbered(1 -> "eins"))
+    amend("a.md"           -> numbered(1 -> "un"), "b.md"   -> numbered(9 -> "neuf"))
+    db.sync(a).conflicts.map(_.conflicts.map(_.path)) shouldBe Some(Seq("a.md"))
+    db.files()("a.md") shouldBe numbered(1 -> "eins")
+  }
+
+  test("should take back all that a force-push dropped, also what the next commit doesn't write") {
+    val a  = Repo("taken-back")
+    val db = Db()
+    a.write("a.md", numbered())
+    a.write("b.md", numbered())
+    a.write("x", "file\n")
+    a.push(a.commit("Start"))
+    db.sync(a)
+    a.write("a.md", numbered(1 -> "one"))
+    a.write("b.md", numbered(1 -> "one"))
+    a.write("added.md", "added\n")
+    git(a.work, "rm", "-q", "x")
+    a.write("x/n.md", "in a folder\n")
+    a.push(a.commit("Edit"))
+    db.sync(a).imported.size shouldBe 1
+    git(a.work, "reset", "-q", "--hard", "HEAD~1")
+    a.write("x", "file 2\n")
+    a.commit("Another")
+    a.write("a.md", numbered(1 -> "uno"))
+    a.push(a.commit("Edit a.md only"))
+    db.sync(a).conflicts shouldBe None
+    db.files() shouldBe Map("a.md" -> numbered(1 -> "uno"), "b.md" -> numbered(), "x" -> "file 2\n")
+    db.sync(a).exported shouldBe Nil
+  }
+
+  test("should keep main's files in a folder that a dropped commit made in place of a file") {
+    val a  = Repo("own-in-folder")
+    val db = Db()
+    a.write("a.md", "a\n")
+    a.write("x", "file\n")
+    a.push(a.commit("Start"))
+    db.sync(a)
+    git(a.work, "rm", "-q", "x")
+    a.write("x/n.md", "in a folder\n")
+    a.push(a.commit("Edit"))
+    db.sync(a).imported.size shouldBe 1
+    db.agent("own", "x/m.md" -> "own\n")
+    git(a.work, "reset", "-q", "--hard", "HEAD~1")
+    a.write("a.md", "a 2\n")
+    a.push(a.commit("Amended"))
+    db.sync(a).conflicts shouldBe None
+    db.files() shouldBe Map("a.md" -> "a 2\n", "x/m.md" -> "own\n", "x/n.md" -> "in a folder\n")
+    a.show("x/m.md") shouldBe "own"
+    // A commit to the file itself is a conflict to settle
+    db.agent("again", "x/m.md" -> "own 2\n")
+    git(a.work, "reset", "-q", "--hard", "HEAD~1")
+    a.write("x", "file 2\n")
+    a.push(a.commit("Amended again"))
+    db.sync(a).conflicts.isDefined shouldBe true
+    db.files()("x/m.md") shouldBe "own 2\n"
+  }
+
+  test("should tell dropped imports from those that an export holds") {
+    val a  = Repo("on-an-export")
+    val db = Db()
+    a.write("a.md", "1\n")
+    a.push(a.commit("Start"))
+    db.sync(a)
+    // Main has more versions than the import branch, and the reverse
+    (1 to 9).foreach(i => db.agent(s"n${i}", "n.md" -> s"${i}\n"))
+    db.sync(a).exported.size shouldBe 9
+    a.pull()
+    a.write("a.md", "2\n")
+    a.push(a.commit("Edit"))
+    db.sync(a).imported.size shouldBe 1
+    git(a.work, "reset", "-q", "--hard", "HEAD~1")
+    a.write("a.md", "3\n")
+    a.push(a.commit("Amended"))
+    db.sync(a).conflicts shouldBe None
+    db.files() shouldBe Map("a.md" -> "3\n", "n.md" -> "9\n")
+    (1 to 60).foreach { i =>
+      a.write("m.md", s"${i}\n")
+      a.commit(s"Edit ${i}")
+    }
+    a.push()
+    db.sync(a).imported.size shouldBe 60
+    db.agent("other", "a.md" -> "4\n")
+    db.sync(a).exported.size shouldBe 1
+    // Main goes back to what an import had, while a commit follows the export
+    db.agent("back", "a.md" -> "3\n")
+    a.pull()
+    a.write("b.md", "b\n")
+    a.push(a.commit("On the export"))
+    db.sync(a).conflicts shouldBe None
+    db.files() shouldBe Map("a.md" -> "3\n", "b.md" -> "b\n", "m.md" -> "60\n", "n.md" -> "9\n")
+  }
+
+  test("should sync a workspace that was created while another one had a conflict") {
+    val (a, db) = bothEdit("conflict-1", 1 -> "human")
+    val c       = db.sync(a).conflicts.get
+    db.on("main").createWorkspace("src2", Map.empty, ifNotExists = false)
+    db.on("main")
+      .resolveConflict("src", "a.md", LogWarehouse.ResolveUsing.Ours, mergeId = Some(c.id))
+    val b = Repo("conflict-2")
+    b.write("b.md", "b\n")
+    b.push(b.commit("Start"))
+    GitSync(db.on("main"), "src2", b.remote).round().imported.size shouldBe 1
+    db.files() shouldBe Map("a.md" -> numbered(1 -> "uno"))
+  }
+
+  test("should go on after another round merged main between a state and its merge") {
+    val (a, db) = bothEdit("crosswise", 1 -> "one", 9 -> "nine")
+    // Main changes while the round reads git's files, and another round merges that version into
+    // the import branch, which lacks what this round merges into main
+    var late   = 0L
+    val remote =
+      new GitRemote:
+        private val r = a.remote
+        export r.{files as _, *}
+        override def files(sha: GitSha) =
+          if late == 0L then
+            db.agent("late", "b.md" -> "b\n")
+            late = db.on("main").catalog.head
+          r.files(sha)
+    GitSync(db.on("main"), "src", remote).round().conflicts shouldBe None
+    db.on(GitSync.importBranchOf("main")).mergeBranch("main", None, None, Some(late))
+    a.pull()
+    a.write("a.md", numbered(1 -> "uno", 5 -> "five", 9 -> "nine"))
+    a.push(a.commit("Human again"))
+    db.sync(a).conflicts shouldBe None
+    db.files() shouldBe
+      Map("a.md" -> numbered(1 -> "uno", 5 -> "five", 9 -> "nine"), "b.md" -> "b\n")
+    a.show("b.md") shouldBe "b"
+    db.sync(a).exported shouldBe Nil
+  }
+
   test("should converge when both sides change, without duplicates or loops") {
     val a = Repo("two-way")
     a.write("a.md", "one\n")
@@ -328,6 +552,7 @@ class GitSyncTest extends UniTest:
         def firstParents(tip: GitSha): Iterator[GitLogEntry] = r.firstParents(tip)
         def fetch(after: Option[GitSha], tip: GitSha)        = r.fetch(after, tip)
         def readBlob(sha: GitSha): Array[Byte]               = r.readBlob(sha)
+        def files(sha: GitSha)                               = r.files(sha)
         def push(b: String, c: Seq[GitStreamCommand], m: Int, e: Option[GitSha]): GitPushResult =
           r.push(b, c, m, e)
           throw IllegalStateException("crashed after the push")
@@ -431,6 +656,32 @@ class GitSyncTest extends UniTest:
     db.sync(a).exported shouldBe Nil
   }
 
+  test("should keep both sides of unrelated histories when the import branch has the workspace") {
+    val a  = Repo("unrelated-1")
+    val db = Db()
+    db.on("main").createWorkspace("src2", Map.empty, ifNotExists = false)
+    db.on("main")
+      .putFiles(
+        "src2",
+        Seq("b.md", "both.md").map(p => Upload(p, "wvlet\n".getBytes(StandardCharsets.UTF_8))),
+        Some("Files")
+      )
+    // This round takes main, with src2, into the import branch
+    a.write("a.md", "a\n")
+    a.push(a.commit("Start"))
+    db.sync(a)
+    val b = Repo("unrelated-2")
+    b.write("a.md", "git\n")
+    b.write("both.md", "git\n")
+    b.push(b.commit("Git side"))
+    val r = GitSync(db.on("main"), "src2", b.remote, GitSync.Options().withAllowUnrelated(true))
+      .round()
+    r.conflicts.map(_.conflicts.map(_.path)) shouldBe Some(Seq("both.md"))
+    val w = db.on("main")
+    Seq("b.md", "both.md").map(p => text(w.readFile("src2", p, w.catalog.head)._2)) shouldBe
+      Seq("wvlet\n", "wvlet\n")
+  }
+
   // A loop over `remote` whose sleeps move a clock, calling `onSleep` with each sleep's number
   private class Ticks(db: Db, remote: GitRemote, options: GitSyncLoop.Options)(
       onSleep: Int => Unit
@@ -506,6 +757,7 @@ class GitSyncTest extends UniTest:
         def firstParents(tip: GitSha): Iterator[GitLogEntry] = r.firstParents(tip)
         def fetch(after: Option[GitSha], tip: GitSha)        = r.fetch(after, tip)
         def readBlob(sha: GitSha): Array[Byte]               = r.readBlob(sha)
+        def files(sha: GitSha)                               = r.files(sha)
         def push(b: String, c: Seq[GitStreamCommand], m: Int, e: Option[GitSha]): GitPushResult = r
           .push(b, c, m, e)
 

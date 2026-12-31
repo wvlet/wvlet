@@ -223,6 +223,8 @@ class GitHubRemote(location: String, repo: GitHubRepo, http: GitHubHttp)
       )
     }
 
+  override def files(sha: GitSha): Map[String, (GitMode, GitSha)] = filesOf(Some(sha))
+
   override def readBlob(sha: GitSha): Array[Byte] =
     val o       = http.json(HttpMethod.GET, repo.git(s"blobs/${sha.hex}"))
     val content = str(o, "content")
