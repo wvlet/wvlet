@@ -1,0 +1,17 @@
+-- The fields of a struct keep their values: decimals, timestamps, lists, and nested structs
+from [[1.55, 3]] as t(d, n)
+select r = {
+  price: 1.55,
+  square: d * d,
+  at: '2026-01-02 03:04:05.123456':timestamp,
+  items: [1, 2],
+  nested: {n: n, d: d}
+}
+select
+  r.price::string as price,
+  r.square::string as square,
+  r.at::string as at,
+  r.items.size as items,
+  r.nested.n as n,
+  r.nested.d::string as d
+test _.rows should be [['1.55', '2.4025', '2026-01-02 03:04:05.123456', 2, 3, '1.55']]

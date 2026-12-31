@@ -218,6 +218,8 @@ select {k1:1, k2:'v1'} as obj
 select obj.k1, obj.k2
 ```
 
+On Trino, a struct with a decimal, timestamp, list, or struct in a field needs Trino 479 or later.
+
 To turn an array into rows, use [Unnest](./unnest.md).
 
 ## Transform arrays with lambdas

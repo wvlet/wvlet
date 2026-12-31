@@ -85,6 +85,19 @@ object SqlGenerator:
   )
 
   /**
+    * Whether a cast to the plain name of `t` keeps every value: the name of a decimal, timestamp,
+    * or list says too little
+    */
+  private def isNamedExactly(t: DataType): Boolean =
+    t match
+      case DataType.BooleanType | DataType.StringType | DataType.JsonType | DataType.DateType =>
+        true
+      case _: DataType.NumericType | _: DataType.VarcharType =>
+        true
+      case _ =>
+        false
+
+  /**
     * Whether `s` stays a type name in SQL: words, and a nested type as SqlParser keeps it, such as
     * `row(id bigint, name varchar)`, which can't close a parenthesis it didn't open
     */
@@ -5351,6 +5364,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           args + ws + "->" + wsOrNL + expr(l.body)
         else
           paren(args) + ws + "->" + wsOrNL + expr(l.body)
+      case s: StructValue
+          if dbType == DBType.Trino &&
+            !s.fields.forall(f => SqlGenerator.isNamedExactly(f.value.dataType)) =>
+        expr(structOf(s.fields.map(f => f.name -> f.value)))
       case s: StructValue if dbType.supportRowExpr =>
         // For Trino
         val fields = s
