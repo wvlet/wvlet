@@ -92,12 +92,9 @@ object RowFns:
                 else
                   from
               if from == PType.AnyT &&
-                (f == PType.Int32 || f == PType.Int64) && (
-                  to == PType.Str || to == PType.Date || to == PType.Timestamp ||
-                    to == PType.TimestampTz
-                )
+                (f == PType.Int32 || f == PType.Int64) && NestedCasts.readsTime(to)
               then
-                // A DATE or TIMESTAMP element is held as an Int or Long: don't guess which
+                // A DATE, TIME, or TIMESTAMP element is held as an Int or Long: don't guess which
                 throw StatusCode
                   .NOT_IMPLEMENTED
                   .newException(
@@ -105,7 +102,7 @@ object RowFns:
                         .name}[] is not supported by the wvlet engine yet"
                   )
               try
-                range.fold(ValueOps.cast(x, f, to))(_.cast(x, f, tryCast))
+                range.fold(NestedCasts.castScalar(x, f, to))(_.cast(x, f, tryCast))
               catch
                 case e: Exception if tryCast =>
                   null

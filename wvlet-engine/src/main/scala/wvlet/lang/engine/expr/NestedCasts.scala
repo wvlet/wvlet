@@ -16,6 +16,8 @@ package wvlet.lang.engine.expr
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.plan.TypeCasts
+import wvlet.lang.engine.vector.Blob
+import wvlet.lang.engine.vector.Interval
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.ValueOps
 import wvlet.lang.model.DataType
@@ -236,6 +238,26 @@ private[engine] object NestedCasts:
     else
       castValue(v, shape, tryCast)
 
+  /** Whether a cast to `to` depends on what time an integer stands for */
+  private[expr] def readsTime(to: PType): Boolean =
+    to match
+      case PType.Str | PType.Date | PType.TimeT | PType.Timestamp | PType.TimestampTz =>
+        true
+      case _ =>
+        false
+
+  /** The element or field `v` cast to `to`, which fails for a DECIMAL that it doesn't fit */
+  private[expr] def castScalar(v: Any, from: PType, to: PType): Any =
+    (v, to) match
+      case (_: Interval, PType.IntervalT) | (_: Blob, PType.BinaryT) =>
+        v
+      case _ =>
+        (ValueOps.cast(v, from, to), to) match
+          case (x: java.math.BigDecimal, d: PType.Decimal) if Kernels.decimalOutOfRange(x, d) =>
+            throw Kernels.decimalCastError(v, d)
+          case (x, _) =>
+            x
+
   private def castValue(v: Any, shape: Shape, tryCast: Boolean): Any =
     if v == null then
       null
@@ -247,12 +269,8 @@ private[engine] object NestedCasts:
               attempt(tryCast)(throw castError(v, to.name))
             case _ =>
               val from = RowFns.valueType(v)
-              if (from == PType.Int32 || from == PType.Int64) && (
-                  to == PType.Str || to == PType.Date || to == PType.Timestamp ||
-                    to == PType.TimestampTz
-                )
-              then
-                // A DATE or TIMESTAMP value is held as an Int or Long: don't guess which
+              if (from == PType.Int32 || from == PType.Int64) && readsTime(to) then
+                // A DATE, TIME, or TIMESTAMP value is held as an Int or Long: don't guess which
                 throw StatusCode
                   .NOT_IMPLEMENTED
                   .newException(
@@ -261,7 +279,7 @@ private[engine] object NestedCasts:
                   )
               attempt(tryCast) {
                 if range.isEmpty then
-                  ValueOps.cast(v, from, to)
+                  castScalar(v, from, to)
                 else
                   TypeCasts.rangeNamed(range).cast(v, from, tryCast = false)
               }
