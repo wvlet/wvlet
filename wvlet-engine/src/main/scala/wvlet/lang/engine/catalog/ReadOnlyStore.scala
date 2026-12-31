@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog
 
+import wvlet.uni.cloud.storage.ObjectInfo
 import wvlet.uni.cloud.storage.ObjectOutputStream
 import wvlet.uni.cloud.storage.ObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
@@ -21,6 +22,18 @@ import wvlet.uni.rx.Rx
 
 /** An object store that refuses every write */
 private[catalog] trait ReadOnlyStore extends ObjectStore:
+  private def sync[A](a: => A): Rx[A] = Rx.single(()).map(_ => a)
+
+  override def headAsync(uri: ObjectUri): Rx[Option[ObjectInfo]] = sync(head(uri))
+  override def getAsync(uri: ObjectUri): Rx[Array[Byte]]         = sync(get(uri))
+  override def getRangeAsync(uri: ObjectUri, offset: Long, length: Long): Rx[Array[Byte]] = sync(
+    getRange(uri, offset, length)
+  )
+
+  override def listAsync(uri: ObjectUri, recursive: Boolean): Rx[Seq[ObjectInfo]] = sync(
+    list(uri, recursive)
+  )
+
   private def readOnly: Nothing =
     throw UnsupportedOperationException(
       s"Writing to remote paths is not supported by the wvlet engine yet"
