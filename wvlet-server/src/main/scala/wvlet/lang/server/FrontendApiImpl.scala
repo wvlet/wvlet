@@ -82,7 +82,7 @@ class FrontendApiImpl(queryService: QueryService, workEnv: WorkEnv, cluster: Ser
       version = BuildInfo.version,
       serverId = queryService.serverId,
       startedAt = startedAt,
-      upTimeMillis = (System.nanoTime() - startTimeNs) / 1_000_000L,
+      upTimeMillis = (System.currentTimeMillis() - startedAt.toEpochMilli).max(0),
       processors = rt.availableProcessors(),
       queries = QueryCounts(
         running = stats.running,
