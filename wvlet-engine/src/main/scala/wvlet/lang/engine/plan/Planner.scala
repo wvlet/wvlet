@@ -257,12 +257,14 @@ class Planner(
 
   end collectJoinKeys
 
-  // Named relations of WITH clauses
-  private val cteDefs = mutable.HashMap.empty[String, AliasedRelation]
-  // How many times each CTE is referenced: one read more than once is shared
-  private val cteRefCounts = mutable.HashMap.empty[String, Int]
-  // Shared CTEs by name, and every one created, in order
-  private val cteRefs            = mutable.HashMap.empty[String, (AliasedRelation, DeferredCTE)]
+  // The named relations of the WITH clauses around the relation being bound, by lower-case name
+  private var ctesInScope = Map.empty[String, NamedCTE]
+  // The names in scope around and in each WITH clause, so that one bound again keeps its CTEs
+  private val withScopes = java
+    .util
+    .IdentityHashMap[WithQuery, (Map[String, NamedCTE], Map[String, NamedCTE])]()
+
+  // Every shared CTE created, in order
   private[plan] val deferredCTEs = mutable.ArrayBuffer.empty[DeferredCTE]
   // The shared CTEs in the order their bodies were finalized (readers' bodies first)
   private[plan] val finalizeOrder = mutable.ArrayBuffer.empty[DeferredCTE]
@@ -623,7 +625,7 @@ class Planner(
     * planning, so a relation reading one of these names may read a CTE
     */
   private[engine] def cteNamesIn(r: Relation): Set[String] =
-    val names = mutable.Set.from(cteDefs.keys)
+    val names = mutable.Set.from(ctesInScope.keys)
     r.traverse { case w: WithQuery =>
       w.queryDefs.foreach(d => names += d.alias.leafName.toLowerCase)
     }
@@ -836,45 +838,74 @@ class Planner(
   /** How many times each logical rule fired in the runtime plans of this planner, by rule name */
   def firedRules: Map[String, Int] = runtimeOptimizer.firedRules
 
-  /** Register the CTEs of a WITH clause, which table references resolve by name */
-  private[engine] def registerCTEs(w: WithQuery): Unit =
-    w.queryDefs.foreach(d => cteDefs(d.alias.leafName.toLowerCase) = d)
-    countCTERefs(w)
+  /** Bind with the CTEs of a WITH clause in scope, which table references resolve by name */
+  private[engine] def withCTEs[A](w: WithQuery)(bind: => A): A =
+    val outer = ctesInScope
+    val inner =
+      withScopes.get(w) match
+        case (o, i) if o == outer =>
+          i
+        case _ =>
+          val i = scopeOf(w, outer)
+          withScopes.put(w, (outer, i))
+          i
+    inScope(inner)(bind)
+
+  /** Bind the body of a CTE with the names that it could read where it was written */
+  private[engine] def inScopeOf[A](cte: NamedCTE)(bind: => A): A = inScope(cte.scope)(bind)
+
+  private def inScope[A](scope: Map[String, NamedCTE])(bind: => A): A =
+    val saved = ctesInScope
+    ctesInScope = scope
+    try bind
+    finally ctesInScope = saved
+
+  /** `outer` with the CTEs of `w`. A CTE reads the ones before it, and all with RECURSIVE */
+  private def scopeOf(w: WithQuery, outer: Map[String, NamedCTE]): Map[String, NamedCTE] =
+    val reads = cteReads(w)
+    val scope =
+      w.queryDefs
+        .foldLeft(outer) { (scope, d) =>
+          val name = d.alias.leafName.toLowerCase
+          val cte  = NamedCTE(d, reads.getOrElse(name, 0))
+          // With its own name, so that one that reads itself is found
+          cte.scope = scope + (name -> cte)
+          cte.scope
+        }
+    if w.isRecursive then
+      w.queryDefs.foreach(d => scope(d.alias.leafName.toLowerCase).scope = scope)
+    scope
 
   /**
     * The shared CTE a table name refers to: a CTE read more than once, whose body is bound on the
     * first read
     */
-  private[engine] def sharedCTE(name: String): Option[SharedCTE] =
-    val key = name.toLowerCase
-    cteDefs.get(key) match
-      case Some(d) if enabled(Optimization.ShareCTEs) && cteRefCounts.getOrElse(key, 0) > 1 =>
-        val cte =
-          cteRefs.get(key) match
-            case Some((defn, c)) if defn eq d =>
-              c
-            case _ =>
-              val c = DeferredCTE(name)
-              cteRefs(key) = (d, c)
-              deferredCTEs += c
-              bindingCTEs = c :: bindingCTEs
-              try
-                c.bound = runtimeBinder.bind(d)
-                c.body = optimizeResult(c.bound)
-                c.visibleColumns = c.body.output.size
-              catch
-                case e: Throwable =>
-                  // A caller can catch the error and bind another read, which must not find this
-                  cteRefs -= key
-                  deferredCTEs -= c
-                  throw e
-              finally
-                bindingCTEs = bindingCTEs.tail
-              c
-        bindingCTEs.headOption.foreach(_.reads += cte)
-        Some(cte)
-      case _ =>
-        None
+  private[engine] def sharedCTE(name: String, cte: NamedCTE): Option[SharedCTE] =
+    Option.when(enabled(Optimization.ShareCTEs) && cte.reads > 1) {
+      val shared = cte
+        .shared
+        .getOrElse {
+          val c = DeferredCTE(name)
+          cte.shared = Some(c)
+          deferredCTEs += c
+          bindingCTEs = c :: bindingCTEs
+          try
+            c.bound = inScopeOf(cte)(runtimeBinder.bind(cte.definition))
+            c.body = optimizeResult(c.bound)
+            c.visibleColumns = c.body.output.size
+          catch
+            case e: Throwable =>
+              // A caller can catch the error and bind another read, which must not find this
+              cte.shared = None
+              deferredCTEs -= c
+              throw e
+          finally
+            bindingCTEs = bindingCTEs.tail
+          c
+        }
+      bindingCTEs.headOption.foreach(_.reads += shared)
+      shared
+    }
 
   end sharedCTE
 
@@ -898,8 +929,8 @@ class Planner(
     else
       bound
 
-  /** The definition of a CTE in scope, by name */
-  private[engine] def cteDef(name: String): Option[AliasedRelation] = cteDefs.get(name.toLowerCase)
+  /** The CTE in scope of a name */
+  private[engine] def cteOf(name: String): Option[NamedCTE] = ctesInScope.get(name.toLowerCase)
 
   private[engine] def parseSql(r: RawSQL): Relation = sources.parseSql(r)
 
@@ -964,15 +995,19 @@ class Planner(
   /** The relation the filter `f` reads instead, when it reads a shared scan */
   private[engine] def sharedScanOf(f: Filter): Option[Relation] = sharedScans.get(f)
 
-  /** Count the references to each CTE of `w`, including those in subqueries */
-  private def countCTERefs(w: WithQuery): Unit =
-    val names = w.queryDefs.map(_.alias.leafName.toLowerCase).toSet
+  /** The number of references to each CTE of `w` by name, including those in subqueries */
+  private def cteReads(w: WithQuery): Map[String, Int] =
     // A nested WITH reusing a name adds to the outer counts: at worst, an extra materialization
-    names.foreach(n => cteRefCounts.getOrElseUpdate(n, 0))
+    val reads = mutable.HashMap.empty[String, Int]
+    w.queryDefs
+      .foreach { d =>
+        val name = d.alias.leafName.toLowerCase
+        reads(name) = sharedScanReads.getOrElse(name, 0)
+      }
     w.traverse { case t: Relation =>
-      Planner.cteNameOf(t).filter(names).foreach(n => cteRefCounts(n) = cteRefCounts(n) + 1)
+      Planner.cteNameOf(t).filter(reads.contains).foreach(n => reads(n) += 1)
     }
-    names.foreach(n => sharedScanReads.get(n).foreach(k => cteRefCounts(n) = cteRefCounts(n) + k))
+    reads.toMap
 
   // The source of each remote file or table of this query, so that all its scans read one version
   private val remoteSources = mutable.HashMap.empty[(String, S3Settings), ParquetSource]
