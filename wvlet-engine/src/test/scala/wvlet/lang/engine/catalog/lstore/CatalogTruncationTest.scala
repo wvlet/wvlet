@@ -403,9 +403,14 @@ class CatalogTruncationTest extends UniTest:
     val storage = newStorage()
     val c       = LogCatalog.create(storage)
     val r       = Random(3)
-    for n <- 1 to 40 do
+    for n <- 1 to 20 do
+      step(c, r, n)
+    c.commit(Seq(CreateSnapshot("early", None, c.head)))
+    for n <- 21 to 40 do
       step(c, r, n)
     c.expire(keepLast(5), later).logBatches > 0 shouldBe true
+    // A snapshot pins a version below the horizon
+    c.latest.snapshots.exists(_._2.seq < c.latest.horizon) shouldBe true
     for n <- 41 to 50 do
       step(c, r, n)
     c.compact()
