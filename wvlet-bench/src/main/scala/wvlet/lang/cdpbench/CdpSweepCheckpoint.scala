@@ -84,6 +84,9 @@ case class CdpCellProgress(done: Seq[(CdpSweepUnit, Double)] = Nil):
       }
       .lastOption
 
+  /** Whether the check of `epoch` is finished */
+  def checked(epoch: Int): Boolean = done.exists(_._1 == CdpSweepUnit(epoch, None))
+
   /**
     * The seconds of the last epoch of the same strategy (or check) as `unit`, or for an init, of
     * the longest init; None when none is done
@@ -197,6 +200,15 @@ class CdpCellStore(dir: Path, identity: CdpCellIdentity):
     copyParts(arm.dbPath, to.resolve("db").toString)
     write(to.resolve("state.bin"), arm.state)
 
+  /**
+    * Store the state of `arm` after the check of `epoch`, beside the one before it: until the check
+    * is recorded as finished, a process that continues must start from the state before
+    */
+  def saveCheckedState(arm: CdpBenchArm, epoch: Int): Unit = write(
+    armFolder(arm.arm, epoch).resolve(CheckedState),
+    arm.state
+  )
+
   /** Record the finished units, and drop the copies of `strategy` they supersede */
   def saveProgress(progress: CdpCellProgress): Unit =
     write(progressFile, (identity, progress))
@@ -215,7 +227,13 @@ class CdpCellStore(dir: Path, identity: CdpCellIdentity):
     val from = armFolder(strategy, epoch)
     deleteArm(dbPath)
     copyParts(from.resolve("db").toString, dbPath)
-    read[CdpArmState](from.resolve("state.bin"))
+    val checked = from.resolve(CheckedState)
+    read[CdpArmState](
+      if progress.checked(epoch) && Files.exists(checked) then
+        checked
+      else
+        from.resolve("state.bin")
+    )
 
   /** Store the finished cell and drop its checkpoint */
   def finish(cell: CdpSweepCell): Unit =
@@ -251,6 +269,9 @@ class CdpCellStore(dir: Path, identity: CdpCellIdentity):
 end CdpCellStore
 
 object CdpCellStore:
+  /** The file with a strategy's state after the check of its epoch, if the check changes it */
+  private[cdpbench] val CheckedState = "state-checked.bin"
+
   /** The suffixes of an arm's `dbPath` that hold its state on disk */
   private val stateParts = Seq("", "-ids")
 

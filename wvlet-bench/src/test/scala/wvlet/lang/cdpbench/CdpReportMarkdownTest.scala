@@ -13,6 +13,7 @@
  */
 package wvlet.lang.cdpbench
 
+import wvlet.lang.api.WvletLangException
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -209,6 +210,30 @@ class CdpReportMarkdownTest extends UniTest:
       )
     )
     changed.head.complexity shouldBe "simple[8 2 0.0 1]"
+  }
+
+  test("compare each sweep of a cell with its own reference") {
+    def sweep(strategy: String, referenceMs: Double): Seq[CdpSweepRow] =
+      for
+        (s, ms) <- Seq("L0" -> referenceMs, strategy -> referenceMs * 0.3)
+        a       <- CdpBenchSweep.applications
+      yield CdpSweepRow("f", 1, 300, 3600, 7200, 2, s, a, 0, ms, Some(ms), ms, 0.01, None, 0.5)
+    // The second sweep ran on a slower machine
+    val md = CdpBenchSweep.capacityMarkdown(Seq(sweep("L1", 100), sweep("L2-uf", 1000)), true)
+    Seq("L1", "L2-uf").foreach(s => md shouldContain s"| 1h | ${s} | 0.30 | 0.30 |")
+  }
+
+  test("refuse durations and sweep folders that don't exist") {
+    CdpBenchSweep.durationSec("30m") shouldBe 1800L
+    CdpBenchSweep.durationSec("90") shouldBe 90L
+    CdpBenchSweep.parseHorizons("1m=6h, 5m=1d") shouldBe Map(60L -> 21600L, 300L -> 86400L)
+    def message(body: => Any): String = intercept[WvletLangException](body).getMessage
+    Seq("", "0m", "-1h", "1x", "h").foreach { s =>
+      message(CdpBenchSweep.durationSec(s)) shouldContain s"'${s}'"
+    }
+    message(CdpBenchSweep.parseHorizons("1m")) shouldContain "1m=6h"
+    message(CdpBenchSweep.report(Seq("no-such-sweep"), debug(_))) shouldContain "no-such-sweep"
+    message(CdpGraphBench.run(Seq(10L), debug(_), runs = 0)) shouldContain "--runs"
   }
 
   test("assign every flow a strategy runs to a job") {

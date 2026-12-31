@@ -35,9 +35,11 @@ object CdpUnifyReport:
         val (g, edges)    = CdpUnifyModel.graph(rows, hubs = h)
         val (stats, caps) = CdpUnifyModel.report(g, edges, maxCap)
         log(
-          s"\nsf ${sf}, ${p.people} people, ${h} hubs: ${stats.vertices} identifiers, ${stats
-              .edges} identity edges, ${stats.components} persons (largest ${stats
-              .maxComponent} identifiers, p99 ${stats
+          s"\nsf ${sf}, ${p.people} people, 2 hubs shared by ${math.min(
+              h,
+              rows.customers.size
+            )} customers each: ${stats.vertices} identifiers, ${stats.edges} identity edges, ${stats
+              .components} persons (largest ${stats.maxComponent} identifiers, p99 ${stats
               .p99Component}); unification converges in ${stats.passesToFixpoint} passes\n"
         )
         log(

@@ -115,7 +115,16 @@ object CdpGraphBench:
       root: Path = Paths.get("target"),
       duckdbMemory: Option[String] = None
   ): Unit =
+    if runs < 1 then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"--runs must be at least 1: ${runs}")
+    if people.isEmpty then
+      throw StatusCode.INVALID_ARGUMENT.newException("--people needs a number of people")
     val absRoot = root.toAbsolutePath
+    val file    = absRoot
+      .resolve("cdp-graph-bench")
+      .resolve(
+        s"report-${LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}.md"
+      )
     variants
       .filterNot(Variants.contains)
       .foreach(v =>
@@ -142,7 +151,8 @@ object CdpGraphBench:
     do
       val g = CdpIdentityGraph.generate(n, dirty, absRoot, log)
       reports += g -> bench(g, variants, runs, absRoot, duckdbMemory, log)
-      writeReport(absRoot, runs, reports.toSeq, log)
+      writeReport(file, runs, reports.toSeq)
+    log(s"Report: ${file}\n${Files.readString(file)}")
 
   end run
 
@@ -161,8 +171,12 @@ object CdpGraphBench:
     val ufOff = engine.withOptimizer(
       engine.optimizer.withDisabled(Optimization.UnionFindComponents)
     )
-    lazy val lstore = LStorePasses(g, root)
-    lazy val duck   = DuckPasses(g, q.duckdbComponentsSQL, duckdbMemory)
+    val opened                            = ArrayBuffer.empty[AutoCloseable]
+    def open[A <: AutoCloseable](a: A): A =
+      opened += a
+      a
+    lazy val lstore = open(LStorePasses(g, root))
+    lazy val duck   = open(DuckPasses(g, q.duckdbComponentsSQL, duckdbMemory))
     def once(v: String): (Run, Iterator[(String, String)]) =
       v match
         case "A" =>
@@ -203,10 +217,7 @@ object CdpGraphBench:
       }
       variants.map(v => Timing(g.label, v, timed(v).toSeq))
     finally
-      if variants.contains("A_lstore") then
-        lstore.close()
-      if variants.exists(_.startsWith("D_")) then
-        duck.close()
+      opened.foreach(_.close())
     end try
 
   end bench
@@ -542,10 +553,9 @@ object CdpGraphBench:
   end DuckPasses
 
   private def writeReport(
-      root: Path,
+      file: Path,
       runs: Int,
-      reports: Seq[(CdpIdentityGraph, Seq[Timing])],
-      log: String => Unit
+      reports: Seq[(CdpIdentityGraph, Seq[Timing])]
   ): Unit =
     val sb = StringBuilder()
     sb.append(s"# cdp graph bench (${runs} timed runs, median)\n\n")
@@ -558,7 +568,7 @@ object CdpGraphBench:
             .length}%,d | ${g.componentSizes.head}%,d | ${g.componentSizeAt(0.99)}%,d |\n"
       )
     }
-    sb.append("\n| graph | variant | passes | wall (ms) | CPU (ms) | peak heap (MB) | vs A |\n")
+    sb.append("\n| graph | variant | passes | wall (ms) | CPU (ms) | max peak heap (MB) | vs A |\n")
     sb.append("| --- | --- | ---: | ---: | ---: | ---: | ---: |\n")
     reports.foreach { (g, ts) =>
       val a = ts.find(_.variant == "A").map(_.ms)
@@ -584,13 +594,8 @@ object CdpGraphBench:
           }
         }
     }
-    val dir = root.resolve("cdp-graph-bench")
-    Files.createDirectories(dir)
-    val file = dir.resolve(
-      s"report-${LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}.md"
-    )
+    Files.createDirectories(file.getParent)
     Files.writeString(file, sb.toString)
-    log(s"Report: ${file}\n${sb}")
 
   end writeReport
 

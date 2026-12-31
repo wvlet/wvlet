@@ -534,14 +534,14 @@ object CdpAudienceRules:
   val maxShare: Double = 0.3
 
   /**
-    * The base audiences plus `n - 4` generated ones, curated from candidate counts so their sizes
-    * spread from about 0.1% to 30% of profiles. Generated audience `i` targets a share log-spaced
-    * in [[minShare]]..[[maxShare]] and takes the unused definition of its family whose estimated
-    * share is closest in log scale. Families cycle: one event count; an attribute and an event
-    * count; an Or of two event counts; one attribute; a reference to an earlier generated audience
-    * without an event count. Shares of compound audiences assume independent conditions, so sizes
-    * are approximate. Under any other `complexity` than the `simple` values, audiences are wider
-    * (see [[wide]]). The result depends only on the candidates and the complexity, so every
+    * The base audiences plus `n - baseCount` generated ones, curated from candidate counts so their
+    * sizes spread from about 0.1% to 30% of profiles. Generated audience `i` targets a share
+    * log-spaced in [[minShare]]..[[maxShare]] and takes the unused definition of its family whose
+    * estimated share is closest in log scale. Families cycle: one event count; an attribute and an
+    * event count; an Or of two event counts; one attribute; a reference to an earlier generated
+    * audience without an event count. Shares of compound audiences assume independent conditions,
+    * so sizes are approximate. Under any other `complexity` than the `simple` values, audiences are
+    * wider (see [[wide]]). The result depends only on the candidates and the complexity, so every
     * strategy and interval of a dataset gets the same rules
     */
   def curated(

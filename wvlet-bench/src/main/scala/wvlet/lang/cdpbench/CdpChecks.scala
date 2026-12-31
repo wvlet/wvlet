@@ -13,10 +13,6 @@
  */
 package wvlet.lang.cdpbench
 
-import wvlet.lang.api.WvletLangException
-
-import java.nio.file.Files
-import java.nio.file.Paths
 import java.time.ZoneOffset
 
 /**
@@ -150,11 +146,6 @@ object CdpChecks:
     val cols = outputColumns.toMap.apply(table).mkString(", ")
     text(a.rows(s"from cdp.main.${table}\nselect ${cols}\norder by ${cols}"))
 
-  def events(a: CdpBenchArm): Seq[Seq[String]] = text(a.rows("""from cdp.main.events
-        |select event_id, customer_id, event_type, campaign_id, event_sec, arrival_sec, sealed_epoch,
-        |  is_late
-        |order by event_id""".stripMargin))
-
   def identityMap(a: CdpBenchArm): Seq[Seq[String]] = text(a.rows("""from cdp.main.identity_map
         |select key_type, key_value, node, component_id
         |order by node""".stripMargin))
@@ -215,7 +206,7 @@ object CdpChecks:
   def outputs(a: CdpBenchArm, e: CdpEpoch): Seq[(String, Any)] =
     // In pipeline order, so the first table that differs is the closest to the cause
     Seq(
-      "events"                 -> events(a),
+      "events"                 -> compared(a, "events"),
       "identity_map"           -> identityMap(a),
       "id_lookup"              -> idLookup(a),
       "unify_source_key_stats" -> sourceKeyStats(a),
@@ -368,8 +359,14 @@ object CdpChecks:
     "events" ->
       Seq(
         "event_id",
+        "anonymous_id",
         "customer_id",
+        "session_id",
+        "source",
         "event_type",
+        "product_id",
+        "amount",
+        "currency",
         "campaign_id",
         "event_sec",
         "arrival_sec",
@@ -401,9 +398,10 @@ object CdpChecks:
     "activities"                  -> Seq("profile_id", "activity_index", "behavior", "event_id"),
     "profile_attributes_computed" -> Seq("profile_id", "attribute", "num_value", "text_value"),
     "product_catalog"             ->
-      Seq("product_id", "category", "brand", "price_tier", "list_price", "updated_sec"),
+      Seq("product_id", "category", "brand", "price_tier", "list_price", "currency", "updated_sec"),
     "campaign_catalog" -> Seq("campaign_id", "channel", "objective", "category", "updated_sec"),
-    "order_line_state" -> Seq("order_id", "line_no", "product_id", "status"),
+    "order_line_state" ->
+      Seq("order_id", "line_no", "product_id", "quantity", "unit_price", "status"),
     "audience_members" -> Seq("audience", "profile_id"),
     "audience_changes" -> Seq("epoch", "audience", "profile_id", "change"),
     "journey_state"    ->

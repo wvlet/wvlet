@@ -64,8 +64,6 @@ object CdpBenchMain:
     System.err.println(s"cdp-bench: ${msg}")
     sys.exit(1)
 
-  def main(argLine: String): Unit = launcher.execute(argLine)
-
   /** Comma-separated values, trimmed, without empty ones */
   private[cdpbench] def list(s: String): Seq[String] =
     s.split(",").map(_.trim).filter(_.nonEmpty).toSeq
