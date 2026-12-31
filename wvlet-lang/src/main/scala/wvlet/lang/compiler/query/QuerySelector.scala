@@ -79,6 +79,39 @@ object QuerySelector:
       }
       .map(_._1)
 
+  /** The smallest query in `plan` that contains the offset */
+  private def subQueryAt(plan: LogicalPlan, offset: Int): Option[Relation] =
+    var subQuery: Option[Relation] = None
+    plan.traverse {
+      case r: Relation
+          if r.span.containsInclusive(offset) &&
+            (subQuery.isEmpty || subQuery.exists(x => r.span.size < x.span.size)) =>
+        subQuery = Some(r)
+    }
+    subQuery
+
+  /**
+    * The part of a statement that [[statementNear]] found for an offset: the innermost query there,
+    * or the statement's whole query from outside of it, such as from a comment. The statement
+    * itself when it has no query
+    */
+  def selectPart(statement: LogicalPlan, offset: Int, selection: QuerySelection): LogicalPlan =
+    def query: Option[Relation] = subQueryAt(statement, offset).orElse {
+      var whole: Option[Relation] = None
+      statement.traverse {
+        case r: Relation if whole.isEmpty =>
+          whole = Some(r)
+      }
+      whole
+    }
+    selection match
+      case QuerySelection.Subquery =>
+        query.map(r => Query(r, statement.span.extendTo(r.span))).getOrElse(statement)
+      case QuerySelection.Describe =>
+        query.map(r => Describe(r, statement.span.extendTo(r.span))).getOrElse(statement)
+      case _ =>
+        statement
+
   def selectQuery(
       unit: CompilationUnit,
       linePosition: LinePosition,
@@ -110,24 +143,13 @@ object QuerySelector:
           l
       }
 
-    def extractSubQuery(plan: LogicalPlan): Option[Relation] =
-      // Find the smallest subquery that contains the target offset
-      var subQuery: Option[Relation] = None
-      plan.traverse {
-        case r: Relation
-            if r.span.containsInclusive(targetOffset) &&
-              (subQuery.isEmpty || subQuery.exists(x => r.span.size < x.span.size)) =>
-          subQuery = Some(r)
-      }
-      subQuery
-
     selection match
       case QuerySelection.Single =>
         findTargetStatement(inputPlan).getOrElse(inputPlan)
       case QuerySelection.Subquery =>
         findTargetStatement(inputPlan)
           .flatMap { stmt =>
-            extractSubQuery(stmt).map { r =>
+            subQueryAt(stmt, targetOffset).map { r =>
               Query(r, stmt.span.extendTo(r.span))
             }
           }
@@ -135,7 +157,7 @@ object QuerySelector:
       case QuerySelection.Describe =>
         findTargetStatement(inputPlan)
           .flatMap { stmt =>
-            extractSubQuery(stmt).map { r =>
+            subQueryAt(stmt, targetOffset).map { r =>
               Describe(r, stmt.span.extendTo(r.span))
             }
           }
