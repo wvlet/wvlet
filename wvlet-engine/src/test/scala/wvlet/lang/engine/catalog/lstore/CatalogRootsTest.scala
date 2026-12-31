@@ -264,6 +264,21 @@ class CatalogRootsTest extends UniTest:
     reads(opened, t) shouldBe reads(ignoringRoots(c), t)
   }
 
+  test("should apply a clone that retires its parent's files again after a failed read") {
+    val c      = appended()
+    val r      = c.compact().get
+    val opened = LogCatalog.open(c.database)
+    committed(c, CloneTable("u", t, c.head), RetireFiles(LogId.created(0), Seq(FileId(3, 0, 0, 0))))
+    val i     = r.sets.head.index.get.segment.path
+    val saved = c.database.read(i).get
+    c.database.delete(i)
+    intercept[Exception](opened.head)
+    c.database.put(i, saved)
+    opened.head shouldBe c.head
+    val u = opened.latest.tableId("u").get
+    opened.latest.files(u).size shouldBe opened.latest.files(t).size - 1
+  }
+
   test("should index files by id, whatever their order, dates, and removals") {
     val rnd = scala.util.Random(11)
     for _ <- 0 until 200 do
