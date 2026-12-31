@@ -4697,6 +4697,8 @@ class WvletEngineSession private (
         outsideTransaction("restore table")
         restoreTable(r)
       case c: CreateBranch =>
+        // A branch would stay when the block rolls back, without what the block wrote
+        outsideTransaction("create branch")
         val w = currentLog("create branch")
         w.catalog.createBranch(branchName(c.name), c.pin.map(w.seqOf))
       case u: UseBranch =>
@@ -4748,6 +4750,7 @@ class WvletEngineSession private (
         outsideTransaction("abort merge")
         currentLog("abort merge").abortMerge(a.mergeId.map(_.unquotedValue))
       case d: DropBranch =>
+        outsideTransaction("drop branch")
         dropBranch(d)
       case c: CreateSubscription =>
         outsideTransaction("create subscription")
