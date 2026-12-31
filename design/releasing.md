@@ -8,7 +8,12 @@ Wvlet uses semi-calendar versioning: `YYYY.(milestone month).(patch)`, e.g. `202
 
 ## Unified release cycle
 
-Pushing a tag `vX.Y.Z` publishes all artifacts, including the npm packages and the VS Code extension, at the tag's version; no commit bumps a version. For the extension:
+Pushing a tag `vX.Y.Z` publishes all artifacts, including the npm packages and the VS Code extension, at the tag's version; no commit bumps a version.
+
+- When a job fails, use "Re-run failed jobs". Don't dispatch the workflow again on the tag: that builds the archives again, and the Homebrew formula has the checksums of the first ones.
+- sbt takes the version from the tag only in a checkout without changes. Link before anything edits a tracked file, such as `pnpm version`; `npm-publish.yml` checks the version in the bundle of `@wvlet/cli`.
+
+For the extension:
 
 - `vscode-wvlet/scripts/release-version.mjs` sets `package.json`'s version from the tag before packaging, in the CI checkout only. The committed version is not bumped per release and only names local builds.
 - A suffixed tag (e.g. `v2026.4.0-rc1`) publishes the extension as a Marketplace pre-release; plain tags publish stable. The Marketplace takes only `X.Y.Z`, so the pre-release takes the base number, and a later stable tag of the same number is skipped as already published; cut the stable release as the next patch.

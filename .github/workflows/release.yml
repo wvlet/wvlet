@@ -31,6 +31,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || !inputs.dry_run) && !inputs.central_version
     name: Create a new release
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: write # creates the release and uploads to it
     env:
@@ -42,9 +43,9 @@ jobs:
          fetch-depth: 0
       - name: Create a release note
         run: |
-          gh release view "$GITHUB_REF_NAME" --repo="$GITHUB_REPOSITORY" | \
-          # Create a new release note only when the release note is not created yet
-          gh release create "$GITHUB_REF_NAME" --repo="$GITHUB_REPOSITORY" --generate-notes
+          # A second attempt finds the release of the first one
+          gh release view "$GITHUB_REF_NAME" --repo="$GITHUB_REPOSITORY" > /dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --repo="$GITHUB_REPOSITORY" --generate-notes
       - uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
@@ -63,7 +64,9 @@ jobs:
       - name: Build wvlet-cli
         env:
           CUDF_JAR: target/cudf-classes.jar
-        run: ./sbt cli/packArchiveTgz
+        run: |
+          ./sbt cli/packArchiveTgz
+          test -f wvlet-cli/target/pack/plugins/gpu/wvlet-engine-gpu.jar
       - name: Get the release version name
         run: |
           # Strip v from tag name
@@ -101,6 +104,7 @@ jobs:
           - platform: linux-arm64
             runner: ubuntu-22.04-arm
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
     permissions:
       contents: write # uploads to the release
     env:
@@ -133,6 +137,7 @@ jobs:
     name: Publish to repo.wvlet.org
     if: ${{ !inputs.central_version }}
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     # Stages the signed artifacts of projectPublish (the library modules listed in build.sbt) into
     # target/sona-staging, then uploads that tree. A version already in the bucket is never
     # overwritten, and artifacts go up before maven-metadata.xml. Independent of the release job,
@@ -200,6 +205,7 @@ jobs:
     name: Copy to Maven Central
     if: github.event_name == 'workflow_dispatch' && inputs.central_version
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     permissions:
       contents: read
       issues: write
@@ -239,6 +245,7 @@ jobs:
     name: Publish the container image
     needs: [release, platform_packages]
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write
@@ -267,6 +274,7 @@ jobs:
     # The formula downloads the per-platform packages, so wait for all of them
     needs: [release, platform_packages]
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Generate token
         uses: actions/create-github-app-token@v3

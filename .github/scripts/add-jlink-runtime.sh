@@ -53,6 +53,10 @@ if [ ! -d "${pack}/lib" ] || [ -e "${pack}/runtime" ]; then
   echo "error: ${input} is not a portable wvlet-cli package" >&2
   exit 1
 fi
+if [ ! -f "${pack}/web/index.html" ]; then
+  echo "error: ${input} has no web UI for wvlet server (web/index.html)" >&2
+  exit 1
+fi
 
 # Fail when a jar needs a JDK module that the runtime leaves out, so that a new dependency breaks
 # this build instead of failing with NoClassDefFoundError on a user's machine

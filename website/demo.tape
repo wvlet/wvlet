@@ -1,6 +1,6 @@
 # Records static/img/demo.gif, the REPL demo on the top page, the README, and the REPL docs.
 #
-#   ./sbt cli/packQuick
+#   ./sbt cli/pack
 #   cd website && PATH="$PWD/../wvlet-cli/target/pack/bin:$PATH" vhs demo.tape
 #
 # Needs vhs (brew install vhs ttyd). The queries read the built-in sample tables.
