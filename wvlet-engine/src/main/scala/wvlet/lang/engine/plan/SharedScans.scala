@@ -113,8 +113,12 @@ private[engine] object SharedScans extends LogSupport:
           (f.base, f.window, f.filter).productIterator.foreach(walk(_, subs))
         // sql"count(*)", what _.count is inlined to
         case s: InterpolatedString =>
-          s.parts.filterNot(_.isInstanceOf[Wildcard]).foreach(walk(_, subs))
-        case _: AllColumns | _: NaturalJoin =>
+          Binder.expandTemplates(s) match
+            case _: InterpolatedString =>
+              unsafe = true
+            case e =>
+              walk(e, subs)
+        case _: Wildcard | _: AllColumns | _: ContextInputRef | _: NaturalJoin =>
           unsafe = true
         case i: Identifier =>
           names += i.leafName.toLowerCase
@@ -206,7 +210,13 @@ private[engine] object SharedScans extends LogSupport:
   private def isCountStar(f: FunctionApply): Boolean =
     f.base match
       case n: NameExpr if n.leafName.equalsIgnoreCase("count") =>
-        f.args.size == 1 && f.args.head.value.isInstanceOf[AllColumns]
+        f.args.size == 1 && (
+          f.args.head.value match
+            case _: AllColumns | _: Wildcard =>
+              true
+            case _ =>
+              false
+        )
       case _ =>
         false
 
