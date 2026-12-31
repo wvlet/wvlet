@@ -29,6 +29,8 @@ import wvlet.uni.cloud.storage.StorageException
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import scala.jdk.CollectionConverters.*
@@ -695,9 +697,8 @@ class LocalClusterDurableTest extends UniTest:
   private def runFailing(
       stageByStage: Boolean,
       workers: Int = 3,
-      failed: AtomicReference[String] = AtomicReference()
+      store: MemoryObjectStore = MemoryObjectStore()
   )(fails: (AttemptId, Int) => Unit)(check: (LocalCluster, () => Seq[String]) => Unit): Unit =
-    val store   = MemoryObjectStore()
     val e       = engine()
     val cluster = LocalCluster(
       e,
@@ -706,11 +707,6 @@ class LocalClusterDurableTest extends UniTest:
     try
       cluster.setOnAttemptStart(fails)
       check(cluster, () => rows(e.withAccelerator(ClusterAccelerator(cluster)), "q3"))
-      // The other tasks of a query that failed may write until they notice, so a server deletes again
-      val deadline = System.nanoTime() + 30_000_000_000L
-      while failed.get() != null && objects(store).nonEmpty && System.nanoTime() < deadline do
-        cluster.coordinator.discard(failed.get())
-        Thread.sleep(10)
       objects(store) shouldBe Nil
     finally
       cluster.close()
@@ -800,19 +796,37 @@ class LocalClusterDurableTest extends UniTest:
 
   test("should fail a durable query whose task fails on a second worker too") {
     val attempts = ConcurrentHashMap.newKeySet[AttemptId]()
-    val failed   = AtomicReference[String]()
-    runFailing(stageByStage = true, failed = failed) { (a, _) =>
+    // Another task that is still writing when the query fails
+    val writing = AtomicReference[ObjectUri]()
+    val started = CountDownLatch(1)
+    val goOn    = CountDownLatch(1)
+    val store   = MemoryObjectStore(beforeRequest =
+      (op, uri) =>
+        if op == "put" && uri.key.contains("/seg-") && writing.compareAndSet(null, uri) then
+          started.countDown()
+          goOn.await(30, TimeUnit.SECONDS)
+    )
+    runFailing(stageByStage = true, store = store) { (a, _) =>
       // A scan. Re-planning may leave stage 0 out
       if a.stage == 1 && a.task == 0 then
         attempts.add(a)
+        started.await(30, TimeUnit.SECONDS) shouldBe true
         diskFull()
     } { (cluster, run) =>
       intercept[Exception](run()).getMessage shouldContain "No space left"
-      failed.set(attempts.iterator.next().query)
       attempts.size shouldBe 2
       cluster.stats.queryRetries.get() shouldBe 0L
       // No worker is blamed
       cluster.coordinator.status("auto").workers.flatMap(_.statusReason) shouldBe Nil
+      // The delete at the query's end misses what a task writes after it
+      goOn.countDown()
+      val deadline = System.nanoTime() + 30_000_000_000L
+      while cluster.liveAttempts > 0 && System.nanoTime() < deadline do
+        Thread.sleep(10)
+      cluster.liveAttempts shouldBe 0
+      objects(store) shouldContain writing.get()
+      // So a server deletes again later
+      cluster.coordinator.discard(attempts.iterator.next().query)
     }
   }
 
