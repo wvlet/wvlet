@@ -59,6 +59,24 @@ class OltpStoreTest extends UniTest:
     store.close()
   }
 
+  test("should keep refusing an expired version after a compaction that saw a snapshot of it") {
+    val store = OltpStore.inMemory()
+    (1 to 3).foreach { i =>
+      val t = store.begin()
+      t.put(k("x"), k(s"${i}"))
+      t.commit()
+    }
+    store.compact()
+    def statusOfOld = intercept[WvletLangException](store.beginAt(1)).statusCode
+    statusOfOld shouldBe StatusCode.VERSION_EXPIRED
+    // As beginAt does before it checks the version
+    store.snapshots.open(1)
+    store.compact()
+    store.snapshots.close(1)
+    statusOfOld shouldBe StatusCode.VERSION_EXPIRED
+    store.close()
+  }
+
   test("should merge own writes into scans and stop at the limit") {
     val store = OltpStore.inMemory()
     val t1    = store.begin()

@@ -80,7 +80,7 @@ class OltpStore(
 
   private val marker = HistoryMarker(HistoryMarks.random)
 
-  private val snapshots = SnapshotTracker()
+  private[oltp] val snapshots = SnapshotTracker()
   private val listeners = java.util.concurrent.CopyOnWriteArrayList[IndexedSeq[TxnRecord] => Unit]()
   private val publishLock = Object()
   // Put on the queue so the sequencer sees a finished append or a close without waiting for its poll
@@ -706,11 +706,12 @@ class OltpStore(
     if lsm.needsMerge(policy) && compacting.compareAndSet(false, true) then
       submit(compactor)(compact())
 
-  private def compact(): Unit =
+  private[oltp] def compact(): Unit =
     var done = false
     try
       val minVersion = snapshots.oldest(applied)
-      horizon = minVersion
+      // A snapshot that is being refused may be older than what an earlier merge dropped
+      horizon = horizon.max(minVersion)
       lsm.mergeNext(policy, minVersion)
       done = true
     catch
