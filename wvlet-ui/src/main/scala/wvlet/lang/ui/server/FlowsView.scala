@@ -33,8 +33,8 @@ import wvlet.uni.ui.Tooltip
 
 /** What the Flows drawer shows */
 enum FlowSelection:
-  case Lane(flow: String)
-  case Node(flow: String, node: String)
+  case Lane(flow: FlowKey)
+  case Node(flow: FlowKey, node: String)
 
 /** Which lanes the Flows view shows */
 enum LaneFilter:
@@ -75,7 +75,11 @@ class FlowsView(live: LiveData) extends RxElement:
     live.flowFocus := None
 
   /** A flow defined in the folder, or one known only from recorded runs (e.g. `build`) */
-  private case class Lane(name: String, graph: Option[FlowGraphFlow], history: Option[FlowHistory]):
+  private case class Lane(
+      flow: FlowKey,
+      graph: Option[FlowGraphFlow],
+      history: Option[FlowHistory]
+  ):
     def latest: Option[FlowRunSummary]         = history.flatMap(_.latest)
     lazy val stages: Map[String, StageHistory] = StageStats.histories(
       history.map(_.runs).getOrElse(Nil)
@@ -83,16 +87,16 @@ class FlowsView(live: LiveData) extends RxElement:
 
     def needsAttention(nowMs: Long): Boolean = latest.exists { r =>
       r.state == "failed" ||
-      history
-        .flatMap(_.baseline)
-        .exists(b => b.deviation(Workload.runMillis(r, nowMs).toDouble) == Deviation.Anomalous)
+      history.flatMap(_.baseline).exists(b => b.isFarOver(Workload.runMillis(r, nowMs).toDouble))
     }
 
   private def lanes: Seq[Lane] =
     val histories = live.histories
     val defined   = live.graph.get.map(_.flows).getOrElse(Nil)
-    val names     = (defined.map(_.name) ++ histories.keys.toSeq.sorted).distinct
-    names.map(n => Lane(n, defined.find(_.name == n), histories.get(n)))
+    // The definitions are those of the work folder, not of a project
+    val graphs = defined.map(f => FlowKey(f.name) -> f).toMap
+    val flows  = (defined.map(f => FlowKey(f.name)) ++ histories.keys.toSeq.sorted).distinct
+    flows.map(f => Lane(f, graphs.get(f), histories.get(f)))
 
   private def stageState(lane: Lane, stage: String): Option[StageRunInfo] = lane
     .latest
@@ -145,9 +149,9 @@ class FlowsView(live: LiveData) extends RxElement:
       tpe     -> "button",
       cls     -> "wv-lane__gutter",
       onclick -> { (_: dom.MouseEvent) =>
-        selection := Some(FlowSelection.Lane(lane.name))
+        selection := Some(FlowSelection.Lane(lane.flow))
       },
-      div(cls -> "wv-lane__name", lane.name),
+      div(cls -> "wv-lane__name", lane.flow.toString),
       div(
         cls -> "wv-lane__meta",
         clock(lane.latest.exists(Workload.isLive)).map { now =>
@@ -266,7 +270,7 @@ class FlowsView(live: LiveData) extends RxElement:
         else
           StageStats.describe(st, now, full)
       val time     = clock(st.exists(isActive))
-      val selected = sel.contains(FlowSelection.Node(lane.name, n.id))
+      val selected = sel.contains(FlowSelection.Node(lane.flow, n.id))
       g(
         cls ->
           s"wv-node wv-tone--${tone}${
@@ -280,12 +284,12 @@ class FlowsView(live: LiveData) extends RxElement:
         role         -> "button",
         ariaLabel    -> time.map(now => s"${n.id}: ${describe(now, full = true)}"),
         onclick      -> { (_: dom.MouseEvent) =>
-          selection := Some(FlowSelection.Node(lane.name, n.id))
+          selection := Some(FlowSelection.Node(lane.flow, n.id))
         },
         onkeydown -> { (e: dom.KeyboardEvent) =>
           if e.key == "Enter" || e.key == " " then
             e.preventDefault()
-            selection := Some(FlowSelection.Node(lane.name, n.id))
+            selection := Some(FlowSelection.Node(lane.flow, n.id))
         },
         rect(cls -> "wv-node__box", width -> NodeW, height -> NodeH, rx -> 8),
         rect(
@@ -329,7 +333,7 @@ class FlowsView(live: LiveData) extends RxElement:
         styleAttr ->
           s"width: 100%; max-width: ${w}px; min-width: ${(w * 0.6).toInt}px; height: auto",
         role      -> "img",
-        ariaLabel -> s"Stages of ${lane.name}",
+        ariaLabel -> s"Stages of ${lane.flow}",
         g(layout.edges.map(edge)),
         g(layout.nodes.map(node)),
         g(layout.nodes.flatMap(rateLabels))
@@ -403,12 +407,12 @@ class FlowsView(live: LiveData) extends RxElement:
   private def lane(l: Lane, sel: Option[FlowSelection], nowMs: Long): RxElement =
     val selected = sel.exists {
       case FlowSelection.Lane(f) =>
-        f == l.name
+        f == l.flow
       case FlowSelection.Node(f, _) =>
-        f == l.name
+        f == l.flow
     }
     div(
-      id  -> laneId(l.name),
+      id  -> laneId(l.flow),
       cls ->
         s"wv-lane${
             if selected then
@@ -425,10 +429,14 @@ class FlowsView(live: LiveData) extends RxElement:
             cls -> "wv-lane__canvas wv-lane__canvas--empty",
             if live.graph.get.exists(_.errors.nonEmpty) then
               "No stage graph: this flow's definition is missing, or its file did not compile (see the error above)."
+            else if l.flow.project.isDefined then
+              "No stage graph: this flow belongs to a deployed project."
             else
               "No stage graph: this flow's definition is not in the server's work folder."
           )
     )
+
+  end lane
 
   // ---- drawer ----
 
@@ -586,10 +594,10 @@ class FlowsView(live: LiveData) extends RxElement:
         val (flow, title, sub) =
           s match
             case FlowSelection.Lane(f) =>
-              (f, f, "flow")
+              (f, f.toString, "flow")
             case FlowSelection.Node(f, n) =>
               (f, n, s"stage of ${f}")
-        all.find(_.name == flow) match
+        all.find(_.flow == flow) match
           case None =>
             span()
           case Some(l) =>
@@ -702,7 +710,7 @@ object FlowsView:
   val PadY: Int      = 12
   val StripRuns: Int = 24
 
-  def laneId(flow: String): String = s"wv-lane-${flow.replaceAll("[^A-Za-z0-9_-]", "_")}"
+  def laneId(flow: FlowKey): String = s"wv-lane-${flow.toString.replaceAll("[^A-Za-z0-9_-]", "_")}"
 
   def truncate(s: String, n: Int): String =
     if s.length > n then

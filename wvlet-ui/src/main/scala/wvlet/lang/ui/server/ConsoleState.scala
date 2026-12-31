@@ -65,12 +65,29 @@ class ConsoleState(val conn: ServerConnection):
     limit = ConsoleState.ListLimit
   )
 
+  /** Forget what the last caller saw. The next [[refresh]] reads the selected query again */
+  def clear(): Unit =
+    // Drops the replies on their way
+    listSeq += 1
+    cluster     := None
+    history     := Vector.empty
+    list        := None
+    error       := None
+    session     := None
+    profile     := None
+    text        := ""
+    checked     := Set.empty
+    detail      := None
+    detailError := None
+    canceling   := Set.empty
+    notice      := None
+    // Else nothing would be read
+    paused := false
+
   /** Reload the health, the list, and the selected query's detail */
   def refresh(): Unit =
     conn
-      .rpc
-      .FrontendApi
-      .getClusterInfo
+      .forCaller(conn.rpc.FrontendApi.getClusterInfo)
       .map { c =>
         error   := None
         cluster := Some(c)
@@ -118,9 +135,7 @@ class ConsoleState(val conn: ServerConnection):
       val done = detail.get.exists(d => d.summary.queryId == id && d.summary.status.isFinished)
       if !done then
         conn
-          .rpc
-          .FrontendApi
-          .getQueryDetail(QueryDetailRequest(id))
+          .forCaller(conn.rpc.FrontendApi.getQueryDetail(QueryDetailRequest(id)))
           .map { d =>
             if selected.get.contains(id) then
               detailError := None
@@ -184,6 +199,14 @@ class ConsoleState(val conn: ServerConnection):
       else
         Set(s)
     )
+    reloadList()
+
+  /** Show every query in `s`, whatever the filters were */
+  def showAll(s: QueryStatus): Unit =
+    session  := None
+    profile  := None
+    text     := ""
+    statuses := Set(s)
     reloadList()
 
   def filterSession(s: Option[String]): Unit =

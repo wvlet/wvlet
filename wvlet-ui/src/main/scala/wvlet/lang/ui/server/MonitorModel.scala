@@ -78,11 +78,11 @@ object MonitorSelection:
   def parse(kind: String, id: String): Option[MonitorSelection] =
     kind match
       case "task" =>
-        Some(Task(URIUtils.decodeURIComponent(id)))
+        Page.decode(id).map(Task(_))
       case "job" =>
         id.toLongOption.map(Job(_))
       case "change" =>
-        Some(Change(URIUtils.decodeURIComponent(id)))
+        Page.decode(id).map(Change(_))
       case _ =>
         None
 

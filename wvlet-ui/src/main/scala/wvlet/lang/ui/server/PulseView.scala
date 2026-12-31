@@ -38,8 +38,8 @@ class UiActions(live: LiveData, console: ConsoleState, notebook: Notebook):
       case AttentionAction.ExploreQuery(id) =>
         notebook.addFromQuery(id)
         Page.go(Page.Explore)
-      case AttentionAction.OpenFlow(name) =>
-        live.flowFocus := Some(name)
+      case AttentionAction.OpenFlow(flow) =>
+        live.flowFocus := Some(flow)
         Page.go(Page.Flows)
       case AttentionAction.ResumeRun(runId) =>
         live.resume(runId)
@@ -47,7 +47,7 @@ class UiActions(live: LiveData, console: ConsoleState, notebook: Notebook):
         live.client := Some(c)
         Page.go(Page.Agents(Some(c)))
       case AttentionAction.OpenQueries(status) =>
-        console.onlyStatus(status)
+        console.showAll(status)
         Page.go(Page.Console(None))
 
 end UiActions
@@ -147,16 +147,7 @@ class PulseView(live: LiveData, actions: UiActions) extends RxElement:
           .map(_.minBy(_.createdAt.toEpochMilli).createdAt)
           .toSeq
       val histories = live.histories.values.toSeq
-      val onTime    = histories.count { h =>
-        h.latest
-          .exists(r =>
-            r.state == "success" &&
-              h.baseline
-                .forall(b =>
-                  b.deviation(Workload.runMillis(r, nowMs).toDouble) != Deviation.Anomalous
-                )
-          )
-      }
+      val onTime    = histories.count(Workload.isOnTime(_, nowMs))
       val runStarts = Workload.perMinute(
         live.runs.get.map(r => java.time.Instant.ofEpochMilli(r.startedAtMillis)),
         now,

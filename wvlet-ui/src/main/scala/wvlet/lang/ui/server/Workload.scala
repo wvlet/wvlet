@@ -32,18 +32,27 @@ case class SignatureGroup(
 ):
   /** Newest first */
   def latest: QuerySummary = queries.head
-  def failed: Int          = queries.count(_.status.isFailed)
+  def failed: Int          = queries.count(_.status == QueryStatus.FAILED)
   def running: Int         = queries.count(_.status == QueryStatus.RUNNING)
 
 /** The queries of one client: a session id, which stands in for an agent until clients name one */
 case class ClientGroup(client: String, queries: Seq[QuerySummary], signatures: Seq[SignatureGroup]):
-  def failed: Int     = queries.count(_.status.isFailed)
+  def failed: Int     = queries.count(_.status == QueryStatus.FAILED)
   def runMillis: Long = queries.map(q => q.runMillis.getOrElse(0L)).sum
+
+/** A flow of a deployed project, or of the server's work folder. Projects may share flow names */
+case class FlowKey(name: String, project: Option[String] = None):
+  override def toString: String = project.fold(name)(p => s"${p}/${name}")
+
+object FlowKey:
+  given Ordering[FlowKey] = Ordering.by(k => (k.name, k.project))
+
+  def of(r: FlowRunSummary): FlowKey = FlowKey(r.flowName, r.project)
 
 /**
   * The recorded runs of one flow, newest first, with the usual run time of earlier successful runs
   */
-case class FlowHistory(flowName: String, runs: Seq[FlowRunSummary], baseline: Option[Baseline]):
+case class FlowHistory(flow: FlowKey, runs: Seq[FlowRunSummary], baseline: Option[Baseline]):
   def latest: Option[FlowRunSummary] = runs.headOption
 
 /** Grouping and timing of the server's queries and flow runs for the job views */
@@ -90,6 +99,19 @@ object Workload:
   /** Whether a run still waits in a queue or runs, so that its state will change */
   def isLive(r: FlowRunSummary): Boolean = r.state == "running" || r.state == "queued"
 
+  /** Whether the latest run ended well, runs, or waits, and took no longer than usual so far */
+  def isOnTime(h: FlowHistory, nowMillis: Long): Boolean = h
+    .latest
+    .exists { r =>
+      r.state match
+        case "queued" =>
+          true
+        case "running" | "success" =>
+          h.baseline.forall(b => !b.isFarOver(runMillis(r, nowMillis).toDouble))
+        case _ =>
+          false
+    }
+
   /** Run time of a flow run in ms, up to `nowMillis` while it runs */
   def runMillis(r: FlowRunSummary, nowMillis: Long): Long =
     r.finishedAtMillis.getOrElse(nowMillis) - r.startedAtMillis
@@ -98,15 +120,15 @@ object Workload:
     * Runs grouped by flow, each with the usual run time of its successful runs before the latest
     * one, so the latest run is compared against its predecessors only
     */
-  def flowHistories(runs: Seq[FlowRunSummary], nowMillis: Long): Map[String, FlowHistory] = runs
-    .groupBy(_.flowName)
-    .map { (name, rs) =>
+  def flowHistories(runs: Seq[FlowRunSummary], nowMillis: Long): Map[FlowKey, FlowHistory] = runs
+    .groupBy(FlowKey.of)
+    .map { (flow, rs) =>
       val sorted = rs.sortBy(r => -r.startedAtMillis)
       val ok     = sorted
         .drop(1)
         .filter(_.state == "success")
         .map(r => runMillis(r, nowMillis).toDouble)
-      name -> FlowHistory(name, sorted, Baseline.of(ok))
+      flow -> FlowHistory(flow, sorted, Baseline.of(ok))
     }
 
 end Workload

@@ -17,6 +17,11 @@ import wvlet.lang.api.v1.flow.FlowApi.FlowGraphFlow
 import wvlet.lang.api.v1.flow.FlowApi.FlowGraphStage
 import wvlet.lang.api.v1.flow.FlowApi.FlowRunSummary
 import wvlet.lang.api.v1.flow.FlowApi.StageRunInfo
+import wvlet.lang.api.v1.frontend.ClusterInfo
+import wvlet.lang.api.v1.frontend.HeapInfo
+import wvlet.lang.api.v1.frontend.MemoryPoolInfo
+import wvlet.lang.api.v1.frontend.QueryCounts
+import wvlet.lang.api.v1.frontend.ThreadPoolLoad
 import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.api.v1.query.QuerySummary
 import wvlet.uni.test.UniTest
@@ -82,6 +87,16 @@ class WorkloadTest extends UniTest:
       Signature.of("from t where day = '2026-11-28'")
   }
 
+  test("should not take a quote in a comment or a cut string for the start of a string") {
+    Signature.of("-- don't count tests\nfrom t where name = 'a'") shouldBe "from t where name = ?"
+    Signature.of("from t where name = 'a long te") shouldBe "from t where name = ?"
+    Signature.of("from t where x = \"don't\" and y = 'a'") shouldBe
+      "from t where x = \"don't\" and y = ?"
+    Signature.of("from t where x = \"\"\"a \"-- b\"\"\" and y = 1") shouldBe
+      "from t where x = \"\"\"a \"-- b\"\"\" and y = ?"
+    Signature.of("from `it's` where cost$ = 1") shouldBe "from `it's` where cost$ = ?"
+  }
+
   test("should group queries by client and signature") {
     val qs = Seq(
       q("1", "from t where id = 1", Some(10)),
@@ -124,7 +139,7 @@ class WorkloadTest extends UniTest:
           run("0", 0, 5, "failed")
         ),
         now.toEpochMilli
-      )("f")
+      )(FlowKey("f"))
     h.latest.map(_.runId) shouldBe Some("4")
     h.baseline.get.median shouldBe 100.0
     h.baseline.get.count shouldBe 3
@@ -331,15 +346,153 @@ class WorkloadTest extends UniTest:
       startedAtMillis = start,
       finishedAtMillis = Some(start + ms)
     )
-    val runs  = Seq(run("4", 400, 500), run("3", 300, 100), run("2", 200, 110), run("1", 100, 90))
+    val runs  = Seq(run("4", 400, 5000), run("3", 300, 100), run("2", 200, 110), run("1", 100, 90))
     val cards = Attention.of(Nil, None, Workload.flowHistories(runs, now.toEpochMilli), now)
     cards.map(_.id) shouldBe Seq("flow-slow-4")
     cards.head.title shouldBe "Flow daily took far longer than usual"
   }
 
+  test("should stay quiet about a delay that nobody notices") {
+    val history = (1 to 6).map(i => q(s"h${i}", "from t where id = 1", Some(20L)))
+    val slower  = q(
+      "slower",
+      "from t where id = 9",
+      None,
+      status = QueryStatus.RUNNING,
+      agoMillis = 24
+    )
+    Attention.of(history :+ slower, None, Map.empty, now) shouldBe Nil
+  }
+
+  test("should show all queries of a status each time a card asks for them") {
+    val state = ConsoleState(ServerConnection())
+    state.session  := Some("a")
+    state.statuses := Set(QueryStatus.QUEUED)
+    state.showAll(QueryStatus.QUEUED)
+    state.showAll(QueryStatus.QUEUED)
+    state.statuses.get shouldBe Set(QueryStatus.QUEUED)
+    state.session.get shouldBe None
+  }
+
+  test("should tell flows of the same name in different projects apart") {
+    def run(id: String, project: Option[String], start: Long, ms: Long, state: String = "success") =
+      FlowRunSummary(
+        id,
+        "daily",
+        "daily()",
+        state,
+        startedAtMillis = start,
+        finishedAtMillis = Some(start + ms),
+        project = project
+      )
+    val slow = (1 to 4).map(i => run(s"a${i}", Some("a"), i, 9000))
+    val fast = (1 to 4).map(i => run(s"b${i}", Some("b"), i, 100 + i))
+    val runs =
+      slow ++ fast ++
+        Seq(
+          run("a5", Some("a"), 100, 10, "failed"),
+          run("b5", Some("b"), 200, 100),
+          run("folder", None, 300, 100)
+        )
+    val flows = Workload.flowHistories(runs, now.toEpochMilli)
+    flows.keySet shouldBe
+      Set(FlowKey("daily"), FlowKey("daily", Some("a")), FlowKey("daily", Some("b")))
+    flows(FlowKey("daily", Some("b"))).baseline.get.median < 200 shouldBe true
+
+    // The later success of the other project doesn't hide the failure
+    val cards = Attention.of(Nil, None, flows, now)
+    cards.map(_.id) shouldBe Seq("flow-failed-a5")
+    cards.head.title shouldBe "Flow a/daily failed"
+    cards.head.actions shouldContain AttentionAction.OpenFlow(FlowKey("daily", Some("a")))
+  }
+
   test("should stay quiet when everything runs as usual") {
     val qs = (1 to 6).map(i => q(s"h${i}", "from t", Some(100L)))
     Attention.of(qs, None, Map.empty, now) shouldBe Nil
+  }
+
+  test("should count a flow that runs or waits as on time, until it takes far longer than usual") {
+    def history(state: String, ms: Long) =
+      val old = (1 to 5).map(i =>
+        FlowRunSummary(s"o${i}", "f", "f()", "success", i * 1000L, Some(i * 1000L + 100))
+      )
+      val last = FlowRunSummary("last", "f", "f()", state, now.toEpochMilli - ms)
+      Workload.flowHistories(old :+ last, now.toEpochMilli)(FlowKey("f"))
+    def onTime(state: String, ms: Long) = Workload.isOnTime(history(state, ms), now.toEpochMilli)
+    onTime("running", 100) shouldBe true
+    onTime("running", 60_000) shouldBe false
+    // It waits, whatever the time
+    onTime("queued", 60_000) shouldBe true
+    onTime("failed", 100) shouldBe false
+    onTime("cancelled", 100) shouldBe false
+  }
+
+  test("should not count canceled queries as failed") {
+    val g = SignatureGroup(
+      "from t",
+      Seq(
+        q("a", "from t", None, status = QueryStatus.CANCELED),
+        q("b", "from t", None, status = QueryStatus.FAILED)
+      ),
+      None
+    )
+    g.failed shouldBe 1
+    ClientGroup("agent-a", g.queries, Seq(g)).failed shouldBe 1
+  }
+
+  test("should raise cards for a failed flow run and for the state of the server") {
+    val run = FlowRunSummary(
+      "r1",
+      "daily",
+      "daily()",
+      "failed",
+      startedAtMillis = now.toEpochMilli - 5000,
+      stages = List(StageRunInfo("load", "failed", 1, error = Some("Disk full\nat x")))
+    )
+    val waiting = Seq(40_000L, 60_000L).map(ms =>
+      q(s"w${ms}", s"from t${ms}", None, status = QueryStatus.QUEUED, agoMillis = ms).copy(
+        startedAt = None,
+        queuedMillis = ms
+      )
+    )
+    val cluster = ClusterInfo(
+      "1",
+      "s",
+      now,
+      0,
+      8,
+      QueryCounts(4, 2, 0, 4, 100),
+      MemoryPoolInfo(92, Some(100), None, 4, 2, None),
+      ThreadPoolLoad(4, 4, 2),
+      ThreadPoolLoad(8, 8, 0),
+      HeapInfo(1, 1, 1)
+    )
+    val cards = Attention.of(
+      waiting,
+      Some(cluster),
+      Workload.flowHistories(Seq(run), now.toEpochMilli),
+      now
+    )
+    cards.map(_.severity).map(_.rank) shouldBe Seq(0, 1, 1, 2)
+    cards.head.title shouldBe "Flow daily failed at load"
+    cards.head.detail shouldContain "Disk full"
+    cards.head.detail.contains("at x") shouldBe false
+    val queued = cards.find(_.tag == "queue").get
+    queued.id shouldBe "queued-w60000"
+    queued.detail shouldContain "4 of 4 slots are busy"
+    cards.find(_.id == "memory-pool").get.title shouldContain "92% of the pool"
+    cards.last.title shouldContain "stopped 2 queries"
+    // Below the limit, and nothing killed
+    val calm = cluster.copy(memoryPool = MemoryPoolInfo(89, Some(100), None, 4, 0, None))
+    Attention.of(Nil, Some(calm), Map.empty, now) shouldBe Nil
+  }
+
+  test("should raise a dismissed card again once its cause was gone for a while") {
+    val seen = Attention.stillDismissed(Map("memory-pool" -> 0L), Set("memory-pool"), 50_000)
+    seen shouldBe Map("memory-pool" -> 50_000L)
+    // A pool that moves around the limit doesn't bring it back each time
+    Attention.stillDismissed(seen, Set.empty, 100_000) shouldBe seen
+    Attention.stillDismissed(seen, Set.empty, 110_000) shouldBe Map.empty
   }
 
 end WorkloadTest

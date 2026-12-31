@@ -39,18 +39,13 @@ import scala.scalajs.js
   */
 class StatementRunner(conn: ServerConnection, sessionId: String):
 
-  /** Run `statement`; `done` gets its final info or an error message */
-  def run(statement: String)(done: Either[String, QueryInfo] => Unit): Unit = conn
+  /** Run `statement`; `done` gets its final info, with up to `maxRows` rows, or an error message */
+  def run(statement: String, maxRows: Option[Int] = None)(
+      done: Either[String, QueryInfo] => Unit
+  ): Unit = conn
     .rpc
     .FrontendApi
-    .submitQuery(
-      QueryRequest(
-        query = statement,
-        querySelection = QuerySelection.All,
-        isDebugRun = false,
-        sessionId = Some(sessionId)
-      )
-    )
+    .submitQuery(StatementRunner.request(statement, sessionId, maxRows))
     .map(r => poll(r.queryId, done))
     .recover { case e: Throwable =>
       done(Left(conn.errorMessage(e)))
@@ -76,14 +71,28 @@ class StatementRunner(conn: ServerConnection, sessionId: String):
 
 end StatementRunner
 
+object StatementRunner:
+  /** Without `maxRows`, the server returns only the few rows of a preview */
+  def request(statement: String, sessionId: String, maxRows: Option[Int]): QueryRequest =
+    QueryRequest(
+      query = statement,
+      querySelection = QuerySelection.All,
+      isDebugRun = false,
+      sessionId = Some(sessionId),
+      maxRows = maxRows
+    )
+
 /**
   * State of the Access view: the caller, the policy in their scope, the catalog listing loaded so
   * far, and the "View as" grantee. Kept for the life of the page
   */
 class AccessState(conn: ServerConnection):
-  val runner                                    = StatementRunner(conn, "wvlet-ui-access")
-  val overview: RxVar[Option[AccessOverview]]   = Rx.variable(None)
-  val listed: RxVar[Seq[AccessObject]]          = Rx.variable(Nil)
+  val runner                                  = StatementRunner(conn, "wvlet-ui-access")
+  val overview: RxVar[Option[AccessOverview]] = Rx.variable(None)
+  val listed: RxVar[Seq[AccessObject]]        = Rx.variable(Nil)
+
+  /** Whose children were too many to list; None for the catalogs */
+  val cut: RxVar[Set[Option[AccessObject]]]     = Rx.variable(Set.empty)
   val expanded: RxVar[Set[AccessObject]]        = Rx.variable(Set.empty)
   val selected: RxVar[Option[AccessObject]]     = Rx.variable(None)
   val viewAs: RxVar[Option[GranteeRef]]         = Rx.variable(None)
@@ -93,22 +102,27 @@ class AccessState(conn: ServerConnection):
   private var catalogsLoaded                    = false
   private var listedSession                     = -1
 
+  /** Forget what the last caller saw, once another one has signed in */
+  def clearForNewCaller(): Unit =
+    if conn.session.get != listedSession then
+      listedSession = conn.session.get
+      listed       := Nil
+      cut          := Set.empty
+      expanded     := Set.empty
+      overview     := None
+      viewAs       := None
+      objectEvents := Nil
+      error        := None
+      loadedChildren = Set.empty
+      catalogsLoaded = false
+
   /** Read the caller and the policy again, e.g. after a grant */
   def reload(): Unit =
     // Another caller sees other objects: list them again
-    if conn.session.get != listedSession then
-      listedSession = conn.session.get
-      listed   := Nil
-      expanded := Set.empty
-      overview := None
-      viewAs   := None
-      loadedChildren = Set.empty
-      catalogsLoaded = false
+    clearForNewCaller()
     conn.loadIdentity()
     conn
-      .rpc
-      .AccessApi
-      .getAccessOverview
+      .forCaller(conn.rpc.AccessApi.getAccessOverview)
       .map { o =>
         overview := Some(o)
         error    := None
@@ -155,13 +169,21 @@ class AccessState(conn: ServerConnection):
       )
     loadEvents(o)
 
-  def loadEvents(o: AccessObject): Unit = conn
-    .rpc
-    .AccessApi
-    .listAuditEvents(AuditEventListRequest(limit = 8, objectName = Some(o.name)))
-    .map(l => objectEvents := l.events)
+  // Another object may be open by now
+  private def showEvents(o: AccessObject, events: Seq[AuditEvent]): Unit =
+    if selected.get.contains(o) then
+      objectEvents := events
+
+  private def loadEvents(o: AccessObject): Unit = conn
+    .forCaller(
+      conn
+        .rpc
+        .AccessApi
+        .listAuditEvents(AuditEventListRequest(limit = 8, objectName = Some(o.policyName)))
+    )
+    .map(l => showEvents(o, l.events))
     .recover { case _: Throwable =>
-      objectEvents := Nil
+      showEvents(o, Nil)
     }
     .run()
 
@@ -178,7 +200,7 @@ class AccessState(conn: ServerConnection):
   // Hidden objects are absent from listings, so the tree shows what the caller may see
   private def list(statement: String, parent: Option[AccessObject]): Unit =
     val session = conn.session.get
-    runner.run(statement) {
+    runner.run(statement, maxRows = Some(AccessState.MaxListed)) {
       // A reply for the previous caller must not reach this caller's tree
       case _ if conn.session.get != session =>
       case Right(info)                      =>
@@ -198,6 +220,8 @@ class AccessState(conn: ServerConnection):
               names.map(n => AccessObject("schema", p.parts :+ n))
             case Some(p) =>
               names.map(n => AccessObject("table", p.parts :+ n))
+        if info.result.exists(_.isTruncated) then
+          cut  := cut.get + parent
         listed := (listed.get ++ objs).distinct
       case Left(_) =>
         // The tree keeps the policy's objects; opening the node again retries
@@ -205,6 +229,10 @@ class AccessState(conn: ServerConnection):
     }
 
 end AccessState
+
+object AccessState:
+  /** The most catalogs, or children of one object, that the tree lists */
+  val MaxListed: Int = 10000
 
 /** Shapes and labels of grantees */
 object Chips:
@@ -226,6 +254,9 @@ object Chips:
     extra
   )
 
+/** A revoke that waits for the user to confirm it */
+private case class PendingRevoke(obj: AccessObject, privilege: String, grantee: GranteeRef)
+
 /**
   * Access: the reach map. The catalog tree on the left, and for the selected object one row per
   * privilege with the grantees holding it, inherited grants faded with where they come from. "View
@@ -236,11 +267,11 @@ class AccessView(conn: ServerConnection, state: AccessState, initial: Option[Str
     extends RxElement:
   import AccessView.*
 
-  private val granting: RxVar[Option[AccessObject]]              = Rx.variable(None)
-  private val confirmRevoke: RxVar[Option[(String, GranteeRef)]] = Rx.variable(None)
-  private val busy: RxVar[Boolean]                               = Rx.variable(false)
-  private val result: RxVar[Option[Either[String, String]]]      = Rx.variable(None)
-  private val form: RxVar[GrantForm]                             = Rx.variable(GrantForm())
+  private val granting: RxVar[Option[AccessObject]]         = Rx.variable(None)
+  private val confirmRevoke: RxVar[Option[PendingRevoke]]   = Rx.variable(None)
+  private val busy: RxVar[Boolean]                          = Rx.variable(false)
+  private val result: RxVar[Option[Either[String, String]]] = Rx.variable(None)
+  private val form                                          = GrantForm.Fields()
 
   override def onMount(node: Any): Unit =
     initial.flatMap(AccessObject.fromKey) match
@@ -266,7 +297,7 @@ class AccessView(conn: ServerConnection, state: AccessState, initial: Option[Str
                 result        := Some(Right(s))
                 granting      := None
                 confirmRevoke := None
-                form          := GrantForm()
+                form.clear()
                 state.reload()
               case Left(msg) =>
                 result := Some(Left(msg))
@@ -405,8 +436,8 @@ class AccessView(conn: ServerConnection, state: AccessState, initial: Option[Str
   )
 
   private def tree(ov: AccessOverview): RxElement = Rx
-    .join(state.listed, state.expanded, state.selected, state.viewAs)
-    .map { (listed, open, sel, as) =>
+    .join(state.listed, state.expanded, state.selected, state.viewAs, state.cut)
+    .map { (listed, open, sel, as, cut) =>
       val nodes = visibleNodes(ov, listed, open)
       def section(title: String, objs: List[AccessObject]): RxElement =
         if objs.isEmpty then
@@ -426,6 +457,7 @@ class AccessView(conn: ServerConnection, state: AccessState, initial: Option[Str
         else
           div(nodes.map(n => treeRow(ov, n, open, sel, as)))
         ,
+        cutNote(cut.filter(_.forall(o => (o :: o.ancestors).forall(open.contains)))),
         section("Orgs", ReachMap.others(ov, "org")),
         section("Connections", ReachMap.others(ov, "connection")),
         section("Projects", ReachMap.others(ov, "project")),
@@ -469,7 +501,7 @@ class AccessView(conn: ServerConnection, state: AccessState, initial: Option[Str
       o: AccessObject,
       row: PrivilegeRow,
       canGrant: Boolean,
-      confirm: Option[(String, GranteeRef)]
+      confirm: Option[PendingRevoke]
   ): RxElement = div(
     cls ->
       s"wv-priv${
@@ -497,10 +529,10 @@ class AccessView(conn: ServerConnection, state: AccessState, initial: Option[Str
               !who.serverAdmin && row.privilege == "ownership" && g == GranteeRef("user", who.user)
             if s.inherited || !canGrant || ownOwnership then
               Chips.chip(g, s.from)
-            else if confirm.contains((row.privilege, g)) then
+            else if confirm.contains(PendingRevoke(o, row.privilege, g)) then
               span(
                 cls -> "wv-confirm",
-                s"Revoke ${row.privilege} from ${g}?",
+                s"Revoke ${row.privilege} on ${o} from ${g}?",
                 Button("Revoke")
                   .withVariant(ButtonVariant.Danger)
                   .withSize(ButtonSize.Small)
@@ -520,7 +552,7 @@ class AccessView(conn: ServerConnection, state: AccessState, initial: Option[Str
                   ariaLabel -> s"Revoke ${row.privilege} from ${g}",
                   titleAttr -> s"Revoke ${row.privilege} from ${g}",
                   onclick   -> { (_: dom.MouseEvent) =>
-                    confirmRevoke := Some((row.privilege, g))
+                    confirmRevoke := Some(PendingRevoke(o, row.privilege, g))
                   },
                   "×"
                 )
@@ -529,93 +561,6 @@ class AccessView(conn: ServerConnection, state: AccessState, initial: Option[Str
           }
     )
   )
-
-  private def grantForm(o: AccessObject, ov: AccessOverview): RxElement = Rx
-    .join(form, busy)
-    .map { (f, isBusy) =>
-      val privs     = ReachMap.privilegesFor(o.kind)
-      val privilege = Some(f.privilege)
-        .filter(privs.contains)
-        .getOrElse(
-          // The least privilege that applies, never ownership by default
-          privs.filterNot(_ == "ownership").headOption.getOrElse(privs.head)
-        )
-      val stmt  = GrantStatement.grant(privilege, o, GranteeRef(f.granteeKind, f.grantee))
-      val names = ReachMap.grantees(ov).filter(_.kind == f.granteeKind).map(_.name)
-      div(
-        cls -> "wv-grant",
-        div(
-          cls -> "wv-grant__line",
-          span("Grant"),
-          select(
-            ariaLabel -> "Privilege",
-            onchange  -> { (e: dom.Event) =>
-              form := f.copy(privilege = e.target.asInstanceOf[dom.html.Select].value)
-            },
-            privs.map(p => option(value -> p, isSelected -> (p == privilege), p))
-          ),
-          span("to"),
-          select(
-            ariaLabel -> "Grantee kind",
-            onchange  -> { (e: dom.Event) =>
-              form := f.copy(granteeKind = e.target.asInstanceOf[dom.html.Select].value)
-            },
-            Seq("user", "group", "org").map(k =>
-              option(value -> k, isSelected -> (k == f.granteeKind), k)
-            )
-          ),
-          input(
-            tpe         -> "text",
-            cls         -> "wv-grant__name",
-            ariaLabel   -> "Grantee name",
-            placeholder -> (
-              f.granteeKind match
-                case "user" =>
-                  "alice@example.com"
-                case "group" =>
-                  "analysts"
-                case _ =>
-                  "acme"
-            ),
-            spellcheck                          -> "false",
-            value                               -> f.grantee,
-            wvlet.uni.dom.HtmlTags.attr("list") -> "wv-grantees",
-            oninput                             -> { (e: dom.Event) =>
-              form.set(form.get.copy(grantee = e.target.asInstanceOf[dom.html.Input].value))
-            }
-          ),
-          datalist(id -> "wv-grantees", names.map(n => option(value -> n)))
-        ),
-        div(
-          cls -> "wv-grant__line",
-          code(
-            cls -> "wv-grant__stmt",
-            stmt match
-              case Right(s) =>
-                s
-              case Left(_) =>
-                GrantStatement.grant(privilege, o, GranteeRef(f.granteeKind, "…")).getOrElse("")
-          ),
-          div(cls -> "wv-grow"),
-          Button("Cancel")
-            .withVariant(ButtonVariant.Ghost)
-            .withSize(ButtonSize.Small)
-            .onClick(() => granting := None),
-          Button(
-            if isBusy then
-              "Granting…"
-            else
-              "Grant"
-          ).withVariant(ButtonVariant.Primary)
-            .withSize(ButtonSize.Small)
-            .onClick(() =>
-              submit(
-                GrantStatement.grant(privilege, o, GranteeRef(f.granteeKind, form.get.grantee))
-              )
-            )
-        )
-      )
-    }
 
   private def resultNote: RxElement = result.map {
     case Some(Right(s)) =>
@@ -633,8 +578,8 @@ class AccessView(conn: ServerConnection, state: AccessState, initial: Option[Str
       div(cls -> "wv-events", events.map(AccessView.eventRow))
 
   private def objectPanel(who: WhoAmI, ov: AccessOverview): RxElement = Rx
-    .join(state.selected, granting, confirmRevoke, state.objectEvents, state.viewAs)
-    .map { (sel, g, confirm, events, as) =>
+    .join(state.selected, granting, confirmRevoke, state.viewAs)
+    .map { (sel, g, confirm, as) =>
       sel match
         case None =>
           myAccess(who, ov)
@@ -692,7 +637,7 @@ class AccessView(conn: ServerConnection, state: AccessState, initial: Option[Str
               .map(t => p(cls -> "wv-muted", t))
               .getOrElse(span()),
             if g.contains(o) then
-              grantForm(o, ov)
+              GrantForm(form, o, ov, busy, submit, () => granting := None)
             else
               span()
             ,
@@ -706,7 +651,8 @@ class AccessView(conn: ServerConnection, state: AccessState, initial: Option[Str
               h2("Recent decisions"),
               a(href -> Page.Audit.hash, "Audit log →")
             ),
-            eventsOf(events)
+            // Apart from the rest, as a reply would mount a form again that someone types in
+            state.objectEvents.map(eventsOf)
           )
     }
 
@@ -804,12 +750,19 @@ end AccessView
 object AccessView:
   private val isSelected = wvlet.uni.dom.HtmlTags.attr("selected").boolean
 
-  /** The grant form's fields, kept while switching privileges */
-  case class GrantForm(
-      privilege: String = "read",
-      granteeKind: String = "group",
-      grantee: String = ""
-  )
+  /** The line below the tree for the parents whose children are only partly listed */
+  def cutNote(cut: Set[Option[AccessObject]]): RxElement =
+    if cut.isEmpty then
+      span()
+    else
+      div(
+        cls -> "wv-tree__empty",
+        s"Only the first ${Fmt.count(AccessState.MaxListed)} of ${cut
+            .map(_.fold("the catalogs")(_.toString))
+            .toSeq
+            .sorted
+            .mkString(", ")} are listed"
+      )
 
   def privilegeHint(p: String, kind: String): String =
     p match
@@ -944,24 +897,37 @@ class AuditView(conn: ServerConnection) extends RxElement:
     deniedOnly = deniedOnly.get
   )
 
-  private def load(before: Option[Long]): Unit = conn
-    .rpc
-    .AccessApi
-    .listAuditEvents(request(before))
-    .map { l =>
-      events := (
-        if before.isEmpty then
-          l.events
-        else
-          events.get ++ l.events
-      )
-      hasMore := l.hasMore
-      error   := None
-    }
-    .recover { case e: Throwable =>
-      error := Some(conn.errorMessage(e))
-    }
-    .run()
+  // Numbers the requests, so that an answer for an older filter doesn't replace a newer one
+  private var loadSeq   = 0L
+  private var isLoading = false
+
+  private def load(before: Option[Long]): Unit =
+    if before.isEmpty || !isLoading then
+      loadSeq += 1
+      isLoading = true
+      val seq = loadSeq
+      conn
+        .rpc
+        .AccessApi
+        .listAuditEvents(request(before))
+        .map { l =>
+          if seq == loadSeq then
+            isLoading = false
+            events := (
+              if before.isEmpty then
+                l.events
+              else
+                events.get ++ l.events
+            )
+            hasMore := l.hasMore
+            error   := None
+        }
+        .recover { case e: Throwable =>
+          if seq == loadSeq then
+            isLoading = false
+            error := Some(conn.errorMessage(e))
+        }
+        .run()
 
   private def filterBox(label: String, v: RxVar[String], hint: String): RxElement = input(
     tpe         -> "search",

@@ -60,6 +60,8 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
   private var queue        = MachineQueue()
   private var queueHistory = JobList(Nil)
   private var queueLoads   = 0L
+  // The sources that gave an answer or an error
+  private var answered = Set.empty[String]
   // Apart from `drawing`, so that a redraw leaves what the reader has open as it is
   private val opened = Rx.variable(Option.empty[Opened])
   private val pane   = Rx.variable(Option.empty[LogView])
@@ -100,6 +102,7 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
   private val errors = mutable.LinkedHashMap.empty[String, String]
 
   private def report(source: String, e: Option[Throwable]): Unit =
+    answered += source
     e match
       case Some(x) =>
         errors(source) = conn.errorMessage(x)
@@ -236,7 +239,8 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
             data,
             known,
             ci.map(_.data),
-            ci.map(c => CiChange.of(c.data)).getOrElse(Nil)
+            ci.map(c => CiChange.of(c.data)).getOrElse(Nil),
+            Set("machines", "queue").subsetOf(answered)
           )
         )
     }
@@ -261,7 +265,8 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
       call
         .map { r =>
           busy := false
-          if selection.get == from then
+          // The user may have opened another page, which must stay
+          if isMounted && selection.get == from then
             done(r)
           queueSince = None
           loadQueue(withHistory = true)
@@ -798,13 +803,23 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
       case MonitorSelection.Task(id) =>
         val found = d.task(id)
         val live  = found.exists((m, t) => t.state != "ended" && d.knownUntil(m, t) == d.now)
-        Opened(s, found.map((m, t) => (m.isFresh, t, d.queue.job(id))), Option.when(live)(d.now))
+        Opened(
+          s,
+          found.map((m, t) => (m.isFresh, t, d.queue.job(id))),
+          Option.when(live)(d.now),
+          d.isLoading(s)
+        )
       case MonitorSelection.Job(id) =>
         val found = d.job(id)
-        Opened(s, found, Option.when(found.exists(_._2.state != "ended"))(d.ciUntil), d.ci.isEmpty)
+        Opened(
+          s,
+          found,
+          Option.when(found.exists(_._2.state != "ended"))(d.ciUntil),
+          d.isLoading(s)
+        )
       case MonitorSelection.Change(key) =>
         val found = d.changes.find(_.key == key)
-        Opened(s, found, Option.when(found.exists(_.isLive))(d.ciUntil), d.ci.isEmpty)
+        Opened(s, found, Option.when(found.exists(_.isLive))(d.ciUntil), d.isLoading(s))
 
   /** Draws the sheet if what it shows has changed, and opens the log of the selection */
   private def updateSheet(): Unit = drawing
@@ -1030,7 +1045,7 @@ class MachinesView(conn: ServerConnection, live: LiveData) extends Polling:
         case MonitorSelection.Change(key) =>
           d.changes.find(_.key == key).map(changeSheet(d, _))
     found.getOrElse(
-      if d.ci.isEmpty then
+      if d.isLoading(s) then
         sheet("Loading…", Nil)
       else
         sheet("Not in this time range", Nil, p("Choose a longer range to find it."))
@@ -1188,11 +1203,20 @@ object MachinesView:
       machines: MonitoredMachines,
       queue: MachineQueue,
       ci: Option[MonitoredCi],
-      changes: Seq[CiChange]
+      changes: Seq[CiChange],
+      areTasksKnown: Boolean
   ):
     private def ciSource               = ci.flatMap(_.sources.headOption)
     def ciHealth: Option[SourceHealth] = ciSource.map(SourceHealth.of(_, now))
     def isCiFresh: Boolean             = ciHealth.contains(SourceHealth.Fresh)
+
+    /** Whether what may know `s` hasn't answered yet */
+    def isLoading(s: MonitorSelection): Boolean =
+      s match
+        case MonitorSelection.Task(_) =>
+          !areTasksKnown
+        case _ =>
+          ci.isEmpty
 
     /** Until when a task of `m` is known. The server itself knows those of its queue */
     def knownUntil(m: MachineNow, t: MachineTask): Long =

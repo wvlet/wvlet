@@ -33,6 +33,8 @@ import java.time.Instant
   * it once a second while the page is open; flows change slower and reload less often
   */
 class LiveData(val conn: ServerConnection):
+  import LiveData.Notice
+
   val cluster: RxVar[Option[ClusterInfo]] = Rx.variable(None)
 
   /** Whether this server has a cluster of workers */
@@ -44,15 +46,22 @@ class LiveData(val conn: ServerConnection):
   val queries: RxVar[Seq[QuerySummary]]   = Rx.variable(Nil)
   val loaded: RxVar[Boolean]              = Rx.variable(false)
 
-  /** The outcome of the last flow action, e.g. "Run … already succeeded; nothing to resume" */
-  val notice: RxVar[Option[String]]     = Rx.variable(None)
-  val error: RxVar[Option[String]]      = Rx.variable(None)
+  /** The outcome of the last action, e.g. "Run … already succeeded; nothing to resume" */
+  val notice: RxVar[Option[Notice]] = Rx.variable(None)
+
+  /** Why the server's health can't be read */
+  val error: RxVar[Option[String]] = Rx.variable(None)
+
+  /** Why the last read of the queries or of the flow runs failed */
+  val queriesError: RxVar[Option[String]] = Rx.variable(None)
+  val runsError: RxVar[Option[String]]    = Rx.variable(None)
+
   val graph: RxVar[Option[FlowGraph]]   = Rx.variable(None)
   val runs: RxVar[List[FlowRunSummary]] = Rx.variable(Nil)
   val now: RxVar[Instant]               = Rx.variable(Instant.now())
 
   /** A flow to scroll to and open when the Flows view mounts */
-  val flowFocus: RxVar[Option[String]] = Rx.variable(None)
+  val flowFocus: RxVar[Option[FlowKey]] = Rx.variable(None)
 
   /** The client selected in the Agents view */
   val client: RxVar[Option[String]] = Rx.variable(None)
@@ -66,8 +75,10 @@ class LiveData(val conn: ServerConnection):
   /** What is open in the Machines view */
   val monitored: RxVar[Option[MonitorSelection]] = Rx.variable(None)
 
-  /** Attention cards a person has handled (by card id), hidden until the page reloads */
-  val dismissed: RxVar[Set[String]] = Rx.variable(Set.empty)
+  /** Attention cards a person has handled (by card id) */
+  private val dismissed: RxVar[Set[String]] = Rx.variable(Set.empty)
+  // When each of them was last raised. Apart, as it changes with each poll and `dismissed` rarely
+  private var lastRaised = Map.empty[String, Long]
 
   /** Every attention card for the current state, most urgent first */
   val cards: RxVar[Seq[Attention]] = Rx.variable(Nil)
@@ -78,12 +89,26 @@ class LiveData(val conn: ServerConnection):
     .map((cs, d) => cs.filterNot(c => d.contains(c.id)))
 
   /** Runs grouped by flow, with their usual run times */
-  def histories: Map[String, FlowHistory] = Workload.flowHistories(runs.get, now.get.toEpochMilli)
+  def histories: Map[FlowKey, FlowHistory] = Workload.flowHistories(runs.get, now.get.toEpochMilli)
 
   private def recompute(): Unit =
     cards := Attention.of(queries.get, cluster.get, histories, now.get)
+    lastRaised = Attention.stillDismissed(
+      lastRaised,
+      cards.get.map(_.id).toSet,
+      now.get.toEpochMilli
+    )
+    dismissed := lastRaised.keySet
 
   private var ticks: Long = 0L
+  // Apart from `ticks`, so that the first page that shows flows doesn't wait for its turn
+  private var fullTicks: Long = 0L
+
+  // How far the server's clock is ahead of the browser's
+  private var serverAhead = Option.empty[Long]
+
+  /** The time by the server's clock, once it is known */
+  def serverNow: Option[Long] = serverAhead.map(_ + System.currentTimeMillis())
 
   /**
     * Poll the server; called once a second. With `full = false` (on the Queries and Flow runs
@@ -92,12 +117,11 @@ class LiveData(val conn: ServerConnection):
   def refresh(full: Boolean = true): Unit =
     now := Instant.now()
     conn
-      .rpc
-      .FrontendApi
-      .getClusterInfo
+      .forCaller(conn.rpc.FrontendApi.getClusterInfo)
       .map { c =>
         error   := None
         cluster := Some(c)
+        serverAhead = Some(c.startedAt.toEpochMilli + c.upTimeMillis - System.currentTimeMillis())
         if hasCluster.get != c.cluster.isDefined then
           hasCluster := c.cluster.isDefined
         history      := (history.get :+ c).takeRight(LiveData.HistorySize)
@@ -111,25 +135,45 @@ class LiveData(val conn: ServerConnection):
       findMonitor()
     if full then
       conn
-        .rpc
-        .FrontendApi
-        .listQueries(QueryListRequest(limit = LiveData.QueryLimit))
+        .forCaller(conn.rpc.FrontendApi.listQueries(QueryListRequest(limit = LiveData.QueryLimit)))
         .map { l =>
-          queries := l.queries
-          loaded  := true
+          queriesError := None
+          queries      := l.queries
+          loaded       := true
           recompute()
         }
         .recover { case e: Throwable =>
-          error := Some(conn.errorMessage(e))
+          queriesError := Some(conn.errorMessage(e))
         }
         .run()
-      if ticks % LiveData.RunEveryTicks == 0 then
+      if fullTicks % LiveData.RunEveryTicks == 0 then
         reloadRuns()
-      if ticks % LiveData.GraphEveryTicks == 0 then
+      if fullTicks % LiveData.GraphEveryTicks == 0 then
         reloadGraph()
+      fullTicks += 1
+    else
+      // Not read on this page, so nothing would clear them
+      queriesError := None
+      runsError    := None
     ticks += 1
 
   end refresh
+
+  /** Forget what the last caller saw, and read everything again at the next [[refresh]] */
+  def clear(): Unit =
+    cluster      := None
+    history      := Vector.empty
+    queries      := Nil
+    loaded       := false
+    graph        := None
+    runs         := Nil
+    cards        := Nil
+    notice       := None
+    error        := None
+    queriesError := None
+    runsError    := None
+    ticks = 0L
+    fullTicks = 0L
 
   /** Looks for a monitor again, e.g. for a caller who has just signed in */
   def findMonitor(): Unit = conn
@@ -158,9 +202,7 @@ class LiveData(val conn: ServerConnection):
 
   /** Reload the flow definitions now, e.g. after editing a flow file */
   def reloadGraph(): Unit = conn
-    .rpc
-    .FlowApi
-    .getFlowGraph(FlowGraphRequest())
+    .forCaller(conn.rpc.FlowApi.getFlowGraph(FlowGraphRequest()))
     .map(g => graph := Some(g))
     .recover { case e: Throwable =>
       graph := Some(FlowGraph(Nil, List(conn.errorMessage(e))))
@@ -169,63 +211,73 @@ class LiveData(val conn: ServerConnection):
 
   /** Reload recorded runs, with the stages of each flow's recent ones */
   def reloadRuns(): Unit = conn
-    .rpc
-    .FlowApi
-    .listRuns(FlowRunListRequest(limit = LiveData.RunLimit, stageRunsPerFlow = LiveData.StageRuns))
+    .forCaller(
+      conn
+        .rpc
+        .FlowApi
+        .listRuns(
+          FlowRunListRequest(limit = LiveData.RunLimit, stageRunsPerFlow = LiveData.StageRuns)
+        )
+    )
     .map { rs =>
-      runs := rs
+      runsError := None
+      runs      := rs
       recompute()
     }
     .recover { case e: Throwable =>
-      error := Some(conn.errorMessage(e))
+      runsError := Some(conn.errorMessage(e))
     }
     .run()
 
   /** Hide an attention card */
-  def dismiss(id: String): Unit = dismissed := dismissed.get + id
+  def dismiss(id: String): Unit =
+    lastRaised += id -> now.get.toEpochMilli
+    dismissed        := lastRaised.keySet
 
   /** Cancel a query; its card goes away on the next poll */
   def cancel(id: String): Unit = conn
-    .rpc
-    .FrontendApi
-    .cancelQuery(QueryCancelRequest(id))
+    .forCaller(conn.rpc.FrontendApi.cancelQuery(QueryCancelRequest(id)))
     .map(_ => refresh())
     .recover { case e: Throwable =>
-      error := Some(conn.errorMessage(e))
+      notice := Some(Notice(conn.errorMessage(e), isFailure = true))
     }
     .run()
 
   /** Request cancellation of a running flow run */
   def cancelRun(runId: String): Unit = conn
-    .rpc
-    .FlowApi
-    .cancelRun(FlowRunRequest(runId))
+    .forCaller(conn.rpc.FlowApi.cancelRun(FlowRunRequest(runId)))
     .map { r =>
-      notice := Some(r.message)
+      notice := Some(Notice(r.message))
       reloadRuns()
     }
     .recover { case e: Throwable =>
-      error := Some(conn.errorMessage(e))
+      notice := Some(Notice(conn.errorMessage(e), isFailure = true))
     }
     .run()
 
   /** Resume a failed or cancelled flow run */
   def resume(runId: String): Unit = conn
-    .rpc
-    .FlowApi
-    .resumeRun(FlowRunRequest(runId))
+    .forCaller(conn.rpc.FlowApi.resumeRun(FlowRunRequest(runId)))
     .map { r =>
-      notice := Some(r.message)
+      notice := Some(Notice(r.message))
       reloadRuns()
     }
     .recover { case e: Throwable =>
-      error := Some(conn.errorMessage(e))
+      notice := Some(Notice(conn.errorMessage(e), isFailure = true))
     }
     .run()
 
 end LiveData
 
 object LiveData:
+  /** The outcome of an action, shown for some seconds */
+  case class Notice(text: String, isFailure: Boolean = false):
+    def showMillis: Double =
+      if isFailure then
+        10000
+      else
+        3000
+
   /** Health samples kept for sparklines: two minutes at one per second */
   val HistorySize: Int = 120
 

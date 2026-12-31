@@ -62,6 +62,9 @@ case class HeapInfo(usedBytes: Long, committedBytes: Long, maxBytes: Long)
 /**
   * What the server is doing now: its query counts, memory, and thread load.
   *
+  * @param upTimeMillis
+  *   The time since `startedAt` by the server's wall clock, so that the two tell what time it is
+  *   there
   * @param queryWorkers
   *   The query service's workers: one thread per running query
   * @param engineThreads

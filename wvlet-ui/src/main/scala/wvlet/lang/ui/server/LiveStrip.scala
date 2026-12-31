@@ -16,7 +16,10 @@ package wvlet.lang.ui.server
 import wvlet.lang.api.v1.frontend.ClusterInfo
 import wvlet.uni.dom.RxElement
 import wvlet.uni.dom.all.{*, given}
+import wvlet.uni.rx.Cancelable
 import wvlet.uni.ui.Tooltip
+
+import scala.scalajs.js
 
 /**
   * The slim bar above every view: whether the UI is connected, and the server's load (query slots,
@@ -81,9 +84,53 @@ class LiveStrip(live: LiveData) extends RxElement:
 
   end gauges
 
+  private var noticeSub: Cancelable                           = Cancelable.empty
+  private var noticeTimer: Option[js.timers.SetTimeoutHandle] = None
+
+  override def onMount(node: Any): Unit =
+    super.onMount(node)
+    noticeSub = live
+      .notice
+      .run { n =>
+        noticeTimer.foreach(js.timers.clearTimeout)
+        noticeTimer = n.map(x => js.timers.setTimeout(x.showMillis)(live.notice := None))
+      }
+
+  override def beforeUnmount: Unit =
+    super.beforeUnmount
+    noticeSub.cancel
+    noticeTimer.foreach(js.timers.clearTimeout)
+
   private def notice: RxElement = live
     .notice
-    .map(_.map(n => span(cls -> "wv-strip__notice", n)).getOrElse(span()))
+    .map(
+      _.map { n =>
+          span(
+            cls -> (
+              if n.isFailure then
+                "wv-strip__error"
+              else
+                "wv-strip__notice"
+            ),
+            n.text
+          )
+        }
+        .getOrElse(span())
+    )
+
+  // The server answers, but not to these calls
+  private def readErrors: RxElement = live
+    .error
+    .join(live.queriesError)
+    .join(live.runsError)
+    .map { case ((offline, q), r) =>
+      val shown =
+        if offline.isEmpty then
+          (q ++ r).toSeq.distinct
+        else
+          Nil
+      span(shown.map(e => span(cls -> "wv-strip__error", e)))
+    }
 
   override def render: RxElement = div(
     cls  -> "wv-strip",
@@ -106,6 +153,7 @@ class LiveStrip(live: LiveData) extends RxElement:
         case (None, None) =>
           Seq(span(cls -> "wv-strip__live wv-strip__live--wait", "connecting…"))
       },
+    readErrors,
     notice
   )
 

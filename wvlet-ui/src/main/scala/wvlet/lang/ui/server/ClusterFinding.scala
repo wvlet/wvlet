@@ -154,7 +154,7 @@ object ClusterFinding:
         // The workers of that time, some of which may be gone
         val slots = a
           .cluster
-          .map(_.workers.filter(_.registeredAt.toEpochMilli <= first).map(_.slots).sum)
+          .map(_.workers.filter(ClusterTimeline.wasThere(_, a.fromMillis, first)).map(_.slots).sum)
           .getOrElse(0)
         val busy =
           other
