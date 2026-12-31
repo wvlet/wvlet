@@ -17,11 +17,14 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.OltpMirror
 import wvlet.lang.engine.incremental.ZSet
+import wvlet.lang.oltp.Isolation
 import wvlet.lang.oltp.LsmStore
+import wvlet.lang.oltp.MemoryCommitLog
 import wvlet.lang.oltp.OltpConfig
 import wvlet.lang.oltp.OltpStore
 import wvlet.lang.oltp.OltpTestDirs
 import wvlet.lang.oltp.SegmentCommitLog
+import wvlet.lang.oltp.Transaction
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.CountDownLatch
@@ -380,6 +383,45 @@ class MirrorSubscriberTest extends UniTest:
       sub.rebuild() shouldBe 2L
       pins.toList.distinct shouldBe List(Map(sub.pinName -> 1L))
       store.pinned shouldBe Map(sub.pinName -> 2L)
+    finally
+      store.close()
+  }
+
+  /** A store that gets a commit and a compaction before each snapshot of a version but the first */
+  private class BusyStore extends OltpStore(OltpConfig(), MemoryCommitLog(), LsmStore.inMemory()):
+    var snapshotsOpened = 0
+
+    override def beginAt(v: Long, iso: Isolation): Transaction =
+      snapshotsOpened += 1
+      if snapshotsOpened > 1 then
+        commit(this, Nil)
+        compact()
+      super.beginAt(v, iso)
+
+  test("should copy several tables at one version while commits and compactions go on") {
+    val store = BusyStore()
+    val w     = newWarehouse("busy-seed")
+    try
+      commit(store, Seq(1L -> Some(10L), 2L -> Some(20L)))
+      MirrorSubscriber(store, w, config).cut() shouldBe Some(1L)
+      rows(w) shouldBe Seq(1L -> 10L, 2L -> 20L)
+    finally
+      store.close()
+  }
+
+  test("should add several tables to a mirror while commits and compactions go on") {
+    val store = BusyStore()
+    val w     = newWarehouse("busy-add")
+    try
+      commit(store, Seq(1L -> Some(10L), 2L -> Some(20L)))
+      MirrorSubscriber(store, w, config.withTables(Seq(odd))).cut() shouldBe Some(1L)
+      val to   = commit(store, Seq(4L -> Some(40L)))
+      val head = w.catalog.head
+      store.snapshotsOpened = 0
+      val all = config.noCompactAt().withTables(Seq(odd, even, even.copy(name = "even_too")))
+      MirrorSubscriber(store, w, all).cut() shouldBe Some(to)
+      rows(w) shouldBe Seq(1L -> 10L, 2L -> 20L, 4L -> 40L)
+      w.catalog.head shouldBe head + 1
     finally
       store.close()
   }
