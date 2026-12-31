@@ -571,10 +571,9 @@ private class PreviewEngines(profile: Profile, workEnv: WorkEnv) extends AutoClo
         .newException(s"the preview doesn't read tables of ${config.`type`}")
   )
 
-  override def close(): Unit =
-    engines.values.foreach(_.close())
-    if usesProvider then
-      provider.close()
+  override def close(): Unit = CloseAll(
+    (engines.values.toSeq ++ Option.when(usesProvider)(provider))*
+  )
 
   private class InProcess(config: ConnectorConfig) extends PreviewEngine:
     private val session = WvletEngineSession(

@@ -119,6 +119,7 @@ import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 import wvlet.lang.runner.BuiltTable
+import wvlet.lang.runner.CloseAll
 import wvlet.lang.runner.ConsumedRows
 import wvlet.lang.runner.ResultSink
 import wvlet.lang.runner.SpooledRows
@@ -326,6 +327,8 @@ class WvletEngineSession private (
     if !hasShared(db.name) then
       // The name is taken before anyone can find the database
       sharedNames.put(db.name, Some(db.catalog.left.getOrElse("the server is opening it")))
+      // Also when it can't be read yet: the name must not lead to a schema until then
+      replaceSchema(db.name.toLowerCase)
       db.catalog
         .foreach { catalog =>
           try
@@ -852,9 +855,9 @@ class WvletEngineSession private (
   )
 
   /** Close the clients of the hosted catalogs, and stop the processes of script functions */
-  override def close(): Unit = CloseAll(
-    (hosted.values.toSeq :+ engine.catalog.scriptFunctions)*
-  )
+  override def close(): Unit =
+    try CloseAll(hosted.values.toSeq*)
+    finally engine.catalog.scriptFunctions.close()
 
   /** Resolve a relative path against `baseDir` */
   def resolvePath(path: String): String =
@@ -2035,7 +2038,7 @@ class WvletEngineSession private (
           s"${alias} can't be a database alias: it names a catalog of the profile. ${anotherAlias}"
         )
     val replaced = replaceableSchema(name).toSeq.flatMap(_.tables).map(_.name.toLowerCase).toSet
-    if name == schemaName.toLowerCase ||
+    if name == schemaName.toLowerCase || hasOwnSchema(name) ||
       (hasSchema(name) && replaceableSchema(name).isEmpty) ||
       engine
         .catalog
@@ -5029,8 +5032,11 @@ class WvletEngineSession private (
       }
 
   private def hasSchema(name: String): Boolean =
-    schemas.contains(name.toLowerCase) || warehouse.exists(_.hasSchema(name)) ||
-      schemaDatabase(name, create = false).isDefined
+    hasOwnSchema(name) || schemaDatabase(name, create = false).isDefined
+
+  // A schema that isn't a database of the `lstoreSchemas` folder
+  private def hasOwnSchema(name: String): Boolean =
+    schemas.contains(name.toLowerCase) || warehouse.exists(_.hasSchema(name))
 
   // An `alter table` operation as the engine's
   private def alterOpOf(key: String, op: AlterTableOps)(using Context): TableWriter.AlterOp =
