@@ -14,63 +14,52 @@
 # limitations under the License.
 #
 
+import os
+from importlib import metadata
+
 import pytest
-from wvlet.compiler import WvletCompiler, CompilationError
+
+import wvlet
 from wvlet import compile as wvlet_compile
+from wvlet._native import load_error, native_lib
+from wvlet.compiler import CompilationError, WvletCompiler
 
-def test_wvlet_initialization():
-    """Test that WvletCompiler can be initialized with native library"""
+if native_lib is None and not os.environ.get("WVLET_REQUIRE_NATIVE"):
+    pytest.skip(f"native library unavailable: {load_error}", allow_module_level=True)
+
+
+def test_compile():
+    for sql in (WvletCompiler().compile("select 1 as num"), wvlet_compile("select 1 as num")):
+        assert "select 1 as num" in sql.lower()
+
+
+def test_target_of_a_call_wins():
+    compiler = WvletCompiler(target="trino")
+    query = "select [1, 2] as a"
+    assert "ARRAY[1, 2]" in compiler.compile(query)
+    assert "ARRAY" not in compiler.compile(query, target="duckdb")
+
+
+def test_definitions_compile_to_no_sql():
+    assert WvletCompiler().compile("model m = {\n  from [[1]] as t(a)\n}") == ""
+
+
+def test_sql_with_a_nul_character_is_whole():
+    sql = WvletCompiler().compile("select 'a\0b' as x, 2 as y")
+    assert "a\0b" in sql and "2 as y" in sql
+
+
+def test_errors_tell_what_is_wrong_and_where():
+    with pytest.raises(CompilationError) as e:
+        WvletCompiler().compile("from [[1]] as t(a)\nselect a a a")
+    assert e.value.message and str(e.value) == e.value.message
+    assert e.value.message != "Failed to compile query"
+    assert (e.value.line, e.value.column) == (2, 10)
+
+
+def test_version():
     try:
-        compiler = WvletCompiler()
-        # If we get here, native library is available
-        assert compiler is not None
-    except NotImplementedError:
-        pytest.skip("Native library is not available for this platform")
-
-def test_compile_simple_query():
-    """Test compiling a simple Wvlet query"""
-    try:
-        compiler = WvletCompiler()
-    except NotImplementedError:
-        pytest.skip("Native library is not available for this platform")
-    
-    # Test a self-contained query that doesn't depend on external schema
-    query = "select 1 as num"
-    sql = compiler.compile(query)
-    assert sql is not None
-    assert len(sql) > 0
-    # The compiled SQL should contain the select statement
-    assert 'select' in sql.lower()
-    assert '1' in sql
-
-def test_compile_function():
-    """Test the convenience compile function"""
-    try:
-        # Test a simple query using the convenience function
-        sql = wvlet_compile("select 1 as result")
-        assert sql is not None
-        assert len(sql) > 0
-        assert 'select' in sql.lower()
-        assert '1' in sql
-    except NotImplementedError:
-        pytest.skip("Native library is not available for this platform")
-
-def test_native_library_loading():
-    """Test that native library loading doesn't crash"""
-    from wvlet.compiler import _load_native_library
-    # This should not raise an exception, even if library is not found
-    lib = _load_native_library()
-    # lib can be None if platform is not supported or library not found
-    assert lib is None or hasattr(lib, 'wvlet_compile_query')
-
-def test_compile_error_handling():
-    """Test error handling for invalid queries"""
-    try:
-        compiler = WvletCompiler()
-    except NotImplementedError:
-        pytest.skip("Native library is not available for this platform")
-    
-    # Test with an invalid query
-    with pytest.raises(CompilationError):
-        compiler.compile("invalid query syntax !@#")
-
+        installed = metadata.version("wvlet")
+    except metadata.PackageNotFoundError:
+        installed = "0+unknown"
+    assert wvlet.__version__ == installed
