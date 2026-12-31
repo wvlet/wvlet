@@ -20,6 +20,7 @@ import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.compiler.remote.RemoteLocation
 import wvlet.lang.engine.catalog.lstore.LogDatabases
+import wvlet.lang.engine.catalog.RemoteHttp
 import wvlet.lang.engine.catalog.RemoteS3
 import wvlet.lang.engine.catalog.StoreAccess
 import wvlet.lang.engine.catalog.ObjectDatabase
@@ -34,6 +35,7 @@ import wvlet.uni.cloud.iceberg.IcebergNamespace
 import wvlet.uni.cloud.iceberg.IcebergRestCatalog
 import wvlet.uni.cloud.iceberg.IcebergRestConfig
 import wvlet.uni.cloud.iceberg.IcebergTableId
+import wvlet.uni.http.Http
 import wvlet.uni.json.JSON.JSONLong
 import wvlet.uni.util.ULID
 
@@ -365,9 +367,20 @@ private[lang] object IcebergRestTables:
       settings.get("s3.session-token-expires-at-ms").flatMap(_.toLongOption)
     )
 
+  // The manifests and manifest lists that uni puts for a commit. Each name has the random UUID of
+  // one commit, and numbers that it uses once. Not uni's data files, whose names have only 32
+  // random bits, so that two writers can choose the same one
+  private val newFiles =
+    val uuid = "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+    s".+/metadata/(${uuid}-(m|d|r[0-9]+-)[0-9]+|snap-[0-9]+-[0-9]+-${uuid})\\.avro".r
+
+  /** Whether only one PUT of uni ever writes the file at `url` */
+  private[hosted] def isNewFile(url: String): Boolean = newFiles.matches(url)
+
   def of(c: ConnectorConfig): IcebergRestTables =
     val p      = CatalogProperties(c, properties)
-    val base   = IcebergRestConfig().withUri(p.uri)
+    val http   = RemoteHttp.retryingNewFiles(Http.client)(isNewFile)
+    val base   = IcebergRestConfig().withUri(p.uri).withHttpClient(http)
     val config = p.string("warehouse").fold(base)(base.withWarehouse)
     val auth   = p.oneOf("auth", "none", "token", "oauth2", "sigv4")
     p.onlyWith("auth", auth, "token", "token")

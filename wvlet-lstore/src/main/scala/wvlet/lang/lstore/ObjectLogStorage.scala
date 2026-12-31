@@ -33,6 +33,16 @@ object ParallelCalls:
     new ParallelCalls:
       override def apply[A](n: Int)(call: Int => A): IndexedSeq[A] = (0 until n).map(call)
 
+/** Runs the put of a new file ([[LogStorage.putNew]]), again where its connection was lost */
+trait NewFilePut:
+  def apply(put: () => Unit): Unit
+
+object NewFilePut:
+  /** Sent once, as any other put */
+  val once: NewFilePut =
+    new NewFilePut:
+      override def apply(put: () => Unit): Unit = put()
+
 /**
   * A [[LogStorage]] under the prefix `root` of an object store (S3, GCS, Azure, or an S3-compatible
   * service). Each call is one request, or one listing:
@@ -49,11 +59,14 @@ object ParallelCalls:
   *
   * @param parallel
   *   runs `deleteAll`'s deletes, one request each
+  * @param newFilePut
+  *   sends the puts of new files
   */
 class ObjectLogStorage(
     val store: ObjectStore,
     root: ObjectUri,
-    parallel: ParallelCalls = ParallelCalls.sequential
+    parallel: ParallelCalls = ParallelCalls.sequential,
+    newFilePut: NewFilePut = NewFilePut.once
 ) extends LogStorage:
   // The key prefix of every path, ending with `/` unless the database is the whole bucket
   private val base: String =
@@ -100,6 +113,15 @@ class ObjectLogStorage(
   override def put(path: String, bytes: Array[Byte]): Unit =
     LogStorage.checkPath(path)
     call("put", path)(store.put(uriOf(path), bytes))
+
+  override def putNew(path: String, bytes: Array[Byte]): Unit =
+    LogStorage.checkPath(path)
+    call("put", path)(newFilePut(() => store.put(uriOf(path), bytes)))
+
+  override def putNewStream(path: String)(write: java.io.OutputStream => Unit): Unit =
+    val out = java.io.ByteArrayOutputStream()
+    write(out)
+    putNew(path, out.toByteArray)
 
   override def delete(path: String): Unit =
     LogStorage.checkPath(path)

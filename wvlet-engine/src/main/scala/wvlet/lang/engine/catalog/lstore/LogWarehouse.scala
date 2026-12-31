@@ -2127,7 +2127,7 @@ class LogWarehouse(
         .columns(tx.overlayId(t), version)
         .map((id, c) => id -> LogWarehouse.ptypeOf(c.dataType))
       val bytes = PartitionSets.encode(tx.tableFolder(t), version, columns, files)
-      catalog.database.put(rel, bytes)
+      catalog.database.putNew(rel, bytes)
       AttachPartitionSet(t, version, PartitionSets.pointer(rel, bytes, columns.map(_._1), files))
 
   // The catalog column id of each field of `schema`, by name

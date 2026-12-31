@@ -217,10 +217,10 @@ object DatabaseSink:
   val DefaultFileBytes: Long = 128L << 20
 
   /**
-    * Write one data file at `path` of `storage` from the first of `rows`, which aren't empty: at
-    * least one batch, then more while `hasRoom` of the bytes written so far. `columnIds` are the
-    * table's ids of the columns, and `rowGroupRows` is as [[LogFileFormat.write]] takes it. The
-    * result has the footer of the file with `keepFooter`
+    * Write one data file at `path` of `storage`, a name that nothing else ever uses, from the first
+    * of `rows`, which aren't empty: at least one batch, then more while `hasRoom` of the bytes
+    * written so far. `columnIds` are the table's ids of the columns, and `rowGroupRows` is as
+    * [[LogFileFormat.write]] takes it. The result has the footer of the file with `keepFooter`
     */
   private[engine] def writeFile(
       storage: LogStorage,
@@ -234,7 +234,7 @@ object DatabaseSink:
     val stats                          = ColumnStatistics.Collector(schema, columnIds.map(Some(_)))
     var written                        = 0L
     var bytes: LogFiles.ChecksumStream = null
-    storage.putStream(path) { out =>
+    storage.putNewStream(path) { out =>
       bytes = LogFiles.ChecksumStream(out)
       val part =
         new Iterator[Batch]:
@@ -300,7 +300,9 @@ final case class IcebergSink(
         WriteSink.writeParts(prefix, IcebergSink.Suffix, rows, storage.deleteAll) { path =>
           WriteSink.whileInMemory(fileBytes) { hasRoom =>
             var file: WrittenFile = null
-            storage.putStream(path)(out => file = writeOne(out, path, schema, rows, true)(hasRoom))
+            storage.putNewStream(path)(out =>
+              file = writeOne(out, path, schema, rows, true)(hasRoom)
+            )
             file
           }
         }
