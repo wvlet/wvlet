@@ -31,7 +31,6 @@ import wvlet.uni.cloud.storage.GcsConfig
 import wvlet.uni.cloud.storage.ObjectInfo
 import wvlet.uni.cloud.storage.ObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
-import wvlet.uni.rx.Rx
 
 import scala.collection.mutable
 
@@ -252,8 +251,6 @@ private[catalog] object RemoteTable:
   /** The most bytes of file ends that a table keeps for the readers of its files' footers */
   val MaxFooterMemoBytes: Long = 64L * 1024 * 1024
 
-  private def sync[A](a: => A): Rx[A] = Rx.single(()).map(_ => a)
-
   /**
     * The query of the threads calling into a table, for uni's own threads: a request that uni sends
     * from a prefetch thread runs as part of the query that called into the table last, so that a
@@ -381,16 +378,6 @@ private[catalog] object RemoteTable:
 
     override def list(uri: ObjectUri, recursive: Boolean): Seq[ObjectInfo] = scope(
       store.list(uri, recursive)
-    )
-
-    override def headAsync(uri: ObjectUri): Rx[Option[ObjectInfo]] = sync(head(uri))
-    override def getAsync(uri: ObjectUri): Rx[Array[Byte]]         = sync(get(uri))
-    override def getRangeAsync(uri: ObjectUri, offset: Long, length: Long): Rx[Array[Byte]] = sync(
-      getRange(uri, offset, length)
-    )
-
-    override def listAsync(uri: ObjectUri, recursive: Boolean): Rx[Seq[ObjectInfo]] = sync(
-      list(uri, recursive)
     )
 
     // Each dataset of the query reads through the table's store, which the query closes
@@ -574,14 +561,6 @@ private[catalog] object RemoteTable:
 
     override def list(uri: ObjectUri, recursive: Boolean): Seq[ObjectInfo] = Nil
 
-    override def headAsync(uri: ObjectUri): Rx[Option[ObjectInfo]] = sync(head(uri))
-    override def getAsync(uri: ObjectUri): Rx[Array[Byte]]         = sync(get(uri))
-    override def getRangeAsync(uri: ObjectUri, offset: Long, length: Long): Rx[Array[Byte]] = sync(
-      getRange(uri, offset, length)
-    )
-
-    override def listAsync(uri: ObjectUri, recursive: Boolean): Rx[Seq[ObjectInfo]] = Rx.single(Nil)
-
   end WebStore
 
   /**
@@ -696,23 +675,6 @@ private[catalog] object RemoteTable:
         pin(uri.toString).read(offset, length.toInt)
       else
         store.getRange(uri, offset, length)
-
-    override def headAsync(uri: ObjectUri): Rx[Option[ObjectInfo]] =
-      if isData(uri) then
-        sync(head(uri))
-      else
-        store.headAsync(uri)
-
-    override def getAsync(uri: ObjectUri): Rx[Array[Byte]] = sync(get(uri))
-    override def getRangeAsync(uri: ObjectUri, offset: Long, length: Long): Rx[Array[Byte]] =
-      if isData(uri) then
-        sync(getRange(uri, offset, length))
-      else
-        store.getRangeAsync(uri, offset, length)
-
-    override def listAsync(uri: ObjectUri, recursive: Boolean): Rx[Seq[ObjectInfo]] = sync(
-      list(uri, recursive)
-    )
 
     override def close(): Unit = store.close()
 

@@ -283,6 +283,4 @@ object HeldTable:
     override def getRangeAsync(uri: ObjectUri, offset: Long, length: Long): Rx[Array[Byte]] =
       readAsync(uri).map(slice(uri, _, offset, length))
 
-    override def listAsync(uri: ObjectUri, recursive: Boolean): Rx[Seq[ObjectInfo]] = Rx.single(Nil)
-
 end HeldTable

@@ -29,7 +29,6 @@ import wvlet.uni.io.FileSystem
 import wvlet.uni.io.FileType
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.ListOptions
-import wvlet.uni.rx.Rx
 
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
@@ -384,18 +383,6 @@ private[catalog] final class LocalSnapshot private (
     override def list(uri: ObjectUri, recursive: Boolean): Seq[ObjectInfo] = LocalSnapshot.this
       .list(pathOf(uri))
       .map((p, v) => ObjectInfo(ObjectUri.parse(uriOf(p)), v.size))
-
-    private def sync[A](a: => A): Rx[A] = Rx.single(()).map(_ => a)
-
-    override def headAsync(uri: ObjectUri): Rx[Option[ObjectInfo]] = sync(head(uri))
-    override def getAsync(uri: ObjectUri): Rx[Array[Byte]]         = sync(get(uri))
-    override def getRangeAsync(uri: ObjectUri, offset: Long, length: Long): Rx[Array[Byte]] = sync(
-      getRange(uri, offset, length)
-    )
-
-    override def listAsync(uri: ObjectUri, recursive: Boolean): Rx[Seq[ObjectInfo]] = sync(
-      list(uri, recursive)
-    )
 
     override def close(): Unit = ()
 

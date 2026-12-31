@@ -34,7 +34,6 @@ import wvlet.uni.cloud.storage.ObjectInfo
 import wvlet.uni.cloud.storage.ObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.cloud.storage.StorageException
-import wvlet.uni.rx.Rx
 
 /**
   * One version of a Parquet file on https or S3. Every read asks for that version and fails when
@@ -579,10 +578,6 @@ object RemoteFiles:
       LocationCredentials.require(loc, s3)
       loc
 
-    private def checked(uri: ObjectUri): ObjectUri =
-      locationOf(uri)
-      uri
-
     /** Read `uri`: a cancelled query doesn't wait, and an error is built from its code only */
     private def read[A](uri: ObjectUri)(body: => A): A =
       val loc = locationOf(uri)
@@ -604,14 +599,6 @@ object RemoteFiles:
 
     override def list(uri: ObjectUri, recursive: Boolean): Seq[ObjectInfo] =
       read(uri)(store.list(uri, recursive))
-
-    override def headAsync(uri: ObjectUri): Rx[Option[ObjectInfo]] = store.headAsync(checked(uri))
-    override def getAsync(uri: ObjectUri): Rx[Array[Byte]]         = store.getAsync(checked(uri))
-    override def getRangeAsync(uri: ObjectUri, offset: Long, length: Long): Rx[Array[Byte]] = store
-      .getRangeAsync(checked(uri), offset, length)
-
-    override def listAsync(uri: ObjectUri, recursive: Boolean): Rx[Seq[ObjectInfo]] = store
-      .listAsync(checked(uri), recursive)
 
     override def close(): Unit = store.close()
 
