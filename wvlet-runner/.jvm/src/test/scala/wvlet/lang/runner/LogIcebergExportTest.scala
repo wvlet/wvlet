@@ -91,7 +91,8 @@ class LogIcebergExportTest extends UniTest:
             stmt.execute("load iceberg")
             true
           catch
-            case NonFatal(e) =>
+            // CI must show it, since another tool then reads no export
+            case NonFatal(e) if sys.env.get("CI").forall(_.isEmpty) =>
               warn(s"DuckDB's iceberg extension is not available: ${e.getMessage}")
               false
         Option.when(loaded) {
@@ -265,16 +266,14 @@ class LogIcebergExportTest extends UniTest:
       sorted(e.query(s"from '${path}'").rows) shouldBe Seq(Seq("1"), Seq("2"), Seq("3"))
       duckdb(path, "id").foreach(sorted(_) shouldBe Seq(Seq("1"), Seq("2"), Seq("3")))
       // A block whose test fails is discarded and leaves the export as it was
-      try
-        e.query("""transaction {
+      intercept[WvletLangException](e.query("""transaction {
             |  from [[4]] as t(id)
             |  append to prod.logs
             |
             |  from prod.logs
+            |  test _.size should be 4
             |  test _.size should be 0
-            |}""".stripMargin)
-      catch
-        case _: WvletLangException =>
+            |}""".stripMargin)).statusCode shouldBe StatusCode.TEST_FAILED
       e.query("from prod.logs").rows.size shouldBe 3
       sorted(e.query(s"from '${path}'").rows) shouldBe Seq(Seq("1"), Seq("2"), Seq("3"))
     }

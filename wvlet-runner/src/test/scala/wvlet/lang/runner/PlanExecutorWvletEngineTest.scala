@@ -735,7 +735,7 @@ class PlanExecutorWvletEngineTest extends UniTest:
     result.getError shouldBe None
   }
 
-  test("reject altering missing columns and file tables") {
+  test("reject altering missing columns") {
     val e = intercept[WvletLangException] {
       run("""from [[1]] as t(id)
             |save to alt_m

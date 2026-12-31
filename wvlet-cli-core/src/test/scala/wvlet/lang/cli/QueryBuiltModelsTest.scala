@@ -99,6 +99,14 @@ class QueryBuiltModelsTest extends UniTest:
     "totals.wv"  -> totals
   )
 
+  // The rows of a printed table with two columns, without its header
+  private def rowsIn(box: String): List[String] =
+    box
+      .linesIterator
+      .map(_.split("[^\\w]+").filter(_.nonEmpty).mkString(","))
+      .filter(_.matches("[a-z],\\d+"))
+      .toList
+
   test("read the built table, and tell so on stderr only") {
     val p = shop()
     p.build()
@@ -480,7 +488,7 @@ class QueryBuiltModelsTest extends UniTest:
       .toPrettyBox()
     try
       Console.withErr(err) {
-        run("from totals") shouldContain "a"
+        rowsIn(run("from totals")) shouldBe List("a,3", "b,3")
         err.toString shouldContain "Read built table totals"
         run("model totals = {\n  from [['mine']] as t(owner)\n}")
         run("from totals") shouldContain "mine"
@@ -531,9 +539,9 @@ class QueryBuiltModelsTest extends UniTest:
     finally builder.close()
     p.write("orders.csv", "customer,amount\nc,9\n")
     val (built, notice) = query(inline = false)
-    built shouldContain "a"
+    rowsIn(built) shouldBe List("a,2", "b,3")
     notice shouldContain "Read built table totals (build time unknown, definition unknown)"
-    query(inline = true)._1 shouldContain "c"
+    rowsIn(query(inline = true)._1) shouldBe List("c,9")
 
     p.edit("totals.wv", largest.replace("amount.max", "(amount * 10).max"))
     val (edited, ran) = query(inline = false)

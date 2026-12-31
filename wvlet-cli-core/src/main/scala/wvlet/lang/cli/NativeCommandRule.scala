@@ -56,13 +56,20 @@ object NativeCommandRule:
 
   /** Why the JVM CLI has to run this command line, or None when the native CLI can */
   def reasonForJvm(args: Array[String], env: Map[String, String] = sys.env): Option[String] =
+    reasonForJvm(args, env, MaxDataBytes)
+
+  private[cli] def reasonForJvm(
+      args: Array[String],
+      env: Map[String, String],
+      maxDataBytes: Long
+  ): Option[String] =
     if !args.headOption.exists(commands.contains) then
       Some("only build, run, and init run natively")
     else if args.exists(_.startsWith("-D")) then
       Some("-D sets a property of the JVM")
     else
       try
-        val check = NativeCommandCheck.Run(env)
+        val check = NativeCommandCheck.Run(env, maxDataBytes)
         NativeCommandCheck.current = Some(check)
         Launcher.of[NativeCommandCheck].execute(args)
         // Help and version run no command
@@ -108,6 +115,7 @@ object NativeCommandRule:
   private[cli] def reasonOfSources(
       folder: String,
       profile: Profile,
+      maxDataBytes: Long,
       variables: Map[String, String] = Map.empty,
       query: Option[CompilationUnit] = None
   ): Option[String] =
@@ -125,8 +133,8 @@ object NativeCommandRule:
         val files = (units ++ query).flatMap(filesOf(_, folder)).distinct
         val sizes = tableBytes(profile) ++ files.iterator.flatMap(bytesUnder(_, _))
         // Stops at the limit
-        Option.when(sizes.scanLeft(0L)(_ + _).exists(_ > MaxDataBytes))(
-          s"the tables and files are larger than ${MaxDataBytes >> 20} MB"
+        Option.when(sizes.scanLeft(0L)(_ + _).exists(_ > maxDataBytes))(
+          s"the tables and files are larger than ${maxDataBytes >> 20} MB"
         )
       }
 
@@ -343,6 +351,7 @@ class NativeCommandCheck(opts: WvletCliGlobalOption):
             NativeCommandRule.reasonOfSources(
               opt.root,
               ModelBuildPlan.withBuildStorage(profile, opt.root),
+              check.maxDataBytes,
               opt.variableValues
             )
           )
@@ -376,6 +385,7 @@ class NativeCommandCheck(opts: WvletCliGlobalOption):
             NativeCommandRule.reasonOfSources(
               opt.workFolder,
               ModelBuildPlan.withBuiltTables(profile, opt.workFolder, opt.catalog, opt.schema),
+              check.maxDataBytes,
               opt.variableValues,
               Some(opt.inputUnit())
             )
@@ -406,7 +416,7 @@ class NativeCommandCheck(opts: WvletCliGlobalOption):
 end NativeCommandCheck
 
 private[cli] object NativeCommandCheck:
-  class Run(val env: Map[String, String]):
+  class Run(val env: Map[String, String], val maxDataBytes: Long):
     var result: Option[Option[String]] = None
 
   // The launcher makes the command class itself, so its input and result are here

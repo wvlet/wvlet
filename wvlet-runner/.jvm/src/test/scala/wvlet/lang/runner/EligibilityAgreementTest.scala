@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.catalog.ConnectorConfig
@@ -27,8 +28,6 @@ import wvlet.lang.model.DataType
 import wvlet.lang.runner.connector.trino.TestTrinoServer
 import wvlet.uni.test.TestTag.Integration
 import wvlet.uni.test.UniTest
-
-import scala.util.control.NonFatal
 
 /**
   * Generates queries, and runs those that [[EngineEligibility]] lets move on both engines, over
@@ -66,7 +65,8 @@ class EligibilityAgreementTest extends UniTest:
         )
         .forall(_.isEligible)
     catch
-      case NonFatal(_) =>
+      // Any other error is a fault of the check, which a server would report
+      case _: WvletLangException =>
         false
 
   private def catalogOf(name: String, dbType: DBType): InMemoryCatalog =

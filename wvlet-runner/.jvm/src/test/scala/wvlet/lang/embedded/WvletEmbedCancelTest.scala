@@ -15,18 +15,35 @@ package wvlet.lang.embedded
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.udf.UserFunction
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class WvletEmbedCancelTest extends UniTest:
-  // Runs for minutes unless cancelled
+  // Runs for minutes unless cancelled. `started` tells when it runs
   private val slow =
-    "from tpch.sf1.lineitem as a join tpch.sf1.lineitem as b on a.l_orderkey < b.l_partkey and a.l_comment < b.l_comment agg _.count as c"
+    """from tpch.sf1.lineitem as a
+      |where started(a.l_orderkey)
+      |join tpch.sf1.lineitem as b on a.l_orderkey < b.l_partkey and a.l_comment < b.l_comment
+      |agg _.count as c""".stripMargin
+
+  private def openEngine(): (WvletEmbed, CountDownLatch) =
+    val engine  = WvletEmbed.open()
+    val started = CountDownLatch(1)
+    engine.registerFunction(
+      UserFunction.scalarRows("started", Seq("x" -> "long"), "boolean", deterministic = false) {
+        _ =>
+          started.countDown()
+          true
+      }
+    )
+    (engine, started)
 
   test("should stop a running query on cancel, and keep the engine usable") {
-    val engine = WvletEmbed.open()
+    val (engine, started) = openEngine()
     try
       val call = CompletableFuture.supplyAsync { () =>
         val error =
@@ -38,7 +55,7 @@ class WvletEmbedCancelTest extends UniTest:
               Some(e)
         (error, Thread.currentThread().isInterrupted)
       }
-      Thread.sleep(500)
+      started.await(60, TimeUnit.SECONDS) shouldBe true
       engine.cancel()
       val (error, interrupted) = call.get(60, TimeUnit.SECONDS)
       error.map(_.statusCode) shouldBe Some(StatusCode.QUERY_CANCELLED)
@@ -59,9 +76,9 @@ class WvletEmbedCancelTest extends UniTest:
   }
 
   test("should cancel a running query on close") {
-    val engine = WvletEmbed.open()
-    val call   = CompletableFuture.runAsync(() => engine.query(slow))
-    Thread.sleep(500)
+    val (engine, started) = openEngine()
+    val call              = CompletableFuture.runAsync(() => engine.query(slow))
+    started.await(60, TimeUnit.SECONDS) shouldBe true
     engine.close()
     val e = intercept[java.util.concurrent.ExecutionException](call.get(60, TimeUnit.SECONDS))
     e.getCause match

@@ -105,15 +105,6 @@ abstract class TableNameAccessCases(storage: Option[String]) extends UniTest:
       .lastOption
       .getOrElse(Nil)
 
-  run(
-    Principal.admin,
-    """from [[1]] as t(id)
-      |save to secret
-      |;
-      |from [[1]] as t(id)
-      |save to mine""".stripMargin
-  )
-
   private val aliases = Seq(
     "`secret/`",
     "`/secret`",
@@ -134,15 +125,37 @@ abstract class TableNameAccessCases(storage: Option[String]) extends UniTest:
     "`maın`.secret"
   )
 
+  // The columns of the table, declared in the schema that the name gives
+  private def declared(name: String): String =
+    val parts   = "`[^`]*`|[^.`]+".r.findAllIn(name).toList
+    val binding =
+      parts.init match
+        case Nil =>
+          ""
+        case List(schema) =>
+          s" in ${catalog}.${schema}"
+        case qualifier =>
+          s" in ${qualifier.mkString(".")}"
+    s"table ${parts.last}${binding} = { id: int }\n"
+
+  // A create that finds no declaration never reaches the engine
+  private def isUndeclared(message: String): Boolean = message.contains(
+    "No table declaration found"
+  )
+
+  private def makeTables(): Unit =
+    run(Principal.admin, "from [[1]] as t(id) save to secret")
+    run(Principal.admin, "from [[1]] as t(id) save to mine")
+
   private val statements = Seq[(String, String => String)](
     "save"                 -> (n => s"from [[9]] as t(id) save to ${n}"),
     "append"               -> (n => s"from [[9]] as t(id) append to ${n}"),
-    "create"               -> (n => s"create table ${n} (id: int)"),
-    "create if not exists" -> (n => s"create table if not exists ${n} (id: int)"),
-    "create with replace"  -> (n => s"create or replace table ${n} (id: int)"),
-    "rename"               -> (n => s"alter table mine rename to ${n}"),
+    "create"               -> (n => s"${declared(n)}create table ${n}"),
+    "create if not exists" -> (n => s"${declared(n)}create table ${n} if not exists"),
+    "create with replace"  -> (n => s"${declared(n)}create or replace table ${n}"),
+    "rename"               -> (n => s"rename table mine to ${n}"),
     "drop"                 -> (n => s"drop table ${n}"),
-    "drop if exists"       -> (n => s"drop table if exists ${n}"),
+    "drop if exists"       -> (n => s"drop table ${n} if exists"),
     "truncate"             -> (n => s"truncate ${n}"),
     "delete"               -> (n => s"from ${n} delete"),
     "read"                 -> (n => s"from ${n}")
@@ -150,7 +163,17 @@ abstract class TableNameAccessCases(storage: Option[String]) extends UniTest:
 
   for (what, statement) <- statements do
     test(s"should not reach another table with ${what}") {
-      val reached =
+      // The statement works with a plain name, so that the refusals below mean something
+      for plain <- Seq("fresh", "main.fresh") do
+        makeTables()
+        run(Principal.admin, "drop table fresh if exists")
+        if !what.startsWith("create") && what != "rename" then
+          run(Principal.admin, "from [[1]] as t(id) save to fresh")
+        run(Principal.admin, statement(plain))
+      makeTables()
+
+      var undeclared = Set.empty[String]
+      val reached    =
         for
           who  <- Seq(carol, dave)
           name <- aliases
@@ -167,12 +190,25 @@ abstract class TableNameAccessCases(storage: Option[String]) extends UniTest:
               case NonFatal(e) =>
                 Seq(Seq(e.getMessage))
           _ = debug(s"${who} ${statement(name)} => ${result}")
+          _ =
+            if isUndeclared(result) then
+              undeclared += name
+          _ =
+            // The next statement starts without what this one made
+            try
+              run(Principal.admin, s"drop table ${name} if exists")
+            catch
+              case NonFatal(e) =>
+                debug(e.getMessage)
+            makeTables()
           if rows != Seq(Seq(1)) || result.contains("Seq(1)") || result.contains("List(1)")
-        yield
-          run(Principal.admin, "from [[1]] as t(id) save to secret")
-          s"${who} ${statement(name)} => ${result}, secret: ${rows}"
+        yield s"${who} ${statement(name)} => ${result}, secret: ${rows}"
       reached shouldBe Nil
+      // Only the name of a table with a dot can't be declared
+      undeclared.filterNot(_.matches(".*`[^`]*\\.[^`]*`")) shouldBe Set.empty
     }
+
+  end for
 
   test("should not reach a table of another schema by a spelling of the schema's name") {
     run(Principal.admin, "create schema sales")
@@ -180,10 +216,12 @@ abstract class TableNameAccessCases(storage: Option[String]) extends UniTest:
     // `ſ` is an `s` on a file system that folds case fully
     for name <- Seq("`ſales`.secret", "`sales/`.secret", "`x/../sales`.secret") do
       for (_, statement) <- statements do
+        makeTables()
         try
           run(dave, statement(name))
         catch
-          case NonFatal(_) =>
+          case NonFatal(e) =>
+            (statement(name), isUndeclared(e.getMessage)) shouldBe (statement(name), false)
         (statement(name), run(Principal.admin, "from sales.secret")) shouldBe
           (statement(name), Seq(Seq(1)))
   }

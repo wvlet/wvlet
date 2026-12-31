@@ -396,12 +396,27 @@ class BuildPreviewTest extends UniTest with IncrementalBuildSupport:
       changesOf(same, "order_history") shouldBe Nil
       same.get("order_history").map(_.errors) shouldBe Some(Nil)
       shop.previewRows().toText shouldContain "rows: not compared, as its table is a history"
-      Seq("order_id, status, amount", "order_id", "order_id, 1 as status").foreach { columns =>
+      val before = shop.rowsOf("order_history")
+      Seq(
+        "order_id, status, amount" -> "has no column amount",
+        "order_id"                 -> "status",
+        "order_id, 1 as status"    -> "column status is now int"
+      ).foreach { (columns, reason) =>
         shop.write(staging, marts + history.replace("order_id, status", columns))
-        val p = shop.preview()
-        p.get("order_history").map(_.errors.size) shouldBe Some(1)
+        val p     = shop.preview()
+        val error =
+          p.get("order_history").get.errors match
+            case List(e) =>
+              e
+            case other =>
+              fail(s"expected one error: ${other}")
+        error shouldContain reason
         p.get("latest_orders").map(_.failedUpstreams) shouldBe Some(List("order_history"))
-        intercept[Throwable](shop.build())
+        // The build stops too, before it changes the history. DuckDB finds another type by itself
+        val failure = intercept[Throwable](shop.build()).getMessage
+        if !(shop.isDuckDB && failure.contains("Cannot mix values of type")) then
+          failure shouldContain error
+        shop.rowsOf("order_history") shouldBe before
       }
     }
   }

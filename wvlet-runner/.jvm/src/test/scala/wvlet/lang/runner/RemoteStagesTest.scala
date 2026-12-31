@@ -22,7 +22,16 @@ import wvlet.lang.model.plan.TableRef
 import wvlet.lang.model.expr.DoubleQuotedIdentifier
 import wvlet.lang.api.Span
 import wvlet.lang.compiler.Context
+import wvlet.lang.access.AccessNeeds
+import wvlet.lang.api.Span.NoSpan
+import wvlet.lang.catalog.Catalog.TableName
+import wvlet.lang.catalog.InMemoryCatalog
+import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.PinnedModels
 import wvlet.lang.compiler.Symbol
+import wvlet.lang.compiler.udf.UdfPolicy
+import wvlet.lang.model.DataType.EmptyRelationType
+import wvlet.lang.model.plan.TableScan
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.uni.test.UniTest
@@ -288,6 +297,86 @@ class RemoteStagesTest extends UniTest:
     p.rows(r, "in_deep") shouldBe Seq(Seq(1))
   }
 
+  private val app = ConnectorConfig(
+    "app",
+    "oltp",
+    properties = Map("ddl" -> "create table accounts (id bigint primary key)")
+  )
+
+  /** Why the first stage of flow F must stay here */
+  private def whyNot(
+      text: String,
+      needs: AccessNeeds = AccessNeeds(),
+      more: List[CompilationUnit] = Nil
+  ): Option[String] =
+    val p = RemoteStagesProject(Map("f.wv" -> text), newDatabase(), otherConnectors = Seq(app))
+    val (unit, flow) = p.loaded.find("F")
+    val result       = p.loaded.compileResult
+    result.context.global.addEngineDatabase("sales", InMemoryCatalog("sales", Nil))
+    // Kept leaves the scan of a pinned model, which a run refuses before it asks
+    given Context = result
+      .context
+      .withCompilationUnit(unit)
+      .newContext(Symbol.NoSymbol)
+      .withPinnedModels(PinnedModels.Kept())
+    val stage = FlowLowering.lower(flow).stages.head
+    RemoteStages(Launcher(), result.copy(units = result.units ++ more), p.profile).whyNot(
+      "F",
+      stage,
+      stage.body.get,
+      needs
+    )
+
+  test("should name each reason that keeps a stage here") {
+    val one                 = "from [[1]] as t(id)"
+    def flow(stage: String) = s"flow F = {\n  stage ${stage}\n}"
+    UdfPolicy.resetProcessPolicyForTest(UdfPolicy.default.withAllowedDirs(Seq("udf")))
+    try Seq(
+        flow("a = from sql\"select 1 as id\"") -> "it runs raw SQL",
+        flow("a = from duckdb_functions()")    -> "it calls the table function duckdb_functions",
+        s"def f(id: int): long = native 'udf/f.py'\n${flow(s"a = ${one} | select f(id) as n")}" ->
+          "it calls a user-defined function",
+        s"def g(id: int): (n: long) = native 'udf/g.py'\n${flow(s"a = ${one} | apply g(id)")}" ->
+          "it calls a user-defined function",
+        s"model far in app = { ${one} }\n${flow("a = from far")}" ->
+          "it reads model far, which runs on its own connector",
+        flow("a = from app.accounts")              -> "it reads connector 'app'",
+        flow("a = from app.nope")                  -> "it reads app.nope of another connector",
+        flow(s"a = ${one} | save to app.copied")   -> "it writes app.copied of another connector",
+        flow("a = from sales.main.t")              -> "it reads sales.main.t of a shared database",
+        flow("a = from SALES.main.t")              -> "it reads SALES.main.t of a shared database",
+        flow(s"a = ${one} | save to sales.copied") -> "it writes sales.copied of a shared database",
+        flow(s"a in app = ${one}")                 -> "it runs on another connector",
+        flow(s"a = ${one} | save to kept with partition_by: 'id'") ->
+          "it writes something else than rows of a table",
+        flow("a = sh\"ls\"") -> "it runs commands or activities"
+      ).foreach((text, why) => (text, whyNot(text)) shouldBe (text, Some(why)))
+    finally UdfPolicy.resetProcessPolicyForTest()
+
+    whyNot(flow(s"a = ${one}"), AccessNeeds(isAdmin = true)) shouldBe
+      Some("it does something that only admins may")
+    val outside = Files.createTempFile("outside", ".wv")
+    whyNot(flow(s"a = ${one}"), more = List(CompilationUnit.fromFile(outside.toString))) shouldBe
+      Some(s"${outside} is outside the project")
+    // A database that was known when the flow was compiled
+    RemoteStages.whyNotQuery(
+      TableScan(TableName(Some("sales"), Some("main"), "t"), EmptyRelationType, Nil, NoSpan),
+      Set.empty,
+      databases = Set("sales")
+    ) shouldBe Some("it reads sales.main.t of a shared database")
+
+    // Controls: the same flows without a reason
+    Seq(
+      one,
+      s"${one} | save to kept",
+      s"${one} | append to kept",
+      "from range(1, 3)",
+      "from generate_series(1, 3)",
+      "from sequence(1, 3)",
+      "from unnest([1, 2])"
+    ).foreach(q => (q, whyNot(flow(s"a = ${q}"))) shouldBe (q, None))
+  }
+
   test("should read reused tables at their recorded versions when a run is resumed") {
     val p = RemoteStagesProject(
       Map("f.wv" -> """flow F = {
@@ -519,6 +608,23 @@ class RemoteStagesTest extends UniTest:
     }
   }
 
+  test("should share only the tables in a folder of an object store") {
+    val p = RemoteStagesProject(
+      Map("f.wv" -> "flow F = {\n  stage a = from [[1]] as t(id)\n}"),
+      newDatabase()
+    )
+    def whyNone(lstore: String): Option[String] =
+      val profile = p
+        .profile
+        .copy(connectors =
+          p.profile.connectors.map(_.copy(properties = Map[String, Any]("lstore" -> lstore)))
+        )
+      RemoteStages(Launcher(), p.loaded.compileResult, profile).whyNone
+    whyNone("s3://bucket/path") shouldBe None
+    for lstore <- Seq("lake", "/tmp/lake", "file:///tmp/lake", "s3://remote-stages") do
+      whyNone(lstore).getOrElse(s"${lstore} is shared") shouldContain "are on this host"
+  }
+
   test("should fail before the first stage when the tables are on this host") {
     val flow = Map("f.wv" -> "flow F = {\n  stage a = from [[1]] as t(id)\n}")
     for properties <- Seq(
@@ -639,7 +745,10 @@ class RemoteStagesTest extends UniTest:
     e.getMessage shouldContain "other"
     Set(StatusCode.PERMISSION_DENIED, StatusCode.TABLE_NOT_FOUND) shouldContain e.statusCode
 
-    // Nor can it read the tables of other runs
+    // Nor can it read the tables of other runs, while it runs under another run's id
+    val otherRun = tasks.head.copy(runId = "01ARZ3NDEKTSV4RRFFQ69G5FAV", request = None)
+    FlowStageTask.run(otherRun, Files.createTempDirectory("wvlet-querier").toString).rows shouldBe
+      Some(1L)
     val spied = tasks
       .head
       .copy(
@@ -653,9 +762,10 @@ class RemoteStagesTest extends UniTest:
         runId = "01ARZ3NDEKTSV4RRFFQ69G5FAV",
         request = None
       )
-    intercept[WvletLangException](
-      FlowStageTask.run(spied, Files.createTempDirectory("wvlet-querier").toString)
-    )
+    Set(StatusCode.PERMISSION_DENIED, StatusCode.TABLE_NOT_FOUND) shouldContain
+      intercept[WvletLangException](
+        FlowStageTask.run(spied, Files.createTempDirectory("wvlet-querier").toString)
+      ).statusCode
   }
 
   private val alice = Principal("alice", org = Some("acme"))
