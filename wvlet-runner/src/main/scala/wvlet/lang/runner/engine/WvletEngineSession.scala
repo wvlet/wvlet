@@ -178,7 +178,7 @@ class WvletEngineSession private (
     baseDir: String,
     owner: Option[WvletEngineSession],
     shared: Option[WvletEngineSession]
-) extends LogSupport:
+) extends AutoCloseable with LogSupport:
   def this(config: ConnectorConfig, baseDir: String) = this(config, baseDir, None, None)
 
   /** Held while changing the session, by all clients that share it */
