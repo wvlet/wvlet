@@ -340,12 +340,12 @@ If you see an error about the native library not being found:
 
 For query compilation errors:
 
-1. Check query syntax matches [Wvlet documentation](https://wvlet.org/docs/syntax/)
+1. Check query syntax matches [Wvlet documentation](https://wvlet.org/wvlet/docs/syntax/)
 2. Use the CLI to see the error and its position: `wvlet compile "your query"`
 
 ## Contributing
 
-Contributions are welcome! Please see the [build guide](https://wvlet.org/docs/development/build/).
+Contributions are welcome! Please see the [build guide](https://wvlet.org/wvlet/docs/development/build/).
 
 ## License
 

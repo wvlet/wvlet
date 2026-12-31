@@ -2,7 +2,7 @@ AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
   A private Wvlet server on ECS Fargate, behind an internal load balancer with HTTPS. Users sign in
   with your identity provider, workers start when queries need them, and all state is in S3.
-  https://wvlet.org/docs/usage/aws
+  https://wvlet.org/wvlet/docs/usage/aws
 
 Metadata:
   AWS::CloudFormation::Interface:

@@ -1,6 +1,6 @@
 [Unit]
 Description=Wvlet cluster worker
-Documentation=https://wvlet.org/docs/engines/wvlet-engine-cluster-deploy
+Documentation=https://wvlet.org/wvlet/docs/engines/wvlet-engine-cluster-deploy
 Wants=network-online.target
 After=network-online.target
 

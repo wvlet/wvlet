@@ -324,4 +324,4 @@ print(wvlet.__version__)  # Print SDK version
 - [GitHub Repository](https://github.com/wvlet/wvlet)
 - [PyPI Package](https://pypi.org/project/wvlet/)
 - [Issue Tracker](https://github.com/wvlet/wvlet/issues)
-- [Wvlet Documentation](https://wvlet.org/docs/)
+- [Wvlet Documentation](https://wvlet.org/wvlet/docs/)

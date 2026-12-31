@@ -68,7 +68,7 @@ The compiled SQL can be used with any SQL execution framework:
     >>> sql = compile("from 'data.parquet' select * limit 10", target="duckdb")
     >>> duckdb.sql(sql).show()
 
-For more examples and documentation, visit: https://wvlet.org/docs/bindings/python/
+For more examples and documentation, visit: https://wvlet.org/wvlet/docs/bindings/python/
 """
 
 from .compiler import WvletCompiler, CompilationError

@@ -132,6 +132,6 @@ select final_results
 
 ## Resources
 
-- [Wvlet Documentation](https://wvlet.org/docs/)
-- [Wvlet Syntax Guide](https://wvlet.org/docs/syntax/)
-- [Python SDK API Reference](https://wvlet.org/docs/bindings/python/)
+- [Wvlet Documentation](https://wvlet.org/wvlet/docs/)
+- [Wvlet Syntax Guide](https://wvlet.org/wvlet/docs/syntax/)
+- [Python SDK API Reference](https://wvlet.org/wvlet/docs/bindings/python/)

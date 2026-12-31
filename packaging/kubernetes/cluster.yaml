@@ -1,5 +1,5 @@
 # A wvlet server that coordinates a cluster, and its workers. Replace VERSION, and create the
-# secrets first: https://wvlet.org/docs/engines/wvlet-engine-cluster-deploy
+# secrets first: https://wvlet.org/wvlet/docs/engines/wvlet-engine-cluster-deploy
 apiVersion: v1
 kind: Service
 metadata:

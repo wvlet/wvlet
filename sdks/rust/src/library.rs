@@ -160,7 +160,7 @@ fn find() -> std::result::Result<PathBuf, String> {
         .ok_or_else(|| {
             let places: Vec<String> = candidates.iter().map(|p| p.display().to_string()).collect();
             format!(
-                "libwvlet is not at {}: install it (https://wvlet.org/docs/bindings/rust), or set \
+                "libwvlet is not at {}: install it (https://wvlet.org/wvlet/docs/bindings/rust), or set \
              WVLET_LIBRARY_PATH to its file",
                 places.join(" or ")
             )
