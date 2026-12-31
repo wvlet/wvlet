@@ -36,6 +36,11 @@ class SequentialFlowRunnerTest extends UniTest:
         `type` = "wvlet",
         properties = Map("lstore" -> folder.resolve("db").path)
       ),
+      ConnectorConfig(
+        name = "other",
+        `type` = "wvlet",
+        properties = Map("lstore" -> folder.resolve("other-db").path)
+      ),
       ConnectorConfig(name = "snow", `type` = "snowflake"),
       ConnectorConfig(name = "duck", `type` = "duckdb")
     )
@@ -263,15 +268,16 @@ class SequentialFlowRunnerTest extends UniTest:
         |  stage a in wvlet = from [[1]] as t(id)${end}
         |  stage b in wvlet = from a
         |}""".stripMargin
-    // A run that succeeds drops them, and tells both hooks
-    withProject(flow("")) { p =>
+    // A run that succeeds drops those outside the default engine, and tells both hooks
+    withProject(flow(""), defaultConnector = "other") { p =>
       val r = p.run("F")
       p.hasTable(r, "a") shouldBe false
       p.delivered.size shouldBe 2
     }
     withProject(
       flow(" | activate('probe')"),
-      onDelivery = _ => project.store.list().foreach(r => project.store.requestCancel(r.runId))
+      onDelivery = _ => project.store.list().foreach(r => project.store.requestCancel(r.runId)),
+      defaultConnector = "other"
     ) { p =>
       project = p
       val r = p.run("F")

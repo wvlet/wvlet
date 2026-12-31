@@ -773,6 +773,117 @@ class FlowExecutorTest extends UniTest:
     countRows(downstream.stages.head.table.get) shouldBe 3L
   }
 
+  test("keep the result of a run whose jump target can't start") {
+    val registry     = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
+    val (flows, ctx) = compileFlows("""flow MainFlow = {
+        |  stage first = from [[1]] as t(id) | -> NeedsArg
+        |  stage second = from [[1]] as t(id) | -> Downstream
+        |}
+        |
+        |flow NeedsArg(cutoff: int) = {
+        |  stage report = from [[1]] as t(id) | where id > cutoff
+        |}
+        |
+        |flow Downstream = {
+        |  stage report = from [[1]] as t(id)
+        |}
+        |""".stripMargin)
+    val result =
+      FlowExecutor(connector, workEnv, registry = Some(registry)).execute(flows("MainFlow"))(using
+        ctx
+      )
+    result.isSuccess shouldBe true
+    registry.latestRunOf("NeedsArg") shouldBe None
+    // The other jump still runs
+    registry.latestRunOf("Downstream").get.state shouldBe FlowRunRecord.STATE_SUCCESS
+  }
+
+  test("ignore a late attempt of a run that jumped") {
+    val registry     = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
+    val (flows, ctx) = compileFlows("""flow MainFlow = {
+        |  stage slow with { timeout: 50ms } = from [[1]] as t(id)
+        |  stage jump = from [[1]] as t(id) | -> Downstream
+        |}
+        |
+        |flow Downstream = {
+        |  stage report = from [[1]] as t(id)
+        |}
+        |""".stripMargin)
+    val targetStarted = CountDownLatch(1)
+    val slowReturned  = CountDownLatch(1)
+
+    def awaitUninterrupted(latch: CountDownLatch): Unit =
+      var done = false
+      while !done do
+        try
+          done = latch.await(20, TimeUnit.SECONDS)
+          if !done then
+            fail("Timed out")
+        catch
+          case _: InterruptedException =>
+    val runner =
+      new FlowStageRunner:
+        override def run(stage: StageDef, targetTable: String)(using Context): Unit =
+          stage.name.name match
+            case "slow" =>
+              // Returns only after its timeout ended the run
+              awaitUninterrupted(targetStarted)
+              slowReturned.countDown()
+            case "report" =>
+              targetStarted.countDown()
+              awaitUninterrupted(slowReturned)
+              // The result of `slow` arrives before the one of this stage
+              Thread.sleep(200)
+            case _ =>
+    val result =
+      FlowExecutor(connector, workEnv, stageRunner = Some(runner), registry = Some(registry))
+        .execute(flows("MainFlow"))(using ctx)
+    result.stageResult("slow").get.state shouldBe StageState.Failed
+    registry.latestRunOf("Downstream").get.state shouldBe FlowRunRecord.STATE_SUCCESS
+  }
+
+  test("cancel a run by an interrupt only when asked to") {
+    val (flow, ctx) = compileFlow("""flow InterruptedFlow = {
+        |  stage src = from [[1]] as t(id)
+        |}""".stripMargin)
+
+    def interrupted(cancelsOnInterrupt: Boolean): (FlowRunRecord, Boolean) =
+      val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
+      val started  = CountDownLatch(1)
+      val runner   =
+        new FlowStageRunner:
+          override def run(stage: StageDef, targetTable: String)(using Context): Unit =
+            started.countDown()
+            CountDownLatch(1).await(30, TimeUnit.SECONDS)
+      @volatile
+      var ended = false
+      val t     = Thread { () =>
+        try
+          FlowExecutor(
+            connector,
+            workEnv,
+            stageRunner = Some(runner),
+            registry = Some(registry),
+            cancelsOnInterrupt = cancelsOnInterrupt
+          ).execute(flow)(using ctx)
+        catch
+          case _: InterruptedException =>
+            ended = true
+        ()
+      }
+      t.start()
+      started.await(10, TimeUnit.SECONDS) shouldBe true
+      t.interrupt()
+      t.join(30000)
+      (registry.list().head, ended)
+
+    val (cancelled, stopped) = interrupted(cancelsOnInterrupt = true)
+    cancelled.state shouldBe FlowRunRecord.STATE_CANCELLED
+    stopped shouldBe true
+    // A server that stops leaves the run to be resumed
+    interrupted(cancelsOnInterrupt = false)._1.state shouldBe FlowRunRecord.STATE_RUNNING
+  }
+
   test("skip jumps of failed stages") {
     val registry     = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
     val (flows, ctx) = compileFlows("""flow BrokenJumpFlow = {
@@ -1829,6 +1940,46 @@ class FlowExecutorTest extends UniTest:
     // Once the first run finished, the slot is free again
     val third = FlowExecutor(connector, workEnv, registry = Some(registry)).execute(flow)(using ctx)
     third.isSuccess shouldBe true
+  }
+
+  test("claim a run slot when resuming a run that was cancelled in its wait for one") {
+    val registry    = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
+    val (flow, ctx) = compileFlow("""flow WaitingFlow with { concurrency: 1 } = {
+        |  stage src = from [[1]] as t(id)
+        |}""".stripMargin)
+    val started = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val runner  =
+      new FlowStageRunner:
+        override def run(stage: StageDef, targetTable: String)(using Context): Unit =
+          started.countDown()
+          release.await(30, TimeUnit.SECONDS)
+    val firstRun = Thread { () =>
+      FlowExecutor(connector, workEnv, stageRunner = Some(runner), registry = Some(registry))
+        .execute(flow)(using ctx)
+      ()
+    }
+    firstRun.start()
+    started.await(10, TimeUnit.SECONDS) shouldBe true
+
+    val waiting = FlowExecutor(connector, workEnv, registry = Some(registry), waitForRunSlot = true)
+    waiting.cancel()
+    val cancelled = registry.get(waiting.execute(flow)(using ctx).runId).get
+    cancelled.state shouldBe FlowRunRecord.STATE_CANCELLED
+
+    def resume() =
+      FlowExecutor(connector, workEnv, registry = Some(registry)).execute(
+        flow,
+        resumeFrom = Some(cancelled)
+      )(using ctx)
+    val e = intercept[WvletLangException](resume())
+    e.statusCode shouldBe StatusCode.RESOURCE_EXHAUSTED
+    // It can still be resumed
+    registry.get(cancelled.runId) shouldBe Some(cancelled)
+
+    release.countDown()
+    firstRun.join(30000)
+    resume().isSuccess shouldBe true
   }
 
   test("limit, cancel, and resume runs across processes that share an object store") {
