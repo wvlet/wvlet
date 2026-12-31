@@ -263,20 +263,23 @@ class SQLiteItemStore(dbPath: Path) extends ItemStore with LogSupport:
   }
 
   override def deleteEndedRuns(endedBeforeMillis: Long): Unit = synchronized {
-    Using.resource(
-      conn.prepareStatement(
-        s"""delete from items where run_id in (
-          |  select run_id from items group by run_id
-          |  having count(*) = count(
-          |    case when finished_at < ? and state not in (${SQLiteItemStore
-            .activeStates}) then 1 end
-          |  )
-          |)""".stripMargin
-      )
-    ) { ps =>
-      ps.setLong(1, endedBeforeMillis)
-      ps.executeUpdate()
-    }
+    val endedRuns =
+      s"""select run_id from items group by run_id
+        |having count(*) = count(
+        |  case when finished_at < ? and state not in (${SQLiteItemStore.activeStates}) then 1 end
+        |)""".stripMargin
+    // Every command opens the store: lock it for writing only when there is something to delete
+    val found =
+      Using.resource(conn.prepareStatement(s"${endedRuns} limit 1")) { ps =>
+        ps.setLong(1, endedBeforeMillis)
+        Using.resource(ps.executeQuery())(_.next())
+      }
+    if found then
+      Using.resource(conn.prepareStatement(s"delete from items where run_id in (${endedRuns})")) {
+        ps =>
+          ps.setLong(1, endedBeforeMillis)
+          ps.executeUpdate()
+      }
   }
 
   override def close(): Unit = synchronized {

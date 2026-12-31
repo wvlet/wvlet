@@ -73,6 +73,14 @@ class JournaledItemStore(journal: ItemJournal, clock: () => Long = () => System.
 
   private def stripeOf(itemId: String): Int = Math.floorMod(itemId.hashCode, stripes.length)
 
+  /** Hold the stripes, given in ascending order so that two calls never wait for each other */
+  private def withStripes(sorted: Seq[Int])(body: => Unit): Unit =
+    sorted.headOption match
+      case Some(i) =>
+        stripes(i).synchronized(withStripes(sorted.tail)(body))
+      case None =>
+        body
+
   private def entryOf(r: ItemRecord): (String, Option[String]) =
     val seq = seqs.computeIfAbsent(r.itemId, _ => lastSeq.incrementAndGet())
     keyOf(r) -> Some(weaver.toJson(JournaledItem(seq, r)))
@@ -99,13 +107,10 @@ class JournaledItemStore(journal: ItemJournal, clock: () => Long = () => System.
   override def saveItems(records: Seq[ItemRecord]): Unit = records
     .grouped(MaxItemsPerWrite)
     .foreach { rs =>
-      // In one order, so that two calls never wait for each other
-      val locks = rs.map(r => stripeOf(r.itemId)).distinct.sorted
-      val save  =
-        () =>
-          journal.write(rs.map(entryOf))
-          rs.foreach(memory.saveItem)
-      locks.foldRight(save)((i, next) => () => stripes(i).synchronized(next()))()
+      withStripes(rs.map(r => stripeOf(r.itemId)).distinct.sorted) {
+        journal.write(rs.map(entryOf))
+        rs.foreach(memory.saveItem)
+      }
     }
 
   override def reportResult(
@@ -140,9 +145,12 @@ class JournaledItemStore(journal: ItemJournal, clock: () => Long = () => System.
 
   override def deleteItems(runId: String): Unit = delete(memory.listItemsOf(runId))
 
-  override def deleteEndedRuns(endedBeforeMillis: Long): Unit = delete(
-    memory.itemsOfEndedRuns(endedBeforeMillis)
-  )
+  override def deleteEndedRuns(endedBeforeMillis: Long): Unit =
+    if memory.itemsOfEndedRuns(endedBeforeMillis).nonEmpty then
+      // A resume may queue the items of an old run again meanwhile
+      withStripes(stripes.indices) {
+        delete(memory.itemsOfEndedRuns(endedBeforeMillis))
+      }
 
   private def delete(items: List[ItemRecord]): Unit =
     if items.nonEmpty then
