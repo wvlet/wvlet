@@ -39,6 +39,7 @@ import wvlet.uni.cloud.parquet.format.RowGroupMeta
 import wvlet.uni.cloud.parquet.format.TimeUnit
 
 import scala.collection.mutable
+import scala.util.control.NonFatal
 
 /**
   * Scan request pushed down to a table source. `filter` is implied by the query's own filter: a
