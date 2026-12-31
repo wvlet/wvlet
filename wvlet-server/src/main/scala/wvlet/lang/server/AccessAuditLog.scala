@@ -165,18 +165,22 @@ class AccessAuditLog(
     )
 
   private def add(event: AuditEvent): Unit =
+    val e = synchronized {
+      seq += 1
+      val numbered = event.copy(seq = seq)
+      events.append(numbered)
+      if events.size > capacity then
+        events.removeHead()
+      numbered
+    }
+    // Each on its own: the archive gets what a full disk refuses
+    record(out.foreach(_.append(weaver.toJson(e))))
+    // Changes of who may do what are stored before their statement returns
+    record(archiving.foreach(_.add(e, isUrgent = e.kind != "decision")))
+
+  private def record(body: => Unit): Unit =
     try
-      val e = synchronized {
-        seq += 1
-        val numbered = event.copy(seq = seq)
-        events.append(numbered)
-        if events.size > capacity then
-          events.removeHead()
-        numbered
-      }
-      out.foreach(_.append(weaver.toJson(e)))
-      // Changes of who may do what are stored before their statement returns
-      archiving.foreach(_.add(e, isUrgent = e.kind != "decision"))
+      body
     catch
       case NonFatal(ex) =>
         // An audit failure must not fail the statement it describes

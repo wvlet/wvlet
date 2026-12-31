@@ -105,7 +105,8 @@ class AccessApiImpl(access: AccessControl, audit: AccessAuditLog, projects: Proj
           e.org.isDefined && e.org == p.org && !e.serverAdmin &&
             !access.isAdmin(Principal(e.user, org = e.org))
       else
-        e => e.user == p.user && e.org == p.org
+        // A server admin may have the same name
+        e => e.user == p.user && e.org == p.org && !e.serverAdmin
     audit.list(request, visible)
 
   private def groupsOf(p: Principal): List[String] =

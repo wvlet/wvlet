@@ -125,6 +125,9 @@ class WvletServerAccessApiTest extends WvletDITest:
     withRpc(daveKey)(_.AccessApi.listAuditEvents(AuditEventListRequest()))
       .events
       .exists(_.org.contains("acme")) shouldBe false
+    // Nor does a user of the server admin's name see the admin's
+    withRpc(rootNamesakeKey)(_.AccessApi.listAuditEvents(AuditEventListRequest())).events shouldBe
+      Nil
     // The server admin's own events are not the org's
     withRpc(carolKey)(_.AccessApi.listAuditEvents(AuditEventListRequest()))
       .events
@@ -160,11 +163,12 @@ class WvletServerAccessApiTest extends WvletDITest:
 end WvletServerAccessApiTest
 
 object WvletServerAccessApiTest:
-  val aliceKey = "alice-key-0123456789"
-  val bobKey   = "bob-key-0123456789"
-  val carolKey = "carol-key-0123456789"
-  val daveKey  = "dave-key-0123456789"
-  val rootKey  = "root-key-0123456789"
+  val aliceKey        = "alice-key-0123456789"
+  val bobKey          = "bob-key-0123456789"
+  val carolKey        = "carol-key-0123456789"
+  val daveKey         = "dave-key-0123456789"
+  val rootKey         = "root-key-0123456789"
+  val rootNamesakeKey = "namesake-key-0123456789"
 
   private val dir = FileSystem.createTempDirectory("wvlet-access-api-test")
 
@@ -185,7 +189,8 @@ object WvletServerAccessApiTest:
       key(bobKey, "bob@example.com", "acme"),
       key(carolKey, "carol@example.com", "acme"),
       key(daveKey, "dave@example.com", "globex"),
-      key(rootKey, "root", "acme", admin = true)
+      key(rootKey, "root", "acme", admin = true),
+      key(rootNamesakeKey, "root", "acme")
     ).mkString("""{"keys": [""", ",\n", "]}")
   )
 
