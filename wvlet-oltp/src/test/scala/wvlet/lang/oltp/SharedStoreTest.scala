@@ -292,6 +292,13 @@ class SharedStoreTest extends UniTest:
     finally
       t.close()
 
+  /**
+    * Wait until the rows up to `version` are merged with the store's own first row. Until then, the
+    * next flush can be merged with them too, however few rows it has
+    */
+  private def awaitFirstMerge(s: OltpStore, version: Long): Unit =
+    eventually("the first merge")(s.stats.lsm.runs.map(_.maxVersion) == Vector(version))
+
   // Keeps every flush in memory, so that no checkpoint has the commits
   private def holdFlushes(c: Cluster): Unit =
     c.objects.beforeRequest =
@@ -333,8 +340,10 @@ class SharedStoreTest extends UniTest:
 
   test("should put the file of the writer before into a checkpoint without another upload") {
     withCluster { c =>
-      val a    = c.open("a")
-      val base = commitLarge(a, "base", 1000)
+      val a = c.open("a")
+      awaitFirstMerge(a, commitLarge(a, "first", 1000))
+      // Its checkpoint has the merged rows, so the next writer doesn't merge them again
+      val base = commitLarge(a, "base", 100)
       eventually("a checkpoint")(c.checkpoint == base)
       val before = c.txnFiles
       holdFlushes(c)
@@ -360,6 +369,7 @@ class SharedStoreTest extends UniTest:
     withCluster { c =>
       val a     = c.open("a")
       val first = commitLarge(a, "first")
+      awaitFirstMerge(a, first)
       // Keeps the first version in the checkpoint
       val open = a.begin(Isolation.SI)
       // Too few rows to be merged with the first ones, which would give them their version
