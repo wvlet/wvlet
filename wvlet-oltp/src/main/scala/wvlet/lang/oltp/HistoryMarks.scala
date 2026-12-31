@@ -82,8 +82,12 @@ private[oltp] object HistoryMarks:
     .map(Bytes.readLong(_, 0))
 
   /** Rejects a commit that writes marks itself */
-  def checkWrites(writes: IndexedSeq[Write]): Unit =
-    if writes.exists(w => isMark(w.key)) then
+  def checkWrites(writes: IndexedSeq[Write]): Unit = check(writes.exists(w => isMark(w.key)))
+
+  def checkFiles(run: FileRun): Unit = check(run.hasKeyIn(keys))
+
+  private def check(hasMarks: Boolean): Unit =
+    if hasMarks then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException("Keys that start with 0x00 and 'wvlet.history/' are reserved for the store")
@@ -107,7 +111,11 @@ end HistoryMarks
 
 /** Marks the first commit of an open store. One thread, the one that orders commits, uses it */
 private[oltp] class HistoryMarker(draw: () => Long):
+  // Also read by the threads of large commits
+  @volatile
   private var marked = false
+
+  def isMarked: Boolean = marked
 
   /** The writes of the commit at `version`, with the row of a new mark in the first one */
   def apply(version: Long, writes: IndexedSeq[Write])(

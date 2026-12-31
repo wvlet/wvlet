@@ -1163,7 +1163,7 @@ class QueryExecutor(
   // Writes the rows of `save` in `txn` and returns their number
   private def writeKeyed(save: Save, connector: String, txn: KeyedTransaction, table: KeyedTable)(
       using context: Context
-  ): Int =
+  ): Long =
     save match
       case a: AppendTo if a.isMerge =>
         val sourceColumns =
@@ -1211,15 +1211,16 @@ class QueryExecutor(
           sourceColumns
         )
       case a: AppendTo =>
-        val (names, rows) = engineRowsOf(a.child)
-        KeyedWrites.append(
-          txn,
-          table,
-          names,
-          rows,
-          a.columns.map(_.leafName),
-          a.keyColumns.map(_.leafName)
-        )
+        withEngineRowsOf(a.child) { (names, rows) =>
+          KeyedWrites.append(
+            txn,
+            table,
+            names,
+            rows,
+            a.columns.map(_.leafName),
+            a.keyColumns.map(_.leafName)
+          )
+        }
       case u: UpdateColumns =>
         val set = u
           .assignments
@@ -1228,8 +1229,7 @@ class QueryExecutor(
         val (names, rows) = engineRowsOf(AddColumnsToRelation(u.child, set, u.span))
         KeyedWrites.update(txn, table, names, rows, u.assignments.map(_.target.leafName))
       case d: Delete =>
-        val (names, rows) = engineRowsOf(d.child)
-        KeyedWrites.delete(txn, table, names, rows)
+        withEngineRowsOf(d.child)((names, rows) => KeyedWrites.delete(txn, table, names, rows))
       case other =>
         throw StatusCode
           .NOT_IMPLEMENTED
@@ -1243,37 +1243,45 @@ class QueryExecutor(
 
   /** The column names and all rows of `input`, computed on the in-process engine */
   private def engineRowsOf(input: Relation)(using Context): (Seq[String], Seq[IndexedSeq[Any]]) =
+    onEngineSite(input) { r =>
+      val result = engineSession.head(r, Int.MaxValue)
+      val types  = result.schema.types
+      (
+        result.schema.names,
+        result.rows.map(r => r.indices.map(i => keyedValue(r(i), types(i)))).toSeq
+      )
+    }
+
+  /**
+    * Gives `write` the column names and the rows of `input` after the engine computed all of them,
+    * so it doesn't read what `write` writes. Many rows wait on disk, not on the heap
+    */
+  private def withEngineRowsOf[A](input: Relation)(
+      write: (Seq[String], Iterator[IndexedSeq[Any]]) => A
+  )(using Context): A =
+    val spooled =
+      onEngineSite(input)(engineSession.executeSpooled(_, QueryExecutor.keyedRowsBytes, None))
+    try write(spooled.names, spooled.rowsWith(keyedValue))
+    finally spooled.close()
+
+  private def keyedValue(v: Any, tpe: PType): Any =
+    tpe match
+      // Kept as a number, since a table's integer column takes no text with a fraction
+      case _: PType.Decimal =>
+        v
+      case t =>
+        ValueOps.toExternal(v, t)
+
+  private def onEngineSite[A](input: Relation)(run: Relation => A)(using Context): A =
     val inlined = withModelsInlined(input)
     onEngineOf(inlined) {
       checkPinned(inlined)
-      engineRowsOfSites(shipPinnedInputs(inlined))
-    }
-
-  private def engineRowsOfSites(
-      input: LogicalPlan
-  )(using Context): (Seq[String], Seq[IndexedSeq[Any]]) =
-    withRegisteredParts(input, shipper = None) { (plan, _) =>
-      onSite(FederationSplit.engine) {
-        val (staged, tables) = stageSourceTables(plan)
-        try
-          val result = engineSession.head(staged.asInstanceOf[Relation], Int.MaxValue)
-          val types  = result.schema.types
-          val rows   = result
-            .rows
-            .map { r =>
-              r.indices
-                .map { i =>
-                  types(i) match
-                    // Kept as a number, since a table's integer column takes no text with a fraction
-                    case _: PType.Decimal =>
-                      r(i)
-                    case t =>
-                      ValueOps.toExternal(r(i), t)
-                }
-            }
-          (result.schema.names, rows.toSeq)
-        finally
-          tables.foreach(t => Try(engineSession.dropTemporary(t)))
+      withRegisteredParts(shipPinnedInputs(inlined), shipper = None) { (plan, _) =>
+        onSite(FederationSplit.engine) {
+          val (staged, tables) = stageSourceTables(plan)
+          try run(staged.asInstanceOf[Relation])
+          finally tables.foreach(t => Try(engineSession.dropTemporary(t)))
+        }
       }
     }
 
@@ -3314,6 +3322,9 @@ class QueryExecutor(
 end QueryExecutor
 
 object QueryExecutor:
+  /** The memory for the rows that an OLTP statement writes, before they go to disk */
+  private val keyedRowsBytes = 32L << 20
+
   /**
     * Wait before running a conflicting block again, for a random time whose bound doubles with each
     * run, so that blocks on the same rows spread out. A cancel ends the wait and the query
