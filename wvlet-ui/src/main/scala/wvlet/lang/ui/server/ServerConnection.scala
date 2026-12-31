@@ -51,7 +51,10 @@ class ServerConnection:
 
   private var expiryTimer: Option[js.timers.SetTimeoutHandle] = None
 
-  /** Whether the server rejected a call for a missing or wrong token */
+  // The client whose token a call is checking
+  private var checking: Option[RPCAsyncClient] = None
+
+  /** Whether the server rejects the current token, or needs one */
   val needsToken: RxVar[Boolean] = Rx.variable(false)
 
   /** How this server signs in users, once known; None when it has no browser sign-in */
@@ -135,32 +138,43 @@ class ServerConnection:
     identity   := None
     needsToken := true
 
-  /** The message of a failed call, asking for a token when the server rejected it */
+  /** The message of a failed call, asking for a token when the server rejects the current one */
   def errorMessage(e: Throwable): String =
     e match
-      case s: ServiceException if s.status == ServiceStatus.UNAUTHENTICATED_U13 =>
-        needsToken := true
+      case _ if isRejected(e) =>
+        // The call may have been sent before the token changed
+        if !needsToken.get then
+          loadIdentity()
         "The server requires a token"
       case s: ServiceException =>
         Option(s.message).filter(_.nonEmpty).getOrElse(s.status.toString)
       // The browser client reports an RPC error as an HTTP error carrying the JSON body
-      case h: HttpException if h.response.exists(_.statusCode == 401) =>
-        needsToken := true
-        "The server requires a token"
       case h: HttpException =>
         h.response.flatMap(_.contentAsString).flatMap(rpcErrorMessage).getOrElse(message(h))
       case other =>
         message(other)
 
   /** Read who the caller is; a server that rejects the token asks for one */
-  def loadIdentity(): Unit = client
-    .AccessApi
-    .whoAmI
-    .map(w => identity := Some(w))
-    .recover { case e: Throwable =>
-      errorMessage(e)
-    }
-    .run()
+  def loadIdentity(): Unit =
+    val asked                            = client
+    def ifCurrent(update: => Unit): Unit =
+      if checking.contains(asked) then
+        checking = None
+      if asked eq client then
+        update
+    if !checking.contains(asked) then
+      checking = Some(asked)
+      asked
+        .AccessApi
+        .whoAmI
+        .map(w => ifCurrent(identity := Some(w)))
+        .recover { case e: Throwable =>
+          ifCurrent {
+            if isRejected(e) then
+              needsToken := true
+          }
+        }
+        .run()
 
   private def completeSignIn(issuer: String, clientId: String): Unit = OAuthClient
     .discover(issuer, clientId)
@@ -189,6 +203,7 @@ class ServerConnection:
           case None =>
             removeStored(RefreshKey)
         setStored(KindKey, ProviderKind)
+        setStored(ArrivedKey, js.Date.now().toLong.toString)
         useToken(Some(id), newCaller)
         scheduleRenewal()
         loadIdentity()
@@ -197,8 +212,8 @@ class ServerConnection:
         needsToken  := true
 
   /**
-    * Renew the ID token a minute before it expires: with the refresh token when there is one, else
-    * by signing in again, which an identity provider session usually completes without a prompt
+    * Renew the ID token before it expires: with the refresh token when there is one, else by
+    * signing in again, which an identity provider session usually completes without a prompt
     */
   private def cancelRenewal(): Unit =
     expiryTimer.foreach(js.timers.clearTimeout)
@@ -207,12 +222,23 @@ class ServerConnection:
   private def scheduleRenewal(): Unit =
     cancelRenewal()
     if signedInWithProvider then
-      token
-        .flatMap(expiresAtMillis)
-        .foreach { exp =>
-          val wait = math.max(0d, (exp - RenewLeadMillis - js.Date.now()).toDouble)
-          expiryTimer = Some(js.timers.setTimeout(wait)(renew()))
-        }
+      for
+        t   <- token
+        exp <- expiresAtMillis(t)
+      do
+        val now     = js.Date.now().toLong
+        val arrived = stored(ArrivedKey).flatMap(_.toLongOption).getOrElse(now)
+        val life    = exp - claimMillis(t, "iat").getOrElse(arrived)
+        val wait    = renewalWaitMillis(life, now - arrived)
+        expiryTimer = Some(
+          js.timers
+            .setTimeout(wait.toDouble) {
+              if wait < MaxWaitMillis then
+                renew()
+              else
+                scheduleRenewal()
+            }
+        )
 
   private def renew(): Unit =
     if signedInWithProvider then
@@ -224,7 +250,13 @@ class ServerConnection:
         OAuthClient
           .discover(c.issuer, c.clientId.get)
           .flatMap(_.refresh(refresh))
-          .map(t => saveTokens(t, newCaller = false))
+          .map { t =>
+            // A provider may leave the ID token out of a refresh
+            if t.idToken.isDefined then
+              saveTokens(t, newCaller = false)
+            else
+              signIn()
+          }
           .recover { case _: Throwable =>
             signIn()
           }
@@ -277,7 +309,30 @@ object ServerConnection:
   private val KindKey         = "wvlet.server.token-kind"
   private val ReturnKey       = "wvlet.server.return"
   private val ProviderKind    = "oidc"
+  private val ArrivedKey      = "wvlet.server.token-arrived"
   private val RenewLeadMillis = 60_000L
+  private val MinWaitMillis   = 5_000L
+  // Browsers fire a timer of over 2^31 ms at once
+  private[server] val MaxWaitMillis = 24 * 60 * 60 * 1000L
+
+  /**
+    * How long to wait before renewing a token that lives for `lifeMillis` and arrived `ageMillis`
+    * ago: until a minute before its end, or half its life for a short one. The life is that of the
+    * provider's clock and the age that of the browser's, which may differ
+    */
+  private[server] def renewalWaitMillis(lifeMillis: Long, ageMillis: Long): Long =
+    val lead = RenewLeadMillis.min(lifeMillis / 2)
+    (lifeMillis - lead - ageMillis).max(MinWaitMillis).min(MaxWaitMillis)
+
+  private def isRejected(e: Throwable): Boolean =
+    e match
+      case s: ServiceException =>
+        s.status == ServiceStatus.UNAUTHENTICATED_U13
+      // The browser client reports an RPC error as an HTTP error carrying the JSON body
+      case h: HttpException =>
+        h.response.exists(_.statusCode == 401)
+      case _ =>
+        false
 
   /** The UI's own address, registered at the provider as the redirect URI */
   def redirectUri: String =
@@ -299,7 +354,10 @@ object ServerConnection:
   )
 
   /** The `exp` claim of a JWT in epoch milliseconds; None when `jwt` is not one */
-  def expiresAtMillis(jwt: String): Option[Long] = jwt
+  def expiresAtMillis(jwt: String): Option[Long] = claimMillis(jwt, "exp")
+
+  // A time claim of a JWT, which is in seconds
+  private def claimMillis(jwt: String, name: String): Option[Long] = jwt
     .split('.')
     .lift(1)
     .flatMap { part =>
@@ -307,8 +365,8 @@ object ServerConnection:
         val b64    = part.replace('-', '+').replace('_', '/')
         val padded = b64 + "=" * ((4 - b64.length % 4) % 4)
         val json   = js.Dynamic.global.atob(padded).asInstanceOf[String]
-        val exp    = js.JSON.parse(json).exp
-        Option.when(!js.isUndefined(exp) && exp != null)(exp.asInstanceOf[Double].toLong * 1000L)
+        val time   = js.JSON.parse(json).asInstanceOf[js.Dynamic].selectDynamic(name)
+        Option.when(!js.isUndefined(time) && time != null)(time.asInstanceOf[Double].toLong * 1000L)
       }.toOption.flatten
     }
 
