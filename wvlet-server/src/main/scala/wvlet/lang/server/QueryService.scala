@@ -784,15 +784,21 @@ class QueryService(
     submittedMap
       .values()
       .forEach { s =>
-        s.native
-          .filter(n => !n.isDropped && n.isIdle(nowMillis, timeout))
-          .filterNot(n => n.runsUnread && !queryMap.get(s.queryId).status.isFinished)
-          .foreach { n =>
-            debug(s"Dropping the idle result of query ${s.queryId}")
-            if !queryMap.get(s.queryId).status.isFinished then
-              cancel(s.queryId, Principal.admin)
-            n.drop()
-          }
+        // None once the query was evicted
+        def isRunning = Option(queryMap.get(s.queryId)).exists(!_.status.isFinished)
+        try
+          s.native
+            .filter(n => !n.isDropped && n.isIdle(nowMillis, timeout))
+            .filterNot(n => n.runsUnread && isRunning)
+            .foreach { n =>
+              debug(s"Dropping the idle result of query ${s.queryId}")
+              if isRunning then
+                cancel(s.queryId, Principal.admin)
+              n.drop()
+            }
+        catch
+          case NonFatal(e) =>
+            warn(s"Could not drop the idle result of query ${s.queryId}: ${e.getMessage}")
       }
 
   def fetchNext(request: QueryInfoRequest, viewer: Principal = Principal.admin): QueryInfo =
@@ -1190,13 +1196,15 @@ class QueryService(
     catch
       case _: InterruptedException =>
         failQuery(s.queryId, Seq(QueryCancel.cancelled()))
-      case NonFatal(e) =>
+      case e: Throwable =>
         val msg = s"Query ${s.queryId} failed unexpectedly: ${s.recorder.shown(e.getMessage)}"
         if UrlRedaction.quotesSecret(e) || s.recorder.hasSecrets then
           warn(msg)
         else
           warn(msg, e)
         failQuery(s.queryId, Seq(e))
+        if !NonFatal(e) then
+          throw e
     finally
       val now = Instant.now()
       // An interrupt from a cancel that landed after the statement returned must not leak
@@ -1204,7 +1212,6 @@ class QueryService(
         running -= s.queryId
         Thread.interrupted()
       }
-      // Dropping an old result may fail; the slot must be freed all the same
       try completed(s, now)
       finally admission.finish(s.queryId)
   }
@@ -1233,10 +1240,15 @@ class QueryService(
           excess = 0
 
   private def evict(queryId: String): Unit =
-    Option(submittedMap.get(queryId)).flatMap(_.native).foreach(_.drop())
     queryMap.remove(queryId)
-    submittedMap.remove(queryId)
+    val evicted = Option(submittedMap.remove(queryId))
     requestOf.remove(queryId).foreach(requestIndex.remove)
+    // The caller submits or ends another query, which goes on if this fails
+    try
+      evicted.flatMap(_.native).foreach(_.drop())
+    catch
+      case NonFatal(e) =>
+        warn(s"Could not delete the result of query ${queryId}: ${e.getMessage}")
 
   // The rest of a query that an earlier run of the server left
   private def runLeft(s: Submitted, left: LeftQuery): Unit =
