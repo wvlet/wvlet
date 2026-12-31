@@ -84,6 +84,18 @@ test('a release makes the marks that it contains old, and --fix removes only the
   });
 });
 
+test('the mark of a section added after the release stays, though another section has the same one', () => {
+  withPage(({write, release, read, check}) => {
+    const old = ['# Page', '', '## Old', '', mark('1.0.0'), '', 'Text.'];
+    write(...old);
+    release('v1.0.0');
+    release('v1.0.1');
+    write(...old, '', '## New', '', mark('1.0.0'), '', 'More.');
+    assert.equal(check('--fix').status, 1);
+    assert.deepEqual(read(), ['# Page', '', '## Old', '', 'Text.', '', '## New', '', mark('1.0.0'), '', 'More.']);
+  });
+});
+
 test('a broken mark or an unknown release fails, and an old mark passes --format', () => {
   withPage(({write, release, check}) => {
     write(mark('1.0.0'));

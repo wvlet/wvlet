@@ -34,7 +34,7 @@ The site shows the docs of `main`, which is ahead of the newest release. A mark 
 
 - The version is the newest release when the mark is written. The text in parentheses says which part is new, when the rest isn't. Where the mark goes is in [`website/AGENTS.md`](../website/AGENTS.md).
 - It is plain text and not a component, so it also stays in `llms.txt` and the `.md` copies of the pages.
-- **After each stable release**, run `node website/scripts/unreleased-marks.mjs --fix` on `main` and open a PR to `main`. It removes the marks on lines that the released page has too, and lists the others: remove those by hand if the release has the feature, or else name the new release in them.
+- **After each stable release**, run `node website/scripts/unreleased-marks.mjs --fix` on `main` and open a PR to `main`. It removes the marks that the released page has in the same place, and lists the others: remove those by hand if the release has the feature, or else name the new release in them.
 - `unreleased-marks.yml` runs the check on every `v*` tag and fails when a stable release made marks old, so a red run is expected after a release with new features. It is a workflow of its own: no job of the release waits for it, and `promote-main.yml` doesn't look at it.
 - `test-doc.yml` runs the script's tests and checks only the format of the marks, so an old mark never fails a PR.
 

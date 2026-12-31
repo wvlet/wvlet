@@ -19,13 +19,20 @@ export function compareVersions(a, b) {
   return i < 0 ? 0 : x[i] - y[i];
 }
 
-/** The marks of a page, and the places that look like a mark but can't be read as one. */
+/**
+ * The marks of a page, and the places that look like a mark but can't be read as one. `place` is
+ * what a mark belongs to: its line, with the text above if the line has nothing else, since the
+ * marks of two sections are the same.
+ */
 export function marksOf(text) {
   const marks = [];
   const broken = [];
+  let above = '';
   text.split('\n').forEach((line, i) => {
+    const place = line.replace(MARK, '').trim() === '' ? `${above}\n${line}` : line;
+    if (line.trim() !== '') above = line;
     const found = [...line.matchAll(MARK)];
-    found.forEach((m) => marks.push({line: i + 1, text: m[0], version: m[1], source: line}));
+    found.forEach((m) => marks.push({line: i + 1, text: m[0], version: m[1], place}));
     // The explanation on the installation page has the words without the colon
     if (/not released yet\s*:/i.test(line.replace(MARK, ''))) broken.push({line: i + 1, source: line});
   });
@@ -52,14 +59,14 @@ export function removeMarks(text, marks) {
 
 /**
  * What to do about a mark when `latest` is the newest release: `current` marks name it, `released`
- * ones are on the same line of the page that was released, and the others were added or edited
+ * ones are in the same place of the page that was released, and the others were added or edited
  * after it, so only a person can tell.
  */
 export function stateOf(mark, latest, releasedPage) {
   const order = compareVersions(mark.version, latest);
   if (order === 0) return 'current';
   if (order > 0) return 'unknown';
-  return releasedPage.split('\n').includes(mark.source) ? 'released' : 'check';
+  return marksOf(releasedPage).marks.some((m) => m.place === mark.place) ? 'released' : 'check';
 }
 
 function main(args) {
