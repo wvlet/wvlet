@@ -117,8 +117,7 @@ class OltpCommitConformanceTest extends UniTest:
       .collect { case JSONLong(w) =>
         w
       }
-    val store   = OltpStore.inMemory(check = Some(Resolver(splits(resolvers), window)))
-    val replica = store.newReplica()
+    val store = OltpStore.inMemory(check = Some(Resolver(splits(resolvers), window)))
     try
       val txns     = arr(c("txns")).map(obj)
       val expected = arr(c("results")).map(obj)
@@ -138,7 +137,7 @@ class OltpCommitConformanceTest extends UniTest:
         }
       val states = arr(c("states"))
       store.currentVersion shouldBe (states.size - 1).toLong
-      replica.waitFor(store.currentVersion) shouldBe true
+      val replica = TailReplica.of(store)
       states
         .zipWithIndex
         .foreach { case (s, v) =>
@@ -155,7 +154,6 @@ class OltpCommitConformanceTest extends UniTest:
               )
         }
     finally
-      replica.close()
       store.close()
     end try
 

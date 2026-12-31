@@ -69,21 +69,10 @@ class CheckpointLeases(val leaseMillis: Long, now: () => Long = () => System.cur
       true
   }
 
-  /** Drops `replica`'s lease */
-  def expire(replica: String): Unit = synchronized {
-    leases.remove(replica)
-  }
-
   /** The version `replica`'s live lease names */
   def get(replica: String): Option[Long] = synchronized {
     dropExpired()
     leases.get(replica).map(_._1)
-  }
-
-  /** The oldest version a live lease names */
-  def floor: Option[Long] = synchronized {
-    dropExpired()
-    leases.values.map(_._1).minOption
   }
 
   /**
@@ -140,8 +129,7 @@ class CheckpointCollector(
     val floor = leases.fixFloor(
       CheckpointCollector.floor(
         CheckpointCollector.newestKept(vs, retention.keepCheckpoints),
-        bound.getOrElse(vs.last),
-        None
+        bound.getOrElse(vs.last)
       )
     )
     // Runs left by a publish that failed or by an earlier process are swept once
@@ -164,6 +152,5 @@ object CheckpointCollector:
     .headOption
     .getOrElse(0L)
 
-  /** The oldest version kept: at or below the newest kept, the grace bound, and every lease */
-  def floor(newestKept: Long, bound: Long, leaseFloor: Option[Long]): Long =
-    leaseFloor.foldLeft(newestKept.min(bound))(_ min _)
+  /** The oldest version kept without a lease: at or below the newest kept and the grace bound */
+  def floor(newestKept: Long, bound: Long): Long = newestKept.min(bound)

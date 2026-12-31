@@ -20,6 +20,9 @@ import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.http.HttpServer
 import wvlet.uni.test.UniTest
 
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
 class ReplicaClientTest extends UniTest:
   private def k(i: Int): Bytes = Bytes(f"key-${i}%05d")
 
@@ -90,6 +93,80 @@ class ReplicaClientTest extends UniTest:
       finally
         a.close()
         b.close()
+    finally
+      s.close()
+  }
+
+  test("should start from a checkpoint and follow later commits, with no history before it") {
+    val s = setup(OltpConfig().withMemtableBytes(1000).withMergeWidth(2))
+    try
+      var v = 0L
+      (0 until 40).foreach(i => v = put(s.store, i % 7, i % 7 + 1, s"v${i}" * 50))
+      HeldLog.eventually("No checkpoint without the first versions")(
+        s.checkpoints.latest.exists(_.horizon > 1)
+      )
+      val client = s.connect()
+      try
+        val r = client.replica
+        r.waitFor(v, 10000) shouldBe true
+        val last = put(s.store, 7, 8, "later")
+        r.waitFor(last, 10000) shouldBe true
+        r.scan(KeyRange(Bytes.empty, None), last).toList shouldBe
+          s.store.scan(KeyRange(Bytes.empty, None), last).toList
+        intercept[WvletLangException](r.get(k(0), 1)).statusCode shouldBe StatusCode.VERSION_EXPIRED
+      finally
+        client.close()
+    finally
+      s.close()
+  }
+
+  test("should check commits from replica snapshots against the store's newer writes") {
+    val s = setup(OltpConfig().withIsolation(Isolation.SSI))
+    try
+      val client = s.connect()
+      try
+        val v = put(s.store, 1, 2, "0")
+        client.replica.waitFor(v, 10000) shouldBe true
+        val t = client.replica.begin()
+        t.get(k(1)) shouldBe Some(Bytes("0"))
+        put(s.store, 1, 2, "1")
+        t.put(k(2), Bytes("from-stale-read"))
+        intercept[WvletLangException](t.commit()).statusCode shouldBe StatusCode.COMMIT_CONFLICT
+      finally
+        client.close()
+    finally
+      s.close()
+  }
+
+  test("should keep up with concurrent writers through flushes and compactions") {
+    val s = setup(OltpConfig().withMemtableBytes(4000).withMergeWidth(2))
+    try
+      val client = s.connect(maxTailBytes = 8000)
+      try
+        val pool = Executors.newFixedThreadPool(8)
+        (0 until 8).foreach { c =>
+          pool.execute { () =>
+            // A replica looks for a newer checkpoint a second after its start at the earliest
+            val deadline = System.currentTimeMillis() + 30000
+            var i        = 0
+            while i < 100 ||
+              client.replica.checkpointVersion == 0 && System.currentTimeMillis() < deadline
+            do
+              put(s.store, c * 10 + i % 10, c * 10 + i % 10 + 1, s"${i}")
+              i += 1
+          }
+        }
+        pool.shutdown()
+        pool.awaitTermination(1, TimeUnit.MINUTES) shouldBe true
+        val v = s.store.currentVersion
+        (v >= 800L) shouldBe true
+        (client.replica.checkpointVersion > 0) shouldBe true
+        client.replica.waitFor(v, 60000) shouldBe true
+        client.replica.scan(KeyRange(Bytes.empty, None), v).toList shouldBe
+          s.store.scan(KeyRange(Bytes.empty, None), v).toList
+        client.lag shouldBe 0L
+      finally
+        client.close()
     finally
       s.close()
   }

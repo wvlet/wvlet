@@ -83,7 +83,7 @@ What a store keeps on the heap has a limit that doesn't depend on the database's
 | Roots of the runs | about 0.05% of the data |
 | Replay at open | one log segment (64 MB) and its records. It flushes as memtables fill |
 
-The table is for a store on `SegmentCommitLog`. The other logs also keep records on the heap: `ReplicatedCommitLog` those since the last truncation, which a pin of a stopped mirror holds back, and `ObjectCommitLog` those since its checkpoint. The sizes of keys, records, and memtables are estimates. The rows that the engine computed for an `append` or a `delete` wait on disk above 32 MB. Those of an `update` or a merge stay on the heap, up to the engine's memory limit. Not limited: the checkpoint that an object-store log hands over as one record, and a `Replica` in the same process, which holds a copy of the rows.
+The table is for a store on `SegmentCommitLog`. The other logs also keep records on the heap: `ReplicatedCommitLog` those since the last truncation, which a pin of a stopped mirror holds back, and `ObjectCommitLog` those since its checkpoint. The sizes of keys, records, and memtables are estimates. The rows that the engine computed for an `append` or a `delete` wait on disk above 32 MB. Those of an `update` or a merge stay on the heap, up to the engine's memory limit. Not limited: the checkpoint that an object-store log hands over as one record.
 
 ### Large transactions
 
