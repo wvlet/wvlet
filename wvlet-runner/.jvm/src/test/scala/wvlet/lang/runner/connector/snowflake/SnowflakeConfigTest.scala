@@ -84,4 +84,33 @@ class SnowflakeConfigTest extends UniTest:
     c.token shouldBe Some("t")
   }
 
+  test("set and clear each setting, and pass the warehouse and the role to the driver") {
+    val config = SnowflakeConfig(
+      account = "test-account",
+      database = "test-db",
+      schema = "test-schema"
+    )
+
+    val updated = config
+      .withWarehouse("test-warehouse")
+      .withRole("test-role")
+      .withUser("test-user")
+      .withPassword("test-password")
+
+    updated.warehouse shouldBe Some("test-warehouse")
+    updated.role shouldBe Some("test-role")
+    updated.user shouldBe Some("test-user")
+    updated.password shouldBe Some("test-password")
+
+    val p = props(updated)
+    p("warehouse") shouldBe "test-warehouse"
+    p("role") shouldBe "test-role"
+
+    val cleared = updated.noWarehouse().noRole().noUser().noPassword()
+    cleared.warehouse shouldBe None
+    cleared.role shouldBe None
+    cleared.user shouldBe None
+    cleared.password shouldBe None
+  }
+
 end SnowflakeConfigTest

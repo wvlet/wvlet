@@ -36,6 +36,11 @@ class SequentialFlowRunnerTest extends UniTest:
         `type` = "wvlet",
         properties = Map("lstore" -> folder.resolve("db").path)
       ),
+      ConnectorConfig(
+        name = "other",
+        `type` = "wvlet",
+        properties = Map("lstore" -> folder.resolve("other-db").path)
+      ),
       ConnectorConfig(name = "snow", `type` = "snowflake"),
       ConnectorConfig(name = "duck", `type` = "duckdb")
     )
@@ -201,7 +206,7 @@ class SequentialFlowRunnerTest extends UniTest:
         |  stage a in wvlet = from [[1]] as t(id)
         |}""".stripMargin,
       defaultConnector = "snow"
-    )(p => p.rejects("F", ""))
+    )(p => p.rejects("F", "Connector type 'snowflake' is not supported"))
   }
 
   test("should poll a sensor until its timeout") {
@@ -224,31 +229,32 @@ class SequentialFlowRunnerTest extends UniTest:
 
   test("should end a flow at its timeout") {
     withProject("""flow F with { timeout: 3s } = {
-        |  stage a = from [[1]] as t(id)
+        |  stage a = from [[1]] as t(id) | -> After
         |  stage b = from a | wait(1m)
-        |}""".stripMargin) { p =>
+        |}
+        |flow After = { stage c = from [[1]] as t(id) }""".stripMargin) { p =>
       val r = p.run("F")
       r.stageResults.map(_.state) shouldBe List(StageState.Success, StageState.Failed)
       r.getAllErrors.head.getMessage shouldContain "timed out after 3000ms"
+      p.store.list().map(_.flowName) shouldBe List("F")
     }
   }
 
   test("should stop before the next stage when a cancel is requested") {
     var project: Project = null
-    val flow             =
-      """flow F = {
-        |  stage a = from [[1]] as t(id) | activate('probe')
-        |  stage b = from a
-        |} -> After
-        |flow After = { stage c = from [[1]] as t(id) }""".stripMargin
     withProject(
-      flow.replace("} -> After", "}"),
+      """flow F = {
+        |  stage a = from [[1]] as t(id) | activate('probe') | -> After
+        |  stage b = from a
+        |}
+        |flow After = { stage c = from [[1]] as t(id) }""".stripMargin,
       onDelivery = _ => project.store.list().foreach(r => project.store.requestCancel(r.runId))
     ) { p =>
       project = p
       val r = p.run("F")
       r.stageResults.map(_.state) shouldBe List(StageState.Success, StageState.Cancelled)
       p.record(r).state shouldBe FlowRunRecord.STATE_CANCELLED
+      p.store.list().map(_.flowName) shouldBe List("F")
       p.store.cancelRequested(r.runId) shouldBe false
     }
   }
@@ -263,15 +269,16 @@ class SequentialFlowRunnerTest extends UniTest:
         |  stage a in wvlet = from [[1]] as t(id)${end}
         |  stage b in wvlet = from a
         |}""".stripMargin
-    // A run that succeeds drops them, and tells both hooks
-    withProject(flow("")) { p =>
+    // A run that succeeds drops those outside the default engine, and tells both hooks
+    withProject(flow(""), defaultConnector = "other") { p =>
       val r = p.run("F")
       p.hasTable(r, "a") shouldBe false
       p.delivered.size shouldBe 2
     }
     withProject(
       flow(" | activate('probe')"),
-      onDelivery = _ => project.store.list().foreach(r => project.store.requestCancel(r.runId))
+      onDelivery = _ => project.store.list().foreach(r => project.store.requestCancel(r.runId)),
+      defaultConnector = "other"
     ) { p =>
       project = p
       val r = p.run("F")

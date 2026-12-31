@@ -12,18 +12,20 @@ Pushing a tag `vX.Y.Z` publishes all artifacts, including the npm packages and t
 
 - When a job fails, use "Re-run failed jobs". Don't dispatch the workflow again on the tag: that builds the archives again, and the Homebrew formula has the checksums of the first ones.
 - sbt takes the version from the tag only in a checkout without changes. Link before anything edits a tracked file, such as `pnpm version`; `npm-publish.yml` checks the version in the bundle of `@wvlet/cli`.
+- Each step that takes a token of our GitHub app asks for the permissions that it uses. The app has `contents: write` and `pull-requests: write`, and a step that needs more must ask for it, too.
+- `npm-publish.yml` pins the npm that publishes, since that job can publish. Raise it on purpose.
 
 For the extension:
 
 - `vscode-wvlet/scripts/release-version.mjs` sets `package.json`'s version from the tag before packaging, in the CI checkout only. The committed version is not bumped per release and only names local builds.
-- A suffixed tag (e.g. `v2026.4.0-rc1`) publishes the extension as a Marketplace pre-release; plain tags publish stable. The Marketplace takes only `X.Y.Z`, so the pre-release takes the base number, and a later stable tag of the same number is skipped as already published; cut the stable release as the next patch.
+- No workflow starts for a tag with a suffix, such as `v2026.4.0-rc1`: npm, Homebrew, Maven, and PyPI have no channel for release candidates. Only the extension has pre-releases, from a dispatch of its workflow with a suffixed `version`. The Marketplace takes only `X.Y.Z`, so the pre-release takes the base number, and a later stable tag of the same number is skipped as already published; cut the stable release as the next patch.
 - Versions already on the Marketplace are skipped, so re-running a tag pipeline is safe.
 - The published vsix is the packaged and smoke-tested one (`vsce publish --packagePath`), not a rebuild.
 - Publishing uses Marketplace trusted publishing (`vsce publish --oidc`); no token is stored. The `wvlet` publisher's trusted publishing policy names repository `wvlet/wvlet`, workflow `vscode-extension.yml`, and environment `vscode-marketplace`, which only `v*` tags and `main` can deploy to. Only the separate `publish` job requests `id-token: write`; `test.yml` grants it to its `vscode` call because a called workflow can't request more than its caller grants. If the exchange fails, fix the policy on the Marketplace and re-run the failed job.
 - CHANGELOG entries go under `## [Unreleased]`. The release build renames that heading to the version and date in the packaged copy, and drops it when empty. The next PR that edits `vscode-wvlet/CHANGELOG.md` moves the released entries under that dated heading; otherwise the next release relabels them.
 - The vsix holds two Scala.js bundles: the language server's compiler (`sdkJs/fastLinkJS`) and the query runner's engine (`vscodeRunner/fullLinkJS`). They are separate so that the language server doesn't load the engine.
 - Every build smoke-tests the packaged vsix before it can be published: the language server over LSP stdio (`vscode-wvlet/scripts/lsp-smoke.mjs`), and the query runner by running queries (`vscode-wvlet/scripts/runner-smoke.mjs`). Never bypass these gates.
-- Out-of-band extension releases run the "VS Code" workflow dispatch with a `version` (same form as a tag, e.g. `2026.12.1` or `2026.12.1-rc1`) and `publish=true`; `publish=true` without a `version` fails. A dispatch with a `version` and without `publish` is a dry run: it packages, smoke-tests, and prints the release plan.
+- Out-of-band extension releases run the "VS Code" workflow dispatch with a `version` (e.g. `2026.12.1`, or `2026.12.1-rc1` for a pre-release) and `publish=true`; `publish=true` without a `version` fails. A dispatch with a `version` and without `publish` is a dry run: it packages, smoke-tests, and prints the release plan.
 - The website's structured data (JSON-LD, llms.txt) reads the release version from the latest stable `v*` tag at build time (`website/docusaurus.config.ts`), so it updates on the next site deploy from main after a release.
 
 The Python wheels are built from the tag's libwvlet packages; see [Python wheels](#python-wheels).

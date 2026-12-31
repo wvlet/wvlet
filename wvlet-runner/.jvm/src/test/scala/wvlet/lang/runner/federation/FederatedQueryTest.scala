@@ -532,6 +532,12 @@ class FederatedQueryTest extends UniTest:
       site -> p.dropWhile(_ != '\n').trim
     }
 
+  /** The parts of a statement that has some */
+  private def allParts(q: String): List[(String, String)] =
+    val ps = parts(q)
+    ps.isEmpty shouldBe false
+    ps
+
   private def partOn(q: String, site: String): String = parts(q)
     .find(_._1 == site)
     .map(_._2)
@@ -574,7 +580,7 @@ class FederatedQueryTest extends UniTest:
         |join west.customers as c on o.c_id = c.c_id
         |where o.o_id + 9 = c.c_id
         |select o.o_id, c.name""".stripMargin
-    parts(q).foreach((_, sql) => sql shouldNotContain "where")
+    allParts(q).foreach((_, sql) => sql shouldNotContain "where")
     val tsv = run(q).toTSV
     tsv shouldContain "1\talice"
     tsv shouldNotContain "bob"
@@ -587,7 +593,7 @@ class FederatedQueryTest extends UniTest:
         |join east.rates as r on r.o_id = o.o_id
         |where r.rate > 0.1
         |select o.o_id, r.rate""".stripMargin
-    parts(q).foreach((_, sql) => sql shouldNotContain "rate >")
+    allParts(q).foreach((_, sql) => sql shouldNotContain "rate >")
     run(q).toTSV shouldContain "1\t0.5"
   }
 
@@ -668,7 +674,7 @@ class FederatedQueryTest extends UniTest:
         |select o.o_id, c.name""".stripMargin
     val expected = run(q).toTSV
     withOptions(FederationOptions().withDisabled(FederationOption.FilterPushdown)) {
-      parts(q).foreach((_, sql) => sql shouldNotContain "where")
+      allParts(q).foreach((_, sql) => sql shouldNotContain "where")
       run(q).toTSV shouldBe expected
     }
     withOptions(FederationOptions().withDisabled(FederationOption.ColumnPruning)) {

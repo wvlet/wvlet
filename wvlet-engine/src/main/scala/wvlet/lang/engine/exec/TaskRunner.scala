@@ -65,6 +65,32 @@ object TaskRunner extends TaskRunnerCompatImpl:
     /** Cancel the task if it hasn't started */
     def cancel(): Unit
 
+  /**
+    * The results of submitted tasks, in order, each dropped here once it is taken. An operator that
+    * hands them out one by one calls [[stop]] when it closes, since a reader may stop early
+    */
+  final class Results[A](tasks: Iterable[Handle[A]]) extends Iterator[A]:
+    private val left = scala.collection.mutable.Queue.from(tasks)
+
+    def hasNext: Boolean = left.nonEmpty
+    def next(): A        = left.dequeue().get()
+
+    /** Drop the tasks that haven't started and wait for the others, whatever their outcome */
+    def stop(): Unit =
+      left.foreach(_.cancel())
+      left.foreach { h =>
+        try
+          h.get()
+        catch
+          case _: Throwable =>
+      }
+      left.clear()
+
+  end Results
+
+  object Results:
+    def empty[A]: Results[A] = Results(Nil)
+
   /** Runs each task when it is submitted, on the calling thread */
   object Sequential extends TaskRunner:
     def parallelism: Int = 1

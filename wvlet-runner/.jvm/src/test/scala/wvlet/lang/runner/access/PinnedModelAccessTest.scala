@@ -91,11 +91,8 @@ class PinnedModelAccessTest extends SeveralConnectors:
         // Never a row of another catalog
         val others = seen.getOrElse(Nil).flatMap(_.split(",")).filter(_ != catalog)
         (active, c.query, catalog, others) shouldBe (active, c.query, catalog, Nil)
-        // The owner of all that the query reads gets the rows. The check takes the name of a `with`
-        // query for a table, and refuses some who may read what it reads
-        if !c.query.contains("with ") &&
-          c.expected.exists(rs => rs.nonEmpty && rs.forall(_.split(",").forall(_ == catalog)))
-        then
+        // The owner of all that the query reads gets the rows
+        if c.expected.exists(rs => rs.nonEmpty && rs.forall(_.split(",").forall(_ == catalog))) then
           (active, c.query, seen.left.map(_.getMessage)) shouldBe
             (active, c.query, Right(c.expected.get))
   }

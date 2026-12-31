@@ -8,6 +8,7 @@ on:
   push:
     tags:
       - v*
+      - '!v*-*'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -286,6 +287,8 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: |
             homebrew-wvlet
+          permission-contents: write
+          permission-pull-requests: write
       - name: Get GitHub App User ID
         id: get-user-id
         run: echo "user-id=$(gh api "/users/${{ steps.app-token.outputs.app-slug }}[bot]" --jq .id)" >> "$GITHUB_OUTPUT"

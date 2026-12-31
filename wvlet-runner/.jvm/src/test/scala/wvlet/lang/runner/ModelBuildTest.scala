@@ -245,7 +245,7 @@ class ModelBuildTest extends UniTest:
     )
     val result = build(dir)
     result.hasError shouldBe true
-    result.stageResult("mb_after_broken").map(_.state) shouldNotBe Some(StageState.Success)
+    result.stageResult("mb_after_broken").map(_.state) shouldBe Some(StageState.Skipped)
   }
 
   test("reject unknown config keys") {
@@ -286,13 +286,12 @@ class ModelBuildTest extends UniTest:
   }
 
   test("reject unknown materializations") {
-    val dir = project(
-      "m.wv" -> "model m with { materialized: 'snapshot' } = { from [[1]] as t(x) }"
-    )
-    val e = intercept[WvletLangException] {
+    val dir = project("m.wv" -> "model m with { materialized: 'tabel' } = { from [[1]] as t(x) }")
+    val e   = intercept[WvletLangException] {
       ModelBuildLauncher.plan(dir, workEnv, Nil, DBType.DuckDB)
     }
     e.statusCode shouldBe StatusCode.INVALID_MODEL_CONFIG
+    e.getMessage shouldContain "unknown materialization 'tabel'"
   }
 
   test("reject materialized models with parameters") {

@@ -680,7 +680,7 @@ object Parallelizer:
   /**
     * The input of a sort: with a small limit (`top_rows_before_sort`), only the rows that can be
     * among the first ones, of each part when the input is a pipeline. `nearest` returns few rows
-    * itself. Volatile keys such as `random()` must be computed once per row, by the sort
+    * itself
     */
   private def topRows(s: SortOp)(using o: AboveBreakers): Operator =
     s.child match
@@ -688,9 +688,7 @@ object Parallelizer:
         s.child
       case child =>
         s.limit match
-          case Some(k)
-              if o.topRowsBeforeSort && k > 0 && k <= TopRowsOp.MaxLimit &&
-                !s.keys.exists(key => RowFn.callsVolatile(key.expr)) =>
+          case Some(k) if o.topRowsBeforeSort && k > 0 && k <= TopRowsOp.MaxLimit =>
             TopRowsOp(child, s.keys, k.toInt)
           case _ =>
             child

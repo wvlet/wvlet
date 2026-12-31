@@ -20,6 +20,9 @@ import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 import java.nio.file.Paths
+import java.nio.file.attribute.FileTime
+import java.time.Instant
+import java.time.temporal.ChronoUnit
 import scala.jdk.CollectionConverters.*
 
 /** `call set_retention(...)`, `call expire()`, and reads of expired versions */
@@ -74,6 +77,17 @@ class LogExpireCallTest extends UniTest:
       call(e, "call prod.remove_orphans()") shouldBe
         """{"orphan_files":0,"orphan_bytes":0,"staging":0,"branches":0}"""
       call(e, "call prod.expire()") shouldContain "\"orphan_files\":0"
+      dataFiles(root) shouldBe 6
+      // Past the grace period of 3 days
+      def writeOld(): Unit =
+        val old = Files.write(Paths.get(root, "data", "old.parquet"), Array[Byte](1))
+        Files.setLastModifiedTime(old, FileTime.from(Instant.now().minus(4, ChronoUnit.DAYS)))
+      writeOld()
+      call(e, "call prod.remove_orphans()") shouldBe
+        """{"orphan_files":1,"orphan_bytes":1,"staging":0,"branches":0}"""
+      dataFiles(root) shouldBe 6
+      writeOld()
+      call(e, "call prod.expire()") shouldContain "\"orphan_files\":1"
       dataFiles(root) shouldBe 6
       e.query("from prod.daily").rows shouldBe Seq(Seq(5L))
     }

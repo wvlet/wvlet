@@ -116,6 +116,60 @@ class LocalClusterTest extends UniTest:
       cluster.close()
   }
 
+  test("should draw a volatile key once per row on the cluster") {
+    val e       = engine(OptimizerOptions().withDisabled(Optimization.DistributedModeSelection))
+    val cluster = LocalCluster(
+      e,
+      ClusterOptions().withWorkers(2).withTasks(3).withBuckets(8).withChunkRows(500)
+    )
+    try
+      val dist = e.withAccelerator(ClusterAccelerator(cluster))
+      // One row per group, and the first row of each partition
+      Seq(
+        "select (random() * 4)::int as g, median(l_quantity) as v from lineitem group by 1",
+        "select (random() * 4)::int as g, sum(l_quantity) as v from lineitem group by 1",
+        """select r from (
+          |  select row_number() over (partition by (random() * 4)::int order by l_orderkey) as r
+          |  from lineitem) s
+          |where r = 1""".stripMargin
+      ).foreach { sql =>
+        withSql(sql) { q =>
+          dist.execute(GenSQL.expand(q, summon[Context])).toExternalRows().size shouldBe 5
+        }
+      }
+      // Each task cuts its rows to the first ones by the key that the coordinator sorts by
+      withSql("select l_orderkey from lineitem order by random() limit 10") { q =>
+        val plan  = dist.physicalPlan(GenSQL.expand(q, summon[Context])).explain()
+        val sorts = plan.linesIterator.filter(_.contains("Sort(")).toSeq
+        sorts.nonEmpty shouldBe true
+        sorts.filter(_.contains("random()")) shouldBe Nil
+      }
+    finally
+      cluster.close()
+  }
+
+  test("should run a query over TIME and BINARY values on the cluster") {
+    val e       = engine(OptimizerOptions().withDisabled(Optimization.DistributedModeSelection))
+    val cluster = LocalCluster(e, ClusterOptions().withWorkers(2).withTasks(2))
+    try
+      val dist = e.withAccelerator(ClusterAccelerator(cluster))
+      Seq(
+        "select l_shipmode::blob as b, max('10:20:30'::time) as t, count(*) as c from lineitem group by 1",
+        """select l_orderkey, array_agg(l_shipmode::blob order by l_linenumber) as bs
+          |from lineitem where l_orderkey < 40 group by l_orderkey""".stripMargin
+      ).foreach { sql =>
+        withSql(sql) { q =>
+          val x                                   = GenSQL.expand(q, summon[Context])
+          def rowsOf(e: WvletEngine): Seq[String] =
+            e.execute(x).toExternalRows().map(_.mkString("|")).sorted
+          dist.physicalPlan(x).explain() shouldContain "Distributed"
+          rowsOf(dist) shouldBe rowsOf(e)
+        }
+      }
+    finally
+      cluster.close()
+  }
+
   test("should reject a grouped scalar subquery on the cluster, as the local engine does") {
     val e       = engine()
     val cluster = LocalCluster(e, ClusterOptions().withWorkers(2))

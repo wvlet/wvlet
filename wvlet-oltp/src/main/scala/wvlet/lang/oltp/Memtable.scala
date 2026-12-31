@@ -64,11 +64,15 @@ object VersionedSource:
           in.next()
         e
 
+/** What waits for its flush: a memtable, or the files of a large transaction */
+trait Frozen extends VersionedSource:
+  def maxVersion: Long
+
 /**
   * The mutable top of the LSM: a sorted map of (key, version). One writer (the sequencer) adds
   * entries in version order while readers read at their versions.
   */
-final class Memtable extends VersionedSource:
+final class Memtable extends Frozen:
   private val map   = ConcurrentSkipListMap[VersionedKey, Option[Bytes]](VersionedKey.ordering)
   private val bytes = AtomicLong(0)
   @volatile
@@ -83,7 +87,7 @@ final class Memtable extends VersionedSource:
   def sizeBytes: Long = bytes.get()
 
   /** The version of the last entry added, or 0 */
-  def maxVersion: Long = maxV
+  override def maxVersion: Long = maxV
 
   def isEmpty: Boolean = map.isEmpty
 

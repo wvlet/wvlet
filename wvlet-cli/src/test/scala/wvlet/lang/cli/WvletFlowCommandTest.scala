@@ -42,8 +42,16 @@ class WvletFlowCommandTest extends UniTest:
     )
     dir.toAbsolutePath.toString
 
+  // A failed run doesn't end the command with an error under sbt, so tests read its record
+  private def lastRunOf(flow: String): FlowRunRecord =
+    FlowRunRegistry.forWorkEnv(WorkEnv(flowDir)).list().find(_.flowName == flow).get
+
+  private def statesOf(r: FlowRunRecord): Map[String, String] =
+    r.stages.map(s => s.name -> s.state).toMap
+
   test("list flows in the working folder") {
-    WvletMain.main(s"flow list -w ${flowDir}")
+    val out = captureStdout(WvletMain.main(s"flow list -w ${flowDir}"))
+    Seq("SamplePipeline", "FallbackPipeline", "ParamPipeline").foreach(out shouldContain _)
   }
 
   test("list a schedule as it is written") {
@@ -60,20 +68,28 @@ class WvletFlowCommandTest extends UniTest:
   }
 
   test("show a flow plan") {
-    WvletMain.main(s"flow show SamplePipeline -w ${flowDir}")
+    val out = captureStdout(WvletMain.main(s"flow show SamplePipeline -w ${flowDir}"))
+    out shouldContain "src"
+    out shouldContain "filtered"
   }
 
   test("run a flow from the CLI") {
     WvletMain.main(s"flow run SamplePipeline -w ${flowDir}")
+    lastRunOf("SamplePipeline").state shouldBe "success"
   }
 
   test("run a flow with failing and fallback stages") {
-    // In sbt, failing flows do not System.exit; this verifies fallback execution completes
     WvletMain.main(s"flow run FallbackPipeline -w ${flowDir}")
+    val r = lastRunOf("FallbackPipeline")
+    r.state shouldBe "failed"
+    statesOf(r) shouldBe Map("primary" -> "failed", "fallback" -> "success")
   }
 
   test("run a parameterized flow with a flow-call argument") {
     WvletMain.main(Array("flow", "run", "ParamPipeline(target_name = 'a')", "-w", flowDir))
+    val r = lastRunOf("ParamPipeline")
+    r.state shouldBe "success"
+    r.stages.find(_.name == "filtered").flatMap(_.rows) shouldBe Some(2L)
   }
 
   test("report an error when a required flow parameter is not bound") {
@@ -228,7 +244,47 @@ class WvletFlowCommandTest extends UniTest:
     runs.size shouldBe 3
     runs.forall(_.state == "success") shouldBe true
     // Each window materialized exactly its own date partition
+    val zone = java.time.ZoneId.systemDefault()
+    runs.flatMap(_.runTimeMillis).sorted shouldBe
+      List(1, 2, 3).map(d =>
+        java.time.LocalDate.of(2026, 7, d).atStartOfDay(zone).toInstant.toEpochMilli
+      )
+    runs.flatMap(_.stages.find(_.name == "window")).map(_.rows) shouldBe List.fill(3)(Some(1L))
     runs.forall(_.stages.forall(_.state == "success")) shouldBe true
+  }
+
+  test("stop a backfill at a cancelled window") {
+    val dir = Files.createTempDirectory("wvlet-flow-backfill-cancel")
+    Files.writeString(
+      dir.resolve("waiting.wv"),
+      """flow WaitingPipeline with { schedule: cron('0 0 * * *') } = {
+        |  stage gate with { poll_interval: 20ms } = from [[1]] as t(id) | wait until _.id > 5
+        |}
+        |""".stripMargin
+    )
+    val registry  = FlowRunRegistry.forWorkEnv(WorkEnv(dir.toString))
+    val canceller = Thread { () =>
+      val deadline = System.nanoTime() + 60_000_000_000L
+      while registry.list().isEmpty && System.nanoTime() < deadline do
+        Thread.sleep(20)
+      registry.list().foreach(r => registry.requestCancel(r.runId))
+    }
+    canceller.start()
+    WvletMain.main(
+      Array(
+        "flow",
+        "backfill",
+        "WaitingPipeline",
+        "--from",
+        "2026-07-01",
+        "--to",
+        "2026-07-03",
+        "-w",
+        dir.toString
+      )
+    )
+    canceller.join()
+    registry.list().map(_.state) shouldBe List("cancelled")
   }
 
   test("exclude fire times before an intra-minute --from boundary") {
@@ -450,9 +506,12 @@ class WvletFlowCommandTest extends UniTest:
 
   test("report the terminal state when cancelling a finished run") {
     WvletMain.main(s"flow run SamplePipeline -w ${flowDir}")
-    val runs = FlowRunRegistry.forWorkEnv(WorkEnv(flowDir)).list()
+    val run = lastRunOf("SamplePipeline")
     // Cancelling an already-finished run reports its state without failing
-    WvletMain.main(s"flow session cancel ${runs.head.runId} -w ${flowDir}")
+    captureStdout {
+      WvletMain.main(s"flow session cancel ${run.runId} -w ${flowDir}")
+    } shouldContain s"Run ${run.runId} is already success"
+    lastRunOf("SamplePipeline") shouldBe run
   }
 
   test("resume a failed flow run from the CLI") {
@@ -490,7 +549,10 @@ class WvletFlowCommandTest extends UniTest:
         .find(r => r.flowName == "SamplePipeline" && r.state == "success")
         .get
     // Resuming a successful run is a no-op message, not an error
-    WvletMain.main(s"flow session resume ${succeeded.runId} -w ${flowDir}")
+    captureStdout {
+      WvletMain.main(s"flow session resume ${succeeded.runId} -w ${flowDir}")
+    } shouldContain "already succeeded; nothing to resume"
+    lastRunOf("SamplePipeline") shouldBe succeeded
   }
 
   test("clean terminal flow run records") {

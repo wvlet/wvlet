@@ -128,6 +128,20 @@ class EngineRuntimeJoinFiltersTest extends UniTest:
     run(off, q)._1 shouldBe rows
   }
 
+  test("leave the build sides unfiltered in a cluster's tasks, which deal a scan's row groups") {
+    val q =
+      """select u.k, u.n from (
+        |  select l_suppkey k, l_linenumber n from lineitem
+        |  union all
+        |  select s_suppkey k, ps_partkey n from supplier
+        |  left join partsupp on s_suppkey = ps_suppkey
+        |) u join part on u.k = p_partkey
+        |where p_name like 'forest%'""".stripMargin
+    val task = withQuery(q)(r => engine.fragmentOperator(engine.runtimePlan(r)).explain(0))
+    task shouldContain "join_filter=l_suppkey"
+    task shouldNotContain "join_filter=s_suppkey"
+  }
+
   test("leave the NULL-padded input of an outer join below the probe side unfiltered") {
     // partsupp supplies the LEFT join's padded rows: dropping its rows would pad suppliers that
     // matched them instead of dropping those output rows

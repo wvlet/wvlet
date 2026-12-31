@@ -188,7 +188,7 @@ class BuildSourceTypesTest extends UniTest with IncrementalBuildSupport:
   test("read the new columns of a relation that the same build writes") {
     def models(columns: String) =
       s"""model src with { materialized: 'table', schema: 'marts' } = {
-         |  from [[1, 'a']] as t(id, name)
+         |  from [[1, 'zz']] as t(id, name)
          |  select ${columns}
          |}
          |
@@ -202,7 +202,7 @@ class BuildSourceTypesTest extends UniTest with IncrementalBuildSupport:
     // The last build's table has no column `name`
     IO.writeString(IO.path(dir, "models.wv"), models("id, name"))
     build(dir)
-    runOn(dir, "from d.reader select name") shouldContain "a"
+    runOn(dir, "from d.reader select name") shouldContain "zz"
   }
 
   test("not create storage for a dry run") {

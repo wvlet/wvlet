@@ -123,7 +123,9 @@ private[distributed] object FragmentTags:
     PType.TimestampTz,
     PType.IntervalT,
     PType.Null,
-    PType.AnyT
+    PType.AnyT,
+    PType.TimeT,
+    PType.BinaryT
   )
 
 end FragmentTags

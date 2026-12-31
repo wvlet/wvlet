@@ -45,6 +45,7 @@ import wvlet.lang.model.plan.TopLevelFunctionDef
 import wvlet.lang.model.plan.TypeAlias
 import wvlet.lang.model.plan.TypeDef
 import wvlet.lang.model.plan.ValDef
+import wvlet.lang.runner.CloseAll
 import wvlet.lang.runner.PlanExecutor
 import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryResult
@@ -811,8 +812,7 @@ class WvletEmbed private (config: WvletEmbedConfig, history: Option[QueryHistory
   private def closeEngine(): Unit = synchronized {
     if !closed then
       closed = true
-      openCursors.synchronized(openCursors.toList).foreach(_.close())
-      backend.close()
+      CloseAll((openCursors.synchronized(openCursors.toList) :+ backend)*)
   }
 
   /** The number of statements that ran a cached plan */

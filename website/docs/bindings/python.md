@@ -406,7 +406,7 @@ Compile a Wvlet query to SQL.
 
 **Parameters:**
 - `query` (str): The Wvlet query to compile
-- `target` (str, optional): Target SQL dialect ("duckdb", "trino", etc.)
+- `target` (str, optional): Target SQL dialect ("duckdb", "trino", etc.). An unknown name raises `CompilationError`
 
 **Returns:**
 - str: The compiled SQL query

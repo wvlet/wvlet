@@ -55,7 +55,8 @@ class LogWarehouseTest extends WarehouseCases("lstore"):
     // The catalog, then save to, append to, and delete
     wh.catalog.head shouldBe 3
     val id = wh.catalog.latest.tableId("v").get
-    dataFiles(w, "v").foreach(_ shouldContain s"/data/")
+    // The first file was in the folder of its transaction, until the delete wrote it again
+    dataFiles(w, "v").foreach(_ shouldContain s"/data/${id}/")
     dataFiles(w, "v").size shouldBe 2
     // Every version is still readable
     wh.catalog.at(1).files(id).size shouldBe 1

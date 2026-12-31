@@ -197,10 +197,34 @@ abstract class FederationConformanceSuite(
       onConnector(active)(body(active))
   }
 
+  // The queries whose ORDER BY leaves no ties
+  private val tpchTotalOrders = Set(
+    "q1",
+    "q2",
+    "q4",
+    "q5",
+    "q7",
+    "q8",
+    "q9",
+    "q12",
+    "q13",
+    "q15",
+    "q16",
+    "q20",
+    "q21",
+    "q22"
+  )
+
   test("should run each TPC-H query split across connectors as on one DuckDB") {
     eachActive { active =>
       val counts = tpchQueries.map { (name, original) =>
-        name -> assertSameRows(s"${name} (${active} active)", qualified(original), original)
+        name ->
+          assertSameRows(
+            s"${name} (${active} active)",
+            qualified(original),
+            original,
+            ordered = tpchTotalOrders.contains(name)
+          )
       }
       // TPC-H tiny returns rows for every query; a suite comparing empty results would pass silently
       counts.count(_._2 > 0) shouldBe counts.size
@@ -550,7 +574,9 @@ abstract class FederationConformanceSuite(
         |select total = o.o_totalprice.sum""".stripMargin
         )
     queries.foreach { q =>
-      partsOf(q).foreach((_, sql) => sql shouldNotContain "group by")
+      val parts = partsOf(q)
+      parts.isEmpty shouldBe false
+      parts.foreach((_, sql) => sql shouldNotContain "group by")
       assertSameRows(q, q, q.replace("facts.", "").replace("dims.", ""))
     }
   }

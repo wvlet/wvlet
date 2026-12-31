@@ -37,7 +37,7 @@ import scala.collection.mutable
   */
 case class LsmState(
     active: Memtable,
-    frozen: Vector[Memtable],
+    frozen: Vector[Frozen],
     runs: Vector[Run],
     flushedVersion: Long
 ):
@@ -114,12 +114,93 @@ class LsmStore private (
   /** The version up to which the runs survive a restart, so that the log may drop its records */
   def savedVersion: Long = saved
 
-  /** Applies committed records, in version order, to the active memtable */
-  def apply(records: Iterable[TxnRecord]): Unit =
-    val m = current.active
+  /**
+    * Applies committed records, in version order, to the active memtable. The files of a large one
+    * are frozen as they are, over the memtable before them. `filesOf` gives the files of a version;
+    * without it they are opened by their names
+    */
+  def apply(records: Iterable[TxnRecord], filesOf: Long => Option[FileRun] = _ => None): Unit =
     records.foreach { r =>
-      r.writes.foreach(w => m.put(w.key, r.version, w.value))
+      if r.isLarge then
+        val run = filesOf(r.version).getOrElse(openTxnRun(r))
+        // The store's own hold, until retire() or close()
+        run.retain()
+        update { s =>
+          val frozen =
+            if s.active.isEmpty then
+              s.frozen
+            else
+              s.active +: s.frozen
+          s.copy(active = Memtable(), frozen = run +: frozen)
+        }
+      else
+        val m = current.active
+        r.writes.foreach(w => m.put(w.key, r.version, w.value))
     }
+
+  private def openTxnRun(r: TxnRecord): FileRun =
+    val d = dir.getOrElse(
+      throw StatusCode.CORRUPTED_LOG_RECORD.newException(s"Version ${r.version} needs a folder")
+    )
+    val files = r
+      .files
+      .map { f =>
+        val path = d / f.name
+        try
+          RunFile.open(path, cache, fs)
+        catch
+          case e: NoSuchFileException =>
+            throw corrupted(
+              path,
+              s"the log names this file at version ${r.version}, but it is missing",
+              e
+            )
+      }
+    val run = FileRun(files.toVector, r.version)
+    run.commitAt(r.version)
+    run
+
+  /** Whether transactions can write files into the folder */
+  private[oltp] def hasFolder: Boolean = dir.nonEmpty
+
+  /**
+    * Writes `entries` of a transaction, in key order, to files that no one lists yet. The caller
+    * holds the run, and retires it if the transaction doesn't commit. Files that aren't synced must
+    * not be committed
+    */
+  private[oltp] def writeTxnRun(entries: Iterator[Versioned], sync: Boolean = true): FileRun =
+    val run = FileRun(
+      RunFile.write(
+        entries,
+        0,
+        dir.get,
+        cache,
+        maxFileBytes,
+        fs,
+        suffix = RunFile.txnSuffix,
+        sync = sync
+      ),
+      0
+    )
+    run.retain()
+    run
+
+  /**
+    * Deletes the files of transactions that didn't commit before the last process ended. Called
+    * after the replay, which finds the files that the log names, and before new transactions
+    */
+  private[oltp] def deleteUnusedTxnFiles(): Unit = dir.foreach { d =>
+    val s    = current
+    val used = (s.frozen ++ s.runs)
+      .collect { case r: FileRun =>
+        r.files.map(_.path.fileName)
+      }
+      .flatten
+      .toSet
+    fs.list(d)
+      .filter(p => p.fileName.endsWith(RunFile.txnSuffix) && !used.contains(p.fileName))
+      .foreach(fs.deleteIfExists(_))
+  }
 
   private def acquire(): Held =
     var h = state.get()
@@ -167,7 +248,12 @@ class LsmStore private (
     .frozen
     .lastOption
     .map { m =>
-      val run = newRun(m.entries, m.maxVersion)
+      val run =
+        m match
+          case r: FileRun =>
+            r
+          case _ =>
+            newRun(m.entries, m.maxVersion)
       updateRuns() { s =>
         s.copy(frozen = s.frozen.dropRight(1), runs = run +: s.runs, flushedVersion = m.maxVersion)
       }
@@ -307,11 +393,7 @@ class LsmStore private (
         SortedRun.fromSorted(entries, maxVersion)
 
   private def saveManifest(s: LsmState): Unit = dir.foreach { d =>
-    writeManifest(
-      fs,
-      d,
-      Manifest(s.flushedVersion, s.runs.map(_.files.map(_.path.fileName)), requiresMarks)
-    )
+    writeManifest(fs, d, Manifest(s.flushedVersion, s.runs.map(namesOf), requiresMarks))
   }
 
   /**
@@ -335,7 +417,7 @@ class LsmStore private (
       val h = state.get()
       h.release()
       val old = manifestLock.synchronized(replaced)
-      (h.state.runs ++ old).foreach {
+      (h.state.frozen ++ h.state.runs ++ old).foreach {
         case r: FileRun =>
           r.release()
         case _ =>
@@ -368,11 +450,9 @@ object LsmStore:
 
   /** A state and the number of its users: the store while it is current, and reads */
   private class Held(val state: LsmState):
-    private val fileRuns = state
-      .runs
-      .collect { case r: FileRun =>
-        r
-      }
+    private val fileRuns = (state.frozen ++ state.runs).collect { case r: FileRun =>
+      r
+    }
 
     private val users = AtomicInteger(1)
     fileRuns.foreach(_.retain())
@@ -392,6 +472,20 @@ object LsmStore:
         fileRuns.foreach(_.release())
 
   end Held
+
+  // The names of a run's files. Those of a large transaction don't have its version inside
+  private def namesOf(r: Run): Vector[String] =
+    val version =
+      r match
+        case f: FileRun =>
+          f.txnVersion.fold("")(v => s"${versionMark}${v}")
+        case _ =>
+          ""
+    r.files.map(f => s"${f.path.fileName}${version}")
+
+  private val versionMark = '@'
+
+  private def fileNameOf(listed: String): String = listed.takeWhile(_ != versionMark)
 
   /** An LSM whose runs stay in memory */
   def inMemory(): LsmStore = LsmStore(
@@ -455,14 +549,18 @@ object LsmStore:
     var manifest       = readManifest(fs, dir)
     var fromCheckpoint = false
     shared.foreach { (_, c) =>
-      val isWhole = manifest.runs.flatten.forall(n => inFolder.contains(n) || onlyThere.contains(n))
+      val isWhole = manifest
+        .runs
+        .flatten
+        .map(fileNameOf)
+        .forall(n => inFolder.contains(n) || onlyThere.contains(n))
       if manifest.flushedVersion < c.version || !isWhole then
         // Before the files it doesn't list are deleted
         manifest = manifestOf(c, inFolder)
         writeManifest(fs, dir, manifest)
         fromCheckpoint = true
     }
-    val listed = manifest.runs.flatten.toSet
+    val listed = manifest.runs.flatten.map(fileNameOf).toSet
     fs.list(dir)
       .foreach { p =>
         val name  = p.fileName
@@ -492,19 +590,30 @@ object LsmStore:
       val runs = manifest
         .runs
         .map { names =>
-          val files = names.map { n =>
-            val f =
-              openListed(dir / n) {
-                onlyThere.get(n) match
-                  case Some(run) =>
-                    RunFile.openShared(dir / n, run, cache, fs)
-                  case None =>
-                    RunFile.open(dir / n, cache, fs)
-              }
-            opened += f
-            f
-          }
+          val files = names
+            .map(fileNameOf)
+            .map { n =>
+              val f =
+                openListed(dir / n) {
+                  onlyThere.get(n) match
+                    case Some(run) =>
+                      RunFile.openShared(dir / n, run, cache, fs)
+                    case None =>
+                      RunFile.open(dir / n, cache, fs)
+                }
+              opened += f
+              f
+            }
           val run = FileRun(files, files.map(_.maxVersion).maxOption.getOrElse(0L))
+          names
+            .headOption
+            .map(_.drop(fileNameOf(names.head).length + 1))
+            .filter(_.nonEmpty)
+            .foreach { v =>
+              run.commitAt(
+                v.toLongOption.getOrElse(throw corrupted(dir / manifestName, s"bad version: ${v}"))
+              )
+            }
           run.retain()
           run
         }

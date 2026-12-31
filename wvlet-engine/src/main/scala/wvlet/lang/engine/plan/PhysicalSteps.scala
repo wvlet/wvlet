@@ -40,20 +40,22 @@ trait PhysicalSteps:
     * the accelerator: what a worker runs for one task
     */
   private[engine] def fragment(p: RuntimePlan): Operator =
-    MemoryContext.withCurrent(memory)(optimizePhysical(lowered(p, inSet = false, offload = false)))
+    MemoryContext.withCurrent(memory)(optimizePhysical(lowered(p, inSet = false, inTask = true)))
 
-  private def lowered(p: RuntimePlan, inSet: Boolean, offload: Boolean = true): Operator = Lowering(
+  // The tasks of a fragment deal a scan's row groups by their positions after the filters. A build
+  // side's join filter is set before the scan opens in some tasks only, so they do without it
+  private def lowered(p: RuntimePlan, inSet: Boolean, inTask: Boolean = false): Operator = Lowering(
     p,
     joinFilters = enabled(Optimization.RuntimeJoinFilters),
     rowJoinFilters = enabled(Optimization.RowJoinFilters),
-    buildSideJoinFilters = enabled(Optimization.BuildSideJoinFilters),
+    buildSideJoinFilters = enabled(Optimization.BuildSideJoinFilters) && !inTask,
     remoteKeyFilters = enabled(Optimization.RemoteKeyFilters),
     remoteStringKeyFilters = enabled(Optimization.RemoteStringKeyFilters),
     keyedJoinFilters = enabled(Optimization.KeyedJoinFilters),
     presizeAggs = enabled(Optimization.PresizeAggregates),
     inSet = inSet,
     accelerator = accelerator.filter(a =>
-      offload && enabled(Optimization.GpuOffload) && !cpuRoot && a.offers(p)
+      !inTask && enabled(Optimization.GpuOffload) && !cpuRoot && a.offers(p)
     ),
     estimates = Option.when(QueryProfile.current != null)(options),
     footerCache = enabled(Optimization.ParquetFooterCache),

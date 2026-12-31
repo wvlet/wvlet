@@ -33,6 +33,11 @@ def test_compile():
         assert "select 1 as num" in sql.lower()
 
 
+def test_unknown_target():
+    with pytest.raises(CompilationError, match="Unknown target 'trnio'"):
+        WvletCompiler(target="trnio").compile("select 1")
+
+
 def test_target_of_a_call_wins():
     compiler = WvletCompiler(target="trino")
     query = "select [1, 2] as a"

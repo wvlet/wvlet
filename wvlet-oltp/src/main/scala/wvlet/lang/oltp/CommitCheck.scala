@@ -19,14 +19,15 @@ case class KeyRange(from: Bytes, until: Option[Bytes]):
 
 /**
   * What a transaction asks to commit: its isolation level, the version it read at, what it read
-  * (keys and ranges), and its writes
+  * (keys and ranges), and its writes, or the `files` that hold them
   */
 case class CommitRequest(
     iso: Isolation,
     readVersion: Long,
     pointReads: IndexedSeq[Bytes],
     rangeReads: IndexedSeq[KeyRange],
-    writes: IndexedSeq[Write]
+    writes: IndexedSeq[Write],
+    files: Option[FileRun] = None
 )
 
 /**
@@ -36,6 +37,12 @@ case class CommitRequest(
 trait CommitCheck:
   /** None to accept `req` at `version`, or the reason to reject it */
   def check(req: CommitRequest, version: Long): Option[String]
+
+  /**
+    * Lets go of the files of large transactions up to `version`. It may reject read versions before
+    * that from now on
+    */
+  def forgetFiles(version: Long): Unit = ()
 
 object CommitCheck:
   /** Accepts every request, so concurrent writers of a key get last-writer-wins */

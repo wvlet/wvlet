@@ -13,6 +13,8 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.arrow.Arrow
 import wvlet.uni.cloud.arrow.ArrowType
@@ -209,7 +211,9 @@ class ResultArrowTest extends UniTest:
         IndexedSeq(PType.Int64),
         Seq(Batch(Array[Vec](LongVec(PType.Int64, Array(1L, 2L), null)), 2))
       ).head._1
-    intercept[Exception](ResultArrow.decode(bytes.take(bytes.length - 8)))
+    for cut <- Seq(bytes.length - 8, bytes.length / 2) do
+      intercept[WvletLangException](ResultArrow.decode(bytes.take(cut))).statusCode shouldBe
+        StatusCode.CORRUPTED_RESULT_BATCH
   }
 
 end ResultArrowTest

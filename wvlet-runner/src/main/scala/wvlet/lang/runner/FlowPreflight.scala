@@ -54,6 +54,13 @@ private[runner] object FlowPreflight:
       FlowCheck.checkActivationTargets(f, targets)(using ctx.withCompilationUnit(definingUnit))
     }
 
+  /** The sink of a target that [[checkActivationTargets]] let through */
+  def sinkOf(target: String, sinks: List[ActivationSink]): ActivationSink = sinks
+    .find(_.name == target)
+    .getOrElse(
+      throw StatusCode.UNEXPECTED_STATE.newException(s"Activation target '${target}' has no sink")
+    )
+
   /**
     * Run tables live on the engine of the stage that produced them, so a stage can only read the
     * stages of its own engine

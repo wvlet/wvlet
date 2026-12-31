@@ -77,6 +77,7 @@ class ConnectorNamespaceTest extends UniTest:
   compiler.setDefaultCatalog(provider.getDBConnector(first).getCatalog("memory", "main"))
   compiler.setDefaultSchema("main")
 
+  provider.getDBConnector(first).execute("create table only_first as select 41 as id")
   // A table that only exists on the second connector's in-memory database
   provider.getDBConnector(second).execute("create table events as select 42 as id")
   // A second catalog attached to the second connector, for 4-part name resolution
@@ -95,6 +96,7 @@ class ConnectorNamespaceTest extends UniTest:
   test("should run a statement on another connector whole while the active one stays") {
     run("use first") shouldBe QueryResult.empty
     run("from second.events").toTSV shouldContain "42"
+    run("from only_first").toTSV shouldContain "41"
   }
 
   test("should run a connector-qualified query after switching with use <connector>") {
