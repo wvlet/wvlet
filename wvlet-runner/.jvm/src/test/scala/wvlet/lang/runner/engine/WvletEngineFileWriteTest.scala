@@ -76,6 +76,33 @@ class WvletEngineFileWriteTest extends UniTest:
       result.getError.foreach(e => throw e)
     }
 
+  for path <- Seq(
+      "a.b.c.d/x.parquet",
+      "x.a.b.c.parquet",
+      "./v1.2.3/x.parquet",
+      "sub/../x.parquet",
+      s"${workDir}/v1.2.3.4/x.parquet"
+    )
+  do
+    test(s"save and append to ${path.stripPrefix(workDir)}, whose dots separate no table names") {
+      Files.createDirectories(Path.of(workDir, "sub"))
+      for statement <- Seq("save", "append") do
+        run(s"from [[1]] as t(a) ${statement} to '${path}'").getError.foreach(e => throw e)
+      run(s"from '${path}' test _.rows should be [[1], [1]]").getError.foreach(e => throw e)
+    }
+
+  test("save to a new file with if not exists when its path has several dots") {
+    run("from [[1]] as t(a) save to 'n.a.b.c.parquet' if not exists").getError.foreach(e => throw e)
+    run("from 'n.a.b.c.parquet' test _.rows should be [[1]]").getError.foreach(e => throw e)
+  }
+
+  test("refuse a table name of four parts") {
+    for statement <- Seq("save", "append") do
+      val result = scala.util.Try(run(s"from [[1]] as t(a) ${statement} to a.b.c.d"))
+      result.fold(Some(_), _.getError).map(_.getMessage).getOrElse("") shouldContain
+        "A table name has at most a catalog, a schema, and a table: 'a.b.c.d'"
+  }
+
   for (target, options) <- Seq(
       "t"                  -> "",
       "'out/keys.parquet'" -> "",

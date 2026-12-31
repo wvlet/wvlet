@@ -673,6 +673,21 @@ class RemoteStagesTest extends UniTest:
       )
     )
 
+  test("should save a stage to a file whose path has several dots while access is controlled") {
+    val file = Files.createTempDirectory("remote-stages").resolve("v1.2.3.4/x.parquet")
+    val p    = RemoteStagesProject(
+      Map("f.wv" -> s"""flow F = {
+            |  stage a = from [[1]] as t(id) | save to '${file}'
+            |  stage b = from '${file}' depends on a
+            |}""".stripMargin),
+      newDatabase(),
+      accessControl = alicesPolicy()
+    )
+    val r = p.run("F", Launcher())
+    check(r)
+    p.rows(r, "b") shouldBe Seq(Seq(1))
+  }
+
   test("should list a user's tables here, as another process has only the grants of the stage") {
     val database = newDatabase()
     val admin    = RemoteStagesProject(
