@@ -236,7 +236,8 @@ class ScriptRunnerSessions(
 
   /** Closes the sessions that were idle for longer than the timeout */
   def evictIdleSessions(): Unit =
-    val cutoff = clock() - idleTimeout.toMillis
+    val cutoff  = clock() - idleTimeout.toMillis
+    val evicted = List.newBuilder[Entry]
     sessions
       .keySet()
       .asScala
@@ -244,18 +245,30 @@ class ScriptRunnerSessions(
         // The admin's default session stays: it is the compatibility path for id-less clients.
         // Users' default sessions are evicted like others, so they don't pile up
         if key != SessionKey.adminDefault then
-          // Checked inside computeIfPresent, which serializes with withRunner's lookup of the key
+          // Checked inside computeIfPresent, which serializes with withRunner's compute of the key
           sessions.computeIfPresent(
             key,
             (k, entry) =>
               if !holds.containsKey(k) && entry.lastUsedMillis < cutoff then
                 debug(s"Evicting idle script-runner session: ${k}")
-                entry.close()
+                evicted += entry
                 null
               else
                 entry
           )
       }
+    // After the lookup, whose lock others need: closing may wait for a statement of the engine
+    evicted
+      .result()
+      .foreach { entry =>
+        try
+          entry.close()
+        catch
+          case NonFatal(e) =>
+            warn(s"Closing an idle session failed: ${e.getMessage}", e)
+      }
+
+  end evictIdleSessions
 
 end ScriptRunnerSessions
 
