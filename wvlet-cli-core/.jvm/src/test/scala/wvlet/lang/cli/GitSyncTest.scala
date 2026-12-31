@@ -227,6 +227,28 @@ class GitSyncTest extends UniTest:
     db.sync(b).exported shouldBe Nil
   }
 
+  test("should sync a file replaced by a folder of its name, and the way back") {
+    val a = Repo("folder-a")
+    a.write("x", "a file\n")
+    a.write("y/z.md", "in a folder\n")
+    val c1 = a.commit("Start")
+    File(a.work, "x").delete()
+    a.write("x/n.md", "nested\n")
+    File(a.work, "y/z.md").delete()
+    File(a.work, "y").delete()
+    a.write("y", "now a file\n")
+    val c2 = a.commit("Swap files and folders")
+    val db = Db()
+    a.push(c1)
+    db.sync(a).imported.map(_.hex) shouldBe Seq(c1)
+    a.push(c2)
+    db.sync(a).imported.map(_.hex) shouldBe Seq(c2)
+    db.files() shouldBe Map("x/n.md" -> "nested\n", "y" -> "now a file\n")
+    val b = Repo("folder-b")
+    db.sync(b)
+    b.chain.reverse.map(b.tree) shouldBe Seq(a.tree(c1), a.tree(c2))
+  }
+
   test("should converge when both sides change, without duplicates or loops") {
     val a = Repo("two-way")
     a.write("a.md", "one\n")

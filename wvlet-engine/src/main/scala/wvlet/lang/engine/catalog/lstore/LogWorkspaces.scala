@@ -756,4 +756,13 @@ object LogWorkspaces:
             "settings of tools, and a backslash or a drive name leads to another folder"
         )
 
+  /**
+    * The operations of a commit that deletes `deletes` from workspace `w` and puts `puts`. The
+    * deletes come first, since an operation sees the ones before it: a file may take the name of a
+    * folder that the same commit deletes, and a folder that of a file
+    */
+  def fileOps(w: LogId, puts: Seq[(String, WorkspaceEntry)], deletes: Seq[String]): Seq[CatalogOp] =
+    Option.when(deletes.nonEmpty)(CatalogOp.DeleteFiles(w, deletes)).toSeq ++
+      Option.when(puts.nonEmpty)(CatalogOp.PutFiles(w, puts))
+
 end LogWorkspaces

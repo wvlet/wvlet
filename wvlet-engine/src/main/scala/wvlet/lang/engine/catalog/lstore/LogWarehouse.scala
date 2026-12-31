@@ -1794,9 +1794,7 @@ class LogWarehouse(
             .COMMIT_CONFLICT
             .newException(s"Workspace ${key} changed ${deletes.mkString(", ")} after ${base}")
         val ops =
-          Option.when(puts.nonEmpty)(PutFiles(w, entries.sortBy(_._1))).toSeq ++
-            Option.when(present.nonEmpty)(DeleteFiles(w, present)).toSeq ++
-            message.map(CommitMessage(_)).toSeq
+          LogWorkspaces.fileOps(w, entries.sortBy(_._1), present) ++ message.map(CommitMessage(_))
         val paths   = puts.map(_._1.path) ++ deletes
         val objects = reused.map((_, sha) => known(sha).objectPath).distinct.sorted
         tx.stage(
@@ -3608,9 +3606,7 @@ class LogWarehouse(
         puts.map(f => (f, wvlet.lang.engine.expr.Encoding.sha256(f.bytes)))
       )
       val gone = deletes.filter(p => view.entry(id, p).isDefined)
-      val ops  =
-        Option.when(entries.nonEmpty)(PutFiles(w, entries.sortBy(_._1))).toSeq ++
-          Option.when(gone.nonEmpty)(DeleteFiles(w, gone)).toSeq :+ CommitMessage(message)
+      val ops  = LogWorkspaces.fileOps(w, entries.sortBy(_._1), gone) :+ CommitMessage(message)
       tx.stage(
         ops,
         Seq(CatalogCondition.NoFileChangeSince(g, base)) ++
