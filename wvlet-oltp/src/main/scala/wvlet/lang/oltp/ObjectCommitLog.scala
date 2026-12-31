@@ -60,7 +60,7 @@ case class ObjectLogFormat(version: Int, id: String, content: String)
 /**
   * A [[CommitLog]] whose commit point is an object store (S3, GCS, or Azure), without log nodes:
   * each append is one conditional create of `log/<seq>`, by the committer of `wvlet-lstore`, which
-  * resolves a lost answer by reading the object back.
+  * resolves a lost answer by putting the same bytes again.
   *
   * Opening the log commits a claim. An append commits only while its writer's claim is the newest
   * one and its versions follow the last (`formal/WvletFormal/Oltp/ObjectLog.lean`), so a writer

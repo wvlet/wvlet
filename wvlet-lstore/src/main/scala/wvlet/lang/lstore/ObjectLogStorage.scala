@@ -54,8 +54,9 @@ object NewFilePut:
   *   - `list` lists the prefix once and sorts; `listInfo` takes sizes and times from that listing.
   *
   * A timeout, a lost connection, throttling, or a server error raises an `IOException`, after which
-  * the write may or may not have landed: the committer reads `log/<seq>` back to tell. Other
-  * refusals (access denied, a missing bucket) raise a [[WvletLangException]] that stops the caller.
+  * the write may or may not have landed: the committer puts the same bytes again, and reads
+  * `log/<seq>` back when the name is taken. Other refusals (access denied, a missing bucket) raise
+  * a [[WvletLangException]] that stops the caller.
   *
   * @param parallel
   *   runs `deleteAll`'s deletes, one request each

@@ -25,6 +25,7 @@ import wvlet.lang.lstore.LogTransaction
 import wvlet.lang.lstore.LogValue
 import wvlet.lang.lstore.LogValue.*
 
+import java.io.IOException
 import java.nio.charset.StandardCharsets
 import scala.collection.immutable.TreeMap
 import scala.collection.immutable.TreeSet
@@ -1747,6 +1748,9 @@ private[lstore] class CatalogRules(
             remember(baseSeq, earlier.toVector :+ tx, trial)
           r
     catch
+      // Says nothing of the transaction: the committer checks it again
+      case e @ (_: IOException | _: InterruptedException) =>
+        throw e
       case e: Exception =>
         Some(s"invalid transaction ${tx.txId}: ${e.getMessage}")
   }

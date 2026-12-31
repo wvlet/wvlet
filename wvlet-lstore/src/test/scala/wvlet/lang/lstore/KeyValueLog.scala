@@ -69,7 +69,7 @@ object KeyValueLog:
 
   /** A state, follower, and committer over `storage` */
   class Node(
-      storage: LogStorage,
+      val storage: LogStorage,
       committerId: String = "test",
       maxBatch: Int = 256,
       clock: () => Long = () => System.currentTimeMillis(),

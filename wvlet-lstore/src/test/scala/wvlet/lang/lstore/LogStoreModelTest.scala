@@ -19,6 +19,7 @@ import wvlet.lang.lstore.CommitResult.*
 import wvlet.lang.lstore.KeyValueLog.*
 import wvlet.uni.test.UniTest
 
+import java.io.IOException
 import scala.util.Random
 
 /** A storage that runs the next of `beforeLogPuts` before each put of a log record */
@@ -356,6 +357,59 @@ class LogStoreModelTest extends UniTest:
     racing.beforeLogPuts ++= Seq.fill(5)(() => puts += 1)
     Node(racing).committer.submit(tx("t1", Seq(put("x", 1)))) shouldBe Committed(1)
     puts shouldBe 2
+  }
+
+  test("should check a transaction again when its check could not read the storage") {
+    val n        = Node(newStorage())
+    var failures = 0
+    var unread   = Set.empty[String]
+    val c        = Committer(
+      n.storage,
+      n.follower,
+      (base, earlier, t) =>
+        if failures > 0 || unread.contains(t.txId) then
+          failures -= 1
+          throw IOException("Connection reset")
+        n.rules.validate(base, earlier, t)
+      ,
+      backoff = CommitBackoff.none
+    )
+    def submit(i: Int) = c.submitAll(
+      Seq(tx(s"a${i}", Seq(put("x", i))), tx(s"b${i}", Seq(put("y", i))))
+    )
+    failures = 2
+    submit(1) shouldBe Seq(Committed(1), Committed(1))
+    // One that can't be checked at all isn't written, and the other one is
+    unread = Set("b2")
+    val results = submit(2)
+    results.head shouldBe Committed(2)
+    results.last shouldMatch { case Conflict(_) =>
+    }
+    c.stoppedBy shouldBe None
+  }
+
+  test("should apply a committed batch again when what it needs could not be read") {
+    val mem      = newStorage()
+    var failures = 1
+    var applied  = Seq.empty[Long]
+    val state    = LogState(
+      new LogApplier:
+        override def apply(tx: LogTransaction, seq: Long): Unit = ()
+        override def prepare(batch: LogBatch, seq: Long): Unit  =
+          if failures > 0 then
+            failures -= 1
+            throw IOException("Connection reset")
+        override def applyBatch(batch: LogBatch, seq: Long): Unit = applied :+= seq
+    )
+    val c = Committer(mem, Follower(mem, state), (_, _, _) => None, backoff = CommitBackoff.none)
+    c.submit(tx("t1", Seq(put("x", 1)))) shouldBe Committed(1)
+    applied shouldBe Seq(1L)
+    // As long as it can't be read, the batch is still in the log, and applied later
+    failures = 10
+    c.submit(tx("t2", Seq(put("x", 2)))) shouldBe Committed(2)
+    applied shouldBe Seq(1L)
+    c.submit(tx("t3", Seq(put("x", 3)))) shouldBe Committed(3)
+    applied shouldBe Seq(1L, 2L, 3L)
   }
 
   test("should follow batches that were committed while a window of them was read") {

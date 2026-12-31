@@ -78,7 +78,8 @@ trait CommitRules:
   *   - after an I/O error the same bytes are put again at the same seq. When the name is taken,
   *     `log/<seq>` is read: our batch id means committed, another means a lost race. After
   *     `maxTries` unresolved tries the batch's transactions are reported Unknown
-  *   - an interrupt of the thread that writes for all callers counts as such an error, and the
+  *   - a transaction whose check can't read the storage is checked again, up to `maxTries`
+  *   - an interrupt of the thread that writes for all callers counts as an I/O error, and the
   *     thread is interrupted again when it is done
   *   - a process suspended for days between the catch-up and the put may have reused the name of a
   *     batch that a truncation deleted, which no reader would see: the marks tell, and the
@@ -112,6 +113,8 @@ class Committer(
       }
       if first then
         signal.fire()
+
+    def isDone: Boolean = result != null
 
     def await(): CommitResult =
       if result == null then
@@ -242,37 +245,49 @@ class Committer(
         var accepted = Vector.empty[Pending]
         var deferred = Vector.empty[Pending]
         var txs      = Vector.empty[LogTransaction]
-        live.foreach { p =>
+        val waiting  = live.iterator
+        var unread   = false
+        while waiting.hasNext && !unread do
+          val p = waiting.next()
           if rules.defers(txs, p.tx) then
             deferred :+= p
           else
-            val refused =
+            def unchecked(e: Throwable) = Some(s"its conditions can't be checked: ${e.getMessage}")
+            val refused                 =
               try
                 rules.validate(base, txs, p.tx)
               catch
+                case e @ (_: IOException | _: InterruptedException) =>
+                  interrupted ||= e.isInstanceOf[InterruptedException]
+                  tries += 1
+                  unread = tries < maxTries
+                  unchecked(e)
                 // The state at `base` can't be read, so nothing is written. After an accepted
                 // transaction, an error may be of that one, which stops the committer
                 case NonFatal(e) if txs.isEmpty =>
-                  Some(s"its conditions can't be checked: ${e.getMessage}")
+                  unchecked(e)
             refused match
               case None =>
                 accepted :+= p
                 txs :+= p.tx
               case Some(reason) =>
-                p.complete(CommitResult.Conflict(reason))
-        }
-        live = accepted
-        if live.nonEmpty then
+                if !unread then
+                  p.complete(CommitResult.Conflict(reason))
+        end while
+        if unread then
+          live = group.filterNot(_.isDone)
+        else
+          live = accepted
+        if !unread && live.nonEmpty then
           val seq = base + 1
           // Strictly increasing per log, so a time resolves to one version
           val time  = clock() max (follower.state.appliedTimeMillis + 1)
           val batch = LogBatch(ULID.newULIDString, committerId, time, txs)
           put(seq, batch) match
             case PutOutcome.Won =>
-              clearInterrupt()
               if clock() - startedAt >= Follower.DefaultGapCheckMillis then
                 checkNotTruncated(seq)
-              follower.state.applyNext(batch, seq)
+              applyWon(batch, seq)
               known = seq
               live.foreach(_.complete(CommitResult.Committed(seq)))
               live = deferred
@@ -287,6 +302,23 @@ class Committer(
     end while
 
   end commitGroup
+
+  // The batch is in the log whatever happens here. When what it needs can't be read, the next
+  // catch-up applies it
+  private def applyWon(batch: LogBatch, seq: Long): Unit =
+    var tries = 0
+    var done  = false
+    while !done && tries < maxTries do
+      tries += 1
+      clearInterrupt()
+      try
+        follower.state.applyNext(batch, seq)
+        done = true
+      catch
+        case _: IOException =>
+          ()
+        case _: InterruptedException =>
+          interrupted = true
 
   private def checkNotTruncated(seq: Long): Unit =
     val marks = LogTruncationMarks.readAfter(storage, LogTruncationMarks.Empty)

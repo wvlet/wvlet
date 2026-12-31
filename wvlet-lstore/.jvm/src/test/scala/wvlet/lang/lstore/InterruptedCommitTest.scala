@@ -54,4 +54,22 @@ class InterruptedCommitTest extends UniTest:
     interrupted.get(30, TimeUnit.SECONDS) shouldBe true
   }
 
+  test("should check a transaction again when the check was interrupted") {
+    val n     = Node(MemoryLogStorage())
+    var first = true
+    val c     = Committer(
+      n.storage,
+      n.follower,
+      (base, earlier, t) =>
+        if first then
+          first = false
+          throw InterruptedException()
+        n.rules.validate(base, earlier, t)
+      ,
+      backoff = CommitBackoff.none
+    )
+    c.submit(tx("a", Seq(put("x", 1)))) shouldBe Committed(1)
+    Thread.interrupted() shouldBe true
+  }
+
 end InterruptedCommitTest
