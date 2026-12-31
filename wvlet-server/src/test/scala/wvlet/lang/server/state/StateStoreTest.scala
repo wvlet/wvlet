@@ -116,6 +116,9 @@ class StateStoreTest extends UniTest:
       statement.start()
       isStoring.await(30, TimeUnit.SECONDS) shouldBe true
       statement.interrupt()
+      // The change is stored whatever the statement does, so it has to wait for it
+      statement.join(200)
+      statement.isAlive shouldBe true
       goOn.countDown()
       statement.join(30000)
       statement.isAlive shouldBe false
