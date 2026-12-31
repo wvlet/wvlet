@@ -52,6 +52,32 @@ object QuerySelector:
       case other =>
         Nil
 
+  /**
+    * The statement at an offset. In a comment or a blank line, it is the one that starts right
+    * below, or else the one above
+    */
+  private def statementNear(unit: CompilationUnit, cursor: Int): Option[LogicalPlan] =
+    val offset = cursor.max(0).min(unit.sourceFile.length)
+    val all    = statements(unit.unresolvedPlan)
+    all
+      .find(_._2.containsInclusive(offset))
+      .orElse {
+        val text                      = unit.sourceFile.getContentAsString
+        def lines(from: Int, to: Int) = text.substring(from, to).split("\n", -1).toSeq
+        val above                     = all.findLast(_._2.end < offset)
+        val below                     = all.find(_._2.start > offset)
+        val isInLineOfAbove           = above.exists((_, r) => lines(r.end, offset).size == 1)
+        val isRightAbove              = below.exists((_, r) =>
+          // The first and the last part belong to the lines of the cursor and the statement
+          lines(offset, r.start).drop(1).dropRight(1).forall(_.trim.nonEmpty)
+        )
+        if isRightAbove && !isInLineOfAbove then
+          below
+        else
+          above.orElse(below)
+      }
+      .map(_._1)
+
   def selectQuery(
       unit: CompilationUnit,
       linePosition: LinePosition,
@@ -61,7 +87,11 @@ object QuerySelector:
       if linePosition.isEmpty then
         unit.sourceFile.length - 1
       else
-        unit.sourceFile.offsetAt(linePosition)
+        val offset = unit.sourceFile.offsetAt(linePosition)
+        if selection == QuerySelection.Single then
+          statementNear(unit, offset).map(_.span.end).getOrElse(offset)
+        else
+          offset
 
     selectQuery(unit.resolvedPlan, targetOffset, selection)
 
