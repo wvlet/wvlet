@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.fuzz
 
+import wvlet.lang.engine.WvletEngine
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -123,7 +124,6 @@ class QueryFuzzTest extends UniTest:
     "select repeat([1, 2], 1000000000) as x"                             -> Some("makes lists of"),
     "select rpad('a', 2000000000, 'b') as x"                             -> Some("makes texts of"),
     "select repeat('ab', 1000000000) as x"                               -> Some("makes texts of"),
-    "select * from '\\' as r(x)"                                         -> Some(""),
     "select k from edge where __wv_concat(cast(k as varchar))" -> Some("Could not convert"),
     "select k from none order by array_filter((mp <> k)[k], x -> (row_number() over (order by k) = 1))" ->
       None
@@ -141,6 +141,12 @@ class QueryFuzzTest extends UniTest:
         case (other, _) =>
           Some(s"${sql}: ${other}")
     } shouldBe Nil
+  }
+
+  // Not a query, which would list every folder of the machine
+  test("should name the source of a root folder") {
+    val engine = WvletEngine(baseDir = "target")
+    Seq("/", "\\").foreach(path => engine.engineFileSource(path).map(_.name) shouldBe Some(""))
   }
 
   test("should add hours to a time of day, which starts again at midnight") {

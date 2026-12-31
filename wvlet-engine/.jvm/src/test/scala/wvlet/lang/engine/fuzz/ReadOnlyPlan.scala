@@ -17,6 +17,7 @@ import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 
+import java.nio.file.Files
 import java.nio.file.Path
 
 /**
@@ -135,7 +136,10 @@ class ReadOnlyPlan(folder: Path):
       // A glob may hold a parent folder in braces
       !path.exists(":{}".contains(_)) && !path.startsWith("~") && (
         try
-          root.resolve(path).normalize.startsWith(root)
+          // The engine reads a backslash as a slash on every platform, and looks in the working
+          // folder first, whose folders may take long to list
+          val p = Path.of(path.replace('\\', '/'))
+          root.resolve(p).normalize.startsWith(root) && (p.isAbsolute || !Files.isDirectory(p))
         catch
           case _: java.nio.file.InvalidPathException =>
             false
