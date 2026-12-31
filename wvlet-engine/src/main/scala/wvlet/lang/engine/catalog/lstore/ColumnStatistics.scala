@@ -87,15 +87,23 @@ object ColumnStatistics:
       if hi == null || less(hi, v) then
         hi = v
 
+    // `lo` and `hi` of a string column
+    private var loText: Bound = null
+    private var hiText: Bound = null
+
     private def addString(s: String): Unit =
       if lo == null then
-        lo = stored(s)
+        loText = Bound(stored(s))
+        hiText = loText
+        lo = loText.text
         hi = lo
       else
-        if storedOrder(s, lo.asInstanceOf[String]) < 0 then
-          lo = stored(s)
-        if storedOrder(s, hi.asInstanceOf[String]) > 0 then
-          hi = stored(s)
+        if loText.order(s) < 0 then
+          loText = Bound(stored(s))
+          lo = loText.text
+        if hiText.order(s) > 0 then
+          hiText = Bound(stored(s))
+          hi = hiText.text
 
     def add(v: Vec): Unit =
       var i = 0
@@ -151,6 +159,21 @@ object ColumnStatistics:
       s
     else
       String(s.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8)
+
+  // A stored string that others are compared with
+  private class Bound(val text: String):
+    private val isLow = !text.exists(_ >= 0x4000)
+
+    /**
+      * How `stored(s)` compares with this. A difference to half a pair in `s`, 0xd800 or more, is
+      * large when all units here are below 0x4000, so any other result of `compareTo` holds
+      */
+    def order(s: String): Int =
+      val c = s.compareTo(text)
+      if isLow && c < 0xd800 - 0x4000 then
+        c
+      else
+        storedOrder(s, text)
 
   // How `stored(s)` compares with `x`, a stored string, without a look at all of `s`: the units up to
   // the first difference decide, and only half a pair at or right before it is stored as another one
