@@ -67,8 +67,8 @@ case class LogTableVersion(
 
 /**
   * Version `seq` of table `table` of branch `branch` of the database with id `database`, where it
-  * had the name `name` (`<schema>.<table>`, or `<table>` in `main`) and the columns of
-  * `schemaVersion`
+  * had the name `name` (`<schema>.<table>`, or `<table>` in `main`), the columns of
+  * `schemaVersion`, and the declared constraints and defaults `spec` ([[TableWriter.SpecProperty]])
   */
 case class LogTableRead(
     database: String,
@@ -76,7 +76,8 @@ case class LogTableRead(
     table: LogId,
     name: String,
     seq: Long,
-    schemaVersion: Int
+    schemaVersion: Int,
+    spec: Option[String]
 ) extends TableRead
 
 /**

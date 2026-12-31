@@ -29,6 +29,7 @@ import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.ViewSource
+import wvlet.lang.engine.catalog.WarehouseTable
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.MemoryObjectStore
@@ -484,6 +485,79 @@ class LogConcurrentCommandsTest extends UniTest:
       }
     }
 
+  end for
+
+  for
+    (what, op) <- Seq(
+      "sets another column not null" -> AlterOp.SetNotNull("k"),
+      // Rewrites the files
+      "adds a column with a default" ->
+        AlterOp.AddColumn(ColumnSpec("x", PType.Int64, 7L), ifNotExists = false)
+    )
+    inBlock <- Seq(false, true)
+  do
+    val command =
+      if inBlock then
+        s"a block ${what}"
+      else
+        s"a statement ${what}"
+    test(s"should keep the default that another command sets while ${command}") {
+      var set       = false
+      var conflicts = 0
+      interrupted { w =>
+        set = false
+        w.replace("t", schema, batches(1L -> 10L))
+        ()
+      } { w =>
+        val engine = WvletEngine()
+        w.tables.foreach(engine.catalog.register)
+        val writer = TableWriter(engine, _ => Some(w))
+        if inBlock then
+          w.beginTransaction()
+          var done = false
+          try
+            // Two statements on one table don't conflict with each other
+            writer.alterTable("t", Seq(op))
+            writer.alterTable("t", Seq(AlterOp.DropNotNull("v")))
+            done = true
+          finally
+            w.endTransaction(publish = done)
+        else
+          writer.alterTable("t", Seq(op))
+          ()
+      } { w =>
+        val engine = WvletEngine()
+        w.refresh()
+        w.tables.foreach(engine.catalog.register)
+        TableWriter(engine, _ => Some(w)).alterTable(
+          "t",
+          Seq(AlterOp.SetDefault("v", 5L, PType.Int64))
+        )
+        set = true
+      } { (w, failure) =>
+        failure.foreach { e =>
+          conflicts += 1
+          e.asInstanceOf[WvletLangException].statusCode shouldBe StatusCode.COMMIT_CONFLICT
+        }
+        val t    = w.table("t").asInstanceOf[WarehouseTable]
+        val spec = t
+          .properties
+          .get(TableWriter.SpecProperty)
+          .filter(_.nonEmpty)
+          .map(TableWriter.specFromJson(_, t.schema))
+        def column(name: String) = spec.flatMap(_.columns.find(_.name == name))
+        column("v").map(_.default) shouldBe
+          Some(
+            if set then
+              5L
+            else
+              null
+          )
+        failure.isEmpty shouldBe
+          column("k").exists(_.notNull) || column("x").exists(_.default == 7L)
+      }
+      conflicts > 0 shouldBe true
+    }
   end for
 
   test("should restore the version it names while the table changes") {

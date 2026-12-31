@@ -323,10 +323,8 @@ class LogWarehouse(
     val schema  = LogTableFiles.schemaOf(columns)
     val keys    =
       try
-        row
-          .properties
-          .get(TableWriter.SpecProperty)
-          .filter(_.nonEmpty)
+        LogWarehouse
+          .specOf(row.properties)
           .map(TableWriter.specFromJson(_, schema).uniqueKeys)
           .getOrElse(Nil)
       catch
@@ -2551,10 +2549,8 @@ class LogWarehouse(
       row: TableRow,
       columns: Seq[LogColumn],
       files: Seq[(String, Mpc1LogFiles.Scanned)]
-  ): Unit = row
-    .properties
-    .get(TableWriter.SpecProperty)
-    .filter(_.nonEmpty)
+  ): Unit = LogWarehouse
+    .specOf(row.properties)
     .map(TableWriter.specFromJson(_, LogTableFiles.schemaOf(columns)))
     .foreach { spec =>
       if spec.uniqueKeys.nonEmpty then
@@ -3715,6 +3711,29 @@ class LogWarehouse(
     }
     own.map(_.seq).minOption
 
+  // A write that sets the declared constraints and defaults of a table sets all of them, as the
+  // statement made them from the ones in `reads`. It fails when another command changed them since
+  private def checkSpecUnchanged(
+      tx: StagedChanges,
+      view: CatalogReader,
+      key: String,
+      properties: Iterable[String],
+      reads: Seq[TableRead]
+  ): Unit =
+    if properties.exists(_ == TableWriter.SpecProperty) then
+      for
+        (id, row) <- lookup(view, key)
+        r         <- readsOf(view, key, reads).find(_.table == id)
+      do
+        if r.spec != LogWarehouse.specOf(row.properties) then
+          throw StatusCode
+            .COMMIT_CONFLICT
+            .newException(
+              s"The constraints or defaults of table ${key} changed since this statement read " +
+                "them: run it again"
+            )
+        tx.requireUnchanged(tx.ref(id), TableWriter.SpecProperty)
+
   // Checks for an existing table inside the transaction, so a concurrent create isn't overwritten
   private def write(
       key: String,
@@ -3728,7 +3747,8 @@ class LogWarehouse(
   ): WarehouseTable =
     committed(key) { (tx, view) =>
       val since = readAt(view, key, reads)
-      val s     = stageTable(tx, view, key, schema, properties, mustBeNew, reserved, newColumns)
+      checkSpecUnchanged(tx, view, key, properties.keys, reads)
+      val s = stageTable(tx, view, key, schema, properties, mustBeNew, reserved, newColumns)
       stageRows(tx, s, writeInTableOrder(tx, s.table, schema, batches), since)
     }
 
@@ -3958,7 +3978,8 @@ class LogWarehouse(
     id,
     nameIn(view, row),
     view.seq,
-    row.schemaVersion
+    row.schemaVersion,
+    LogWarehouse.specOf(row.properties)
   )
 
   // The version the parts of table `key` were last listed at, for a write that gives no `reads`:
@@ -4206,6 +4227,7 @@ class LogWarehouse(
       val (id, row) = require(view, key)
       val since     = readAt(view, key, reads)
       val t         = tx.ref(id)
+      checkSpecUnchanged(tx, view, key, properties.map(_._1), reads)
       if columnChanges.nonEmpty then
         var cols = view.schema(id).map((i, c) => SchemaColumn(Some(i), c.name, c.dataType)).toVector
         // A type change the catalog doesn't list as a widening makes a new column, whose values
@@ -4373,6 +4395,11 @@ object LogWarehouse:
   private[lstore] def openRequest: Option[String] = request.get()
 
   private[lstore] def closeRequest(): Unit = request.set(None)
+
+  // The declared constraints and defaults of a table with `properties`; empty text means none
+  private def specOf(properties: Map[String, String]): Option[String] = properties
+    .get(TableWriter.SpecProperty)
+    .filter(_.nonEmpty)
 
   private def checkMayCommitAlone(what: String): Unit =
     if stagesOnly.get() then
