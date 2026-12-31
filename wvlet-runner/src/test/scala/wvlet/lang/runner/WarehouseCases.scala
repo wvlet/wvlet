@@ -214,6 +214,24 @@ abstract class WarehouseCases(property: String) extends UniTest:
     )
   }
 
+  test("draw random() of a delete once per row, and a random sample once, over several files") {
+    val w                   = newWarehouse()
+    def values(file: Int)   = (1 to 100).map(i => s"[${file * 1000 + i}]").mkString("[", ", ", "]")
+    def size(expected: Int) = run(w, s"from drawn\ntest _.size should be ${expected}")
+    run(w, s"from ${values(0)} as t(id)\nsave to drawn")
+    (1 to 4).foreach(f => run(w, s"from ${values(f)} as t(id)\nappend to drawn"))
+    dataFiles(w, "drawn").size shouldBe 5
+    run(w, "from drawn\nwhere id = { from drawn select id order by random() limit 1 }\ndelete")
+    size(499)
+    run(w, "from drawn\nwhere id in (from drawn select id order by random() limit 10)\ndelete")
+    size(489)
+    // Conditions that every draw decides alike
+    run(w, "from drawn\nwhere random() < 0 or id = 1\ndelete")
+    run(w, "from drawn\nwhere id = 1\ntest _.size should be 0")
+    run(w, "from drawn\nwhere random() < 1\ndelete")
+    size(0)
+  }
+
   test("merge rows into a warehouse table with when clauses") {
     val w = newWarehouse()
     run(

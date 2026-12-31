@@ -54,6 +54,7 @@ import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.incremental.KeyedDeletes
 import wvlet.lang.engine.incremental.RowDeletes
 import wvlet.lang.engine.incremental.ZSet
+import wvlet.lang.engine.plan.Binder
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.Planner
 import wvlet.lang.engine.plan.ScanFilters
@@ -947,6 +948,10 @@ class TableWriter private (
     * has none). `input` is the delete's input relation: filters over a single table scan
     */
   def delete(name: String, input: Relation)(using Context): TableSource =
+    // The queries of one delete read one current time
+    QueryClock.at(QueryClock.micros())(deleteRows(name, input))
+
+  private def deleteRows(name: String, input: Relation)(using Context): TableSource =
     openTarget(name)
     val table         = writable(catalog.get(name), "delete")
     val (scan, conds) = deleteInput(input)
@@ -1461,7 +1466,14 @@ class TableWriter private (
       cond: Expression
   )(using Context): TableSource =
     val schema = unqualified(table.schema)
-    val filter = statisticsFilter(table.name, Filter(scan, cond, NoSpan))
+    // The files are chosen, probed, and rewritten by queries of their own, which would each draw
+    // other values of random()
+    val drawsOnce = Binder.callsVolatile(cond)
+    val filter    =
+      if drawsOnce then
+        None
+      else
+        statisticsFilter(table.name, Filter(scan, cond, NoSpan))
     // A subquery reads the registered version of this table, so its files must be of that one
     val subquery       = Planner.hasSubquery(cond)
     val reads          = table.read.filter(_ => subquery).toSeq
@@ -1469,7 +1481,7 @@ class TableWriter private (
     val (parts, close) = wh(name).parts(name, schema, filter, listed)
     // The rows of one file go by a name of their own, so that a subquery still reads all of them
     val rows =
-      if subquery then
+      if subquery || drawsOnce then
         val leaf =
           scan match
             case t: TableScan =>
@@ -1487,19 +1499,24 @@ class TableWriter private (
         catalog.overlay(PartName, part)
       else
         catalog.overlay(part)
+    def probedFiles = parts.flatMap { part =>
+      val onPart = engine.withCatalog(catalogOf(part))
+      // A probe for one matching row: the condition goes down to the file scan, so statistics
+      // skip files and row groups without a match, and only touched files are read in full
+      val probe = Limit(Filter(rows, cond, NoSpan), LongLiteral(1, "1", NoSpan), NoSpan)
+      try
+        if onPart.execute(probe).numRows == 0 then
+          None
+        else
+          Some(part.filePath -> onPart.execute(Filter(rows, keepRows(cond), NoSpan)).batches)
+      finally part.close()
+    }
     try
-      val touched = parts.flatMap { part =>
-        val onPart = engine.withCatalog(catalogOf(part))
-        // A probe for one matching row: the condition goes down to the file scan, so statistics
-        // skip files and row groups without a match, and only touched files are read in full
-        val probe = Limit(Filter(rows, cond, NoSpan), LongLiteral(1, "1", NoSpan), NoSpan)
-        try
-          if onPart.execute(probe).numRows == 0 then
-            None
-          else
-            Some(part.filePath -> onPart.execute(Filter(rows, keepRows(cond), NoSpan)).batches)
-        finally part.close()
-      }
+      val touched =
+        if drawsOnce then
+          filesWithoutMatches(schema, parts, rows, cond)
+        else
+          probedFiles
       if touched.isEmpty then
         wh(name).changedNothing(name, filter)
         table
@@ -1521,6 +1538,61 @@ class TableWriter private (
     end try
 
   end deleteFromWarehouse
+
+  /**
+    * The files of `parts` that hold a row for which `cond` is true, with their other rows. One
+    * query over the rows of all files ([[PartName]]) evaluates `cond`, so once per row, and its
+    * subqueries once
+    */
+  private def filesWithoutMatches(
+      schema: Schema,
+      parts: Seq[WarehousePart],
+      rows: Relation,
+      cond: Expression
+  )(using Context): Seq[(String, Seq[Batch])] =
+    val pos     = "__wv_delete_pos"
+    val batches = parts.map(p =>
+      try batchesOf(p)
+      finally p.close()
+    )
+    val numbered = batches.flatten
+    val starts   = numbered.scanLeft(0L)(_ + _.size)
+    val all      = MemTable(
+      PartName,
+      Schema(schema.fields :+ Field(pos, PType.Int64)),
+      numbered
+        .zip(starts)
+        .map((b, start) =>
+          Batch(b.columns :+ LongVec(PType.Int64, Array.tabulate(b.size)(start + _), null), b.size)
+        )
+    )
+    val matches = Project(
+      Filter(rows, cond, NoSpan),
+      List(SingleColumn(NameExpr.EmptyName, UnquotedIdentifier(pos, NoSpan), NoSpan)),
+      NoSpan
+    )
+    val deleted = mutable.TreeSet.empty[Long]
+    engine
+      .withCatalog(catalog.overlay(PartName, all))
+      .execute(matches)
+      .rows
+      .foreach(r => deleted += r(0).asInstanceOf[Long])
+    val startOf = starts.iterator
+    parts
+      .zip(batches)
+      .flatMap { (part, bs) =>
+        val masks = bs.map { b =>
+          val start = startOf.next()
+          val keep  = Array.fill(b.size)(true)
+          deleted.range(start, start + b.size).foreach(p => keep((p - start).toInt) = false)
+          keep
+        }
+        Option.when(masks.exists(_.contains(false)))(
+          part.filePath -> bs.zip(masks).map(_.filter(_))
+        )
+      }
+
+  end filesWithoutMatches
 
   private def catalogPruning: Boolean = engine.optimizer.isEnabled(Optimization.LogCatalogPruning)
 
