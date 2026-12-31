@@ -172,8 +172,8 @@ class SequentialFlowRunner(
                   run(jumpTargets(target), Nil, jumpDepth + 1)
                 catch
                   // This flow has its result
-                  case e: WvletLangException if e.statusCode == StatusCode.FLOW_RUN_LOST =>
-                    warn(e.getMessage)
+                  case NonFatal(e) =>
+                    workEnv.warn(s"Jump to flow ${target}: ${e.getMessage}")
             }
           result
     end match
@@ -371,7 +371,7 @@ class SequentialFlowRunner(
     // keeps all of them, since it can be resumed
     private def dropTablesOfOtherEngines(): Unit = lowered
       .stages
-      .filter(_.stage.engine.isDefined)
+      .filter(engineNameOf(_) != defaultEngineName)
       .foreach { ls =>
         try
           engineOf(ls).dropTable(plan.tableOf(ls.name))
@@ -562,21 +562,18 @@ class SequentialFlowRunner(
       .stage
       .activateTargets
       .foreach { spec =>
-        activationSinks
-          .find(_.name == spec.target)
-          .foreach { sink =>
-            workEnv.info(s"[activate] stage ${a.name}: delivering its rows to '${spec.target}'")
-            sink.activate(
-              ActivationRequest(
-                spec.target,
-                spec.params,
-                a.name,
-                plan.tableOf(a.name),
-                engineOf(a.stage).activationSource
-              )
-            )
-            a.hasWritten = true
-          }
+        val sink = FlowPreflight.sinkOf(spec.target, activationSinks)
+        workEnv.info(s"[activate] stage ${a.name}: delivering its rows to '${spec.target}'")
+        sink.activate(
+          ActivationRequest(
+            spec.target,
+            spec.params,
+            a.name,
+            plan.tableOf(a.name),
+            engineOf(a.stage).activationSource
+          )
+        )
+        a.hasWritten = true
       }
 
     private def ended(a: Attempt, error: Option[Throwable], retriable: Boolean = true): Unit =

@@ -223,8 +223,9 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands wit
               println(s"=== ${flowName} @ ${runTime}")
               val result = executor.execute(flow, args = args, runTime = Some(runTime))
               println(result.toPrettyBox())
-              if result.hasError then
-                // Later windows often depend on earlier ones, so stop at the first failure
+              if result.hasError || result.isCancelled then
+                // Later windows often depend on earlier ones, so stop at the first one that didn't
+                // end well
                 failed = true
                 println(
                   s"Backfill of ${flowName} aborted at window ${runTime}; resolve the failure and re-run with --from ${runTime

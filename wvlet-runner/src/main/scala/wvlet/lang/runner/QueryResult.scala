@@ -257,6 +257,9 @@ case class FlowExecutionResult(flowName: String, runId: String, stageResults: Li
     extends QueryResult:
   def stageResult(stageName: String): Option[StageResult] = stageResults.find(_.name == stageName)
 
+  /** Whether a request ended the run before its last stage */
+  def isCancelled: Boolean = stageResults.exists(_.state == StageState.Cancelled)
+
   override def getError: Option[Throwable]  = getAllErrors.headOption
   override def getAllErrors: Seq[Throwable] = stageResults
     .filter(r => r.state == StageState.Failed || r.state == StageState.Cancelled)

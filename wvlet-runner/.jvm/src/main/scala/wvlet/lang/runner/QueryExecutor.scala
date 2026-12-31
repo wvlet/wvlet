@@ -876,7 +876,8 @@ class QueryExecutor(
           taskQueue = config.taskQueue,
           itemStore = config.itemStore,
           commandRunner = config.commandRunner,
-          dataBoundary = dataBoundary
+          dataBoundary = dataBoundary,
+          cancelsOnInterrupt = true
         )
         flowExecutor.execute(flow)
       }
@@ -1357,7 +1358,8 @@ class QueryExecutor(
               taskQueue = config.taskQueue,
               itemStore = config.itemStore,
               commandRunner = config.commandRunner,
-              dataBoundary = dataBoundary
+              dataBoundary = dataBoundary,
+              cancelsOnInterrupt = true
             ).execute(flow, args = rf.args)
           }
 

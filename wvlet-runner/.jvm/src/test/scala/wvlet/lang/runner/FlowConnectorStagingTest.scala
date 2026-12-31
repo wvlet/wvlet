@@ -187,11 +187,15 @@ class FlowConnectorStagingTest extends UniTest:
   test("should run a stage on an explicitly selected engine") {
     // `in first` names the default engine explicitly; resolution must go through the
     // engine-name path (not the default fallback)
+    val before = tablesOf(first)
     runFlow("""flow on_engine_flow = {
-        |  stage base in first = from second.remote_events | select id | save to first_ids
-        |}""") shouldBe Seq("base" -> "success")
+        |  stage base in first = from second.remote_events | select id
+        |  stage out in first = from base | save to first_ids
+        |}""") shouldBe Seq("base" -> "success", "out" -> "success")
     provider.getDBConnector(first).queryJsonRows("from first_ids order by id") shouldBe
       List("""{"id":1}""", """{"id":2}""")
+    // Kept until the run is cleaned up, as without `in first`
+    tablesOf(first).diff(before).count(_.contains("__base")) shouldBe 1
   }
 
   test("should run stages after each other on another engine, and drop their run tables") {

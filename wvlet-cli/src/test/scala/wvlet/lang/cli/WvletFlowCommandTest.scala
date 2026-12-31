@@ -231,6 +231,40 @@ class WvletFlowCommandTest extends UniTest:
     runs.forall(_.stages.forall(_.state == "success")) shouldBe true
   }
 
+  test("stop a backfill at a cancelled window") {
+    val dir = Files.createTempDirectory("wvlet-flow-backfill-cancel")
+    Files.writeString(
+      dir.resolve("waiting.wv"),
+      """flow WaitingPipeline with { schedule: cron('0 0 * * *') } = {
+        |  stage gate with { poll_interval: 20ms } = from [[1]] as t(id) | wait until _.id > 5
+        |}
+        |""".stripMargin
+    )
+    val registry  = FlowRunRegistry.forWorkEnv(WorkEnv(dir.toString))
+    val canceller = Thread { () =>
+      val deadline = System.nanoTime() + 60_000_000_000L
+      while registry.list().isEmpty && System.nanoTime() < deadline do
+        Thread.sleep(20)
+      registry.list().foreach(r => registry.requestCancel(r.runId))
+    }
+    canceller.start()
+    WvletMain.main(
+      Array(
+        "flow",
+        "backfill",
+        "WaitingPipeline",
+        "--from",
+        "2026-07-01",
+        "--to",
+        "2026-07-03",
+        "-w",
+        dir.toString
+      )
+    )
+    canceller.join()
+    registry.list().map(_.state) shouldBe List("cancelled")
+  }
+
   test("exclude fire times before an intra-minute --from boundary") {
     val dir = Files.createTempDirectory("wvlet-flow-backfill-boundary")
     Files.writeString(
