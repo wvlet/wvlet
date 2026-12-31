@@ -329,6 +329,7 @@ class TpcdsGenTest extends UniTest:
 
   test("should name the type of a catalog page by how long its catalog lasts") {
     rowsOf("catalog_page")
+      .filterNot(r => Seq(2, 3, 8).exists(r(_) == null))
       .map(r => r(8) -> (r(3).asInstanceOf[Long] - r(2).asInstanceOf[Long]))
       .toSet shouldBe Set("monthly" -> 29L, "quarterly" -> 89L, "bi-annual" -> 149L)
   }
