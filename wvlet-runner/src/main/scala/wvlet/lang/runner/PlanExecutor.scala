@@ -138,8 +138,9 @@ class PlanExecutor(
 
   // The connector provider (and its cached connections) is owned by the caller
   override def close(): Unit =
-    engineSessions.values.foreach(_.close())
+    val sessions = engineSessions.values.toSeq
     engineSessions.clear()
+    CloseAll(sessions*)
 
   override protected def stopScriptFunctions(): Unit = engineSessions
     .values

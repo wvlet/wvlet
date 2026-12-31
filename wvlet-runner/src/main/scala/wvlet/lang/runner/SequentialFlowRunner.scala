@@ -39,7 +39,6 @@ import wvlet.lang.runner.compat.RunLease
 import wvlet.lang.runner.compat.Sleep
 import wvlet.lang.runner.connector.SqlConnectorProvider
 import wvlet.lang.runner.engine.WvletEngineSession
-import wvlet.uni.control.Control
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ULID
 
@@ -611,7 +610,7 @@ class SequentialFlowRunner(
 
   end Execution
 
-  override def close(): Unit = Control.closeResources((sessions.values.toSeq :+ connectorProvider)*)
+  override def close(): Unit = CloseAll((sessions.values.toSeq :+ connectorProvider)*)
 
 end SequentialFlowRunner
 

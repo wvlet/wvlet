@@ -318,7 +318,7 @@ case class ModelBuildPlan(
             action.map(m.name -> _)
           }
           .toMap
-      finally sessions.values.foreach(_.close())
+      finally CloseAll(sessions.values.toSeq*)
       end try
     end if
 
