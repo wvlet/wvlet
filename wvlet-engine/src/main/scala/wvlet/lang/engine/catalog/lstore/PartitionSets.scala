@@ -599,12 +599,16 @@ class StoredPartitionSets(storage: LogStorage, maxCached: Int = 64) extends Part
       predicate: Seq[ColumnRange]
   ): IndexedSeq[(Int, PartitionRow)] =
     sets.rows(e.set.path, predicate)(p =>
-      PartitionSets.decode(open(e.set.path)(bytesOf(e.set.path)), e.schemaVersion, p)
+      PartitionSets.decode(open(e.set.path)(bytesOf(e.set)), e.schemaVersion, p)
     )
 
-  private def bytesOf(path: String): Array[Byte] = storage
-    .read(path)
-    .getOrElse(throw StatusCode.UNEXPECTED_STATE.newException(s"Partition set ${path} is missing"))
+  private def bytesOf(set: PartitionSet): Array[Byte] =
+    val bytes = storage
+      .read(set.path)
+      .getOrElse(
+        throw StatusCode.UNEXPECTED_STATE.newException(s"Partition set ${set.path} is missing")
+      )
+    RootFiles.checked(bytes, set.path, set.checksum, "Partition set")
 
   private def rootBytes(set: PartitionSet): Array[Byte] = RootFiles.read(
     storage,
@@ -623,7 +627,7 @@ class StoredPartitionSets(storage: LogStorage, maxCached: Int = 64) extends Part
   )
 
   override def listRows(e: PartitionSetRow): IndexedSeq[(Int, PartitionRow)] = PartitionSets.list(
-    bytesOf(e.set.path),
+    bytesOf(e.set),
     e.schemaVersion
   )
 

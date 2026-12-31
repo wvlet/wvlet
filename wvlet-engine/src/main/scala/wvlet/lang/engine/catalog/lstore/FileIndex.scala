@@ -277,6 +277,12 @@ private[lstore] object RootFiles:
               "open it again; otherwise run `wvlet catalog check`"
           )
       )
+    checked(bytes, path, checksum, what)
+
+  /**
+    * `bytes`, which were read from `path`. Fails unless they have the checksum its pointer records
+    */
+  def checked(bytes: Array[Byte], path: String, checksum: Long, what: String): Array[Byte] =
     if PartitionSets.checksum(bytes) != checksum then
       throw StatusCode
         .CORRUPTED_LOG_RECORD
