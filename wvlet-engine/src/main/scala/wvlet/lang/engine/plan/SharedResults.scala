@@ -28,6 +28,7 @@ import wvlet.lang.engine.runtime.PushDownFilters
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.engine.runtime.SharedCTE
 import wvlet.lang.engine.vector.*
+import wvlet.lang.model.plan.AliasedRelation
 
 import scala.collection.mutable
 
@@ -198,6 +199,12 @@ trait SharedResults:
       SharedInput(name, body, op)
     else
       SharedInput(name, eager, lower(runtimeOptimizer.pushScanFilters(eager)))
+
+  /** A named relation of a WITH clause, which the clause reads `reads` times by its name */
+  private[engine] final class NamedCTE(val definition: AliasedRelation, val reads: Int):
+    // The CTEs that its body can read, by lower-case name
+    private[plan] var scope  = Map.empty[String, NamedCTE]
+    private[plan] var shared = Option.empty[DeferredCTE]
 
   /**
     * A CTE read more than once. Its body is bound when it is first read, and lowered once every

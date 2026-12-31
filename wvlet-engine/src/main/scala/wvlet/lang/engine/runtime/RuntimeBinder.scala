@@ -169,8 +169,7 @@ class RuntimeBinder(planner: Planner):
       case q: Query =>
         bind(q.body)
       case w: WithQuery =>
-        planner.registerCTEs(w)
-        bind(w.queryBody)
+        planner.withCTEs(w)(bind(w.queryBody))
       case b: BracedRelation =>
         bindWithKeys(b.child)
       case s: SelectAsAlias =>
@@ -720,11 +719,11 @@ class RuntimeBinder(planner: Planner):
     RuntimePlan.Scan(src, columnsOf(schema))
 
   // The CTEs whose bodies are being bound, to find one that reads itself
-  private var openCTEs: List[AliasedRelation] = Nil
+  private var openCTEs: List[planner.NamedCTE] = Nil
 
   private def table(ref: Relation, name: String, fullName: String): RuntimePlan =
-    Planner.cteNameOf(ref).flatMap(planner.cteDef) match
-      case Some(d) if openCTEs.exists(_ eq d) =>
+    Planner.cteNameOf(ref).flatMap(planner.cteOf) match
+      case Some(cte) if openCTEs.exists(_ eq cte) =>
         throw StatusCode
           .NOT_IMPLEMENTED
           .newException(
@@ -732,16 +731,16 @@ class RuntimeBinder(planner: Planner):
               "engine. To read a table or an outer CTE of the same name, rename this CTE." +
               planner.otherEngineHint(" To run a recursive CTE, use a SQL engine (e.g. -t duckdb)")
           )
-      case Some(d) =>
-        openCTEs = d :: openCTEs
+      case Some(cte) =>
+        openCTEs = cte :: openCTEs
         try
-          planner.sharedCTE(name) match
-            case Some(cte) =>
-              RuntimePlan.CTERef(cte, columnsOf(cte.readerSchema))
+          planner.sharedCTE(name, cte) match
+            case Some(shared) =>
+              RuntimePlan.CTERef(shared, columnsOf(shared.readerSchema))
             case None =>
               // A CTE read once (or every CTE, with share_ctes off) is inlined: its body binds in
               // place, so that the passes see through it
-              aliased(d)
+              planner.inScopeOf(cte)(aliased(cte.definition))
         finally openCTEs = openCTEs.tail
       case None =>
         scan(planner.tableSource(name, fullName), Some(name))
@@ -782,7 +781,7 @@ class RuntimeBinder(planner: Planner):
     val names = a.columnNames.map(_.map(_.name.name))
     val width = child.output.size
     // DuckDB ignores the extra names of a CTE, but not of a table alias
-    val isCte = planner.cteDef(a.alias.leafName).exists(_ eq a)
+    val isCte = planner.cteOf(a.alias.leafName).exists(_.definition eq a)
     names.foreach { n =>
       if n.size > width && !isCte then
         throw StatusCode
