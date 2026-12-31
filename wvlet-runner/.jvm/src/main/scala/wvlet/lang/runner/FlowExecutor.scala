@@ -1390,6 +1390,15 @@ class FlowExecutor(
           stopPools()
           throw e
     recorded = slotClaimed
+
+    // Fire the flow-level notification hooks once the end of the run is recorded. A notification
+    // failure is logged and never changes the run result
+    def notifyHooks(result: FlowExecutionResult, run: FlowRunRecord): Unit = FlowNotifier(
+      defaultEngine,
+      activationSinks,
+      workEnv
+    ).notify(flow, result, run, FlowExecutor.timestampOf(_, scheduleConfig.zoneId))
+
     if !slotClaimed && !waitForRunSlot && resumeFrom.isDefined then
       stopPools()
       // Recorded as skipped, it could never be resumed
@@ -1409,17 +1418,22 @@ class FlowExecutor(
         s"Flow ${flow.name.name} is at its concurrency limit; run ${runId} is ${runState}"
       )
       flowRun = flowRun.endOpenStages(stageState)
+      val ended = finishedRecord.copy(state = runState)
       registry.foreach { reg =>
-        if reg.start(finishedRecord.copy(state = runState), seen) then
+        if reg.start(ended, seen) then
           reg.clearCancelRequest(runId)
         else
           stopLostRun()
       }
-      return FlowExecutionResult(
+      val result = FlowExecutionResult(
         flow.name.name,
         runId,
         flowStages.map(ls => StageResult(ls.name, stageState, 0))
       )
+      // A skipped run never ran, so its hooks have nothing to tell
+      if runState == FlowRunRecord.STATE_CANCELLED then
+        notifyHooks(result, ended)
+      return result
 
     // Bound the whole run with the flow-level timeout. The deadline is armed when the run
     // starts executing, so a resumed run gets the full budget from its resume start rather
@@ -1605,15 +1619,7 @@ class FlowExecutor(
               debug(s"Failed to drop run table of stage ${ls.name}: ${e.getMessage}")
         }
 
-    // Fire the flow-level notification hooks now that the terminal snapshot is persisted.
-    // A notification failure is logged and never changes the run result
-    val zone = scheduleConfig.zoneId
-    FlowNotifier(defaultEngine, activationSinks, workEnv).notify(
-      flow,
-      result,
-      finishedRecord,
-      FlowExecutor.timestampOf(_, zone)
-    )
+    notifyHooks(result, finishedRecord)
 
     // The run is recorded and its hooks were told: now the interrupted caller stops, too
     if interrupted && cancelsOnInterrupt then

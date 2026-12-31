@@ -76,6 +76,7 @@ class ProjectFlowRunsTest extends UniTest with Eventually:
       .getOrElse(() => ())
 
   private case class Env(
+      workEnv: WorkEnv,
       projects: ProjectStore,
       runs: ProjectFlowRuns,
       api: FlowApiImpl,
@@ -162,6 +163,7 @@ class ProjectFlowRunsTest extends UniTest with Eventually:
         workFolder.bodyOf(j.spec)
     )
     val env = Env(
+      workEnv,
       projects,
       runs,
       api,
@@ -815,7 +817,11 @@ class ProjectFlowRunsTest extends UniTest with Eventually:
       val first  = env.api.startRun(FlowStartRequest("daily", Some("sales")), admin)
       val second = env.api.startRun(FlowStartRequest("daily", Some("sales")), admin)
       eventually("the start of the run")(env.job(first.runId).state == JobState.RUNNING)
-      Thread.sleep(700)
+      eventually("the wait for a slot")(
+        Files
+          .readString(Path.of(env.workEnv.logFile))
+          .contains(s"Run ${first.runId} waits: flow daily")
+      )
       env.runs.store.get(first.runId) shouldBe None
       env.api.cancelRun(FlowRunRequest(first.runId), admin).accepted shouldBe true
       awaitJob(env, first.runId).state shouldBe JobState.CANCELED
