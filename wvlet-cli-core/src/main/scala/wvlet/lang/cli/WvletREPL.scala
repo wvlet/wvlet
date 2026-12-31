@@ -137,9 +137,6 @@ class WvletREPL(
 
   private var lastOutput: Option[LastOutput] = None
 
-  // The width set by `col-width`, for output that is not on a terminal
-  private var maxColWidth = DefaultColWidth
-
   // Whether an input failed, or was cancelled
   private var hasFailure = false
 
@@ -172,7 +169,7 @@ class WvletREPL(
               runner.displayOutput(trimmedLine, result, terminal.width)
             else
               // In headless mode, print to stdout
-              val outputStr = result.toPrettyBox(maxColWidth = maxColWidth)
+              val outputStr = result.toPrettyBox(maxColWidth = runner.getMaxColWidth)
               if outputStr.trim.nonEmpty then
                 println(outputStr)
               LastOutput(trimmedLine, outputStr, result)
@@ -407,8 +404,7 @@ class WvletREPL(
           info(s"Set the result row limit to: ${limit}")
           true
         case "col-width" =>
-          val width = positiveNumber(trimmedLine, DefaultColWidth, "column width")
-          maxColWidth = width
+          val width = positiveNumber(trimmedLine, 150, "column width")
           runner.setMaxColWidth(width)
           info(s"Set the column width to: ${width}")
           true
@@ -445,7 +441,6 @@ class WvletREPL(
 end WvletREPL
 
 object WvletREPL extends LogSupport:
-  private val DefaultColWidth = 150
 
   /** The number after a REPL command such as `rows 100` */
   private def positiveNumber(line: String, default: Int, what: String): Int =

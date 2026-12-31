@@ -315,8 +315,7 @@ class WvletJdbcTest extends UniTest:
 
   test("should cancel a running statement from another thread") {
     withConnection() { c =>
-      val s = c.createStatement()
-      // Other suites of this JVM can fill the common pool, and a cancel before the start does nothing
+      val s    = c.createStatement()
       val call = startSlow(c, s)
       s.cancel()
       val e = intercept[ExecutionException](call.get(60, TimeUnit.SECONDS))

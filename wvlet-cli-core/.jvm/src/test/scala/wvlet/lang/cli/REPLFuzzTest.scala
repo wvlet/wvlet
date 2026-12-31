@@ -91,6 +91,7 @@ class REPLFuzzTest extends UniTest:
 
     override def getResultRowLimit: Int          = limit
     override def setResultRowLimit(n: Int): Unit = limit = n
+    override def getMaxColWidth: Int             = 150
     override def setMaxColWidth(size: Int): Unit = ()
     override def getCurrentCatalog: String       = "memory"
     override def getCurrentSchema: String        = "main"

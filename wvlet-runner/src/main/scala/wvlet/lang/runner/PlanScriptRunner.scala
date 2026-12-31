@@ -61,6 +61,7 @@ class PlanScriptRunner(
 
   override def getResultRowLimit: Int              = resultRowLimit
   override def setResultRowLimit(limit: Int): Unit = resultRowLimit = limit
+  override def getMaxColWidth: Int                 = resultMaxColWidth
   override def setMaxColWidth(size: Int): Unit     = resultMaxColWidth = size
 
   private val engine            = profile.defaultEngine
