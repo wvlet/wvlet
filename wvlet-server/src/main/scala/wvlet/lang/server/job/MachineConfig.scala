@@ -38,13 +38,16 @@ import wvlet.uni.json.JSON.JSONValue
   * @param benchCores
   *   the benchmark cores of the machines that have some, as a list for `taskset` such as
   *   `5-9,15-19`
+  * @param onlyNamed
+  *   the machines that get only the tasks that name them
   */
 case class MachineConfig(
     machines: Map[String, MachineCapacity] = Map.empty,
     logs: TaskLogLimits = TaskLogLimits(),
     leaseSeconds: Long = MachineConfig.DefaultLeaseSeconds,
     benchCores: Map[String, String] = Map.empty,
-    pools: Map[String, PoolConfig] = Map.empty
+    pools: Map[String, PoolConfig] = Map.empty,
+    onlyNamed: Set[String] = Set.empty
 ):
   def isEnabled: Boolean = machines.nonEmpty
 
@@ -55,9 +58,9 @@ case class MachineConfig(
 
   /**
     * The machines for a task that names none. Pools aren't among them: they may cost money, and
-    * lack what the machines have in their folders
+    * lack what the machines have in their folders. Nor are those of `onlyNamed`
     */
-  val anyMachine: Seq[String] = names.filterNot(isPool)
+  val anyMachine: Seq[String] = names.filterNot(m => isPool(m) || onlyNamed.contains(m))
 
   /**
     * The machine that a task names as `target`, and whether it names its benchmark cores; None if
@@ -261,7 +264,7 @@ object MachineConfig:
   private val MaxPoolSize = 10000L
 
   private[server] val topKeys: Set[String]     = Set("machines", "pools", "logs", "leaseSeconds")
-  private[server] val machineKeys: Set[String] = Set("cpus", "memory", "benchCores")
+  private[server] val machineKeys: Set[String] = Set("cpus", "memory", "benchCores", "onlyNamed")
   private[server] val logKeys: Set[String]     = Set("perTask", "total")
 
   private[server] val poolKeys: Set[String] = Set(
@@ -354,12 +357,21 @@ object MachineConfig:
           case _ =>
             fail(s"benchCores of ${what} must be a list of cores such as \"4-7\"")
         }
+      val onlyNamed =
+        m.get("onlyNamed") match
+          case None =>
+            false
+          case Some(JSONBoolean(b)) =>
+            b
+          case _ =>
+            fail(s"onlyNamed of ${what} must be true or false")
       name -> (
         MachineCapacity(cpus, bytes(m.get("memory"), s"memory of ${what}"), cores.fold(0)(_._2)),
-        cores.map(_._1)
+        cores.map(_._1),
+        onlyNamed
       )
     }
-    val benchCores = machines.collect { case (name, (_, Some(cores))) =>
+    val benchCores = machines.collect { case (name, (_, Some(cores), _)) =>
       name -> cores
     }
     benchCores
@@ -502,7 +514,12 @@ object MachineConfig:
           fail("leaseSeconds must be an integer within 6 and 3600")
       ,
       benchCores,
-      pools.map((name, p) => name -> p._2)
+      pools.map((name, p) => name -> p._2),
+      machines
+        .collect { case (name, (_, _, true)) =>
+          name
+        }
+        .toSet
     )
 
   end parse

@@ -507,7 +507,7 @@ class MachineTasks(
     if askedFor(task).isEmpty then
       throw StatusCode
         .INVALID_ARGUMENT
-        .newException("This server has no machine for tasks that name none. Name a pool")
+        .newException("This server has no machine for tasks that name none. Name one")
     submit(task, owner, requestId, requireRunTask(owner, askedFor(task)), isStage = false)
 
   /**
@@ -764,7 +764,8 @@ class MachineTasks(
             on,
             config.benchCores.get(m),
             config.pools.get(m).map(_.launcher.kind),
-            Option.when(capacity.isPool)(capacity.queriers)
+            Option.when(capacity.isPool)(capacity.queriers),
+            config.onlyNamed.contains(m)
           )
         }
     }
@@ -1334,7 +1335,7 @@ class MachineTasks(
         case Some(_) =>
           allowed.filter(askedFor(t.task).contains)
         case None =>
-          val all  = allowed.filterNot(isPool)
+          val all  = allowed.filter(config.anyMachine.contains)
           val open = all.filter(m => !isLocked(m) && needsOf(t.task).fitsIn(config.machines(m)))
           if open.isEmpty then
             all

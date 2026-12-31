@@ -77,7 +77,8 @@ for s in "${sides[@]}"; do
   echo "${s%%=*} is $(git log -1 --format='%h %s' "$commit")" >&2
 done
 
-connected=$("${cli[@]}" machines "${server[@]}" | awk -F '\t' '$2 == "connected" { print $1 }')
+connected=$("${cli[@]}" machines "${server[@]}" |
+  awk -F '\t' -v named="${machine%-bench}" '$2 == "connected" && ($NF != "only named" || $1 == named) { print $1 }')
 builders=()
 for m in $machines; do
   m="${m%%=*}"

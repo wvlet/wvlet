@@ -134,7 +134,7 @@ class ServerFilesFuzzTest extends UniTest:
     fuzzFile(
       ServerFiles.Machines,
       """{"machines": {"spark": {"cpus": 20, "memory": "100GB", "benchCores": "5-9,15-19"},
-        |    "mac": {"cpus": 8, "memory": "16GB"}},
+        |    "mac": {"cpus": 8, "memory": "16GB", "onlyNamed": true}},
         | "pools": {"near": {"launcher": "local", "command": ["python3", "/opt/runner.py"],
         |     "account": "w", "cpus": 2, "memory": "2GB", "maxRunning": 2},
         |   "fn": {"launcher": "lambda", "region": "us-east-1", "function": "f",

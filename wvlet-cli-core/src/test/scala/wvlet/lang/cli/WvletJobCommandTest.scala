@@ -84,6 +84,8 @@ class WvletJobCommandTest extends UniTest:
     WvletJobCommand.describe(
       MachineInfo("m1", 20, 1L << 30, benchCores = Some("5-9"))
     ) shouldContain "\tcores 5-9 as m1-bench"
+    WvletJobCommand.describe(MachineInfo("m2", 8, 1L << 30, onlyNamed = true)) shouldBe
+      "m2\tno runner\t0 tasks\t0 of 8 CPUs\t0.0 GB of 1.0 GB\tonly named"
     WvletJobCommand.describe(
       MachineInfo("p", 8, 16L << 30, true, launcher = Some("local"), maxRunning = Some(4))
     ) shouldBe "p\tpool\t0 of 4 tasks\t0 of 8 CPUs\t0.0 GB of 16.0 GB"
