@@ -286,10 +286,14 @@ object LogSystemTables:
       .filter(d => !d.workspace && floor.of(d.id) < d.seq)
       .reverse
       .map { d =>
-        val p       = RetentionPolicy.ofTable(d.properties, policy).getOrElse(policy)
+        val own     = RetentionPolicy.ofTable(d.properties, policy)
+        val p       = own.getOrElse(policy)
         val regular = RetentionPolicy.plus(times.getOrElse(d.seq - 1, d.timeMillis), p.windowMillis)
         val until   =
-          if latest.contains(d.id) then
+          // Its own policy counts its own changes, and a dropped table has no more of them
+          if own.exists(_.versions >= 2) then
+            Long.MaxValue
+          else if latest.contains(d.id) then
             regular.max(RetentionPolicy.plus(d.timeMillis, policy.droppedWindowMillis))
           else
             regular
@@ -314,7 +318,11 @@ object LogSystemTables:
     * The rows of `system.subscriptions`: the subscriptions of branch `c` that aren't dropped, by
     * name, with the names of the tables each follows (`*` for every table) and its lag at `now`
     */
-  def subscriptionRows(c: LogCatalog, now: Long = System.currentTimeMillis()): Seq[Seq[Any]] =
+  def subscriptionRows(
+      c: LogCatalog,
+      now: Long = System.currentTimeMillis(),
+      defaultSchema: String = "main"
+  ): Seq[Seq[Any]] =
     val subs = LogSubscriptions.of(c)
     if subs.isEmpty then
       Nil
@@ -322,12 +330,24 @@ object LogSystemTables:
       val head  = c.head
       val view  = c.at(head)
       val times = CatalogExpiry.timesOf(c, head)
+      // As `create subscription` takes it; the id of a dropped one
+      def nameOf(id: LogId): String =
+        view
+          .table(id)
+          .map(t => (t.schema, t.name))
+          .orElse(view.workspace(id).map(w => (w.schema, w.name)))
+          .fold(id.toString)((schema, name) =>
+            schema
+              .flatMap(view.schemaName)
+              .filter(_ != defaultSchema)
+              .fold(name)(s => s"${s}.${name}")
+          )
       subs.map { s =>
         val tables =
           if s.tables.isEmpty then
             "*"
           else
-            s.tables.map(id => view.table(id).fold(id.toString)(_.name)).mkString(", ")
+            s.tables.map(nameOf).mkString(", ")
         val lag =
           if s.isLive then
             LogSubscriptions.lagMillis(c, s, head, times, now)
@@ -335,8 +355,21 @@ object LogSystemTables:
             null
         Seq(s.name, tables, s.version, s.state.toString, s.maxLagMillis, lag, s.timeMillis)
       }
+    end if
 
-  private def rowsOf(view: CatalogReader, id: LogId): Long = view.files(id).map(_._2.file.rows).sum
+  end subscriptionRows
+
+  // The rows of table `id`, null when delete files may hide some of those its files hold
+  private def rowsOf(view: CatalogView, id: LogId): Any = rowsOf(view.files(id).toSeq, view, id)
+
+  private def rowsOf(files: Seq[(FileId, PartitionRow)], view: CatalogView, id: LogId): Any =
+    val deletes = view.deleteFiles(id)
+    if deletes.nonEmpty &&
+      files.exists((f, p) => LogDeletes.applying(f, p, deletes, pruning = true).nonEmpty)
+    then
+      null
+    else
+      files.map(_._2.file.rows).sum
 
   /** The columns of `show versions in <table>` */
   val versionsSchema: Schema = schemaOf(
@@ -352,22 +385,31 @@ object LogSystemTables:
     * The versions of `view` that changed table `id`, newest first. A version can hold several
     * commits, so its change is read from the table before and after it, not from the commits'
     * kinds. A version below `floor` that no snapshot in `pinned` names has expired: its files may
-    * be gone, so its row count is null and its change is read from the commits' kinds
+    * be gone, so its row count is null and its change is read from the commits' kinds. `changesOf`
+    * gives what each of some versions did to this table ([[LogChangesets.relations]]), without
+    * those whose batch is truncated. It is asked only for restores and rewrites, which the files
+    * don't tell
     */
   def versions(
       view: CatalogView,
       id: LogId,
       as: String,
       floor: Long = 0L,
-      pinned: Set[Long] = Set.empty
+      pinned: Set[Long] = Set.empty,
+      changesOf: Seq[Long] => Map[Long, Set[String]] = _ => Map.empty
   ): MemTable =
     def readable(seq: Long): Boolean = seq >= floor || pinned.contains(seq)
     val bySeq                        = view.commits.map(_._2).toSeq.groupBy(_.seq)
     val changedAt                    = view.changeSeqs(id)
-    val rows                         = bySeq
-      .keys
-      .filter(changedAt)
-      .toSeq
+    val seqs                         = bySeq.keys.filter(changedAt).toSeq
+    val opsAt = seqs.map(seq => seq -> bySeq(seq).flatMap(_.kind.split(",")).toSet).toMap
+    val asked = seqs.filter(seq => opsAt(seq)("restore_table") || opsAt(seq)("rewrite_files"))
+    val told  =
+      if asked.isEmpty then
+        Map.empty
+      else
+        changesOf(asked.sorted)
+    val rows = seqs
       .sorted(using Ordering[Long].reverse)
       .flatMap { seq =>
         val after = view.past(seq)
@@ -375,20 +417,37 @@ object LogSystemTables:
           .table(id)
           .map { row =>
             val commits = bySeq(seq)
-            val ops     = commits.flatMap(_.kind.split(",")).toSet
-            val before  = view.past(seq - 1)
-            val files   = Option.when(readable(seq))(after.files(id))
-            val change  =
+            val all     = opsAt(seq)
+            // The commits may have done these to other tables
+            val ops =
+              told
+                .get(seq)
+                .fold(all)(own =>
+                  all -- Seq("restore_table", "rewrite_files", "retire_files", "retire_all") ++
+                    Seq(
+                      "restore" -> "restore_table",
+                      "rewrite" -> "rewrite_files",
+                      "delete"  -> "retire_files",
+                      "update"  -> "retire_files",
+                      "replace" -> "retire_all"
+                    ).collect {
+                      case (change, op) if own(change) =>
+                        op
+                    }
+                )
+            val before = view.past(seq - 1)
+            val files  = Option.when(readable(seq))(after.files(id).toSeq)
+            val change =
               files match
                 case Some(fs) if seq == 0 || readable(seq - 1) =>
-                  changeOf(before, id, row, fs.map(_._1).toSet, ops)
+                  changeOf(before, after, id, row, fs.map(_._1).toSet, ops)
                 case _ =>
                   changeByOps(before, row, id, ops)
             Seq(
               seq,
               commits.map(_.timeMillis).max * 1000L,
               change,
-              files.map(_.map(_._2.file.rows).sum).getOrElse(null),
+              files.map(rowsOf(_, after, id)).orNull,
               commits.map(_.author).distinct.mkString(","),
               !readable(seq)
             )
@@ -402,6 +461,9 @@ object LogSystemTables:
   private def rewriteOnly(ops: Set[String]): Boolean =
     ops("rewrite_files") && !ops("retire_files") && !ops("retire_all")
 
+  private def isRenamed(old: TableRow, row: TableRow): Boolean =
+    (old.schema, old.name) != (row.schema, row.name)
+
   // The change of a version whose files, or those before it, may have expired
   private def changeByOps(before: CatalogView, row: TableRow, id: LogId, ops: Set[String]): String =
     before.table(id) match
@@ -411,7 +473,7 @@ object LogSystemTables:
         "create"
       case Some(old) if old.schemaVersion != row.schemaVersion =>
         "alter"
-      case Some(old) if old.name != row.name =>
+      case Some(old) if isRenamed(old, row) =>
         "rename"
       case _ if rewriteOnly(ops) =>
         "rewrite"
@@ -429,6 +491,7 @@ object LogSystemTables:
   // `ops` are the op names of every commit at the version, which may touch other tables too
   private def changeOf(
       before: CatalogView,
+      after: CatalogView,
       id: LogId,
       row: TableRow,
       next: Set[FileId],
@@ -441,12 +504,13 @@ object LogSystemTables:
         "create"
       case Some(old) if old.schemaVersion != row.schemaVersion =>
         "alter"
-      case Some(_) if ops("add_deletes") && !ops("retire_all") =>
-        "update"
       case Some(old) =>
-        val prev = before.files(id).map(_._1).toSet
-        if prev == next then
-          if old.name != row.name then
+        val prev    = before.files(id).map(_._1).toSet
+        val deletes = after.deleteFiles(id).map(_._1).toSet -- before.deleteFiles(id).map(_._1)
+        if deletes.nonEmpty && !(ops("retire_all") && prev.intersect(next).isEmpty) then
+          "update"
+        else if prev == next then
+          if isRenamed(old, row) then
             "rename"
           else
             "properties"

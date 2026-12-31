@@ -222,21 +222,29 @@ class LogCatalog private (
   def batches(from: Long, to: Long): Seq[(Long, LogBatch)] = batchesAt(from to to)
 
   /** The batches of `seqs`, in their order, read as [[batches]] reads a range */
-  def batchesAt(seqs: Seq[Long]): Seq[(Long, LogBatch)] =
+  def batchesAt(seqs: Seq[Long]): Seq[(Long, LogBatch)] = readBatches(seqs).map { (seq, b) =>
+    seq ->
+      b.getOrElse(
+        throw StatusCode
+          .UNEXPECTED_STATE
+          .newException(s"Log batch ${seq} is missing; it may have been truncated")
+      )
+  }
+
+  /** Those batches of `seqs` that truncation hasn't deleted, read as [[batches]] reads a range */
+  def keptBatchesAt(seqs: Seq[Long]): Seq[(Long, LogBatch)] = readBatches(seqs).collect {
+    case (seq, Some(b)) =>
+      seq -> b
+  }
+
+  private def readBatches(seqs: Seq[Long]): Seq[(Long, Option[LogBatch])] =
     seqs
       .grouped(LogCatalog.batchWindow)
       .flatMap { seqs =>
         readAll
           .get(seqs.map(LogStorage.logPath))
           .zip(seqs)
-          .map { (bytes, seq) =>
-            val b = bytes.getOrElse(
-              throw StatusCode
-                .UNEXPECTED_STATE
-                .newException(s"Log batch ${seq} is missing; it may have been truncated")
-            )
-            seq -> LogBatchCodec.decode(b)
-          }
+          .map((bytes, seq) => seq -> bytes.map(LogBatchCodec.decode))
       }
       .toSeq
 

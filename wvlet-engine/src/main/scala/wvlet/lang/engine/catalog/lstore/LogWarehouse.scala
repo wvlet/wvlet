@@ -1215,7 +1215,33 @@ class LogWarehouse(
             s.seq
         }
         .toSet
-    LogSystemTables.versions(view, id, as, catalog.floor.of(id), pinned)
+    def changesOf(seqs: Seq[Long]): Map[Long, Set[String]] =
+      val first = LogChangesets.firstKept(catalog, view)
+      catalog
+        .keptBatchesAt(seqs.filter(_ >= first))
+        .map { (seq, batch) =>
+          seq ->
+            batch
+              .transactions
+              .zipWithIndex
+              .flatMap((tx, i) =>
+                LogChangesets.relations(
+                  view,
+                  LogChangesets.Changeset(seq, i, batch, tx),
+                  defaultSchema
+                )
+              )
+              .collect {
+                case Seq(relation, _, "table", change) if relation == id.toString =>
+                  change.split(",").toSeq
+              }
+              .flatten
+              .toSet
+        }
+        .toMap
+    LogSystemTables.versions(view, id, as, catalog.floor.of(id), pinned, changesOf)
+
+  end versionsTable
 
   private def systemRelation(
       c: LogCatalog,
@@ -1249,7 +1275,7 @@ class LogWarehouse(
         c.root,
         LogSystemTables.droppedRows(c, view.seq, defaultSchema),
         defaultSchema,
-        LogSystemTables.subscriptionRows(c)
+        LogSystemTables.subscriptionRows(c, defaultSchema = defaultSchema)
       )
 
   /** The relation `system.<name>` at the latest version of `branch` */

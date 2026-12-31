@@ -101,7 +101,7 @@ After `save to orders`, an `append to orders`, and a `delete`:
 ```
 
 - `change` says what the version did to this table: `create`, `append`, `replace` (all rows replaced, as `save to` does), `update` (rows deleted, as `delete` does), `alter` (a schema change, as `reshape` makes), `rename`, `properties`, `restore` (as `restore table` does), or `rewrite` (small files merged, with the same rows).
-- `row_count` is the table's row count at that version.
+- `row_count` is the table's row count at that version. It is null when a keyed upsert may have replaced rows that are still in the table's files, until the files are compacted. The `row_count` of `system.tables` and `system.dropped_tables` is, too.
 - `expired` is true for a version that [retention](#retention-and-expiry) no longer keeps. Its `row_count` is null.
 - History follows the table across a rename. A dropped and re-created name starts a new history, and a clone's history starts at the clone.
 
@@ -156,7 +156,7 @@ limit 10
 - `change` in `relations` is `create`, `drop`, `rename`, `alter` (a schema change), `append`, `delete`, `update` (rows deleted and added in one transaction), `replace` (every row replaced or removed, as `save to` and `truncate` do), `rewrite` ([merging small files](#rewrite-files), which keeps the rows), `restore` (a [restore](#restore)), or `properties`, as `show versions` names them, joined by commas when a transaction did several to one table.
 - `message` is the commit's message, if it has one. `merge_from` is the branch and version a merge took its changes from, such as `dev@12`, and null for other commits.
 - `metadata` is what the writer recorded about the transaction, as `[key, value]` pairs such as `[['attempt', '2'], ['task', 'load']]`, and null when it recorded nothing. Programs that write through the engine's API can set it. After the first commit with metadata, wvlet releases before the one that added it can't open the database.
-- For versions whose log entries [expiry](#retention-and-expiry) deleted, only the commit is known: their `tx_ordinal`, `relations`, and `metadata` are null.
+- For versions whose log entries [expiry](#retention-and-expiry) deleted, only the commit is known: their `tx_ordinal`, `relations`, and `metadata` are null. At the oldest version still listed with its `relations`, the name of something it dropped can be null.
 
 ### Row changes
 
