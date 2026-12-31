@@ -178,6 +178,7 @@ class PlanExecutor(
   override protected def executeDDL(ddl: TopLevelStatement)(using context: Context): QueryResult =
     engineSessionOf(activeConfig) match
       case Some(session) =>
+        checkDropsOwnTable(ddl, defaultProfile.connectors)
         session.ddl(ddl)
         QueryResult.empty
       case None =>

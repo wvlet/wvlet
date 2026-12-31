@@ -13,15 +13,20 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.catalog.InMemoryCatalog
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.model.DataType
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.uni.test.UniTest
+
+import java.nio.file.Files
 
 /**
   * A query reading only local files runs on the in-process wvlet engine when the active engine
@@ -58,10 +63,58 @@ class LocalFileReadEngineTest extends UniTest:
 
   test("run a local file read on the wvlet engine for a Trino profile") {
     val unit = CompilationUnit.fromWvletString("from 'spec/tpch/data/region.parquet' select r_name")
-    val result = executor.executeSingle(unit, compiler.compileSingleUnit(unit).context)
-    val tsv    = result.toTSV
+    val result = executor.executeSingle(
+      unit,
+      compiler.compileSingleUnit(unit).context.withDebugRun(true)
+    )
+    val tsv = result.toTSV
     tsv shouldContain "ASIA"
     tsv shouldContain "EUROPE"
+  }
+
+  private def run(wv: String): QueryResult =
+    val unit = CompilationUnit.fromWvletString(wv)
+    executor.executeSingle(unit, compiler.compileSingleUnit(unit).context.withDebugRun(true))
+
+  test("save rows of a local file to another one for a Trino profile") {
+    val out = Files.createTempDirectory("wv-local-save").resolve("names.csv")
+    run(s"from 'spec/tpch/data/region.parquet' select r_name save to '${out}'").hasError shouldBe
+      false
+    val csv = Files.readString(out)
+    csv shouldContain "ASIA"
+    csv shouldContain "EUROPE"
+  }
+
+  test("not look for a warehouse table on the wvlet engine when a save also reads a local file") {
+    val catalog = InMemoryCatalog("memory", Nil, DBType.Trino)
+    catalog.createSchema(
+      Catalog.TableSchema(Some("memory"), "main"),
+      Catalog.CreateMode.CREATE_IF_NOT_EXISTS
+    )
+    catalog.createTable(
+      Catalog.TableDef(
+        Catalog.TableName(Some("memory"), Some("main"), "warehouse_regions"),
+        Seq(Catalog.TableColumn("r_name", DataType.StringType))
+      ),
+      Catalog.CreateMode.CREATE_IF_NOT_EXISTS
+    )
+    compiler.setDefaultCatalog(catalog)
+    compiler.setDefaultSchema("main")
+    val out = Files.createTempDirectory("wv-local-save").resolve("names.csv")
+    val e   = intercept[Exception] {
+      run(s"""from 'spec/tpch/data/region.parquet' as f
+          |join warehouse_regions as w on f.r_name = w.r_name
+          |select f.r_name
+          |save to '${out}'""".stripMargin)
+    }
+    // Sent to Trino, which has the table
+    e.getMessage shouldContain "localhost:1"
+  }
+
+  test("expect the error of a local file read in a test") {
+    val result = run("""from 'spec/tpch/data/region.parquet' select r_name::int as n
+        |test _.error should contain 'AFRICA'""".stripMargin)
+    result.getError shouldBe None
   }
 
 end LocalFileReadEngineTest

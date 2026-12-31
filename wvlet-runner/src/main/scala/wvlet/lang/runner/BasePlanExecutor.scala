@@ -342,6 +342,30 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           )
       }
 
+  /**
+    * Fail when `ddl`, run by the active in-process engine, drops a table of another connector. The
+    * engine doesn't know that table, so `if exists` would hide that it is kept
+    */
+  protected def checkDropsOwnTable(ddl: TopLevelStatement, connectors: Seq[ConnectorConfig])(using
+      Context
+  ): Unit =
+    ddl match
+      case d: DropTable =>
+        val parts = d.table.fullName.split("\\.").toList
+        connectors
+          .filter(c => parts.size > 2 && !c.isHostedCatalog)
+          .filter(c => c.name == parts.head && c.name != activeConnectorName)
+          .foreach { c =>
+            throw StatusCode
+              .NOT_IMPLEMENTED
+              .newException(
+                s"${d.table.fullName} is a table of connector ${c.name}: run `use connector ${c
+                    .name}` before dropping it",
+                d.sourceLocation
+              )
+          }
+      case _ =>
+
   /** Run a catalog statement (create/drop schema or table, truncate) as SQL on the engine */
   protected def executeDDL(ddl: TopLevelStatement)(using ctx: Context): QueryResult =
     val statements = GenSQL.generateDDLSQL(ddl, ctx)

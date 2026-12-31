@@ -620,6 +620,7 @@ class QueryExecutor(
       case _ =>
     activeEngineSession match
       case Some(session) =>
+        checkDropsOwnTable(ddl, defaultProfile.connectors)
         session.ddl(ddl)
         // Reads under a SQL connector go to localEngineSession, so only its databases are named
         if session eq localEngineSession then
@@ -1293,6 +1294,10 @@ class QueryExecutor(
               targetPath
             )}"
         )
+    if needsLocalEngine(save.child) then
+      workEnv.info("Auto-switched to the wvlet engine for local file read.")
+      localEngineSession.save(save)
+      return QueryResult.empty
     val options = localEngineSession.saveOptionsOf(save)
     // The Iceberg writer collects every row before committing, so it can't stream a remote result
     if DataFileFormat.of(targetPath, options.get("format").map(_.toString)) ==
@@ -1310,6 +1315,8 @@ class QueryExecutor(
     val n = LocalFileExport.write(activeDBConnector, baseSQL.sql, targetPath, options)
     workEnv.info(s"Saved ${n} rows to ${targetPath}")
     QueryResult.empty
+
+  end executeSaveToLocalFile
 
   /**
     * Resolve a `run flow <name>` reference to its flow definition via the symbol table
@@ -3181,6 +3188,31 @@ class QueryExecutor(
     try executeQuery(plan)
     finally config = savedConfig
 
+  /**
+    * Whether `r` reads only local files, and the active engine (e.g. Trino, Snowflake) can't see
+    * them, so the in-process wvlet engine runs it. DuckDB reads them itself
+    */
+  private def needsLocalEngine(r: Relation): Boolean =
+    def isRemotePath(p: String): Boolean = p.startsWith("s3://") || p.startsWith("https://")
+    var hasLocalFile                     = false
+    var hasNonFileInput                  = false
+    r.traverse {
+      case f: FileScan =>
+        if !isRemotePath(f.filePath) then
+          hasLocalFile = true
+      case f: FileRef =>
+        if !isRemotePath(f.filePath) then
+          hasLocalFile = true
+      case _: TableRef | _: TableScan | _: TableFunctionCall | _: RawSQL | _: ModelScan =>
+        hasNonFileInput = true
+    }
+    hasLocalFile && !hasNonFileInput && {
+      // Check the resolved connector: types without a runtime connector (e.g. -t hive) run on
+      // the generic DuckDB fallback, which reads local files itself
+      val dbType = activeDBConnector.dbType
+      dbType != DBType.DuckDB && dbType != DBType.Generic
+    }
+
   private def executeQueryPlan(plan: LogicalPlan)(using context: Context): QueryResult =
     val summaryTables = List.newBuilder[String]
     try executeQueryPlan(plan, summaryTables += _)
@@ -3218,31 +3250,11 @@ class QueryExecutor(
               session.execute(q, config.rowLimit, exactTotal = needsExactTotal)
         }
       case (q: Relation, None) =>
-        // A query reading only local files runs on the in-process wvlet engine when the active
-        // engine (e.g. Trino, Snowflake) can't see local files. DuckDB reads them itself
-        def isRemotePath(p: String): Boolean = p.startsWith("s3://") || p.startsWith("https://")
-        def readsOnlyLocalFiles(r: Relation): Boolean =
-          var hasLocalFile    = false
-          var hasNonFileInput = false
-          r.traverse {
-            case f: FileScan =>
-              if !isRemotePath(f.filePath) then
-                hasLocalFile = true
-            case f: FileRef =>
-              if !isRemotePath(f.filePath) then
-                hasLocalFile = true
-            case _: TableRef | _: TableFunctionCall | _: RawSQL | _: ModelScan =>
-              hasNonFileInput = true
-          }
-          hasLocalFile && !hasNonFileInput
-
-        // Check the resolved connector: types without a runtime connector (e.g. -t hive) run on
-        // the generic DuckDB fallback, which reads local files itself
-        val engineDBType          = activeDBConnector.dbType
-        val engineReadsLocalFiles = engineDBType == DBType.DuckDB || engineDBType == DBType.Generic
-        if !engineReadsLocalFiles && readsOnlyLocalFiles(q) then
+        if needsLocalEngine(q) then
           workEnv.info("Auto-switched to the wvlet engine for local file read.")
-          return localEngineSession.execute(q, config.rowLimit, exactTotal = needsExactTotal)
+          return sending(TestedError.Sent.Engine) {
+            localEngineSession.execute(q, config.rowLimit, exactTotal = needsExactTotal)
+          }
         val generatedSQL = GenSQL.generateSQLFromRelation(q)
         logStatement(s"Executing SQL:\n${context.hideSecrets(generatedSQL.sql)}")
         debug(s"Executing SQL:\n${context.hideSecrets(generatedSQL.sql)}")

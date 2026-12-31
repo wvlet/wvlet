@@ -88,14 +88,6 @@ private[runner] object FederatedStageEngine:
                 .connectorType}) is not a SQL engine and cannot run a stage"
           )
 
-  /** Whether stages can run on the connector (a SQL engine or the in-process wvlet engine) */
-  def canRunStages(connector: Connector): Boolean =
-    connector match
-      case _: DBConnector | _: WvletEngineConnector =>
-        true
-      case _ =>
-        false
-
 end FederatedStageEngine
 
 /** Stages as SQL statements on a [[DBConnector]] */

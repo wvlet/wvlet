@@ -63,13 +63,9 @@ object ModelBuildLauncher extends LogSupport:
     val runnable =
       Control.withResource(ConnectorProvider(workEnv)) { provider =>
         // Probe each upstream on the engine it is built on
-        def connectorFor(m: BuildModel): Connector = m
-          .spec
-          .engine
-          .flatMap(e => profile.connectors.find(_.name == e))
-          .map(provider.getConnector)
-          .filter(FederatedStageEngine.canRunStages)
-          .getOrElse(provider.getConnector(profile.defaultEngine))
+        def connectorFor(m: BuildModel): Connector = provider.getConnector(
+          ModelBuildPlan.engineOf(profile, m)
+        )
         checkUpstreamsBuilt(plan, connectorFor)
         plan.withRunnableTests(workEnv)(m =>
           FederatedStageEngine.of(connectorFor(m)).tableExists(m.targetName)
