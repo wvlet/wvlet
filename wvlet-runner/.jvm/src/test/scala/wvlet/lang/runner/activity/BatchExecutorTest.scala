@@ -4,6 +4,7 @@ import wvlet.uni.test.UniTest
 import wvlet.uni.util.ULID
 
 import java.nio.file.Files
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -760,6 +761,61 @@ class BatchExecutorTest extends UniTest:
     store.listItems("run", "stage").map(r => r.itemKey -> r.state).toMap shouldBe
       Map("a" -> "succeeded", "b" -> "queued")
     executor.startedItems.contains("b") shouldBe false
+  }
+
+  /** Runs a batch on a thread of its own, since one that never ends must fail the test */
+  private def start(batch: BatchExecutor, items: String*): CompletableFuture[BatchResult] =
+    val result = CompletableFuture[BatchResult]()
+    val thread = Thread(() =>
+      try
+        result.complete(batch.execute("run", "stage", "test", items.toList)): Unit
+      catch
+        case e: Throwable =>
+          result.completeExceptionally(e): Unit
+    )
+    thread.setDaemon(true)
+    thread.start()
+    result
+
+  test("should fail an item whose activity ends with a fatal error") {
+    val executor =
+      new ControlledExecutor():
+        override def execute(request: ActivityRequest, heartbeat: () => Unit): ActivityResult =
+          request.input("item") match
+            case "a" =>
+              throw NoClassDefFoundError("com/example/Missing")
+            case "b" =>
+              throw IllegalStateException()
+            case _ =>
+              super.execute(request, heartbeat)
+    val result = start(
+      BatchExecutor(executor, InMemoryItemStore(), BatchConfig(concurrency = 1)),
+      "a",
+      "b",
+      "c"
+    ).get(30, TimeUnit.SECONDS)
+    result.items.map(_.state) shouldBe List("failed", "failed", "succeeded")
+    result.items(0).error.getOrElse("") shouldContain "NoClassDefFoundError: com/example/Missing"
+    result.items(1).error shouldBe Some("java.lang.IllegalStateException")
+  }
+
+  test("should cancel the other items when the store fails for one") {
+    val failures = AtomicInteger()
+    val store    =
+      new InMemoryItemStore():
+        override def markCancelling(itemId: String, attemptId: String): Boolean =
+          if failures.getAndIncrement() == 0 then
+            throw IllegalStateException("the store is away")
+          super.markCancelling(itemId, attemptId)
+    val executor = BlockingExecutor()
+    val batch    = BatchExecutor(executor, store, BatchConfig(concurrency = 2))
+    val result   = start(batch, "a", "b", "c")
+    while executor.startedItems.size() < 2 do
+      Thread.sleep(5)
+    batch.cancel()
+    result.get(30, TimeUnit.SECONDS).cancelled shouldBe true
+    failures.get() shouldBe 2
+    executor.cancelledAttempts.size() shouldBe 2
   }
 
 end BatchExecutorTest
