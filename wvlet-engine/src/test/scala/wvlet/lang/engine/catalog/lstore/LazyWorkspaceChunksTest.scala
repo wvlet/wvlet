@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.engine.catalog.lstore.CatalogCondition.NoPathChangeSince
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
@@ -39,7 +40,15 @@ class LazyWorkspaceChunksTest extends UniTest:
     put(c, w, 1, (0 until 12).map(i => f"p${i}%02d")*)
     (storage, c, w, c.compact().get.state.workspaces(w))
 
-  private def put(c: LogCatalog, w: LogId, n: Int, paths: String*): Unit = c.commitAll(
+  private def put(c: LogCatalog, w: LogId, n: Int, paths: String*): Unit = put(c, w, n, Nil, paths*)
+
+  private def put(
+      c: LogCatalog,
+      w: LogId,
+      n: Int,
+      conditions: Seq[CatalogCondition],
+      paths: String*
+  ): Unit = c.commitAll(
     Seq(
       c.transaction(
         Seq(
@@ -48,7 +57,7 @@ class LazyWorkspaceChunksTest extends UniTest:
             paths.map(p => p -> WorkspaceEntry(s"workspaces/w/t${n}-${p}", 1, 1, "0" * 64))
           )
         ),
-        Nil,
+        conditions,
         txId = s"t${n}"
       )
     )
@@ -75,6 +84,14 @@ class LazyWorkspaceChunksTest extends UniTest:
     opened.head
     unloaded(opened) shouldBe Seq("p00")
     reads(opened, w) shouldBe reads(LogCatalog.open(storage, maxRootSeq = 0), w)
+  }
+
+  test("should not read a chunk for a condition of another writer's transaction") {
+    val (storage, c, w, _) = written()
+    val opened             = LogCatalog.open(storage)
+    put(c, w, 2, Seq(NoPathChangeSince(w, c.head, Seq("/"))), "p00")
+    opened.head shouldBe c.head
+    unloaded(opened) shouldBe Seq("p03", "p06", "p09")
   }
 
   test("should write a root that reuses the chunks nothing loaded, without reading them") {
