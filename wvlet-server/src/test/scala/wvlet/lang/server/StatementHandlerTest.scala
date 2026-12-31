@@ -261,10 +261,14 @@ class StatementHandlerTest extends UniTest:
     )
     try
       val r = submitWith(service, "from [[1]] as t(a)")
-      r.header(P.StatusHeader).getOrElse("") shouldNotBe "RUNNING"
       r.header(P.ErrorCodeHeader).isDefined shouldBe true
       r.contentAsString.get shouldContain "no driver"
-      service.statusOf(r.header(P.QueryIdHeader).get) shouldBe QueryStatus.FAILED
+      // The reader gets the error just before the status changes
+      val id       = r.header(P.QueryIdHeader).get
+      val deadline = System.currentTimeMillis() + 30000
+      while !service.statusOf(id).isFinished && System.currentTimeMillis() < deadline do
+        Thread.sleep(20)
+      service.statusOf(id) shouldBe QueryStatus.FAILED
     finally
       service.close()
   }
@@ -276,8 +280,8 @@ class StatementHandlerTest extends UniTest:
       small.withResultMemoryPerQuery(0).withFinishedQueryRetention(1.millis),
       folder = folder
     )
-    val (id, _) = idAndSlug(submitWith(service, "from unnest(range(0, 20000)) as t(i)"))
-    val spilled = java.io.File((folder / id).path)
+    val (id, slug) = idAndSlug(submitWith(service, "from unnest(range(0, 20000)) as t(i)"))
+    val spilled    = java.io.File((folder / id).path)
     try
       val deadline = System.currentTimeMillis() + 30000
       while !service.statusOf(id).isFinished && System.currentTimeMillis() < deadline do
@@ -287,7 +291,7 @@ class StatementHandlerTest extends UniTest:
       spilled.setWritable(false)
       Thread.sleep(20)
       submitWith(service, "from [[1]] as t(a)").statusCode shouldBe 200
-      service.nativeResult(id, "", alice) shouldBe None
+      service.nativeResult(id, slug, alice) shouldBe None
     finally
       spilled.setWritable(true)
       service.close()
