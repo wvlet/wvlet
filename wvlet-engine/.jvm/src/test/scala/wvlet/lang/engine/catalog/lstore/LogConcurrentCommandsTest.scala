@@ -896,6 +896,40 @@ class LogConcurrentCommandsTest extends UniTest:
     }
   }
 
+  test("should not drop a table created in a schema while the schema is dropped") {
+    var created = false
+    interrupted { w =>
+      w.createSchema("s")
+      created = false
+    }(_.dropSchema("s")) { w =>
+      // Fails once the schema is dropped
+      w.replace("s.t", schema, batches(1L -> 10L))
+      created = true
+    } { (w, failure) =>
+      failure.isDefined shouldBe created
+      if created then
+        contentOf(w.table("s.t")) shouldBe Seq(1L -> 10L)
+      else
+        w.hasSchema("s") shouldBe false
+    }
+  }
+
+  test("should name the workspaces that keep a schema from being dropped") {
+    val w =
+      Database { w =>
+        w.createSchema("s")
+        w.createWorkspace("s.docs", Map.empty, ifNotExists = false)
+        w.replace("s.t", schema, batches(1L -> 10L))
+        ()
+      }.first
+    intercept[WvletLangException](w.dropSchema("s", cascade = true)).getMessage shouldContain
+      "still has workspaces (s.docs)"
+    contentOf(w.table("s.t")) shouldBe Seq(1L -> 10L)
+    w.dropWorkspace("s.docs", ifExists = false)
+    w.dropSchema("s", cascade = true) shouldBe Seq("s.t")
+    w.hasSchema("s") shouldBe false
+  }
+
   test("should check each attempt of a request by its own condition") {
     val c       = LogWarehouse(TableIndexHistory.newWarehouse().root).catalog
     val request = ULID.newULIDString

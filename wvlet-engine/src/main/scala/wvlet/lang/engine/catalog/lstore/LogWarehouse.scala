@@ -437,7 +437,7 @@ class LogWarehouse(
           .NOT_IMPLEMENTED
           .newException(s"Cannot create schema ${name} in the L-Store database at ${root}")
       checkSchemaName(name)
-      commit(s"schema ${name}") { (tx, _) =>
+      commit(s"schema ${name}", isTable = false) { (tx, _) =>
         tx.stage(Seq(CreateSchema(name)))
       }
 
@@ -454,24 +454,36 @@ class LogWarehouse(
 
   /**
     * Drops schema `name`, and with `cascade` its tables, in one commit (staged inside a transaction
-    * block). Without `cascade`, a schema with tables is an error. Returns the keys of the dropped
-    * tables
+    * block). Without `cascade`, a schema with tables is an error, and with workspaces always.
+    * Returns the keys of the dropped tables
     */
   def dropSchema(name: String, cascade: Boolean): Seq[String] =
-    val (id, keys) = schemaTables(current, name)
-    if keys.nonEmpty && !cascade then
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(
-          s"Schema ${name} still has tables (${keys.mkString(", ")}); drop it with cascade: true"
-        )
-    commit(s"schema ${name}") { (tx, view) =>
-      val (_, now) = schemaTables(view, name)
-      now.foreach(k => tx.stage(Seq(DropTable(tx.ref(require(view, k)._1)))))
+    var dropped = Seq.empty[String]
+    commit(s"schema ${name}", isTable = false) { (tx, view) =>
+      val (id, keys) = schemaTables(view, name)
+      if keys.nonEmpty && !cascade then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"Schema ${name} still has tables (${keys.mkString(", ")}); drop it with cascade: true"
+          )
+      val workspaces = workspacesOf(view).collect {
+        case (_, w) if w.schema.contains(id) =>
+          keyOf(w.name, Some(name))
+      }
+      if workspaces.nonEmpty then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"Schema ${name} still has workspaces (${workspaces.sorted.mkString(", ")}); " +
+              "drop them first with drop workspace"
+          )
+      keys.foreach(k => tx.stage(Seq(DropTable(tx.ref(require(view, k)._1)))))
       tx.stage(Seq(DropSchema(tx.ref(id))))
+      dropped = keys
     }
-    keys.foreach(touch)
-    keys
+    dropped.foreach(touch)
+    dropped
 
   /**
     * Renames schema `from` to `to`, staged inside a transaction block; its tables move with it.
@@ -482,7 +494,7 @@ class LogWarehouse(
     if hasSchema(to) then
       throw StatusCode.SCHEMA_ALREADY_EXISTS.newException(s"Schema ${to} already exists")
     checkSchemaName(to)
-    commit(s"schema ${from}") { (tx, _) =>
+    commit(s"schema ${from}", isTable = false) { (tx, _) =>
       tx.stage(Seq(RenameSchema(tx.ref(id), to)))
     }
     val after = before.map(k => keyOf(nameOf(k), Some(to)))
@@ -953,7 +965,7 @@ class LogWarehouse(
     val seq = pinnedSeq
     if current.snapshot(name).isDefined then
       throw StatusCode.INVALID_ARGUMENT.newException(s"Snapshot ${name} already exists in ${root}")
-    commit(name) { (tx, _) =>
+    commit(s"snapshot ${name}", isTable = false) { (tx, _) =>
       tx.stage(Seq(CreateSnapshot(name, None, seq)))
     }
     seq
@@ -1255,6 +1267,15 @@ class LogWarehouse(
     .map(w => w.schema.flatMap(view.schemaName).fold(w.name)(s => s"${s}.${w.name}"))
     .getOrElse(id.toString)
 
+  private def workspacesOf(view: CatalogReader): Seq[(LogId, WorkspaceRow)] =
+    view match
+      case v: CatalogView =>
+        v.workspaces.toSeq
+      case o: Overlay =>
+        o.visibleWorkspaces
+      case _ =>
+        Nil
+
   // The id of workspace `key` in `view`
   private def workspaceIn(view: CatalogReader, key: String): Option[LogId] =
     val (s, name) = partsOf(key)
@@ -1263,15 +1284,7 @@ class LogWarehouse(
         .tableId(schema, name)
         .filter(view.workspace(_).isDefined)
         .orElse {
-          val all =
-            view match
-              case v: CatalogView =>
-                v.workspaces.toSeq
-              case o: Overlay =>
-                o.visibleWorkspaces
-              case _ =>
-                Nil
-          all.collectFirst {
+          workspacesOf(view).collectFirst {
             case (id, w) if w.schema == schema && Warehouse.sameName(w.name, name) =>
               id
           }
@@ -2171,9 +2184,10 @@ class LogWarehouse(
 
   /**
     * Stages the changes `body` makes and commits them at one version, returning the catalog with
-    * them. Inside a transaction block they stay staged, and the overlay is returned
+    * them. Inside a transaction block they stay staged, and the overlay is returned. `key` is the
+    * key of the table or workspace it changes, or without `isTable` only names the change in errors
     */
-  private def commit(key: String, advancePin: Boolean = true)(
+  private def commit(key: String, advancePin: Boolean = true, isTable: Boolean = true)(
       body: (StagedChanges, CatalogReader) => Unit
   ): CatalogReader =
     synchronized(staged) match
@@ -2203,17 +2217,17 @@ class LogWarehouse(
         if request.isDefined then
           LogWarehouse.closeRequest()
         if advancePin then
-          advancePinTo(seq, key)
+          advancePinTo(seq, Option.when(isTable)(key))
         catalog.at(seq)
 
   end commit
 
   // When nothing else committed since the pinned version, the registered tables stay current
-  private def advancePinTo(seq: Long, key: String): Unit = synchronized {
+  private def advancePinTo(seq: Long, key: Option[String]): Unit = synchronized {
     if seq == pinned + 1 then
       pinned = seq
     else
-      ahead += canonical(key)
+      ahead ++= key.map(canonical)
   }
 
   // Commits `tx`, returning its version
@@ -3850,7 +3864,7 @@ class LogWarehouse(
 
   /** Table `key` after a write to it committed as version `seq` outside a transaction block */
   private[lstore] def tableAfter(key: String, seq: Long): WarehouseTable =
-    advancePinTo(seq, key)
+    advancePinTo(seq, Some(key))
     val view      = catalog.at(seq)
     val (id, row) = require(view, key)
     tableAt(view, id, row)
