@@ -588,13 +588,10 @@ class BatchExecutor(
         handleCancelRequest()
 
         eventQueue.poll(1, TimeUnit.SECONDS) match
-          case null =>
-            admitNext()
+          case null                                     =>
           case ItemCompleted(itemId, attemptId, result) =>
             abandoned.remove(attemptId)
             complete(itemId, attemptId, result)
-            // No-op after a cancellation: admission has stopped
-            admitNext()
 
           case HeartbeatMissed(itemId, attemptId) =>
             val current = itemStates(itemId)
@@ -610,6 +607,8 @@ class BatchExecutor(
             then
               giveUp(current, "Activity timed out")
         end match
+        // No-op after a cancellation: admission has stopped
+        admitNext()
       end while
       handleCancelRequest()
     catch
