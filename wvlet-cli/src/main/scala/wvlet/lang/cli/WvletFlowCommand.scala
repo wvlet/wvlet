@@ -21,12 +21,12 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.SourceFolders
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.model.expr.FunctionArg
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.runner.CronSchedule
-import wvlet.lang.runner.FlowExecutor
 import wvlet.lang.runner.FlowRunLauncher
 import wvlet.lang.runner.FlowRunLauncher.LoadedFlows
 import wvlet.lang.runner.FlowRunRecord
@@ -41,9 +41,7 @@ import wvlet.lang.runner.FlowExecutionResult
 import wvlet.lang.runner.activity.ItemStore
 import wvlet.lang.runner.activity.ItemStores
 import wvlet.lang.runner.ScheduledFlow
-import wvlet.lang.runner.ConnectorActivationSink
 import wvlet.lang.runner.connector.ConnectorProvider
-import wvlet.lang.runner.federation.DataBoundary
 import wvlet.uni.log.LogLevel
 import wvlet.uni.log.LogSupport
 
@@ -210,32 +208,13 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands wit
             .newContext(Symbol.NoSymbol)
 
           withRunStores(flowOption, workEnv) { (store, itemStore) =>
-            val executor = FlowExecutor(
-              connector,
+            val executor = FlowRunLauncher.executorOf(
+              profile,
+              dbConnectorProvider,
               workEnv,
-              registry = Some(store),
-              engineResolver = Some(name =>
-                profile
-                  .connectors
-                  .find(_.name == name)
-                  .map(dbConnectorProvider.getConnector)
-                  .getOrElse(
-                    throw StatusCode
-                      .INVALID_ARGUMENT
-                      .newException(s"Connector '${name}' is not defined in the profile")
-                  )
-              ),
-              defaultEngineName = profile.defaultEngine.name,
-              dataBoundary = DataBoundary(profile.connectors),
-              activationSinks =
-                FlowExecutor.defaultActivationSinks ++
-                  profile
-                    .connectors
-                    .map(c =>
-                      ConnectorActivationSink(c.name, () => dbConnectorProvider.getConnector(c))
-                    ),
-              itemStore = Some(itemStore),
-              typeStage = loaded.typeStage,
+              store,
+              itemStore,
+              loaded.typeStage,
               rerunsOnSameUpstream = true
             )
             val it = runTimes.iterator
@@ -419,6 +398,7 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands wit
       println("No flows with a schedule: config were found")
     else
       val profile = flowOption.resolveProfile
+      val results = ScheduledRunResults()
       Control.withResource(ConnectorProvider(workEnv)) { dbConnectorProvider =>
         val connector = dbConnectorProvider.getConnector(profile.defaultEngine)
         withRunStores(flowOption, workEnv) { (store, itemStore) =>
@@ -444,66 +424,44 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands wit
             trigger =
               (flow, fireTime) =>
                 pool.submit(
-                  new Runnable:
-                    override def run(): Unit =
-                      val (current, unitOf) = compiled.get()
+                  results.recording(flow.name.name, fireTime) {
+                    val (current, unitOf) = compiled.get()
 
-                      given ctx: Context = current
-                        .compileResult
-                        .context
-                        .withCompilationUnit(unitOf(flow.name.name))
-                        .newContext(Symbol.NoSymbol)
+                    given ctx: Context = current
+                      .compileResult
+                      .context
+                      .withCompilationUnit(unitOf(flow.name.name))
+                      .newContext(Symbol.NoSymbol)
 
-                      // The schedule fire time is the logical run time: catch-up runs recompute
-                      // the window they missed instead of the current one
-                      val runResult = FlowExecutor(
-                        connector,
+                    // The schedule fire time is the logical run time: catch-up runs recompute
+                    // the window they missed instead of the current one
+                    FlowRunLauncher
+                      .executorOf(
+                        profile,
+                        dbConnectorProvider,
                         workEnv,
-                        registry = Some(store),
-                        engineResolver = Some(name =>
-                          profile
-                            .connectors
-                            .find(_.name == name)
-                            .map(dbConnectorProvider.getConnector)
-                            .getOrElse(
-                              throw StatusCode
-                                .INVALID_ARGUMENT
-                                .newException(s"Connector '${name}' is not defined in the profile")
-                            )
-                        ),
-                        defaultEngineName = profile.defaultEngine.name,
-                        dataBoundary = DataBoundary(profile.connectors),
-                        activationSinks =
-                          FlowExecutor.defaultActivationSinks ++
-                            profile
-                              .connectors
-                              .map(c =>
-                                ConnectorActivationSink(
-                                  c.name,
-                                  () => dbConnectorProvider.getConnector(c)
-                                )
-                              ),
-                        itemStore = Some(itemStore),
-                        typeStage = current.typeStage
-                      ).execute(flow, runTime = Some(fireTime))
-                      println(runResult.toPrettyBox())
-                    end run
+                        store,
+                        itemStore,
+                        current.typeStage
+                      )
+                      .execute(flow, runTime = Some(fireTime))
+                  }
                 )
           )
           // Retention: the per-flow keep_runs: caps plus the daemon-wide --retention TTL.
           // The sweep runs at startup (finalizing stale records frees concurrency slots
           // before any schedule fires) and periodically in daemon mode
-          val keepRunsOf: Map[String, Option[Int]] =
-            flows.map((_, f) => f.name.name -> FlowScheduleConfig.fromFlow(f).keepRuns).toMap
-          val retentionActive  = ttlMillis.isDefined || keepRunsOf.values.exists(_.isDefined)
-          def sweepNow(): Unit = FlowRunRetention.sweep(
-            store,
-            connector,
-            name => keepRunsOf.getOrElse(name, None),
-            ttlMillis
-          )
-          if retentionActive then
-            sweepNow()
+          def sweepNow(): Unit =
+            val keepRunsOf =
+              compiled
+                .get()
+                ._1
+                .flows
+                .flatMap((_, f) => FlowScheduleConfig.fromFlow(f).keepRuns.map(f.name.name -> _))
+                .toMap
+            if ttlMillis.isDefined || keepRunsOf.nonEmpty then
+              FlowRunRetention.sweep(store, connector, keepRunsOf.get, ttlMillis)
+          sweepNow()
 
           if catchup then
             // Compare against the logical run time when recorded: it equals the fire time of a
@@ -522,8 +480,7 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands wit
           else
             if reloadInterval > 0 then
               startReloader(flowOption, flowScheduler, compiled, reloadInterval)
-            if retentionActive then
-              startSweeper(sweepNow)
+            startSweeper(sweepNow)
             Runtime
               .getRuntime
               .addShutdownHook(
@@ -536,6 +493,9 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands wit
           end if
         }
       }
+      // With --once: the daemon only ends when it is stopped
+      if once then
+        results.failIfAny()
     end if
 
   end scheduler
@@ -600,23 +560,22 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands wit
       ],
       reloadIntervalSeconds: Int
   ): Unit =
+    val folders = SourceFolders()
+    val changes = SourceChanges(
+      // As the compiler finds them
+      () => folders.listWorkFolder(flowOption.root).map(f => f.path -> f.lastUpdatedAt).toMap,
+      () =>
+        val (reloaded, _) = loadFlows(flowOption, toRun = true)
+        reloaded.compileResult.reportAllErrors
+        val newScheduled = scheduledFlowsOf(reloaded.flows)
+        compiled.set((reloaded, newScheduled.map((unit, sf) => sf.name -> unit).toMap))
+        flowScheduler.reload(newScheduled.map(_._2))
+    )
     val reloader = Thread(
       () =>
-        var snapshot = sourceSnapshot(flowOption.root)
         while true do
           Thread.sleep(reloadIntervalSeconds * 1000L)
-          val latest = sourceSnapshot(flowOption.root)
-          if latest != snapshot then
-            snapshot = latest
-            try
-              val (reloaded, _) = loadFlows(flowOption, toRun = true)
-              reloaded.compileResult.reportAllErrors
-              val newScheduled = scheduledFlowsOf(reloaded.flows)
-              compiled.set((reloaded, newScheduled.map((unit, sf) => sf.name -> unit).toMap))
-              flowScheduler.reload(newScheduled.map(_._2))
-            catch
-              case scala.util.control.NonFatal(e) =>
-                warn(s"Failed to reload flows; keeping the current schedules: ${e.getMessage}")
+          changes.poll()
       ,
       "wvlet-flow-scheduler-reload"
     )
@@ -636,24 +595,5 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands wit
         (unit, ScheduledFlow(f, CronSchedule.parse(cronExpr), config.zoneId))
       }
   }
-
-  /**
-    * Snapshot of the .wv sources under the folder (path -> last modified millis), used to detect
-    * changes for scheduler reloading
-    */
-  private def sourceSnapshot(folder: String): Map[String, Long] =
-    val root = java.nio.file.Path.of(folder)
-    if !java.nio.file.Files.isDirectory(root) then
-      Map.empty
-    else
-      Control.withResource(java.nio.file.Files.walk(root)) { stream =>
-        import scala.jdk.CollectionConverters.*
-        stream
-          .iterator()
-          .asScala
-          .filter(p => p.toString.endsWith(".wv") && java.nio.file.Files.isRegularFile(p))
-          .map(p => p.toString -> java.nio.file.Files.getLastModifiedTime(p).toMillis)
-          .toMap
-      }
 
 end WvletFlowCommand

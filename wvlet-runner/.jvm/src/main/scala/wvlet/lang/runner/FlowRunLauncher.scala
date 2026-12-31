@@ -150,6 +150,52 @@ object FlowRunLauncher extends LogSupport:
       incremental
     )._1
 
+  private def connectorOf(
+      profile: Profile,
+      connectors: ConnectorProvider,
+      name: String
+  ): Connector = profile
+    .connectors
+    .find(_.name == name)
+    .map(connectors.getConnector)
+    .getOrElse(
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"Connector '${name}' is not defined in the profile")
+    )
+
+  private def activationSinksOf(
+      profile: Profile,
+      connectors: ConnectorProvider
+  ): List[ActivationSink] =
+    FlowExecutor.defaultActivationSinks ++
+      profile.connectors.map(c => ConnectorActivationSink(c.name, () => connectors.getConnector(c)))
+
+  /**
+    * An executor for several runs that share `connectors`, whose stages and activations may name
+    * any connector of `profile`
+    */
+  def executorOf(
+      profile: Profile,
+      connectors: ConnectorProvider,
+      workEnv: WorkEnv,
+      store: FlowRunStore,
+      itemStore: ItemStore,
+      typeStage: StageTyping,
+      rerunsOnSameUpstream: Boolean = false
+  ): FlowExecutor = FlowExecutor(
+    connectors.getConnector(profile.defaultEngine),
+    workEnv,
+    registry = Some(store),
+    engineResolver = Some(connectorOf(profile, connectors, _)),
+    defaultEngineName = profile.defaultEngine.name,
+    dataBoundary = DataBoundary(profile.connectors),
+    activationSinks = activationSinksOf(profile, connectors),
+    itemStore = Some(itemStore),
+    typeStage = typeStage,
+    rerunsOnSameUpstream = rerunsOnSameUpstream
+  )
+
   /**
     * [[executeFlowDef]], also returning the action each `incremental` model of `incremental` took,
     * by target name
@@ -220,23 +266,9 @@ object FlowRunLauncher extends LogSupport:
         connector,
         workEnv,
         registry = Some(store),
-        engineResolver = Some(name =>
-          profile
-            .connectors
-            .find(_.name == name)
-            .map(c => staged(dbConnectorProvider.getConnector(c)))
-            .getOrElse(
-              throw StatusCode
-                .INVALID_ARGUMENT
-                .newException(s"Connector '${name}' is not defined in the profile")
-            )
-        ),
+        engineResolver = Some(name => staged(connectorOf(profile, dbConnectorProvider, name))),
         defaultEngineName = profile.defaultEngine.name,
-        activationSinks =
-          FlowExecutor.defaultActivationSinks ++
-            profile
-              .connectors
-              .map(c => ConnectorActivationSink(c.name, () => dbConnectorProvider.getConnector(c))),
+        activationSinks = activationSinksOf(profile, dbConnectorProvider),
         taskQueue = taskQueue,
         itemStore = itemStore,
         project = run.project,
