@@ -478,8 +478,7 @@ class MirrorVectorIndexTest extends UniTest:
 
   test("should search as the scan does while cuts, builds, and compactions overlap") {
     Seq(false, true).foreach { cow =>
-      val random   = Random(7)
-      var searches = 0
+      val random = Random(7)
       withStore("vector-race") { (store, w) =>
         val c = withIndex(vecIndex).withCopyOnWrite(cow).withCompactAt(0.1)
         subscribed(store, w, c) { sub =>
@@ -494,17 +493,21 @@ class MirrorVectorIndexTest extends UniTest:
               )
             )
             sub.cut() shouldBe Some(v)
+            // On a busy machine, no build may end before the next cut. After a wait, all files have
+            // a segment
+            val built = v % 10 == 0
+            if built then
+              sub.awaitCompaction()
             w.refresh()
-            if checkNearest(w.table("docs"), random.nextInt(1000), 1 + random.nextInt(8)) then
-              searches += 1
+            val indexed = checkNearest(w.table("docs"), random.nextInt(1000), 1 + random.nextInt(8))
+            if built then
+              indexed shouldBe true
           }
           sub.awaitCompaction()
           lacking(w) shouldBe Nil
           w.checkNow().issues shouldBe Nil
           w.refresh()
           checkNearest(w.table("docs"), 100, 10) shouldBe true
-          // Most of the searches in between had some segments to use
-          (searches > 0) shouldBe true
         }
       }
     }
