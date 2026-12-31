@@ -50,38 +50,46 @@ object FileVersion:
   private val MaxLinks = 40
 
   /**
+    * Where `path` leads when it is a symbolic link, to a file that may not exist, or `path` itself;
+    * None for links in a circle
+    */
+  private[catalog] def withoutLinks(path: IOPath): Option[IOPath] =
+    def loop(p: IOPath, links: Int): Option[IOPath] =
+      if !FileSystem.info(p).isSymbolicLink then
+        Some(p)
+      else if links >= MaxLinks then
+        None
+      else
+        val target = FileSystem.readSymlink(p)
+        loop(
+          if target.isAbsolute then
+            target
+          else
+            p.parent.fold(target)(_.resolve(target))
+          ,
+          links + 1
+        )
+    loop(path, 0)
+
+  /**
     * The current version of the file at `path`, following symbolic links; None when no file is
     * there
     */
   private[catalog] def of(path: String): Option[FileVersion] =
-    def loop(p: IOPath, links: Int): Option[FileVersion] =
-      val info = FileSystem.info(p)
-      if info.isSymbolicLink then
-        if links >= MaxLinks then
-          None
-        else
-          val target = FileSystem.readSymlink(p)
-          loop(
-            if target.isAbsolute then
-              target
-            else
-              p.parent.fold(target)(_.resolve(target))
-            ,
-            links + 1
-          )
-      else if info.isFile then
-        info
-          .lastModified
-          .map(t => FileVersion(info.size, t.toEpochMilli))
-          .orElse(
-            throw StatusCode
-              .NOT_IMPLEMENTED
-              .newException(s"${path} has no modification time to tell its versions by")
-          )
-      else
-        None
     try
-      loop(IOPath.parse(path), 0)
+      withoutLinks(IOPath.parse(path))
+        .map(FileSystem.info)
+        .filter(_.isFile)
+        .flatMap(info =>
+          info
+            .lastModified
+            .map(t => FileVersion(info.size, t.toEpochMilli))
+            .orElse(
+              throw StatusCode
+                .NOT_IMPLEMENTED
+                .newException(s"${path} has no modification time to tell its versions by")
+            )
+        )
     catch
       case e: WvletLangException =>
         throw e
