@@ -504,8 +504,8 @@ class QueryExecutor(
 
   end stageSourceTables
 
-  // Staged source tables are per-query scratch space; drop them so persistent engine databases do
-  // not accumulate them
+  // Staged source tables and the results of flows and calls are per-query scratch space; drop them
+  // so persistent engine databases do not accumulate them
   private def dropStaged(tables: List[String]): Unit = tables.foreach { staging =>
     try
       activeEngineSession match
@@ -1331,7 +1331,9 @@ class QueryExecutor(
     * materialized flow-run summary table (stage, state, attempts, error), so that downstream query
     * operators and test statements read the summary rows
     */
-  private def runEmbeddedFlows(q: Relation)(using context: Context): Relation = q
+  private def runEmbeddedFlows(q: Relation, created: String => Unit)(using
+      context: Context
+  ): Relation = q
     .transformUp { case rf: RunFlow =>
       requireSummaryTables("run flow")
       val flow       = resolveFlow(rf)
@@ -1356,6 +1358,7 @@ class QueryExecutor(
           }
 
       val summaryTable = s"${AccessCheck.FlowTablePrefix}run_${flowResult.runId.toLowerCase}"
+      created(summaryTable)
       writeSummaryTable(
         summaryTable,
         List(
@@ -1389,7 +1392,9 @@ class QueryExecutor(
     * summary table (connector, tool, status, content), so that downstream query operators and test
     * statements read the result
     */
-  private def runEmbeddedToolCalls(q: Relation)(using context: Context): Relation =
+  private def runEmbeddedToolCalls(q: Relation, created: String => Unit)(using
+      context: Context
+  ): Relation =
     def jsonArgValue(toolName: String, e: Expression): JSON.JSONValue =
       e match
         case s: StringLiteral =>
@@ -1534,6 +1539,7 @@ class QueryExecutor(
               callConnectorTool(ct, ct.qualifier.get.fullName, ct.toolName.fullName)
         val summaryTable =
           s"${AccessCheck.CallResultPrefix}${wvlet.uni.util.ULID.newULIDString.toLowerCase}"
+        created(summaryTable)
         writeSummaryTable(
           summaryTable,
           List("connector", "tool", "status", "content").map(_ -> DataType.StringType),
@@ -3176,6 +3182,13 @@ class QueryExecutor(
     finally config = savedConfig
 
   private def executeQueryPlan(plan: LogicalPlan)(using context: Context): QueryResult =
+    val summaryTables = List.newBuilder[String]
+    try executeQueryPlan(plan, summaryTables += _)
+    finally dropStaged(summaryTables.result())
+
+  private def executeQueryPlan(plan: LogicalPlan, createdSummary: String => Unit)(using
+      context: Context
+  ): QueryResult =
     trace(s"Executing query: ${context.hideSecrets(plan.pp)}")
     workEnv.trace(s"Executing plan: ${context.hideSecrets(plan.pp)}")
     // Execute any embedded flow runs and ad-hoc tool calls first, replacing them with their
@@ -3183,7 +3196,7 @@ class QueryExecutor(
     val rewritten =
       plan match
         case q: Relation =>
-          runEmbeddedToolCalls(runEmbeddedFlows(q))
+          runEmbeddedToolCalls(runEmbeddedFlows(q, createdSummary), createdSummary)
         case other =>
           other
     (rewritten, activeEngineSession) match

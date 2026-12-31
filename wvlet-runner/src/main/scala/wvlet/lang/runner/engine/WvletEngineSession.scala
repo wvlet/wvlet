@@ -2286,10 +2286,10 @@ class WvletEngineSession private (
           db,
           name,
           "ok",
-          w.buildIndex(indexKind(name), w.keyOfArg(args("table")), rebuild).toJSON
+          w.buildIndex(indexKind(name.toLowerCase), w.keyOfArg(args("table")), rebuild).toJSON
         )
       case "drop_text_index" | "drop_vector_index" =>
-        val isVector = name == "drop_vector_index"
+        val isVector = name.equalsIgnoreCase("drop_vector_index")
         val args     = tableArgs(
           c,
           if isVector then
@@ -2303,7 +2303,7 @@ class WvletEngineSession private (
           if isVector then
             w.dropVectorIndex(key, args.get("column"), metricArg(c, args))
           else
-            w.dropIndex(indexKind(name), key)
+            w.dropIndex(indexKind(name.toLowerCase), key)
         List(
           db,
           name,
@@ -2611,10 +2611,15 @@ class WvletEngineSession private (
 
   /**
     * Runs the catalog procedures a query calls (`call compact_catalog()`,
-    * `call <database>.compact_catalog()`) and replaces each with its one-row result. Calls of a
-    * connector's tools stay
+    * `call <database>.compact_catalog()`), and `body` with each replaced by its one-row result,
+    * which is dropped after `body`. Calls of a connector's tools stay
     */
-  def runProcedures(q: Relation)(using Context): Relation = q
+  def withProcedureResults[A](q: Relation)(body: Relation => A)(using Context): A =
+    val results = List.newBuilder[String]
+    try body(runProcedures(q, results += _))
+    finally results.result().foreach(dropTemporary)
+
+  private def runProcedures(q: Relation, created: String => Unit)(using Context): Relation = q
     .transformUp {
       case c: CallTool if c.qualifier.forall(q => isDatabase(q.fullName)) =>
         val schema = StringRows.schemaOf(
@@ -2623,6 +2628,7 @@ class WvletEngineSession private (
         val row  = callProcedure(c).map(Some(_))
         val name =
           s"${AccessCheck.CallResultPrefix}${wvlet.uni.util.ULID.newULIDString.toLowerCase}"
+        created(name)
         registerTemporary(MemTable(name, schema, Seq(StringRows.toBatch(schema, List(row)))))
         AccessCheck.allowOwnTable(name)
         TableRef(DoubleQuotedIdentifier(name, c.span), c.span)

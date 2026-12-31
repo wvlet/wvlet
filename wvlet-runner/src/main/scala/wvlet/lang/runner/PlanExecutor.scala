@@ -73,14 +73,14 @@ class PlanExecutor(
           if !needsExactTotal =>
         workEnv.info(s"Executing on the wvlet engine:\n${context.hideSecrets(q.pp)}")
         sending(TestedError.Sent.Engine) {
-          val rows = session.executeSpooled(session.runProcedures(q), budget, dir)
+          val rows = session.withProcedureResults(q)(session.executeSpooled(_, budget, dir))
           spooledResults += rows
           rows
         }
       case (FinalQueryOutput.Streamed, q: Relation, Some(session)) if !needsExactTotal =>
         workEnv.info(s"Executing on the wvlet engine:\n${context.hideSecrets(q.pp)}")
         sending(TestedError.Sent.Engine) {
-          val rows = session.openStream(session.runProcedures(q))
+          val rows = session.withProcedureResults(q)(session.openStream)
           spooledResults += rows
           rows
         }
@@ -88,18 +88,17 @@ class PlanExecutor(
           if !needsExactTotal && holdsFinalRows =>
         workEnv.info(s"Executing on the wvlet engine:\n${context.hideSecrets(q.pp)}")
         sending(TestedError.Sent.Engine) {
-          val rows = session.executeSpooled(
-            session.runProcedures(q),
-            BasePlanExecutor.HeldRowsMemoryBytes,
-            None
-          )
+          val rows =
+            session.withProcedureResults(q)(
+              session.executeSpooled(_, BasePlanExecutor.HeldRowsMemoryBytes, None)
+            )
           spooledResults += rows
           rows
         }
       case (FinalQueryOutput.Consumed(sink), q: Relation, Some(session)) if !needsExactTotal =>
         workEnv.info(s"Executing on the wvlet engine:\n${context.hideSecrets(q.pp)}")
         sending(TestedError.Sent.Engine) {
-          session.executeInto(session.runProcedures(q), sink)
+          session.withProcedureResults(q)(session.executeInto(_, sink))
         }
       case (FinalQueryOutput.Consumed(_), _, _) if !needsExactTotal =>
         executeQuery(plan)
@@ -154,7 +153,7 @@ class PlanExecutor(
       case (q: Relation, Some(session)) =>
         workEnv.info(s"Executing on the wvlet engine:\n${context.hideSecrets(q.pp)}")
         sending(TestedError.Sent.Engine) {
-          session.execute(session.runProcedures(q), limit, exactTotal = needsExactTotal)
+          session.withProcedureResults(q)(session.execute(_, limit, exactTotal = needsExactTotal))
         }
       case (q: Relation, None) =>
         val generatedSQL = GenSQL.generateSQLFromRelation(q)
