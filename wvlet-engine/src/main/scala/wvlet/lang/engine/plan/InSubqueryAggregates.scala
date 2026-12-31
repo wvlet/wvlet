@@ -285,9 +285,11 @@ private[engine] object InSubqueryAggregates extends LogSupport:
         case other =>
           other.children.foreach(visit)
     // sql"..." templates (stdlib aggregates such as `sum`) as the calls they expand to
-    (groupBy.groupingKeys ++ items ++ having ++ others ++ onConds).foreach(e =>
-      visit(Binder.expandTemplates(e))
-    )
+    val outer = groupBy.groupingKeys ++ items ++ having ++ others ++ onConds
+    outer.foreach(e => visit(Binder.expandTemplates(e)))
+    // A volatile condition would be drawn once per group, not per row of the table
+    if outer.exists(Binder.callsVolatile) then
+      unsafe = true
     // The aggregated columns, each by one of sum, min, and max over the table's column alone
     val aggregated = mutable.LinkedHashMap.empty[String, FunctionApply]
     calls.foreach { (name, args, f) =>

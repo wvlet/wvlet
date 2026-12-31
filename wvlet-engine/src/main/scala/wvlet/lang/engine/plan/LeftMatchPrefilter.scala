@@ -15,6 +15,7 @@ package wvlet.lang.engine.plan
 
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.expr.*
+import wvlet.lang.engine.runtime.PushDownFilters
 import wvlet.lang.engine.vector.*
 
 import scala.collection.mutable
@@ -228,12 +229,17 @@ object LeftMatchPrefilter:
     1
   )
 
-  /** Whether `e` is NULL or false over a row of NULLs (false when it can't be evaluated) */
+  /**
+    * Whether `e` is NULL or false over every row of NULLs (false when it can't be evaluated, or
+    * when another evaluation may differ)
+    */
   private def notTrueOnNulls(e: VExpr, nulls: Batch): Boolean =
-    try
-      e.eval(nulls).get(0) != true
-    catch
-      case NonFatal(_) =>
-        false
+    PushDownFilters.isDeterministic(e) && (
+      try
+        e.eval(nulls).get(0) != true
+      catch
+        case NonFatal(_) =>
+          false
+    )
 
 end LeftMatchPrefilter
