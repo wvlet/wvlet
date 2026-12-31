@@ -362,6 +362,40 @@ class LogCatalogCheckTest extends UniTest:
     LogCatalogCheck.run(storage).issues.map(_.path) shouldBe Seq("data/f2.parquet")
   }
 
+  test("should leave out a branch that is dropped during the check") {
+    Seq("branches/b/", "data/").foreach { at =>
+      var onRead: () => Unit          = () => ()
+      def reading(path: String): Unit =
+        if path.startsWith(at) && !path.endsWith("/branch.json") then
+          val run = onRead
+          onRead = () => ()
+          run()
+      val storage =
+        new MemoryLogStorage:
+          override def read(path: String): Option[Array[Byte]] =
+            reading(path)
+            super.read(path)
+          override def info(path: String): Option[LogFileInfo] =
+            reading(path)
+            super.info(path)
+      val c = LogCatalog.create(storage)
+      committed(c, CreateTable("t", Seq(ColumnDef("id", "long"))))
+      c.createBranch("b")
+      committed(c.onBranch("b"), AddFiles(t, 1, Seq(stored(storage, "fb", 10, 1, 1))))
+      var dropped = false
+      onRead =
+        () =>
+          c.dropBranch("b")
+          storage.list("branches/b/").foreach(storage.delete)
+          storage.delete("data/fb.parquet")
+          committed(c, SetProperties(t, Map("a" -> "1")))
+          c.expire(Some(RetentionPolicy(0, 1)), System.currentTimeMillis() + 1000)
+          dropped = true
+      LogCatalogCheck.run(storage).issues shouldBe Nil
+      dropped shouldBe true
+    }
+  }
+
   test("should report a damaged branch or retention record, and check the rest") {
     val (storage, c) = database()
     c.createBranch("b")
@@ -372,7 +406,8 @@ class LogCatalogCheckTest extends UniTest:
 
     val (s2, c2) = database()
     c2.expire(Some(RetentionPolicy(0, 1)), System.currentTimeMillis() + 1000)
-    s2.put(s2.list(RetentionRecord.folder).max, "{".getBytes("UTF-8"))
+    val record = s2.list(RetentionRecord.folder).filter(RetentionRecord.numberOf(_).isDefined).max
+    s2.put(record, "{".getBytes("UTF-8"))
     val f3 = s2.read("data/f3.parquet").get
     s2.put("data/f3.parquet", f3.map(b => (b ^ 1).toByte))
     LogCatalogCheck.run(s2).issues.map(i => (i.kind, i.path)) shouldBe

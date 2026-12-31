@@ -175,12 +175,25 @@ object LogCatalogCheck:
             issues += CheckIssue("state", s"branch ${name}", s"can't be opened: ${e.getMessage}")
             None
       }
-    val branchesById       = infos.map(b => b.id -> b).toMap
-    val (checked, replays) = (LogBranches.Main +: infos.map(_.name))
-      .map { name =>
-        val storage = LogBranches.storage(database, name)
-        val first   = checkLog(database, storage, name, issues, files, sets, records)
-        checkBranch(database, storage, name, branchesById, first, issues, files, sets)
+    val branchesById                     = infos.map(b => b.id -> b).toMap
+    def isDropped(b: LogBranch): Boolean = !LogBranches.read(database, b.name).exists(_.id == b.id)
+    val (checked, replays)               = (None +: infos.map(Some(_)))
+      .flatMap { info =>
+        val name  = info.fold(LogBranches.Main)(_.name)
+        val found = Seq.newBuilder[CheckIssue]
+        try
+          val storage = LogBranches.storage(database, name)
+          val first   = checkLog(database, storage, name, found, files, sets, records)
+          val result = checkBranch(database, storage, name, branchesById, first, found, files, sets)
+          val branchIssues = found.result()
+          // A branch dropped since the listing has nothing to check
+          Option.unless(branchIssues.nonEmpty && info.exists(isDropped)) {
+            issues ++= branchIssues
+            result
+          }
+        catch
+          case NonFatal(_) if info.exists(isDropped) =>
+            None
       }
       .unzip
     // Each with whether expiry explains it
@@ -663,7 +676,9 @@ object LogCatalogCheck:
                   None
             whole.orElse {
               // The oldest root a reader of the truncated log can open from
-              val base = rootSeqs
+              val base = LogRootCodec
+                .seqs(storage)
+                .sorted
                 .iterator
                 .filter(_ >= start - 1)
                 .flatMap { s =>
