@@ -134,6 +134,35 @@ class WorkspaceMountTest extends UniTest:
     m.stop()
   }
 
+  test("should run the resolver on each conflict, also when it left an earlier one open") {
+    val root = database()
+    val dir  = folder()
+    val m    = mount(root, dir)
+    m.start()
+    def conflict(path: String, resolver: String): WorkingCopy.Checkpoint =
+      writer(root).putFiles("docs", Seq(upload(path, "theirs\n")))
+      FileSystem.writeString(dir / path, "ours\n")
+      m.copy.checkpoint(resolver = Some(resolver))
+    conflict("a.md", "cat > /dev/null").parked.map(_.path) shouldBe Seq("a.md")
+    conflict("b.md", "cat > /dev/null").parked.map(_.path) shouldBe Seq("b.md")
+    val line = """{"workspace":"docs","path":"c.md","using":"ours"}"""
+    // The conflict branch is merged into main, so theirs is the parked file
+    val c = conflict("c.md", s"cat > /dev/null; echo '${line.replace("ours", "theirs")}'")
+    (c.parked, c.settled) shouldBe (Nil, Seq("c.md"))
+    headText(root, "c.md") shouldBe "ours\n"
+    m.copy.status().conflicts.map(_.path) shouldBe Seq("a.md", "b.md")
+    m.stop()
+  }
+
+  test("should lock a folder after an attempt failed") {
+    val lock = folder() / "lock"
+    // A folder at the path of the lock file
+    FileSystem.createDirectory(lock)
+    intercept[Exception](WorkingCopy.acquire(lock, waitMillis = 0))
+    FileSystem.delete(lock)
+    WorkingCopy.acquire(lock, waitMillis = 0)()
+  }
+
   test("should mount a snapshot read-only") {
     val root = database()
     writer(root).createSnapshot("s1")

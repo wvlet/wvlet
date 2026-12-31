@@ -570,14 +570,11 @@ class WorkingCopy private (
     val parkedAt          = paths.map(p => p -> hashOf(p)).toMap
     val merged            =
       warehouse.mergeBranch(name, None, Some(s"Merge ${name}")) match
-        case _: StagedMerges.Outcome.Merged =>
-          true
+        case x: StagedMerges.Outcome.Conflicts =>
+          // By its id: earlier checkpoints may have left other merges open
+          warehouse.resolveWith(cmd, None, Some(x.id)).isInstanceOf[StagedMerges.Outcome.Merged]
         case _ =>
-          warehouse.resolveWith(cmd, None, None) match
-            case _: StagedMerges.Outcome.Merged =>
-              true
-            case _ =>
-              false
+          true
     if !merged then
       Nil
     else
@@ -1352,6 +1349,9 @@ object WorkingCopy:
             case _: UnsupportedOperationException =>
               // No file locks here (Scala.js): exclude this process only
               Some(null)
+            case e: Throwable =>
+              held.synchronized(held -= key)
+              throw e
         l match
           case Some(x) =>
             lock = Option(x)
@@ -1372,19 +1372,20 @@ object WorkingCopy:
   private def isLarge(e: WorkspaceEntry): Boolean =
     e.offset.isEmpty && e.bytes >= LogWorkspaces.PackThreshold
 
-  /** Whether `text` holds a line of git's conflict markers */
+  /**
+    * Whether `text` holds a line of git's conflict markers. The line between the sides doesn't
+    * count: a text can have one of its own, such as the underline of a heading
+    */
   def hasMarkers(text: String): Boolean = TextLines
     .split(text)
-    .exists(l =>
-      l.startsWith("<<<<<<< ") || l.startsWith(">>>>>>> ") || l.stripLineEnd == "======="
-    )
+    .exists(l => Seq("<<<<<<< ", "||||||| ", ">>>>>>> ").exists(l.startsWith))
 
-  // Writes `bytes` to `path` under `dir`, creating its folders, and returns its stat
   // The folders of `path`, outermost first: `a` and `a/b` for `a/b/c`
   private def folderNames(path: String): Seq[String] =
     val segments = path.split('/')
     (1 until segments.length).map(n => segments.take(n).mkString("/"))
 
+  // Writes `bytes` to `path` under `dir`, creating its folders, and returns its stat
   private def writeLocal(
       dir: IOPath,
       path: String,
