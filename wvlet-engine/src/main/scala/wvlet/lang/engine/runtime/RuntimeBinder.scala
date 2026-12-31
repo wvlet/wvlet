@@ -227,18 +227,15 @@ class RuntimeBinder(planner: Planner):
           case s: Sort =>
             sort(s, Some(n))
           case Offset(s: Sort, rows, _) =>
-            RuntimePlan.Limit(sort(s, Some(n + rows.value)), n, rows.value)
+            // No limit for a sum past 64 bits, as in `limit 9223372036854775807 offset 1`
+            val top = n + rows.value
+            RuntimePlan.Limit(sort(s, Option.when(top >= 0)(top)), n, rows.value)
           case Offset(child, rows, _) =>
             RuntimePlan.Limit(bindWithKeys(child), n, rows.value)
           case child =>
             RuntimePlan.Limit(bindWithKeys(child), n, 0)
       case o: Offset =>
-        o.child match
-          case Limit(child, limit, _) =>
-            // LIMIT n OFFSET m in SQL order: the offset applies first
-            RuntimePlan.Limit(bindWithKeys(child), limit.value, o.rows.value)
-          case child =>
-            RuntimePlan.Limit(bindWithKeys(child), Long.MaxValue, o.rows.value)
+        RuntimePlan.Limit(bindWithKeys(o.child), Long.MaxValue, o.rows.value)
       case q: Qualify =>
         qualify(q)
       case d: Distinct =>
