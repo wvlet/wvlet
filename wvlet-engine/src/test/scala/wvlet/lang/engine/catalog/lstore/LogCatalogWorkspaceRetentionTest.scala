@@ -95,6 +95,21 @@ class LogCatalogWorkspaceRetentionTest extends UniTest:
     objects(storage) shouldBe Seq("workspaces/w/t1-0", "workspaces/w/t2-0")
   }
 
+  test("should expire by the database's policy when a property isn't a valid value") {
+    for properties <- Seq(
+        Map(RetentionPolicy.VersionsProperty -> "0"),
+        Map(RetentionPolicy.VersionsProperty -> "-1", RetentionPolicy.DaysProperty   -> "-1"),
+        Map(RetentionPolicy.VersionsProperty -> "many", RetentionPolicy.DaysProperty -> "long")
+      )
+    do
+      val (storage, c, w, s1) = withDocs(properties)
+      val first               = afterGrace
+      c.expire(Some(RetentionPolicy(0, 1)), now = first)
+      c.expire(Some(RetentionPolicy(0, 1)), now = first + 4 * day)
+      c.floor.of(w) shouldBe s1 + 1
+      objects(storage) shouldBe Seq("workspaces/w/t2-0")
+  }
+
   test("should expire a workspace with a shorter retention than the database's") {
     val (storage, c, w, s1) = withDocs(
       Map(RetentionPolicy.DaysProperty -> "0", RetentionPolicy.VersionsProperty -> "1")
@@ -265,6 +280,18 @@ class LogCatalogWorkspaceRetentionTest extends UniTest:
     intercept[WvletLangException](
       w.createWorkspace("y", Map(RetentionPolicy.DaysProperty -> "forever"), ifNotExists = false)
     ).statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    for versions <- Seq("0", "-1", "1.5", "all") do
+      intercept[WvletLangException](
+        w.createWorkspace(
+          "z",
+          Map(RetentionPolicy.VersionsProperty -> versions),
+          ifNotExists = false
+        )
+      ).getMessage shouldContain "a whole number of at least 1"
+    // A database that got such a value from an older version
+    w.catalog.commit(Seq(CreateWorkspace("z", Map(RetentionPolicy.VersionsProperty -> "0"))))
+    w.refresh()
+    w.setRetention(Some("z"), None, Some(2), None).versions shouldBe 2
   }
 
   test("should show no restorable_until for a dropped table kept forever") {
