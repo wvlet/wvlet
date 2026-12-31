@@ -61,6 +61,12 @@ class FakeGitHub(bare: File, token: String):
   @volatile
   var lfsAnonymous = false
 
+  /** The branches take changes only through pull requests, and how often one was to be moved */
+  @volatile
+  var protectedBranch = false
+
+  val refUpdates = AtomicInteger(0)
+
   /** LFS objects by oid, and how many uploads each got */
   val lfs     = ConcurrentHashMap[String, Array[Byte]]()
   val uploads = AtomicInteger(0)
@@ -181,7 +187,8 @@ class FakeGitHub(bare: File, token: String):
         return message(403, "You have exceeded a secondary rate limit. Please wait a few minutes")
           .setHeader("Retry-After", "1")
       synchronized(writes += System.currentTimeMillis())
-    (r.method, rest.split('/').toList) match
+    val parts = rest.split('/').toList.map(java.net.URLDecoder.decode(_, StandardCharsets.UTF_8))
+    (r.method, parts) match
       case (HttpMethod.GET, "ref" :: "heads" :: branch) =>
         if isEmpty then
           message(409, "Git Repository is empty.")
@@ -239,6 +246,9 @@ class FakeGitHub(bare: File, token: String):
         val b   = body(r)
         val ref = s"refs/heads/${branch.mkString("/")}"
         val sha = s(b, "sha")
+        refUpdates.incrementAndGet()
+        if protectedBranch then
+          return message(422, "Changes must be made through a pull request")
         beforeRefUpdate()
         val cur = gitText("rev-parse", ref)
         val ff  = git(Seq("merge-base", "--is-ancestor", cur, sha))._1 == 0

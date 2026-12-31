@@ -248,24 +248,8 @@ object GitHubHttp:
 
   /** The error of a failed answer, with the server's message when it gives one */
   def failure(method: HttpMethod, url: String, r: Response): Exception =
-    val message =
-      r.contentAsString
-        .flatMap(s =>
-          try
-            JSON.parse(s) match
-              case o: JSONObject =>
-                o.get("message")
-                  .collect { case JSON.JSONString(m) =>
-                    m
-                  }
-              case _ =>
-                None
-          catch
-            case _: Exception =>
-              None
-        )
-        .fold("")(m => s": ${m}")
-    val code =
+    val message = messageOf(r).fold("")(m => s": ${m}")
+    val code    =
       r.statusCode match
         case 401 =>
           StatusCode.UNAUTHENTICATED
@@ -275,5 +259,23 @@ object GitHubHttp:
         case _ =>
           StatusCode.UNEXPECTED_STATE
     code.newException(s"${method} ${shown(url)} failed with HTTP ${r.statusCode}${message}")
+
+  /** The `message` of an answer that has one, as GitHub's errors do */
+  def messageOf(r: Response): Option[String] = r
+    .contentAsString
+    .flatMap(s =>
+      try
+        JSON.parse(s) match
+          case o: JSONObject =>
+            o.get("message")
+              .collect { case JSON.JSONString(m) =>
+                m
+              }
+          case _ =>
+            None
+      catch
+        case _: Exception =>
+          None
+    )
 
 end GitHubHttp

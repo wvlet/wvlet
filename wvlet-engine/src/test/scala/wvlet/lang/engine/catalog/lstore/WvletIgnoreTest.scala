@@ -66,6 +66,32 @@ class WvletIgnoreTest extends UniTest:
     r.ignores("&.txt", false) shouldBe true
   }
 
+  test("should read classes, ranges, and characters as git does") {
+    def ignores(pattern: String, path: String) = WvletIgnore.parse(pattern).ignores(path, false)
+    ignores("😀.md", "😀.md") shouldBe true
+    ignores("[😀-😂].md", "😁.md") shouldBe true
+    ignores("my[[:space:]]f", "my f") shouldBe true
+    ignores("my[[:space:]_]f", "my_f") shouldBe true
+    ignores("x[[:digit:][:upper:]-]", "x-") shouldBe true
+    ignores("x[^[:digit:]]", "x1") shouldBe false
+    ignores("x[[:none:]]", "x:") shouldBe false
+    ignores("[!-z]q", "mq") shouldBe true
+    ignores("[!-z]q", "zq") shouldBe false
+    ignores("a[!x]b", "a/b") shouldBe false
+    ignores("a[+-9]b", "a/b") shouldBe false
+    ignores("a[+-9]b", "a5b") shouldBe true
+    ignores("[]a]", "]") shouldBe true
+    ignores("[!]a]", "]") shouldBe false
+    ignores("[\\]a]", "]") shouldBe true
+    ignores("[z-ab]", "b") shouldBe true
+    Seq("z", "a", "m").map(ignores("[z-a]", _)) shouldBe Seq(true, false, false)
+    Seq("z", "a", "m").map(ignores("[!z-a]", _)) shouldBe Seq(false, true, true)
+    Seq("x_y", "x:y", "x[y", "xay").map(ignores("x[[:_]y", _)) shouldBe Seq(true, true, true, false)
+    ignores("[ab", "[ab") shouldBe false
+    ignores("a**b", "a/b") shouldBe false
+    ignores("a**b", "axb") shouldBe true
+  }
+
   test("should always ignore .wvlet and .git at the root") {
     WvletIgnore.empty.ignores(".wvlet", true) shouldBe true
     WvletIgnore.empty.ignores(".wvlet/index.json", false) shouldBe true

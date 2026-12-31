@@ -746,9 +746,7 @@ object LogWorkspaces:
         path.stripSuffix("/")
       else
         path
-    val bad =
-      p.isEmpty || p.startsWith("/") || p.endsWith("/") ||
-        p.split("/", -1).exists(s => s.isEmpty || s == "." || s == "..")
+    val bad = CatalogSemantics.checkLogicalPath(p).isDefined
     if bad && !(folder && path == "/") then
       throw StatusCode.INVALID_ARGUMENT.newException(s"Invalid workspace path: '${path}'")
 

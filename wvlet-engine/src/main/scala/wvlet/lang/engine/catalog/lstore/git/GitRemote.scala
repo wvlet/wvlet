@@ -16,12 +16,15 @@ package wvlet.lang.engine.catalog.lstore.git
 /** A commit of a branch's first-parent chain: its id, parents, and message */
 case class GitLogEntry(sha: GitSha, parents: Seq[GitSha], message: String)
 
-/** What a push did: moved the ref, or found it moved by someone else */
+/** What a push did: moved the ref, or was refused */
 enum GitPushResult:
   /** The ref now names the last commit; `shas` are the pushed commits' ids by mark */
   case Pushed(shas: Map[Int, GitSha])
 
-  /** The ref wasn't the expected commit any more: nothing changed */
+  /**
+    * Nothing changed: the ref wasn't the expected commit any more, or the remote doesn't take the
+    * push, such as to a protected branch. Reading the ref tells which
+    */
   case Rejected(reason: String)
 
 /**

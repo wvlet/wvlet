@@ -84,6 +84,17 @@ class GitHistory(
       }
 
   /**
+    * Whether branch `branch` imported a commit with a time zone that `git fast-import` refuses by
+    * default, one over 14 hours, as broken old commits have
+    */
+  def hasUnusualZones(branch: String): Boolean =
+    val w = open(branch)
+    importRows(GitSync.readRows(w, syncKey, w.catalog.head))
+      .values
+      .flatMap(r => Seq(r.author, r.committer))
+      .exists(i => BigInt(GitIdent.parse(i).tz.drop(1)) > 1400)
+
+  /**
     * The commits of branch `branch` written to git ref `ref`. Commits whose identity is in `known`
     * (identity to mark) are git's already and aren't written again; `groups` maps the first
     * transaction id of each group served before to its last one. Every commit the walk passes is

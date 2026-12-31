@@ -877,6 +877,80 @@ class GitSyncTest extends UniTest:
     GitSync.importBranchOf("feature/x") shouldNotBe GitSync.importBranchOf("feature_x")
   }
 
+  test("should fail with the remote's message when it refuses a push to an unmoved branch") {
+    val a = Repo("protected")
+    a.write("a.md", "one\n")
+    a.push(a.commit("First"))
+    val db = Db()
+    db.sync(a)
+    val hook = File(a.bare, "hooks/pre-receive")
+    hook.getParentFile.mkdirs()
+    Files.write(hook.toPath, "#!/bin/sh\necho 'use a pull request' >&2\nexit 1\n".getBytes)
+    hook.setExecutable(true)
+    db.agent("Edit", "b.md" -> "two\n")
+    val e = intercept[WvletLangException](db.sync(a))
+    e.statusCode shouldBe StatusCode.PERMISSION_DENIED
+    e.getMessage shouldContain "use a pull request"
+    hook.delete()
+    db.sync(a).exported.size shouldBe 1
+  }
+
+  test("should keep the metadata and content type of a file that git changed") {
+    val a  = Repo("metadata")
+    val db = Db()
+    val m  = db.on("main")
+    m.catalog.createBranch("agent")
+    val metadata = Seq("owner" -> "docs")
+    db.on("agent")
+      .putFiles(
+        "src",
+        Seq("a.md", "b.md").map(p =>
+          Upload(p, s"${p} one\n".getBytes, Some("text/x-notes"), metadata = metadata)
+        ),
+        Some("Notes")
+      )
+    m.mergeBranch("agent", None, Some("Merge notes"))
+    db.sync(a)
+    a.pull()
+    a.write("a.md", "a.md two\n")
+    git(a.work, "mv", "b.md", "c.md")
+    a.push(a.commit("Human edit"))
+    db.sync(a).imported.size shouldBe 1
+    val c  = db.on("main").catalog.latest
+    val id = c.tableId("src").get
+    db.files() shouldBe Map("a.md" -> "a.md two\n", "c.md" -> "b.md one\n")
+    c.entry(id, "a.md").map(e => (e.contentType, e.metadata)) shouldBe
+      Some((Some("text/x-notes"), metadata))
+  }
+
+  test("should skip paths that a workspace can't hold, and import the rest of the commit") {
+    val a = Repo("odd-paths")
+    a.write("ok.md", "ok\n")
+    a.push(a.commit("Start"))
+    // Added to the index only, as not every file system can hold them
+    val blob  = git(a.work, "rev-parse", "HEAD:ok.md")
+    val index = File(root, "odd-paths-index")
+    Files.write(
+      index.toPath,
+      Seq("\"a\\\\b.txt\"", s"${"d/".repeat(600)}x.txt", "\"\\350.txt\"", "\"\\351.txt\"", "new.md")
+        .map(p => s"100644 ${blob}\t${p}\n")
+        .mkString
+        .getBytes(StandardCharsets.UTF_8)
+    )
+    val o = GitProcessCompat.run(
+      Seq("update-index", "--index-info"),
+      Some(a.work.getPath),
+      Files.readAllBytes(index.toPath)
+    )
+    (o.exitCode, o.stderr) shouldBe (0, "")
+    git(a.work, "commit", "-q", "-m", "Odd paths")
+    a.push()
+    val db = Db()
+    val r  = db.sync(a)
+    db.files() shouldBe Map("ok.md" -> "ok\n", "new.md" -> "ok\n")
+    r.skipped.count(_.endsWith("not a workspace path")) shouldBe 4
+  }
+
   test("should drop credentials from remote URLs and resolve local paths") {
     LocalGitRemote.redact("https://user:token@github.com/org/repo.git") shouldBe
       "https://github.com/org/repo.git"

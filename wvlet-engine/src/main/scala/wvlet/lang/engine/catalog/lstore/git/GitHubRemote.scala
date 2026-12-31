@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog.lstore.git
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.expr.TextFunctions
 import wvlet.uni.http.HttpMethod
 import wvlet.uni.json.JSON.JSONArray
 import wvlet.uni.json.JSON.JSONBoolean
@@ -118,8 +119,12 @@ class GitHubRemote(location: String, repo: GitHubRepo, http: GitHubHttp)
 
   private def refPath(branch: String): String = s"refs/heads/${branch}"
 
+  // In a URL, a branch such as fix#12 would name another one
+  private def encodedRef(branch: String): String =
+    "heads/" + branch.split("/", -1).map(TextFunctions.urlEncode).mkString("/")
+
   override def readRef(branch: String): Option[GitSha] =
-    val u = repo.git(s"ref/heads/${branch}")
+    val u = repo.git(s"ref/${encodedRef(branch)}")
     val r = http.send(HttpMethod.GET, u)
     r.statusCode match
       // 409: an empty repository has no refs
@@ -462,7 +467,7 @@ class GitHubRemote(location: String, repo: GitHubRepo, http: GitHubHttp)
         case Some(_) =>
           (
             HttpMethod.PATCH,
-            repo.git(s"refs/heads/${branch}"),
+            repo.git(s"refs/${encodedRef(branch)}"),
             JSONObject(Seq("sha" -> JSONString(tip.hex), "force" -> JSONBoolean(false)))
           )
     val r = http.send(method, u, Some(body.toJSON.getBytes(StandardCharsets.UTF_8)))
@@ -472,7 +477,7 @@ class GitHubRemote(location: String, repo: GitHubRepo, http: GitHubHttp)
       // A retry of an update whose answer was lost
       None
     else if r.statusCode == 422 || r.statusCode == 409 then
-      Some(s"${url} ${branch} moved during the push (HTTP ${r.statusCode}): fetch first")
+      Some(s"HTTP ${r.statusCode}${GitHubHttp.messageOf(r).fold("")(m => s": ${m}")}")
     else
       throw GitHubHttp.failure(method, u, r)
 
