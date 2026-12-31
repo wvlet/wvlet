@@ -29,8 +29,6 @@ import wvlet.lang.runner.connector.trino.TestTrinoServer
 import wvlet.uni.test.TestTag.Integration
 import wvlet.uni.test.UniTest
 
-import scala.util.control.NonFatal
-
 /**
   * Generates queries, and runs those that [[EngineEligibility]] lets move on both engines, over
   * rows with NULLs, empty text, characters outside the basic plane, and the largest numbers. A
