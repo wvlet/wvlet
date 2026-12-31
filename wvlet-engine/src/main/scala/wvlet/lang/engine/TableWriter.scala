@@ -1385,10 +1385,7 @@ class TableWriter private (
                 register(wh(name).rewrite(name, schema, batches, specProperties(spec), reads))
               else
                 if columns.exists(c =>
-                    c.notNull &&
-                      !spec0.exists(
-                        _.columns.exists(o => o.name.equalsIgnoreCase(c.name) && o.notNull)
-                      )
+                    c.notNull && !c.from.exists(i => spec0.exists(_.columns(i).notNull))
                   )
                 then
                   val batches = rows()
