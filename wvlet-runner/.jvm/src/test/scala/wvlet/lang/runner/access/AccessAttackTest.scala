@@ -505,6 +505,9 @@ class EngineAccessAttackTest extends AccessAttackCases(WvletEngineProfiles.of(Ma
   * of the user has to run
   */
 abstract class UseDatabaseAttackCases(storage: Option[String]) extends UniTest:
+  /** What the storage saves in the schema `information_schema`: a `table`, a `view`, or none */
+  protected def savesInformationSchema: Set[String]
+
   private val workEnv  = WorkEnv(path = ".", logLevel = LogLevel.WARN)
   private val provider = ConnectorProvider(workEnv)
   private val profile  = WvletEngineProfiles.of(
@@ -831,13 +834,13 @@ abstract class UseDatabaseAttackCases(storage: Option[String]) extends UniTest:
 
   test("should read a definition from before the switch in the current database") {
     // d2_owner may not read wvlet's table, and wvlet_owner not d2's
-    for definition <- Seq("model m = { from t }", "val m = { from t }", "model m = { from main.t }")
-    do
+    for definition <- Seq("model m = { from t }", "model m = { from main.t }") do
       val compiler = newCompiler
-      run(ownerOf("d2"), definition.replace("val m", "model m"), compiler)
+      run(ownerOf("d2"), definition, compiler)
       run(ownerOf("d2"), "use database d2", compiler)
       run(ownerOf("d2"), "from m", compiler) shouldBe Seq("row of d2.main.t")
-      intercept[WvletLangException](run(ownerOf("wvlet"), "from m", compiler))
+      refusals shouldContain
+        intercept[WvletLangException](run(ownerOf("wvlet"), "from m", compiler)).statusCode
       run(admin, "use database wvlet")
       run(ownerOf("wvlet"), "from m", compiler) shouldBe Seq("row of wvlet.main.t")
   }
@@ -1140,17 +1143,21 @@ abstract class UseDatabaseAttackCases(storage: Option[String]) extends UniTest:
       val result = compiler.compileSingleUnit(unit)
       if result.hasFailures then
         throw result.failureException
-      executor.executeSingle(unit, result.context)
-    val made = Seq(
-      "table" -> "create table information_schema.tables as select 'kept' as v",
-      "view"  -> "create view information_schema.tables as select 'kept' as v"
+      executor.executeSingle(unit, result.context).getError.foreach(e => throw e)
+    val made = Seq[(String, () => Unit)](
+      "table" -> { () =>
+        run(admin, "from [['kept']] as t(v) save to information_schema.tables")
+      },
+      "view" -> { () =>
+        runSQL("create view information_schema.tables as select 'kept' as v")
+      }
     )
-    // An L-Store database reserves the schema
-    for
-      (kind, ddl) <- made
-      if Try(runSQL(ddl)).isSuccess
-    do
-      debug(s"Saved a ${kind} as information_schema.tables")
+    val (allowed, reserved) = made.partition((kind, _) => savesInformationSchema.contains(kind))
+    reserved.foreach { (_, make) =>
+      intercept[WvletLangException](make())
+    }
+    for (kind, make) <- allowed do
+      make()
       try
         run(admin, "from information_schema.tables") shouldBe Seq("kept")
         for
@@ -1158,10 +1165,16 @@ abstract class UseDatabaseAttackCases(storage: Option[String]) extends UniTest:
           name  <- Seq("information_schema", "INFORMATION_SCHEMA", "wvlet.information_schema")
           table <- Seq("tables", "TABLES")
         do
-          val rows = Try(run(user, s"from ${name}.${table}")).getOrElse(Nil)
+          val rows =
+            try
+              run(user, s"from ${name}.${table}")
+            catch
+              case e: WvletLangException if refusals.contains(e.statusCode) =>
+                Nil
           (user.user, name, rows.exists(_.contains("kept"))) shouldBe (user.user, name, false)
       finally
-        runSQL(s"drop ${kind} information_schema.tables")
+        // DDL runs only as Wvlet text
+        run(admin, s"drop ${kind} information_schema.tables")
   }
 
   test("should not find information_schema in a hidden database") {
@@ -1259,5 +1272,9 @@ abstract class UseDatabaseAttackCases(storage: Option[String]) extends UniTest:
 
 end UseDatabaseAttackCases
 
-class LStoreUseDatabaseAttackTest extends UseDatabaseAttackCases(Some("lstore"))
-class MemoryUseDatabaseAttackTest extends UseDatabaseAttackCases(None)
+class LStoreUseDatabaseAttackTest extends UseDatabaseAttackCases(Some("lstore")):
+  // An L-Store database reserves the schema
+  override protected def savesInformationSchema: Set[String] = Set.empty
+
+class MemoryUseDatabaseAttackTest extends UseDatabaseAttackCases(None):
+  override protected def savesInformationSchema: Set[String] = Set("table", "view")

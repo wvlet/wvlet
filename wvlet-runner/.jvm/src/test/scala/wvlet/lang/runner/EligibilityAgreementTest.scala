@@ -198,7 +198,7 @@ class EligibilityAgreementTest extends UniTest:
   private val wvlet = ConnectorConfig(name = "wvlet", `type` = "wvlet")
 
   private def withTrino(f: ConnectorConfig => Unit): Unit =
-    val server = TestTrinoServer().withCustomMemoryPlugin
+    val server = TestTrinoServer().withMemoryPlugin
     try f(
         ConnectorConfig(
           name = "trino",

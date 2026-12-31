@@ -173,7 +173,8 @@ class RemotePartStatsTest extends UniTest:
       run(join).toTSV shouldContain "6000\t179727000"
       output(s"explain ${join}") shouldContain "part 2 on large (rows unknown)"
       (System.nanoTime() - started) < TimeUnit.SECONDS.toNanos(20) shouldBe true
-      calls.get() shouldBe 4
+      // An estimate that is canceled before its thread starts isn't counted
+      calls.get() <= 4 shouldBe true
     }
   }
 

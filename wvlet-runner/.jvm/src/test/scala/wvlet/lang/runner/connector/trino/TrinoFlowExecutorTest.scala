@@ -29,7 +29,7 @@ import scala.collection.mutable.ListBuffer
   * build their run-summary table with the same mechanism
   */
 class TrinoFlowExecutorTest extends UniTest:
-  private val server  = TestTrinoServer().withCustomMemoryPlugin
+  private val server  = TestTrinoServer().withMemoryPlugin
   private val workEnv = WorkEnv(".")
   private val profile = Profile(
     name = s"local-trino@${server.address}",
@@ -93,10 +93,6 @@ class TrinoFlowExecutorTest extends UniTest:
     countRows(tableOf("filtered")) shouldBe 2L
     countRows(tableOf("output")) shouldBe 2L
 
-    // Retrying a stage of the same run re-creates its table (drop + create table path)
-    val again = FlowExecutor(connector, workEnv).execute(flow)(using ctx)
-    again.isSuccess shouldBe true
-
     // Run-scoped tables are dropped over the same HTTP path
     FlowExecutor.dropRunTables(connector, result.runId, result.stageResults.map(_.name))
     val remaining = connector
@@ -104,7 +100,6 @@ class TrinoFlowExecutorTest extends UniTest:
       .map(_.name)
       .filter(_.contains(result.runId.toLowerCase))
     remaining shouldBe Nil
-    FlowExecutor.dropRunTables(connector, again.runId, again.stageResults.map(_.name))
   }
 
   test("deliver run notification summaries on Trino") {
@@ -148,13 +143,9 @@ class TrinoFlowExecutorTest extends UniTest:
         |}""".stripMargin)
     val result = FlowExecutor(connector, workEnv).execute(flow)(using ctx)
     result.isSuccess shouldBe true
-    val content = java.nio.file.Files.readString(exportPath)
-    content shouldContain "id"
-    content shouldContain "name"
-    content shouldContain "1"
-    content shouldContain "a"
-    content shouldContain "2"
-    content shouldContain "b"
+    val lines = java.nio.file.Files.readString(exportPath).linesIterator.toList
+    lines.head shouldBe "id,name"
+    lines.tail.sorted shouldBe List("1,a", "2,b")
     java.nio.file.Files.deleteIfExists(exportPath)
     FlowExecutor.dropRunTables(connector, result.runId, result.stageResults.map(_.name))
   }

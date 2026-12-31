@@ -38,11 +38,6 @@ class TestTrinoServer(properties: Map[String, String] = Map.empty)
       server
     }
 
-  def withCustomMemoryPlugin: TestTrinoServer =
-    trino.installPlugin(CustomMemoryPlugin())
-    trino.createCatalog("memory", "wvlet")
-    this
-
   def withMemoryPlugin: TestTrinoServer =
     trino.installPlugin(MemoryPlugin())
     trino.createCatalog("memory", "memory")

@@ -14,6 +14,7 @@
 package wvlet.lang.runner
 
 import wvlet.lang.access.*
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.catalog.ConnectorConfig
@@ -187,7 +188,7 @@ class WvletConnectorNameTest extends UniTest:
   test("should not take the table of another wvlet connector for its own") {
     withSession { s =>
       Seq("from other.main.src", "from [[1]] as t(id) save to other.main.w").foreach { q =>
-        intercept[WvletLangException](s.run(q))
+        refusals shouldContain intercept[WvletLangException](s.run(q)).statusCode
       }
       s.run("use connector other")
       s.run("from [[2]] as t(id) save to src")
@@ -195,6 +196,13 @@ class WvletConnectorNameTest extends UniTest:
       s.run("from local.main.src") shouldBe Seq("1")
     }
   }
+
+  private val refusals = Set(
+    StatusCode.PERMISSION_DENIED,
+    StatusCode.TABLE_NOT_FOUND,
+    StatusCode.SCHEMA_NOT_FOUND,
+    StatusCode.CATALOG_NOT_FOUND
+  )
 
   test("should apply the grants of a table by every name") {
     withSession { s =>
@@ -245,12 +253,14 @@ class WvletConnectorNameTest extends UniTest:
         run(alice, s"from [[9]] as t(id) append to ${t}")
       }
       // The engine takes another wvlet connector's name for a schema
-      intercept[WvletLangException](run(alice, "from [[9]] as t(id) append to other.src"))
+      def refuses(q: String): Unit =
+        refusals shouldContain intercept[WvletLangException](run(alice, q)).statusCode
+      refuses("from [[9]] as t(id) append to other.src")
       s.run("from wvlet.other.src") shouldBe Seq("6")
 
       Seq("secrets", "local.secrets", "local.main.secrets", "wvlet.local.src").foreach { t =>
-        intercept[WvletLangException](run(alice, s"from ${t}"))
-        intercept[WvletLangException](run(alice, s"from [[9]] as t(id) append to ${t}"))
+        refuses(s"from ${t}")
+        refuses(s"from [[9]] as t(id) append to ${t}")
       }
       s.run("from src select count(*) as c") shouldBe Seq("6")
       s.run("from wvlet.local.src") shouldBe Seq("6")

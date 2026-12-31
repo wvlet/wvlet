@@ -2,9 +2,22 @@ package wvlet.lang.runner.activity
 
 import wvlet.uni.test.UniTest
 
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import scala.util.Using
+
 class TaskQueueTest extends UniTest:
 
   private def newQueue(): TaskQueue = TaskQueue(InMemoryItemStore())
+
+  private def newTask(activityType: String, attemptId: String): PendingTask = PendingTask(
+    activityType = activityType,
+    invocationId = s"inv-${attemptId}",
+    attemptId = attemptId,
+    input = Map.empty,
+    config = ActivityConfig(),
+    enqueuedAtMillis = System.currentTimeMillis()
+  )
 
   test("poll returns None when queue is empty") {
     val q      = newQueue()
@@ -38,16 +51,7 @@ class TaskQueueTest extends UniTest:
 
   test("poll skips tasks with non-matching activity type") {
     val q = newQueue()
-    q.enqueue(
-      PendingTask(
-        activityType = "agent.summarize",
-        invocationId = "inv-2",
-        attemptId = "attempt-2",
-        input = Map.empty,
-        config = ActivityConfig(),
-        enqueuedAtMillis = System.currentTimeMillis()
-      )
-    )
+    q.enqueue(newTask("agent.summarize", "attempt-2"))
 
     val result = q.poll(List("agent.investigate"), "worker-1", timeoutMillis = 0)
     result shouldBe None
@@ -56,16 +60,7 @@ class TaskQueueTest extends UniTest:
 
   test("poll matches any of the worker's declared activity types") {
     val q = newQueue()
-    q.enqueue(
-      PendingTask(
-        activityType = "agent.summarize",
-        invocationId = "inv-3",
-        attemptId = "attempt-3",
-        input = Map.empty,
-        config = ActivityConfig(),
-        enqueuedAtMillis = System.currentTimeMillis()
-      )
-    )
+    q.enqueue(newTask("agent.summarize", "attempt-3"))
 
     val result = q.poll(List("agent.investigate", "agent.summarize"), "worker-1", timeoutMillis = 0)
     result.isDefined shouldBe true
@@ -74,14 +69,7 @@ class TaskQueueTest extends UniTest:
 
   test("reportResult accepts valid attempt") {
     val q    = newQueue()
-    val task = PendingTask(
-      activityType = "agent.test",
-      invocationId = "inv-4",
-      attemptId = "attempt-4",
-      input = Map.empty,
-      config = ActivityConfig(),
-      enqueuedAtMillis = System.currentTimeMillis()
-    )
+    val task = newTask("agent.test", "attempt-4")
     q.enqueue(task)
     q.poll(List("agent.test"), "worker-1", timeoutMillis = 0)
 
@@ -98,16 +86,7 @@ class TaskQueueTest extends UniTest:
 
   test("heartbeat returns continue for active attempt") {
     val q = newQueue()
-    q.enqueue(
-      PendingTask(
-        activityType = "agent.test",
-        invocationId = "inv-5",
-        attemptId = "attempt-5",
-        input = Map.empty,
-        config = ActivityConfig(),
-        enqueuedAtMillis = System.currentTimeMillis()
-      )
-    )
+    q.enqueue(newTask("agent.test", "attempt-5"))
     q.poll(List("agent.test"), "worker-1", timeoutMillis = 0)
 
     val action = q.heartbeat("attempt-5")
@@ -116,16 +95,7 @@ class TaskQueueTest extends UniTest:
 
   test("heartbeat returns cancel after cancellation requested") {
     val q = newQueue()
-    q.enqueue(
-      PendingTask(
-        activityType = "agent.test",
-        invocationId = "inv-6",
-        attemptId = "attempt-6",
-        input = Map.empty,
-        config = ActivityConfig(),
-        enqueuedAtMillis = System.currentTimeMillis()
-      )
-    )
+    q.enqueue(newTask("agent.test", "attempt-6"))
     q.poll(List("agent.test"), "worker-1", timeoutMillis = 0)
     q.requestCancel("attempt-6")
 
@@ -280,6 +250,45 @@ class TaskQueueTest extends UniTest:
     store.getItem("inv-1").map(_.state) shouldBe Some("queued")
     q.expireLeases() shouldBe Nil
     store.getItem("inv-1").map(_.state) shouldBe Some("cancelled")
+  }
+
+  test("wake a waiting poll when a task is enqueued") {
+    val q      = newQueue()
+    val polled = CompletableFuture[Option[PendingTask]]()
+    val poller = Thread { () =>
+      polled.complete(q.poll(List("agent.test"), "worker-1", 30_000L))
+      ()
+    }
+    poller.setDaemon(true)
+    poller.start()
+    val deadline = System.currentTimeMillis() + 10_000
+    while poller.getState != Thread.State.TIMED_WAITING && System.currentTimeMillis() < deadline do
+      Thread.sleep(5)
+    q.enqueue(newTask("agent.test", "woken"))
+    polled.get(10, TimeUnit.SECONDS).map(_.attemptId) shouldBe Some("woken")
+  }
+
+  test("report a worker's failure to the store and the caller") {
+    val q       = newQueue()
+    val task    = newTask("agent.test", "failing")
+    val outcome = q.dispatch(task, () => ())
+    q.poll(List("agent.test"), "worker-1", timeoutMillis = 0).isDefined shouldBe true
+    q.reportResult("failing", "failed", None, Some("boom")) shouldBe true
+    outcome.get(10, TimeUnit.SECONDS) shouldBe ActivityResult.Failed("boom")
+    q.store.getItem(task.invocationId).map(r => (r.state, r.error)) shouldBe
+      Some(("failed", Some("boom")))
+  }
+
+  test("expire leases in the background") {
+    Using.resource(TaskQueue(InMemoryItemStore(), defaultLeaseMillis = 1L)) { q =>
+      q.startLeaseSweeper(10L)
+      val outcome = q.dispatch(newTask("agent.test", "lost"), () => ())
+      q.poll(List("agent.test"), "worker-1", timeoutMillis = 0).isDefined shouldBe true
+      outcome.get(10, TimeUnit.SECONDS) match
+        case ActivityResult.Uncertain(_) =>
+        case other                       =>
+          fail(s"Expected Uncertain, but got ${other}")
+    }
   }
 
 end TaskQueueTest
