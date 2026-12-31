@@ -1493,10 +1493,12 @@ class TableWriter private (
         // A probe for one matching row: the condition goes down to the file scan, so statistics
         // skip files and row groups without a match, and only touched files are read in full
         val probe = Limit(Filter(rows, cond, NoSpan), LongLiteral(1, "1", NoSpan), NoSpan)
-        if onPart.execute(probe).numRows == 0 then
-          None
-        else
-          Some(part.filePath -> onPart.execute(Filter(rows, keepRows(cond), NoSpan)).batches)
+        try
+          if onPart.execute(probe).numRows == 0 then
+            None
+          else
+            Some(part.filePath -> onPart.execute(Filter(rows, keepRows(cond), NoSpan)).batches)
+        finally part.close()
       }
       if touched.isEmpty then
         wh(name).changedNothing(name, filter)
@@ -1516,6 +1518,7 @@ class TableWriter private (
         )
     finally
       close()
+    end try
 
   end deleteFromWarehouse
 

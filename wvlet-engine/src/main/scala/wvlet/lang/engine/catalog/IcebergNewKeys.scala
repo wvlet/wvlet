@@ -92,10 +92,11 @@ private[catalog] class IcebergNewKeys(
           .filterNot(f => known.contains(f.path))
           .forall { f =>
             val part = DataFilePart(path, schema, ds, f)
-            mine.forall { (names, values) =>
-              val rows = part.scan(ScanSpec(columns = Some(names)))
-              !keysOf(rows, names.indices).exists(values.contains)
-            }
+            try mine.forall { (names, values) =>
+                val rows = part.scan(ScanSpec(columns = Some(names)))
+                !keysOf(rows, names.indices).exists(values.contains)
+              }
+            finally part.close()
           }
       }.getOrElse(false)
     }

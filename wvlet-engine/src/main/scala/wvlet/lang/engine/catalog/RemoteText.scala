@@ -163,6 +163,8 @@ object RemoteText:
           CsvSource(name, delimited, Some(bytes), beforeRows)
       val batches = f.scan(ScanSpec()).toIndexedSeq
       batches.foreach(b => memory.reserve(MemoryContext.estimatedBytes(b)))
+      // The source keeps the text too
+      memory.reserve(bytes.length)
       f
     finally
       held.release()

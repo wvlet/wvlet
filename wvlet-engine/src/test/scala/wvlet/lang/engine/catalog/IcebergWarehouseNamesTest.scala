@@ -70,6 +70,46 @@ class IcebergWarehouseNamesTest extends UniTest:
     w.exists("secret") shouldBe true
   }
 
+  test("close the files of a scan that stops early") {
+    val ids   = Batch(Array(LongVec(PType.Int64, Array(1L, 2L, 3L), null)), 3)
+    val files = IcebergWarehouse(s"${root}-files")
+    files.createWith("t", columns, Seq(ids), Map.empty)
+    val (parts, close) = files.parts("t", columns, None, Nil)
+    try
+      val part = parts.head
+      val scan = part.scan(ScanSpec())
+      // Opens the file
+      scan.hasNext shouldBe true
+      part.close()
+      scan.hasNext shouldBe false
+      // The part can be read again
+      part.scan(ScanSpec()).map(_.size).sum shouldBe 3
+    finally
+      close()
+  }
+
+  test("release what an iterator holds once, at its end, a failure, or an early stop") {
+    var released                = 0
+    def scan(it: Iterator[Int]) = ParquetSource.closing(it, () => released += 1)
+    val whole                   = scan(Iterator(1, 2))
+    whole.toList shouldBe List(1, 2)
+    whole.close()
+    released shouldBe 1
+    val stopped = scan(Iterator(1, 2))
+    stopped.next() shouldBe 1
+    stopped.close()
+    stopped.hasNext shouldBe false
+    released shouldBe 2
+    val failing = scan(Iterator(1, 2).map(i => sys.error(s"failed at ${i}")))
+    intercept[RuntimeException](failing.next())
+    released shouldBe 3
+    val files = ParquetSource.concatenated(Iterator.continually(scan(Iterator(1, 2))))
+    files.take(3).toList shouldBe List(1, 2, 1)
+    released shouldBe 4
+    files.close()
+    released shouldBe 5
+  }
+
   test("keep a schema that holds a table no name reaches") {
     val table = IOPath.parse(s"${root}/kept/orders.v1")
     FileSystem.createDirectory(table / "metadata")

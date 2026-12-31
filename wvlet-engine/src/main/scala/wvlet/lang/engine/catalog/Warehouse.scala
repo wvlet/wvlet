@@ -266,6 +266,9 @@ trait WarehousePart extends TableSource:
   /** The file, as [[Warehouse.replaceFiles]] takes it */
   def filePath: String
 
+  /** Close what scans of the part that weren't read to their end hold */
+  def close(): Unit = ()
+
 /** A change of a warehouse table's columns or properties that [[Warehouse.alter]] applies */
 enum TableAlteration:
   /** A nullable column at the end */
