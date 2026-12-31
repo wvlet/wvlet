@@ -25,6 +25,7 @@ import wvlet.uni.log.LogSupport
 import wvlet.uni.weaver.Weaver
 import wvlet.uni.weaver.codec.PrimitiveWeaver.given
 
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 
 class ConnectorCatalog(
@@ -45,17 +46,16 @@ class ConnectorCatalog(
     .newBuilder()
     .expireAfterWrite(5, TimeUnit.MINUTES)
     .build { (schema: String) =>
-      // Keyed by connector name: two connectors may name the same catalog (e.g. DuckDB's `memory`)
-      val cacheFile =
-        s"${dbType.toString.toLowerCase}/${dbConnector.name}/${catalogName}/${schema}.json"
       val currentTimeMillis              = System.currentTimeMillis()
       def load(): List[Catalog.TableDef] =
         debug(s"Loading tables in schema ${catalogName}.${schema}")
         dbConnector.listTableDefs(catalogName, schema)
-      val defs: List[Catalog.TableDef] =
-        if !dbConnector.cachesCatalogInFiles then
+      dbConnector.sharedCatalogKey match
+        case None =>
           load()
-        else
+        case Some(server) =>
+          val names     = Seq(dbType.toString.toLowerCase, server, catalogName, schema)
+          val cacheFile = s"${names.map(ConnectorCatalog.fileNameOf).mkString("/")}.json"
           workEnv
             .loadCache(cacheFile)
             .filterNot { cache =>
@@ -74,11 +74,12 @@ class ConnectorCatalog(
             }
             .getOrElse {
               val defs = load()
-              workEnv.saveToCache(cacheFile, tableDefCodec.toJson(defs))
+              // An empty list may mean that there is no such schema
+              if defs.nonEmpty then
+                workEnv.saveToCache(cacheFile, tableDefCodec.toJson(defs))
               defs
             }
-
-      defs
+      end match
     }
 
   ThreadUtil.runBackgroundTask(() => init())
@@ -171,3 +172,20 @@ class ConnectorCatalog(
     ???
 
 end ConnectorCatalog
+
+object ConnectorCatalog:
+  /**
+    * A file name for any name of a server, catalog, or schema, which may hold `/` and `..`, and may
+    * differ from another one only in its case
+    */
+  private[connector] def fileNameOf(name: String): String =
+    val b = StringBuilder()
+    name
+      .getBytes(StandardCharsets.UTF_8)
+      .foreach { c =>
+        if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-' then
+          b.append(c.toChar)
+        else
+          b.append(f"%%${c & 0xff}%02X")
+      }
+    b.result()

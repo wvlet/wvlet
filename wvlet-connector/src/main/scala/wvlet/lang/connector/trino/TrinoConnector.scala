@@ -62,6 +62,10 @@ class TrinoConnector(val config: TrinoConfig, workEnv: WorkEnv)
     extends DBConnector(DBType.Trino, workEnv)
     with LogSupport:
 
+  override def sharedCatalogKey: Option[String] = Some(
+    s"${config.user.getOrElse("")}@${config.hostAndPort}"
+  )
+
   lazy val asSqlConnector: SqlConnector = TrinoSqlConnector(toCrossPlatformConfig)
 
   override def sqlConnector: Option[SqlConnector] = Some(asSqlConnector)

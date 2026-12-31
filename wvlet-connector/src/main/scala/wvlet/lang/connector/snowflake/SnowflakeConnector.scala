@@ -122,6 +122,10 @@ class SnowflakeConnector(val config: SnowflakeConfig, workEnv: WorkEnv)
     extends DBConnector(DBType.Snowflake, workEnv)
     with LogSupport:
 
+  override def sharedCatalogKey: Option[String] = Some(
+    s"${config.user.getOrElse("")}@${config.account}/${config.role.getOrElse("")}"
+  )
+
   // Statements share it, as opening one takes longer than a small query
   private var shared: Option[DBConnection] = None
 

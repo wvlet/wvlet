@@ -129,6 +129,10 @@ class HiveConnector(val config: HiveConfig, workEnv: WorkEnv)
     extends DBConnector(DBType.Hive, workEnv)
     with LogSupport:
 
+  override def sharedCatalogKey: Option[String] = Some(
+    s"${config.user.getOrElse("")}@${config.host}:${config.port}"
+  )
+
   override def defaultCatalogName: Option[String] = Some(config.catalog)
 
   private var shared: Option[DBConnection] = None
