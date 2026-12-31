@@ -25,10 +25,9 @@ runs:
       shell: bash
       run: |
         pnpm install --frozen-lockfile
-        curl -sSfL -o /tmp/libduckdb.zip \
-          "https://github.com/duckdb/duckdb/releases/download/v$(cat DUCKDB_VERSION)/libduckdb-linux-amd64.zip"
-        mkdir -p /tmp/libduckdb && unzip -q /tmp/libduckdb.zip -d /tmp/libduckdb
-        sudo cp /tmp/libduckdb/libduckdb.so /usr/local/lib/
+        curl -sSfL -o /tmp/libduckdb.tar.gz \
+          "https://github.com/duckdb/duckdb/releases/download/v$(cat DUCKDB_VERSION)/duckdb-shared-libs-linux-amd64.tar.gz"
+        sudo tar xzf /tmp/libduckdb.tar.gz -C /usr/local/lib libduckdb.so
         sudo ldconfig
     - name: Install native dependencies
       if: ${{ inputs.platform == 'native' }}
