@@ -631,8 +631,17 @@ trait PlannerSubqueries:
     val ib         = Binder(this, innerScope)
     val ob         = Binder(this, BindScope(outerSchema))
     val keyNames   = pairs.indices.map(_ => hiddenName("k"))
-    val innerKeys  = pairs.map(p => ib.bind(p._1)).toIndexedSeq
-    val aggCtx     = AggContext(innerScope, keyNames, innerKeys, singleRow = true)
+    // Rows whose keys are equal once compared ('1' and '01' with a number) are one group
+    val (outerKeys, innerKeys) =
+      pairs
+        .map { (i, o) =>
+          val (outerKey, innerKey) = (ob.bind(o), ib.bind(i))
+          val t                    = PType.compared(outerKey.ptype, innerKey.ptype)
+          (comparedIn(outerKey, t), comparedIn(innerKey, t))
+        }
+        .toIndexedSeq
+        .unzip
+    val aggCtx = AggContext(innerScope, keyNames, innerKeys, singleRow = true)
     items.foreach(its => requireOneColumn(its.size))
     val item = items
       .flatMap(_.headOption)
@@ -673,15 +682,16 @@ trait PlannerSubqueries:
         )
       )
     )
-    val outerKeys = pairs.map(p => ob.bind(p._2)).toIndexedSeq
-    val lk = outerKeys.zip(innerKeys).map((o, i) => comparedIn(o, PType.compared(o.ptype, i.ptype)))
-    val rk = innerKeys
-      .indices
-      .map(i =>
-        comparedIn(aggCtx.keyRef(i), PType.compared(outerKeys(i).ptype, innerKeys(i).ptype))
-      )
-    val joined = b.join(outer, proj, JoinKind.Left, lk, rk, None, buildLeft = false)
-    val empty  =
+    val joined = b.join(
+      outer,
+      proj,
+      JoinKind.Left,
+      outerKeys,
+      innerKeys.indices.map(aggCtx.keyRef),
+      None,
+      buildLeft = false
+    )
+    val empty =
       if aggCtx.callsAggregate then
         emptyGroupValue(
           innerSchema,
