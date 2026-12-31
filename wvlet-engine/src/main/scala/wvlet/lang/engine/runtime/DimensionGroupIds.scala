@@ -236,7 +236,7 @@ object DimensionGroupIds extends Pass:
       val outer: RuntimePlan => RuntimePlan =
         below =>
           // The strings of each rep, from a copy of D grouped by them: the same min(key) per group
-          val (dim, m) = copyWithNewIds(f.dim, newId)
+          val (dim, m) = RenewColumnIds(f.dim, newId)
           val pk2      = m(f.pk.id)
           val keyCols2 = f.keys.map((_, d) => m(d)).toIndexedSeq
           val keyOuts  = keyCols2.map(c => c.copy(id = newId()))
@@ -337,31 +337,5 @@ object DimensionGroupIds extends Pass:
       ignoreNulls = false,
       pk.ptype
     )
-
-  /**
-    * A copy of p, a scan under filters and projections, with new column ids, and the new column of
-    * each old one
-    */
-  private def copyWithNewIds(
-      p: RuntimePlan,
-      newId: () => ColumnId
-  ): (RuntimePlan, Map[ColumnId, Column]) =
-    def fresh(cs: IndexedSeq[Column]): IndexedSeq[Column] = cs.map(c => c.copy(id = newId()))
-    def remap(e: BExpr, m: Map[ColumnId, Column]): BExpr  = EagerAggregation.remap(e, m)
-    p match
-      case s: Scan =>
-        val cols = fresh(s.columns)
-        (s.copy(columns = cols), s.columns.map(_.id).zip(cols).toMap)
-      case Filter(child, cond, counts) =>
-        val (c, m) = copyWithNewIds(child, newId)
-        (Filter(c, remap(cond, m), counts), m)
-      case Project(child, exprs, columns) =>
-        val (c, m) = copyWithNewIds(child, newId)
-        val cols   = fresh(columns)
-        (Project(c, exprs.map(remap(_, m)), cols), m ++ columns.map(_.id).zip(cols))
-      case other =>
-        throw IllegalStateException(s"Not a scan under filters and projections: ${other}")
-
-  end copyWithNewIds
 
 end DimensionGroupIds
