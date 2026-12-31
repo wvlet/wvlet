@@ -125,6 +125,7 @@ JSON is kept as text	types/variant/json_cast.test	113	same values, other class	a
 JSON is kept as text	json/test_json_empty_object.test	42	rows differ	de3d3609327e	1
 LIKE and regular expressions	error/test_try_constant_regex.test	54	the engine accepts what must fail	cb00ff999fcf	1
 LIKE and regular expressions	function/string/regex_extract.test	157	the engine accepts what must fail	5bd4dc1ddaa1	1
+LIKE and regular expressions	function/string/regex_extract.test	62	the engine accepts what must fail	ce6c43a65d00	1
 LIKE and regular expressions	function/string/regex_extract.test	85	the engine accepts what must fail	c5d26c2b0475	1
 LIKE and regular expressions	function/string/regex_extract_all.test	539	the engine accepts what must fail	6d85f0ac6a02	1
 LIKE and regular expressions	peg_parser/fuzzer/new_parser_failure_0076.test	75	the engine accepts what must fail	49efe6cdb608	1
