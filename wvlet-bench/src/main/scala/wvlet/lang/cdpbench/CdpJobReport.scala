@@ -71,15 +71,15 @@ object CdpJobReport:
     CdpBenchSweep.application(flow) match
       case "progress" =>
         None
-      case "events" | "erasure" =>
+      case "events" =>
         Some(ingestion)
       case "identity" =>
         Some(unification)
-      case "profiles" | "activities_full" | "activities_incremental" | "attributes" =>
+      case "profiles" | "attributes" =>
         Some(audienceBuild)
       case "stats" =>
         Some(statistics)
-      case "journey" | "recovery" | "journey_tick" | "journey_tick_scope" =>
+      case "journey" =>
         Some(journey)
       // The cart window, the catalogs and order lines the rules read, and the audiences
       case _ =>

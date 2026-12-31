@@ -74,8 +74,7 @@ object CdpChurnReport:
   def segmentationMs(flows: Seq[CdpFlowMetric], s: String, e: Int): Double =
     flows
       .filter(f =>
-        f.strategy == s && f.step == "prep" && f.epoch == e &&
-          CdpBenchSweep.application(f.flow) == "audiences"
+        f.strategy == s && f.step == "prep" && f.epoch == e && CdpBenchSweep.isSegmentation(f.flow)
       )
       .map(_.runMs.toDouble)
       .sum

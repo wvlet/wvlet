@@ -106,6 +106,18 @@ object CdpJobCells:
     else
       s"${name}[${value.productIterator.drop(1).mkString(" ")}]"
 
+  /** The names of a run's segment complexity, rule churn, and probe target */
+  def workloadOf(run: CdpRun): (String, String, String) = (
+    presetName(run.segmentComplexity.name, run.segmentComplexity, CdpSegmentComplexity.presets),
+    run
+      .ruleStream
+      .fold(presetName(run.ruleChurn.name, run.ruleChurn, CdpRuleChurn.presets))(_ => "replay"),
+    if run.probes then
+      run.probeTarget
+    else
+      "off"
+  )
+
   /** The rows of one sweep cell, one per strategy and job */
   def rows(params: CdpGenParams, cell: CdpSweepCell): Seq[CdpJobCell] =
     val run      = cell.run
@@ -113,6 +125,8 @@ object CdpJobCells:
     val epochs   = cell.timedEpochs
     val warm     = !epochs.exists(cell.restartEpochs.contains)
     val fraction = CdpBenchSweep.changeFraction(cell)
+
+    val (complexity, churn, probes) = workloadOf(run)
     for
       s <- costs.map(_.strategy).distinct
       j <- jobs
@@ -122,15 +136,9 @@ object CdpJobCells:
       params.eventsPerDay,
       run.intervalSec,
       run.audiences,
-      presetName(run.segmentComplexity.name, run.segmentComplexity, CdpSegmentComplexity.presets),
-      run
-        .ruleStream
-        .fold(presetName(run.ruleChurn.name, run.ruleChurn, CdpRuleChurn.presets))(_ => "replay"),
-      if run.probes then
-        run.probeTarget
-      else
-        "off"
-      ,
+      complexity,
+      churn,
+      probes,
       s,
       j,
       epochs.size,

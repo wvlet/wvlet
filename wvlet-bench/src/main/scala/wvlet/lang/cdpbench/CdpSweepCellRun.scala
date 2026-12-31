@@ -70,8 +70,7 @@ object CdpSweepCellRun:
           CdpBenchArm(s, path, run)
     }
     if progress.done.nonEmpty then
-      val epoch = remaining.find(_.strategy.isDefined).map(_.epoch)
-      arms.foreach(_.restartEpoch = epoch)
+      arms.foreach(a => a.restartEpoch = CdpSweepUnit.restartEpoch(remaining, a.arm))
       log(s"${runId}: continuing after ${progress.done.size} of ${units.size} units")
     val byName  = arms.map(a => a.arm -> a).toMap
     val ref     = arms.head

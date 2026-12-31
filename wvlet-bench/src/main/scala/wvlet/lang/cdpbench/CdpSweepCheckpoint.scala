@@ -71,6 +71,15 @@ object CdpSweepUnit:
         strategies.map(s => CdpSweepUnit(e, Some(s))) :+ CdpSweepUnit(e, None)
       )
 
+  /**
+    * The first epoch that a process which continues with the `remaining` units runs for a strategy,
+    * whose times include JIT compilation. Strategies differ when the last process stopped within an
+    * epoch
+    */
+  def restartEpoch(remaining: Seq[CdpSweepUnit], strategy: String): Option[Int] = remaining
+    .find(_.strategy.contains(strategy))
+    .map(_.epoch)
+
 /** The units a cell finished, in order, with the seconds each took */
 case class CdpCellProgress(done: Seq[(CdpSweepUnit, Double)] = Nil):
   def wallSec: Double                                       = done.map(_._2).sum
