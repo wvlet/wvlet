@@ -433,7 +433,8 @@ class WvletEmbed private (config: WvletEmbedConfig, history: Option[QueryHistory
   def queryArrow(text: String, options: WvletQueryOptions)(
       emit: (Array[Byte], Long) => Unit
   ): Unit =
-    val cursor = openQuery(text, options)
+    // A streaming cursor has only rows, no Arrow batches
+    val cursor = openQuery(text, options.withStream(false))
     try cursor.writeArrow(emit)
     finally cursor.close()
 
@@ -448,7 +449,7 @@ class WvletEmbed private (config: WvletEmbedConfig, history: Option[QueryHistory
     // `memory` is the catalog of the tables in memory
     val taken = (
       Seq("memory", EmbedBackend.engineConfig.name) ++
-        profile.toSeq.flatMap(_.connectors.map(_.name))
+        profile.toSeq.flatMap(EmbedBackend.withEngine(_).connectors.map(_.name))
     ).map(_.toLowerCase).toSet
     val alias = (
       WvletParser.databaseAliasOf(path).iterator ++ Iterator("db") ++

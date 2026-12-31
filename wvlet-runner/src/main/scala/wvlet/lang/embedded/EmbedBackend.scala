@@ -72,7 +72,7 @@ private[lang] object EmbedBackend:
 
   /**
     * The profile with an in-process engine as its default: its own default engine when that is one,
-    * or else [[engineConfig]] beside its connectors
+    * or else [[engineConfig]] beside its connectors, under a name that none of them has
     */
   def withEngine(profile: Profile): Profile =
     val withDefault =
@@ -81,8 +81,8 @@ private[lang] object EmbedBackend:
       else
         Profile(
           profile.name,
-          engineConfig +:
-            profile.connectors.filterNot(_.name == engineConfig.name).map(_.copy(default = false))
+          engineConfig.withName(profile.freeEngineName) +:
+            profile.connectors.map(_.copy(default = false))
         )
     withDefault.withHostedCatalogs()
 

@@ -2096,6 +2096,14 @@ class FlowExecutorTest extends UniTest:
     }
   }
 
+  test("say which webhook can't be reached") {
+    val result = runFlow("""flow UnreachableWebhookFlow = {
+        |  stage send = from [[1]] as t(id) | activate('webhook', url: 'http://localhost:1/hook')
+        |}""".stripMargin)
+    result.stageResult("send").get.error.get.getMessage shouldContain
+      "Can't reach http://localhost:1/hook"
+  }
+
   test("require a url parameter for the webhook sink") {
     val result = runFlow("""flow UrllessWebhookFlow = {
         |  stage send = from [[1]] as t(id) | activate('webhook')

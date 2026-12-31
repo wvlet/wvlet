@@ -35,6 +35,17 @@ abstract class SqlFlowRunStore extends FlowRunStore with LogSupport:
 
   protected def conn: Connection
 
+  /** Called before a transaction, and before a statement outside of one: may replace [[conn]] */
+  protected def ensureConnected(): Unit = ()
+
+  private var isInTransaction = false
+
+  // For the statements that also run in transactions
+  private def connected: Connection =
+    if !isInTransaction then
+      ensureConnected()
+    conn
+
   /**
     * Called in a transaction before it reads what its write depends on. Must block until other
     * transactions that locked the same key end, and keep the read up to date until the write
@@ -47,18 +58,30 @@ abstract class SqlFlowRunStore extends FlowRunStore with LogSupport:
   // Bound flow arguments are stored as a single JSON object column
   private val argsWeaver = Weaver.of[RunArgs]
 
-  private def inTransaction[A](body: => A): A =
+  protected def inTransaction[A](body: => A): A =
+    ensureConnected()
     conn.setAutoCommit(false)
+    isInTransaction = true
     try
       val result = body
       conn.commit()
       result
     catch
-      case NonFatal(e) =>
-        conn.rollback()
+      case e: Throwable =>
+        // Changing the mode commits, so the rollback comes first. It fails too on a lost connection
+        try
+          conn.rollback()
+        catch
+          case NonFatal(r) =>
+            e.addSuppressed(r)
         throw e
     finally
-      conn.setAutoCommit(true)
+      isInTransaction = false
+      try
+        conn.setAutoCommit(true)
+      catch
+        case NonFatal(e) =>
+          warn(s"Failed to end a transaction of the run store: ${e.getMessage}")
 
   override def save(record: FlowRunRecord): Boolean = synchronized {
     inTransaction {
@@ -229,12 +252,13 @@ abstract class SqlFlowRunStore extends FlowRunStore with LogSupport:
   }
 
   override def cancelRequested(runId: String): Boolean = synchronized {
-    Using.resource(conn.prepareStatement("select cancel_requested from runs where run_id = ?")) {
-      ps =>
-        ps.setString(1, runId.toLowerCase)
-        Using.resource(ps.executeQuery()) { rs =>
-          rs.next() && rs.getInt(1) != 0
-        }
+    Using.resource(
+      connected.prepareStatement("select cancel_requested from runs where run_id = ?")
+    ) { ps =>
+      ps.setString(1, runId.toLowerCase)
+      Using.resource(ps.executeQuery()) { rs =>
+        rs.next() && rs.getInt(1) != 0
+      }
     }
   }
 
@@ -243,17 +267,18 @@ abstract class SqlFlowRunStore extends FlowRunStore with LogSupport:
   }
 
   private def setCancelRequested(runId: String, requested: Boolean): Unit =
-    Using.resource(conn.prepareStatement("update runs set cancel_requested = ? where run_id = ?")) {
-      ps =>
-        ps.setInt(
-          1,
-          if requested then
-            1
-          else
-            0
-        )
-        ps.setString(2, runId.toLowerCase)
-        ps.executeUpdate()
+    Using.resource(
+      connected.prepareStatement("update runs set cancel_requested = ? where run_id = ?")
+    ) { ps =>
+      ps.setInt(
+        1,
+        if requested then
+          1
+        else
+          0
+      )
+      ps.setString(2, runId.toLowerCase)
+      ps.executeUpdate()
     }
 
   override def delete(runId: String): Unit = synchronized {
@@ -278,14 +303,16 @@ abstract class SqlFlowRunStore extends FlowRunStore with LogSupport:
       where: String,
       bind: java.sql.PreparedStatement => Unit
   ): List[FlowRunRecord] =
-    Using.resource(conn.prepareStatement(s"""select r.run_id, r.flow_name, r.state, r.started_at,
+    Using.resource(
+      connected.prepareStatement(s"""select r.run_id, r.flow_name, r.state, r.started_at,
           |  r.finished_at, r.lease_expires_at, r.args, r.run_time, r.project, r.revision,
           |  s.name, s.state, s.attempts, s.error, s.table_name, s.waiting_since, s.last_poll_at,
           |  s.started_at, s.finished_at, s.row_count, r.owner, s.table_version,
           |  s.request_id
           |from runs r left join stages s on r.run_id = s.run_id
           |${where}
-          |order by r.started_at desc, r.run_id desc, s.ordinal""".stripMargin)) { ps =>
+          |order by r.started_at desc, r.run_id desc, s.ordinal""".stripMargin)
+    ) { ps =>
       bind(ps)
       Using.resource(ps.executeQuery()) { rs =>
         val runs           = List.newBuilder[FlowRunRecord]

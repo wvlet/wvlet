@@ -58,6 +58,17 @@ class WvletEmbedArrowTest extends UniTest:
     }
   }
 
+  test("should return the rows with the option of a streaming cursor") {
+    withEngine { engine =>
+      for q <- Seq("from [[1], [2]] as t(id)", "from [[1]] as t(id) where id > 1") do
+        val out = Seq.newBuilder[DecodedRows]
+        engine.queryArrow(q, WvletQueryOptions(stream = true))((s, _) =>
+          out += ResultArrow.decode(s)
+        )
+        out.result() shouldBe arrow(engine, q)
+    }
+  }
+
   test("should return the rows of a query with a test") {
     withEngine { engine =>
       arrow(engine, "from [[1], [2]] as t(id)\ntest _.size should be 2").flatMap(_.rows) shouldBe

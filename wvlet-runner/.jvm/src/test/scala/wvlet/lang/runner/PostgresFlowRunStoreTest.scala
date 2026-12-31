@@ -158,4 +158,35 @@ class PostgresFlowRunStoreTest extends FlowRunStoreSuite:
     }
   }
 
+  test("go on after the database closed the connection") {
+    embedded match
+      case None =>
+        ignore("Embedded PostgreSQL is not available in this environment")
+      case Some(pg) =>
+        val url                           = pg.getJdbcUrl("postgres", "postgres")
+        def closeOtherConnections(): Unit =
+          val conn = java.sql.DriverManager.getConnection(url, "postgres", "")
+          try
+            val stmt = conn.createStatement()
+            stmt.execute(
+              "select pg_terminate_backend(pid) from pg_stat_activity where pid <> pg_backend_pid() and datname = current_database()"
+            )
+            stmt.close()
+          finally
+            conn.close()
+        withStore { store =>
+          store.save(record("lost1", "FlowA", FlowRunRecord.STATE_SUCCESS, 100L)) shouldBe true
+          closeOtherConnections()
+          store.save(record("lost2", "FlowA", FlowRunRecord.STATE_SUCCESS, 200L)) shouldBe true
+          closeOtherConnections()
+          store.list().map(_.runId) shouldBe List("lost2", "lost1")
+          closeOtherConnections()
+          store.requestCancel("lost2")
+          store.cancelRequested("lost2") shouldBe true
+          // A closed store stays closed
+          store.close()
+          intercept[java.sql.SQLException](store.list())
+        }
+  }
+
 end PostgresFlowRunStoreTest

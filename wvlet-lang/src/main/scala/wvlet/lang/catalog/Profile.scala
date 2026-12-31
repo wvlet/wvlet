@@ -209,12 +209,7 @@ case class Profile(name: String, connectors: Seq[ConnectorConfig]):
         if connectors.exists(isEngine) then
           connectors
         else
-          val engineName =
-            Iterator
-              .iterate(Profile.wvletType)(n => s"${n}_engine")
-              .find(n => !connectors.exists(_.name.equalsIgnoreCase(n)))
-              .get
-          connectors :+ ConnectorConfig(name = engineName, `type` = Profile.wvletType)
+          connectors :+ ConnectorConfig(name = freeEngineName, `type` = Profile.wvletType)
       copy(connectors =
         withEngine.map { c =>
           if isEngine(c) then
@@ -225,6 +220,13 @@ case class Profile(name: String, connectors: Seq[ConnectorConfig]):
       )
 
   end withHostedCatalogs
+
+  /** A name for an added in-process engine that no connector has: `wvlet`, or `wvlet_engine` */
+  def freeEngineName: String =
+    Iterator
+      .iterate(Profile.wvletType)(n => s"${n}_engine")
+      .find(n => !connectors.exists(_.name.equalsIgnoreCase(n)))
+      .get
 
   /**
     * Reject connector names that would collide with other catalog names in qualified table names

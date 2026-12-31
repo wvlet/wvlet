@@ -2223,16 +2223,18 @@ object FlowExecutor:
     stageName
   )
 
-  /** Drop the run-scoped tables of the given stages (best-effort cleanup) */
+  /** Drop the run-scoped tables of the given stages. Tries all, and then fails if one failed */
   def dropRunTables(connector: Connector, runId: String, stageNames: Seq[String]): Unit =
-    val engine = FederatedStageEngine.of(connector)
-    stageNames.foreach { name =>
+    val engine   = FederatedStageEngine.of(connector)
+    val failures = stageNames.flatMap { name =>
       try
         engine.dropTable(stageTableName(runId, name))
+        None
       catch
         case NonFatal(e) =>
-      // best-effort cleanup
+          Some(e)
     }
+    failures.headOption.foreach(e => throw e)
 
   private def runLost(runId: String): WvletLangException = StatusCode
     .FLOW_RUN_LOST

@@ -123,4 +123,35 @@ class WvletEmbedProfileTest extends UniTest:
     }
   }
 
+  test("should keep a connector that is named like the embedded engine") {
+    val dir     = java.nio.file.Files.createTempDirectory(java.nio.file.Path.of("target"), "embed")
+    val profile = Profile(
+      "lake",
+      Seq(
+        ConnectorConfig(name = "duck", `type` = "duckdb", default = true),
+        ConnectorConfig(
+          name = "wvlet",
+          `type` = "wvlet",
+          properties = Map("lstore" -> dir.resolve("lake").toString)
+        )
+      )
+    )
+    def withEngine[A](body: WvletEmbed => A): A =
+      val e = WvletEmbed.open(dir.toString, profile)
+      try body(e)
+      finally e.close()
+    withEngine { e =>
+      e.query("from [[1, 'memory']] as t(id, kept_in) save to t")
+      e.query("use wvlet")
+      e.query("from [[2, 'lake']] as t(id, kept_in) save to t")
+      e.query("from t").rows shouldBe IndexedSeq(IndexedSeq(2L, "lake"))
+    }
+    withEngine { e =>
+      // The embedded engine is still the default one, with its tables in memory
+      intercept[WvletLangException](e.query("from t"))
+      e.query("use wvlet")
+      e.query("from t").rows shouldBe IndexedSeq(IndexedSeq(2L, "lake"))
+    }
+  }
+
 end WvletEmbedProfileTest

@@ -1135,7 +1135,7 @@ Every request is a `POST` with the same bearer token as the RPC API:
 - Once the query finishes, each batch answer also carries `X-Wvlet-Batch-Count` and `X-Wvlet-Row-Count`. When the submit's answer holds every batch, the server keeps no rows, and the client needs no other request.
 - If the answer to a submit gets lost, send it again with the same `requestId`. A statement without a table result, such as `save to`, doesn't run twice: it gives the same answer again, and so does one that failed. A query whose rows were all in the lost answer gives 410; run it again with a new id.
 - `X-Wvlet-Crc32c` is the CRC32C of the body. A client should reject a batch whose checksum differs.
-- Each column's Wvlet type is in the Arrow field metadata `wvlet.type`. Lists, maps, and structs come as JSON text, marked with `wvlet.json`.
+- Each column's Wvlet type is in the Arrow field metadata `wvlet.type`. Lists, maps, and structs come as JSON text, marked with `wvlet.json`. In that text, NaN and infinities are the strings `NaN`, `Infinity`, and `-Infinity`.
 - The server drops a result 10 minutes after its last fetch, and when the query leaves the query history.
 - Queries on DuckDB, Trino, and other engines return at most 1,000,000 rows. A result cut there has `X-Wvlet-Truncated: true`.
 

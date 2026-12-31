@@ -349,6 +349,8 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands wit
                   s"Run ${id} ran project ${r.project.get} on a wvlet server; resume it there"
                 )
             case _ =>
+              // A cancel of the last execution must not stop this one
+              registry.clearCancelRequest(r.runId)
               executeFlow(flowOption, r.flowName, resumeFrom = Some(r))
         case "clean" =>
           // Remove terminal run records and drop their run-scoped tables. Running flows are kept

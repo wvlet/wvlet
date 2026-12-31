@@ -560,6 +560,8 @@ class WvletFlowCommandTest extends UniTest:
       )
     )
     try
+      // Nobody reads this request any more
+      WvletMain.main(s"flow session cancel crashedrun -w ${flowDir}")
       // A running record with an expired lease belongs to a dead process, so resume is allowed
       WvletMain.main(s"flow session resume crashedrun -w ${flowDir}")
       registry.get("crashedrun").get.state shouldBe FlowRunRecord.STATE_SUCCESS

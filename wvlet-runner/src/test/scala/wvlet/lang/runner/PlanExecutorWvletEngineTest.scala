@@ -37,7 +37,11 @@ class PlanExecutorWvletEngineTest extends UniTest:
   private val engineConfig = ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true)
   private val profile      = Profile("test", List(engineConfig))
 
-  private def run(query: String, profile: Profile = profile): QueryResult =
+  private def run(
+      query: String,
+      profile: Profile = profile,
+      output: PlanExecutor.FinalQueryOutput = PlanExecutor.FinalQueryOutput.Display
+  ): QueryResult =
     val workEnv  = WorkEnv(".", logLevel = LogLevel.WARN)
     val compiler = Compiler(
       CompilerOptions(sourceFolders = List("."), workEnv = workEnv, dbType = DBType.Wvlet)
@@ -52,7 +56,7 @@ class PlanExecutorWvletEngineTest extends UniTest:
       .newContext(Symbol.NoSymbol)
     val provider = SqlConnectorProvider(profile)
     try
-      val executor = PlanExecutor(provider, profile, workEnv)
+      val executor = PlanExecutor(provider, profile, workEnv).setFinalQueryOutput(output)
       executor.execute(ExecutionPlanner.plan(unit, ctx), ctx)
     finally
       provider.close()
@@ -816,6 +820,28 @@ class PlanExecutorWvletEngineTest extends UniTest:
       p
     )
     result.getError shouldBe None
+  }
+
+  test("send only the rows of a loop's last iteration to a sink") {
+    def sentBy(query: String): Seq[Seq[Any]] =
+      val sent             = Seq.newBuilder[Seq[Any]]
+      val sink: ResultSink =
+        (_, next) =>
+          val rows = Seq.newBuilder[Any]
+          var b    = next()
+          while b != null do
+            rows ++= (0 until b.nn.size).map(b.nn.columns(0).get)
+            b = next()
+          sent += rows.result()
+      run(query, output = PlanExecutor.FinalQueryOutput.Consumed(sink)).getError shouldBe None
+      sent.result()
+    val rows = "from [[1], [2], [3]] as t(a)"
+    sentBy(s"for i in [1, 2, 3] {\n  ${rows}\n  where a >= i\n}") shouldBe Seq(Seq(3))
+    sentBy(
+      s"for i in [1, 2] {\n  for j in [1, 2] {\n    ${rows}\n    where a = i and j = j\n  }\n}"
+    ) shouldBe Seq(Seq(2))
+    // The loop isn't the last statement
+    sentBy(s"for i in [1, 2] {\n  ${rows} where a = i\n}\n${rows}") shouldBe Seq(Seq(1, 2, 3))
   }
 
 end PlanExecutorWvletEngineTest
