@@ -291,7 +291,7 @@ object GitAttributes:
   // The pattern at the start of `line` and the index after it. One in quotes may hold spaces
   private def patternOf(line: String): (String, Int) =
     def word =
-      val end = line.indexWhere(_.isWhitespace)
+      val end = line.indexWhere(c => c == ' ' || c == '\t')
       if end < 0 then
         (line, line.length)
       else

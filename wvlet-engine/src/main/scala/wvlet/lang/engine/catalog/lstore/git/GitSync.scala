@@ -1067,9 +1067,10 @@ object GitSync:
       skips += s"${path}: ${what}"
       if current(path).isDefined then
         state(path) = None
+    def isPath(path: String) = CatalogSemantics.checkLogicalPath(path).isEmpty
     // A name that isn't UTF-8 was read with replacement characters, so two of them may be equal
     def valid(path: String): Boolean =
-      CatalogSemantics.checkLogicalPath(path).isEmpty && !path.contains('\ufffd')
+      isPath(path) && (!path.contains('\ufffd') || view.entry(id, path).isDefined)
     // A root commit holds its whole tree
     if c.from.isEmpty then
       deleteAll()
@@ -1103,7 +1104,7 @@ object GitSync:
                 )
               )
         case GitFileChange.Delete(path) =>
-          if valid(path) then
+          if isPath(path) then
             // The files under a deleted folder go too, but not those that this commit wrote: when a
             // folder takes the name of a file, git fast-export writes its files before the delete
             val under =

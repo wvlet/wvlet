@@ -202,8 +202,9 @@ class GitRemoteHelper(
             r.stripPrefix("refs/heads/")
         )
         .distinct
-    // Only when needed: git before 2.28 doesn't know this format
-    if branches.exists(history.hasUnusualZones) then
+    // Only when needed: git before 2.28 doesn't know this format. Of all branches, since the commits
+    // that a branch merged are recorded on the one that imported them
+    if history.branches.exists(history.hasUnusualZones) then
       w.write(GitStreamCommand.Feature("date-format=raw-permissive"))
     branches.foreach { branch =>
       val ref  = privateRef(branch)

@@ -84,6 +84,9 @@ class WvletIgnoreTest extends UniTest:
     ignores("[!]a]", "]") shouldBe false
     ignores("[\\]a]", "]") shouldBe true
     ignores("[z-ab]", "b") shouldBe true
+    Seq("z", "a", "m").map(ignores("[z-a]", _)) shouldBe Seq(true, false, false)
+    Seq("z", "a", "m").map(ignores("[!z-a]", _)) shouldBe Seq(false, true, true)
+    Seq("x_y", "x:y", "x[y", "xay").map(ignores("x[[:_]y", _)) shouldBe Seq(true, true, true, false)
     ignores("[ab", "[ab") shouldBe false
     ignores("a**b", "a/b") shouldBe false
     ignores("a**b", "axb") shouldBe true

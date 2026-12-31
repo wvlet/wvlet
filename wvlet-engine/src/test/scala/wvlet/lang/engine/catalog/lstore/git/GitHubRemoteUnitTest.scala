@@ -85,7 +85,8 @@ class GitHubRemoteUnitTest extends UniTest:
     val spaces = "my[[:space:]]file.bin\tfilter=lfs\n\"a b.bin\" filter=lfs\n[z-a].bin filter=lfs\n"
     lfs("my file.bin", ".gitattributes" -> spaces) shouldBe true
     lfs("a b.bin", ".gitattributes" -> spaces) shouldBe true
-    lfs("z.bin", ".gitattributes" -> spaces) shouldBe false
+    lfs("a.bin", ".gitattributes" -> spaces) shouldBe false
+    lfs("図　表.psd", ".gitattributes" -> "図　表.psd filter=lfs\n") shouldBe true
     // A folder pattern applies to no file
     lfs("data/a.bin", ".gitattributes" -> "data/ filter=lfs\n") shouldBe false
   }

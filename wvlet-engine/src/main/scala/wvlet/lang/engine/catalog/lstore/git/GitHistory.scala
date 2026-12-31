@@ -83,13 +83,16 @@ class GitHistory(
         LogWorkspaces.txChanges(w.catalog.at(id.seq - 1), id, all).nonEmpty
       }
 
-  /** Whether branch `branch` imported a commit whose time zone isn't `+hhmm`, as old ones have */
+  /**
+    * Whether branch `branch` imported a commit with a time zone that `git fast-import` refuses by
+    * default, one over 14 hours, as broken old commits have
+    */
   def hasUnusualZones(branch: String): Boolean =
     val w = open(branch)
     importRows(GitSync.readRows(w, syncKey, w.catalog.head))
       .values
       .flatMap(r => Seq(r.author, r.committer))
-      .exists(i => GitIdent.parse(i).tz.length != 5)
+      .exists(i => BigInt(GitIdent.parse(i).tz.drop(1)) > 1400)
 
   /**
     * The commits of branch `branch` written to git ref `ref`. Commits whose identity is in `known`

@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog.lstore.git
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.expr.TextFunctions
 import wvlet.uni.http.HttpMethod
 import wvlet.uni.json.JSON.JSONArray
 import wvlet.uni.json.JSON.JSONBoolean
@@ -120,17 +121,7 @@ class GitHubRemote(location: String, repo: GitHubRepo, http: GitHubHttp)
 
   // In a URL, a branch such as fix#12 would name another one
   private def encodedRef(branch: String): String =
-    val b = StringBuilder("heads/")
-    branch
-      .getBytes(StandardCharsets.UTF_8)
-      .foreach { x =>
-        val c = (x & 0xff).toChar
-        if c < 0x80 && (c.isLetterOrDigit || "/-._~".contains(c)) then
-          b += c
-        else
-          b ++= f"%%${c.toInt}%02X"
-      }
-    b.result()
+    "heads/" + branch.split("/", -1).map(TextFunctions.urlEncode).mkString("/")
 
   override def readRef(branch: String): Option[GitSha] =
     val u = repo.git(s"ref/${encodedRef(branch)}")

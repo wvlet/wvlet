@@ -114,14 +114,14 @@ private[lstore] object GitPattern:
         valid = false
         0
     while valid && i < p.length && (p(i) != ']' || i == first) do
-      if p(i) == '[' && i + 1 < p.length && p(i + 1) == ':' then
-        val end  = p.indexOf(']'.toInt, i + 2)
-        val name =
-          if end > i + 2 && p(end - 1) == ':' then
-            String(p, i + 2, end - i - 3)
-          else
-            ""
-        classes.get(name) match
+      val end =
+        if p(i) == '[' && i + 1 < p.length && p(i + 1) == ':' then
+          p.indexOf(']'.toInt, i + 2)
+        else
+          -1
+      // Without `:]`, the `[` is a character as any other
+      if end > i + 2 && p(end - 1) == ':' then
+        classes.get(String(p, i + 2, end - i - 3)) match
           case Some(r) =>
             ranges ++= r
             i = end + 1
@@ -131,6 +131,8 @@ private[lstore] object GitPattern:
         val from = member()
         if valid && i + 1 < p.length && p(i) == '-' && p(i + 1) != ']' then
           i += 1
+          // git matches the first character also when the range is reversed
+          ranges += from -> from
           ranges += from -> member()
         else
           ranges += from -> from
