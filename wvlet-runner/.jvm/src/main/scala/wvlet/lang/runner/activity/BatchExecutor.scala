@@ -397,7 +397,16 @@ class BatchExecutor(
                 )
               catch
                 case NonFatal(e) =>
-                  ActivityResult.Failed(e.getMessage, retryable = false)
+                  ActivityResult.Failed(
+                    Option(e.getMessage).getOrElse(e.toString),
+                    retryable = false
+                  )
+                case e: InterruptedException =>
+                  throw e
+                case e: Throwable =>
+                  // Unreported, a fatal error (e.g. a missing class) would leave the batch waiting
+                  error(s"Item ${record.itemKey} failed", e)
+                  ActivityResult.Failed(e.toString, retryable = false)
             completionLock.synchronized {
               if batchReturned then
                 if !detached then
@@ -405,6 +414,7 @@ class BatchExecutor(
               else
                 eventQueue.put(ItemCompleted(record.itemId, attemptId, result))
             }
+          end run
       )
 
       // Schedule heartbeat checks
@@ -464,16 +474,6 @@ class BatchExecutor(
       cancelDeadline = Some(System.currentTimeMillis() + config.cancelGraceMillis)
       // The work of these runs already, so it must be stopped as well
       pending.dequeueAll(r => resumable.contains(r.itemId)).foreach(submitItem)
-      // Cancel queued items
-      while pending.nonEmpty do
-        val item = pending.dequeue()
-        settle(
-          item.copy(
-            state = ItemState.Cancelled.stateName,
-            finishedAtMillis = Some(System.currentTimeMillis())
-          )
-        )
-
       // Cancel running items. Conditional store updates keep fields other writers (e.g. a task
       // queue recording the claiming worker) intact
       runningItems
@@ -481,9 +481,9 @@ class BatchExecutor(
         .asScala
         .foreach { item =>
           val cancelling = item.copy(state = ItemState.Cancelling.stateName)
-          store.markCancelling(item.itemId, item.attemptId)
+          despiteErrors(item)(store.markCancelling(item.itemId, item.attemptId))
           itemStates(item.itemId) = cancelling
-          try
+          despiteErrors(item)(
             executor.cancel(item.attemptId) match
               case CancelAck.Acknowledged =>
                 settle(
@@ -497,11 +497,30 @@ class BatchExecutor(
               case CancelAck.Unknown =>
                 // Leave in cancelling state; the event loop will handle timeout/completion
                 ()
-          catch
-            case NonFatal(e) =>
-              debug(s"Failed to cancel item ${item.itemKey}: ${e.getMessage}")
+          )
         }
+
+      // Cancel queued items, after the running ones, which would work on while the store is slow
+      while pending.nonEmpty do
+        val item = pending.dequeue()
+        despiteErrors(item)(
+          settle(
+            item.copy(
+              state = ItemState.Cancelled.stateName,
+              finishedAtMillis = Some(System.currentTimeMillis())
+            )
+          )
+        )
+
     end handleCancellation
+
+    // The other items are still to be cancelled
+    def despiteErrors(item: ItemRecord)(body: => Unit): Unit =
+      try
+        body
+      catch
+        case NonFatal(e) =>
+          warn(s"Failed to cancel item ${item.itemKey}: ${e.getMessage}")
 
     def complete(itemId: String, attemptId: String, result: ActivityResult): Unit =
       val current = itemStates(itemId)
