@@ -160,14 +160,14 @@ class WorkspaceRebaseTest extends UniTest:
     inPlaceDuring(isDrop)(put("dev", "c.md" -> "c")) shouldBe Outcome.Rebased("dev", 2)
     files("dev") shouldBe Map("a.md" -> lines.replace("1\n", "one\n"), "b.md" -> "b", "c.md" -> "c")
     branches shouldBe Seq("dev")
-    // One that conflicts is left on the branch that the error names
+    // One that conflicts is left out, and the error names it and the branch with the others
     val e = intercept[WvletLangException] {
       inPlaceDuring(isDrop)(put("dev", "a.md" -> lines.replace("1\n", "uno\n")))
     }
     val temp = branches.find(_.startsWith("dev_rebase_")).get
     e.getMessage shouldContain s"Branch ${temp} holds"
-    on(temp).resolveConflict("docs", "a.md", ResolveUsing.Theirs)
-    files(temp) shouldBe Map("a.md" -> lines.replace("1\n", "uno\n"), "b.md" -> "b")
+    e.getMessage shouldContain "conflicts at docs/'a.md' and was left out"
+    files(temp) shouldBe Map("a.md" -> lines.replace("1\n", "one\n"), "b.md" -> "b")
   }
 
   test("should skip merges of versions the other branch has") {

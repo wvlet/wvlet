@@ -61,13 +61,18 @@ object WorkspaceRebase extends LogSupport:
         case _ =>
           throw cannot("their merge base can't be read; merge them instead")
     val start = from.max(forkSeq)
-    (start + 1 to source.head).filter { seq =>
-      val txs = LogChangesets.read(source, seq - 1, seq)
-      // A merge of versions `onto` has: their changes are there already
-      !txs.exists(_.merge.exists(m => covered.get(m.branch).exists(_ >= m.seq)))
-    }
+    versionsAfter(source, start, covered)
 
   end versionsOf
+
+  // The versions of `source` after `from`, without merges of the versions in the clock `covered`,
+  // whose changes are there already
+  private def versionsAfter(source: LogCatalog, from: Long, covered: Map[String, Long]): Seq[Long] =
+    (from + 1 to source.head).filter { seq =>
+      !LogChangesets
+        .read(source, seq - 1, seq)
+        .exists(_.merge.exists(m => covered.get(m.branch).exists(_ >= m.seq)))
+    }
 
   /**
     * Rebases branch `source` onto branch `onto` (of the same database as `c`) as branch `as`: one
@@ -221,10 +226,16 @@ object WorkspaceRebase extends LogSupport:
         case Outcome.Rebased(_, n) =>
           n
         case x: Outcome.Conflicts =>
+          // A staged merge of a branch that was dropped can't be settled
+          StagedMerges.abort(to, Some(x.conflicts.id))
           throw StatusCode
             .UNEXPECTED_STATE
             .newException(
-              s"Version ${x.version} of branch ${from.branch} conflicts on branch ${to.branch}"
+              s"Version ${x.version} of branch ${from.branch}, committed meanwhile, conflicts at ${x
+                  .conflicts
+                  .conflicts
+                  .map(y => s"${y.name}/'${y.path}'")
+                  .mkString(", ")} and was left out"
             )
     try
       c.dropBranch(source.branch)
@@ -235,7 +246,11 @@ object WorkspaceRebase extends LogSupport:
           dropTemp()
         throw e
     try
-      val late = replayAll(source, head + 1 to source.head, done)
+      val late = replayAll(
+        source,
+        versionsAfter(source, head, LogMerges.clock(done, done.head)),
+        done
+      )
       onto.createBranch(source.branch, Some(temp.forkSeq))
       // The result replays without conflicts onto a fork at the same version
       replayAll(done, temp.forkSeq + 1 to done.head, c.onBranch(source.branch))
