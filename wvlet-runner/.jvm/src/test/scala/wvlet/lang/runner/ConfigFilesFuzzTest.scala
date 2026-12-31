@@ -19,6 +19,8 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WvletProject
 import wvlet.lang.test.JsonMutator
+import wvlet.uni.json.JSON
+import wvlet.uni.json.JSON.*
 import wvlet.uni.log.LogLevel
 import wvlet.uni.log.Logger
 import wvlet.uni.test.UniTest
@@ -28,6 +30,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.time.ZonedDateTime
 import scala.util.Random
+import scala.util.Try
 
 /**
   * A mistake in a settings file must end in an error for its author that names the file, and soon.
@@ -60,6 +63,28 @@ class ConfigFilesFuzzTest extends UniTest:
   // An error names the environment variable that isn't set
   private val Variable = "\\$\\{?\\w*hunter2".r
 
+  private val shownFields = Set("name", "type", "host", "user", "catalog", "schema")
+
+  // Whether a field name or the text of a field that errors show has the password, as the error
+  // about the old flat format does. That of a URL is hidden
+  private def isShown(v: JSONValue): Boolean =
+    v match
+      case o: JSONObject =>
+        o.v
+          .exists { (k, x) =>
+            k.contains("hunter2") || (
+              x match
+                case JSONString(value) =>
+                  shownFields(k) && value.replace("user:hunter2", "").contains("hunter2")
+                case _ =>
+                  isShown(x)
+            )
+          }
+      case JSONArray(xs) =>
+        xs.exists(isShown)
+      case _ =>
+        false
+
   // Files.writeString refuses half of a surrogate pair
   private def write(name: String, text: String): Unit = Files.write(
     folder.resolve(name),
@@ -74,7 +99,9 @@ class ConfigFilesFuzzTest extends UniTest:
     catch
       case e: WvletLangException if !e.statusCode.isBug =>
         // An error may end up in a log. A change may also move the password to a name, which is shown
-        val hasSecretName = List(Named, Variable).exists(_.findFirstIn(text).isDefined)
+        val hasSecretName =
+          List(Named, Variable).exists(_.findFirstIn(text).isDefined) ||
+            Try(isShown(JSON.parse(text))).getOrElse(false)
         if !hasSecretName then
           e.getMessage shouldNotContain "hunter2"
         if !names.exists(e.getMessage.contains) then
