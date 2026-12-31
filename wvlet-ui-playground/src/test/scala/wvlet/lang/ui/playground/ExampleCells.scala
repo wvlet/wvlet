@@ -44,7 +44,7 @@ case class ExampleCell(
 
   def run(engine: PlaygroundEngine): RunOutput =
     SampleFiles.hold()
-    engine.run(text, example.mode, position = position)
+    engine.run(text, example.mode, position = position, firstLine = offset + 1)
 
   /** The checks of a run that the playground shows for this cell */
   def checksOf(out: RunOutput): Seq[Check] = cell.checksOf(out)
@@ -100,7 +100,7 @@ object ExampleCell:
               (c.text, 0)
             case InputMode.Wvlet =>
               NotebookText.upToCell(cells, i)
-        val last = Cell(0, CellKind.Code, c.text).lastLine
+        val last = c.lastLine
         ExampleCell(e, n + 1, c.text, text, offset, LinePosition(last + offset, 1))
       }
 

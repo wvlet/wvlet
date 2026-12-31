@@ -448,7 +448,8 @@ class PlaygroundState extends LogSupport:
         LinePosition(local.line + offset, local.column),
         selection,
         PlaygroundEngine.defaultRowLimit,
-        disabledOptimizations.get
+        disabledOptimizations.get,
+        firstLine = offset + 1
       )
       // While an edit doesn't compile, or its files download, keep the last checks: the markers
       // would otherwise blink out on every half-typed line
@@ -663,10 +664,13 @@ class PlaygroundState extends LogSupport:
   // The SQL of a query depends on the column types of its files
   private def downloadAndConvert(request: Int, tried: Set[String] = Set.empty): Unit =
     // A failed file may have been released for another cell. It isn't tried again
-    val missing = cells
-      .get
-      .filter(_.hasCode)
-      .flatMap(c => engine.missingFiles(c.text.get))
+    val cs      = cells.get
+    val missing = cs
+      .zipWithIndex
+      .filter(_._1.hasCode)
+      .flatMap((_, i) =>
+        engine.missingFiles(NotebookText.upToCell(FunctionPage.compiledWith(cs, i), i)._1)
+      )
       .distinct
       .filterNot(tried)
     isSwitching = missing.nonEmpty
@@ -687,28 +691,17 @@ class PlaygroundState extends LogSupport:
 
   private def convertTo(m: InputMode): Unit =
     if m != mode.get then
-      cells
-        .get
-        .filter(_.isCode)
-        .foreach { c =>
-          val current = c.text.get
-          // An unchanged example comes back as it was
-          val asIs      = c.example.filter(_ => c.isExampleAsIs)
-          val converted =
-            m match
-              case InputMode.Wvlet if asIs.isDefined =>
-                asIs.map(_.query)
-              case InputMode.Wvlet =>
-                Try(engine.toWvlet(current)).toOption
-              case InputMode.SQL =>
-                val out = engine.run(current, InputMode.Wvlet, SqlDialect.DuckDB)
-                Option.when(!out.hasError && out.sql.nonEmpty)(out.sql)
-          if asIs.isDefined then
-            c.convertedExample = converted
+      val cs = cells.get
+      // Before any text changes, since a cell reads the names of the cells above it
+      val asIs = cs.filter(_.isExampleAsIs)
+      LanguageSwitch
+        .switch(cs, m, engine)
+        .foreach { (c, t) =>
+          if asIs.contains(c) then
             // Not an edit: it waits for its run in the new language
-            converted.foreach(t => c.lastRunText = t)
+            c.lastRunText = t
             c.lastSettings = None
-          converted.foreach(t => c.text := t)
+          c.text := t
         }
       mode    := m
       example := None
@@ -757,15 +750,18 @@ class PlaygroundState extends LogSupport:
 
   /** Open what the URL hash names: an example, a function, or a notebook text */
   def openFromHash(): Unit =
-    val hash                                = dom.window.location.hash.stripPrefix("#")
-    def param(name: String): Option[String] = hash
-      .split('&')
-      .collectFirst {
-        case kv if kv.startsWith(s"${name}=") =>
-          js.URIUtils.decodeURIComponent(kv.drop(name.length + 1))
-        case kv if kv == name =>
-          ""
-      }
+    val hash = dom.window.location.hash.stripPrefix("#")
+    NotebookLink.parse(hash) match
+      case None =>
+        // Keep an open notebook, which may have edits, and the link in the address bar
+        if cells.get.isEmpty then
+          open(Examples.default)
+          setHash(hash)
+        status := "The link is damaged: it may have been cut when it was copied"
+      case Some(params) =>
+        openLink(hash, params.get)
+
+  private def openLink(hash: String, param: String => Option[String]): Unit =
     param("docs") match
       case Some(q) =>
         showDocs(q)

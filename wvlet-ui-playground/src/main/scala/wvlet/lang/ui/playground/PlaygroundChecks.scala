@@ -74,13 +74,16 @@ enum Check(val line: Int, val source: String):
   *   runs a query relation on the engine
   * @param toTable
   *   renders an engine result as display rows
+  * @param firstLine
+  *   tests above this line don't run
   */
 class PlaygroundChecks(
     unit: CompilationUnit,
     workEnv: WorkEnv,
     execute: Relation => EngineResult,
     toTable: EngineResult => ResultTable,
-    rowLimit: Int
+    rowLimit: Int,
+    firstLine: Int
 ) extends LogSupport:
 
   private enum Step:
@@ -128,9 +131,9 @@ class PlaygroundChecks(
       case ExecuteQuery(r: Relation) =>
         Seq(Step.Query(r))
       case ExecuteTest(t) =>
-        Seq(Step.Test(t))
+        Option.when(lineOf(t.testExpr.span) >= firstLine)(Step.Test(t)).toSeq
       case ExecuteDebug(d, debugPlan) =>
-        Seq(Step.DebugBlock(d, flatten(debugPlan)))
+        Option.when(lineOf(d.span) >= firstLine)(Step.DebugBlock(d, flatten(debugPlan))).toSeq
       // Saves, commands, and vals have side effects or are already defined by the run
       case _ =>
         Nil
