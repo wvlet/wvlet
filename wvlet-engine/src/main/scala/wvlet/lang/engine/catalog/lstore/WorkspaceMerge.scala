@@ -1062,8 +1062,6 @@ object WorkspaceMerge:
       }
     p.paths
       .foreach { c =>
-        if c.deletes.nonEmpty then
-          ops += DeleteFiles(c.id, c.deletes)
         val puts = c
           .puts
           .map {
@@ -1072,8 +1070,7 @@ object WorkspaceMerge:
             case (path, e, Some(bytes)) =>
               path -> upload(target, c.id, txId, path, bytes, e, uploaded)
           }
-        if puts.nonEmpty then
-          ops += PutFiles(c.id, puts)
+        ops ++= LogWorkspaces.fileOps(c.id, puts, c.deletes)
       }
     ops ++= p.mergeFrom.map(_.copy(relations = origins.toSeq))
     ops += CommitMessage(message)

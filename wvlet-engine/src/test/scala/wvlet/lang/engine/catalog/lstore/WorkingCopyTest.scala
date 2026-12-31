@@ -114,6 +114,30 @@ class WorkingCopyTest extends UniTest:
     log.scan(wvlet.lang.engine.catalog.ScanSpec()).toSeq.map(_.size).sum shouldBe 2
   }
 
+  test("should commit and pull a file replaced by a folder of its name, and the way back") {
+    val root  = database()
+    val dir   = folder()
+    val other = folder()
+    val wc    = WorkingCopy.clone(root, "docs", dir)
+    val wc2   = WorkingCopy.clone(root, "docs", other)
+    FileSystem.delete(dir / "a.md")
+    FileSystem.createDirectoryIfNotExists(dir / "a.md")
+    write(dir, "a.md/x.md", "x\n")
+    wc.commit(Some("to a folder")).committed shouldBe
+      Seq(Change("a.md", ChangeKind.Deleted), Change("a.md/x.md", ChangeKind.Added))
+    headText(root, "a.md/x.md") shouldBe "x\n"
+    wc2.pull().conflicts shouldBe Nil
+    read(other, "a.md/x.md") shouldBe "x\n"
+
+    FileSystem.deleteRecursively(dir / "a.md")
+    write(dir, "a.md", "a file again\n")
+    wc.commit(Some("to a file")).committed shouldBe
+      Seq(Change("a.md", ChangeKind.Added), Change("a.md/x.md", ChangeKind.Deleted))
+    headText(root, "a.md") shouldBe "a file again\n"
+    wc2.pull().conflicts shouldBe Nil
+    read(other, "a.md") shouldBe "a file again\n"
+  }
+
   test("should bring other writers' changes of untouched paths into the folder on commit") {
     val root = database()
     val dir  = folder()
