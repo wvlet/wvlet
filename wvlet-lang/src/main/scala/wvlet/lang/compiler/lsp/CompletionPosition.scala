@@ -88,6 +88,7 @@ private[lsp] enum CompletionPosition:
         firstOf(
           CompletionPosition.isRelation(i),
           i.kind == K.Variable,
+          i.kind == K.Module,
           // Partial queries, flows, and functions come with the functions of the standard library
           i.kind == K.Struct,
           isKeyword
@@ -238,7 +239,7 @@ private[lsp] object CompletionPosition:
     THIS
   )
 
-  private def isRelation(i: CompletionItem): Boolean =
+  def isRelation(i: CompletionItem): Boolean =
     i.kind == CompletionItemKind.Class ||
       (i.kind == CompletionItemKind.Struct && i.detail == "table")
 

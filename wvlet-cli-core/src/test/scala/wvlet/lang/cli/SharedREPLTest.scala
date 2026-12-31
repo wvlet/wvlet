@@ -106,6 +106,32 @@ class SharedREPLTest extends UniTest:
     }
   }
 
+  test("list the tables, files, and catalogs to read after from") {
+    val workFolder = IO.createTempDirectory(prefix = "shared-repl-test").path
+    IO.writeString(IO.path(workFolder, "sales.csv"), "id\n1\n")
+    IO.writeString(IO.path(workFolder, "notes.txt"), "not a table")
+    IO.writeString(IO.path(workFolder, "m.wv"), "model big_sales = { from 'sales.csv' }\n")
+    val workEnv = WorkEnv(path = workFolder)
+    val runner  = PlanScriptRunner(workEnv, Profile.defaultWvletProfile, interactive = true)
+    val names   = NameCompleter(runner.complete, Set.empty, LocalFileCompleter(workEnv))
+    def valuesAt(text: String): Seq[String] = names
+      .complete(text, text.length)
+      .candidates
+      .map(_.value)
+    try
+      run(runner, "from [[1]] as t(id) save to saved_t")
+      val expected = Seq("big_sales", "saved_t", "'sales.csv'", "tpcds.", "tpch.")
+      valuesAt("from ") shouldBe expected
+      valuesAt("from saved_t\njoin ") shouldBe expected
+      valuesAt("from sa") shouldBe Seq("saved_t", "'sales.csv'")
+      valuesAt("from tpch.") shouldContain "tiny."
+      valuesAt("from tpch.tiny.li") shouldBe Seq("lineitem")
+      // The members of a value aren't tables
+      valuesAt("from tpch.tiny.nation as tpch\nwhere tpch.") shouldContain "n_name"
+    finally
+      runner.close()
+  }
+
   test("leave the definitions of the session as they are when completing") {
     withRunner { runner =>
       run(runner, "model kept = { from [[1]] as t(first_def) }")

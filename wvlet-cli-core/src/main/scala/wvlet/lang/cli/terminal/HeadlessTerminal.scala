@@ -45,7 +45,7 @@ class HeadlessTerminal extends REPLTerminal:
 
   override def bindKeys(bindings: Seq[(String, LineAction)]): Unit = ()
 
-  override def completeNamesWith(completer: Completer): Unit = ()
+  override def completeNamesWith(names: Completer => Completer): Unit = ()
 
   override def close(): Unit = ()
 

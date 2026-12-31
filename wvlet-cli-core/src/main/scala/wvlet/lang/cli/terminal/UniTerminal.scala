@@ -33,7 +33,8 @@ class UniTerminal(workEnv: WorkEnv, io: TerminalIO) extends REPLTerminal:
 
   private var keyBindings = Seq.empty[(String, LineAction)]
 
-  private var nameCompleter = Completer.empty
+  private val fileCompleter            = LocalFileCompleter(workEnv)
+  private var nameCompleter: Completer = Completer.empty
 
   // Created on first use, so that the completer and key bindings set before that are applied
   private lazy val reader: LineReader = LineReader(config, io)
@@ -41,7 +42,7 @@ class UniTerminal(workEnv: WorkEnv, io: TerminalIO) extends REPLTerminal:
   private def config: LineReaderConfig =
     val base = LineReaderConfig()
       .withHistoryFile(IO.path(workEnv.cacheFolder, HistoryFileName).path)
-      .withCompleter(InputCompleter(LocalFileCompleter(workEnv), nameCompleter))
+      .withCompleter(InputCompleter(fileCompleter, nameCompleter))
       .withHighlighter(WvletREPL.highlight)
       .withInputComplete(WvletREPL.isInputComplete)
       .withContinuationPrompt(
@@ -62,7 +63,8 @@ class UniTerminal(workEnv: WorkEnv, io: TerminalIO) extends REPLTerminal:
 
   override def bindKeys(bindings: Seq[(String, LineAction)]): Unit = keyBindings ++= bindings
 
-  override def completeNamesWith(completer: Completer): Unit = nameCompleter = completer
+  override def completeNamesWith(names: Completer => Completer): Unit =
+    nameCompleter = names(fileCompleter)
 
   override def width: Int = sizeOrDefault.columns
 

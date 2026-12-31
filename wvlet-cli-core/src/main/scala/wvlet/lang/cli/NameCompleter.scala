@@ -1,5 +1,6 @@
 package wvlet.lang.cli
 
+import wvlet.lang.compiler.analyzer.DataFilePath
 import wvlet.lang.compiler.lsp.CompletionItem
 import wvlet.lang.compiler.lsp.CompletionItemKind
 import wvlet.lang.compiler.lsp.CompletionProvider
@@ -23,15 +24,21 @@ class InputCompleter(files: Completer, names: Completer) extends Completer:
         names.complete(input, cursor)
 
 /**
-  * Completes the keyword or name before the cursor, and the REPL commands at the start of the input
+  * Completes the keyword or name before the cursor, the REPL commands at the start of the input,
+  * and data files where a relation is read
   *
   * @param itemsAt
   *   the candidates at an offset of the input, the likeliest first
   * @param commands
   *   the names of the REPL commands
+  * @param files
+  *   completes a path after its opening quote
   */
-class NameCompleter(itemsAt: (String, Int) => List[CompletionItem], commands: Set[String])
-    extends Completer:
+class NameCompleter(
+    itemsAt: (String, Int) => List[CompletionItem],
+    commands: Set[String],
+    files: Completer = Completer.empty
+) extends Completer:
   import NameCompleter.*
 
   override def complete(input: String, cursor: Int): Completion =
@@ -73,19 +80,49 @@ class NameCompleter(itemsAt: (String, Int) => List[CompletionItem], commands: Se
             )
           else
             itemsAt(input, cursor)
-        val names = items
+        val matched = items
           .filter(i => i.label.toLowerCase.startsWith(word.toLowerCase))
           .filter(i => !inBackquote || isName(i))
-          .map { i =>
-            if closesQuote then
-              Candidate(s"`${i.label}", complete = false)
+        def candidates(items: List[CompletionItem]): List[Candidate] = items.map { i =>
+          if closesQuote then
+            Candidate(s"`${i.label}", complete = false)
+          else
+            candidateOf(i, inBackquote)
+        }
+        val names =
+          // After a dot come the members of a schema or catalog only
+          if !inBackquote && !input.startsWith(".", start - 1) &&
+            CompletionProvider.isRelationAt(input, start)
+          then
+            val (namespaces, relations) = matched
+              .filter(CompletionProvider.isRelationItem)
+              .partition(_.kind == CompletionItemKind.Module)
+            val readable =
+              candidates(relations) ++ dataFiles(input.substring(0, start), word) ++
+                candidates(namespaces)
+            // Such as a function that returns a table
+            if readable.isEmpty && word.nonEmpty then
+              candidates(matched)
             else
-              candidateOf(i, inBackquote)
-          }
+              readable
+          else
+            candidates(matched)
         Completion(start, cut((commandCandidates ++ names).distinctBy(_.value)))
+      end if
     end if
 
   end complete
+
+  // The files whose rows a query can read, and the folders except that of logs and caches, as
+  // quoted paths
+  private def dataFiles(before: String, word: String): Seq[Candidate] =
+    val quoted = s"${before}'${word}"
+    files
+      .complete(quoted, quoted.length)
+      .candidates
+      .filter(_.value != "target/")
+      .filter(c => c.value.endsWith("/") || DataFilePath.parse(c.value.stripSuffix("'")).isDefined)
+      .map(c => c.copy(value = s"'${c.value}", display = s"'${c.value}"))
 
 end NameCompleter
 
@@ -98,7 +135,7 @@ object NameCompleter:
   // Of a column, table, or value, which can have any text as its name
   private def isName(i: CompletionItem): Boolean =
     i.kind == CompletionItemKind.Field || i.kind == CompletionItemKind.Struct ||
-      i.kind == CompletionItemKind.Variable
+      i.kind == CompletionItemKind.Variable || i.kind == CompletionItemKind.Module
 
   private def candidateOf(i: CompletionItem, inBackquote: Boolean): Candidate =
     val needsQuotes =
@@ -110,8 +147,11 @@ object NameCompleter:
         NameExpr.quotedInWvlet(i.label)
       else
         i.label
-    // A name is often followed by a comma, a dot, or a parenthesis
-    Candidate(text, complete = i.kind == CompletionItemKind.Keyword)
+    if i.kind == CompletionItemKind.Module then
+      Candidate(s"${text}.", complete = false)
+    else
+      // A name is often followed by a comma, a dot, or a parenthesis
+      Candidate(text, complete = i.kind == CompletionItemKind.Keyword)
 
   private def cut(candidates: Seq[Candidate]): Seq[Candidate] =
     if candidates.size <= maxCandidates then

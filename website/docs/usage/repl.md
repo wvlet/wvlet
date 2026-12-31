@@ -82,7 +82,7 @@ Wvlet shell basically uses [GNU readline](https://readline.kablamo.org/emacs.htm
 
 *Not released yet: newer than 2026.12.3 (names and keywords).*
 
-Press tab to complete the word before the cursor. When several names match, tab lists them, with the likeliest ones first. For example, after `from`, tables and models come first, and after `where` or `select`, the columns of the query do:
+Press tab to complete the word before the cursor. When several names match, tab lists them, with the likeliest ones first. For example, after `from`, it lists only what a query can read, and after `where` or `select`, the columns of the query do:
 
 ```
 wv> from 'sales.csv'
@@ -90,6 +90,7 @@ wv> from 'sales.csv'
 ```
 
 - Names defined in the `.wv` files of the work folder and in earlier statements of the session are included.
+- After `from`, tab also lists the data files of the work folder, such as `'sales.csv'`, and the schemas and catalogs that have more tables, such as `tpch.`. Press tab again after the dot to go on: `from tpch.<tab>`, `from tpch.tiny.<tab>`.
 - After a dot, tab lists the columns of a table or alias (`o.<tab>`), the tables of a schema (`from sales.<tab>`), or the functions of a value (`name.<tab>`).
 - Inside a quoted string, tab completes a local file path, e.g., `from 'data/<tab>`.
 - To find the columns, tab reads the schemas of the tables and files in the query, but never runs the query. Ctrl-c stops a slow lookup.

@@ -80,9 +80,11 @@ trait REPLTerminal extends AutoCloseable:
   def bindKeys(bindings: Seq[(String, LineAction)]): Unit
 
   /**
-    * Complete names and keywords, which are outside string literals, with `completer` on Tab. Call
-    * before the first [[readLine]].
+    * Complete names and keywords on Tab, besides file paths. Call before the first [[readLine]].
+    *
+    * @param names
+    *   makes the completer of the text outside string literals, given that of file paths
     */
-  def completeNamesWith(completer: Completer): Unit
+  def completeNamesWith(names: Completer => Completer): Unit
 
 end REPLTerminal
