@@ -87,8 +87,10 @@ object WorkspaceRebase extends LogSupport:
       throw failed("Branch main can't be rebased: rebase a branch onto it")
     if source == onto then
       throw failed(s"Can't rebase branch ${source} onto itself")
-    val b        = c.onBranch(source)
-    val o        = c.onBranch(onto)
+    val b = c.onBranch(source)
+    val o = c.onBranch(onto)
+    // Before the versions are read: an in-place rebase must see each commit after them
+    val head     = b.head
     val versions = versionsOf(b, o)
     // Every changeset must be a file change before anything is created
     versions.foreach { v =>
@@ -109,7 +111,7 @@ object WorkspaceRebase extends LogSupport:
                 .map(_.name)
                 .mkString(", ")} start from it. Rebase it as another branch"
           )
-        inPlace(c, b, o, versions, author)
+        inPlace(c, b, head, o, versions, author)
 
   end rebase
 
@@ -165,12 +167,14 @@ object WorkspaceRebase extends LogSupport:
 
   /**
     * Replays into a branch of its own, then re-creates `source` from the same fork with the result,
-    * when `source` didn't change meanwhile. Should a failure stop it after `source` is dropped, the
-    * temporary branch, which the error names, holds the result
+    * when `source` is still at version `head`. A commit that lands while `source` is being dropped
+    * is replayed too. Should a failure stop it after `source` is dropped, the temporary branch,
+    * which the error names, holds the result
     */
   private def inPlace(
       c: LogCatalog,
       source: LogCatalog,
+      head: Long,
       onto: LogCatalog,
       versions: Seq[Long],
       author: String
@@ -200,7 +204,7 @@ object WorkspaceRebase extends LogSupport:
               )
           case Outcome.Rebased(_, n) =>
             val now = c.onBranch(source.branch)
-            if now.branchId != source.branchId || now.head != source.head then
+            if now.branchId != source.branchId || now.head != head then
               throw StatusCode
                 .COMMIT_CONFLICT
                 .newException(
@@ -211,18 +215,32 @@ object WorkspaceRebase extends LogSupport:
         case e: Throwable =>
           dropTemp()
           throw e
-    // The result replays without conflicts onto a fork at the same version
-    val done = c.onBranch(name)
-    try
-      c.dropBranch(source.branch)
-      onto.createBranch(source.branch, Some(temp.forkSeq))
-      replay(done, (temp.forkSeq + 1 to done.head).toSeq, c.onBranch(source.branch), author) match
-        case _: Outcome.Rebased =>
-          ()
+    val done                                                                  = c.onBranch(name)
+    def replayAll(from: LogCatalog, versions: Seq[Long], to: LogCatalog): Int =
+      replay(from, versions, to, author) match
+        case Outcome.Rebased(_, n) =>
+          n
         case x: Outcome.Conflicts =>
           throw StatusCode
             .UNEXPECTED_STATE
-            .newException(s"Re-creating the branch conflicted at version ${x.version}")
+            .newException(
+              s"Version ${x.version} of branch ${from.branch} conflicts on branch ${to.branch}"
+            )
+    try
+      c.dropBranch(source.branch)
+    catch
+      case e: WvletLangException =>
+        // Refused, such as for a branch that starts from it since
+        if c.branches.exists(_.id == source.branchId) then
+          dropTemp()
+        throw e
+    try
+      val late = replayAll(source, head + 1 to source.head, done)
+      onto.createBranch(source.branch, Some(temp.forkSeq))
+      // The result replays without conflicts onto a fork at the same version
+      replayAll(done, temp.forkSeq + 1 to done.head, c.onBranch(source.branch))
+      dropTemp()
+      Outcome.Rebased(source.branch, replayed + late)
     catch
       case e: WvletLangException =>
         throw StatusCode
@@ -232,8 +250,6 @@ object WorkspaceRebase extends LogSupport:
                 .getMessage}. Branch ${name} holds the rebased changesets: rebase it as ${source
                 .branch}, or merge it"
           )
-    dropTemp()
-    Outcome.Rebased(source.branch, replayed)
 
   end inPlace
 

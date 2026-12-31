@@ -17,8 +17,8 @@ class WorkspaceRebaseTest extends UniTest:
   private var storage = MemoryLogStorage()
 
   // A new database with workspace docs holding `lines` at a.md, and branch dev of it
-  private def fresh(): Unit =
-    storage = MemoryLogStorage()
+  private def fresh(in: MemoryLogStorage = MemoryLogStorage()): Unit =
+    storage = in
     LogCatalog.create(storage)
     on("main").createWorkspace("docs", Map.empty, ifNotExists = false)
     put("main", "a.md" -> lines)
@@ -114,6 +114,60 @@ class WorkspaceRebaseTest extends UniTest:
     intercept[WvletLangException](rebase("dev", None)).statusCode shouldBe StatusCode.MERGE_CONFLICT
     files("dev") shouldBe devFiles
     branches shouldBe Seq("dev")
+  }
+
+  // A storage that runs `body` once, before the first change of a file that `when` tells
+  private class HookedStorage(when: String => Boolean) extends MemoryLogStorage:
+    var body: Option[() => Unit]         = None
+    private def hook(path: String): Unit =
+      if when(path) then
+        val b = body
+        body = None
+        b.foreach(_())
+
+    override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean =
+      hook(path)
+      super.putIfAbsent(path, bytes)
+
+    override def delete(path: String): Unit =
+      hook(path)
+      super.delete(path)
+
+  // Rebases dev in place while `during` runs before the first change of a file that `when` tells
+  private def inPlaceDuring(when: String => Boolean)(during: => Unit): Outcome =
+    val hooked = HookedStorage(when)
+    fresh(hooked)
+    put("dev", "b.md"  -> "b")
+    put("main", "a.md" -> lines.replace("1\n", "one\n"))
+    val w = on("main")
+    hooked.body = Some(() => during)
+    try w.rebaseBranch("dev", "main", None)
+    finally hooked.body shouldBe None
+
+  test("should leave a branch as it was when it changes while it is rebased in place") {
+    val e = intercept[WvletLangException] {
+      inPlaceDuring(p => p.startsWith("branches/dev_rebase_") && p.contains("/log/")) {
+        put("dev", "c.md" -> "c")
+      }
+    }
+    e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+    files("dev") shouldBe Map("a.md" -> lines, "b.md" -> "b", "c.md" -> "c")
+    branches shouldBe Seq("dev")
+  }
+
+  test("should replay a commit that lands while the branch is replaced") {
+    def isDrop(path: String) = path.startsWith("branches/dev/") && path.endsWith("branch.json")
+    inPlaceDuring(isDrop)(put("dev", "c.md" -> "c")) shouldBe Outcome.Rebased("dev", 2)
+    files("dev") shouldBe Map("a.md" -> lines.replace("1\n", "one\n"), "b.md" -> "b", "c.md" -> "c")
+    branches shouldBe Seq("dev")
+    // One that conflicts is left on the branch that the error names
+    val e = intercept[WvletLangException] {
+      inPlaceDuring(isDrop)(put("dev", "a.md" -> lines.replace("1\n", "uno\n")))
+    }
+    val temp = branches.find(_.startsWith("dev_rebase_")).get
+    e.getMessage shouldContain s"Branch ${temp} holds"
+    on(temp).resolveConflict("docs", "a.md", ResolveUsing.Theirs)
+    files(temp) shouldBe Map("a.md" -> lines.replace("1\n", "uno\n"), "b.md" -> "b")
   }
 
   test("should skip merges of versions the other branch has") {
