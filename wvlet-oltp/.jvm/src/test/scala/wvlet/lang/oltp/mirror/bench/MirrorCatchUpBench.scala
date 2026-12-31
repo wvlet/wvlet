@@ -157,6 +157,8 @@ object MirrorCatchUpBench extends LogSupport:
       val catchUpMillis = millisSince(catchUpFrom)
       sampler.interrupt()
       sampler.join()
+      // So that none runs beside the timed reload
+      lagging.awaitCompaction()
 
       val reloadFrom = System.nanoTime()
       fresh.reseed(to)
@@ -172,6 +174,8 @@ object MirrorCatchUpBench extends LogSupport:
         s"mirror version: archive=${lagging.version} reload=${fresh.version}"
       ).mkString("\n")
     finally
+      lagging.close()
+      fresh.close()
       store.close()
       nodes.foreach(_.close())
     end try

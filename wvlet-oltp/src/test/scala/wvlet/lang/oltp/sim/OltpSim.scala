@@ -36,6 +36,26 @@ object SimWorkload:
     .getOrElse(throw IllegalArgumentException(s"Unknown workload ${s}: records or txns"))
 
 /**
+  * What a run did, so that a test can tell it from one that did nothing: the epochs started, the
+  * longest acknowledged log, the crashes injected in file calls, and the transactions whose clients
+  * heard that they committed or were rejected
+  */
+case class SimCounts(
+    epochs: Long = 0,
+    ackedLength: Long = 0,
+    crashes: Long = 0,
+    committed: Long = 0,
+    rejected: Long = 0
+):
+  def +(o: SimCounts): SimCounts = SimCounts(
+    epochs + o.epochs,
+    ackedLength + o.ackedLength,
+    crashes + o.crashes,
+    committed + o.committed,
+    rejected + o.rejected
+  )
+
+/**
   * The outcome of one seeded run: the history digest, a summary, and the violation if an invariant
   * broke, with the last events before it
   */
@@ -45,6 +65,7 @@ case class SimResult(
     digest: Long,
     events: Long,
     summary: String,
+    counts: SimCounts,
     violation: Option[String],
     trace: Seq[String]
 ):
@@ -120,6 +141,13 @@ object OltpSim:
       loop.digest,
       loop.eventCount,
       (tier.map(_.summary) ++ txns.map(_.summary)).mkString(", "),
+      SimCounts(
+        tier.fold(0L)(_.epochs),
+        tier.fold(0L)(_.ackedLength),
+        tier.fold(0L)(_.crashes),
+        txns.fold(0L)(_.committed),
+        txns.fold(0L)(_.rejected)
+      ),
       violation,
       loop.recentTrace
     )

@@ -15,9 +15,11 @@ package wvlet.lang.oltp.mirror
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.lstore.LogTable
 import wvlet.lang.engine.catalog.lstore.OltpMirror
 import wvlet.lang.engine.incremental.ZSet
 import wvlet.lang.oltp.Bytes
+import wvlet.lang.oltp.HeldLog
 import wvlet.lang.oltp.Isolation
 import wvlet.lang.oltp.LsmStore
 import wvlet.lang.oltp.MemoryCommitLog
@@ -27,6 +29,8 @@ import wvlet.lang.oltp.OltpTestDirs
 import wvlet.lang.oltp.SegmentCommitLog
 import wvlet.lang.oltp.Transaction
 import wvlet.lang.oltp.TxnRecord
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.CountDownLatch
@@ -337,10 +341,7 @@ class MirrorSubscriberTest extends UniTest:
       store.dropPin(sub.pinName)
       (2L to 20L).foreach(k => commit(store, Seq(k -> Some(k * 10))))
       // Flushes truncate the log behind them without the pin
-      var tries = 0
-      while !expired(store, 1) && tries < 200 do
-        Thread.sleep(20)
-        tries += 1
+      HeldLog.eventually("the log still holds the changes after version 1")(expired(store, 1))
       sub.cut() shouldBe Some(20L)
       rows(w) shouldBe storeRows(store, 20)
     finally
@@ -375,6 +376,7 @@ class MirrorSubscriberTest extends UniTest:
     try
       commit(store, Seq(1L -> Some(10L)))
       sub.cut() shouldBe Some(1L)
+      pins.toList.distinct shouldBe List(Map(sub.pinName -> 1L))
       store.dropPin(sub.pinName)
       pins.clear()
       sub.rebuild() shouldBe 1L
@@ -387,6 +389,75 @@ class MirrorSubscriberTest extends UniTest:
       store.pinned shouldBe Map(sub.pinName -> 2L)
     finally
       store.close()
+  }
+
+  test("should go on cutting after a compaction failed, and compact with a later cut") {
+    withStore("compaction-fails") { (store, w) =>
+      val sub         = MirrorSubscriber(store, w, config.withCompactAt(0.0))
+      def deleteFiles = w.catalog.latest.deleteFiles(w.catalog.latest.tableNamed("even").get._1)
+      commit(store, Seq(2L -> Some(20L), 4L -> Some(40L)))
+      sub.cut() shouldBe Some(1L)
+      w.refresh()
+      // A merge-on-read cut reads no data file, but the compaction after it needs this one
+      val file  = IOPath.parse(w.table("even").asInstanceOf[LogTable].logFiles.head.path)
+      val aside = IOPath.parse(s"${file}.aside")
+      FileSystem.atomicReplace(file, aside)
+      commit(store, Seq(2L -> Some(21L)))
+      sub.cut() shouldBe Some(2L)
+      deleteFiles.size shouldBe 1
+      FileSystem.atomicReplace(aside, file)
+      commit(store, Seq(4L -> Some(41L)))
+      sub.cut() shouldBe Some(3L)
+      deleteFiles shouldBe Nil
+      rows(w) shouldBe Seq(2L -> 21L, 4L -> 41L)
+    }
+  }
+
+  test("should retry a copy-on-write cut whose files a compaction retired, up to maxRetries") {
+    withStore("retired-files") { (store, w) =>
+      var compactions = 0
+      var tries       = 0
+      // Runs while a cut is open, before it commits
+      val compacted = even.copy(decodeRow =
+        (pk, v) =>
+          tries += 1
+          if compactions > 0 then
+            compactions -= 1
+            val other = w.sibling()
+            val view  = other.catalog.latest
+            val files = view.files(view.tableNamed("even").get._1).map(_._1)
+            other.rewriteFilesAt("even", other.catalog.head, files, Nil).isDefined shouldBe true
+          even.decodeRow(pk, v)
+      )
+      val sub = MirrorSubscriber(
+        store,
+        w,
+        config.withTables(Seq(compacted)).noCompactAt().withCopyOnWrite().withMaxRetries(2)
+      )
+      commit(store, Seq(2L -> Some(20L), 4L -> Some(40L)))
+      sub.cut() shouldBe Some(1L)
+
+      commit(store, Seq(2L -> Some(21L)))
+      tries = 0
+      compactions = 1
+      sub.cut() shouldBe Some(2L)
+      tries shouldBe 2
+      rows(w) shouldBe Seq(2L -> 21L, 4L -> 40L)
+
+      commit(store, Seq(4L -> Some(41L)))
+      tries = 0
+      compactions = Int.MaxValue
+      val e = intercept[WvletLangException](sub.cut())
+      e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+      e.getMessage shouldContain "after 3 tries"
+      tries shouldBe 3
+      sub.version shouldBe Some(2L)
+      rows(w) shouldBe Seq(2L -> 21L, 4L -> 40L)
+
+      compactions = 0
+      sub.cut() shouldBe Some(3L)
+      rows(w) shouldBe Seq(2L -> 21L, 4L -> 41L)
+    }
   }
 
   /** A store that gets a commit and a compaction before each snapshot of a version but the first */

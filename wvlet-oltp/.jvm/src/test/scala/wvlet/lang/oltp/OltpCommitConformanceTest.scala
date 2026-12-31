@@ -283,4 +283,16 @@ object OltpConformance:
       case other =>
         throw AssertionError(s"Expected a string: ${other.toJSON}")
 
+  /** The writes of a traced transaction: `[key, value]` pairs, whose value is null for a delete */
+  def writesOf(v: JSONValue): List[(Long, Option[Long])] = arr(v)
+    .map(arr)
+    .map {
+      case List(k, _: JSONNull) =>
+        num(k) -> None
+      case List(k, v) =>
+        num(k) -> Some(num(v))
+      case other =>
+        throw AssertionError(s"Unexpected write: ${other}")
+    }
+
 end OltpConformance
