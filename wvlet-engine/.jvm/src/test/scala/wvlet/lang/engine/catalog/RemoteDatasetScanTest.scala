@@ -527,18 +527,10 @@ class RemoteDatasetScanTest extends UniTest:
       )
       sent.isEmpty shouldBe false
       sent.asScala.map(_.contains("us-west-2")).toSeq.distinct shouldBe Seq(false, true)
-      sent.clear()
-      // The next store asks there at once
-      intercept[WvletLangException](
-        ParquetSource("t", "s3://wvlet-region-test/y/*.parquet", s3 = s).schema
-      )
-      sent.asScala.forall(_.contains("us-west-2")) shouldBe true
-      val sentToWorker = RemoteS3.resolved(s, Some("wvlet-region-test"))
-      sentToWorker.region shouldBe Some("us-west-2")
-      // A process that didn't ask the bucket sends its own, from which the worker may move
-      val unasked = RemoteS3.resolved(s, Some("wvlet-region-other"))
+      // A process that didn't ask the bucket sends its own region, from which a worker may move
+      val unasked = RemoteS3.resolved(s, Some("wvlet-region-test"))
       unasked.region shouldBe Some("us-east-1")
-      RemoteS3.storeConfig("wvlet-region-other", unasked).detectRegion shouldBe true
+      RemoteS3.storeConfig("wvlet-region-test", unasked).detectRegion shouldBe true
       RemoteS3
         .storeConfig("wvlet-region-test", S3Settings.default.withRegion("us-east-1"))
         .detectRegion shouldBe false

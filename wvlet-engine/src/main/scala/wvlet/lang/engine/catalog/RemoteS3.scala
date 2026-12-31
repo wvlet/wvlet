@@ -75,32 +75,9 @@ private[engine] object RemoteS3 extends LogSupport:
   def storeConfig(bucket: String, s: S3Settings): S3Config =
     val c = config(s)
     if mayMove(s) then
-      val http = c.httpClient
-      regionOf(bucket)
-        .fold(c)(c.withRegion)
-        .withDetectRegion(true)
-        .withHttpClient(http.withChannelFactory(Noting(bucket, http.channelFactory)))
+      regionOf(bucket).fold(c)(c.withRegion).withDetectRegion(true)
     else
       c
-
-  // Remembers the region that S3 names, as uni's store keeps it to itself
-  private class Noting(bucket: String, base: HttpChannelFactory) extends HttpChannelFactory:
-    override def newAsyncChannel: HttpAsyncChannel = base.newAsyncChannel
-    override def newChannel: HttpChannel           =
-      new HttpChannel:
-        private val channel = RemoteHttp.channelOf(base)
-        override def send(request: Request, config: HttpClientConfig): Response =
-          val r = channel.send(request, config)
-          // A table may have files in other buckets
-          val at = request.uri.stripPrefix("https://")
-          if at.startsWith(s"${bucket}.") || at.contains(s"/${bucket}/") then
-            otherRegion(r).foreach(setRegion(bucket, _))
-          r
-        override def close(): Unit = channel.close()
-
-  private def otherRegion(r: Response): Option[String] = r
-    .header("x-amz-bucket-region")
-    .filter(x => !r.isSuccessful && x.matches("[a-z0-9-]{1,40}"))
 
   private def regionOf(bucket: String): Option[String] = regions.synchronized(regions.get(bucket))
 
@@ -123,11 +100,6 @@ private[engine] object RemoteS3 extends LogSupport:
     configs.put(s, c)
   )
 
-  /** Take `region` as that of `bucket` */
-  private[engine] def setRegion(bucket: String, region: String): Unit = regions.synchronized(
-    regions.put(bucket, region)
-  )
-
   def uriOf(loc: RemoteLocation): ObjectUri = ObjectUri(loc.host, loc.path.drop(1), loc.scheme)
 
   // Only AWS tells the region to use instead, and only where none was chosen. The process that
@@ -145,19 +117,36 @@ private[engine] object RemoteS3 extends LogSupport:
         base
     S3ObjectStore(c.withHttpClient(RemoteHttp.config.withChannelFactory(channel)))
 
-  // Sends a first request to the bucket of `loc`, again when it tells that it is in another region
+  /**
+    * Sends requests for `loc`, reading `version` if given, and sends one again when its answer
+    * tells that the bucket is in another region
+    */
+  private class Requests(loc: RemoteLocation, s: S3Settings, version: Option[ObjectVersion]):
+    private def open(): (S3ObjectStore, Channel) =
+      val channel = Channel(loc, version)
+      (store(loc, s, channel), channel)
+
+    @volatile
+    private var current = open()
+
+    def apply[A](request: S3ObjectStore => A): A =
+      val (st, channel) = current
+      try
+        request(st)
+      catch
+        case e: Exception =>
+          channel.otherRegion.filter(_ => mayMove(s)) match
+            case Some(r) =>
+              regions.synchronized(regions.put(loc.host, r))
+              current = open()
+              request(current._1)
+            case None =>
+              throw e
+
+  end Requests
+
   private def first[A](loc: RemoteLocation, s: S3Settings)(request: S3ObjectStore => A): A =
-    val channel = Channel(loc, None)
-    try
-      request(store(loc, s, channel))
-    catch
-      case e: Exception =>
-        channel.otherRegion.filter(_ => mayMove(s)) match
-          case Some(r) =>
-            setRegion(loc.host, r)
-            request(store(loc, s, channel))
-          case None =>
-            throw e
+    Requests(loc, s, None)(request)
 
   /** The paths of the objects directly under the folder `loc`, which ends with a slash */
   def list(loc: RemoteLocation, s: S3Settings): Seq[String] =
@@ -181,9 +170,9 @@ private[engine] object RemoteS3 extends LogSupport:
       s: S3Settings,
       version: ObjectVersion
   ): (Long, Int) => Array[Byte] =
-    val st = store(loc, s, Channel(loc, Some(version)))
+    val requests = Requests(loc, s, Some(version))
     (offset, length) =>
-      val bytes = st.getRange(uriOf(loc), offset, length.toLong)
+      val bytes = requests(_.getRange(uriOf(loc), offset, length.toLong))
       if bytes.length != length then
         throw RemoteHttp.changed(loc)
       bytes
@@ -249,7 +238,9 @@ private[engine] object RemoteS3 extends LogSupport:
           RemoteHttp.sendCompletion(request)
         else
           RemoteHttp.send(conditional)
-      RemoteS3.otherRegion(r).foreach(x => otherRegion = Some(x))
+      r.header("x-amz-bucket-region")
+        .filter(x => !r.isSuccessful && x.matches("[a-z0-9-]{1,40}"))
+        .foreach(x => otherRegion = Some(x))
       version.foreach { v =>
         if r.isSuccessful && v.differsFrom(r) then
           throw RemoteHttp.changed(loc)
