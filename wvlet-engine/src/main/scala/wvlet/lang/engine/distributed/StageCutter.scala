@@ -1324,11 +1324,12 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
 
   /**
     * Whether a shared CTE is one stage that its readers read: when several read it and its body
-    * does more than read scans, which costs less to repeat than to exchange
+    * does more than read scans, which costs less to repeat than to exchange, or calls a volatile
+    * function, whose values must be the same for each reader
     */
   private def computedOnce(cte: SharedCTE): Boolean =
     options.sharedStages && cteReads.getOrElse(cte, 0) > 1 &&
-      !StageCutter.onlyScans(cte.body, throughCTEs = false)
+      (!StageCutter.onlyScans(cte.body, throughCTEs = false) || callsVolatile(cte.body))
 
   // A read of `r.cte`'s stage, cut once: hashed reads spread over tasks, gathered ones in task 0
   private def readShared(r: CTERef): (RuntimePlan, Dist) =
@@ -1531,5 +1532,19 @@ object StageCutter:
     nodeOk && p.children.forall(replayable)
 
   private def volatile(e: VExpr): Boolean = RowFn.callsVolatile(e)
+
+  // Of a body that only reads scans ([[StageCutter.onlyScans]])
+  private def callsVolatile(p: RuntimePlan): Boolean =
+    val exprs =
+      p match
+        case f: Filter =>
+          Seq(f.cond)
+        case x: Project =>
+          x.exprs
+        case u: Unnest =>
+          u.lists
+        case _ =>
+          Nil
+    exprs.exists(e => volatile(e.expr)) || p.children.exists(callsVolatile)
 
 end StageCutter

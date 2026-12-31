@@ -501,4 +501,20 @@ class LocalClusterTest extends UniTest:
     }
   }
 
+  test("should compute a CTE with a volatile function once for all of its readers") {
+    val e       = engine(OptimizerOptions().withDisabled(Optimization.DistributedModeSelection))
+    val cluster = LocalCluster(e, ClusterOptions().withWorkers(2).withTasks(2))
+    try
+      val dist = e.withAccelerator(ClusterAccelerator(cluster))
+      withSql("""with t as (select o_orderkey as k, random() as r from orders)
+          |select count(*) as c from t a join t b on a.k = b.k where a.r = b.r""".stripMargin) {
+        q =>
+          val x = GenSQL.expand(q, summon[Context])
+          dist.physicalPlan(x).explain() shouldContain "Distributed"
+          dist.execute(x).toExternalRows().map(_.mkString("|")) shouldBe Seq("15000")
+      }
+    finally
+      cluster.close()
+  }
+
 end LocalClusterTest
