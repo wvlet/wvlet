@@ -404,10 +404,25 @@ object Binder:
           // A keyword (`case x when ... end || y`) is not an operand: the parser reports the chain
           if operands.isEmpty || operands.exists(o => ConcatKeywords.contains(o.toLowerCase)) then
             m.matched
+          else if takesOperandOf(m) then
+            throw StatusCode
+              .NOT_IMPLEMENTED
+              .newException(
+                "Arithmetic beside || isn't supported in SQL text by the wvlet engine. " +
+                  "Use concat(...), as in concat(a + b, 'x')"
+              )
           else
             operands.mkString(s"${ConcatFunction}(", ", ", ")")
         )
   )
+
+  // Whether an arithmetic operator, which binds tighter than `||`, is beside the chain. Not a comment
+  private def takesOperandOf(chain: scala.util.matching.Regex.Match): Boolean =
+    val before = chain.before.toString.stripTrailing
+    val after  = chain.after.toString.stripLeading
+    before.lastOption.exists("+-*/%".contains(_)) && !before.endsWith("*/") ||
+    after.headOption.exists("+-*/%".contains(_)) &&
+    !after.startsWith("--") && !after.startsWith("/*")
 
   private val ExtractPattern = """(?i)\bextract\s*\(\s*([a-z_]+)\s+from\s+""".r
 

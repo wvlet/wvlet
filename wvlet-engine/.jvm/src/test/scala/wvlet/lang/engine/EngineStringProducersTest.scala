@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine
 
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.exec.Operator
@@ -21,6 +22,7 @@ import wvlet.lang.engine.expr.AsciiBytesKernel
 import wvlet.lang.engine.expr.RowFn
 import wvlet.lang.engine.expr.SubstringKernel
 import wvlet.lang.engine.expr.VExpr
+import wvlet.lang.engine.plan.Binder
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.model.plan.*
@@ -183,6 +185,16 @@ class EngineStringProducersTest extends UniTest:
     ops(on) shouldContain AsciiBytesKernel.Op.Lower
     ops(on) shouldContain AsciiBytesKernel.Op.Upper
     ops(each(Optimization.CaseMapBytes)).toSet shouldBe Set(AsciiBytesKernel.Op.ConcatSkipNulls)
+  }
+
+  test("refuse arithmetic beside || in SQL text, whose operand || would take") {
+    Seq("a + b || 'x'", "'x' || a - b", "a * b || c || 'x'", "f(a) / b || 'x'").foreach { sql =>
+      intercept[WvletLangException](Binder.rewriteConcat(sql)).getMessage shouldContain "concat(a"
+    }
+    Binder.rewriteConcat("a || 'x' -- comment") shouldBe "__wv_concat(a, 'x') -- comment"
+    Binder.rewriteConcat("/* c */ a || 'x' /* c */") shouldBe "/* c */ __wv_concat(a, 'x') /* c */"
+    Binder.rewriteConcat("a = '+ || -' and b || c = d") shouldBe
+      "a = '+ || -' and __wv_concat(b, c) = d"
   }
 
 end EngineStringProducersTest
