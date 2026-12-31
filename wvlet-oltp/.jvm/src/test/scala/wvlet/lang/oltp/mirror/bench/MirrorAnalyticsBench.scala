@@ -247,6 +247,8 @@ object MirrorAnalyticsBench extends LogSupport:
       running.set(false)
       writers.foreach(_.join())
       sub.cut()
+      // So that none runs beside the timed queries
+      sub.awaitCompaction()
       val version = sub.version.getOrElse(0L)
       w.refresh()
       val mirrored = w.table("usertable")
@@ -289,6 +291,7 @@ object MirrorAnalyticsBench extends LogSupport:
       }
       Result(o, version, w.catalog.head - loadedHead, mirroredFiles(w), results)
     finally
+      sub.close()
       store.close()
     end try
 

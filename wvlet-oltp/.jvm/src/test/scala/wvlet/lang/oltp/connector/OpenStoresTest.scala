@@ -14,7 +14,7 @@
 package wvlet.lang.oltp.connector
 
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.oltp.CommitLog
+import wvlet.lang.oltp.FailingLog
 import wvlet.lang.oltp.HeldLog
 import wvlet.lang.oltp.HeldTruncations
 import wvlet.lang.oltp.LsmStore
@@ -22,7 +22,6 @@ import wvlet.lang.oltp.OltpConfig
 import wvlet.lang.oltp.OltpStore
 import wvlet.lang.oltp.SegmentCommitLog
 import wvlet.lang.oltp.StoreLock
-import wvlet.lang.oltp.TxnRecord
 import wvlet.lang.oltp.table.TableDdl
 import wvlet.uni.test.UniTest
 
@@ -35,18 +34,6 @@ import scala.util.Try
 
 /** Connectors of one process sharing a store that fails */
 class OpenStoresTest extends UniTest:
-  /** Writes a group to the log and then fails, as a failed sync does, while `failing` */
-  private class FailingLog(log: CommitLog, failing: () => Boolean) extends CommitLog:
-    override def append(records: IndexedSeq[TxnRecord]): Unit =
-      log.append(records)
-      if failing() then
-        throw java.io.IOException("injected sync failure")
-
-    override def readFrom(version: Long): Iterator[TxnRecord] = log.readFrom(version)
-    override def lastVersion: Long                            = log.lastVersion
-    override def truncateBefore(version: Long): Unit          = log.truncateBefore(version)
-    override def close(): Unit                                = log.close()
-
   private class Fixture:
     @volatile
     var failAppends = false

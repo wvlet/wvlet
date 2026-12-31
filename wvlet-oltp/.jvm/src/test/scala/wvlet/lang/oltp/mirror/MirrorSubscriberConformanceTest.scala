@@ -43,21 +43,7 @@ class MirrorSubscriberConformanceTest extends UniTest:
       val w     = newWarehouse("conformance")
       val sub   = MirrorSubscriber(store, w, config)
       try
-        arr(c("log")).foreach { ws =>
-          commit(
-            store,
-            arr(ws)
-              .map(arr)
-              .map {
-                case List(k, _: JSONNull) =>
-                  num(k) -> None
-                case List(k, v) =>
-                  num(k) -> Some(num(v))
-                case other =>
-                  fail(s"Unexpected write: ${other}")
-              }
-          )
-        }
+        arr(c("log")).foreach(ws => commit(store, writesOf(ws)))
         sub.reseed(0) shouldBe true
         arr(c("attempts"))
           .map(obj)

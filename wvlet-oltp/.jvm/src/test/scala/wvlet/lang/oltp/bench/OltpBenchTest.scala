@@ -90,7 +90,8 @@ class OltpBenchTest extends UniTest:
     val target   = OltpTarget.inMemory(OltpConfig())
     val workload = TpccLite(warehouses = 1, customersPerDistrict = 30, items = 200)
     workload.load(target)
-    OltpBench.run(tiny("tpcc").copy(clients = 1), target, workload)
+    val r = OltpBench.run(tiny("tpcc").copy(clients = 1), target, workload)
+    r.kinds.map(_.kind) shouldBe Seq("new-order", "payment")
     workload.checkConsistency(target) shouldBe true
     target.close()
   }
@@ -102,6 +103,7 @@ class OltpBenchTest extends UniTest:
       workload.load(target)
       val r = OltpBench.run(tiny("tpcc").copy(clients = 8), target, workload)
       debug(r.report)
+      r.kinds.map(_.kind) shouldBe Seq("new-order", "payment")
       workload.checkConsistency(target) shouldBe true
       target.close()
     }

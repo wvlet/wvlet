@@ -54,16 +54,16 @@ class FreshReadTest extends UniTest:
       FreshTable.of("t", m.table(t.name).get, () => to, Keyed()).getOrElse(fail("No fresh table"))
     )
 
-  private def longs(batches: Iterator[Batch]): Seq[(Long, Long)] =
-    batches
-      .flatMap(b =>
-        (0 until b.size).map(i =>
-          b.column(0).get(i).asInstanceOf[Long] -> b.column(1).get(i).asInstanceOf[Long]
-        )
-      )
-      .toList
-
   private def below(x: Long): ParquetFilter = ParquetFilter.col("v") < x
+
+  // The rows of `rows` that table `t` holds
+  private def rowsIn(t: MirrorTable, rows: Seq[(Long, Long)]): Seq[(Long, Long)] = rows.filter(
+    (k, _) => (k % 2 == 0) == (t.name == even.name)
+  )
+
+  // How many readings went by parts and by a row filter, which not every table offers
+  private var partReads   = 0
+  private var filterReads = 0
 
   // Every way the engine may read a table: whole, by parts, over fewer files, and by a row filter
   private def readings(t: FreshTable, x: Option[Long]): Seq[Seq[(Long, Long)]] =
@@ -108,8 +108,10 @@ class FreshReadTest extends UniTest:
         .sum
     if filter.isEmpty || byRow.nonEmpty then
       counted shouldBe read(t, ScanSpec()).size
-    Seq(read(t, ScanSpec()), read(pruned, ScanSpec(filter = filter))) ++ byRow ++
-      parts(pruned, ScanSpec(filter = filter))
+    val byParts = parts(pruned, ScanSpec(filter = filter))
+    partReads += byParts.size
+    filterReads += byRow.size
+    Seq(read(t, ScanSpec()), read(pruned, ScanSpec(filter = filter))) ++ byRow ++ byParts
 
   end readings
 
@@ -117,19 +119,7 @@ class FreshReadTest extends UniTest:
     val cases = arr(fixture("freshReads")).map(obj)
     (cases.size >= 2) shouldBe true
     cases.foreach { c =>
-      val log = arr(c("log")).map(ws =>
-        arr(ws)
-          .map(arr)
-          .map(kv =>
-            num(kv(0)) -> (
-              kv(1) match
-                case _: JSONNull =>
-                  None
-                case v =>
-                  Some(num(v))
-            )
-          )
-      )
+      val log = arr(c("log")).map(writesOf)
       arr(c("reads"))
         .map(obj)
         .groupBy(r => num(r("cut")))
@@ -152,11 +142,16 @@ class FreshReadTest extends UniTest:
                     Some(num(v))
               val expected = arr(r("rows")).map(arr(_).map(num)).map(r => r(0) -> r(1))
               val tables   = fresh(reader, num(r("at"))).map(readings(_, x))
-              val ways     = tables.map(_.size).min
-              (0 until ways).foreach { i =>
-                (cut, r("at"), x, i, tables.flatMap(_(i)).sorted) shouldBe
-                  (cut, r("at"), x, i, expected)
-              }
+              Seq(even, odd)
+                .zip(tables)
+                .foreach { (t, ways) =>
+                  val own = rowsIn(t, expected)
+                  ways
+                    .zipWithIndex
+                    .foreach { (rows, i) =>
+                      (cut, r("at"), x, t.name, i, rows) shouldBe (cut, r("at"), x, t.name, i, own)
+                    }
+                }
             }
           finally
             sub.close()
@@ -212,6 +207,8 @@ class FreshReadTest extends UniTest:
       val deadline = System.nanoTime() + 6000000000L
       var reads    = 0
       var newer    = 0
+      partReads = 0
+      filterReads = 0
       try
         while System.nanoTime() < deadline && failed == null do
           val m  = reader.open().get
@@ -228,27 +225,39 @@ class FreshReadTest extends UniTest:
             if Seq("even", "odd").forall(m.table(_).get.changes(at).isDefined) then
               reads += 1
               val expected = storeRows(store, at).filter((_, v) => x.forall(v < _))
-              val ways     = tables.map(readings(_, x))
-              (0 until ways.map(_.size).min).foreach { i =>
-                val rows = ways.flatMap(_(i)).sorted
-                if rows != expected then
-                  fail(
-                    s"Seed ${seed}: at ${at}, below ${x}, reading ${i} lacks ${expected
-                        .diff(rows)
-                        .take(5)} and has ${rows.diff(expected).take(5)}"
-                  )
-              }
+              Seq(even, odd)
+                .zip(tables.map(readings(_, x)))
+                .foreach { (t, ways) =>
+                  val own = rowsIn(t, expected)
+                  ways
+                    .zipWithIndex
+                    .foreach { (rows, i) =>
+                      if rows != own then
+                        fail(
+                          s"Seed ${seed}: at ${at}, below ${x}, reading ${i} of ${t
+                              .name} lacks ${own.diff(rows).take(5)} and has ${rows
+                              .diff(own)
+                              .take(5)}"
+                        )
+                    }
+                }
           finally
             tx.rollback()
+          end try
       finally
         stop.set(true)
         threads.foreach(_.join())
       end try
       if failed != null then
         throw failed
-      info(s"${reads} reads, ${newer} of them newer than the mirror")
+      info(
+        s"${reads} reads, ${newer} of them newer than the mirror, ${partReads} readings by parts, " +
+          s"${filterReads} by a row filter"
+      )
       (reads > 10) shouldBe true
       (newer > 0) shouldBe true
+      (partReads > 0) shouldBe true
+      (filterReads > 0) shouldBe true
     finally
       stop.set(true)
       sub.close()

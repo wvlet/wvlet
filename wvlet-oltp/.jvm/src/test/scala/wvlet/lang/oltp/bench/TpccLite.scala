@@ -16,6 +16,7 @@ package wvlet.lang.oltp.bench
 import wvlet.lang.oltp.Bytes
 
 import java.util.concurrent.ThreadLocalRandom
+import java.util.concurrent.atomic.AtomicLong
 
 /**
   * TPC-C NewOrder and Payment (45:43, the spec's ratio of the two) over keys, scaled by
@@ -35,6 +36,11 @@ class TpccLite(
 ) extends Workload:
   override def name: String = "tpcc"
   private val districts     = 10
+
+  private val firstOrderId = 3001L
+
+  // The NewOrders committed since the load
+  private val newOrders = AtomicLong(0)
 
   private def key(tag: Char, parts: Long*): Bytes =
     parts.foldLeft(Bytes(tag.toString))((k, p) => k ++ Bytes.ofLong(p))
@@ -61,7 +67,9 @@ class TpccLite(
               Iterator
                 .range(1, districts + 1)
                 .flatMap { d =>
-                  Iterator(key('D', w, d) -> row(70, 3001L, 3000000L, rnd.nextLong(0, 2000))) ++
+                  Iterator(
+                    key('D', w, d) -> row(70, firstOrderId, 3000000L, rnd.nextLong(0, 2000))
+                  ) ++
                     Iterator
                       .range(1, customersPerDistrict + 1)
                       .map(c => key('C', w, d, c) -> row(630, -1000L, 1000L, 1L))
@@ -112,6 +120,7 @@ class TpccLite(
           t.put(key('L', w, d, oId, n + 1), row(40, i, qty, amount))
         }
     }
+    newOrders.incrementAndGet()
 
   end newOrder
 
@@ -133,13 +142,18 @@ class TpccLite(
       t.put(key('H', w, d, c, hId), row(40, amount))
     }
 
-  /** The sum of warehouse YTDs equals the sum of district YTDs (TPC-C consistency condition 1) */
+  /**
+    * Whether the rows that this workload loaded and ran on are consistent, once its clients
+    * stopped: each warehouse's YTD is the sum of its districts' (TPC-C consistency condition 1),
+    * and the districts gave out one order id per committed NewOrder. Two NewOrders that took the
+    * same id leave one order row and one step of the id, so only the count of commits shows it
+    */
   def checkConsistency(target: KvTarget): Boolean = target.transact { t =>
-    (1 to warehouses).forall { w =>
-      val wYtd = field(t.get(key('W', w)).get, 0)
-      val dYtd = (1 to districts).map(d => field(t.get(key('D', w, d)).get, 1)).sum
-      wYtd == dYtd
-    }
+    val rows = (1 to warehouses).map(w =>
+      t.get(key('W', w)).get -> (1 to districts).map(d => t.get(key('D', w, d)).get)
+    )
+    rows.forall((w, ds) => field(w, 0) == ds.map(field(_, 1)).sum) &&
+    rows.flatMap(_._2).map(field(_, 0) - firstOrderId).sum == newOrders.get()
   }
 
 end TpccLite
