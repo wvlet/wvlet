@@ -33,11 +33,12 @@ import java.nio.charset.StandardCharsets.UTF_8
   * and ids are in the query, with the log's `group` and the writer's `epoch` in all but the first,
   * and records are in the body, framed as in [[TxnRecordCodec]]:
   *
-  *   - `/log/info`: the answer is the node's disk, its log's group, or an empty one, and for how
-  *     many milliseconds it hasn't heard from the writer (8 bytes). The writer sends its `group`
-  *     and `epoch`, and others don't.
+  *   - `/log/info`: the answer is the node's disk, its log's group, or an empty one, for how many
+  *     milliseconds it hasn't heard from the writer, and the epoch it promised (8 bytes each). The
+  *     writer sends its `group` and `epoch`, and others don't.
   *   - `/log/seal`: the answer is 0 for a node that promised a later epoch, or 1, the node's id (4
-  *     bytes), its log's epoch, start, and length (8 bytes each), and its disk.
+  *     bytes), its log's epoch, start, and length, for how many milliseconds it hadn't heard from
+  *     the writer before (8 bytes each), and its disk.
   *   - `/log/read?version=v&bytes=n`: the answer is records from v on.
   *   - `/log/deliver?start=s&archived=0|1&base=b` with the records after `s`: the answer is a tag
   *     (0 taken, 1 stale, 2 fenced, 3 staged, 4 missing), the numbers of the [[Delivery]], and the
@@ -61,14 +62,14 @@ object LogNodeWire:
   def encodeInfo(i: LogNodeInfo): Array[Byte] =
     val disk  = i.disk.getBytes(UTF_8)
     val group = i.group.getOrElse("").getBytes(UTF_8)
-    val b     = ByteBuffer.allocate(16 + disk.length + group.length)
-    putText(putText(b, disk), group).putLong(i.silentMillis).array()
+    val b     = ByteBuffer.allocate(24 + disk.length + group.length)
+    putText(putText(b, disk), group).putLong(i.silentMillis).putLong(i.promised).array()
 
   def decodeInfo(a: Array[Byte]): LogNodeInfo =
     TxnRecordCodec.reading("The answer of a log node") {
       val b    = ByteBuffer.wrap(a)
       val disk = readText(b)
-      LogNodeInfo(disk, Some(readText(b)).filter(_.nonEmpty), b.getLong())
+      LogNodeInfo(disk, Some(readText(b)).filter(_.nonEmpty), b.getLong(), b.getLong())
     }
 
   def encodeSeal(r: Option[SealReply]): Array[Byte] =
@@ -77,8 +78,13 @@ object LogNodeWire:
         Array[Byte](0)
       case Some(r) =>
         val disk = r.disk.getBytes(UTF_8)
-        val b    = ByteBuffer.allocate(1 + 4 + 24 + 4 + disk.length)
-        b.put(1.toByte).putInt(r.node).putLong(r.epoch).putLong(r.start).putLong(r.length)
+        val b    = ByteBuffer.allocate(1 + 4 + 32 + 4 + disk.length)
+        b.put(1.toByte)
+          .putInt(r.node)
+          .putLong(r.epoch)
+          .putLong(r.start)
+          .putLong(r.length)
+          .putLong(r.silentMillis)
         putText(b, disk).array()
 
   def decodeSeal(a: Array[Byte]): Option[SealReply] =
@@ -91,11 +97,12 @@ object LogNodeWire:
         val epoch  = b.getLong()
         val start  = b.getLong()
         val length = b.getLong()
+        val silent = b.getLong()
         if start < 0 || length < start then
           throw StatusCode
             .CORRUPTED_LOG_RECORD
             .newException(s"A log node answered with a log from ${start} to ${length}")
-        Some(SealReply(node, readText(b), epoch, start, length))
+        Some(SealReply(node, readText(b), epoch, start, length, silent))
     }
 
   def encodeDelivery(r: DeliveryReply): Array[Byte] =

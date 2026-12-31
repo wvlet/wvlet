@@ -35,15 +35,32 @@ case class LogEpoch(group: String, epoch: Long)
   *
   * @param silentMillis
   *   how long the node hasn't heard from the writer it promised its log to, or since it started
+  * @param promised
+  *   the epoch of that writer
   */
-case class LogNodeInfo(disk: String, group: Option[String], silentMillis: Long = 0)
+case class LogNodeInfo(
+    disk: String,
+    group: Option[String],
+    silentMillis: Long = 0,
+    promised: Long = 0
+)
 
 /**
   * A node's answer to a seal: its disk, the epoch of the log it holds, the version before its first
   * local record (the archive holds the versions up to it), and the log's length, which is its last
   * version since versions are dense
+  *
+  * @param silentMillis
+  *   how long the node hadn't heard from the writer before (`ReadLease.lean`)
   */
-case class SealReply(node: Int, disk: String, epoch: Long, start: Long, length: Long)
+case class SealReply(
+    node: Int,
+    disk: String,
+    epoch: Long,
+    start: Long,
+    length: Long,
+    silentMillis: Long = 0
+)
 
 /**
   * A part of a writer's log: the versions after `start`.
@@ -220,9 +237,10 @@ class LogNode(
 
   override def info(by: Option[LogEpoch]): LogNodeInfo = checked {
     by.foreach(hear)
-    val silent = (System.nanoTime() - heardAt) / 1000000
-    LogNodeInfo(meta.disk, meta.group, silent)
+    LogNodeInfo(meta.disk, meta.group, silentMillis, meta.promised)
   }
+
+  private def silentMillis: Long = (System.nanoTime() - heardAt) / 1000000
 
   // A writer that was replaced doesn't count, or it would keep a dead one's place
   private def hear(from: LogEpoch): Unit =
@@ -246,7 +264,7 @@ class LogNode(
       else
         if meta.promised < to.epoch || meta.group.isEmpty then
           writeMeta(meta.copy(group = Some(to.group), promised = to.epoch))
-        Some(SealReply(id, meta.disk, meta.epoch, meta.start, lengthOf))
+        Some(SealReply(id, meta.disk, meta.epoch, meta.start, lengthOf, silentMillis))
     }
 
   override def read(to: LogEpoch, version: Long, maxBytes: Long): IndexedSeq[TxnRecord] = checked {

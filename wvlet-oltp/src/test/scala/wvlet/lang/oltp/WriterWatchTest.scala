@@ -24,11 +24,16 @@ class WriterWatchTest extends UniTest:
     val nodes       = (0 until 3).map(i => LogNode(i, dir / s"node-${i}"))
     val archive     = LogArchive(MemoryObjectStore(), ObjectUri("test", "log"))
 
-    def openLog(name: String): ReplicatedCommitLog = ReplicatedCommitLog.open(
-      nodes,
+    def openLog(
+        name: String,
+        leaseMillis: Long = 0,
+        through: IndexedSeq[LogNodeClient] = nodes
+    ): ReplicatedCommitLog = ReplicatedCommitLog.open(
+      through,
       archive,
       name,
-      checkMillis = 100
+      checkMillis = 100,
+      leaseMillis = leaseMillis
     )
 
     override def close(): Unit =
@@ -36,15 +41,24 @@ class WriterWatchTest extends UniTest:
       FileSystem.deleteRecursively(dir)
 
   /** The nodes as a standby sees them that reaches only those in `reached` */
-  private def seen(nodes: IndexedSeq[LogNode], reached: Set[Int]): IndexedSeq[LogNodeClient] = nodes
-    .map { n =>
+  private def seen(nodes: IndexedSeq[LogNode], reached: => Set[Int]): IndexedSeq[LogNodeClient] =
+    nodes.map { n =>
       new LogNodeClient:
-        export n.{id, seal, read, deliver, truncateBefore}
-        override def info(by: Option[LogEpoch]) =
+        private def up: LogNode =
           if reached(n.id) then
-            n.info(by)
+            n
           else
             throw java.io.IOException("cut off")
+        override def id                                          = n.id
+        override def info(by: Option[LogEpoch])                  = up.info(by)
+        override def seal(to: LogEpoch)                          = up.seal(to)
+        override def deliver(to: LogEpoch, p: LogPart)           = up.deliver(to, p)
+        override def truncateBefore(to: LogEpoch, version: Long) = up.truncateBefore(to, version)
+        override def read(to: LogEpoch, version: Long, maxBytes: Long) = up.read(
+          to,
+          version,
+          maxBytes
+        )
     }
 
   test("should say that the writer is gone only once it is") {
@@ -90,6 +104,44 @@ class WriterWatchTest extends UniTest:
     // The first writer doesn't know that it was replaced
     node.info(Some(LogEpoch(group, 1))).silentMillis >= 300 shouldBe true
     node.info(Some(LogEpoch(group, 2))).silentMillis < 300 shouldBe true
+    c.close()
+  }
+
+  private def await(what: String)(condition: => Boolean): Unit =
+    val deadline = System.nanoTime() + 20000000000L
+    while !condition do
+      if System.nanoTime() > deadline then
+        fail(s"Not in time: ${what}")
+      Thread.sleep(5)
+
+  test("should not let the next writer open while the one before may answer reads") {
+    val c = Cluster()
+    @volatile
+    var reached = Set(0, 1, 2)
+    val a       = c.openLog("a", 2000, seen(c.nodes, reached))
+    await("a holds the lease")(a.isHeld)
+    // Cut off from two nodes, a goes on for a while
+    reached = Set(2)
+    // Not after a wait: the nodes have heard from a just now
+    val b = c.openLog("b", 2000)
+    a.isHeld shouldBe false
+    await("b holds the lease")(b.isHeld)
+    a.isHeld shouldBe false
+    a.close()
+    b.close()
+    c.close()
+  }
+
+  test("should tell an idle writer that it was replaced") {
+    val c = Cluster()
+    val a = c.openLog("a", 500)
+    a.isReplaced shouldBe false
+    val b = c.openLog("b", 500)
+    await("a knows")(a.isReplaced)
+    await("the lease ends")(!a.isHeld)
+    b.isReplaced shouldBe false
+    a.close()
+    b.close()
     c.close()
   }
 
