@@ -91,6 +91,38 @@ class ResultArrowTest extends UniTest:
     decoded.rows(1).forall(_ == null) shouldBe true
   }
 
+  test("should keep NaN and infinities in lists, maps, and structs") {
+    val inf     = Double.PositiveInfinity
+    val doubles = Seq(1.5, Double.NaN, inf, -inf, null)
+    val types   = IndexedSeq(
+      PType.ListT(PType.Float64),
+      PType.ListT(PType.ListT(PType.Float64)),
+      PType.MapT(PType.Str, PType.Float64),
+      PType.StructT(List("x" -> PType.Float64, "n" -> PType.Int64))
+    )
+    val values = Seq[AnyRef](
+      doubles,
+      Seq(doubles),
+      Map("a"                                -> Double.NaN),
+      scala.collection.immutable.ListMap("x" -> -inf, "n" -> 1L)
+    )
+    val batch = Batch(
+      types.zip(values).map((t, v) => ObjVec(t, Array[AnyRef](v), null): Vec).toArray,
+      1
+    )
+    val bytes = encodeAll(types.indices.map(i => s"c${i}"), types, Seq(batch), 1L << 20).head._1
+    val row   = ResultArrow.decode(bytes).rows.head
+    // NaN isn't equal to itself
+    row.take(3).map(_.toString) shouldBe
+      IndexedSeq(
+        "List(1.5, NaN, Infinity, -Infinity, null)",
+        "List(List(1.5, NaN, Infinity, -Infinity, null))",
+        "Map(a -> NaN)"
+      )
+    row(0).asInstanceOf[Seq[Any]](2) shouldBe inf
+    row(3).asInstanceOf[Map[String, Any]] shouldBe Map("x" -> "-Infinity", "n" -> 1L)
+  }
+
   test("should write Arrow types any Arrow reader understands") {
     val types = IndexedSeq(PType.Int64, PType.Decimal(15, 2), PType.TimestampTz)
     val batch = Batch(
