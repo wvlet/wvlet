@@ -863,11 +863,15 @@ class QueryExecutor(
   override protected def executeSave(save: Save)(using context: Context): QueryResult =
     trace(s"Executing save:\n${context.hideSecrets(save.pp)}")
     workEnv.trace(s"Executing save: ${context.hideSecrets(save.pp)}")
-    keyedTargetOf(save) match
-      case Some((connector, store, table)) =>
-        executeKeyedSave(save, connector, store, table)
-      case None =>
-        executeSaveOnActive(save)
+    try
+      keyedTargetOf(save) match
+        case Some((connector, store, table)) =>
+          executeKeyedSave(save, connector, store, table)
+        case None =>
+          executeSaveOnActive(save)
+    finally
+      if UdfCalls.inPlan(save) then
+        stopScriptFunctions()
 
   private def executeSaveOnActive(save0: Save)(using context: Context): QueryResult =
     checkOnlyKeyedWrites(s"a write to ${save0.targetName}")
