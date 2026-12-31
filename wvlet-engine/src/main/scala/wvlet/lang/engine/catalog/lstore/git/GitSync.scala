@@ -172,11 +172,14 @@ class GitSync(
 
   private def rowsOf(w: LogWarehouse, seq: Long): Seq[Row] = readRows(w, syncKey, seq)
 
+  // Rows of older versions may hold the URL with a rest of its credentials
+  private def isOfRemote(r: Row): Boolean = GitRemote.redact(r.remote) == remote.url
+
   private def importedShas(imp: LogWarehouse): Set[GitSha] = importedAt(imp, imp.catalog.head)
 
   private def importedAt(imp: LogWarehouse, seq: Long): Set[GitSha] =
     rowsOf(imp, seq)
-      .filter(r => r.direction == Import && r.remote == remote.url)
+      .filter(r => r.direction == Import && isOfRemote(r))
       .map(r => GitSha(r.sha))
       .toSet
 
@@ -314,7 +317,7 @@ class GitSync(
   private def exportChanges(wsId: LogId, tip: Option[GitSha]): Option[(Seq[GitSha], Seq[String])] =
     val c      = main.catalog
     val head   = c.head
-    val rows   = rowsOf(main, head).filter(_.remote == remote.url)
+    val rows   = rowsOf(main, head).filter(isOfRemote)
     val mapped =
       rows
         .filter(_.direction == Merge)
