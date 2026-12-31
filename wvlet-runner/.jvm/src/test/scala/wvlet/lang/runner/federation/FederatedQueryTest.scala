@@ -24,6 +24,8 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.runner.QueryExecutor
 import wvlet.lang.runner.QueryResult
+import wvlet.lang.runner.QueryResultList
+import wvlet.lang.runner.TableRows
 import wvlet.lang.runner.ThreadManager
 import wvlet.lang.runner.WvletScriptRunner
 import wvlet.lang.runner.WvletScriptRunnerConfig
@@ -158,6 +160,56 @@ class FederatedQueryTest extends UniTest:
   test("should run a statement whose tables are on another connector there whole") {
     run("from east.orders order by o_id").toTSV shouldContain "100.25"
     output("explain from east.orders") shouldContain "runs whole on east"
+  }
+
+  // On its own connector, whole on another one, and over two connectors
+  test("should give vals and loop variables to statements that are compiled for another dialect") {
+    def rows(result: QueryResult): List[String] =
+      result match
+        case l: QueryResultList =>
+          l.list.toList.flatMap(rows)
+        case t: TableRows =>
+          t.toTSV.linesIterator.drop(1).filter(_.nonEmpty).toList
+        case _ =>
+          Nil
+    val joined = "from east.orders as o join west.customers as c on o.c_id = c.c_id"
+    for active <- Seq("wvlet", "east", "west") do
+      run(s"use connector ${active}")
+      try
+        rows(run("""val k = 10
+              |val both = [k, k * 2]
+              |from east.orders where c_id = k select o_id order by o_id
+              |from east.orders where c_id in (both[2], 0) select o_id""".stripMargin)) shouldBe
+          List("1", "3", "2")
+        rows(run("""for i in [10, 20] {
+              |  val j = i + 0
+              |  from east.orders where c_id = i and c_id = j select o_id order by o_id
+              |}""".stripMargin)) shouldBe List("1", "3", "2")
+        rows(run(s"""for i in [10, 20] {
+              |  ${joined} where o.c_id = i select o.o_id as o_id, c.name as name order by o_id
+              |}""".stripMargin)) shouldBe List("1\talice", "3\talice", "2\tbob")
+        val drawn = rows(run(s"""val r = random()
+              |from east.orders where o_id = 1 select r as v
+              |from west.customers where c_id = 10 select r as v
+              |${joined} where o.o_id = 1 select r as v""".stripMargin))
+        drawn.size shouldBe 3
+        drawn.distinct.size shouldBe 1
+        val ids = rows(run(s"""val id = ulid_string
+              |from east.orders where o_id = 1 select id as v
+              |from west.customers where c_id = 10 select id as v
+              |${joined} where o.o_id = 1 select id as v""".stripMargin))
+        ids.size shouldBe 3
+        ids.distinct.size shouldBe 1
+        // zip_with has another name on DuckDB than on the wvlet engine
+        rows(run("""val z = random() * 0 + [1, 2].zip_with([10, 20], (x, y) -> x + y)[1]
+              |from east.orders where o_id = 1 select z as v
+              |from west.customers where c_id = 10 select z as v""".stripMargin)).map(
+          _.toDouble
+        ) shouldBe List(11.0, 11.0)
+      finally
+        run("use connector wvlet")
+      end try
+    end for
   }
 
   test("should join tables of two connectors on the wvlet engine") {

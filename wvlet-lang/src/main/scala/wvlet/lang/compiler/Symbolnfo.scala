@@ -235,8 +235,9 @@ case class FlowSymbolInfo(
   *
   * @param isModelArgument
   *   True for an argument in the context where GenSQL expands a model's body
-  * @param isEvaluated
-  *   True when parts of `expr` were replaced by their values, so that every read sees one value
+  * @param evaluatedParts
+  *   The values that replaced parts of `expr`, in their order, so that every read sees one value.
+  *   None for a part that was kept, since no literal can hold its value
   */
 case class ValSymbolInfo(
     override val owner: Symbol,
@@ -246,8 +247,10 @@ case class ValSymbolInfo(
     expr: Expression,
     override val compilationUnit: CompilationUnit,
     isModelArgument: Boolean = false,
-    isEvaluated: Boolean = false
+    evaluatedParts: List[Option[Expression]] = Nil
 ) extends SymbolInfo(SymbolType.ValDef, owner, symbol, name, tpe):
+  def isEvaluated: Boolean = evaluatedParts.nonEmpty
+
   override def toString: String =
     tpe match
       case schemaType: DataType.SchemaType =>
