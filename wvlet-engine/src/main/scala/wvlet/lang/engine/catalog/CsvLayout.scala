@@ -140,12 +140,8 @@ private[engine] object CsvLayout:
 
   /** The delimiter of the file at `path`, which may be a URL with a query string */
   def delimiterOf(path: String): Byte =
-    val name =
-      if path.contains("://") then
-        path.takeWhile(c => c != '?' && c != '#')
-      else
-        path
-    if Seq(".tsv", ".tsv.gz").exists(name.toLowerCase.endsWith) then
+    val name = RemoteFiles.withoutQuery(path).toLowerCase
+    if name.endsWith(".tsv") || name.endsWith(".tsv.gz") then
       '\t'
     else
       ','
