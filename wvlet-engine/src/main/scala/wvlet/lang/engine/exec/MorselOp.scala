@@ -539,7 +539,13 @@ class MorselOp(
     if countsParts && rowGoal < 0 && s.exists(_.rows.isEmpty) then
       countsParts = false
       s.foreach(seg.scan.countAll)
-    r
+    // An aggregation above merges what the parts return, and needs one state also without rows
+    r.map { sp =>
+      if sp.parts.isEmpty then
+        ScanSplits(IndexedSeq(() => Iterator.empty), sp.close, IndexedSeq(0L))
+      else
+        sp
+    }
 
   /** Whether `scan` has too few parts for the runner, few enough rows to hold, and many pairs */
   private def slicesProbes(scan: ScanOp, s: Option[ScanSplits], rangeRows: Long): Boolean =
