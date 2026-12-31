@@ -211,6 +211,25 @@ class LocalLogStorage(val root: IOPath) extends LogStorage:
 
   end list
 
+  // A write that goes on keeps the time of its file fresh
+  override def removeTemporary(cutoffMillis: Long): Seq[(String, Long)] =
+    if !fs.isDirectory(tmpDir) then
+      Nil
+    else
+      fs.list(tmpDir, ListOptions.default.withIncludeHidden(true))
+        .flatMap { p =>
+          try
+            val i = fs.info(p)
+            Option.when(
+              i.fileType == FileType.File && i.lastModified.exists(_.toEpochMilli < cutoffMillis) &&
+                fs.deleteIfExists(p)
+            )(s"${LocalLogStorage.tmpFolder}/${p.fileName}" -> i.size)
+          catch
+            // Its write ended meanwhile
+            case _: NoSuchFileException =>
+              None
+        }
+
   private def resolve(path: String): IOPath = root / path
 
   // A one-folder relative path has no IOPath.parent, but its folder is the current one
