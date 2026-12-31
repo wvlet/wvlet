@@ -475,20 +475,20 @@ class RemoteDatasetScanTest extends UniTest:
       "changed"
   }
 
-  // Without `.parquet`, uni reads the rows, through the store
+  // Unless names end with `.parquet`, uni reads the rows, through the store
   test("should fail a query whose file in a folder named metadata is replaced after the listing") {
     fresh()
-    server.put("/bucket/metadata/a.parq", aBytes, Some("\"a1\""))
-    server.put("/bucket/metadata/b.parq", bBytes, Some("\"b1\""))
-    val q = "from 's3://bucket/metadata/*.parq' agg id.sum as t"
+    server.put("/bucket/metadata/a.parquet1", aBytes, Some("\"a1\""))
+    server.put("/bucket/metadata/b.parquet1", bBytes, Some("\"b1\""))
+    val q = "from 's3://bucket/metadata/*.parquet*' agg id.sum as t"
     run(q).size shouldBe 1
     fresh()
-    server.put("/bucket/metadata/a.parq", aBytes, Some("\"a1\""))
-    server.put("/bucket/metadata/b.parq", bBytes, Some("\"b1\""))
+    server.put("/bucket/metadata/a.parquet1", aBytes, Some("\"a1\""))
+    server.put("/bucket/metadata/b.parquet1", bBytes, Some("\"b1\""))
     server.beforeGet =
       n =>
         if n == 2 then
-          server.put("/bucket/metadata/b.parq", bBytes, Some("\"b2\""))
+          server.put("/bucket/metadata/b.parquet1", bBytes, Some("\"b2\""))
     fails(StatusCode.QUERY_EXECUTION_FAILURE)(run(q)) shouldContain "changed"
   }
 
