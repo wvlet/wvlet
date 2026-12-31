@@ -19,6 +19,7 @@ import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.LocalLogStorage
+import wvlet.lang.lstore.LogValue.LongValue
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
@@ -125,12 +126,17 @@ class LogPartitionSetsTest extends UniTest:
   test("prune partition sets by their statistics before reading them") {
     val root    = threeFiles(warehouse()).root
     val storage = CountingStorage(root)
-    val w       = new LogWarehouse(root, LogCatalog.open(storage), maxInlineFileBytes = 0)
-    val t       = w.table("t").asInstanceOf[LogTable]
-    val p       = t.pruned(ParquetFilter.col("id") >= 6L).asInstanceOf[LogTable]
+    val c       = LogCatalog.open(storage)
+    val id      = c.latest.tableId("t").get
+    storage.sets.clear()
+    // Listed by a filter, only the sets that may match are read
+    c.latest.files(id, Seq(ColumnRange(0, LongValue(6), LongValue(Long.MaxValue)))).size shouldBe 2
+    storage.sets.asScala.toSet.size shouldBe 2
+    val w = new LogWarehouse(root, c, maxInlineFileBytes = 0)
+    val t = w.table("t").asInstanceOf[LogTable]
+    val p = t.pruned(ParquetFilter.col("id") >= 6L).asInstanceOf[LogTable]
     p.logFiles.size shouldBe 2
     ids(p) shouldBe Seq(5L, 6L, 10L, 11L)
-    storage.sets.asScala.toSet.size shouldBe 2
     w.parts("t", schema, Some(ParquetFilter.col("id") <= 2L))._1.size shouldBe 1
   }
 

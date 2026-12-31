@@ -456,8 +456,8 @@ class LogDeleteFilesTest extends UniTest:
     w.refresh()
     w.table("t")
       .scan(ScanSpec())
-      .flatMap(b => (0 until b.size).map(b.row(_).toSeq.toString))
-      .toSet shouldBe Set(Seq(Double.NaN, 2L).toString, Seq(1.5, 1L).toString)
+      .flatMap(b => (0 until b.size).map(b.row(_).mkString(",")))
+      .toSet shouldBe Set("NaN,2", "1.5,1")
   }
 
   test("hide a row of -0.0 by the key 0.0") {

@@ -297,6 +297,10 @@ class LogChangesModelTest extends UniTest:
     val head = m.w.catalog.head
     m.w.setRetention(None, Some(0.0), Some(3))
     m.run(4)
+    // Commits in the same millisecond get later times than the clock's
+    val latest = m.w.catalog.latest.commits.map(_._2.timeMillis).max
+    while System.currentTimeMillis() <= latest do
+      Thread.sleep(1)
     m.w.expireNow()
     val last     = m.w.catalog.head
     val readable = (1L until last).filter { from =>

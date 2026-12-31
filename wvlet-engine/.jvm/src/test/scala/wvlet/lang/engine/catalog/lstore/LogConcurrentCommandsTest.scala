@@ -1070,7 +1070,9 @@ class LogConcurrentCommandsTest extends UniTest:
     ) { (w, failure) =>
       contentOf(w.table("t")) shouldBe Seq(1L -> 10L, 3L -> 30L)
       failure.foreach { e =>
-        e.asInstanceOf[WvletLangException].statusCode shouldBe StatusCode.COMMIT_CONFLICT
+        // The other command commits before this one reads the table, or after
+        Seq(StatusCode.COMMIT_CONFLICT, StatusCode.INVALID_ARGUMENT) shouldContain
+          e.asInstanceOf[WvletLangException].statusCode
         refused += 1
       }
     }
