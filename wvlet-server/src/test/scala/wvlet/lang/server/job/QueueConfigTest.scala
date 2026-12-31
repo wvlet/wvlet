@@ -246,6 +246,7 @@ class QueueConfigTest extends UniTest:
       """{"engines": {"t": {"maxRunning": 0}}}"""  -> "maxRunning of engine 't'",
       """{"engines": {"t": {"weight": 1}}}"""      -> "unknown key 'weight'",
       """{"queue": {}}"""                          -> "unknown key 'queue'",
+      """{"\u001b[2Jqueue": {}}"""                 -> "unknown key '\\u001b[2Jqueue'",
       """{"queues": {"a": {"maxRuning": 1}}}"""    -> "unknown key 'maxRuning'",
       """{"queues": {"a": {"weight": 0}}}"""       -> "at least 1",
       """{"queues": {"a": {"maxRunning": -1}}}"""  -> "at least 0",
