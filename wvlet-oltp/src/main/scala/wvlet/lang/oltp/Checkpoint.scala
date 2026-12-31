@@ -28,6 +28,12 @@ import java.nio.charset.StandardCharsets
   * newest version, and its key range, so a read skips a run that cannot hold its key.
   */
 case class RunRef(name: String, size: Long, maxVersion: Long, firstKey: Bytes, lastKey: Bytes):
+  /**
+    * Whether a large transaction wrote it: its entries have no version inside, and all of them have
+    * `maxVersion`
+    */
+  def isTxn: Boolean = name.endsWith(RunFile.txnSuffix)
+
   /** Whether the run may hold keys in [from, until) */
   def overlaps(from: Bytes, until: Option[Bytes]): Boolean =
     lastKey >= from && until.forall(firstKey < _)
@@ -83,6 +89,71 @@ class CheckpointStore(val store: ObjectStore, val root: ObjectUri):
       store.putIfAbsent(runUri(f.name), f.readAll())
     RunRef(f.name, f.bytes, f.maxVersion, f.firstKey, f.lastKey)
 
+  // The files of large transactions that a store may need which opens from the newest checkpoint, by
+  // the version of the commit, or `unanswered` (`SharedTxnFiles.lean`)
+  private val txnFiles = java.util.concurrent.ConcurrentHashMap[String, Long]()
+  // Held by the client that uploads a file of a large transaction
+  private val uploading = Object()
+
+  /** The name of the object that a commit uploads `f` as */
+  protected def txnFileName(f: RunFile): String = f.name
+
+  /**
+    * Uploads the files of a large transaction, before the log gets its record, and returns their
+    * names. They stay until [[dropTxnFiles]], or until a checkpoint has the version that
+    * [[keepTxnFiles]] gives them
+    */
+  def publishTxnFiles(files: Seq[RunFile]): Vector[String] =
+    val names = files.map(txnFileName).toVector
+    // Before the uploads, so that a collection which sees a file knows it, too
+    keepTxnFiles(names, unanswered)
+    try
+      files
+        .zip(names)
+        .foreach { (f, n) =>
+          // Only this commit uses the name, so an object that is there came from a repeated request.
+          // One at a time, since the whole file is on the heap
+          uploading.synchronized(store.putIfAbsent(runUri(n), f.readAll()))
+        }
+      names
+    catch
+      case e: Throwable =>
+        dropTxnFiles(names)
+        throw e
+
+  /** Keeps the files of the log's record at `version` until a checkpoint has that version */
+  def keepTxnFiles(names: Seq[String], version: Long): Unit = names.foreach(
+    txnFiles.put(_, version)
+  )
+
+  /** Lets [[collect]] delete the files of a commit that certainly isn't in the log */
+  def dropTxnFiles(names: Seq[String]): Unit = names.foreach(txnFiles.remove(_))
+
+  /** The reference of `f` if a commit uploaded it, also in an earlier epoch */
+  protected def uploadedByTxn(f: RunFile): Option[RunRef] = Option
+    .when(f.name.endsWith(RunFile.txnSuffix)) {
+      val it = txnFiles.keySet.iterator
+      Iterator.continually(it).takeWhile(_.hasNext).map(_.next()).find(isFile(_, f))
+    }
+    .flatten
+    .map(n => RunRef(n, f.bytes, f.maxVersion, f.firstKey, f.lastKey))
+
+  /** Whether the object `name` was uploaded from the file `f`, or the other way around */
+  protected def isFile(name: String, f: RunFile): Boolean = name == f.name
+
+  /**
+    * The published runs that neither `named` nor a large transaction needs, once the newest
+    * checkpoint is at `newest`
+    */
+  protected def unusedRuns(named: Set[String], newest: Long): Seq[String] =
+    txnFiles.values.removeIf(_ <= newest)
+    runNames.filterNot(n => named.contains(n) || txnFiles.containsKey(n))
+
+  /** The object of a file that the log's record names, for a folder that doesn't have it */
+  def txnFile(f: TxnFile): Option[SharedRun] = store
+    .head(runUri(f.name))
+    .map(o => SharedRun(RunRef(f.name, o.size, 0, f.firstKey, f.lastKey), this))
+
   /**
     * Publishes `c` and points `checkpoints/latest` at it. Returns false when a checkpoint at its
     * version exists already, which holds the same versions and is as good.
@@ -137,13 +208,17 @@ class CheckpointStore(val store: ObjectStore, val root: ObjectUri):
     * Deletes every checkpoint below `floor` but the newest, then every run no remaining checkpoint
     * names (`Checkpoints.lean`, `collect`). Checkpoints go first, so a remaining checkpoint never
     * names a deleted run. Called by one thread, the store's publishing thread, between publishes.
+    *
+    * @param openSince
+    *   the version that the oldest open transaction reads. An archived log after it stays, since a
+    *   large transaction is compared with it
     */
-  def collect(floor: Long): CollectedObjects =
+  def collect(floor: Long, openSince: Long = Long.MaxValue): CollectedObjects =
     val vs      = versions
     val dropped = vs.dropRight(1).filter(_ < floor)
     dropped.foreach(v => store.delete(checkpointUri(v)))
     val named = vs.filterNot(dropped.contains).flatMap(readOption).flatMap(_.runs.map(_.name)).toSet
-    val runs  = runNames.filterNot(named.contains)
+    val runs  = unusedRuns(named, vs.lastOption.getOrElse(0L))
     runs.foreach(n => store.delete(runUri(n)))
     CollectedObjects(dropped, runs)
 
@@ -170,6 +245,13 @@ class CheckpointPublisher(val checkpoints: CheckpointStore):
     .orElse(checkpoints.readOption(s.flushedVersion))
     .getOrElse(upload(s, horizon))
 
+  // The file of a large transaction doesn't have the version of the commit inside
+  private def versioned(ref: RunRef, r: Run): RunRef =
+    if ref.isTxn then
+      ref.copy(maxVersion = r.maxVersion)
+    else
+      ref
+
   private def upload(s: LsmState, horizon: Long): Checkpoint =
     val next = java.util.IdentityHashMap[Run, IndexedSeq[RunRef]]()
     val refs = s
@@ -180,7 +262,7 @@ class CheckpointPublisher(val checkpoints: CheckpointStore):
           if r.files.isEmpty then
             IndexedSeq(checkpoints.publishRun(r.entries, r.maxVersion))
           else
-            r.files.map(checkpoints.publishFile)
+            r.files.map(checkpoints.publishFile).map(versioned(_, r))
         )
         next.put(r, rs)
         rs
@@ -195,6 +277,11 @@ end CheckpointPublisher
 
 object CheckpointStore:
   private val magic = 0x57564f43 // "WVOC"
+  // For a checkpoint with files of large transactions, whose versions older builds would read wrong
+  private val txnMagic = 0x57564f44 // "WVOD"
+
+  // The version of a commit without an answer: the log may have it at any later version
+  private val unanswered = Long.MaxValue
 
   def encode(c: Checkpoint): Array[Byte] =
     val names = c.runs.map(_.name.getBytes(StandardCharsets.UTF_8))
@@ -202,8 +289,13 @@ object CheckpointStore:
       24 +
         c.runs.zip(names).map((r, n) => 28 + n.length + r.firstKey.length + r.lastKey.length).sum +
         4
-    val buf = ByteBuffer.allocate(size)
-    buf.putInt(magic).putLong(c.version).putLong(c.horizon)
+    val buf   = ByteBuffer.allocate(size)
+    val first =
+      if c.runs.exists(_.isTxn) then
+        txnMagic
+      else
+        magic
+    buf.putInt(first).putLong(c.version).putLong(c.horizon)
     buf.putInt(c.runs.size)
     c.runs
       .zip(names)
@@ -224,7 +316,8 @@ object CheckpointStore:
     val b = ByteBuffer.wrap(bytes)
     if b.getInt(bytes.length - 4) != CRC32.compute(bytes, 0, bytes.length - 4) then
       throw corrupt("CRC mismatch")
-    if b.getInt() != magic then
+    val first = b.getInt()
+    if first != magic && first != txnMagic then
       throw corrupt("bad magic")
     def chunk(): Array[Byte] = TxnRecordCodec.readBytes(b)
     try

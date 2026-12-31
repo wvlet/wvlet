@@ -234,6 +234,17 @@ object ValueOps:
       case other =>
         toStr(other)
 
+  /** An element of a list of `t` as text without quotes, as a list joined to text holds it */
+  def joinedText(x: Any, t: PType): String =
+    x match
+      // On Scala.js, a whole double looks like an integer without its type
+      case d: Double if t == PType.Float64 =>
+        formatDouble(d)
+      case _ if isTemporalOf(x, t) || t.isNested && t != PType.AnyT =>
+        toStr(x, t)
+      case _ =>
+        untypedText(x)
+
   /** A string in a list, quoted as DuckDB does only when it would read as something else */
   private def nestedString(s: String): String =
     val needsQuotes =
@@ -303,15 +314,10 @@ object ValueOps:
         nestedString(s)
       case b: Blob =>
         nestedString(b.toString)
-      // On Scala.js, a whole double looks like an integer without its type
-      case d: Double if t == PType.Float64 =>
-        formatDouble(d)
       case _ if isTemporalOf(x, t) =>
         nestedString(toStr(x, t))
-      case _ if t.isNested && t != PType.AnyT =>
-        toStr(x, t)
       case _ =>
-        untypedText(x)
+        joinedText(x, t)
 
   /** Whether `v` of type `t` holds a struct or map whose kind is unknown, which prints by kind */
   private def hasUntypedMap(v: Any, t: PType): Boolean =
@@ -681,7 +687,8 @@ object ValueOps:
       case _: ArithmeticException =>
         throw StatusCode.INVALID_ARGUMENT.newException("Date and time not in timestamp range")
 
-  private def pad(v: Int, width: Int): String =
+  /** `v` with leading zeros up to `width` digits */
+  private[engine] def pad(v: Int, width: Int): String =
     val s = v.toString
     if s.length >= width then
       s

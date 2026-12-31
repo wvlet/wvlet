@@ -48,9 +48,8 @@ class OltpIndexConformanceTest extends UniTest:
     }
 
   private def replay(c: Map[String, JSONValue], resolvers: Int): Unit =
-    val name    = str(c("name"))
-    val store   = OltpStore.inMemory(check = Some(Resolver(splits(resolvers), None)))
-    val replica = store.newReplica()
+    val name  = str(c("name"))
+    val store = OltpStore.inMemory(check = Some(Resolver(splits(resolvers), None)))
     try
       arr(c("txns"))
         .map(obj)
@@ -84,7 +83,7 @@ class OltpIndexConformanceTest extends UniTest:
             fail(s"${name} (${resolvers} resolvers), transaction ${i}: got ${got}, want ${want}")
         }
       val versions = arr(c("versions")).map(obj)
-      replica.waitFor(store.currentVersion) shouldBe true
+      val replica  = TailReplica.of(store)
       versions
         .zipWithIndex
         .foreach { case (want, v) =>
@@ -113,7 +112,6 @@ class OltpIndexConformanceTest extends UniTest:
               )
         }
     finally
-      replica.close()
       store.close()
     end try
 

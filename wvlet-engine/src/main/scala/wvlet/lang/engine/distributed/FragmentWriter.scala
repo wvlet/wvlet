@@ -692,6 +692,14 @@ private[distributed] class FragmentWriter(
         int(T.AndExpr)
         expr(l)
         expr(r)
+      case BetweenExpr(child, lo, hi, loType, hiType, negate) =>
+        int(T.BetweenExpr)
+        expr(child)
+        expr(lo)
+        expr(hi)
+        ptype(loType)
+        ptype(hiType)
+        bool(negate)
       case OrExpr(l, r) =>
         int(T.OrExpr)
         expr(l)

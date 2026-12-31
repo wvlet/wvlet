@@ -118,6 +118,8 @@ class FuseAggregatesConformanceTest extends UniTest:
   private val dir   = s"target/fuse-aggregates/${ProcessHandle.current().pid()}"
   private val tPath = s"${dir}/t.parquet"
   private val dPath = s"${dir}/d.parquet"
+  // Rows whose v is a number only for k < 3
+  private val gPath = s"${dir}/g.parquet"
   // A table sorted on k and j, written in one part: [[Sorted]] reports 10 parts of it
   private val sortedPath = s"${dir}/sorted.parquet"
 
@@ -139,6 +141,8 @@ class FuseAggregatesConformanceTest extends UniTest:
     Seq(
       s"create table t as select * from (${tValues}) as v(a, b, x)",
       s"copy t to '${tPath}' (format parquet)",
+      "create table g as select i as k, case when i < 3 then i::varchar else 'x' || i end as v from range(10) as r(i)",
+      s"copy g to '${gPath}' (format parquet)",
       s"create table d as select * from (${dValues}) as v(k, f)",
       "create table dn as select * from d",
       s"copy d to '${dPath}' (format parquet)",
@@ -148,6 +152,7 @@ class FuseAggregatesConformanceTest extends UniTest:
       val parquet = ParquetSource("t", tPath)
       t = Counting("t", parquet.scan(ScanSpec()).toSeq, parquet.schema)
       e.catalog.register(t)
+      e.catalog.register(ParquetSource("g", gPath))
       val d = ParquetSource("d", dPath)
       // d declares its key k unique; dn has the same rows and declares no key
       e.catalog.register(MemTable("d", d.schema, d.scan(ScanSpec()).toSeq, Seq(Seq("k"))))
@@ -435,6 +440,28 @@ class FuseAggregatesConformanceTest extends UniTest:
     scans(
       "select (select sum(x) from sorted where k < 150) as a, (select max(x) from sorted where k < 250) as b"
     ) shouldBe 1
+  }
+
+  test("a subquery doesn't fail on rows that only another one reads") {
+    Seq(
+      // In the argument of an aggregate
+      "select (select sum(cast(v as int)) from g where k < 3) as a, (select count(*) from g where k = 5) as b",
+      "select (select sum(k + 9223372036854775806) from g where k = 1) as a, (select count(*) from g where k = 2) as b",
+      // In a condition that both subqueries have, after one that only the first has
+      "select (select count(*) from g where k < 3 and cast(v as int) > 0) as a, (select count(*) from g where k = 1 and cast(v as int) > 0) as b",
+      // In the inputs of a cross join
+      "select a, b from (select sum(cast(v as int)) as a from g where k < 3) as x, (select count(*) as b from g where k = 5) as y"
+    ).filterNot(matchesDuckDB) shouldBe Nil
+  }
+
+  test("a subquery that fails on its own rows fails the query") {
+    val e = intercept[Exception] {
+      run(
+        engine,
+        "select (select sum(cast(v as int)) from g where k < 5) as a, (select count(*) from g where k = 5) as b"
+      )
+    }
+    e.getMessage shouldContain "x3"
   }
 
 end FuseAggregatesConformanceTest

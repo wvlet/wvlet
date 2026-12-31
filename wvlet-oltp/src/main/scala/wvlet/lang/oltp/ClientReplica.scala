@@ -120,11 +120,19 @@ class ClientReplica(
   /**
     * Applies a tail batch of consecutive versions. Versions at or below the applied one are
     * skipped. Returns false, applying nothing, when the batch starts after the next version.
+    * Returns false as well when it has a large transaction, and applies only the versions before
+    * that: the store publishes a checkpoint after each one, which [[switchTo]] takes.
     */
-  def offer(records: IndexedSeq[TxnRecord]): Boolean = synchronized {
+  def offer(batch: IndexedSeq[TxnRecord]): Boolean = synchronized {
+    val large   = batch.indexWhere(r => r.isLarge && r.version > view.applied)
+    val records =
+      if large >= 0 then
+        batch.take(large)
+      else
+        batch
     val v = view
     if records.isEmpty then
-      true
+      large < 0
     else if records.head.version > v.applied + 1 then
       false
     else
@@ -143,7 +151,7 @@ class ClientReplica(
           view = v.copy(applied = fresh.last.version)
           progress.notifyAll()
         }
-      true
+      large < 0
   }
 
   /**
