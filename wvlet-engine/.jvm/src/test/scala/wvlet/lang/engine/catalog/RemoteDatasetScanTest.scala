@@ -380,6 +380,22 @@ class RemoteDatasetScanTest extends UniTest:
     readStats(queryOf(path))._1._1 shouldBe Some(150.0)
   }
 
+  test("should not keep that the statistics of a remote file couldn't be read") {
+    fresh()
+    putStrings("failing")
+    val path   = "s3://bucket/failing/0.parquet"
+    val source = queryOf(path)
+    source.scanSplits(ScanSpec(Some(Seq("s")))).foreach(_.close())
+    server.failureStatus = 403
+    server.failureCode = "AccessDenied"
+    server.failures.set(Int.MaxValue)
+    source.estimatedDistinct("s") shouldBe None
+    server.failures.set(0)
+    // The planner asks often, so one query doesn't try again
+    source.estimatedDistinct("s") shouldBe None
+    queryOf(path).estimatedDistinct("s").isDefined shouldBe true
+  }
+
   test("should read the statistics of a remote Iceberg table once per metadata file") {
     tables
       .zip(Seq("/w/single", "/bucket/single"))

@@ -1380,6 +1380,14 @@ class ParquetSource(
               4
             case _ =>
               8
+        // The bounds of UINT32 values from 2^31 on have the sign bit
+        val isUnsignedInt               = p.logicalType.contains(LogicalType.Integer(32, false))
+        def bound(b: Array[Byte]): Long =
+          val v = DecimalStats.littleEndian(b, n)
+          if isUnsignedInt then
+            v & 0xffffffffL
+          else
+            v
         val ranges = rowGroupMeta.map { rg =>
           rg.columns
             .lift(p.columnIndex)
@@ -1396,13 +1404,7 @@ class ParquetSource(
                       if min.length == n
                       max <- s.max
                       if max.length == n
-                    yield Some(
-                      ColumnPartRange(
-                        DecimalStats.littleEndian(min, n),
-                        DecimalStats.littleEndian(max, n),
-                        rg.numRows
-                      )
-                    )
+                    yield Some(ColumnPartRange(bound(min), bound(max), rg.numRows))
                 }
             }
         }
@@ -1581,12 +1583,16 @@ class ParquetSource(
         )
       }
     else
+      def perSource(d: => Option[A]): Option[A] = localStats
+        .synchronized(localStats.getOrElseUpdate((column, stat), d))
+        .asInstanceOf[Option[A]]
       fileVersion() match
         case None =>
           // A file whose rewrites can't be told apart: not shared with other queries
-          localStats
-            .synchronized(localStats.getOrElseUpdate((column, stat), computed))
-            .asInstanceOf[Option[A]]
+          perSource(computed)
+        case Some(v) if isRemote =>
+          // A query plans without what it couldn't read, and later ones read again
+          perSource(shared(statPath, v, keepsFailures = false))
         case Some(v) =>
           shared(statPath, v, keepsFailures = true)
 
