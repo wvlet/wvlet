@@ -2208,25 +2208,25 @@ class Binder(
     }
     found || Binder.callsVolatile(e)
 
-  /** A BETWEEN that binds its operand once ([[BetweenExpr]]) */
+  /**
+    * A BETWEEN that binds its operand once ([[BetweenExpr]]), except for nested types and an
+    * operand that only one of the bounds rounds to FLOAT
+    */
   private def between(e: Expression, lo: Expression, hi: Expression, negate: Boolean): VExpr =
-    val l = comparedWith(lo, e)
-    val h = comparedWith(hi, e)
-    val v =
-      if isFloat32(lo) && isFloat32(hi) then
-        comparedWith(e, lo)
-      else
-        bind(e)
+    val l                                   = comparedWith(lo, e)
+    val h                                   = comparedWith(hi, e)
+    val v                                   = comparedWith(e, lo)
+    val vh                                  = comparedWith(e, hi)
     def typeOf(bound: VExpr): Option[PType] =
       if v.ptype == PType.Null || bound.ptype == PType.Null then
         None
       else
         Some(PType.compared(v.ptype, bound.ptype)).filter(!_.isNested)
     (typeOf(l), typeOf(h)) match
-      case (Some(lt), Some(ht)) if !v.ptype.isNested =>
+      case (Some(lt), Some(ht)) if !v.ptype.isNested && isFloat32(lo) == isFloat32(hi) =>
         BetweenExpr(v, comparedIn(l, lt), comparedIn(h, ht), lt, ht, negate)
       case _ =>
-        val inside = AndExpr(compareBound(CmpOp.Ge, v, l), compareBound(CmpOp.Le, v, h))
+        val inside = AndExpr(compareBound(CmpOp.Ge, v, l), compareBound(CmpOp.Le, vh, h))
         if negate then
           NotExpr(inside)
         else

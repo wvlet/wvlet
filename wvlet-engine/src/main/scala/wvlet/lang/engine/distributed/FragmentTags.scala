@@ -72,6 +72,7 @@ private[distributed] object FragmentTags:
   final val LocalExpr          = 22
   final val InKeyBloom         = 23
   final val InKeyBloomRef      = 24
+  final val BetweenExpr        = 25
 
   // Function references
   final val Scalar = 1

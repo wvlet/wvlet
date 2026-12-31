@@ -54,6 +54,14 @@ class FragmentCodecTest extends UniTest:
       Some(Const("small", PType.Str)),
       PType.Str
     ),
+    BetweenExpr(
+      n,
+      Const(2.0, PType.Float64),
+      Const(3L, PType.Int64),
+      PType.Float64,
+      PType.Int64,
+      negate = true
+    ),
     InList(s, Set("a_x", "c"), hasNullValue = false, negate = true),
     InList(s, Set("10", "c"), hasNullValue = true, negate = false, asciiBytes = true),
     LikeExpr(s, "a!_%", negate = false, escape = Some('!')),

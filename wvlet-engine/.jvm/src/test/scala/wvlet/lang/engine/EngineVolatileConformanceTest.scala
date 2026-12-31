@@ -70,7 +70,7 @@ class EngineVolatileConformanceTest extends UniTest:
 
   test("a BETWEEN over a volatile operand compares FLOAT as other comparisons do") {
     check(
-      "select (0.7 + 0 * floor(random()))::float between 0.7 and 0.8 as a, (0.1 + 0 * floor(random()))::decimal(2, 1) between 0.1::float and 0.1::float as b",
+      "select (0.7 + 0 * floor(random()))::float between 0.7 and 0.8 as a, (0.1 + 0 * floor(random()))::decimal(2, 1) between 0.1::float and 0.1::float as b, (0.1 + 0 * floor(random()))::decimal(2, 1) between 0.1::float and 0.5 as c, (0.7 + 0 * floor(random()))::decimal(2, 1) between 0 and 0.7::float as d",
       "select (1 + floor(random())) between null and 0 as a, (1 + floor(random())) between null and 2 as b, (1 + floor(random())) not between 1 and 1 as c"
     )
   }
