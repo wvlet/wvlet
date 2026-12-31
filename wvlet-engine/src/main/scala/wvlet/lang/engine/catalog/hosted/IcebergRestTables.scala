@@ -248,6 +248,8 @@ private[engine] class IcebergRestTables(
       current =
         (schema, table) =>
           if vended then
+            // A table made again by the write takes the catalog's own
+            settings.get("s3.endpoint").foreach(checkedEndpoint(s"${name}.${schema}.${table}", _))
             val full  = s"${name}.${schema}.${table}"
             val found = load(schema, table)
             // The table's own endpoint wins over the connector's when uni writes
