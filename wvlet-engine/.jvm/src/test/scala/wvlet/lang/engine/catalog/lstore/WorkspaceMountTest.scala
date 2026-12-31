@@ -15,6 +15,7 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.SourceIO
 import wvlet.lang.engine.catalog.lstore.LogWorkspaces.Upload
 import wvlet.lang.engine.catalog.lstore.WorkingCopy.ConflictReason
 import wvlet.uni.io.FileSystem
@@ -25,6 +26,8 @@ import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
 
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.Path
 
 class WorkspaceMountTest extends UniTest:
   private val base = s"target/workspace-mount/${System.nanoTime()}"
@@ -55,6 +58,11 @@ class WorkspaceMountTest extends UniTest:
   private def headText(root: String, path: String, branch: String = "main"): String =
     val w = writer(root, branch)
     String(w.readFile("docs", path, w.catalog.head)._2, StandardCharsets.UTF_8)
+
+  private def copyFolder(from: Path, to: Path): Unit =
+    val paths = Files.walk(from)
+    try paths.forEach(p => Files.copy(p, to.resolve(from.relativize(p))))
+    finally paths.close()
 
   private def folder(): IOPath = IOPath.parse(s"${base}/mnt${n}-${System.nanoTime()}")
 
@@ -175,8 +183,24 @@ class WorkspaceMountTest extends UniTest:
     e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
     e.getMessage shouldContain "workspace docs, not notes"
     intercept[WvletLangException](mount(database(), dir)).getMessage shouldContain "of database"
-    // The same database under another path
-    mount(s"./${root}", dir).stop()
+    // A copy of the database has its id
+    val copied = s"${root}-copy"
+    copyFolder(Path.of(root), Path.of(copied))
+    intercept[WvletLangException](mount(copied, dir)).getMessage shouldContain "of database"
+    // Another spelling of the same path and name
+    mount(s"./${root}/", dir, _.copy(workspace = "main.Docs")).stop()
+    // The database is gone, and another one is named
+    FileSystem.deleteRecursively(IOPath.parse(root))
+    intercept[WvletLangException](mount(copied, dir)).getMessage shouldContain "of database"
+  }
+
+  test("should record the absolute path of the database that it mounts") {
+    val root = database()
+    val dir  = folder()
+    mount(root, dir).stop()
+    val recorded = WorkingCopy.open(dir).database
+    SourceIO.isAbsolutePath(recorded) shouldBe true
+    recorded shouldBe SourceIO.absolutePath(root)
   }
 
   test("should follow a branch read-only") {

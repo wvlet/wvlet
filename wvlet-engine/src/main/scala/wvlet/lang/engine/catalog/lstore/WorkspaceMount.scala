@@ -325,6 +325,8 @@ object WorkspaceMount:
     if spec.fork.isDefined && spec.readOnly then
       throw StatusCode.INVALID_ARGUMENT.newException("A forked mount is read-write")
     val meta = spec.dir / WorkingCopy.MetaFolder / "workspace.json"
+    // Absolute, as a later mount may run in another folder
+    val root = LogDatabases.absoluteRoot(spec.database)
     val copy =
       if FileSystem.isFile(meta) then
         val wc                     = WorkingCopy.open(spec.dir, spec.profile, storeOptions)
@@ -332,13 +334,11 @@ object WorkspaceMount:
         def mismatch(what: String) = StatusCode
           .INVALID_ARGUMENT
           .newException(s"${spec.dir} holds ${what}: mount it as it was, or into a new folder")
-        val root = spec.database.stripSuffix("/")
-        // The warehouse at `root`, which may be the copy's under another path
-        lazy val named = new LogWarehouse(root, LogWarehouse.open(root, storeOptions(spec.profile)))
-        if wc.workspace != spec.workspace then
-          throw mismatch(s"workspace ${wc.workspace}, not ${spec.workspace}")
-        if wc.database != root && wc.databaseId != named.catalog.protocol.id then
+        // By path: a copy of a database has its id
+        if LogDatabases.absoluteRoot(wc.database) != root then
           throw mismatch(s"workspace ${wc.workspace} of database ${wc.database}, not of ${root}")
+        if !wc.holds(spec.workspace) then
+          throw mismatch(s"workspace ${wc.workspace}, not ${spec.workspace}")
         if wc.branch != want && (spec.fork.isDefined || spec.branch.isDefined || !pinned) then
           throw mismatch(s"branch ${wc.branch}, not ${want}")
         if wc.isPinned != pinned || wc.isReadOnly != (spec.readOnly || pinned) then
@@ -351,14 +351,14 @@ object WorkspaceMount:
               "a read-write working copy"
           )
         if pinned then
+          val w = new LogWarehouse(root, LogWarehouse.open(root, storeOptions(spec.profile)))
           if wc.branch != LogBranches.Main then
-            named.useBranch(wc.branch)
-          val at = versionOf(named, spec)
+            w.useBranch(wc.branch)
+          val at = versionOf(w, spec)
           if !at.contains(wc.base) then
             throw mismatch(s"version ${wc.base}, not ${at.getOrElse("?")}")
         wc
       else
-        val root = spec.database.stripSuffix("/")
         val from = spec.branch.getOrElse(LogBranches.Main)
         val w    = new LogWarehouse(root, LogWarehouse.open(root, storeOptions(spec.profile)))
         if from != LogBranches.Main then

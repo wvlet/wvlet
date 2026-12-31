@@ -255,7 +255,7 @@ class LogWarehouse(
   private def nameOf(key: String): String = partsOf(key)._2
 
   /** The table key of `key`'s table as [[keyOf]] spells it, for comparing keys */
-  private def canonical(key: String): String =
+  private[lstore] def canonical(key: String): String =
     val (s, n) = partsOf(key)
     keyOf(n, s).toLowerCase
 

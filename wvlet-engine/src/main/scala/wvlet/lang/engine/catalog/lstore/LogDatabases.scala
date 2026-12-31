@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteLocation
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
@@ -87,6 +88,14 @@ object LogDatabases:
 
   /** Whether `root` is a database on an object store */
   def isObjectStore(root: String): Boolean = RemoteAccess.isRemote(root)
+
+  /** `root` without a slash at its end, and as an absolute path when it is a local folder */
+  def absoluteRoot(root: String): String =
+    val r = root.stripSuffix("/")
+    if isObjectStore(r) then
+      r
+    else
+      SourceIO.absolutePath(r)
 
   /**
     * The storage of the database at `root`. An object store's root is checked against this

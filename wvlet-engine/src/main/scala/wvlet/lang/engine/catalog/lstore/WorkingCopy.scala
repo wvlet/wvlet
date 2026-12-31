@@ -107,7 +107,9 @@ class WorkingCopy private (
   /** The path of the database, as this folder was cloned from it */
   def database: String = state.database
 
-  private[lstore] def databaseId: String = warehouse.catalog.protocol.id
+  /** Whether this folder holds the workspace that `name` names, in any spelling */
+  private[lstore] def holds(name: String): Boolean =
+    name == state.workspace || warehouse.canonical(name) == warehouse.canonical(state.workspace)
 
   /** The branch this folder follows */
   def branch: String = state.branch
