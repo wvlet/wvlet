@@ -15,6 +15,9 @@ A docs-only PR targets `main`, which deploys the site when it is merged. Docs of
 - **Copy an output from a real run**, whole. CI compares the ones that follow an example. Give a settings example the file's name in `title`, so that CI loads it.
 - **List every CLI command and option in `docs/usage/cli-reference.md`**, in a ```` ```bash title="Usage" ```` block and an option table. CI compares them with the CLI and checks the `wvlet ...` command lines of every page (`./sbt "cli/testOnly *CliReferenceTest"`).
 - **List every setting with its default** in the table of its kind: environment variables in `docs/usage/cli-reference.md`, server files in `docs/usage/remote-server.md`, connector properties on the page of the connector. CI compares them with the code (`./sbt "server/testOnly *SettingsReferenceTest"`).
+- **Mark what the newest release doesn't have**, in the PR that documents it: `*Not released yet: newer than 2026.12.3.*`, with the version of the newest release (`git tag`). Mark what readers type or rely on, such as a command, option, setting, function, or page, and also a change of who can read data. Don't mark fixes. If only a part is new, name it: `` *Not released yet: newer than 2026.12.3 (`--days`).* ``. CI checks the format, and [a check at each release](../design/releasing.md#marks-of-unreleased-features) finds old marks.
+  - For a page or a section, make it a paragraph right below the heading. For a table row, list item, or sentence, put it at the end.
+  - Name the feature also in the list of `docs/for-ai-agents.md`, if that page mentions it. The bundled skill gets no marks, since each release ships its own.
 - **Set `sidebar_label` (and `title`, if a component comes before the `# ` heading).** Otherwise the sidebar and the browser tab show the file name.
 - **A new engine or way to run Wvlet** gets a row in the table of `docs/engines/index.md` and a page under "Run Wvlet Anywhere" in `sidebars.ts`.
 
