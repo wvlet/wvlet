@@ -24,7 +24,7 @@ import CompiledExpr.*
   * with an unpaired surrogate, or bytes that aren't UTF-8, make the batch fall back to the kernels.
   * A NULL or skipped row is an empty view
   */
-private[expr] object CompiledBytes:
+private[engine] object CompiledBytes:
 
   /** The bytes a register's arena starts with */
   final val InitArena = 4096

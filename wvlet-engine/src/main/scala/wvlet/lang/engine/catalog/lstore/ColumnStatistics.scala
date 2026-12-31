@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.engine.expr.CompiledBytes
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.LogValue
 import wvlet.lang.lstore.LogValue.*
@@ -136,14 +137,7 @@ object ColumnStatistics:
   // The string that a file and the log hold for `s`: UTF-8 has no form for half a surrogate pair, so
   // it becomes another character, which sorts elsewhere
   private def stored(s: String): String =
-    var i     = 0
-    var valid = true
-    while valid && i < s.length do
-      if Character.isSurrogate(s.charAt(i)) then
-        valid = i + 1 < s.length && Character.isSurrogatePair(s.charAt(i), s.charAt(i + 1))
-        i += 1
-      i += 1
-    if valid then
+    if CompiledBytes.validText(s) then
       s
     else
       String(s.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8)
