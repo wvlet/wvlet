@@ -898,13 +898,13 @@ class AuditView(conn: ServerConnection) extends RxElement:
   )
 
   // Numbers the requests, so that an answer for an older filter doesn't replace a newer one
-  private var loadSeq        = 0L
-  private var isLoadingOlder = false
+  private var loadSeq   = 0L
+  private var isLoading = false
 
   private def load(before: Option[Long]): Unit =
-    if before.isEmpty || !isLoadingOlder then
+    if before.isEmpty || !isLoading then
       loadSeq += 1
-      isLoadingOlder = before.isDefined
+      isLoading = true
       val seq = loadSeq
       conn
         .rpc
@@ -912,7 +912,7 @@ class AuditView(conn: ServerConnection) extends RxElement:
         .listAuditEvents(request(before))
         .map { l =>
           if seq == loadSeq then
-            isLoadingOlder = false
+            isLoading = false
             events := (
               if before.isEmpty then
                 l.events
@@ -924,7 +924,7 @@ class AuditView(conn: ServerConnection) extends RxElement:
         }
         .recover { case e: Throwable =>
           if seq == loadSeq then
-            isLoadingOlder = false
+            isLoading = false
             error := Some(conn.errorMessage(e))
         }
         .run()

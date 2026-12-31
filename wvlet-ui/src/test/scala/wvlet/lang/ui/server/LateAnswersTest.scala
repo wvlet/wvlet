@@ -224,6 +224,31 @@ class LateAnswersTest extends UniTest:
     }
   }
 
+  test("should not ask for older events while those of a new filter load") {
+    FakeServer.use { case FakeCall("listAuditEvents", body) =>
+      if body.contains("\"before\":7") then
+        json(AuditEventList(List(event(6, "old")), hasMore = false))
+      else if body.contains("\"deniedOnly\":true") then
+        afterMillis(50).flatMap(_ =>
+          json(AuditEventList(List(event(9, "denied")), hasMore = false))
+        )
+      else
+        json(AuditEventList(List(event(7, "first")), hasMore = true))
+    } {
+      shown(AuditView(ServerConnection())) { node =>
+        for
+          _ <- afterMillis(50)
+          _ = node.querySelector("input[type=checkbox]").asInstanceOf[dom.HTMLElement].click()
+          _ = click(node, "Older events")
+          _ <- afterMillis(120)
+        yield
+          val rows = node.querySelector(".wv-events").textContent
+          rows shouldContain "denied"
+          rows.contains("first") shouldBe false
+      }
+    }
+  }
+
   test("should show the decisions on the object that is open") {
     def at(name: String) = AccessObject.of("table", name)
     FakeServer.use { case FakeCall("listAuditEvents", body) =>
@@ -268,6 +293,37 @@ class LateAnswersTest extends UniTest:
             .foreach(_.asInstanceOf[dom.HTMLElement].click())
           _ <- afterMillis(150)
         yield node.querySelector(".wv-section__head").textContent shouldContain "r2"
+      }
+    }
+  }
+
+  test("should keep reading the run it shows when another one can't be opened") {
+    var reads = 0
+    val runs  = List("r1", "r2").map(id =>
+      FlowRunSummary(id, s"flow-${id}", "f()", "running", Instant.now().toEpochMilli)
+    )
+    FakeServer.use {
+      case FakeCall("listRuns", _) =>
+        Future.successful(runs.map(Weaver.of[FlowRunSummary].toJson(_)).mkString("[", ",", "]"))
+      case FakeCall("getRun", body) if body.contains("r1") =>
+        reads += 1
+        json(FlowRunDetail(runs.head, Nil))
+      case FakeCall("getRun", _) =>
+        // Gone since. The client calls again after a 5xx
+        Future.successful(404)
+    } {
+      shown(FlowRunsPage(ServerConnection())) { node =>
+        def rows = node.querySelectorAll("tbody tr").toSeq.map(_.asInstanceOf[dom.HTMLElement])
+        for
+          _ <- afterMillis(50)
+          _ = rows.head.click()
+          _ <- afterMillis(50)
+          _ = rows(1).click()
+          _ <- afterMillis(50)
+          _ = reads shouldBe 1
+          _ = click(node, "Refresh")
+          _ <- afterMillis(50)
+        yield reads shouldBe 2
       }
     }
   }

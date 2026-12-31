@@ -75,8 +75,10 @@ class LiveData(val conn: ServerConnection):
   /** What is open in the Machines view */
   val monitored: RxVar[Option[MonitorSelection]] = Rx.variable(None)
 
-  /** Attention cards a person has handled, by card id, with when each was last raised */
-  private val dismissed: RxVar[Map[String, Long]] = Rx.variable(Map.empty)
+  /** Attention cards a person has handled (by card id) */
+  private val dismissed: RxVar[Set[String]] = Rx.variable(Set.empty)
+  // When each of them was last raised. Apart, as it changes with each poll and `dismissed` rarely
+  private var lastRaised = Map.empty[String, Long]
 
   /** Every attention card for the current state, most urgent first */
   val cards: RxVar[Seq[Attention]] = Rx.variable(Nil)
@@ -91,9 +93,12 @@ class LiveData(val conn: ServerConnection):
 
   private def recompute(): Unit =
     cards := Attention.of(queries.get, cluster.get, histories, now.get)
-    if dismissed.get.nonEmpty then
-      dismissed :=
-        Attention.stillDismissed(dismissed.get, cards.get.map(_.id).toSet, now.get.toEpochMilli)
+    lastRaised = Attention.stillDismissed(
+      lastRaised,
+      cards.get.map(_.id).toSet,
+      now.get.toEpochMilli
+    )
+    dismissed := lastRaised.keySet
 
   private var ticks: Long = 0L
   // Apart from `ticks`, so that the first page that shows flows doesn't wait for its turn
@@ -225,7 +230,9 @@ class LiveData(val conn: ServerConnection):
     .run()
 
   /** Hide an attention card */
-  def dismiss(id: String): Unit = dismissed := dismissed.get + (id -> now.get.toEpochMilli)
+  def dismiss(id: String): Unit =
+    lastRaised += id -> now.get.toEpochMilli
+    dismissed        := lastRaised.keySet
 
   /** Cancel a query; its card goes away on the next poll */
   def cancel(id: String): Unit = conn
