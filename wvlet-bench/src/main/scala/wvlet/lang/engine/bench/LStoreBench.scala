@@ -97,16 +97,21 @@ private[bench] object LStoreBench extends LogSupport:
 
   /**
     * Loads `source` as table `table` in one commit, unless it is there, in `files` files or, when
-    * 0, files of [[FileRows]] rows
+    * 0, files of [[FileRows]] rows. `rowGroupRows` is what `w` was opened with, 0 for the default
     */
   def loadOnce(
       w: LogWarehouse,
       table: String,
       source: ParquetSource,
       sf: Double,
-      files: Int = 0
+      files: Int = 0,
+      rowGroupRows: Int = 0
   ): Unit =
-    val from = s"${table} of ${File(source.path).getAbsolutePath} at sf ${sf}"
+    // A table of another layout is another table
+    val layout =
+      Option.when(files > 0)(s" in ${files} files").getOrElse("") +
+        Option.when(rowGroupRows > 0)(s" with row groups of ${rowGroupRows} rows").getOrElse("")
+    val from = s"${table} of ${File(source.path).getAbsolutePath} at sf ${sf}${layout}"
     if !isLoaded(w, table, from) then
       val rows =
         if files > 0 then

@@ -117,6 +117,18 @@ object DuckDBRows extends LogSupport:
         .INVALID_ARGUMENT
         .newException(s"${dir} holds rows of ${Files.readString(f).trim}, not ${source.trim}")
 
+  /** Fail when `dir` holds the rows of another suite or scale factor, or none at all */
+  private[bench] def checkRowsOf(dir: File, suite: String, sf: Double): Unit =
+    val f = File(dir, "source.txt").toPath
+    if Files.exists(f) && !Files.readString(f).startsWith(s"suite ${suite}, sf ${sf}, ") then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"${dir} holds rows of ${Files.readString(f).trim}, not of ${suite} at sf ${sf}"
+        )
+    if !Option(dir.list()).exists(_.exists(_.endsWith(".rows"))) then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"${dir} holds no rows of DuckDB")
+
   private def failedBefore(tsv: Path): Set[String] =
     if Files.exists(tsv) then
       Files

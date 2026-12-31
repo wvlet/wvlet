@@ -203,7 +203,9 @@ object EngineCellBench:
           s"n${BigDecimal(n.drop(1)) + 1}"
         case f
             if f.startsWith("f") && !f.drop(1).toDouble.isNaN && !f.drop(1).toDouble.isInfinite =>
-          s"f${f.drop(1).toDouble * 2 + 1}"
+          val x = f.drop(1).toDouble
+          // Larger than x for every x
+          s"f${x + math.abs(x) + 1}"
         case other =>
           s"${other}planted"
     rows.copy(rows = rows.rows.updated(i, row.updated(row.size - 1, cell)))

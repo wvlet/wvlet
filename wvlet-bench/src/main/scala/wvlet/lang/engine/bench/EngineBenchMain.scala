@@ -206,6 +206,8 @@ object EngineBenchMain:
             .flatten
             .filter(n => n.endsWith(".parquet") || java.io.File(dir, n).isDirectory)
             .map(_.stripSuffix(".parquet"))
+            // A table may have both, and then its folder is read
+            .distinct
             .sorted
       )
   )
@@ -459,7 +461,13 @@ case class EngineBenchOption(
 
   /** The harness's settings */
   def benchOptions(environment: Seq[String]): BenchOptions =
-    val abNames = list(ab)
+    val abNames  = list(ab)
+    val compared =
+      OptimizerOptions.parse(abNames.filterNot(_ == BenchOptions.FileListAB).mkString(",")).disabled
+    require(
+      compared.forall(OptimizerOptions.fromSystem().isEnabled),
+      "an --ab optimization is disabled for the whole JVM: on would equal off"
+    )
     BenchOptions(
       sf = sf,
       runs = runs,
@@ -470,14 +478,7 @@ case class EngineBenchOption(
       duckdbProfile = duckdbProfile,
       abOff =
         Option.when(abNames.nonEmpty || gpuAb.nonEmpty)(
-          OptimizerOptions
-            .fromSystem()
-            .withDisabled(
-              OptimizerOptions
-                .parse(abNames.filterNot(_ == BenchOptions.FileListAB).mkString(","))
-                .disabled
-                .toSeq*
-            )
+          OptimizerOptions.fromSystem().withDisabled(compared.toSeq*)
         ),
       duckdbDefaults = duckdbDefaults,
       keys = BenchKeys.parse(keys),

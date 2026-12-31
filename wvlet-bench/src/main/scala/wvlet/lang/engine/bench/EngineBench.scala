@@ -110,6 +110,12 @@ object EngineBench extends LogSupport:
       "--stats needs --keys none and no --cold"
     )
 
+    // Their runs keep the engines made at the start, with their footers and statistics
+    require(
+      abOff.isEmpty && cluster.isEmpty || !cold && stats != BenchStats.PerRun,
+      "--cold and --stats per_run can't be used with --ab or --cluster"
+    )
+
     require(passes >= 0, s"--passes must not be negative, but got ${passes}")
     require(runs >= 1, s"--runs must be at least 1, but got ${runs}")
 
@@ -236,7 +242,14 @@ object EngineBench extends LogSupport:
         )
         tables.foreach { t =>
           val path = folder(t).getOrElse(s"${dataDir}/${t}.parquet")
-          LStoreBench.loadOnce(w, t, catalog.ParquetSource(t, path), opts.sf, opts.lstoreFiles)
+          LStoreBench.loadOnce(
+            w,
+            t,
+            catalog.ParquetSource(t, path),
+            opts.sf,
+            opts.lstoreFiles,
+            opts.rowGroupRows
+          )
         }
         w
       def newEngine(): WvletEngine =
@@ -302,9 +315,17 @@ object EngineBench extends LogSupport:
       val compiler = Compiler(
         CompilerOptions(sourceFolders = List(specPath), workEnv = WorkEnv(specPath))
       )
-      val units = compiler
+      val allUnits = compiler
         .localCompilationUnits
         .filter(_.sourceFile.fileName.matches("q\\d+\\.wv"))
+      val unknown =
+        opts.queries.getOrElse(Set.empty) ++ opts.lastQuery --
+          allUnits.map(_.sourceFile.fileName.stripSuffix(".wv"))
+      require(
+        unknown.isEmpty,
+        s"--queries and --last: no ${unknown.toSeq.sorted.mkString(", ")} in ${specPath}"
+      )
+      val units = allUnits
         .filter(u =>
           opts.queries.forall(qs => qs.contains(u.sourceFile.fileName.stripSuffix(".wv")))
         )
@@ -346,21 +367,33 @@ object EngineBench extends LogSupport:
           finally
             compiler.releaseUnit(fresh)
 
-      // One untimed run of every query on both engines per pass, alternating which goes first
+      var timedOut = false
+
+      // One untimed run of every query on both engines per pass, alternating which goes first. A
+      // query that fails is left out of the later passes, and its timed runs report the error
       def warmupPasses(): Unit =
-        val lines = Seq.newBuilder[String]
+        val lines  = Seq.newBuilder[String]
+        val failed = scala.collection.mutable.Set.empty[String]
         (1 to opts.passes).foreach { pass =>
           var duckTotal   = 0.0
           var engineTotal = 0.0
           units.foreach { (name, unit) =>
-            val compileResult = compileOnce(name, unit)
-            given Context     = compileResult.context
-            queryOf(unit).foreach { q =>
+            val compileResult              = compileOnce(name, unit)
+            given Context                  = compileResult.context
+            def runOnce(q: Relation): Unit =
               val sql                 = GenSQL.generateSQLFromRelation(q, addHeader = false).sql
               def runDuckdb(): Double = timed(countRows(conn, sql))._1
-              def runEngine(): Double = worker
-                .submit(() => engineRun(engineForRun(), unit, q, keepResult = false).ms)
-                .get(opts.timeoutSeconds.toLong, TimeUnit.SECONDS)
+              def runEngine(): Double =
+                val task = worker.submit(() =>
+                  engineRun(engineForRun(), unit, q, keepResult = false).ms
+                )
+                try
+                  task.get(opts.timeoutSeconds.toLong, TimeUnit.SECONDS)
+                catch
+                  case e: TimeoutException =>
+                    task.cancel(true)
+                    timedOut = true
+                    throw e
               val jit0               = jitMillis()
               val (duckMs, engineMs) =
                 if pass % 2 == 1 then
@@ -372,7 +405,17 @@ object EngineBench extends LogSupport:
               duckTotal += duckMs
               engineTotal += engineMs
               lines += f"${pass}\t${name}\t${duckMs}%.1f\t${engineMs}%.1f\t${jitMillis() - jit0}"
-            }
+            end runOnce
+            if !timedOut && !failed(name) && !compileResult.hasFailures then
+              try
+                queryOf(unit).foreach(runOnce)
+              catch
+                case e: TimeoutException =>
+                  failed += name
+                  warn(s"${name}: timed out after ${opts.timeoutSeconds}s in untimed pass ${pass}")
+                case e: ExecutionException =>
+                  failed += name
+                  warn(s"${name}: failed in untimed pass ${pass}: ${e.getCause}")
           }
           info(
             f"${label} untimed pass ${pass}: DuckDB ${duckTotal}%.1f ms  engine ${engineTotal}%.1f ms"
@@ -388,17 +431,23 @@ object EngineBench extends LogSupport:
         warmupPasses()
 
       // Comparing contents waits until every query is timed
-      val checks   = Seq.newBuilder[(String, () => ContentsCheck)]
-      var timedOut = false
-      val results  = units.map { (name, unit) =>
+      val checks  = Seq.newBuilder[(String, () => ContentsCheck)]
+      val results = units.map { (name, unit) =>
         contents.foreach(_.start(name))
         val compileResult = compileOnce(name, unit)
         given Context     = compileResult.context
         queryOf(unit) match
+          case _ if compileResult.hasFailures =>
+            abFailed += name
+            val error = compileResult.failureReport.toString.replaceAll("\\s+", " ")
+            warn(s"${name}: ${error}")
+            QueryTiming(name, Nil, Nil, -1, -1, Some(error))
           case None =>
+            abFailed += name
             QueryTiming(name, Nil, Nil, -1, -1, Some("no query"))
           case Some(_) if timedOut =>
             // A timed-out engine run may still occupy the worker thread
+            abFailed += name
             QueryTiming(name, Nil, Nil, -1, -1, Some("skipped after a timeout"))
           case Some(q) if clusterVariants.nonEmpty =>
             contents.foreach(c => checks += name -> (() => checkContents(c, name, q, conn)))
@@ -663,10 +712,17 @@ object EngineBench extends LogSupport:
       clusterVariants.flatMap(_.cluster).foreach(_.close())
       if opts.contents then
         failOnContents(results.map(r => r.name -> checked.getOrElse(r.name, notCompleted)))
-      if opts.lstore.isDefined then
-        val bad = abFailed.result() ++ abTimings.filterNot(_.rowCountEqual).map(_.name)
-        if bad.nonEmpty then
-          throw BenchFailed(s"Failed, or other row counts than Parquet: ${bad.mkString(", ")}")
+      val bad =
+        if clusterVariants.nonEmpty then
+          abFailed.result() ++ clusterTimings.filterNot(_.forall(_.rowCountEqual)).map(_.head.name)
+        else if offEngine.isDefined then
+          abFailed.result() ++ abTimings.filterNot(_.rowCountEqual).map(_.name)
+        else
+          results
+            .filter(r => r.error.isDefined || r.duckdbRows >= 0 && r.duckdbRows != r.engineRows)
+            .map(_.name)
+      if bad.nonEmpty then
+        throw BenchFailed(s"Failed, or row counts that differ: ${bad.mkString(", ")}")
       withContents
     finally
       worker.shutdownNow()
