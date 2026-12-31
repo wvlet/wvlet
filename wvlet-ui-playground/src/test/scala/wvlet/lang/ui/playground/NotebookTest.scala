@@ -150,6 +150,25 @@ class NotebookTest extends UniTest:
     definition.result.get.columns shouldBe Nil
   }
 
+  test("should describe the query at the cursor, also in a save") {
+    def columns(cell: String, line: Int): Seq[String] =
+      val out = runLast(code("from nation", cell), Some(line), QuerySelection.Describe)
+      out.error shouldBe None
+      out.result.get.rows.flatMap(_.head)
+    val save = "from region\nselect r_name\nsave to r"
+    columns(save, 1) shouldContain "r_comment"
+    columns(save, 2) shouldBe Seq("r_name")
+    columns(save, 3) shouldBe Seq("r_name")
+    // From a comment, the whole query
+    columns("-- names\nfrom region\nselect r_name", 1) shouldBe Seq("r_name")
+  }
+
+  test("should convert a cell to SQL below a cell that doesn't compile") {
+    val cells = code("from nation where", "from region", "from no_such_table")
+    engine.sqlOf(cells, 1).get shouldContain "region"
+    engine.sqlOf(cells, 2) shouldBe None
+  }
+
   test("should not run the tests of the cells above") {
     val cells = code("from nation\ntest _.size should be 1", "from region\ntest _.size should be 5")
     runLast(cells).checks.size shouldBe 1

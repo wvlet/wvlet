@@ -392,17 +392,11 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
       val start  = unit.sourceFile.offsetAt(LinePosition(firstLine, 1))
       QuerySelector.statementNear(unit, offset, from = start) match
         case Some(s) =>
-          def selectIn(selection: QuerySelection) = QuerySelector.selectQuery(
-            unit.resolvedPlan,
-            offset.max(s.span.start).min(s.span.end),
-            selection
-          )
-          selectIn(selection) match
-            case _: PackageDef =>
-              // A definition has no query to describe
-              selectIn(QuerySelection.Single)
-            case selected =>
-              selected
+          QuerySelector.selectQuery(unit.resolvedPlan, s.span.end, QuerySelection.Single) match
+            case p: PackageDef =>
+              p
+            case statement =>
+              QuerySelector.selectPart(statement, offset, selection)
         case None =>
           unit.resolvedPlan match
             case p: PackageDef =>
@@ -423,7 +417,11 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
       position = LinePosition(above + cells(i).lastLine, 1),
       firstLine = above + 1
     )
-    Option.when(!out.hasError && out.sql.nonEmpty)(out.sql)
+    if !out.compiled && i > 0 then
+      // A cell above may be broken, which this one may not need
+      sqlOf(Seq(cells(i)), 0)
+    else
+      Option.when(!out.hasError && out.sql.nonEmpty)(out.sql)
 
   /**
     * The definitions of a Wvlet text that the cells below it can use (`val`, `model`, `def`,
