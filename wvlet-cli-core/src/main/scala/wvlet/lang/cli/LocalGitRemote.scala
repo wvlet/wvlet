@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.lstore.git.GitFastExport
 import wvlet.lang.engine.catalog.lstore.git.GitFastImport
 import wvlet.lang.engine.catalog.lstore.git.GitLogEntry
+import wvlet.lang.engine.catalog.lstore.git.GitMode
 import wvlet.lang.engine.catalog.lstore.git.GitPushResult
 import wvlet.lang.engine.catalog.lstore.git.GitRemote
 import wvlet.lang.engine.catalog.lstore.git.GitSha
