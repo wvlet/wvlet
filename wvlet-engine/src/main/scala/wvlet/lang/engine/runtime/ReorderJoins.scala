@@ -18,6 +18,7 @@ import wvlet.lang.engine.expr.AndExpr
 import wvlet.lang.engine.expr.CmpOp
 import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.Compare
+import wvlet.lang.engine.expr.RowFn
 import wvlet.lang.engine.expr.Selection
 import wvlet.lang.engine.plan.CardinalityEstimator
 import wvlet.lang.engine.plan.JoinEdge
@@ -286,7 +287,11 @@ object ReorderJoins extends Pass:
           conds.exists(c =>
             c.cond.refs.exists(leftIds.contains) && !c.cond.refs.forall(leftIds.contains)
           )
-      Option.when(filters.isEmpty || filtersMove)(MovableLeftJoin(i, l, conds, filters))
+      // A volatile ON condition draws once per pair of its own inputs
+      val drawsPerPair = l.residual.exists(r => RowFn.drawsPerRow(r.expr))
+      Option.when(!drawsPerPair && (filters.isEmpty || filtersMove))(
+        MovableLeftJoin(i, l, conds, filters)
+      )
     }
 
   end movableLeftJoin

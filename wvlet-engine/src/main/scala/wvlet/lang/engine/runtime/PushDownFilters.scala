@@ -507,7 +507,7 @@ object PushDownFilters extends Pass:
             case _ =>
               None
         val conds       = conjuncts(j.residual.get.expr)
-        val (eqs, rest) = conds.partition(e => isDeterministic(e) && sides(e).isDefined)
+        val (eqs, rest) = conds.partition(e => !RowFn.drawsPerRow(e) && sides(e).isDefined)
         if eqs.isEmpty then
           j
         else
@@ -530,7 +530,7 @@ object PushDownFilters extends Pass:
     * an inner join tree would move it
     */
   private def rejected(j: Join, conds: Seq[VExpr]): Boolean =
-    j.kind == JoinKind.Left && j.residual.forall(r => isDeterministic(r.expr)) && {
+    j.kind == JoinKind.Left && !j.residual.exists(r => RowFn.drawsPerRow(r.expr)) && {
       val right = j.right.output.map(_.id).toSet
       conds.exists(c => isDeterministic(c) && rejectsNull(c, right))
     }

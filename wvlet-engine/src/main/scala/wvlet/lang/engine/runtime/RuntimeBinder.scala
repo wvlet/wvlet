@@ -48,6 +48,7 @@ import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.Compare
 import wvlet.lang.engine.expr.DuckDBHash
 import wvlet.lang.engine.expr.OrExpr
+import wvlet.lang.engine.expr.RowFn
 import wvlet.lang.engine.expr.ExprId
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.expr.VectorDistance
@@ -1136,10 +1137,10 @@ class RuntimeBinder(planner: Planner):
           }
           .foldLeft(inputs(i))((p, s) => placedSemiJoin(p, s._1, s._2))
       )
-    val (movable, perRow) = conds
+    val (perRow, movable) = conds
       .indices
       .map(k => JoinCondition(bound(k), literalCounts(conds(k)._1, bound(k).expr)))
-      .partition(c => PushDownFilters.isDeterministic(c.cond.expr))
+      .partition(c => RowFn.drawsPerRow(c.cond.expr))
     val joins = RuntimePlan.InnerJoins(joined, movable)
     val node  =
       perRow.foldLeft[RuntimePlan](joins)((p, c) => RuntimePlan.Filter(p, c.cond, c.literalCounts))

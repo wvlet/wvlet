@@ -182,8 +182,6 @@ object ReduceSemiJoins extends Pass:
       ctx: OptimizerContext
   ): Option[RuntimePlan] =
     p match
-      case _ if extra.exists(c => !deterministic(c.cond)) =>
-        None
       case Join(left, right, JoinKind.Inner, lk, rk, residual, buildLeft)
           if lk.nonEmpty && residual.forall(deterministic) =>
         val cond = (residual.toSeq ++ extra.map(_.cond)).reduceOption(and)
