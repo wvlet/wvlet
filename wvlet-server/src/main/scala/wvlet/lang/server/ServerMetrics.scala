@@ -13,6 +13,7 @@
  */
 package wvlet.lang.server
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.v1.frontend.ClusterInfo
 import wvlet.lang.api.v1.frontend.ClusterWorker
 import wvlet.lang.api.v1.frontend.ClusterWorkerStatus
@@ -62,15 +63,23 @@ object ServerMetrics:
 
   /**
     * Answer liveness and readiness probes before authentication, as they can't sign in. The server
-    * listens only once it can take queries, so both hold whenever it answers. Readiness doesn't
-    * wait for cluster workers: they may join through a load balancer that asks for it
+    * listens only once it can take queries, so it is ready whenever it answers, unless its job
+    * store failed (`jobStoreFailure`). Readiness doesn't wait for cluster workers: they may join
+    * through a load balancer that asks for it
     */
-  def withHealth(handler: RxHttpHandler): RxHttpHandler =
+  def withHealth(handler: RxHttpHandler, jobStoreFailure: () => Option[String]): RxHttpHandler =
     request =>
       if request.method == HttpMethod.GET &&
         (request.path == HealthPath || request.path == ReadyPath)
       then
-        Rx.single(Response.ok.withTextContent("ok\n"))
+        val answer =
+          Option.when(request.path == ReadyPath)(jobStoreFailure()).flatten match
+            case Some(reason) =>
+              val code = StatusCode.RESOURCE_EXHAUSTED
+              Response(StatementHandler.httpStatusOf(code)).withTextContent(s"${code}: ${reason}\n")
+            case None =>
+              Response.ok.withTextContent("ok\n")
+        Rx.single(answer)
       else
         handler.handle(request)
 

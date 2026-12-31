@@ -319,13 +319,14 @@ class JobStore private (
     * Applies `writes` in one transaction, in order, and returns whether each one applied. A write
     * that the job's state or attempt rejects is skipped; the others still apply. While the store
     * refuses writes, such as on a full disk, this tries again until the store closes, since a lost
-    * change would leave a job in a state it isn't in
+    * change would leave a job in a state it isn't in. Once the store has failed, this fails with an
+    * internal error, after which a task's runner sends its report again
     */
   def write(writes: Seq[JobWrite]): Seq[Boolean] =
     var applied = Option.empty[Seq[Boolean]]
     while applied.isEmpty do
       try
-        applied = Some(tryWrite(writes))
+        applied = Some(commit(writes))
       catch
         case e: WvletLangException if e.statusCode == StatusCode.RESOURCE_EXHAUSTED && !closed =>
           debug(s"Trying again to write ${writes.size} job changes: ${e.getMessage}")
@@ -333,9 +334,29 @@ class JobStore private (
 
   /**
     * [[write]] for a new request, which fails with RESOURCE_EXHAUSTED while the store refuses
-    * writes
+    * writes, and once it has failed
     */
-  def tryWrite(writes: Seq[JobWrite]): Seq[Boolean] = withTransaction { tx =>
+  def tryWrite(writes: Seq[JobWrite]): Seq[Boolean] =
+    checkRecording()
+    try
+      commit(writes)
+    catch
+      case NonFatal(e) if store.hasFailed =>
+        throw failed(e)
+
+  /** Why the store records nothing more until the server restarts, if so */
+  def failure: Option[String] = Option.when(store.hasFailed)(FailedStore)
+
+  /** Fails with RESOURCE_EXHAUSTED once the store has failed: a job it lacks may still exist */
+  def checkRecording(): Unit =
+    if store.hasFailed then
+      throw failed(null)
+
+  private def failed(cause: Throwable): WvletLangException = StatusCode
+    .RESOURCE_EXHAUSTED
+    .newException(FailedStore, cause)
+
+  private def commit(writes: Seq[JobWrite]): Seq[Boolean] = withTransaction { tx =>
     writes.map(applyWrite(tx, _))
   }
 
@@ -883,6 +904,10 @@ end JobStore
 object JobStore extends LogSupport:
   /** The version of the store's layout and row encoding; another version moves the store aside */
   val FormatVersion: Int = 9
+
+  private val FailedStore =
+    "The server can't write to its job store any more, so it can't start tasks and flow runs, or " +
+      "record queries. Look for a full or failing disk under jobsDir, then restart the server"
 
   // The versions before have the same mirrored columns, and lack only optional fields and the keys
   // of what they didn't hold: flow runs (2), tasks (2 and 3), the labels of tasks (2 to 4),

@@ -24,12 +24,18 @@ import wvlet.lang.server.QueryIdGenerator
 import wvlet.lang.server.QueryManagerConfig
 import wvlet.lang.server.QueryService
 import wvlet.lang.server.ScriptRunnerSessions
+import wvlet.lang.server.ServerMetrics
+import wvlet.lang.oltp.CommitLog
 import wvlet.lang.oltp.LsmStore
 import wvlet.lang.oltp.OltpConfig
 import wvlet.lang.oltp.OltpStore
 import wvlet.lang.oltp.SegmentCommitLog
+import wvlet.lang.oltp.TxnRecord
+import wvlet.uni.http.Request
+import wvlet.uni.http.Response
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
+import wvlet.uni.rx.Rx
 import wvlet.uni.test.UniTest
 
 import java.time.Instant
@@ -154,6 +160,64 @@ class JobRecorderTest extends UniTest:
       store.get(id).map(_.state) shouldBe Some(JobState.FINISHED)
     finally
       queries.close()
+  }
+
+  test("should run queries, but refuse new jobs, after an append to the log failed") {
+    @volatile
+    var isFull = false
+    class FullLog(log: CommitLog) extends CommitLog:
+      override def append(records: IndexedSeq[TxnRecord]): Unit =
+        if isFull then
+          throw java.io.IOException("No space left on device")
+        log.append(records)
+      override def readFrom(version: Long): Iterator[TxnRecord] = log.readFrom(version)
+      override def lastVersion: Long                            = log.lastVersion
+      override def truncateBefore(version: Long): Unit          = log.truncateBefore(version)
+      override def close(): Unit                                = log.close()
+
+    val failing = JobStore.openLocal(
+      JobStoreConfig(FileSystem.createTempDirectory("failed", Some(base)).toString),
+      d => OltpStore(OltpConfig(), FullLog(SegmentCommitLog(d / "log")), LsmStore.open(d / "runs"))
+    )
+    val r       = JobRecorder(failing)
+    val queries = QueryService(sessions, QueryManagerConfig(), r, QueryIdGenerator())
+    val health  = ServerMetrics.withHealth(_ => Rx.single(Response.notFound), () => failing.failure)
+    def answer(path: String): Response             = health.handle(Request.get(path)).toRx.await
+    def codeOf(body: => Any): (StatusCode, String) =
+      val e = intercept[WvletLangException](body)
+      e.statusCode -> e.getMessage
+    def create(id: String) = Seq(JobWrite.Create(JobRecorderTest.job(id)))
+    try
+      failing.tryWrite(create("before")) shouldBe Seq(true)
+      answer("/ready").status.code shouldBe 200
+      isFull = true
+      // The first request to fail, and the ones after it, also when the disk has space again
+      for id <- Seq("during", "after") do
+        val (code, message) = codeOf(failing.tryWrite(create(id)))
+        code shouldBe StatusCode.RESOURCE_EXHAUSTED
+        message shouldContain "job store"
+        message shouldContain "restart the server"
+        isFull = false
+      // A task's runner drops what a refused request reported, and sends it again otherwise
+      codeOf(failing.write(create("reported")))._1 shouldBe StatusCode.INTERNAL_ERROR
+      codeOf(failing.checkRecording())._1 shouldBe StatusCode.RESOURCE_EXHAUSTED
+      failing.get("before").isDefined shouldBe true
+
+      val ready = answer("/ready")
+      ready.status.code shouldBe 429
+      ready.contentAsString.getOrElse("") shouldContain "RESOURCE_EXHAUSTED"
+      answer("/health").status.code shouldBe 200
+
+      val id = queries.enqueue(QueryRequest(query = "select 1 as x"), Principal("alice")).queryId
+      val deadline = System.currentTimeMillis() + 30000
+      def status   = queries.fetchNext(QueryInfoRequest(id, "1")).status
+      while !status.isFinished && System.currentTimeMillis() < deadline do
+        Thread.sleep(20)
+      status shouldBe QueryStatus.FINISHED
+    finally
+      queries.close()
+      failing.close()
+    end try
   }
 
   test("should record a query as a job from QUEUED to FINISHED") {
