@@ -91,6 +91,24 @@ class SourceTableStagingTest extends UniTest:
       )
   }
 
+  test("should copy integers of 128 bits, and lists of dates in any format") {
+    val row =
+      """{"h": 99999999999999999999, "us": ["01-02-2024"], "iso": ["2024-01-02"], "z": ["2024-01-02T03:04:05Z"]}"""
+    val lists = Seq("us", "iso", "z").map(_ -> "array(string)")
+    queryCopied(Iterator(row), (("h" -> "long") +: lists)*)(
+      "select h, us[1], typeof(us), typeof(iso), typeof(z) from t"
+    ) shouldBe
+      List(
+        List(
+          "99999999999999999999",
+          "01-02-2024",
+          "VARCHAR[]",
+          "DATE[]",
+          "TIMESTAMP WITH TIME ZONE[]"
+        )
+      )
+  }
+
   test("should copy no rows with the declared types") {
     queryCopied(Iterator.empty, "price" -> "decimal(10,2)", "tags" -> "array(string)")("describe t")
       .map(_.take(2)) shouldBe List(List("price", "DECIMAL(10,2)"), List("tags", "VARCHAR"))
