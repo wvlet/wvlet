@@ -1964,9 +1964,12 @@ class LogWarehouse(
       if twice.nonEmpty then
         throw invalid(s"it settled ${twice.mkString(", ")} more than once")
       var out: StagedMerges.Outcome = StagedMerges.openOf(c, id)
-      planned.foreach { (x, using) =>
-        out = settle(c, x.workspace, x.path, using, Some(id))
-      }
+      // The merge commits once only folder conflicts are open, so those are settled first
+      planned
+        .sortBy((x, _) => x.reason != ConflictReason.Folder)
+        .foreach { (x, using) =>
+          out = settle(c, x.workspace, x.path, using, Some(id))
+        }
       out
     }
 

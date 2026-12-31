@@ -245,6 +245,29 @@ class LogWorkspaceStatementsTest extends UniTest:
     }
   }
 
+  test("should take a resolver's answers for a file and a folder of the same name in any order") {
+    withDocs { (e, src) =>
+      def put(text: String, path: String): Unit =
+        FileSystem.writeString(IOPath.parse(s"${src}/a.md"), text)
+        e.query(s"put '${src}/a.md' to docs/'${path}'")
+      put("base", "d")
+      e.query("create branch dev")
+      put("main", "d")
+      e.query("use branch dev")
+      e.query("remove docs/'d'")
+      put("dev", "d/e.md")
+      e.query("use branch main")
+      val f = s"${src}/folder.sh"
+      FileSystem.writeString(
+        IOPath.parse(f),
+        "cat > /dev/null\necho '{\"workspace\":\"docs\",\"path\":\"d\",\"using\":\"theirs\"}'\n" +
+          "echo '{\"workspace\":\"docs\",\"path\":\"d/e.md\",\"using\":\"ours\"}'\n"
+      )
+      e.query(s"merge branch dev with resolver: 'sh ${f}'")
+      e.query("from docs\nselect path").rows.flatten shouldBe Nil
+    }
+  }
+
   test("should refuse a merge resolver where user code is disabled") {
     withConflict { (e, _) =>
       wvlet
