@@ -209,6 +209,28 @@ class EngineSharedScansTest extends UniTest:
     sortedBy("2") shouldBe sortedBy("c_name")
   }
 
+  test("keep a condition that can fail behind the conditions before it") {
+    // Fails for customers from 100 on, which both filters exclude first, each in its own way
+    val number = "cast(case when c_custkey < 100 then '1' else c_name end as int) > 0"
+    val r      = conformance.compareSql(s"""select c_custkey from customer
+         |where c_custkey < 100 and ${number} and c_acctbal > (
+         |  select avg(c_acctbal) from customer where c_custkey < 50 and ${number}
+         |)""".stripMargin)
+    if !r.matched then
+      fail(r.message)
+  }
+
+  test("read a CTE with the name of a table in a nested subquery") {
+    val r = conformance.compareSql("""with nation as (select 3 as n_nationkey)
+        |select c_custkey from customer
+        |where c_mktsegment = 'BUILDING' and c_acctbal > (
+        |  select avg(c_acctbal) from customer
+        |  where c_mktsegment = 'BUILDING' and c_nationkey > (select max(n_nationkey) from nation)
+        |)""".stripMargin)
+    if !r.matched then
+      fail(r.message)
+  }
+
   test("keep reading the table when dedup compares every column") {
     val query =
       """from customer

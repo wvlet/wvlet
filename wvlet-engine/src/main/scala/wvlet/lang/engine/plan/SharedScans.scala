@@ -16,6 +16,7 @@ package wvlet.lang.engine.plan
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.MemoryContext
+import wvlet.lang.engine.expr.Selection
 import wvlet.lang.engine.expr.ValueId
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.runtime.PushDownFilters
@@ -24,6 +25,7 @@ import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 import wvlet.uni.log.LogSupport
 
+import scala.annotation.tailrec
 import scala.collection.mutable
 import scala.util.control.NonFatal
 
@@ -175,8 +177,9 @@ private[engine] object SharedScans extends LogSupport:
       def planTime(s: Site): Boolean = s
         .subs
         .exists { q =>
+          // The CTEs of the query aren't in scope yet, so a name of one could mean a table here
           if !uncorrelated.containsKey(q) then
-            uncorrelated.put(q, planner.isUncorrelated(q))
+            uncorrelated.put(q, !planner.readsCTE(q, cteNames) && planner.isUncorrelated(q))
           uncorrelated.get(q)
         }
       val reads = sites.groupMapReduce(_.source.key)(_ => 1)(_ + _)
@@ -337,7 +340,10 @@ private[engine] object SharedScans extends LogSupport:
             .foreach { j =>
               val o = sites(j)
               if j != i && !used.contains(j) && o.source.key == s.source.key && !totaled(s, o) then
-                val c = common.filter(v => o.canon.flatten.exists(same(_, v)))
+                val c = withGuards(
+                  common.filter(v => o.canon.flatten.exists(same(_, v))),
+                  o :: members.map(sites).toList
+                )
                 if c.nonEmpty then
                   common = c
                   members += j
@@ -358,6 +364,23 @@ private[engine] object SharedScans extends LogSupport:
     result.result()
 
   end sharedGroups
+
+  /**
+    * The conjuncts of `common` that can't fail in the shared scan on a row that every member's
+    * filter drops before: those that never fail, and those that a member evaluates after conjuncts
+    * of `common` only
+    */
+  @tailrec
+  private def withGuards(common: List[VExpr], members: List[Site]): List[VExpr] =
+    def isCommon(e: VExpr) = common.exists(same(_, e))
+    val kept               = common.filter(v =>
+      Selection.isSafe(v) ||
+        members.exists(_.canon.takeWhile(!_.exists(same(_, v))).forall(_.exists(isCommon)))
+    )
+    if kept.size == common.size then
+      kept
+    else
+      withGuards(kept, members)
 
   /**
     * The CTE of the shared scan: the table under `first`'s alias, filtered by `first`'s conjuncts
