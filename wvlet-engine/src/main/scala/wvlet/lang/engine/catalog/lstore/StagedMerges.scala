@@ -241,7 +241,8 @@ object StagedMerges extends LogSupport:
   /**
     * Pick `p` on branch `c`: one commit, or with conflicts, a staged pick, which `resolve` and
     * `abort` settle as a merge. The same pick staged already runs again. `id` is its transaction
-    * id, a new one by default
+    * id, a new one by default. When a pick of that id ended before, its resolutions still count if
+    * they leave nothing to commit; otherwise its conflicts are staged anew
     */
   def pick(
       c: LogCatalog,
@@ -269,8 +270,31 @@ object StagedMerges extends LogSupport:
           case Result.Merged(seq, n) =>
             Outcome.Merged(seq, n)
           case Result.Conflicts(plan) =>
-            c.database.put(path(c.branchId, txId, 1), encode(pickRunOf(p, plan, text, author)))
-            Outcome.Conflicts(txId, plan.conflicts, changed = true)
+            id.flatMap(readable(c.database, c.branchId, _)) match
+              case Some(s) if s.isLive(System.currentTimeMillis()) =>
+                // Another writer staged it meanwhile
+                finish(c, s, text, author)
+              case Some(s) if s.ended.isDefined && !changes(p, plan.target, s.resolutions) =>
+                Outcome.UpToDate
+              case _ =>
+                // Record 1 first, as a merge without it doesn't exist
+                if id.isDefined then
+                  recordsOf(c, txId).foreach(c.database.delete(_))
+                c.database.put(path(c.branchId, txId, 1), encode(pickRunOf(p, plan, text, author)))
+                Outcome.Conflicts(txId, plan.conflicts, changed = true)
+    end match
+
+  end pick
+
+  // The records of merge `id`, whether this build can read them or not, in order
+  private def recordsOf(c: LogCatalog, id: String): Seq[String] =
+    c.database.list(s"${folderOf(c.branchId)}${id}/", limit = Int.MaxValue).sorted
+
+  /**
+    * Whether a merge whose id starts with `prefix` was staged into branch `c`, also one that ended
+    */
+  def wasStaged(c: LogCatalog, prefix: String): Boolean =
+    c.database.list(s"${folderOf(c.branchId)}${prefix}", limit = 1).nonEmpty
 
   private def pickRunOf(p: Pick, plan: Plan, message: String, author: String): Record.Run = Record
     .Run(

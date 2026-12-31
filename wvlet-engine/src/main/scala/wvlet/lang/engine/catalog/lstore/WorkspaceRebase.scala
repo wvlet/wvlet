@@ -125,7 +125,7 @@ object WorkspaceRebase extends LogSupport:
       val t     = c.onBranch(name)
       val prior =
         versions.exists(v => t.latest.commit(txIdOf(source, v)).isDefined) ||
-          StagedMerges.of(t).exists(_.id.startsWith(s"rebase-${source.branchId}-")) ||
+          StagedMerges.wasStaged(t, s"rebase-${source.branchId}-") ||
           // A run that stopped before its first commit left a fork of `onto` with nothing on it
           t.branchInfo.exists(i => i.parentId == onto.branchId && t.head == i.forkSeq)
       if !prior then
