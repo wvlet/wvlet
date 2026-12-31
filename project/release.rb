@@ -1,9 +1,33 @@
 #!/usr/bin/env ruby
 
-current_branch = `git rev-parse --abbrev-ref HEAD`.strip
-abort("release.rb must run on main branch. The current branch is #{current_branch}") unless ["main"].include?(current_branch)
+# Pushes the tag of a release. The tag alone starts every release workflow, and a published version
+# can't be replaced, so stop at the first thing that isn't as expected.
 
-last_tag = `git describe --tags --abbrev=0`.chomp
+def run(*cmd)
+  puts cmd.join(" ")
+  system(*cmd, exception: true)
+end
+
+def ask(question)
+  print question
+  STDIN.gets.to_s.strip
+end
+
+current_branch = `git rev-parse --abbrev-ref HEAD`.strip
+abort("release.rb must run on main branch. The current branch is #{current_branch}") unless current_branch == "main"
+
+run("git", "fetch", "origin", "main", "refs/tags/v*:refs/tags/v*")
+abort("This branch has commits that origin/main lacks") unless system("git", "merge-base", "--is-ancestor", "HEAD", "origin/main")
+
+puts "commit to release: #{`git log -1 --format='%h %s (%cr)'`}"
+behind = `git rev-list --count HEAD..origin/main`.to_i
+if behind > 0
+  # Releasing an older commit is right when native.yml has checked that one
+  answer = ask("origin/main has #{behind} newer commits. Release this older commit (yes/no, default: no)? ")
+  abort("Stopped. To release the newest commit, run git pull --ff-only first") unless answer == "yes"
+end
+
+last_tag = `git describe --tags --match 'v*' --abbrev=0`.chomp
 last_version = last_tag.sub("v", "")
 puts "last version: #{last_version}"
 
@@ -17,15 +41,9 @@ else
   patch = 0
 end
 default_version = "#{now.year}.#{month}.#{patch}"
-print "next version (default: #{default_version})? "
-next_version = STDIN.gets.chomp
-
+next_version = ask("next version (default: #{default_version})? ")
 next_version = default_version if next_version.empty?
 
-def run(cmd)
-  puts cmd
-  system cmd
-end
-
-run "git tag -a -m \"wvlet #{next_version}\" v#{next_version}"
-run "git push --follow-tags"
+tag = "v#{next_version}"
+run("git", "tag", "-a", "-m", "wvlet #{next_version}", tag)
+run("git", "push", "origin", "refs/tags/#{tag}")
