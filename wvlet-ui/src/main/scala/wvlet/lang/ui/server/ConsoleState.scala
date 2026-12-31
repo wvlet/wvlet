@@ -186,6 +186,14 @@ class ConsoleState(val conn: ServerConnection):
     )
     reloadList()
 
+  /** Show every query in `s`, whatever the filters were */
+  def showAll(s: QueryStatus): Unit =
+    session  := None
+    profile  := None
+    text     := ""
+    statuses := Set(s)
+    reloadList()
+
   def filterSession(s: Option[String]): Unit =
     session := s
     reloadList()

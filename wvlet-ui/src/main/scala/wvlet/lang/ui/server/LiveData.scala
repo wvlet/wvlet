@@ -33,6 +33,8 @@ import java.time.Instant
   * it once a second while the page is open; flows change slower and reload less often
   */
 class LiveData(val conn: ServerConnection):
+  import LiveData.Notice
+
   val cluster: RxVar[Option[ClusterInfo]] = Rx.variable(None)
 
   /** Whether this server has a cluster of workers */
@@ -44,9 +46,16 @@ class LiveData(val conn: ServerConnection):
   val queries: RxVar[Seq[QuerySummary]]   = Rx.variable(Nil)
   val loaded: RxVar[Boolean]              = Rx.variable(false)
 
-  /** The outcome of the last flow action, e.g. "Run … already succeeded; nothing to resume" */
-  val notice: RxVar[Option[String]]     = Rx.variable(None)
-  val error: RxVar[Option[String]]      = Rx.variable(None)
+  /** The outcome of the last action, e.g. "Run … already succeeded; nothing to resume" */
+  val notice: RxVar[Option[Notice]] = Rx.variable(None)
+
+  /** Why the server's health can't be read */
+  val error: RxVar[Option[String]] = Rx.variable(None)
+
+  /** Why the last read of the queries or of the flow runs failed */
+  val queriesError: RxVar[Option[String]] = Rx.variable(None)
+  val runsError: RxVar[Option[String]]    = Rx.variable(None)
+
   val graph: RxVar[Option[FlowGraph]]   = Rx.variable(None)
   val runs: RxVar[List[FlowRunSummary]] = Rx.variable(Nil)
   val now: RxVar[Instant]               = Rx.variable(Instant.now())
@@ -115,12 +124,13 @@ class LiveData(val conn: ServerConnection):
         .FrontendApi
         .listQueries(QueryListRequest(limit = LiveData.QueryLimit))
         .map { l =>
-          queries := l.queries
-          loaded  := true
+          queriesError := None
+          queries      := l.queries
+          loaded       := true
           recompute()
         }
         .recover { case e: Throwable =>
-          error := Some(conn.errorMessage(e))
+          queriesError := Some(conn.errorMessage(e))
         }
         .run()
       if ticks % LiveData.RunEveryTicks == 0 then
@@ -173,11 +183,12 @@ class LiveData(val conn: ServerConnection):
     .FlowApi
     .listRuns(FlowRunListRequest(limit = LiveData.RunLimit, stageRunsPerFlow = LiveData.StageRuns))
     .map { rs =>
-      runs := rs
+      runsError := None
+      runs      := rs
       recompute()
     }
     .recover { case e: Throwable =>
-      error := Some(conn.errorMessage(e))
+      runsError := Some(conn.errorMessage(e))
     }
     .run()
 
@@ -191,7 +202,7 @@ class LiveData(val conn: ServerConnection):
     .cancelQuery(QueryCancelRequest(id))
     .map(_ => refresh())
     .recover { case e: Throwable =>
-      error := Some(conn.errorMessage(e))
+      notice := Some(Notice(conn.errorMessage(e), isFailure = true))
     }
     .run()
 
@@ -201,11 +212,11 @@ class LiveData(val conn: ServerConnection):
     .FlowApi
     .cancelRun(FlowRunRequest(runId))
     .map { r =>
-      notice := Some(r.message)
+      notice := Some(Notice(r.message))
       reloadRuns()
     }
     .recover { case e: Throwable =>
-      error := Some(conn.errorMessage(e))
+      notice := Some(Notice(conn.errorMessage(e), isFailure = true))
     }
     .run()
 
@@ -215,17 +226,25 @@ class LiveData(val conn: ServerConnection):
     .FlowApi
     .resumeRun(FlowRunRequest(runId))
     .map { r =>
-      notice := Some(r.message)
+      notice := Some(Notice(r.message))
       reloadRuns()
     }
     .recover { case e: Throwable =>
-      error := Some(conn.errorMessage(e))
+      notice := Some(Notice(conn.errorMessage(e), isFailure = true))
     }
     .run()
 
 end LiveData
 
 object LiveData:
+  /** The outcome of an action, shown for some seconds */
+  case class Notice(text: String, isFailure: Boolean = false):
+    def showMillis: Double =
+      if isFailure then
+        10000
+      else
+        3000
+
   /** Health samples kept for sparklines: two minutes at one per second */
   val HistorySize: Int = 120
 

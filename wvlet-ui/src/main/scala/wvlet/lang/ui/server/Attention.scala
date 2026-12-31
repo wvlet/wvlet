@@ -103,7 +103,7 @@ object Attention:
                 val ms      = Workload.runMillis(r, nowMs).toDouble
                 val running = state == "running"
                 h.baseline
-                  .filter(_.deviation(ms) == Deviation.Anomalous)
+                  .filter(_.isFarOver(ms))
                   .foreach { b =>
                     val verb =
                       if running then
@@ -144,7 +144,7 @@ object Attention:
         .foreach { q =>
           val ms = Workload.elapsedMillis(q, now).toDouble
           g.baseline
-            .filter(_.deviation(ms) == Deviation.Anomalous)
+            .filter(_.isFarOver(ms))
             .foreach { b =>
               cards +=
                 Attention(

@@ -82,6 +82,16 @@ class WorkloadTest extends UniTest:
       Signature.of("from t where day = '2026-11-28'")
   }
 
+  test("should not take a quote in a comment or a cut string for the start of a string") {
+    Signature.of("-- don't count tests\nfrom t where name = 'a'") shouldBe "from t where name = ?"
+    Signature.of("from t where name = 'a long te") shouldBe "from t where name = ?"
+    Signature.of("from t where x = \"don't\" and y = 'a'") shouldBe
+      "from t where x = \"don't\" and y = ?"
+    Signature.of("from t where x = \"\"\"a \"-- b\"\"\" and y = 1") shouldBe
+      "from t where x = \"\"\"a \"-- b\"\"\" and y = ?"
+    Signature.of("from `it's` where cost$ = 1") shouldBe "from `it's` where cost$ = ?"
+  }
+
   test("should group queries by client and signature") {
     val qs = Seq(
       q("1", "from t where id = 1", Some(10)),
@@ -331,10 +341,32 @@ class WorkloadTest extends UniTest:
       startedAtMillis = start,
       finishedAtMillis = Some(start + ms)
     )
-    val runs  = Seq(run("4", 400, 500), run("3", 300, 100), run("2", 200, 110), run("1", 100, 90))
+    val runs  = Seq(run("4", 400, 5000), run("3", 300, 100), run("2", 200, 110), run("1", 100, 90))
     val cards = Attention.of(Nil, None, Workload.flowHistories(runs, now.toEpochMilli), now)
     cards.map(_.id) shouldBe Seq("flow-slow-4")
     cards.head.title shouldBe "Flow daily took far longer than usual"
+  }
+
+  test("should stay quiet about a delay that nobody notices") {
+    val history = (1 to 6).map(i => q(s"h${i}", "from t where id = 1", Some(20L)))
+    val slower  = q(
+      "slower",
+      "from t where id = 9",
+      None,
+      status = QueryStatus.RUNNING,
+      agoMillis = 24
+    )
+    Attention.of(history :+ slower, None, Map.empty, now) shouldBe Nil
+  }
+
+  test("should show all queries of a status each time a card asks for them") {
+    val state = ConsoleState(ServerConnection())
+    state.session  := Some("a")
+    state.statuses := Set(QueryStatus.QUEUED)
+    state.showAll(QueryStatus.QUEUED)
+    state.showAll(QueryStatus.QUEUED)
+    state.statuses.get shouldBe Set(QueryStatus.QUEUED)
+    state.session.get shouldBe None
   }
 
   test("should stay quiet when everything runs as usual") {

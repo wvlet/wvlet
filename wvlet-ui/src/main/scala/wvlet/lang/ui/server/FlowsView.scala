@@ -83,9 +83,7 @@ class FlowsView(live: LiveData) extends RxElement:
 
     def needsAttention(nowMs: Long): Boolean = latest.exists { r =>
       r.state == "failed" ||
-      history
-        .flatMap(_.baseline)
-        .exists(b => b.deviation(Workload.runMillis(r, nowMs).toDouble) == Deviation.Anomalous)
+      history.flatMap(_.baseline).exists(b => b.isFarOver(Workload.runMillis(r, nowMs).toDouble))
     }
 
   private def lanes: Seq[Lane] =

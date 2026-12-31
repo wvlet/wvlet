@@ -47,7 +47,7 @@ class UiActions(live: LiveData, console: ConsoleState, notebook: Notebook):
         live.client := Some(c)
         Page.go(Page.Agents(Some(c)))
       case AttentionAction.OpenQueries(status) =>
-        console.onlyStatus(status)
+        console.showAll(status)
         Page.go(Page.Console(None))
 
 end UiActions
@@ -151,10 +151,7 @@ class PulseView(live: LiveData, actions: UiActions) extends RxElement:
         h.latest
           .exists(r =>
             r.state == "success" &&
-              h.baseline
-                .forall(b =>
-                  b.deviation(Workload.runMillis(r, nowMs).toDouble) != Deviation.Anomalous
-                )
+              h.baseline.forall(b => !b.isFarOver(Workload.runMillis(r, nowMs).toDouble))
           )
       }
       val runStarts = Workload.perMinute(
