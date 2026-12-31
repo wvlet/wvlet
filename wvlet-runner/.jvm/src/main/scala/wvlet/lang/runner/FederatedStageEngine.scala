@@ -54,7 +54,7 @@ private[runner] trait FederatedStageEngine extends FlowStageEngine:
     * `stagingTable`, read from the connector when the stage scans it. Only the wvlet engine reads
     * parts; SQL engines copy whole tables with [[stageForeignTable]]. `parquet` reads DuckDB parts
     * through a temporary Parquet file, `sendsKeys` lets the part's query hold join keys, and
-    * `aliases` are the columns that `sql` names itself
+    * `storedNames` are the names of columns that `source` stores otherwise than `fields` has them
     */
   def stageRemotePart(
       source: DBConnector,
@@ -64,7 +64,7 @@ private[runner] trait FederatedStageEngine extends FlowStageEngine:
       estimate: () => RemoteEstimate,
       parquet: Boolean,
       sendsKeys: Boolean,
-      aliases: Set[String]
+      storedNames: Map[String, String]
   ): Unit =
     throw StatusCode.NOT_IMPLEMENTED.newException(s"Stages on ${dbType} can't read remote parts")
 
@@ -194,7 +194,7 @@ private[runner] class FederatedWvletStageEngine(session: WvletEngineSession)
       estimate: () => RemoteEstimate,
       parquet: Boolean,
       sendsKeys: Boolean,
-      aliases: Set[String]
+      storedNames: Map[String, String]
   ): Unit = session.registerTemporary(
     RemoteFragmentSource.ofSQL(
       source,
@@ -205,7 +205,7 @@ private[runner] class FederatedWvletStageEngine(session: WvletEngineSession)
       estimate,
       parquet,
       sendsKeys,
-      aliases
+      storedNames
     )
   )
 

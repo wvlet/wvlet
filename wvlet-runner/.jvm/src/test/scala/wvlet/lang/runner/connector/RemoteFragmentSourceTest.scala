@@ -41,6 +41,13 @@ import wvlet.lang.model.plan.ExecuteTasks
 import wvlet.lang.model.plan.ExecutionPlan
 import wvlet.lang.model.plan.Relation
 import wvlet.lang.model.plan.TableScan
+import wvlet.lang.model.plan.Limit
+import wvlet.lang.model.plan.Project
+import wvlet.lang.model.expr.BackQuotedIdentifier
+import wvlet.lang.model.expr.LongLiteral
+import wvlet.lang.model.expr.SingleColumn
+import wvlet.lang.model.expr.UnquotedIdentifier
+import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.runner.federation.FederationPart
 import wvlet.uni.test.UniTest
 
@@ -173,7 +180,7 @@ class RemoteFragmentSourceTest extends UniTest:
         budget = None,
         estimate = () => RemoteEstimate.unknown,
         sendsKeys = true,
-        aliases = part.aliases
+        storedNames = part.storedNames(dialect)
       ):
     val name                                      = "recorded"
     val site                                      = part.site
@@ -192,23 +199,42 @@ class RemoteFragmentSourceTest extends UniTest:
       Span.NoSpan,
       connectorName = Some("sf")
     )
-    val part = FederationPart(
-      "sf",
+    val a        = UnquotedIdentifier("A", Span.NoSpan)
+    val selected = Project(
       orders,
-      // Named by the table, by the part, and by the part in quotes
-      List("A", "lower", "b1", "_wv_agg1_0", "unit price", "order").map(column)
+      List(
+        a,
+        UnquotedIdentifier("b1", Span.NoSpan),
+        UnquotedIdentifier("lower", Span.NoSpan),
+        BackQuotedIdentifier("Date", DataType.LongType, Span.NoSpan),
+        BackQuotedIdentifier("a.b", DataType.LongType, Span.NoSpan),
+        UnquotedIdentifier("order", Span.NoSpan)
+      ).map(SingleColumn(_, a, Span.NoSpan)),
+      Span.NoSpan
     )
-    def queryOn(dialect: DBType): String =
-      val source = RecordedPart("...", dialect, part)
-      source.scan(ScanSpec(keyFilters = Seq(KeyFilter("b1", 1, 9, None)))).hasNext shouldBe false
-      source.queries.result().head
-    queryOn(DBType.Snowflake) shouldBe
-      """select "A", "lower", "B1", "_WV_AGG1_0", "unit price", "order" """ +
-      """from (...) as wv_fragment where "B1" between 1 and 9"""
+    def queryOf(body: Relation, dialect: DBType, key: String): String =
+      val part   = FederationPart("sf", body, body.relationType.fields)
+      val source = RecordedPart(
+        GenSQL.generateFragmentSQL(body, dialect)(using Context.NoContext),
+        dialect,
+        part
+      )
+      source.scan(ScanSpec(keyFilters = Seq(KeyFilter(key, 1, 9, None)))).hasNext shouldBe false
+      source.queries.result().head.replaceAll("\\s+", " ")
+
+    val sql = queryOf(
+      Limit(selected, LongLiteral(5, "5", Span.NoSpan), Span.NoSpan),
+      DBType.Snowflake,
+      "b1"
+    )
+    sql shouldContain """A as b1, A as lower, A as "Date", A as "a.b", A as "order" from"""
+    sql shouldContain """select "A", "B1", "LOWER", "Date", "a.b", "order" from ("""
+    sql shouldContain """where "B1" between 1 and 9"""
+    // The columns of a table keep the names of the catalog
+    queryOf(orders, DBType.Snowflake, "lower") shouldContain """select "A", "lower" from ("""
     // Names match in any case there
-    queryOn(DBType.DuckDB) shouldBe
-      """select "A", "lower", "b1", "_wv_agg1_0", "unit price", "order" """ +
-      """from (...) as wv_fragment where "b1" between 1 and 9"""
+    queryOf(selected, DBType.DuckDB, "b1") shouldContain
+      """select "A", "b1", "lower", "Date", "a.b", "order" from ("""
   }
 
   test("should end a query whose limit stops the scan early") {

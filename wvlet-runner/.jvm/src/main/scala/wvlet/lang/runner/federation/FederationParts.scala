@@ -32,22 +32,24 @@ import wvlet.lang.model.expr.UnquotedIdentifier
 import wvlet.lang.model.expr.UnresolvedGroupingKey
 import wvlet.lang.model.expr.Wildcard
 import wvlet.lang.model.plan.Agg
+import wvlet.lang.model.plan.AggSelect
 import wvlet.lang.model.plan.AliasedRelation
 import wvlet.lang.model.plan.BracedRelation
 import wvlet.lang.model.plan.Filter
+import wvlet.lang.model.plan.FilteringRelation
 import wvlet.lang.model.plan.GroupBy
 import wvlet.lang.model.plan.Join
 import wvlet.lang.model.plan.Limit
 import wvlet.lang.model.plan.ModelScan
 import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.Project
-import wvlet.lang.model.plan.RawSQL
 import wvlet.lang.model.plan.Relation
 import wvlet.lang.model.plan.Sort
 import wvlet.lang.model.plan.TableScan
 import wvlet.lang.model.plan.Values
 
 import java.util.IdentityHashMap
+import java.util.Locale
 import scala.jdk.CollectionConverters.*
 
 /**
@@ -55,13 +57,35 @@ import scala.jdk.CollectionConverters.*
   * the columns it returns
   */
 case class FederationPart(site: String, body: Relation, fields: Seq[NamedType]):
-  /** The columns that the part's SQL names itself, unlike those of the tables it reads */
-  def aliases: Set[String] =
-    val ofTables = Set.newBuilder[String]
-    body.traverse { case t: (TableScan | RawSQL) =>
-      ofTables ++= t.relationType.fields.map(_.name.name)
-    }
-    fields.map(_.name.name).toSet -- ofTables.result()
+  /**
+    * The names that `dbType` stores for output columns whose names it changes. The part's SQL
+    * writes most of its own names without quotes, while columns it passes on keep the catalog's
+    * names
+    */
+  def storedNames(dbType: DBType): Map[String, String] =
+    def items(r: Relation): List[Attribute] =
+      r match
+        case s: AggSelect =>
+          s.selectItems
+        case f: FilteringRelation =>
+          items(f.child)
+        case _ =>
+          Nil
+    if !dbType.storesNamesInUpperCase then
+      Map.empty
+    else
+      items(body)
+        .collect { case s: SingleColumn =>
+          if s.nameExpr.isEmpty then
+            s.expr
+          else
+            s.nameExpr
+        }
+        .collect {
+          case n: NameExpr if !n.toSQLAttributeName(dbType.identifierQuote).endsWith("\"") =>
+            n.leafName -> n.leafName.toUpperCase(Locale.ROOT)
+        }
+        .toMap
 
 /**
   * Splits a federated statement into remote parts and the plan the wvlet engine runs over them:

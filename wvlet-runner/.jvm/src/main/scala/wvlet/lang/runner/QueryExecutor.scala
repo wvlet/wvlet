@@ -2592,7 +2592,7 @@ class QueryExecutor(
             estimate,
             parquet = federationOptions.isEnabled(FederationOption.ParquetTransport),
             sendsKeys = sendsKeys.getOrElseUpdate(p.site, mayShip(p.site, plan)),
-            aliases = fp.aliases
+            storedNames = fp.storedNames(db.dbType)
           )
           session.registerTemporary(source)
           registered += name
