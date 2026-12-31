@@ -3198,8 +3198,9 @@ class EngineCatalog private (
   private var overlaid = Map.empty[String, TableSource]
 
   private def copyOfTables(): EngineCatalog =
-    val c = EngineCatalog()
+    val c = new EngineCatalog(mutable.LinkedHashMap.empty, functions)
     lock.synchronized(c.tables ++= tables)
+    c.scripts = () => scriptFunctions
     c.owner = owner
     c.nameKey = nameKey
     c.fallback = fallback
@@ -3317,7 +3318,10 @@ class EngineCatalog private (
     * The script functions (`= native '<path>'`) of this session, whose processes the host stops
     * with `scriptFunctions.close()` when a statement ends
     */
-  lazy val scriptFunctions: ScriptFunctions = ScriptFunctions.newScriptFunctions()
+  lazy val scriptFunctions: ScriptFunctions = scripts()
+
+  // An overlay for a part of a statement takes those of the catalog it copies, which the host stops
+  private var scripts: () => ScriptFunctions = () => ScriptFunctions.newScriptFunctions()
 
 end EngineCatalog
 

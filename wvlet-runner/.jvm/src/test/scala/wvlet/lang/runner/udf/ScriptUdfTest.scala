@@ -188,6 +188,38 @@ class ScriptUdfTest extends UniTest:
     plan.incrementalBuild(fullRefresh = false).definitions.keySet shouldBe Set("without")
   }
 
+  test("should stop the processes of a script that a delete ran over each file of a table") {
+    val pids   = dir.resolve("pids")
+    val record =
+      s"open('${pids}', 'a').write(str(os.getpid()) + '\\n')\n" + perLine("row['x'] == 2")
+    script("is_two.py", record)
+    val lake   = dir.resolve(s"lake-${System.nanoTime()}").toString
+    val runner = runnerFor(
+      Profile(
+        "lake",
+        Seq(ConnectorConfig(name = "wvlet", `type` = "wvlet", properties = Map("lstore" -> lake)))
+      )
+    )
+    try
+      run("def is_two(x: long): boolean = native 'udf/is_two.py'", runner)
+      run("from [[1]] as t(id) save to t", runner)
+      Seq(2, 3).foreach(i => run(s"from [[${i}]] as t(id) append to t", runner))
+      run("from t where is_two(id) delete", runner)
+      lines(run("from t order by id", runner)) shouldBe Seq("id", "1", "3")
+      val started = Files.readString(pids).linesIterator.toSeq
+      started.nonEmpty shouldBe true
+      // A stopped process may take a moment to end
+      val end                  = System.nanoTime() + 10_000_000_000L
+      def running: Seq[String] = started.filter(p =>
+        ProcessHandle.of(p.toLong).map[Boolean](_.isAlive).orElse(false)
+      )
+      while running.nonEmpty && System.nanoTime() < end do
+        Thread.sleep(20)
+      running shouldBe Nil
+    finally
+      runner.close()
+  }
+
   test("should call a scalar script function") {
     lines(run(s"${texts} select id, text_len(text) as n order by id")) shouldBe
       Seq("id\tn", "1\t3", "2\t1", "3\t")
