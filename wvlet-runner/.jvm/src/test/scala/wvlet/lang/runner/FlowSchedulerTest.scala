@@ -165,6 +165,31 @@ class FlowSchedulerTest extends UniTest:
     fireTimes.toList shouldBe List("2026-01-01T02:00:00Z", "2026-01-01T02:00:00Z")
   }
 
+  test("fire at the time of the flow's own time zone") {
+    val flow = compileFlow("""flow TokyoFlow = {
+        |  stage src = from [[1]] as t(id)
+        |}""".stripMargin)
+    val sf        = ScheduledFlow(flow, CronSchedule.parse("0 2 * * *"), ZoneId.of("Asia/Tokyo"))
+    var now       = Instant.parse("2026-01-01T16:59:30Z")
+    val fireTimes = ListBuffer.empty[Instant]
+    val scheduler = FlowScheduler(List(sf), (_, at) => fireTimes += at.toInstant, () => now)
+    val fire      = Instant.parse("2026-01-01T17:00:00Z")
+
+    scheduler.tick() shouldBe 30000L
+    scheduler.runOnce() shouldBe Nil
+    // The last one was a day before
+    scheduler.catchUp(_ => Some(fire.toEpochMilli - 24 * 3600 * 1000L)) shouldBe Nil
+    fireTimes.toList shouldBe Nil
+
+    now = Instant.parse("2026-01-01T17:00:05Z")
+    scheduler.tick()
+    fireTimes.toList shouldBe List(fire)
+    scheduler.runOnce() shouldBe List("TokyoFlow")
+    fireTimes.toList shouldBe List(fire, fire)
+    scheduler.catchUp(_ => Some(fire.toEpochMilli - 1)) shouldBe List("TokyoFlow")
+    fireTimes.toList shouldBe List(fire, fire, fire)
+  }
+
   test("reload schedules keeping pending fire times of unchanged flows") {
     val flowA = compileFlow("""flow ReloadedFlowA = {
         |  stage src = from [[1]] as t(id)
