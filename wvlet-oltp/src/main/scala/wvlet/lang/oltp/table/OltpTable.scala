@@ -87,12 +87,12 @@ case class OltpTable(
 
   /** Column positions with a secondary index, and the index of each */
   private[oltp] val indexOf: Map[Int, SecondaryIndex] =
-    val tableName = SecondaryIndex.escape(Bytes(name.toLowerCase))
+    val prefix = OltpTable.indexPrefix(name)
     indexes
       .map { c =>
         val i  = find(c)
         val ix = SecondaryIndex(
-          Bytes(Array[Byte](2)) ++ tableName ++ SecondaryIndex.escape(Bytes(c.toLowerCase)),
+          prefix ++ SecondaryIndex.escape(Bytes(c.toLowerCase)),
           row => TableCodec.indexValue(columns(i).tpe, decodeColumn(row, i))
         )
         i -> ix
@@ -205,6 +205,11 @@ case class OltpTable(
   )
 
 end OltpTable
+
+object OltpTable:
+  /** The start of the keys of every index entry of the table `name` */
+  private[oltp] def indexPrefix(name: String): Bytes =
+    Bytes(Array[Byte](2)) ++ SecondaryIndex.escape(Bytes(name.toLowerCase))
 
 /** The encodings of keys, index values, and rows */
 private[oltp] object TableCodec:

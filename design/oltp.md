@@ -155,6 +155,7 @@ A wide scan of a mirrored OLTP table reads the mirror and the store's changes af
 Tables are declared with `CREATE TABLE`/`CREATE INDEX` DDL (`TableDdl`) and encoded by `TableCodec` (`wvlet.lang.oltp.table`).
 
 - A primary key may span several columns, and indexes cover one column outside it. A key of several columns escapes every column's encoding but the last (`TableCodec.compositeKey`), so keys can't collide and a leading part of the key is a byte prefix of the keys it starts; a range scan on that prefix depends on it. Single-column keys keep their plain encoding, so existing stores read the same.
+- The store doesn't record its schema: a row holds its values by position, and only the table definitions say which indexes exist. So opening a folder aligns the index entries with the definitions (`IndexBuilder`), before the mirror starts and before anything else uses the store. It deletes the entries of indexes that a table no longer declares, and builds an index again when it lacks the entry of the table's first or last row. The first row's entry is written last and deleted first, in a transaction of its own, so an index that a crash left half built or half deleted lacks it. Keep that order. `Index.lean` starts from there: it assumes that all writes maintain the same indexes. An index that an older build left with gaps or stale entries only between those two rows isn't noticed.
 
 ## Language path
 

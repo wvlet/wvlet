@@ -41,6 +41,7 @@ import wvlet.lang.oltp.OltpConfig
 import wvlet.lang.oltp.OltpStore
 import wvlet.lang.oltp.StoreLock
 import wvlet.lang.oltp.Transaction
+import wvlet.lang.oltp.table.IndexBuilder
 import wvlet.lang.oltp.table.TableCodec
 import wvlet.lang.oltp.table.TableError
 import wvlet.lang.oltp.table.TableDdl
@@ -315,6 +316,8 @@ private[connector] class OpenStores(open: (IOPath, OltpConfig, Option[Long]) => 
       warn(s"Reopened the failed OLTP store at ${entry.path}")
 
   private def opened(path: String, setup: Setup, store: OltpStore, lock: StoreLock): Entry =
+    // Before the mirror starts, since nothing else may use the store meanwhile
+    OltpConnector.checked(setup.tables.foreach(IndexBuilder(store).align))
     val old = StoreMirror.dropOldPins(store, setup.mirror)
     if old.nonEmpty then
       warn(
@@ -572,7 +575,7 @@ object OltpConnector:
   private[connector] def translate(tables: => Seq[OltpTable]): Seq[OltpTable] = checked(tables)
 
   /** Runs `body`, reporting the table layer's errors as Wvlet errors */
-  private def checked[A](body: => A): A =
+  private[connector] def checked[A](body: => A): A =
     try
       body
     catch

@@ -17,7 +17,10 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.connector.KeyedTableStore
 import wvlet.uni.test.UniTest
+
+import java.nio.file.Files
 
 class OltpConnectorFactoryTest extends UniTest:
   private def connector(props: (String, String)*) = OltpConnectorFactory.create(
@@ -74,6 +77,70 @@ class OltpConnectorFactoryTest extends UniTest:
       val e = intercept[WvletLangException](connector("buffer" -> v))
       e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
       e.getMessage shouldContain "512MB"
+  }
+
+  private def withStore[A](path: String, ddl: String)(body: KeyedTableStore => A): A =
+    val c = connector("path" -> path, "ddl" -> ddl)
+    try body(c.keyedTables.get)
+    finally c.close()
+
+  private def put(store: KeyedTableStore, rows: Array[Any]*): Unit =
+    val tx = store.begin()
+    rows.foreach(tx.put("accounts", _))
+    tx.commit()
+
+  private def idsOf(store: KeyedTableStore, column: String, value: Any): Seq[Any] =
+    val tx = store.begin()
+    try tx.lookup("accounts", column, value).map(_(0)).toSeq
+    finally tx.rollback()
+
+  private val accounts = "create table accounts (id bigint primary key, name text);"
+  private val byName   = "create index on accounts (name);"
+
+  test("should find the rows from before an index was added to the schema") {
+    val path = Files.createTempDirectory("oltp-index").toString
+    withStore(path, accounts)(put(_, Array(1L, "alice"), Array(2L, "bob"), Array(3L, "alice")))
+    withStore(path, accounts + byName) { store =>
+      idsOf(store, "name", "alice") shouldBe Seq(1L, 3L)
+      put(store, Array(1L, "carol"))
+      idsOf(store, "name", "alice") shouldBe Seq(3L)
+    }
+  }
+
+  test("should find each row once by an index that was taken out and put back") {
+    val path = Files.createTempDirectory("oltp-index").toString
+    withStore(path, accounts + byName)(
+      put(_, Array(1L, "alice"), Array(2L, "alice"), Array(3L, "alice"))
+    )
+    withStore(path, accounts)(put(_, Array(2L, "bob")))
+    withStore(path, accounts + byName) { store =>
+      idsOf(store, "name", "alice") shouldBe Seq(1L, 3L)
+      idsOf(store, "name", "bob") shouldBe Seq(2L)
+    }
+  }
+
+  test("should find the rows by an indexed column that was renamed") {
+    val path = Files.createTempDirectory("oltp-index").toString
+    withStore(path, accounts + byName)(put(_, Array(1L, "alice"), Array(2L, null)))
+    withStore(path, (accounts + byName).replace("name", "owner")) { store =>
+      idsOf(store, "owner", "alice") shouldBe Seq(1L)
+    }
+  }
+
+  test("should name the index that can't be built from the stored rows") {
+    val path = Files.createTempDirectory("oltp-index").toString
+    withStore(path, accounts)(put(_, Array(1L, "alice")))
+    val e = intercept[WvletLangException](
+      withStore(
+        path,
+        "create table accounts (id bigint primary key, name text, city text);" +
+          "create index on accounts (city);"
+      )(_ => ())
+    )
+    e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    e.getMessage shouldContain "accounts.city"
+    // The folder is free again, and its rows are as before
+    withStore(path, accounts + byName)(idsOf(_, "name", "alice")) shouldBe Seq(1L)
   }
 
 end OltpConnectorFactoryTest
