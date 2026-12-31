@@ -20,6 +20,7 @@ import wvlet.uni.cloud.parquet.ParquetFilter
 
 import java.math.BigDecimal as JBigDecimal
 import java.math.RoundingMode
+import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.LocalDate
 
@@ -111,7 +112,7 @@ object ColumnStatistics:
             case other =>
               other.get(i) match
                 case s: String =>
-                  addValue(s)
+                  addValue(stored(s))
                 case b: Boolean =>
                   addValue(b)
                 case _ =>
@@ -131,6 +132,21 @@ object ColumnStatistics:
       Option.when(usable)(ColumnStats(id, minValue(lo), maxValue(hi), nulls))
 
   end ColumnCollector
+
+  // The string that a file and the log hold for `s`: UTF-8 has no form for half a surrogate pair, so
+  // it becomes another character, which sorts elsewhere
+  private def stored(s: String): String =
+    var i     = 0
+    var valid = true
+    while valid && i < s.length do
+      if Character.isSurrogate(s.charAt(i)) then
+        valid = i + 1 < s.length && Character.isSurrogatePair(s.charAt(i), s.charAt(i + 1))
+        i += 1
+      i += 1
+    if valid then
+      s
+    else
+      String(s.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8)
 
   private def supported(t: PType): Boolean =
     t match

@@ -13,7 +13,9 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.vector.*
+import wvlet.lang.lstore.LogValue
 import wvlet.lang.lstore.LogValue.*
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.test.UniTest
@@ -37,6 +39,29 @@ class ColumnStatisticsTest extends UniTest:
     top.max shouldBe StringValue("a" * 63 + "b")
     // A last unit that can't be incremented leaves the max unknown
     statsOf(PType.Str, Seq("a" * 63 + "￿" + "z")).head.max shouldBe NullValue
+  }
+
+  test("should give the range of strings as a file holds them, without half surrogate pairs") {
+    def range(values: String*): (LogValue, LogValue) =
+      val s = statsOf(PType.Str, values).head
+      (s.min, s.max)
+    // The file holds "?" for the half
+    range("a", "\ud83d") shouldBe (StringValue("?"), StringValue("a"))
+    range("a\ud83d", "ab") shouldBe (StringValue("a?"), StringValue("ab"))
+    range("\ude00\ud83d", "~") shouldBe (StringValue("??"), StringValue("~"))
+    range("a", "\ud83d\ude00") shouldBe (StringValue("a"), StringValue("\ud83d\ude00"))
+  }
+
+  test("should find a row next to a string that a file can't hold") {
+    val root   = s"target/engine-lstore-statistics/${System.nanoTime()}"
+    val schema = Schema(IndexedSeq(Field("s", PType.Str)))
+    val rows   = Batch(Array(Vec.fromValues(PType.Str, Seq("a", "\ud83d"))), 2)
+    LogWarehouse(root).replace("t", schema, Seq(rows))
+    LogWarehouse(root).table("t") match
+      case t: LogTable =>
+        t.pruned(ParquetFilter.col("s") === "a").scan(ScanSpec()).map(_.size).sum shouldBe 2
+      case other =>
+        fail(s"Unexpected table: ${other}")
   }
 
   test("should give no statistics for a double column holding NaN") {
