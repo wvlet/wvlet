@@ -134,7 +134,7 @@ class WorkloadTest extends UniTest:
           run("0", 0, 5, "failed")
         ),
         now.toEpochMilli
-      )("f")
+      )(FlowKey("f"))
     h.latest.map(_.runId) shouldBe Some("4")
     h.baseline.get.median shouldBe 100.0
     h.baseline.get.count shouldBe 3
@@ -367,6 +367,38 @@ class WorkloadTest extends UniTest:
     state.showAll(QueryStatus.QUEUED)
     state.statuses.get shouldBe Set(QueryStatus.QUEUED)
     state.session.get shouldBe None
+  }
+
+  test("should tell flows of the same name in different projects apart") {
+    def run(id: String, project: Option[String], start: Long, ms: Long, state: String = "success") =
+      FlowRunSummary(
+        id,
+        "daily",
+        "daily()",
+        state,
+        startedAtMillis = start,
+        finishedAtMillis = Some(start + ms),
+        project = project
+      )
+    val slow = (1 to 4).map(i => run(s"a${i}", Some("a"), i, 9000))
+    val fast = (1 to 4).map(i => run(s"b${i}", Some("b"), i, 100 + i))
+    val runs =
+      slow ++ fast ++
+        Seq(
+          run("a5", Some("a"), 100, 10, "failed"),
+          run("b5", Some("b"), 200, 100),
+          run("folder", None, 300, 100)
+        )
+    val flows = Workload.flowHistories(runs, now.toEpochMilli)
+    flows.keySet shouldBe
+      Set(FlowKey("daily"), FlowKey("daily", Some("a")), FlowKey("daily", Some("b")))
+    flows(FlowKey("daily", Some("b"))).baseline.get.median < 200 shouldBe true
+
+    // The later success of the other project doesn't hide the failure
+    val cards = Attention.of(Nil, None, flows, now)
+    cards.map(_.id) shouldBe Seq("flow-failed-a5")
+    cards.head.title shouldBe "Flow a/daily failed"
+    cards.head.actions shouldContain AttentionAction.OpenFlow(FlowKey("daily", Some("a")))
   }
 
   test("should stay quiet when everything runs as usual") {
