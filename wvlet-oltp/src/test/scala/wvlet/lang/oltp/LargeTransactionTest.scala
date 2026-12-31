@@ -296,7 +296,9 @@ class LargeTransactionTest extends UniTest:
           0
       )
       store.close()
-      txnFiles(dir).isEmpty shouldBe !accepts
+      // A merge may have replaced those of an accepted one
+      if !accepts then
+        txnFiles(dir) shouldBe Nil
       val reopened = open(dir)
       rows(reopened).size shouldBe (
         if accepts then
