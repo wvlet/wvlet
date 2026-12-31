@@ -1057,10 +1057,8 @@ object DataFileWriter extends LogSupport:
       case _ if ptype == PType.Date || ptype == PType.TimeT || ptype.isTimestamp =>
         sb.append(jsonString(ValueOps.toStr(v, ptype)))
       // Before Double: on Scala.js an integer also matches it
-      case _ if ptype == PType.Int32 || ptype == PType.Int64 =>
-        sb.append(ValueOps.toStr(v, ptype))
-      case i: Int if ptype == PType.AnyT =>
-        sb.append(i)
+      case n: (Int | Long) if ptype != PType.Float64 =>
+        sb.append(n.toString)
       case b: Boolean =>
         sb.append(b)
       case d: Double =>
@@ -1103,6 +1101,8 @@ object DataFileWriter extends LogSupport:
                   PType.AnyT
             val key =
               ptype match
+                case PType.MapT(PType.Int32 | PType.Int64, _) =>
+                  ValueOps.untypedText(k)
                 case PType.MapT(kt, _) =>
                   ValueOps.toStr(k, kt)
                 case _ =>

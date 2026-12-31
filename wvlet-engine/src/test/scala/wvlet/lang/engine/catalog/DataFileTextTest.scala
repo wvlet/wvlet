@@ -57,6 +57,12 @@ class DataFileTextTest extends UniTest:
       ("b", PType.Int64, 2L),
       ("d", PType.Float64, 1.0)
     ) shouldBe """{"i":1,"l":[1],"b":2,"d":1.0}""" + "\n"
+    // A cast of a list of any type leaves the elements as they were
+    val mixed = Seq[(String, PType, Any)](
+      ("l", PType.ListT(PType.Int32), Seq(1L)),
+      ("m", PType.MapT(PType.Int64, PType.Int32), Map(1 -> 2L))
+    )
+    written("jsonl", mixed*) shouldBe """{"l":[1],"m":{"1":2}}""" + "\n"
     val any = Seq[(String, PType, Any)](("a", PType.AnyT, 1), ("l", PType.AnyT, Seq(1, "x")))
     written("jsonl", any*) shouldBe """{"a":1,"l":[1,"x"]}""" + "\n"
     written("csv", any*) shouldBe "a,l\n1,\"[1,\"\"x\"\"]\"\n"
