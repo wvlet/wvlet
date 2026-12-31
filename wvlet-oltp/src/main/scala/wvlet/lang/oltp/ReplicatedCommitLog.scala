@@ -441,6 +441,9 @@ object ReplicatedCommitLog:
     * Takes the next epoch under `archive` as writer `writerId` and opens the log on `nodes`.
     * Returns once the recovered log is durable in the new epoch. The first open creates the log,
     * for which a majority of the nodes must answer, and none may be part of another log.
+    *
+    * @param after
+    *   take only the claim after this one ([[LogArchive.claimNext]])
     */
   def open(
       nodes: IndexedSeq[LogNodeClient],
@@ -448,9 +451,10 @@ object ReplicatedCommitLog:
       writerId: String,
       timeoutMillis: Long = 30000,
       checkMillis: Long = 5000,
-      leaseMillis: Long = 0
+      leaseMillis: Long = 0,
+      after: Option[Long] = None
   ): ReplicatedCommitLog =
-    val (e, claim) = archive.claimNext(writerId)(firstMembers(nodes))
+    val (e, claim) = archive.claimNext(writerId, after = after)(firstMembers(nodes))
     if claim.members.size != nodes.size then
       throw StatusCode
         .INVALID_ARGUMENT

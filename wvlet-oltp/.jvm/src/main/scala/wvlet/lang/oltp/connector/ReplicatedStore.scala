@@ -14,6 +14,7 @@
 package wvlet.lang.oltp.connector
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.oltp.LogArchive
 import wvlet.lang.oltp.LogNode
@@ -165,17 +166,24 @@ private[connector] class ReplicatedStore(
   private def isClosed: Boolean = synchronized(closed)
 
   private def pause(millis: Long): Unit = synchronized {
-    if !closed && millis > 0 then
+    if !closed then
       wait(millis)
   }
 
   private def run(): Unit =
     while !isClosed do
-      if watch.awaitSilence(1000) && isTurn() then
+      if watch.awaitSilence(1000) then
         try
-          takeOver()
-          lastFailure = None
+          claimToFollow() match
+            case Some(e) =>
+              takeOver(e)
+              lastFailure = None
+            case None =>
+              pause(100)
         catch
+          case e: WvletLangException if e.statusCode == StatusCode.LOG_FENCED =>
+            info(s"Another server takes over the OLTP store at ${path}: ${e.getMessage}")
+            pause(500)
           case NonFatal(e) =>
             lastFailure = Some(e)
             warn(s"Could not take over the OLTP store at ${path}: ${e.getMessage}")
@@ -188,21 +196,38 @@ private[connector] class ReplicatedStore(
         stepDown(w)
       }
 
-  /**
-    * Whether the writer is still gone after the servers before this one had time to take over: two
-    * that try at once fence each other, and then wait for the silence again
-    */
-  private def isTurn(): Boolean =
-    pause(selfIndex * takeoverMillis / 10)
-    watch.awaitSilence(1)
+  // The epoch that another server claimed but no node promised yet, and when this one saw it
+  private var claimedByOther = Option.empty[(Long, Long)]
 
-  private def takeOver(): Unit =
+  /**
+    * The last claim, once this server may take the next. A server that claimed an epoch needs some
+    * time until the nodes hear from it. Another claim right then would fence it, and the servers
+    * could go on like this
+    */
+  private def claimToFollow(): Option[Long] =
+    val latest = archive.latestEpoch
+    // A writer also takes claims for its checkpoints, in the epoch that the nodes know
+    val epoch =
+      if latest == 0 then
+        0L
+      else
+        archive.claimOf(latest).epoch
+    if epoch <= watch.promised then
+      Some(latest)
+    else
+      val now = System.nanoTime()
+      if !claimedByOther.exists(_._1 == epoch) then
+        claimedByOther = Some((epoch, now))
+      Option.when(now - claimedByOther.get._2 >= replication.takeover.toNanos)(latest)
+
+  private def takeOver(after: Long): Unit =
     val log = ReplicatedCommitLog.open(
       nodes,
       archive,
       replication.self,
       checkMillis = takeoverMillis / 5,
-      leaseMillis = takeoverMillis
+      leaseMillis = takeoverMillis,
+      after = Some(after)
     )
     val s = OltpStore.openShared(dir, log, store, checkpointRoot, config)
     try

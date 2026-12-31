@@ -34,6 +34,8 @@ class WriterWatch(nodes: IndexedSeq[LogNodeClient], takeoverMillis: Long, askMil
     with LogSupport:
   // Which nodes said last that the writer has been silent for long enough. Guarded by `this`
   private val isSilent = Array.fill(nodes.size)(false)
+  // The epoch that each node promised, as it said last
+  private val promises = Array.fill(nodes.size)(0L)
   private var closed   = false
 
   // A node that doesn't answer must not hold up the others
@@ -52,7 +54,11 @@ class WriterWatch(nodes: IndexedSeq[LogNodeClient], takeoverMillis: Long, askMil
       val silent =
         try
           // Also of a node without a log: a new log needs its first writer
-          nodes(i).info().silentMillis >= takeoverMillis
+          val info = nodes(i).info()
+          synchronized {
+            promises(i) = info.promised
+          }
+          info.silentMillis >= takeoverMillis
         catch
           case NonFatal(e) =>
             debug(s"Log node ${nodes(i).id} didn't answer: ${e.getMessage}")
@@ -76,6 +82,9 @@ class WriterWatch(nodes: IndexedSeq[LogNodeClient], takeoverMillis: Long, askMil
       wait(left)
     !closed && isGone
   }
+
+  /** The epoch of the last writer that reached a node, as far as the nodes said */
+  def promised: Long = synchronized(promises.max)
 
   override def close(): Unit = synchronized {
     closed = true

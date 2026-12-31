@@ -18,6 +18,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.lang.oltp.LogArchive
 import wvlet.lang.oltp.OltpConfig
 import wvlet.lang.oltp.table.TableDdl
 import wvlet.uni.cloud.storage.ObjectUri
@@ -35,10 +36,14 @@ class ReplicatedStoreTest extends UniTest:
     try sockets.map(_.getLocalPort)
     finally sockets.foreach(_.close())
 
-  private class Servers(takeover: FiniteDuration = 1.second):
+  private class Servers(takeover: FiniteDuration = 1.second, storeMillis: Long = 0):
     private val dir     = Files.createTempDirectory("replicated-store")
-    private val objects = MemoryObjectStore()
+    private val objects = MemoryObjectStore(beforeRequest = (_, _) => Thread.sleep(storeMillis))
+    val archive         = LogArchive(objects, ObjectUri("test", "app/log"))
     val urls            = freePorts(3).map(p => s"http://127.0.0.1:${p}")
+
+    /** The epoch of the last writer */
+    def epoch: Long = archive.claimOf(archive.latestEpoch).epoch
 
     def start(i: Int): ReplicatedStore = ReplicatedStore(
       dir.resolve(s"server-${i}").toString,
@@ -99,6 +104,40 @@ class ReplicatedStoreTest extends UniTest:
     val third = writerOf(rest)
     rows(third).size shouldBe 21
     put(third, 22L, "v22")
+    rest.foreach(_.close())
+  }
+
+  test("should not fight over the store when the shared storage is slow") {
+    val c       = Servers(storeMillis = 300)
+    val servers = (0 to 2).map(c.start)
+    val first   = writerOf(servers)
+    put(first, 1L, "v1")
+    val (epoch, claims) = (c.epoch, c.archive.latestEpoch)
+    epoch shouldBe 1L
+    first.close()
+    val second = writerOf(servers.filterNot(_ eq first))
+    rows(second) shouldBe Seq((1L, "v1"))
+    // The first writer took claims for its checkpoint, too. No other server tried
+    c.epoch > claims shouldBe true
+    (epoch + 1 to c.archive.latestEpoch).map(c.archive.claimOf(_).epoch).toSet.size <= 2 shouldBe
+      true
+    servers.filterNot(_ eq first).foreach(_.close())
+  }
+
+  test("should take over from a server that claimed an epoch and died") {
+    val c       = Servers()
+    val servers = (0 to 2).map(c.start)
+    val first   = writerOf(servers)
+    put(first, 1L, "v1")
+    first.close()
+    // It died before a node heard of it
+    val gone  = c.archive.claimNext("gone")(IndexedSeq.empty)._1
+    val began = System.nanoTime()
+    val rest  = servers.filterNot(_ eq first)
+    rows(writerOf(rest)) shouldBe Seq((1L, "v1"))
+    c.epoch shouldBe gone + 1
+    // The silence of the first writer, and then as long for the one that claimed
+    (System.nanoTime() - began).nanos >= 1800.millis shouldBe true
     rest.foreach(_.close())
   }
 
