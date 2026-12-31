@@ -66,6 +66,12 @@ class FederationShippingTest extends UniTest:
   private val closed   = duckdb("closed")
   private val capped   = duckdb("capped", Map("maxRemoteRows" -> 100))
 
+  private val app = ConnectorConfig(
+    name = "app",
+    `type` = "oltp",
+    properties = Map("ddl" -> "create table kept (id bigint primary key, v text);")
+  )
+
   private val profile = Profile(
     "shipping",
     Seq(
@@ -77,7 +83,8 @@ class FederationShippingTest extends UniTest:
       noCopies,
       relay,
       closed,
-      capped
+      capped,
+      app
     )
   )
 
@@ -243,6 +250,24 @@ class FederationShippingTest extends UniTest:
         run(s"from shipped${i}").toTSV shouldContain "relay"
     finally
       run("use connector wvlet")
+  }
+
+  test("should ship the inputs of a pinned model to an append to an OLTP table") {
+    for c <- List(duck, relay) do
+      provider
+        .getDBConnector(c)
+        .execute(s"create table keyed_origin as select 1 as id, '${c.name}' as v")
+    run("model far_keyed in duck = { from relay.keyed_origin }\nfrom far_keyed append to app.kept")
+    run("from app.kept").toTSV shouldContain "relay"
+  }
+
+  test("should append more rows to an OLTP table than maxRemoteRows, which is for queries") {
+    run("from capped.facts where id < 500 select id + 100 as id, 'x' as v append to app.kept")
+    run("from app.kept where v = 'x' agg _.count as n").toTSV shouldContain "500"
+    // A query of the same rows that needs them here is still limited
+    intercept[WvletLangException](
+      run("from capped.facts as f join duck.facts as d on f.id = d.id where f.id < 500 select f.id")
+    ).statusCode shouldBe StatusCode.RESOURCE_EXHAUSTED
   }
 
   test("should not ship for a save that has nothing to save") {

@@ -1240,7 +1240,15 @@ object GenSQL extends Phase("generate-sql"):
                |to ${context.dbType.stringLiteral(targetPath)} (USE_TMP_FILE true)""".stripMargin
           statements += withHeader(sql, a.sourceLocation)
         else
-          val sql = s"create (${baseSQL.sql}) to ${context.dbType.stringLiteral(targetPath)}"
+          // The check above doesn't see remote files, and a copy would replace them
+          if RemoteAccess.isRemote(targetPath) then
+            throw StatusCode
+              .NOT_IMPLEMENTED
+              .newException(
+                "DuckDB can't append to a remote file. Use save to, or run it on the wvlet engine",
+                a.sourceLocation
+              )
+          val sql = s"copy (${baseSQL.sql}) to ${context.dbType.stringLiteral(targetPath)}"
           statements += withHeader(sql, a.sourceLocation)
       case d: Delete =>
         val gen                                     = sqlGeneratorFor(context.dbType)

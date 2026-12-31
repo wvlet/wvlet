@@ -32,14 +32,45 @@ object LoopValue:
   def fromRow(row: IndexedSeq[Any], columns: List[NamedType], span: Span): Expression =
     columns match
       case List(column) =>
-        toLiteral(row.headOption.orNull, column.dataType, span)
+        toValue(row.headOption.orNull, column.dataType, span)
       case _ =>
         val fields = columns
           .zip(row)
           .map { (column, cell) =>
-            StructField(column.name.name, toLiteral(cell, column.dataType, span), span)
+            StructField(column.name.name, toValue(cell, column.dataType, span), span)
           }
         StructValue(fields, span)
+
+  private def toValue(value: Any, dataType: DataType, span: Span): Expression =
+    (value, dataType) match
+      case (xs: Seq[?], DataType.ArrayType(elementType)) =>
+        val array = ArrayConstructor(xs.map(toValue(_, elementType, span)).toList, span)
+        if xs.isEmpty then
+          Cast(array, dataType, false, span)
+        else
+          array
+      case (m: Map[?, ?], r: DataType.RecordType) =>
+        StructValue(
+          m.map { (name, v) =>
+              val fieldType = r.fieldType(name.toString).getOrElse(DataType.UnknownType)
+              StructField(name.toString, toValue(v, fieldType, span), span)
+            }
+            .toList,
+          span
+        )
+      case (m: Map[?, ?], DataType.MapType(keyType, valueType)) =>
+        MapValue(
+          m.map((k, v) => MapEntry(toValue(k, keyType, span), toValue(v, valueType, span), span))
+            .toList,
+          span
+        )
+      case _ =>
+        toLiteral(value, dataType, span) match
+          // SQL reads a bare NaN or Infinity as the name of a column
+          case d: DoubleLiteral if d.value.isNaN || d.value.isInfinite =>
+            Cast(StringLiteral.fromString(d.value.toString, span), DataType.DoubleType, false, span)
+          case l =>
+            l
 
   def toLiteral(value: Any, dataType: DataType, span: Span): Literal =
     def bool(b: Boolean): Literal =
@@ -62,9 +93,11 @@ object LoopValue:
       case other =>
         val str = other.toString
         dataType match
-          case DataType.IntType | DataType.LongType if str.toLongOption.isDefined =>
+          case DataType.ByteType | DataType.ShortType | DataType.IntType | DataType.LongType
+              if str.toLongOption.isDefined =>
             LongLiteral(str.toLong, str, span)
-          case DataType.FloatType | DataType.DoubleType if str.toDoubleOption.isDefined =>
+          case DataType.RealType | DataType.FloatType | DataType.DoubleType
+              if str.toDoubleOption.isDefined =>
             DoubleLiteral(str.toDouble, str, span)
           case _: DataType.DecimalType =>
             DecimalLiteral(str, str, span)

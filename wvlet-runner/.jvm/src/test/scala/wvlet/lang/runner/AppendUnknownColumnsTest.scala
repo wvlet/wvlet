@@ -140,4 +140,14 @@ class AppendUnknownColumnsTest extends UniTest:
     e.getMessage shouldContain "has no column other"
   }
 
+  test("append to a file that doesn't exist yet") {
+    val file = s"target/append-new-file-${wvlet.uni.util.ULID.newULIDString}.parquet"
+    try
+      run(s"from [[1]] as t(x) append to '${file}'")
+      run(s"from [[2]] as t(x) append to '${file}'")
+      lastRows(run(s"from '${file}' order by x")) shouldBe List(List("1"), List("2"))
+    finally
+      java.nio.file.Files.deleteIfExists(java.nio.file.Path.of(file))
+  }
+
 end AppendUnknownColumnsTest

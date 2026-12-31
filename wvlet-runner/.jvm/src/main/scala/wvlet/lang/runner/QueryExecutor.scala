@@ -365,6 +365,8 @@ class QueryExecutor(
   private def stageSourceTables(plan: LogicalPlan)(using Context): (LogicalPlan, List[String]) =
     // By the connector and the full name of the table
     val staged = scala.collection.mutable.Map.empty[(String, List[String]), String]
+    // Named before they are created, so that a cancelled or failed copy is dropped too
+    val created = scala.collection.mutable.ListBuffer.empty[String]
     // Keyed tables (OLTP) read only the key range of the filter right above their scan, when the
     // statement scans the table once; every scan of one store shares one transaction
     val scans   = scala.collection.mutable.Map.empty[(String, String), Int].withDefaultValue(0)
@@ -431,6 +433,7 @@ class QueryExecutor(
                   .ULID
                   .newULIDString
                   .toLowerCase}"
+            created += staging
             val rowCount =
               activeEngineSession match
                 case Some(session) =>
@@ -489,11 +492,33 @@ class QueryExecutor(
         )
     }
     val rewritten =
-      try stage(plan)
-      finally copyTxns.foreach(_.release())
+      try
+        stage(plan)
+      catch
+        case e: Throwable =>
+          dropStaged(created.toList)
+          throw e
+      finally
+        copyTxns.foreach(_.release())
     (rewritten, staged.values.toList)
 
   end stageSourceTables
+
+  // Staged source tables are per-query scratch space; drop them so persistent engine databases do
+  // not accumulate them
+  private def dropStaged(tables: List[String]): Unit = tables.foreach { staging =>
+    try
+      activeEngineSession match
+        case Some(session) =>
+          session.dropTemporary(staging)
+        case None =>
+          QueryCancel.runCleanup(
+            activeDBConnector.execute(s"""drop table if exists "${staging}"""")
+          )
+    catch
+      case scala.util.control.NonFatal(e) =>
+        debug(s"Failed to drop staging table ${staging}: ${e.getMessage}")
+  }
 
   def executeSingleSpec(sourceFolder: String, file: String): QueryResult =
     val compiler = Compiler(
@@ -868,7 +893,7 @@ class QueryExecutor(
     try
       keyedTargetOf(save) match
         case Some((connector, store, table)) =>
-          executeKeyedSave(save, connector, store, table)
+          shippingForSave(executeKeyedSave(save, connector, store, table))
         case None =>
           executeSaveOnActive(save)
     finally
@@ -1220,7 +1245,10 @@ class QueryExecutor(
   /** The column names and all rows of `input`, computed on the in-process engine */
   private def engineRowsOf(input: Relation)(using Context): (Seq[String], Seq[IndexedSeq[Any]]) =
     val inlined = withModelsInlined(input)
-    onEngineOf(inlined)(engineRowsOfSites(inlined))
+    onEngineOf(inlined) {
+      checkPinned(inlined)
+      engineRowsOfSites(shipPinnedInputs(inlined))
+    }
 
   private def engineRowsOfSites(
       input: LogicalPlan
@@ -3136,22 +3164,7 @@ class QueryExecutor(
   ): QueryResult =
     val (plan, stagedTables) = stageSourceTables(plan0)
     try body(plan)
-    finally
-      // Staged source tables are per-query scratch space; drop them so persistent engine
-      // databases do not accumulate them
-      stagedTables.foreach { staging =>
-        try
-          activeEngineSession match
-            case Some(session) =>
-              session.dropTemporary(staging)
-            case None =>
-              QueryCancel.runCleanup(
-                activeDBConnector.execute(s"""drop table if exists "${staging}"""")
-              )
-        catch
-          case scala.util.control.NonFatal(e) =>
-            debug(s"Failed to drop staging table ${staging}: ${e.getMessage}")
-      }
+    finally dropStaged(stagedTables)
   end withStagedSources
 
   override protected def executeQueryAllRows(plan: LogicalPlan)(using

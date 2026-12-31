@@ -101,7 +101,7 @@ class PlanExecutor(
         sending(TestedError.Sent.Engine) {
           session.executeInto(session.runProcedures(q), sink)
         }
-      case (FinalQueryOutput.Consumed(_), _, _) =>
+      case (FinalQueryOutput.Consumed(_), _, _) if !needsExactTotal =>
         executeQuery(plan)
       case (FinalQueryOutput.Head(n), _, _) if !needsExactTotal =>
         executeQuery(plan, n)
