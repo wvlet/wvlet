@@ -62,70 +62,13 @@ object CardinalityEstimator:
       case other =>
         other.children.exists(aggregates)
 
-  /** Distinct values of output column i of op from source statistics, if traceable */
-  def columnDistinct(op: Operator, i: Int): Option[Double] =
-    op match
-      case s: ScanOp if s.source.isInstanceOf[BreakerSource] && s.columns.isEmpty =>
-        columnDistinct(s.source.asInstanceOf[BreakerSource].op, i)
-      case s: ScanOp =>
-        s.source.estimatedDistinct(s.sourceColumnName(i))
-      case f: FilterOp =>
-        val j =
-          if f.keep == null then
-            i
-          else
-            f.keep(i)
-        columnDistinct(f.child, j)
-      case s: PercentageSampleOp =>
-        columnDistinct(s.child, i)
-      case p: ProjectOp =>
-        p.exprs(i) match
-          case c: ColRef =>
-            columnDistinct(p.child, c.index)
-          case _ =>
-            None
-      case j: HashJoinOp if j.schema.size == j.left.schema.size + j.right.schema.size =>
-        if i < j.left.schema.size then
-          columnDistinct(j.left, i)
-        else
-          columnDistinct(j.right, i - j.left.schema.size)
-      case _ =>
-        None
-
-  /** Distinct values of a key over op: a column, possibly cast */
-  def keyDistinct(op: Operator, key: VExpr): Option[Double] =
-    key match
-      case c: ColRef =>
-        columnDistinct(op, c.index)
-      case c: CastExpr =>
-        keyDistinct(op, c.child)
-      case _ =>
-        None
-
   /**
-    * Estimated rows of an inner equi-join, |L| * |R| / prod(max(ndv(l), ndv(r))) over the key
-    * pairs. A key of unknown distinct count on one side has at most the other side's distinct
-    * values (containment); with neither known, the smaller side's key is assumed unique, i.e. a
-    * foreign key to primary key join. The divisor is capped at max(|L|, |R|) since keys of one join
-    * are usually correlated (e.g. ticket number and item of a sales line)
-    */
-  def joinOutputRows(
-      left: Operator,
-      leftRows: Double,
-      leftKeys: IndexedSeq[VExpr],
-      right: Operator,
-      rightRows: Double,
-      rightKeys: IndexedSeq[VExpr]
-  ): Double = joinOutputRows(
-    leftRows,
-    leftKeys.map(keyDistinct(left, _)),
-    rightRows,
-    rightKeys.map(keyDistinct(right, _))
-  )
-
-  /**
-    * [[joinOutputRows]] from the distinct counts of each key pair (None for unknown) and the rows
-    * of each side
+    * Estimated rows of an inner equi-join, |L| * |R| / prod(max(ndv(l), ndv(r))) over the key pairs
+    * (their distinct counts are None if unknown). A key of unknown distinct count on one side has
+    * at most the other side's distinct values (containment); with neither known, the smaller side's
+    * key is assumed unique, i.e. a foreign key to primary key join. The divisor is capped at
+    * max(|L|, |R|) since keys of one join are usually correlated (e.g. ticket number and item of a
+    * sales line)
     */
   def joinOutputRows(
       leftRows: Double,

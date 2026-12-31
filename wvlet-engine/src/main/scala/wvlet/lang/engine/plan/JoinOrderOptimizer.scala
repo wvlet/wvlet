@@ -13,25 +13,11 @@
  */
 package wvlet.lang.engine.plan
 
-import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.vector.Schema
-import wvlet.lang.model.expr.*
 
 import scala.collection.mutable
-
-/** Binds join conditions for [[JoinOrderOptimizer]], which has no binder of its own */
-trait JoinBinding:
-  /** Equi-join keys bound over each side and cast to common types */
-  def joinKeys(
-      left: Schema,
-      right: Schema,
-      pairs: Seq[(Expression, Expression)]
-  ): (IndexedSeq[VExpr], IndexedSeq[VExpr])
-
-  /** A condition bound over a schema */
-  def bind(schema: Schema, e: Expression): VExpr
 
 /**
   * Builds join trees for [[JoinOrderOptimizer]]: runtime-plan nodes paired with their operators,
@@ -63,32 +49,6 @@ trait JoinTreeBuilder[P]:
     * the probe source's rows of its operators unless a plan form estimates join trees
     */
   def buildRows(p: P): Double = CardinalityEstimator.rows(op(p))
-
-/** Builds operator trees */
-trait OperatorTreeBuilder extends JoinTreeBuilder[Operator]:
-  override def op(p: Operator): Operator = p
-  override def join(
-      left: Operator,
-      right: Operator,
-      kind: JoinKind,
-      leftKeys: IndexedSeq[VExpr],
-      rightKeys: IndexedSeq[VExpr],
-      residual: Option[VExpr],
-      buildLeft: Boolean
-  ): Operator = JoinOrderOptimizer.joinOp(
-    left,
-    right,
-    kind,
-    leftKeys,
-    rightKeys,
-    residual,
-    buildLeft,
-    left.schema ++ right.schema
-  )
-
-  override def filter(p: Operator, cond: VExpr): Operator = FilterOp(p, cond)
-
-object OperatorTreeBuilder extends OperatorTreeBuilder
 
 /**
   * What the join order search needs from a plan form `P` with conditions of form `C`: equi-join
@@ -273,69 +233,6 @@ class JoinOrderOptimizer(options: OptimizerOptions):
 end JoinOrderOptimizer
 
 object JoinOrderOptimizer:
-  /** Equi-join keys bound over each side */
-  type Keys = (IndexedSeq[VExpr], IndexedSeq[VExpr])
-
-  /**
-    * The search over a plan form with operators (`builder.op`) and compiler expressions, which
-    * `binding` binds over the operators' schemas
-    */
-  def expressionSearch[P](
-      builder: JoinTreeBuilder[P],
-      binding: JoinBinding
-  ): JoinSearch[P, Expression, Keys] =
-    new JoinSearch[P, Expression, Keys]:
-      override def keys(current: P, next: P, pairs: Seq[(Expression, Expression)]): Keys = binding
-        .joinKeys(builder.op(current).schema, builder.op(next).schema, pairs)
-
-      override def distinct(input: P, side: Expression): Option[Double] =
-        val op = builder.op(input)
-        try
-          CardinalityEstimator.keyDistinct(op, binding.bind(op.schema, side))
-        catch
-          case _: Exception =>
-            None
-
-      override def outputRows(
-          current: P,
-          currentRows: Double,
-          next: P,
-          nextRows: Double,
-          keys: Keys
-      ): Double = CardinalityEstimator.joinOutputRows(
-        builder.op(current),
-        currentRows,
-        keys._1,
-        builder.op(next),
-        nextRows,
-        keys._2
-      )
-
-      override def join(current: P, next: P, keys: Keys, buildLeft: Boolean): P = builder.join(
-        current,
-        next,
-        JoinKind.Inner,
-        keys._1,
-        keys._2,
-        None,
-        buildLeft
-      )
-
-      override def cross(current: P, next: P): P = builder.join(
-        current,
-        next,
-        JoinKind.Cross,
-        IndexedSeq.empty,
-        IndexedSeq.empty,
-        None,
-        buildLeft = false
-      )
-
-      override def filter(p: P, conds: List[Expression]): P = builder.filter(
-        p,
-        binding.bind(builder.op(p).schema, conds.reduce((a, b) => And(a, b, NoSpan)))
-      )
-
   /** How much larger the build input of a join must be before the inputs swap sides */
   val SwapBuildRatio: Double = 4.0
 
