@@ -39,19 +39,21 @@ def full_tests():
 
 
 def run_group(command, limit):
-    """Runs a command, and past the time limit ends it with the ssh clients that it started"""
+    """Runs a command, and past the time limit, or when interrupted, ends it with the ssh clients that it started"""
     p = subprocess.Popen(command, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True)
     try:
         out, _ = p.communicate(timeout=limit)
-    except subprocess.TimeoutExpired:
+    except BaseException as e:
         os.killpg(p.pid, signal.SIGTERM)
         try:
             out, _ = p.communicate(timeout=30)
         except subprocess.TimeoutExpired:
             os.killpg(p.pid, signal.SIGKILL)
             out, _ = p.communicate()
-        raise subprocess.TimeoutExpired(command, limit, output=out)
+        if isinstance(e, subprocess.TimeoutExpired):
+            e.output = out
+        raise
     return subprocess.CompletedProcess(command, p.returncode, out)
 
 
