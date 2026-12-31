@@ -54,11 +54,12 @@ object QuerySelector:
 
   /**
     * The statement at an offset. In a comment or a blank line, it is the one that starts right
-    * below, or else the one above
+    * below, or else the one above. Only the statements that start at the offset `from` or later
+    * count
     */
-  private def statementNear(unit: CompilationUnit, cursor: Int): Option[LogicalPlan] =
+  def statementNear(unit: CompilationUnit, cursor: Int, from: Int = 0): Option[LogicalPlan] =
     val offset = cursor.max(0).min(unit.sourceFile.length)
-    val all    = statements(unit.unresolvedPlan)
+    val all    = statements(unit.unresolvedPlan).filter(_._2.start >= from)
     all
       .find(_._2.containsInclusive(offset))
       .orElse {

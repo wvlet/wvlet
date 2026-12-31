@@ -131,7 +131,7 @@ class NotebookTest extends UniTest:
     val cells           = code("from nation", "-- the regions\nfrom region\n\nfrom orders\nlimit 3")
     def rows(line: Int) = runLast(cells, Some(line)).result.get.totalRows
     rows(1) shouldBe 5
-    rows(3) shouldBe 5
+    rows(3) shouldBe 3
     rows(5) shouldBe 3
     // The lines of the query above its save
     val save = code("from nation", "from region\nsave to r\n\nfrom orders\nlimit 3")
@@ -153,6 +153,8 @@ class NotebookTest extends UniTest:
   test("should not run the tests of the cells above") {
     val cells = code("from nation\ntest _.size should be 1", "from region\ntest _.size should be 5")
     runLast(cells).checks.size shouldBe 1
+    // Nor their debug blocks, whose rows nobody would see
+    runLast(code("from nation\ndebug {\n  limit 1\n}", "from region")).checks shouldBe Nil
   }
 
   test("should convert the cells that read names of the cells above to SQL that runs") {
