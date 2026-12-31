@@ -47,9 +47,6 @@ object StringRows:
         PType.Str
       case n: DataType.NamedType =>
         ptypeOf(n.dataType)
-      // DuckDB's name of the type
-      case DataType.GenericType(name, _) if name.name.equalsIgnoreCase("blob") =>
-        PType.BinaryT
       case other =>
         PType.fromDataType(other) match
           // Files don't hold intervals yet
@@ -61,9 +58,13 @@ object StringRows:
 
   /**
     * A batch of `rows` laid out as `schema` (from [[schemaOf]]). The text of binary values is as
-    * DuckDB prints them (`\xAB`), or with `isBase64` in base64
+    * DuckDB prints them (`\xAB`), or with `isBase64` in base64, unless they come as bytes
     */
-  def toBatch(schema: Schema, rows: Seq[Seq[Option[String]]], isBase64: Boolean = false): Batch =
+  def toBatch(
+      schema: Schema,
+      rows: Seq[Seq[Option[String | Blob]]],
+      isBase64: Boolean = false
+  ): Batch =
     val cols = schema
       .fields
       .indices
@@ -74,11 +75,13 @@ object StringRows:
           row(i) match
             case None =>
               b.addNull()
-            case Some(v) if ptype == PType.Str =>
+            case Some(v: Blob) =>
               b.add(v)
-            case Some(v) if isBase64 && ptype == PType.BinaryT =>
+            case Some(v: String) if ptype == PType.Str =>
+              b.add(v)
+            case Some(v: String) if isBase64 && ptype == PType.BinaryT =>
               b.add(Blob.wrap(Encoding.fromBase64(v)))
-            case Some(v) =>
+            case Some(v: String) =>
               b.add(ValueOps.cast(v, PType.Str, ptype))
         }
         b.result()

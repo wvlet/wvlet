@@ -15,8 +15,8 @@ package wvlet.lang.runner.connector
 
 import wvlet.lang.connector.codec.DuckDBValueText
 import wvlet.lang.engine.catalog.StringRows
-import wvlet.lang.engine.expr.Encoding
 import wvlet.lang.engine.vector.Batch
+import wvlet.lang.engine.vector.Blob
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.Schema
 import wvlet.lang.model.DataType
@@ -92,22 +92,33 @@ object ResultSetBatches:
       else
         rs.getString(i)
     val isBinary = schema.types.map(_ == PType.BinaryT)
-    def valueAt(i: Int): String =
-      if isBinary(i - 1) then
-        Option(rs.getBytes(i)).map(Encoding.toBase64(_)).orNull
-      else
-        textAt(i)
     val columns = 1 to schema.size
     Iterator
       .continually {
-        val rows = IndexedSeq.newBuilder[Seq[Option[String]]]
+        val rows = IndexedSeq.newBuilder[Seq[Option[String | Blob]]]
         var k    = 0
         while k < batchSize && rs.next() do
-          rows += columns.map(i => Option(valueAt(i)))
+          rows +=
+            columns.map(i =>
+              if isBinary(i - 1) then
+                bytesOf(rs, i)
+              else
+                Option(textAt(i))
+            )
           k += 1
         rows.result()
       }
       .takeWhile(_.nonEmpty)
-      .map(rows => StringRows.toBatch(schema, rows, isBase64 = true))
+      .map(rows => StringRows.toBatch(schema, rows))
+
+  private def bytesOf(rs: ResultSet, i: Int): Option[Blob] =
+    rs.getObject(i) match
+      case null =>
+        None
+      case b: Array[Byte] =>
+        // Hive's driver has no getBytes
+        Some(Blob.wrap(b))
+      case _ =>
+        Option(rs.getBytes(i)).map(Blob.wrap)
 
 end ResultSetBatches
