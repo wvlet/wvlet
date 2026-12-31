@@ -122,19 +122,7 @@ class PlanView(
         when(l.marker.nonEmpty, span(cls -> "pg-plan-marker", l.marker)),
         span(cls -> "pg-plan-name", l.name),
         when(l.detail.nonEmpty, span(cls -> "pg-plan-detail", l.detail)),
-        l.sourceLine
-          .map { n =>
-            button(
-              tpe       -> "button",
-              cls       -> "pg-plan-line",
-              titleAttr -> s"Select line ${n} in the editor",
-              onclick   -> { () =>
-                onSourceLine(n)
-              },
-              s"line ${n}"
-            )
-          }
-          .getOrElse(span()),
+        l.sourceLine.map(ChecksPanel.lineButton(_, onSourceLine)).getOrElse(span()),
         when(outputs && l.outputs.nonEmpty, div(cls -> "pg-plan-outputs", l.outputs))
       )
 

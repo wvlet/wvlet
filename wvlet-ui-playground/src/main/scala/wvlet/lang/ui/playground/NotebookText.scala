@@ -133,6 +133,9 @@ object NotebookText:
                   .map { l =>
                     if l.isEmpty then
                       "--"
+                    else if isMarker(s"-- ${l}") then
+                      // Reads back as text, with a space more
+                      s"--  ${l}"
                     else
                       s"-- ${l}"
                   }

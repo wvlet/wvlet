@@ -22,12 +22,15 @@ import wvlet.uni.dom.SizeRange
 import wvlet.uni.dom.Storage
 import wvlet.uni.dom.StorageCodec
 import wvlet.uni.log.LogSupport
+import wvlet.uni.dom.Clipboard
+import wvlet.uni.rx.Cancelable
 import wvlet.uni.rx.Rx
 import wvlet.uni.rx.RxVar
 import wvlet.uni.ui.ColorScheme
 
 import scala.scalajs.js
 import scala.util.Try
+import scala.scalajs.concurrent.JSExecutionContext
 
 /** The stage of the engine's plan shown in the Engine panel */
 enum EngineStage(val label: String, val description: String) derives StorageCodec:
@@ -216,6 +219,7 @@ class PlaygroundState extends LogSupport:
   /** Show a query text (with or without cell markers) as a notebook */
   def openText(t: String, m: InputMode): Unit =
     example          := None
+    selectedExample  := None
     selectedFunction := None
     mode             := m
     openNotebook(NotebookText.parse(t))
@@ -318,7 +322,7 @@ class PlaygroundState extends LogSupport:
       focused := Some(c.id)
       if c.isWaiting then
         runExample(c)
-      else if c.example.exists(_.isStarter) && c.output.get.isEmpty then
+      else if c.output.get.isEmpty then
         output := RunOutput()
         status := ""
       c.output
@@ -349,6 +353,29 @@ class PlaygroundState extends LogSupport:
       val (above, rest) = cells.get.span(_.id != c.id)
       above.exists(a => a.hasCode && !a.compiled) || (above ++ rest.take(1)).exists(_.isEdited)
     }
+
+  /**
+    * Show a part of the focused cell's output in `target`. While the cell's query has errors and so
+    * no such part, its last one stays
+    */
+  def followOutput[A](target: RxVar[A], empty: A)(partOf: RunOutput => A): Cancelable =
+    // None before the first output: a view that shows again keeps what it had
+    var shown: Option[Option[Int]] = None
+    output.run { out =>
+      val part = partOf(out)
+      if !out.hasError || part != empty || shown.exists(_ != focused.get) then
+        target := part
+      shown = Some(focused.get)
+    }
+
+  /** Copy a text, and tell in the status bar when the browser refuses it */
+  def copy(text: String): Unit =
+    Clipboard
+      .writeText(text)
+      .failed
+      .foreach { _ =>
+        status := "The browser didn't copy the text"
+      }(using JSExecutionContext.queue)
 
   private def isShifted(c: Cell): Boolean =
     val cs = cells.get
