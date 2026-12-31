@@ -21,16 +21,24 @@ class LineDiffTest extends UniTest:
   private def lines(s: String): IndexedSeq[String] = TextLines.split(s)
 
   // Applies the hunks of a diff of a to b, which must give b back
-  private def applied(a: IndexedSeq[String], b: IndexedSeq[String]): IndexedSeq[String] =
+  private def applied(a: IndexedSeq[String], b: IndexedSeq[String]): IndexedSeq[String] = applied(
+    a,
+    b,
+    LineDiff.diff(a, b)
+  )
+
+  private def applied(
+      a: IndexedSeq[String],
+      b: IndexedSeq[String],
+      hunks: Seq[Hunk]
+  ): IndexedSeq[String] =
     val out = IndexedSeq.newBuilder[String]
     var pos = 0
-    LineDiff
-      .diff(a, b)
-      .foreach { h =>
-        out ++= a.slice(pos, h.aStart)
-        out ++= b.slice(h.bStart, h.bEnd)
-        pos = h.aEnd
-      }
+    hunks.foreach { h =>
+      out ++= a.slice(pos, h.aStart)
+      out ++= b.slice(h.bStart, h.bEnd)
+      pos = h.aEnd
+    }
     out ++= a.drop(pos)
     out.result()
 
@@ -103,18 +111,30 @@ class LineDiffTest extends UniTest:
       val a     = gen()
       val b     = gen()
       // No line anchors, so every region goes to Myers
-      val hs  = LineDiff.diff(a, b, maxOccurrences = 0)
-      val out = IndexedSeq.newBuilder[String]
-      var pos = 0
-      hs.foreach { h =>
-        out ++= a.slice(pos, h.aStart)
-        out ++= b.slice(h.bStart, h.bEnd)
-        pos = h.aEnd
-      }
-      out ++= a.drop(pos)
-      out.result() shouldBe b
+      val hs = LineDiff.diff(a, b, maxOccurrences = 0)
+      applied(a, b, hs) shouldBe b
       hs.map(h => (h.aEnd - h.aStart) + (h.bEnd - h.bStart)).sum shouldBe shortest(a, b)
     }
+  }
+
+  test("should turn any text into any other when it follows few edits") {
+    val rng   = Random(5)
+    val vocab = IndexedSeq("a\n", "b\n", "c\n", "\n", "}\n")
+    (0 until 2000).foreach { i =>
+      def gen() = IndexedSeq.fill(rng.nextInt(60))(vocab(rng.nextInt(vocab.size)))
+      val a     = gen()
+      val b     = gen()
+      applied(a, b, LineDiff.diff(a, b, maxOccurrences = 0, maxEdits = 1 + i % 20)) shouldBe b
+    }
+  }
+
+  test("should diff long files of a few distinct lines") {
+    // Takes minutes when it looks for the shortest edit
+    val rng   = Random(7)
+    def gen() = IndexedSeq.fill(100000)(s"label ${rng.nextInt(10)}\n")
+    val a     = gen()
+    val b     = gen()
+    applied(a, b) shouldBe b
   }
 
   test("should diff long files without deep recursion") {
