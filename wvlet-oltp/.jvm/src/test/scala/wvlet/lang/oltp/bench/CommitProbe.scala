@@ -31,7 +31,12 @@ import scala.collection.mutable
   * Shows where the time of commits goes: `store` runs a workload of [[OltpBench]] (with its
   * options) on a store whose log is timed from outside, and reports each part of the sequencer's
   * loop; `sync` measures bare log writes of several sizes and file layouts, without a store (--dir,
-  * --seconds per case).
+  * --seconds per case). `scale` finds the most commits that one writer takes: it runs blind writes
+  * of 100-byte rows for each --clients, --writes (rows per transaction), and --logs (memory, disk,
+  * replicated: 3 nodes over HTTP on this host), lists separated by commas, and prints what the
+  * sequencer and the log thread did, sampled from their stacks. `split` measures how fast the
+  * sequencer's own work, the check and the apply, would go on --threads that each have a key range:
+  * all check their part of a group, wait for each other, apply it, and wait again.
   */
 object CommitProbe:
   /** One append of a group; times in nanoseconds */
@@ -231,8 +236,238 @@ object CommitProbe:
 
   end syncCase
 
+  /** What a thread of the store does, by the innermost frame of its stack that names a step */
+  private val steps = Seq(
+    "Resolver.check"             -> "check",
+    "LsmStore.apply"             -> "apply",
+    "LsmStore.freezeIfAbove"     -> "apply",
+    "OltpStore.awaitFlush"       -> "wait for flush",
+    "TxnRecordCodec$.encode"     -> "encode",
+    "SegmentCommitLog.append"    -> "write+sync",
+    "ReplicatedCommitLog.append" -> "nodes",
+    "MemoryCommitLog.append"     -> "append",
+    "LogWriter.take"             -> "idle",
+    "LinkedBlockingQueue.poll"   -> "idle",
+    "CompletableFuture.complete" -> "answer",
+    "OltpStore.publish"          -> "publish",
+    "OltpStore.check"            -> "other",
+    "HistoryMarker.apply"        -> "other"
+  )
+
+  private def stepOf(stack: Array[StackTraceElement]): String = stack
+    .iterator
+    .map(f => s"${f.getClassName.split('.').last}.${f.getMethodName}")
+    .flatMap(f =>
+      steps.collectFirst {
+        case (name, step) if f == name =>
+          step
+      }
+    )
+    .nextOption()
+    .getOrElse("other")
+
+  private class Sampler(names: Seq[String]) extends Thread("commit-probe-sampler"):
+    setDaemon(true)
+    @volatile
+    var measuring = true
+
+    val counts = names.map(n => n -> mutable.HashMap.empty[String, Int].withDefaultValue(0)).toMap
+
+    private val watched =
+      val all = Thread.getAllStackTraces.keySet().toArray(Array.empty[Thread])
+      names.map(n => n -> all.filter(t => t.getName == n && t.isAlive).last)
+
+    override def run(): Unit =
+      while measuring do
+        watched.foreach((n, t) => counts(n)(stepOf(t.getStackTrace)) += 1)
+        Thread.sleep(2)
+
+    def report(name: String): String =
+      val c     = counts(name)
+      val total = c.values.sum.max(1)
+      c.toSeq
+        .sortBy(-_._2)
+        .collect {
+          case (step, n) if n * 100 >= total =>
+            s"${step} ${n * 100 / total}%"
+        }
+        .mkString(", ")
+
+  end Sampler
+
+  private def scaleCase(o: OltpBench.Options, log: String, clients: Int, writes: Int): Unit =
+    val config = OltpConfig().withIsolation(o.isolation).withResolvers(o.resolvers)
+    val parent = IOPath.parse(o.dir.getOrElse(throw IllegalArgumentException("Set --dir")))
+    val dir    = parent / s"${log}-${clients}-${writes}-${System.nanoTime()}"
+    val target =
+      log match
+        case "memory" =>
+          OltpTarget.inMemory(config)
+        case "disk" =>
+          OltpTarget.onDisk(dir, config)
+        case "replicated" =>
+          OltpTarget.replicated(dir, config, overHttp = true)
+        case other =>
+          throw IllegalArgumentException(s"Unknown log: ${other}")
+    val rows  = 10000000L
+    val value = Bytes(Array.tabulate[Byte](100)(i => (i * 31).toByte))
+    val blind =
+      new Workload:
+        override def name: String                 = "blind"
+        override def load(target: KvTarget): Unit = ()
+        override def runOne(
+            target: KvTarget,
+            client: Int,
+            rnd: java.util.concurrent.ThreadLocalRandom
+        ): String =
+          target.transact { t =>
+            var i = 0
+            while i < writes do
+              t.put(Bytes("k") ++ Bytes.ofLong(rnd.nextLong(rows)), value)
+              i += 1
+          }
+          "commit"
+    try
+      val sampler = Sampler(Seq("oltp-sequencer", "oltp-log"))
+      val before  = target.store.stats
+      // Starts after the warm-up
+      val timer = Thread(() =>
+        Thread.sleep(o.warmup * 1000L)
+        sampler.start()
+      )
+      timer.start()
+      val r = OltpBench.run(o.copy(clients = clients), target, blind)
+      sampler.measuring = false
+      timer.join()
+      sampler.join()
+      val after = target.store.stats
+      val k     = r.kinds.head
+      println(
+        f"${log}%-10s clients=${clients}%4d writes=${writes}%5d commits/s=${r
+            .commitsPerSecond}%8.0f rows/s=${r.commitsPerSecond * writes}%9.0f p50=${k
+            .p50Micros}%6dus p99=${k.p99Micros}%7dus commits/group=${(
+            after.commits - before.commits
+          ).toDouble / (after.groups - before.groups).max(1)}%.1f retries=${r.retries}"
+      )
+      println(s"    sequencer: ${sampler.report("oltp-sequencer")}")
+      println(s"    log:       ${sampler.report("oltp-log")}")
+    finally
+      target.close()
+      FileSystem.deleteRecursively(dir)
+    end try
+
+  end scaleCase
+
+  private def scale(args: Seq[String]): Unit =
+    val lists       = Set("clients", "writes", "logs")
+    val (own, rest) = args.partition(a => lists.contains(a.stripPrefix("--").takeWhile(_ != '=')))
+    def list(name: String, default: String): Seq[String] =
+      own
+        .collectFirst {
+          case a if a.startsWith(s"--${name}=") =>
+            a.split("=", 2)(1)
+        }
+        .getOrElse(default)
+        .split(",")
+        .toSeq
+    val o = OltpBench.parse(rest)
+    for
+      log     <- list("logs", "memory,disk,replicated")
+      writes  <- list("writes", "1,10,100,1000")
+      clients <- list("clients", "1,4,16,64,256")
+    do
+      scaleCase(o, log, clients.toInt, writes.toInt)
+
+  private def splitCase(seconds: Int, threads: Int, writes: Int, commits: Int): Unit =
+    val rnd    = java.util.Random(1)
+    val value  = Some(Bytes(Array.tabulate[Byte](100)(i => (i * 31).toByte)))
+    val groups = (2000000 / (writes * commits)).max(1)
+    // Per group and thread, the writes of each commit in the thread's key range
+    val parts =
+      Array.fill(groups) {
+        val all = Array.fill(commits, writes)(rnd.nextInt(10000000).toLong)
+        Array.tabulate(threads) { t =>
+          all.map(
+            _.filter(_ % threads == t)
+              .sorted
+              .map(k => Write(Bytes("k") ++ Bytes.ofLong(k), value))
+              .toIndexedSeq
+          )
+        }
+      }
+    val barrier   = java.util.concurrent.CyclicBarrier(threads)
+    val warmupEnd = System.nanoTime() + 3000000000L
+    val end       = warmupEnd + seconds * 1000000000L
+    @volatile
+    var measuredFrom = (0L, 0L)
+    @volatile
+    var measuredTo = (0L, 0L)
+    @volatile
+    var stop    = false
+    val workers = (0 until threads).map { t =>
+      Thread(() =>
+        val resolver = Resolver(
+          IndexedSeq.empty,
+          Some(1000000L),
+          Some(Runtime.getRuntime.maxMemory() / 16 / threads)
+        )
+        var memtable = Memtable()
+        var g        = 0L
+        while !stop do
+          val part  = parts((g % groups).toInt)(t)
+          val first = g * commits + 1
+          var c     = 0
+          while c < commits do
+            val w = part(c)
+            if w.nonEmpty then
+              resolver.check(
+                CommitRequest(Isolation.SI, first - 1, IndexedSeq.empty, IndexedSeq.empty, w),
+                first + c
+              )
+            c += 1
+          barrier.await()
+          c = 0
+          while c < commits do
+            part(c).foreach(w => memtable.put(w.key, first + c, w.value))
+            c += 1
+          if memtable.sizeBytes > (64L << 20) / threads then
+            memtable = Memtable()
+          g += 1
+          if t == 0 then
+            val now = System.nanoTime()
+            if now >= warmupEnd && measuredFrom._1 == 0 then
+              measuredFrom = (now, g)
+            if now >= end then
+              measuredTo = (now, g)
+              stop = true
+          barrier.await()
+      )
+    }
+    workers.foreach(_.start())
+    workers.foreach(_.join())
+    val s = (measuredTo._1 - measuredFrom._1) / 1e9
+    val n = (measuredTo._2 - measuredFrom._2) * commits / s
+    println(
+      f"split threads=${threads}%2d writes=${writes}%5d commits/group=${commits}%3d commits/s=${n}%8.0f rows/s=${n *
+          writes}%9.0f"
+    )
+
+  end splitCase
+
+  private def split(args: Seq[String]): Unit =
+    val seconds = OltpBench.parse(args.filter(_.startsWith("--seconds="))).seconds
+    for
+      (writes, commits) <- Seq(1 -> 128, 10 -> 64, 100 -> 64, 1000 -> 16)
+      threads           <- Seq(1, 2, 4, 8, 16)
+    do
+      splitCase(seconds, threads, writes, commits)
+
   def main(args: Array[String]): Unit =
     args.toList match
+      case "split" :: rest =>
+        split(rest)
+      case "scale" :: rest =>
+        scale(rest)
       case "store" :: rest =>
         store(rest)
       case "sync" :: rest =>
@@ -243,6 +478,6 @@ object CommitProbe:
         do
           syncCase(Path.of(o.dir.get), layout, size << 10, o.seconds)
       case _ =>
-        throw IllegalArgumentException("Usage: CommitProbe store|sync [options]")
+        throw IllegalArgumentException("Usage: CommitProbe store|sync|scale|split [options]")
 
 end CommitProbe

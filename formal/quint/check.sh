@@ -95,6 +95,15 @@ OltpSharedStore TakesFreeNumber invariant safe           violation small
 OltpSharedStore DeletesBeforeClaim invariant safe        violation small
 OltpSharedStore Shared          invariant neverLateDelete violation small
 OltpSharedStore Shared          invariant neverFreed     violation small
+OltpSplitLog SplitTwoWriters     invariant safe           ok        small
+OltpSplitLog SplitThreeWriters   invariant safe           ok        small
+OltpSplitLog KeepsHalves         invariant safe           violation small
+OltpSplitLog OpensWithOneRange   invariant safe           violation small
+OltpSplitLog AnswersOutOfOrder   invariant safe           violation small
+OltpSplitLog ReadsNewestRows     invariant safe           violation small
+OltpSplitLog SplitTwoWriters     invariant neverAllCommit violation small
+OltpSplitLog SplitTwoWriters     invariant neverCuts      violation small
+OltpSplitLog SplitTwoWriters     invariant neverReadsAcross violation small
 '
 
 # Checks that start together fail when they create the folder of Apalache at the same time
