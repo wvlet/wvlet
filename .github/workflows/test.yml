@@ -43,19 +43,26 @@ jobs:
               # The Scala.js job smoke-tests the CLI package built by this script
               - '.github/scripts/add-jlink-runtime.sh'
               - '.github/scripts/cudf-classes.sh'
+              - '.github/actions/**'
               - 'project/**'
               - '**.scala'
               - '**.sbt'
               - '**.conf'
-              - 'wvlet-*/**.json'
               - '**.wv'
-              - 'wvlet-*/**.js'
-              - 'wvlet-*/**.html'
-              - 'wvlet-*/**.css'
-              - 'wvlet-*/**.ts'
+              # Whole folders: tests read data, golden files, and scripts of any extension. `**` inside
+              # a name, as in wvlet-*/**.json, matches no subfolder, and an excluded pattern such as
+              # !**/*.md matches every other file
+              - 'wvlet-*/**'
+              - 'wvc/**'
+              - 'wvc-lib/**'
+              - 'spec/**'
+              - 'scripts/**'
+              - 'patches/**'
+              - '.npmrc'
               - 'package.json'
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'
+              - DUCKDB_VERSION
               - SCALA_VERSION
               # The bundled AI-agent skill is compiled and run by SkillSnippetTest
               - 'plugins/**'
@@ -70,8 +77,7 @@ jobs:
               - 'sdks/cli-node/README.md'
               - 'website/docs/**'
               - 'website/blog/**'
-              # What the tests of the docs' examples read besides the pages
-              - 'spec/docs/**'
+              - 'website/static/openapi.json'
               - 'website/sidebars.ts'
             lstore:
               - '.github/workflows/test.yml'
@@ -79,9 +85,12 @@ jobs:
               - '**.sbt'
               - SCALA_VERSION
               - 'wvlet-lstore/**'
-              - 'wvlet-runner/.jvm/src/**/*FlowRunStore*'
-              - 'wvlet-runner/.jvm/src/**/*FlowStage*'
+              - 'wvlet-runner/**/*FlowRunStore*'
+              - 'wvlet-runner/**/*FlowStage*'
               - 'wvlet-runner/.jvm/src/**/*RemoteStages*'
+              - 'wvlet-server/src/main/scala/wvlet/lang/server/job/**'
+              - 'wvlet-server/src/test/scala/wvlet/lang/server/S3CompatibleFlowPoolTest.scala'
+              - 'scripts/runner/runner.py'
               - 'wvlet-engine/src/main/scala/wvlet/lang/engine/catalog/**'
               - 'wvlet-engine/.jvm/src/test/scala/wvlet/lang/engine/catalog/lstore/**'
               - 'wvlet-engine/**/distributed/**'
@@ -168,7 +177,8 @@ jobs:
         uses: mikepenz/action-junit-report@v6
         if: always() # always run even if the previous step fails
         with:
-          report_paths: '**/target/test-reports/TEST-*.xml'
+          report_paths: '**/test-reports/TEST-*.xml'
+          require_tests: true
           check_name: Test Report Scala 3.x (${{ matrix.shard }})
           annotate_only: true
           detailed_summary: true
@@ -197,7 +207,7 @@ jobs:
       - name: Install pnpm dependencies
         run: pnpm install --frozen-lockfile
       - name: Check the docs' examples, and compare the reference pages with the code
-        run: JVM_OPTS=-Xmx4g ./sbt "docsRunner/testOnly *DocExamplesTest" "runnerJVM/testOnly *DocPagesTest *StaticCatalogExportTest" "cli/testOnly *CliReferenceTest *BookPagesTest" "server/testOnly *SettingsReferenceTest *DocSettingsTest *DocServerPagesTest"
+        run: JVM_OPTS=-Xmx4g ./sbt "docsRunner/testOnly *DocExamplesTest" "runnerJVM/testOnly *DocPagesTest *StaticCatalogExportTest" "cli/testOnly *CliReferenceTest *BookPagesTest" "server/testOnly *SettingsReferenceTest *DocSettingsTest *DocServerPagesTest *WvletServerQueryApiTest *WvletServerTokenApiTest *WvletServerUsageApiTest"
   test_js:
     name: Scala.js
     needs: changes
@@ -247,7 +257,8 @@ jobs:
         uses: mikepenz/action-junit-report@v6
         if: always() # always run even if the previous step fails
         with:
-          report_paths: '**/target/test-reports/TEST-*.xml'
+          report_paths: '**/test-reports/TEST-*.xml'
+          require_tests: true
           check_name: Test Report Scala.js
           annotate_only: true
           detailed_summary: true
@@ -318,7 +329,8 @@ jobs:
         uses: mikepenz/action-junit-report@v6
         if: always() # always run even if the previous step fails
         with:
-          report_paths: '**/target/test-reports/TEST-*.xml'
+          report_paths: '**/test-reports/TEST-*.xml'
+          require_tests: true
           check_name: Test Report Scala Native (${{ matrix.shard }})
           annotate_only: true
           detailed_summary: true
