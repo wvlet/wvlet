@@ -178,7 +178,7 @@ class WvletEngine(
       sourceOf(path)
 
   private def sourceOf(path: String): Option[TableSource] =
-    val resolved = resolvePath(path)
+    val resolved = ParquetSource.folderPath(resolvePath(path))
     val file     = RemoteFiles.withoutQuery(path)
     val lower    = file.toLowerCase
     val name     = file.split("[/\\\\]").lastOption.getOrElse("").takeWhile(_ != '.')

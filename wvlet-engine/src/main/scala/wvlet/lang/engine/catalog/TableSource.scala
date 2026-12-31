@@ -18,6 +18,7 @@ import wvlet.lang.engine.udf.UserFunction
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.LayeredMap
+import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.compiler.remote.RemoteLocation
@@ -2629,6 +2630,13 @@ object ParquetSource:
   /** Whether the local `path` names one Parquet file, rather than a folder or a glob */
   private[catalog] def isFilePath(path: String): Boolean =
     path.endsWith(".parquet") && !path.exists(c => c == '*' || c == '{')
+
+  /** `path`, ending with a slash when it is a local folder that is named like a Parquet file */
+  def folderPath(path: String): String =
+    if isFilePath(path) && !RemoteAccess.isRemote(path) && SourceIO.isDirectory(path) then
+      s"${path}/"
+    else
+      path
 
   private[catalog] def isIcebergPath(path: String): Boolean =
     path.endsWith(".metadata.json") || IcebergWriter.isTable(path)
