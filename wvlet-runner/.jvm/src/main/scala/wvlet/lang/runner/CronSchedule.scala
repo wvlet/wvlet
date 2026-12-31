@@ -55,6 +55,14 @@ case class CronSchedule(cron: CronExpression):
   private def fieldsMatch(t: LocalDateTime): Boolean =
     minutes.contains(t.getMinute) && hours.contains(t.getHour) && dateMatches(t.toLocalDate)
 
+  // The offset of `near`, if a day has two midnights: a search that went to the first one could go
+  // back in time
+  private def startOf(d: LocalDate, near: ZonedDateTime): ZonedDateTime = ZonedDateTime.ofLocal(
+    d.atStartOfDay,
+    near.getZone,
+    near.getOffset
+  )
+
   private def dateMatches(d: LocalDate): Boolean = months.contains(d.getMonthValue) && dayMatches(d)
 
   private def dayMatches(d: LocalDate): Boolean =
@@ -79,7 +87,7 @@ case class CronSchedule(cron: CronExpression):
       // Skip in day steps while the date cannot match to keep the scan cheap
       candidate =
         if !dateMatches(candidate.toLocalDate) then
-          candidate.toLocalDate.plusDays(1).atStartOfDay(candidate.getZone)
+          startOf(candidate.toLocalDate.plusDays(1), candidate)
         else
           candidate.plusMinutes(1)
       if candidate.isAfter(limit) then
@@ -95,7 +103,7 @@ case class CronSchedule(cron: CronExpression):
     while !matches(candidate) do
       // Skip in day steps while the date cannot match to keep the scan cheap
       candidate =
-        val startOfDay = candidate.toLocalDate.atStartOfDay(candidate.getZone)
+        val startOfDay = startOf(candidate.toLocalDate, candidate)
         if !dateMatches(candidate.toLocalDate) && candidate.isAfter(startOfDay) then
           startOfDay
         else

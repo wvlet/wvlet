@@ -149,4 +149,14 @@ class CronScheduleTest extends UniTest:
       ZonedDateTime.of(2026, 11, 1, 0, 30, 0, 0, havana)
   }
 
+  test("search over a repeated hour that crosses midnight") {
+    // At 00:01 of 2010-11-07, the clocks went back to 23:01 of the day before
+    val stJohns = ZoneId.of("America/St_Johns")
+    val sunday  = ZonedDateTime.of(2010, 11, 7, 5, 0, 0, 0, stJohns)
+    CronSchedule.parse("0 5 * * 0").nextAfter(sunday.minusDays(2)) shouldBe sunday
+    val beforeMidnight = CronSchedule.parse("*/59 23 * * 6")
+    beforeMidnight.prevAtOrBefore(sunday) shouldBe
+      ZonedDateTime.ofLocal(LocalDate.parse("2010-11-06").atTime(23, 59), stJohns, sunday.getOffset)
+  }
+
 end CronScheduleTest
