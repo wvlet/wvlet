@@ -4842,7 +4842,17 @@ class WvletEngineSession private (
       case d: DropSchema =>
         val name   = schemaKey(d.schema.fullName)
         val prefix = s"${name.toLowerCase}."
-        val tables = engine.catalog.tableNames.filter(_.toLowerCase.startsWith(prefix))
+        // Opened first, as that adds the tables of a database that another process created
+        val database = schemaDatabase(name, create = false)
+        val tables   = engine.catalog.tableNames.filter(_.toLowerCase.startsWith(prefix))
+        // What else is in the schema's own database, whose folder is deleted. Not read with
+        // cascade, which also drops a database whose branches can't be read
+        lazy val others = database
+          .toList
+          .flatMap { w =>
+            w.workspaceKeys.map(k => s"workspace ${k}") ++
+              w.catalog.branches.map(b => s"branch ${b.name}")
+          }
         if !hasSchema(name) && tables.isEmpty then
           if !d.ifExists then
             throw StatusCode.SCHEMA_NOT_FOUND.newException(s"Schema not found: ${name}")
@@ -4854,8 +4864,14 @@ class WvletEngineSession private (
                   ", "
                 )}); drop it with cascade: true"
             )
+        else if !d.cascade && others.nonEmpty then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"Schema ${name} still has: ${others.mkString(", ")}; drop it with cascade: true"
+            )
         else
-          schemaDatabase(name, create = false).foreach(checkMayChange(_, s"drop schema ${name}"))
+          database.foreach(checkMayChange(_, s"drop schema ${name}"))
           tables.foreach(t => writer.dropTable(t))
           if isOtherSchema(name) then
             dropSchemaDatabase(name)
