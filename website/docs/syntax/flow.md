@@ -459,7 +459,7 @@ flow conditional_flow = {
 }
 ```
 
-A percentage-based form, `route by hash(user_id) { case 50 -> variant_a ... }`, splits rows deterministically for A/B testing. A row with a `null` key goes to `else`, or, without an `else`, to the last percentage case when the percentages add up to 100.
+A percentage-based form, `route by hash(user_id) { case 50 -> variant_a ... }`, splits rows deterministically for A/B testing. A row with a `null` key goes to `else`, or, without an `else`, to the last percentage case when the percentages add up to 100, and to no target otherwise. With several keys, as in `hash(user_id, region)`, one `null` is enough.
 
 ### Parallel branches with fork
 

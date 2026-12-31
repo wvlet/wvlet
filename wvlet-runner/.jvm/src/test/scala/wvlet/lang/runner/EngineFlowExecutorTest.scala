@@ -214,6 +214,69 @@ class EngineFlowExecutorTest extends UniTest:
     stageRows(result, "bare").size shouldBe 2
   }
 
+  test("route a row with a null key of hash as one with a null key") {
+    val (flow, ctx) = compileFlow("""flow HashNullRouteFlow = {
+        |  stage src = from [[1, 5, 'x'], [2, null, 'x'], [3, 7, null], [4, null, null]] as t(id, k, v)
+        |  stage gate_one = from src | route by hash(k) {
+        |    case 50 -> one_a
+        |    case 50 -> one_b
+        |    else -> one_else
+        |  }
+        |  stage one_a = from gate_one | select id
+        |  stage one_b = from gate_one | select id
+        |  stage one_else = from gate_one | select id
+        |  stage gate_two = from src | route by hash(k, v) {
+        |    case 100 -> two_all
+        |    else -> two_else
+        |  }
+        |  stage two_all = from gate_two | select id
+        |  stage two_else = from gate_two | select id
+        |  stage gate_last = from src | route by hash(k) {
+        |    case 1 -> last_a
+        |    case 99 -> last_b
+        |  }
+        |  stage last_a = from gate_last | select id
+        |  stage last_b = from gate_last | select id
+        |  stage gate_part = from src | route by hash(k) {
+        |    case 99 -> part
+        |  }
+        |  stage part = from gate_part | select id
+        |  stage gate_given = from src | route by hash(coalesce(k, 0)) {
+        |    case 100 -> given
+        |    else -> given_else
+        |  }
+        |  stage given = from gate_given | select id
+        |  stage given_else = from gate_given | select id
+        |  stage gate_guarded = from src | route by (if k is null then 0 else hash(k)) {
+        |    case 100 -> guarded
+        |    else -> guarded_else
+        |  }
+        |  stage guarded = from gate_guarded | select id
+        |  stage guarded_else = from gate_guarded | select id
+        |}""".stripMargin)
+    given Context = ctx
+    val result    = FlowExecutor(engine, workEnv).execute(flow)
+    result.isSuccess shouldBe true
+    def ids(stage: String): List[Any] = stageRows(result, stage)
+      .map(_("id"))
+      .toList
+      .sortBy(_.toString)
+    ids("one_else") shouldBe List(2L, 4L)
+    (ids("one_a") ++ ids("one_b")).sortBy(_.toString) shouldBe List(1L, 3L)
+    // One null key is enough
+    ids("two_all") shouldBe List(1L)
+    ids("two_else") shouldBe List(2L, 3L, 4L)
+    // Without an else, to the last case of percentages that add up to 100, else nowhere
+    ids("last_b").filter(Set[Any](2L, 4L)) shouldBe List(2L, 4L)
+    (ids("last_a") ++ ids("last_b")).sortBy(_.toString) shouldBe List(1L, 2L, 3L, 4L)
+    ids("part").filter(Set[Any](2L, 4L)) shouldBe Nil
+    // These keys are never null
+    ids("given") shouldBe List(1L, 2L, 3L, 4L)
+    ids("given_else") shouldBe Nil
+    ids("guarded") shouldBe List(1L, 2L, 3L, 4L)
+    ids("guarded_else") shouldBe Nil
+  }
+
   test("call methods on the input columns in route cases") {
     val (flow, ctx) = compileFlow("""flow EngineRouteMethodFlow = {
         |  stage src = from [[1, 'ab'], [2, 'cd']] as t(id, s)

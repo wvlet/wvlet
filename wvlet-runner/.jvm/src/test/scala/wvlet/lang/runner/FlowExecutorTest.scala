@@ -914,6 +914,63 @@ class FlowExecutorTest extends UniTest:
     stageIds(result, "b") shouldBe List(2L, 4L, 6L)
   }
 
+  test("route a row with a null key of hash as one with a null key") {
+    val result = runFlow("""flow HashNullRouteFlow = {
+        |  stage src = from [[1, 5, 'x'], [2, null, 'x'], [3, 7, null], [4, null, null]] as t(id, k, v)
+        |  stage gate_one = from src | route by hash(k) {
+        |    case 50 -> one_a
+        |    case 50 -> one_b
+        |    else -> one_else
+        |  }
+        |  stage one_a = from gate_one | select id
+        |  stage one_b = from gate_one | select id
+        |  stage one_else = from gate_one | select id
+        |  stage gate_two = from src | route by hash(k, v) {
+        |    case 100 -> two_all
+        |    else -> two_else
+        |  }
+        |  stage two_all = from gate_two | select id
+        |  stage two_else = from gate_two | select id
+        |  stage gate_last = from src | route by hash(k) {
+        |    case 1 -> last_a
+        |    case 99 -> last_b
+        |  }
+        |  stage last_a = from gate_last | select id
+        |  stage last_b = from gate_last | select id
+        |  stage gate_part = from src | route by hash(k) {
+        |    case 99 -> part
+        |  }
+        |  stage part = from gate_part | select id
+        |  stage gate_given = from src | route by hash(coalesce(k, 0)) {
+        |    case 100 -> given
+        |    else -> given_else
+        |  }
+        |  stage given = from gate_given | select id
+        |  stage given_else = from gate_given | select id
+        |  stage gate_guarded = from src | route by (if k is null then 0 else hash(k)) {
+        |    case 100 -> guarded
+        |    else -> guarded_else
+        |  }
+        |  stage guarded = from gate_guarded | select id
+        |  stage guarded_else = from gate_guarded | select id
+        |}""".stripMargin)
+    result.isSuccess shouldBe true
+    stageIds(result, "one_else") shouldBe List(2L, 4L)
+    (stageIds(result, "one_a") ++ stageIds(result, "one_b")).sorted shouldBe List(1L, 3L)
+    // One null key is enough
+    stageIds(result, "two_all") shouldBe List(1L)
+    stageIds(result, "two_else") shouldBe List(2L, 3L, 4L)
+    // Without an else, to the last case of percentages that add up to 100, else nowhere
+    stageIds(result, "last_b").filter(Set(2L, 4L)) shouldBe List(2L, 4L)
+    (stageIds(result, "last_a") ++ stageIds(result, "last_b")).sorted shouldBe List(1L, 2L, 3L, 4L)
+    stageIds(result, "part").filter(Set(2L, 4L)) shouldBe Nil
+    // These keys are never null
+    stageIds(result, "given") shouldBe List(1L, 2L, 3L, 4L)
+    stageIds(result, "given_else") shouldBe Nil
+    stageIds(result, "guarded") shouldBe List(1L, 2L, 3L, 4L)
+    stageIds(result, "guarded_else") shouldBe Nil
+  }
+
   test("flatten fork stages and run them against the shared input") {
     val result = runFlow("""flow ForkFlow = {
         |  stage entry = from [[1], [2]] as t(id)
