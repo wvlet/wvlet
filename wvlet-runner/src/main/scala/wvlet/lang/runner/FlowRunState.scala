@@ -273,7 +273,12 @@ private[runner] case class FlowRunState(
     attemptEnded(ls, attempt) { run =>
       val next =
         run.update(ls.name)(
-          _.copy(state = StageState.Success, finishedAtMillis = Some(finishedAtMillis))
+          // Without the error of an attempt that was retried
+          _.copy(
+            state = StageState.Success,
+            error = None,
+            finishedAtMillis = Some(finishedAtMillis)
+          )
         )
       next.copy(jumps = next.jumps ++ ls.jumpTargets) -> Succeeded
     }

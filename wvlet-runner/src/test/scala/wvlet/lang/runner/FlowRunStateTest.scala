@@ -167,7 +167,11 @@ class FlowRunStateTest extends UniTest:
     val r2  = fail(run, "a").retry("a", 120).get
     r2.isOpen("a", 1) shouldBe false
     r2.attemptSucceeded(stage(run, "a"), 1, 130) shouldBe (r2, AttemptOutcome.Ignored)
-    succeed(r2, "a", attempt = 2).stateOf("a") shouldBe StageState.Success
+    val done = succeed(r2, "a", attempt = 2)
+    done.stateOf("a") shouldBe StageState.Success
+    // The error of the attempt that was retried
+    r2.finishedRecord(140).stages.head.error.isDefined shouldBe true
+    done.finishedRecord(140).stages.head.error shouldBe None
   }
 
   test("should end open stages as cancelled, except those that wind down") {
