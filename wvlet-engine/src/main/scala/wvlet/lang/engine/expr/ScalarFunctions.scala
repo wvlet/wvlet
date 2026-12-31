@@ -1942,7 +1942,9 @@ object ScalarFunctions:
     sortFn("list_sort", false, exactly(1), "sort_array")
     sortFn("list_reverse_sort", true, exactly(1, 2), "list_reverse_sort", "array_reverse_sort")
     listFn("list_reverse", "array_reverse")((s, _) => s.reverse)
-    listFn("list_distinct", "array_distinct")((s, _) => s.filter(_ != null).distinct)
+    listFn("list_distinct", "array_distinct")((s, _) =>
+      s.filter(_ != null).distinctBy(Doubles.boxedKey)
+    )
     reg("list_concat", "array_concat", "array_cat", "list_cat")(atLeast(0)) { args =>
       // NULL lists are skipped; as in DuckDB, only untyped NULLs alone give NULL
       if args.nonEmpty && args.forall(_.ptype == PType.Null) then
@@ -1984,18 +1986,8 @@ object ScalarFunctions:
             throw StatusCode
               .INVALID_ARGUMENT
               .newException("map: the key list does not align with the value list")
-          val b    = scala.collection.immutable.VectorMap.newBuilder[Any, Any]
-          val seen = scala.collection.mutable.HashSet.empty[Any]
-          ks.iterator
-            .zip(vs.iterator)
-            .foreach { (k, v) =>
-              if k == null then
-                throw StatusCode.INVALID_ARGUMENT.newException("map: keys must not be NULL")
-              if !seen.add(k) then
-                throw StatusCode.INVALID_ARGUMENT.newException(s"map: duplicate key ${k}")
-              b += k -> v
-            }
-          b.result()
+          CollectionArguments.checkKeys(ks)
+          scala.collection.immutable.VectorMap.from[Any, Any](ks.iterator.zip(vs.iterator))
         }
     }
     reg("map_keys")(exactly(1)) { args =>
