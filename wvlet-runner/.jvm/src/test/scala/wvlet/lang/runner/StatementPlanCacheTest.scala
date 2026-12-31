@@ -155,6 +155,7 @@ class StatementPlanCacheTest extends UniTest:
     runner.cachedPlanCount shouldBe 0
     // Also when the statement is a selection of the text, which never runs a cached plan
     run("from app.accounts where id = 5 select name")
+    runner.cachedPlanCount > 0 shouldBe true
     runner
       .runStatement(
         QueryRequest(

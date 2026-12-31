@@ -79,7 +79,7 @@ class PivotAgreementTest extends UniTest:
     finally e.close()
 
   private def withTrino(f: Engine => Unit): Unit =
-    val server = TestTrinoServer().withCustomMemoryPlugin
+    val server = TestTrinoServer().withMemoryPlugin
     try
       withEngine(
         ConnectorConfig(

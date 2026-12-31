@@ -78,7 +78,7 @@ class EngineMoveTest extends UniTest:
 
   private def withTrino(memory: Option[String] = None)(f: ConnectorConfig => Unit): Unit =
     val server =
-      TestTrinoServer(memory.map("query.max-memory-per-node" -> _).toMap).withCustomMemoryPlugin
+      TestTrinoServer(memory.map("query.max-memory-per-node" -> _).toMap).withMemoryPlugin
     try f(
         ConnectorConfig(
           name = "trino",

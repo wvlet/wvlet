@@ -137,7 +137,7 @@ abstract class TrinoSpecRunner(specPath: String, specFilter: String => Boolean =
     extends ConnectorSpecRunner(specPath, specFilter):
 
   // Launch embedded Trino with an in-memory catalog
-  private val server = TestTrinoServer().withCustomMemoryPlugin
+  private val server = TestTrinoServer().withMemoryPlugin
   runSpecs(
     Profile(
       name = s"local-trino@${server.address}",

@@ -34,6 +34,7 @@ import wvlet.lang.model.DataType.EmptyRelationType
 import wvlet.lang.model.plan.TableScan
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.engine.WvletEngineConnector
+import wvlet.lang.model.DataType
 import wvlet.uni.test.UniTest
 
 import com.sun.net.httpserver.HttpServer
@@ -408,7 +409,11 @@ class RemoteStagesTest extends UniTest:
       Map("f.wv" -> "flow F = {\n  stage a = from [[1]] as t(id)\n}"),
       Map.empty
     )
-    p.withSession((w, _) => RemoteStages.outcomeOf(w.session, "a", None) shouldBe None)
+    p.withSession { (w, ctx) =>
+      w.session.replaceTableWithRows("a", Seq("id" -> DataType.IntType), Seq(Seq(1)))(using ctx)
+      w.session.hasTable("a") shouldBe true
+      RemoteStages.outcomeOf(w.session, "a", None) shouldBe None
+    }
   }
 
   test("should read unchanged rows at the latest version, as the recorded one expires") {
@@ -745,10 +750,14 @@ class RemoteStagesTest extends UniTest:
     e.getMessage shouldContain "other"
     Set(StatusCode.PERMISSION_DENIED, StatusCode.TABLE_NOT_FOUND) shouldContain e.statusCode
 
-    // Nor can it read the tables of other runs, while it runs under another run's id
-    val otherRun = tasks.head.copy(runId = "01ARZ3NDEKTSV4RRFFQ69G5FAV", request = None)
-    FlowStageTask.run(otherRun, Files.createTempDirectory("wvlet-querier").toString).rows shouldBe
-      Some(1L)
+    // Nor can it read the tables of other runs, though it runs as another run
+    val otherRun = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    FlowStageTask
+      .run(
+        tasks.head.copy(runId = otherRun, request = None),
+        Files.createTempDirectory("wvlet-querier").toString
+      )
+      .rows shouldBe Some(1)
     val spied = tasks
       .head
       .copy(
@@ -759,7 +768,7 @@ class RemoteStagesTest extends UniTest:
             f ->
               text.replace("from visible", s"from `${FlowExecutor.stageTableName(r.runId, "b")}`")
           ),
-        runId = "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        runId = otherRun,
         request = None
       )
     Set(StatusCode.PERMISSION_DENIED, StatusCode.TABLE_NOT_FOUND) shouldContain

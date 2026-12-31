@@ -519,6 +519,7 @@ class FederationShippingTest extends UniTest:
           |order by label""".stripMargin).toTSV
     tsv.split("\n").length shouldBe 11
     tsv shouldContain "label 0\t"
+    executor.lastCopies shouldBe Nil
   }
 
   private def copiesLeft(c: ConnectorConfig): Long =
@@ -677,7 +678,8 @@ class FederationShippingTest extends UniTest:
         "",
         false,
         Double.NaN
-      )
+      ),
+      IndexedSeq[Any](null, null, null, null, null, null, null, Double.NegativeInfinity)
     )
     val sql = FederationShipping.render(DBType.DuckDB, types, rows).get
     sql shouldContain "cast('1234567890123456789012345678.0123456789' as decimal(38, 10))"
@@ -707,15 +709,28 @@ class FederationShippingTest extends UniTest:
           "1.5"
         ),
         Seq(null, null, null, null, null, null, null, null),
-        Seq("-1", "0", "-0.0000000001", "1970-01-01 00:00:00", "1970-01-01", "", "false", "nan")
+        Seq("-1", "0", "-0.0000000001", "1970-01-01 00:00:00", "1970-01-01", "", "false", "nan"),
+        Seq(null, null, null, null, null, null, null, "-inf")
       )
     // A typed empty relation keeps the column types
     val empty = FederationShipping.render(DBType.DuckDB, types, Nil).get
     provider
       .getDBConnector(duck)
-      .runQuery(s"select typeof(c3), typeof(c4), count(*) over () from ${empty} as t(${names})") {
-        rs =>
-          rs.next() shouldBe false
+      .runQuery(s"describe select * from ${empty} as t(${names})") { rs =>
+        val b = Seq.newBuilder[String]
+        while rs.next() do
+          b += rs.getString("column_type")
+        b.result() shouldBe
+          Seq(
+            "BIGINT",
+            "INTEGER",
+            "DECIMAL(38,10)",
+            "TIMESTAMP",
+            "DATE",
+            "VARCHAR",
+            "BOOLEAN",
+            "DOUBLE"
+          )
       }
   }
 

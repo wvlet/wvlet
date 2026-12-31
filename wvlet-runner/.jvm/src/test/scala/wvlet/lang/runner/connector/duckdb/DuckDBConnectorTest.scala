@@ -56,6 +56,8 @@ class DuckDBConnectorTest extends WvletDITest:
 
   test("Create an in-memory schema and drop it"):
     val duckdb = dep[DuckDBConnector]
+    duckdb.createSchema("memory", "b")
+    duckdb.getSchema("memory", "b") shouldBe defined
     duckdb.dropSchema("memory", "b")
     duckdb.getSchema("memory", "b") shouldBe empty
 
@@ -74,11 +76,15 @@ class DuckDBConnectorTest extends WvletDITest:
       )
 
   test("read catalog"):
-    val duckdb  = dep[DuckDBConnector]
+    val duckdb = dep[DuckDBConnector]
+    duckdb.withConnection: conn =>
+      withResource(conn.createStatement()): stmt =>
+        stmt.execute("create table listed(c1 bigint)")
     val catalog = duckdb.getCatalog("memory", "main")
     catalog.catalogName shouldBe "memory"
     catalog.listSchemaNames shouldContain "main"
-    catalog.listTableNames("main")
+    catalog.listTableNames("main") shouldContain "listed"
+    duckdb.dropTable("memory", "main", "listed")
 
   test("read functions"):
     val duckdb    = dep[DuckDBConnector]

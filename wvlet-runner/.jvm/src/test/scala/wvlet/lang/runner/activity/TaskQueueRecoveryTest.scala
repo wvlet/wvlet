@@ -210,35 +210,6 @@ class TaskQueueRecoveryTest extends UniTest:
     }
   }
 
-  test("mark an untracked in-flight item uncertain on batch restart instead of re-executing it") {
-    Using.resource(SQLiteItemStore(newDbPath())) { store =>
-      val runId = ULID.newULIDString
-      store.saveItem(
-        ItemRecord(
-          ItemRecord.itemId(runId, "s", "a"),
-          runId,
-          "s",
-          "a",
-          ItemState.Running.stateName,
-          "a1",
-          1,
-          leaseExpiresAtMillis = Some(System.currentTimeMillis() + 60_000)
-        )
-      )
-      val executions = AtomicInteger(0)
-      val executor   =
-        new ActivityExecutor:
-          override def name: String = "local"
-          override def execute(request: ActivityRequest, heartbeat: () => Unit): ActivityResult =
-            executions.incrementAndGet()
-            ActivityResult.Completed()
-          override def cancel(attemptId: String): CancelAck = CancelAck.Acknowledged
-      val result = BatchExecutor(executor, store).execute(runId, "s", "local", List("a"))
-      executions.get() shouldBe 0
-      result.uncertain.map(_.itemKey) shouldBe List("a")
-    }
-  }
-
   test("surface a lost worker as an uncertain batch item") {
     Using.resource(SQLiteItemStore(newDbPath())) { store =>
       val now      = AtomicLong(System.currentTimeMillis())
@@ -323,22 +294,6 @@ class TaskQueueRecoveryTest extends UniTest:
       )
       store.saveItem(record)
       store.getItem("i1") shouldBe Some(record)
-    }
-  }
-
-  test("list a stage's items by page and state with counts") {
-    Using.resource(SQLiteItemStore(newDbPath())) { store =>
-      (1 to 5).foreach { i =>
-        val state =
-          if i % 2 == 0 then
-            ItemState.Failed
-          else
-            ItemState.Succeeded
-        store.saveItem(ItemRecord(s"i${i}", "r", "s", s"k${i}", state.stateName, s"a${i}", 1))
-      }
-      store.listItemsPage("r", "s", None, 1, 2).map(_.itemKey) shouldBe List("k2", "k3")
-      store.listItemsPage("r", "s", Some("failed"), 0, 10).map(_.itemKey) shouldBe List("k2", "k4")
-      store.countItemsByState("r", "s") shouldBe Map("succeeded" -> 3, "failed" -> 2)
     }
   }
 

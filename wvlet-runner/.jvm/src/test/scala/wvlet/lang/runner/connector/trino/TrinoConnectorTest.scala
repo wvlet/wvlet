@@ -35,9 +35,6 @@ class TrinoConnectorTest extends WvletDITest:
       }
   }
 
-  // All test SQL flows through `asSqlConnector` so this suite no longer depends on
-  // `trino-jdbc` — only `trino-testing`'s in-process `TestingTrinoServer` (PR-C). PR-D removes
-  // the JDBC half of `TrinoConnector` along with the `trino-jdbc` dep.
   private given QueryProgressMonitor = QueryProgressMonitor.noOp
 
   test("Create an in-memory schema and table") {
