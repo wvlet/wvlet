@@ -168,4 +168,27 @@ class ConnectorNamespaceTest extends UniTest:
       .toTSV shouldContain "answer"
   }
 
+  test("should drop the copies of a save when copying a later table fails") {
+    val target = provider.getDBConnector(first)
+    val source = provider.getDBConnector(second)
+    source.execute("create table readable as select 1 as id")
+    // Its rows can't be read, though its columns are known
+    source.execute("create view unreadable as select error('no rows')::int as id")
+    run("use first")
+    val e = intercept[Throwable] {
+      val r = run(
+        "from second.readable as a join second.unreadable as b on a.id = b.id select a.id save to joined"
+      )
+      r.getError.foreach(e => throw e)
+    }
+    e.getMessage shouldContain "no rows"
+    val left =
+      target.runQuery("select count(*) from duckdb_tables() where table_name like '%readable%'") {
+        rs =>
+          rs.next()
+          rs.getInt(1)
+      }
+    left shouldBe 0
+  }
+
 end ConnectorNamespaceTest

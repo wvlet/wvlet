@@ -65,6 +65,29 @@ class ForLoopRunnerTest extends UniTest:
     lastRows(result) shouldBe List(List("20", "b"))
   }
 
+  test("bind arrays, NaN, and small integers to their values") {
+    val result = run(
+      """for p in (from sql"select [1, 2] as xs, 'nan'::double as d, 3::smallint as n") {
+        |  select p.xs[2] as x, p.d.is_nan as is_nan, p.n + 1 as m
+        |  save to for_loop_typed_values
+        |}
+        |from for_loop_typed_values""".stripMargin
+    )
+    lastRows(result) shouldBe List(List("2", "true", "4"))
+  }
+
+  test("read numbers that a connector returns as text") {
+    import wvlet.lang.api.Span.NoSpan
+    import wvlet.lang.model.DataType
+    import wvlet.lang.model.expr.*
+    for t <- List(DataType.ByteType, DataType.ShortType, DataType.IntType, DataType.LongType) do
+      LoopValue.toLiteral("7", t, NoSpan) shouldMatch { case LongLiteral(7L, _, _) =>
+      }
+    for t <- List(DataType.RealType, DataType.FloatType, DataType.DoubleType) do
+      LoopValue.toLiteral("1.5", t, NoSpan) shouldMatch { case DoubleLiteral(1.5, _, _) =>
+      }
+  }
+
   test("bind the columns after a repeated name to their own values") {
     val result = run("""for p in (from [[1, 'a', 10]] as t(id, x, n) select id as k, x as k, n) {
         |  select p.n as n

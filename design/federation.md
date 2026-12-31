@@ -90,7 +90,7 @@ Everything else stays on the engine: floating-point comparisons (NaN), `char` co
 
 ## Saves
 
-- A save or append on the in-process engine whose query `placementOf` puts on another site cuts that query like a federated statement (`QueryExecutor.saveWithRemoteParts`), and the engine writes the rows. A query with one other site is cut too, since the engine must read its rows to write them. Parts have no `maxRemoteRows` budget, as in flow stages: a save may copy a whole table.
+- A save or append on the in-process engine whose query `placementOf` puts on another site cuts that query like a federated statement (`QueryExecutor.saveWithRemoteParts`), and the engine writes the rows. A query with one other site is cut too, since the engine must read its rows to write them. Parts have no `maxRemoteRows` budget, as in flow stages: a save may copy a whole table. The same holds for writes to OLTP tables, whose rows the engine collects in memory.
 - An update or delete names its rows by filters over the target table, so its plan isn't cut: tables of other connectors in its subqueries are staged whole.
 - On an active DuckDB, tables of other connectors are staged whole (`SourceTableStaging.stageTable`), OLTP tables by their key filters.
 - `save as view` over another connector's table fails (`QueryExecutor.checkViewInputs`): a view keeps its query, and staged tables are dropped after the statement.
