@@ -41,14 +41,33 @@ import wvlet.lang.model.DataType.*
   */
 object TyperRules:
 
-  /**
-    * All typing rules for expressions
-    */
-  def exprRules(using ctx: Context): PartialFunction[Expression, Expression] = (
-    literalRules orElse identifierRules orElse binaryOpRules orElse castRules orElse
-      caseExprRules orElse interpolatedStringRules orElse parenRules orElse arrayAccessRules orElse
-      dotRefRules orElse functionApplyRules orElse materializeStructuralTypeRules
-  ) andThen materializeStructuralType
+  // Tried in this order. Composing them with `orElse` would build the chain for each expression,
+  // since a rule captures its context
+  private val exprRules: IndexedSeq[Context => PartialFunction[Expression, Expression]] =
+    IndexedSeq(
+      literalRules(using _),
+      identifierRules(using _),
+      binaryOpRules(using _),
+      castRules(using _),
+      caseExprRules(using _),
+      interpolatedStringRules(using _),
+      parenRules(using _),
+      arrayAccessRules(using _),
+      dotRefRules(using _),
+      functionApplyRules(using _),
+      _ => materializeStructuralTypeRules
+    )
+
+  private val noRule: Expression => Expression = _ => null
+
+  /** Types the expression, whose children are typed */
+  def typeExpr(e: Expression)(using ctx: Context): Expression =
+    var typed: Expression = null
+    var i                 = 0
+    while typed == null do
+      typed = exprRules(i)(ctx).applyOrElse(e, noRule)
+      i += 1
+    materializeStructuralType(typed)
 
   /**
     * Record a structurally computed dataType in the tpe field so that tpe becomes the

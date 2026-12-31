@@ -1990,7 +1990,7 @@ object Typer extends Phase("typer") with LogSupport:
           case "output" | "json" =>
             d.tpe = DataType.StringType
           case _ =>
-            TyperRules.exprRules.applyOrElse(d, identity[Expression])
+            TyperRules.typeExpr(d)
       case i: Identifier if i.fullName == "_" && !hasResolvedType(i) =>
         // The underscore denotes the full result of the tested query
         ctx.inputType match
@@ -1999,7 +1999,7 @@ object Typer extends Phase("typer") with LogSupport:
           case _ =>
             ()
       case other =>
-        TyperRules.exprRules.applyOrElse(other, identity[Expression])
+        TyperRules.typeExpr(other)
 
   /**
     * Type an expression using TyperRules. Uses in-place traversal for efficiency - only updates
@@ -2048,7 +2048,7 @@ object Typer extends Phase("typer") with LogSupport:
         expr.children.foreach(typeExpression)
 
     // Apply expression rules - modifies tpe field in place, returns same instance
-    TyperRules.exprRules.applyOrElse(expr, identity[Expression]) match
+    TyperRules.typeExpr(expr) match
       case f: FunctionApply =>
         f.tpe match
           case t: DataType =>
@@ -2135,7 +2135,7 @@ object Typer extends Phase("typer") with LogSupport:
             DataType.UnknownType
         }
       typeLambda(lambda, paramTypes)
-      TyperRules.exprRules.applyOrElse(arg, identity[Expression])
+      TyperRules.typeExpr(arg)
     }
 
   end typeLambdaApply
