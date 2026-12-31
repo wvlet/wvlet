@@ -601,6 +601,8 @@ wvlet repl [options] [script function options]
 | `--timeout <time>` | Stop each query after `500ms`, `30s`, `5m`, or `1h` (default: no timeout) |
 | `--inline` | Run every model from its definition instead of [reading the tables of `wvlet build`](../syntax/model-pipelines.md#query-built-models), as `wvlet run` does with this option |
 
+With `-c` or `-f`, a failed statement, `test`, or shell command doesn't stop the commands after it, and the REPL then exits with status 1.
+
 It also takes the [script function options](#script-function-options).
 
 ### `wvlet init`

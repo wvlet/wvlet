@@ -137,6 +137,12 @@ class WvletREPL(
 
   private var lastOutput: Option[LastOutput] = None
 
+  // The width set by `col-width`, for output that is not on a terminal
+  private var maxColWidth = DefaultColWidth
+
+  // Whether an input failed, or was cancelled
+  private var hasFailure = false
+
   /**
     * Run a query so that Ctrl-C can cancel it, where the platform allows. Returns None when
     * cancelled.
@@ -154,21 +160,26 @@ class WvletREPL(
 
   private def runStmt(trimmedLine: String): Unit =
     if trimmedLine.nonEmpty then
-      queries.runThen(terminal) {
-        runStatement(QueryRequest(query = trimmedLine, querySelection = All, isDebugRun = true))
-      } { result =>
-        // Display output and save for clip commands
-        val output =
-          if terminal.isRealTerminal then
-            runner.displayOutput(trimmedLine, result, terminal.width)
-          else
-            // In headless mode, print to stdout
-            val outputStr = result.toPrettyBox()
-            if outputStr.trim.nonEmpty then
-              println(outputStr)
-            LastOutput(trimmedLine, outputStr, result)
-        lastOutput = Some(output)
-      }
+      val shown =
+        queries.runThen(terminal) {
+          runStatement(QueryRequest(query = trimmedLine, querySelection = All, isDebugRun = true))
+        } { result =>
+          if result.hasError then
+            hasFailure = true
+          // Display output and save for clip commands
+          val output =
+            if terminal.isRealTerminal then
+              runner.displayOutput(trimmedLine, result, terminal.width)
+            else
+              // In headless mode, print to stdout
+              val outputStr = result.toPrettyBox(maxColWidth = maxColWidth)
+              if outputStr.trim.nonEmpty then
+                println(outputStr)
+              LastOutput(trimmedLine, outputStr, result)
+          lastOutput = Some(output)
+        }
+      if shown.isEmpty then
+        hasFailure = true
 
   private def trimLine(line: String): String = line.trim.stripSuffix(";")
 
@@ -179,19 +190,22 @@ class WvletREPL(
     if command.isEmpty then
       warn("Usage: ! <shell command>")
     else
-      queries
+      val shown = queries
         .run(terminal) {
           IO.run(shellCommand(command), ProcessConfig.default.withRedirectErrorToOutput(true))
         }
-        .foreach { result =>
+        .map { result =>
           if result.stdout.nonEmpty then
             terminal.write(result.stdout.replace("\r\n", "\n").replace("\n", "\r\n"))
             if !result.stdout.endsWith("\n") then
               terminal.write("\r\n")
             terminal.flush()
           if !result.isSuccess then
+            hasFailure = true
             warn(s"Exit code ${result.exitCode}: ${command}")
         }
+      if shown.isEmpty then
+        hasFailure = true
 
   protected def copyToClipboard(text: String): Unit = Clipboard.saveToClipboard(text)
 
@@ -283,7 +297,8 @@ class WvletREPL(
   /**
     * Run the given commands, or read and run inputs until the user exits. Completes when the REPL
     * ends: on the JVM and Native, before this returns; on Node.js, later, as inputs are read
-    * asynchronously
+    * asynchronously. When a given command failed, the others still run, and the result is a
+    * [[WvletCliCommands.ReportedFailure]]
     */
   def start(commands: List[String] = Nil): Rx[Unit] =
     if commands.nonEmpty then
@@ -296,7 +311,10 @@ class WvletREPL(
         }
         .takeWhile(identity)
         .foreach(_ => ())
-      Rx.single(())
+      if hasFailure then
+        Rx.exception(WvletCliCommands.ReportedFailure("A command of the REPL failed"))
+      else
+        Rx.single(())
     else
       terminal.bindKeys(
         Seq(
@@ -389,7 +407,8 @@ class WvletREPL(
           info(s"Set the result row limit to: ${limit}")
           true
         case "col-width" =>
-          val width = positiveNumber(trimmedLine, 150, "column width")
+          val width = positiveNumber(trimmedLine, DefaultColWidth, "column width")
+          maxColWidth = width
           runner.setMaxColWidth(width)
           info(s"Set the column width to: ${width}")
           true
@@ -413,8 +432,10 @@ class WvletREPL(
       end match
     catch
       case e: InterruptedException =>
+        hasFailure = true
         false
       case e: Exception =>
+        hasFailure = true
         reportError(e)
         true
     end try
@@ -424,6 +445,7 @@ class WvletREPL(
 end WvletREPL
 
 object WvletREPL extends LogSupport:
+  private val DefaultColWidth = 150
 
   /** The number after a REPL command such as `rows 100` */
   private def positiveNumber(line: String, default: Int, what: String): Int =

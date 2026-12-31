@@ -22,10 +22,14 @@ import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.ResultSet
 import java.sql.SQLException
+import java.sql.Statement
 import java.sql.Types
 import java.util.Calendar
 import java.util.Properties
 import java.util.TimeZone
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
 import scala.collection.mutable
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
@@ -294,25 +298,28 @@ class WvletJdbcTest extends UniTest:
   private val slow =
     "from tpch.sf1.lineitem as a join tpch.sf1.lineitem as b on a.l_orderkey < b.l_partkey and a.l_comment < b.l_comment agg _.count as c"
 
+  /** Runs [[slow]] on a thread of its own, and returns once the engine works on it */
+  private def startSlow(c: Connection, s: Statement): CompletableFuture[Void] =
+    // Other suites of this JVM can fill the common pool, and a cancel before the start does nothing
+    val call = CompletableFuture.runAsync(
+      () => s.executeQuery(slow),
+      r => Thread(r, "slow-query").start()
+    )
+    val connection = c.unwrap(classOf[WvletConnection])
+    val deadline   = System.nanoTime() + 30_000_000_000L
+    while !connection.isRunning(s) && System.nanoTime() < deadline do
+      Thread.sleep(10)
+    connection.isRunning(s) shouldBe true
+    Thread.sleep(500)
+    call
+
   test("should cancel a running statement from another thread") {
     withConnection() { c =>
       val s = c.createStatement()
       // Other suites of this JVM can fill the common pool, and a cancel before the start does nothing
-      val call = java
-        .util
-        .concurrent
-        .CompletableFuture
-        .runAsync(() => s.executeQuery(slow), r => Thread(r, "cancelled-query").start())
-      val connection = c.unwrap(classOf[WvletConnection])
-      val deadline   = System.nanoTime() + 30_000_000_000L
-      while !connection.isRunning(s) && System.nanoTime() < deadline do
-        Thread.sleep(10)
-      connection.isRunning(s) shouldBe true
-      Thread.sleep(500)
+      val call = startSlow(c, s)
       s.cancel()
-      val e = intercept[java.util.concurrent.ExecutionException](
-        call.get(60, java.util.concurrent.TimeUnit.SECONDS)
-      )
+      val e = intercept[ExecutionException](call.get(60, TimeUnit.SECONDS))
       e.getCause match
         case se: SQLException =>
           se.getSQLState shouldBe "57014"
@@ -336,14 +343,12 @@ class WvletJdbcTest extends UniTest:
     withConnection() { c =>
       val idle = c.createStatement()
       val s    = c.createStatement()
-      val call = java
-        .util
-        .concurrent
-        .CompletableFuture
-        .supplyAsync(() => rows(s.executeQuery("from 'nation.parquet' agg _.count as n")))
+      val call = startSlow(c, s)
       idle.cancel()
-      call.get(60, java.util.concurrent.TimeUnit.SECONDS).map(_.map(_.toString)) shouldBe
-        Seq(Seq("25"))
+      Thread.sleep(500)
+      call.isDone shouldBe false
+      s.cancel()
+      intercept[ExecutionException](call.get(60, TimeUnit.SECONDS))
     }
   }
 

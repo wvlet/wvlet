@@ -13,88 +13,155 @@
  */
 package wvlet.lang.cli
 
+import wvlet.lang.cli.terminal.REPLTerminal
+import wvlet.lang.compiler.WvletHome
+import wvlet.lang.engine.distributed.WorkerLauncher
+import wvlet.lang.runner.WvletScriptRunner
+import wvlet.uni.design.Design
 import wvlet.uni.test.UniTest
 
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.TimeUnit
+import scala.collection.mutable.ListBuffer
+
 class WvletREPLMainTest extends UniTest:
+
+  /** Runs `wv`, which fails when one of its commands does, and returns what it prints */
+  private def wv(argLine: String): String = captureStdout(WvletREPLMain.main(argLine))
+
+  private val models = "-w spec/basic/model"
 
   test("detect sbt") {
     WvletMain.isInSbt shouldBe true
   }
 
   test("--version") {
-    WvletREPLMain.main("--version")
+    wv("--version") shouldContain "wvlet version:"
   }
 
   test("help") {
-    WvletREPLMain.main("-c 'help'")
+    wv("-c 'help'") shouldContain "Show this help message"
   }
 
   test("model in the working folder") {
-    WvletREPLMain.main("-w spec/basic/model -c 'from person_filter(2)'")
+    val out = wv(s"${models} -c 'from person_filter(2)'")
+    out shouldContain "clark"
+    out shouldContain "2 rows"
   }
 
   test("def new model") {
-    WvletREPLMain.main(
-      "-w spec/basic/model -c 'model m(v:int) = { from person where id = v }' -c 'from m(1)'"
-    )
+    wv(s"${models} -c 'model m(v:int) = { from person where id = v }' -c 'from m(1)'") shouldContain
+      "alice"
   }
 
   test("show models") {
-    WvletREPLMain.main("-w spec/basic/model -c 'show models'")
-    WvletREPLMain.main("-w spec/basic/model -c 'show models limit 1'")
-    WvletREPLMain.main("-w spec/basic/model -c 'show models' -c 'show models limit 5'")
+    wv(s"${models} -c 'show models'") shouldContain "person_filter"
+    wv(s"${models} -c 'show models limit 1'") shouldContain "1 rows"
+    wv(s"${models} -c 'show models' -c 'show models limit 5'") shouldContain "5 rows"
   }
 
   test("select group index") {
-    WvletREPLMain.main("-w spec/basic/model -c 'from person group by age / 10 select _1'")
+    wv(s"${models} -c 'from person group by age / 10 select _1'") shouldContain "3 rows"
   }
 
-  test("clip") {
-    WvletREPLMain.main("-w spec/basic/model -c 'from person' -c 'clip'")
-  }
-
-  test("clip-result") {
-    WvletREPLMain.main("-w spec/basic/model -c 'from person' -c 'clip-result'")
-  }
-
-  test("clip-query") {
-    WvletREPLMain.main("-w spec/basic/model -c 'from person' -c 'clip-query'")
+  test("copy the last query, its result, or both") {
+    val clips = ListBuffer.empty[String]
+    val main  = WvletREPLMain(
+      WvletCliGlobalOption(),
+      WvletREPLOption(workFolder = "spec/basic/model")
+    )
+    val recording = Design
+      .newDesign
+      .bindProvider[WvletScriptRunner, REPLTerminal, WvletREPL] {
+        (runner: WvletScriptRunner, terminal: REPLTerminal) =>
+          new WvletREPL(runner, terminal):
+            override protected def copyToClipboard(text: String): Unit = clips += text
+      }
+    val query = "from person where id = 1"
+    captureStdout {
+      (main.replDesign(isInteractive = false) + recording).build[WvletREPL](
+        _.start(List(query, "clip-query", "clip-result", "clip")).await
+      )
+    }
+    clips.size shouldBe 3
+    clips(0) shouldBe query
+    clips(1).linesIterator.toList shouldBe List("id\tname\tage", "1\talice\t10")
+    clips(2) shouldContain query
+    clips(2) shouldContain "│    1 │ alice"
   }
 
   test("rows") {
-    WvletREPLMain.main("-w spec/basic/model -c 'rows 2' -c 'from person'")
+    wv(s"${models} -c 'rows 2' -c 'from person'") shouldContain "3 rows (2 shown)"
   }
 
   test("col-width") {
-    WvletREPLMain.main("-w spec/basic/model -c 'col-width 10' -c 'from person'")
+    val query = """-c 'select "abcdefghijklmnopqrstuvwxyz" as s'"""
+    wv(query) shouldContain "abcdefghijklmnopqrstuvwxyz │"
+    wv(s"-c 'col-width 10' ${query}").contains("xyz │") shouldBe false
   }
 
   test("run test") {
-    WvletREPLMain.main("""-c 'select 1 test 1 should be 1'""")
+    wv("-c 'select 1 test 1 should be 1'") shouldContain "[ok]"
   }
 
   test("run execute") {
-    WvletREPLMain.main("""-c 'execute sql"select 1"'""")
+    wv("""-t duckdb -c 'execute sql"create table t as select 42 as n"' -c 'from t'""") shouldContain
+      "42"
   }
 
-  test("use schema - simplified syntax") {
-    WvletREPLMain.main("""-c 'use test_schema'""")
+  test("use a schema by its name, with the keyword, and with its catalog") {
+    Seq("use s1", "use schema s1", "use memory.s1").foreach { use =>
+      val out = wv(
+        s"-c 'create schema s1' -c '${use}' -c 'from [[42]] as t(n) save to in_s1' " +
+          "-c 'context' -c 'from s1.in_s1'"
+      )
+      out shouldContain "42"
+    }
   }
 
-  test("use schema - explicit syntax") {
-    WvletREPLMain.main("""-c 'use schema test_schema'""")
+  test("fail after running every command when one of them failed") {
+    Seq(
+      "from no_such_table"          -> "Table not found: no_such_table",
+      "select 1 test 1 should be 2" -> "[failed]",
+      "rows many"                   -> "",
+      "! exit 3"                    -> ""
+    ).foreach { (command, message) =>
+      val out = captureStdout {
+        intercept[WvletCliCommands.ReportedFailure](
+          WvletREPLMain.main(s"-c '${command}' -c 'select 42 as later'")
+        )
+      }
+      out shouldContain message
+      out shouldContain "later"
+    }
   }
 
-  test("use catalog.schema") {
-    WvletREPLMain.main("""-c 'use memory.test_schema'""")
-  }
-
-  test("context command") {
-    WvletREPLMain.main("""-c 'context'""")
-  }
-
-  test("context switching") {
-    WvletREPLMain.main("""-c 'context' -c 'use test_schema' -c 'context'""")
+  test("exit with 1 after a failure, both as wv and as wvlet repl") {
+    val home = Files.createTempDirectory(Path.of("target"), "repl-exit").toAbsolutePath
+    def exitCode(args: String*): Int =
+      val pb = ProcessBuilder(
+        (
+          Seq(
+            ProcessHandle.current().info().command().get(),
+            s"-Duser.home=${home}",
+            "-cp",
+            WorkerLauncher.LocalProcess.currentClasspath
+          ) ++ args
+        )*
+      ).redirectErrorStream(true).redirectOutput(home.resolve("out.log").toFile)
+      pb.environment().put(WvletHome.EnvName, home.toString)
+      val p = pb.start()
+      try
+        p.waitFor(60, TimeUnit.SECONDS) shouldBe true
+        p.exitValue()
+      finally
+        p.destroyForcibly()
+    val wvMain = "wvlet.lang.cli.WvletREPLMain"
+    exitCode(wvMain, "-c", "select 1") shouldBe 0
+    exitCode(wvMain, "-c", "from no_such_table") shouldBe 1
+    exitCode(wvMain, "--no-such-option") shouldBe 1
+    exitCode("wvlet.lang.cli.WvletMain", "repl", "-c", "from no_such_table") shouldBe 1
   }
 
   test("no duplicate models after redefining with same name") {

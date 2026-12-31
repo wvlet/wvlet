@@ -63,7 +63,7 @@ class WvletREPLTest extends UniTest:
   test("continue a query on Enter until a semicolon") {
     val r = runRepl("select 1 as a\r", "select a + 1 as b;\r")
     r.screen shouldContain "│ select a + 1 as b;"
-    r.stdout shouldContain "b"
+    r.stdout shouldContain "│   2 │"
   }
 
   test("run a statement with Ctrl-J Ctrl-R") {

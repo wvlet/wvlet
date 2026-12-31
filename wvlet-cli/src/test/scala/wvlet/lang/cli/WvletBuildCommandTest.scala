@@ -28,7 +28,9 @@ class WvletBuildCommandTest extends UniTest:
     dir.toAbsolutePath.toString
 
   test("print the build plan with --dry-run") {
-    WvletMain.main(s"build --dry-run -w ${projectDir}")
+    val plan = captureStdout(WvletMain.main(s"build --dry-run -w ${projectDir}"))
+    plan shouldContain "cli_src"
+    plan shouldContain "cli_names"
   }
 
   test("build on the wvlet engine, inlining the view model") {

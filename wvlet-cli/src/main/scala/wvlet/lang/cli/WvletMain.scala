@@ -50,7 +50,7 @@ object WvletMain:
     .addModule[WvletQueueCommand]("queue", "Show the job queues of a wvlet server")
     .addModule[WvletTokenCommand]("token", "Make, list, and revoke API tokens of a wvlet server")
 
-  private def wrap(body: => Unit): Unit =
+  private[cli] def wrap(body: => Unit): Unit =
     try
       body
     catch
@@ -70,15 +70,21 @@ object WvletMain:
     else if args.isEmpty && isInteractiveTerminal then
       WvletREPLMain.main(args)
     else
-      try
-        wrap(WvletCli.execute(launcher, args))
-      catch
-        // A server's refusal, or a failed task: a stack trace would bury the message
-        case e: HttpException =>
-          fail(e)
-        case e: WvletLangException
-            if e.statusCode == StatusCode.TASK_FAILED || (e.statusCode.isUserError && !isInSbt) =>
-          fail(e)
+      runMain(WvletCli.execute(launcher, args))
+
+  /** Run a command as the process: a failure ends it with a message and exit code 1 */
+  private[cli] def runMain(body: => Unit): Unit =
+    try
+      wrap(body)
+    catch
+      // A server's refusal, or a failed task: a stack trace would bury the message
+      case e: HttpException =>
+        fail(e)
+      case e: WvletCliCommands.ReportedFailure if !isInSbt =>
+        fail(e)
+      case e: WvletLangException
+          if e.statusCode == StatusCode.TASK_FAILED || (e.statusCode.isUserError && !isInSbt) =>
+        fail(e)
 
   private def fail(e: Throwable): Unit =
     WvletCliCommands.printError(e)
