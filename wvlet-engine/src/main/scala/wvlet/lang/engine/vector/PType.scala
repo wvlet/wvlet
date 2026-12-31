@@ -251,9 +251,6 @@ object PType:
         IntervalT
       case DataType.BinaryType =>
         BinaryT
-      // DuckDB's name of the type
-      case DataType.GenericType(n, Nil) if n.name.equalsIgnoreCase("blob") =>
-        BinaryT
       case a: DataType.ArrayType =>
         ListT(fromDataType(a.elemType))
       case r: DataType.RecordType if r.elems.forall(_.isInstanceOf[DataType.NamedType]) =>

@@ -47,6 +47,9 @@ object StringRows:
         PType.Str
       case n: DataType.NamedType =>
         ptypeOf(n.dataType)
+      // DuckDB's name of the type. A cast to it in a query has rules of its own
+      case DataType.GenericType(n, Nil) if n.name.equalsIgnoreCase("blob") =>
+        PType.BinaryT
       case other =>
         PType.fromDataType(other) match
           // Files don't hold intervals yet
