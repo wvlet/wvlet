@@ -14,10 +14,12 @@
 package wvlet.lang.compiler
 
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.codegen.WvletGenerator
 import wvlet.lang.compiler.parser.DataTypeParser
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.compiler.parser.PrintedSql
 import wvlet.lang.compiler.parser.PrintedWvlet
+import wvlet.lang.model.expr.DotRef
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
@@ -78,29 +80,56 @@ class SavedInputsTest extends UniTest:
     replay("sql-compile")(compile(_, isSql = true))
   }
 
-  test("should end a deep or long text in SQL or an error") {
-    def nested(open: String, inner: String, close: String): Int => String =
-      n => s"${open * n}${inner}${close * n}"
-    val texts = List[Int => String](
-      n => s"select ${nested("(", "1", ")")(n)}",
-      n => s"select ${nested("f(", "1", ")")(n)}",
-      n => s"select ${nested("[", "1", "]")(n)}",
-      n => s"from t select a${" + 1" * n}",
-      n => s"from t select a${", a" * n}",
-      n => s"from t where a in (1${", 1" * n})",
-      n => s"from t${"\nwhere a = 1" * n}",
-      nested("from {", "from t", "}")
-    )
+  private def nested(open: String, inner: String, close: String): Int => String =
+    n => s"${open * n}${inner}${close * n}"
+
+  private val deepTexts = List[Int => String](
+    n => s"select ${nested("(", "1", ")")(n)}",
+    n => s"select ${nested("f(", "1", ")")(n)}",
+    n => s"select ${nested("[", "1", "]")(n)}",
+    n => s"from t select a${" + 1" * n}",
+    n => s"from t select a${".b" * n}",
+    n => s"from t select a${", a" * n}",
+    n => s"from t where a in (1${", 1" * n})",
+    n => s"from t${"\nwhere a = 1" * n}",
+    nested("from {", "from t", "}")
+  )
+
+  private def endsWell(depths: Int*)(run: String => Unit): Unit =
     for
-      text <- texts
-      n    <- List(50, 900, 20000)
+      text <- deepTexts
+      n    <- depths
     do
-      try
-        CompiledText.compile(text(n), isSql = false, DBType.DuckDB, _ => ())
-      catch
+      SmallStack.errorOf(text(n))(run(text(n))) match
+        case null                                                                   =>
         case e: WvletLangException if !CompiledText.isCrash(e, isDeepText = n > 50) =>
-        case e: Throwable                                                           =>
+        case e                                                                      =>
           fail(s"${n} levels of ${text(1)}: ${e}")
+
+  test("should end a deep or long text in SQL or an error") {
+    endsWell(50, 900, 20000)(CompiledText.compile(_, isSql = false, DBType.DuckDB, _ => ()))
+  }
+
+  test("should format a deep or long text or end in an error") {
+    endsWell(50, 900, 5000, 20000) { s =>
+      WvletGenerator().print(ParserPhase.parseOnly(CompilationUnit.fromWvletString(s)))
+    }
+  }
+
+  // Scala Native ends the process when some recursions run out of stack
+  test("should walk over a deep or long text") {
+    endsWell(50, 900, 5000, 20000) { s =>
+      val nodes = ParserPhase.parseOnly(CompilationUnit.fromWvletString(s)).collectAllNodes
+      nodes
+        .collect { case r: DotRef =>
+          r
+        }
+        .take(3)
+        .foreach { r =>
+          r.nameParts.size shouldBe r.toWvletAttributeName.split('.').length
+          r.toSQLAttributeName shouldBe r.nameParts.mkString(".")
+        }
+    }
   }
 
 end SavedInputsTest

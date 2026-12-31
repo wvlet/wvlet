@@ -26,11 +26,27 @@ import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.ModelDef
 import wvlet.lang.model.plan.PackageDef
+import wvlet.uni.test.TestControl
+
 import scala.util.Try
 
 /** Compiles a text as `wvlet compile` does, and tells a crash of the compiler from an error */
-object CompiledText:
+object CompiledText extends TestControl:
   val dialects: List[DBType] = List(DBType.DuckDB, DBType.Trino, DBType.Snowflake, DBType.Hive)
+
+  /** An input that takes longer hangs. Scala Native is about 10 times slower in CI */
+  val slowInputMillis: Long =
+    if isScalaNative then
+      20000
+    else
+      2000
+
+  /**
+    * Whether the text only needs more stack than this platform has. The JVM's tests show which
+    * lengths must work there; Node.js and Scala Native may end earlier in the same error
+    */
+  def needsMoreStack(e: Throwable): Boolean =
+    !isScalaJVM && Option(e.getMessage).exists(_.contains("Max expression depth limit"))
 
   /** How far a text got */
   enum Reached:

@@ -278,29 +278,60 @@ case class DotRef(qualifier: Expression, name: NameExpr, givenDataType: DataType
     extends QualifiedName:
   override protected def structuralType: DataType = givenDataType
 
+  // Loops, since names can have thousands of parts: see SyntaxTreeNode.foreachNode
+  /** The first reference of `a.b.c.d`, which is `a.b`, and the names after it */
+  private def firstRef: (DotRef, List[NameExpr]) =
+    var ref: DotRef           = this
+    var names: List[NameExpr] = Nil
+    var isFirst               = false
+    while !isFirst do
+      ref.qualifier match
+        case q: DotRef =>
+          names = ref.name :: names
+          ref = q
+        case _ =>
+          isFirst = true
+    (ref, names)
+
+  override def leafName: String = name.leafName
+
   override def nameParts: List[String] =
-    qualifier match
-      case q: NameExpr =>
-        q.nameParts ++ name.nameParts
-      case _ =>
-        List(qualifier.toString) ++ name.nameParts
+    val (ref, names) = firstRef
+    val first        =
+      ref.qualifier match
+        case q: NameExpr =>
+          q.nameParts
+        case q =>
+          List(q.toString)
+    first ++ (ref.name :: names).flatMap(_.nameParts)
 
   override def toWvletAttributeName: String =
-    qualifier match
-      case q: NameExpr =>
-        s"${q.toWvletAttributeName}.${name.toWvletMemberName}"
-      case _ =>
-        super.toWvletAttributeName
+    val (ref, names) = firstRef
+    val first        =
+      ref.qualifier match
+        case q: NameExpr =>
+          s"${q.toWvletAttributeName}.${ref.name.toWvletMemberName}"
+        case _ =>
+          ref.ownWvletName
+    (first :: names.map(_.toWvletMemberName)).mkString(".")
 
   override def toSQLAttributeName(quote: IdentifierQuote): String =
-    qualifier match
-      case q: NameExpr =>
-        s"${q.toSQLAttributeName(quote)}.${name.toSQLAttributeName(quote)}"
-      case _ =>
-        super.toSQLAttributeName(quote)
+    val (ref, names) = firstRef
+    val first        =
+      ref.qualifier match
+        case q: NameExpr =>
+          s"${q.toSQLAttributeName(quote)}.${ref.name.toSQLAttributeName(quote)}"
+        case _ =>
+          ref.ownSqlName(quote)
+    (first :: names.map(_.toSQLAttributeName(quote))).mkString(".")
+
+  private def ownWvletName: String                       = super.toWvletAttributeName
+  private def ownSqlName(quote: IdentifierQuote): String = super.toSQLAttributeName(quote)
 
   override def toString: String          = s"DotRef(${qualifier}:${qualifier.dataType},${name})"
   override def children: Seq[Expression] = Seq(qualifier)
+
+end DotRef
 
 sealed trait Identifier extends QualifiedName with LeafExpression:
   override def qualifier: Expression   = NameExpr.EmptyName

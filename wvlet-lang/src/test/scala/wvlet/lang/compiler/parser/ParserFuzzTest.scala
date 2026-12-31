@@ -16,11 +16,10 @@ package wvlet.lang.compiler.parser
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.CompiledText
+import wvlet.lang.compiler.SmallStack
+import wvlet.lang.compiler.TextMutator
 import wvlet.uni.test.UniTest
-
-import java.nio.file.Files
-import java.nio.file.Path
-import scala.jdk.CollectionConverters.*
 
 /**
   * Any text must parse or end in a syntax error, soon. A fixed seed keeps this run the same for
@@ -32,19 +31,11 @@ class ParserFuzzTest extends UniTest:
   override protected def fuzzConfig = super
     .fuzzConfig
     .withSeed(1)
-    .withSlowInputMillis(2000)
+    .withSlowInputMillis(CompiledText.slowInputMillis)
     .withCorpusDir("wvlet-lang/src/test/resources/fuzz")
 
   private def specs(extension: String, maxSize: Long = 3000): List[String] =
-    val files = Files.walk(Path.of("spec"))
-    try files
-        .iterator()
-        .asScala
-        .filter(p => p.toString.endsWith(extension) && Files.size(p) < maxSize)
-        .toList
-        .sorted
-        .map(p => Files.readString(p))
-    finally files.close()
+    TextMutator.specs(extension, List("spec"), maxSize).toList
 
   private lazy val wvSpecs  = specs(".wv")
   private lazy val sqlSpecs = specs(".sql")
@@ -207,28 +198,8 @@ class ParserFuzzTest extends UniTest:
     }
   }
 
-  /** Runs on a stack as small as that of a server's thread. The result is an error, or null */
   private def errorOf(text: String, unit: String => CompilationUnit): Throwable =
-    var error: Throwable = null
-    val thread           = Thread(
-      null,
-      () =>
-        try
-          parse(unit(text))
-        catch
-          case e: Throwable =>
-            error = e,
-      "deep-text",
-      1024 * 1024
-    )
-    thread.setDaemon(true)
-    val start = System.nanoTime()
-    thread.start()
-    thread.join(20000)
-    if thread.isAlive then
-      fail(s"No result within 20 seconds for ${text.take(60)}...")
-    debug(f"${(System.nanoTime() - start) / 1e6}%.1f ms for ${text.take(40)}...")
-    error
+    SmallStack.errorOf(text)(parse(unit(text)))
 
   private def nested(open: String, inner: String, close: String): Int => String =
     n => s"${open * n}${inner}${close * n}"
@@ -252,7 +223,7 @@ class ParserFuzzTest extends UniTest:
   private def acceptsLong(unit: String => CompilationUnit)(texts: String*): Unit = texts.foreach {
     text =>
       val e = errorOf(text, unit)
-      if e != null then
+      if e != null && !CompiledText.needsMoreStack(e) then
         fail(s"${text.take(40)}... should parse, but: ${e}")
   }
 

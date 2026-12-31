@@ -77,12 +77,25 @@ trait SyntaxTreeNode extends TreeNode with Product with LogSupport:
     loop(this.productIterator)
     l.result()
 
+  /**
+    * Calls `f` on this node and all nodes under it, each before the ones under it. It keeps the way
+    * back in a list instead of the stack: Scala Native ends the process when a recursion through
+    * function values or overridden methods runs out of stack
+    */
+  def foreachNode(f: SyntaxTreeNode => Unit): Unit =
+    var rest: List[List[SyntaxTreeNode]] = List(List(this))
+    while rest.nonEmpty do
+      rest.head match
+        case n :: siblings =>
+          rest = siblings :: rest.tail
+          f(n)
+          rest = n.childNodes :: rest
+        case Nil =>
+          rest = rest.tail
+
   def collectAllNodes: List[SyntaxTreeNode] =
-    val lst                           = List.newBuilder[SyntaxTreeNode]
-    def loop(n: SyntaxTreeNode): Unit =
-      lst += n
-      n.childNodes.foreach(loop)
-    loop(this)
+    val lst = List.newBuilder[SyntaxTreeNode]
+    foreachNode(lst += _)
     lst.result()
 
   /**

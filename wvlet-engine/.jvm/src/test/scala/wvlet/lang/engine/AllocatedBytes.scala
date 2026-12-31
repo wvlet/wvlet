@@ -11,11 +11,14 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package wvlet.lang.compiler
+package wvlet.lang.engine
 
-/** How the name table holds an interned name: strongly, as this platform has no weak references */
-private[compiler] object NameRefCompat:
-  def hold(t: TermName): AnyRef = t
+import java.lang.management.ManagementFactory
 
-  /** The held name */
-  def get(r: AnyRef): TermName = r.asInstanceOf[TermName]
+/** The memory that the current thread has allocated so far */
+object AllocatedBytes:
+  private val threads = ManagementFactory
+    .getThreadMXBean
+    .asInstanceOf[com.sun.management.ThreadMXBean]
+
+  def ofThread: Long = threads.getCurrentThreadAllocatedBytes

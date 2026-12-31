@@ -88,9 +88,9 @@ object TermName:
   def of(s: String): TermName = Name.termName(s)
 
 object Name:
-  // One TermName per string while anything references it. On the JVM, values are weak so generated
-  // names (e.g., a relation type's _t<n>) can be collected and long-running processes don't keep
-  // every one
+  // One TermName per string while anything references it. Values are weak, except on Scala.js, so
+  // generated names (e.g., a relation type's _t<n>) can be collected and long-running processes
+  // don't keep every one
   private val nameTable   = collection.mutable.HashMap.empty[String, AnyRef]
   private var sweepAtSize = 1024
 
