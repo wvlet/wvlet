@@ -931,13 +931,14 @@ object Typer extends Phase("typer") with LogSupport:
         if aggResolved eq current then
           continue = false
         else
+          val applied = applyFragments(aggResolved, scope, growth)
           // Re-type so the inlined bodies get tpe assigned for the next round. The rewrites above
           // may have read the relation types of nodes they rewrote, which keep them, untyped
           val known = java.util.IdentityHashMap[LogicalPlan, Unit]()
           current.traverse { case p =>
             known.put(p, ())
           }
-          val renewed = aggResolved.renewed(known.containsKey(_)).asInstanceOf[Relation]
+          val renewed = applied.renewed(known.containsKey(_)).asInstanceOf[Relation]
           typeRelation(renewed)
           current = renewed
       end while
@@ -945,6 +946,26 @@ object Typer extends Phase("typer") with LogSupport:
     current
 
   end resolveRelation
+
+  /**
+    * Apply the partial queries in the bodies of the functions that were just inlined. Those of the
+    * query itself are already applied
+    */
+  private def applyFragments(
+      r: Relation,
+      scope: Map[String, RelationType],
+      growth: QueryLimits.Growth
+  )(using Context): Relation =
+    def visit(plan: LogicalPlan): LogicalPlan =
+      plan match
+        case p: PartialQueryApply =>
+          val applied = prepare(p, scope)
+          if growth.isTooLarge(p, applied) then
+            throw FunctionInliner.tooLarge(s"Partial query ${p.partialQueryRef.leafName}", p)
+          applied
+        case other =>
+          other.mapChildrenOutermost(visit)
+    visit(r).asInstanceOf[Relation]
 
   /**
     * A single bottom-up pass that resolves structural references and types each relation node's own
