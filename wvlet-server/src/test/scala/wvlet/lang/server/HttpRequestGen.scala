@@ -122,12 +122,10 @@ class HttpRequestGen(routes: IndexedSeq[RPCRoute], adminKey: String, userKey: St
       else
         valueOf(r, s.typeArgs.head, field, depth)
     else if s.typeArgs.size == 1 then
-      List.fill(r.nextInt(3))(valueOf(r, s.typeArgs.head, field, depth + 1)).mkString("[", ",", "]")
+      List.fill(r.nextInt(3))(elementOf(r, s.typeArgs.head, field, depth)).mkString("[", ",", "]")
     else if s.typeArgs.size == 2 then
       List
-        .fill(r.nextInt(3))(
-          s"${str(text(r, "key"))}:${valueOf(r, s.typeArgs(1), field, depth + 1)}"
-        )
+        .fill(r.nextInt(3))(s"${str(text(r, "key"))}:${elementOf(r, s.typeArgs(1), field, depth)}")
         .mkString("{", ",", "}")
     else if name == "boolean" then
       pick(r, "true", "false")
@@ -147,6 +145,13 @@ class HttpRequestGen(routes: IndexedSeq[RPCRoute], adminKey: String, userKey: St
     end if
 
   end valueOf
+
+  /** The codec takes a null in a list or a map of any type */
+  private def elementOf(r: Random, s: Surface, field: String, depth: Int): String =
+    if r.nextInt(8) == 0 then
+      "null"
+    else
+      valueOf(r, s, field, depth + 1)
 
   private def anyValue(r: Random, depth: Int): String =
     r.nextInt(

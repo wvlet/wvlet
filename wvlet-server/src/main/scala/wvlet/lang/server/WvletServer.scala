@@ -667,16 +667,18 @@ object WvletServer extends LogSupport:
       try
         val body = NullRequestIds.drop(request.content.asString.getOrElse(""))
         val args = route.codec.decodeParams(body, attributes = request.attributes)
-        // The codec refuses a null in the fields of a parameter, but not in place of one
         route
           .codec
           .method
           .args
+          .iterator
           .zip(args)
-          .collectFirst { case (p, null) =>
+          .flatMap((p, arg) => NullValues.find(p.name, arg))
+          .nextOption()
+          .foreach { place =>
             throw ServiceStatus
               .INVALID_ARGUMENT_U2
-              .newException(s"Parameter '${p.name}' must not be null")
+              .newException(s"Parameter '${place}' must not be null")
           }
         val result = route.codec.method.call(instance, args*)
         result match
