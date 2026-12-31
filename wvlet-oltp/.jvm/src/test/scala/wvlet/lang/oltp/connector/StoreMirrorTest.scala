@@ -24,8 +24,9 @@ import wvlet.lang.engine.incremental.ZSet
 import wvlet.lang.engine.vector.Field
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.Schema
-import wvlet.lang.oltp.CommitLog
+import wvlet.lang.oltp.FailingLog
 import wvlet.lang.oltp.LsmStore
+import wvlet.lang.oltp.MemoryCommitLog
 import wvlet.lang.oltp.OltpConfig
 import wvlet.lang.oltp.OltpStore
 import wvlet.lang.oltp.SegmentCommitLog
@@ -36,6 +37,9 @@ import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 
@@ -245,22 +249,11 @@ class StoreMirrorTest extends UniTest:
   test("should follow a failed store to the one opened after it") {
     @volatile
     var failAppends = false
-    class FailingLog(log: CommitLog) extends CommitLog:
-      override def append(records: IndexedSeq[TxnRecord]): Unit =
-        log.append(records)
-        if failAppends then
-          throw java.io.IOException("injected sync failure")
-
-      override def readFrom(version: Long): Iterator[TxnRecord] = log.readFrom(version)
-      override def lastVersion: Long                            = log.lastVersion
-      override def truncateBefore(version: Long): Unit          = log.truncateBefore(version)
-      override def close(): Unit                                = log.close()
-
-    val f      = Fixture()
-    val stores = OpenStores((dir, config, cutAfter) =>
+    val f           = Fixture()
+    val stores      = OpenStores((dir, config, cutAfter) =>
       OltpStore(
         config,
-        FailingLog(SegmentCommitLog(dir.resolve("log"), cutAfter = cutAfter)),
+        FailingLog(SegmentCommitLog(dir.resolve("log"), cutAfter = cutAfter), () => failAppends),
         LsmStore.open(dir.resolve("runs"))
       )
     )
@@ -371,6 +364,54 @@ class StoreMirrorTest extends UniTest:
     threads.foreach(_.join())
     errors.asScala.toSeq shouldBe Nil
     f.rows("accounts").size shouldBe 40
+  }
+
+  /** A log whose reads wait for `go` once they are `held`, as reads of a slow disk do */
+  private class HeldReads extends MemoryCommitLog():
+    @volatile
+    var held = false
+
+    val reading = CountDownLatch(1)
+    val go      = CountDownLatch(1)
+
+    override def readFrom(version: Long): Iterator[TxnRecord] =
+      if held then
+        reading.countDown()
+        go.await()
+      super.readFrom(version)
+
+  test("should open a store while the last cut of another folder's mirror runs") {
+    val f      = Fixture()
+    val log    = HeldReads()
+    val stores = OpenStores { (dir, config, _) =>
+      if dir.toString == f.path then
+        OltpStore(config, log, LsmStore.inMemory())
+      else
+        OltpStore.inMemory(config)
+    }
+    val setup = OpenStores.Setup(TableDdl.parse(ddl), OltpConfig())
+    // Only the first cut and the last one
+    val use = stores.acquire(
+      f.path,
+      setup.copy(mirror = Some(MirrorSetup(f.database, "app", 1.hour)))
+    )
+    val mirror = use.mirror.get
+    await(mirror.status)(mirror.status.upToDateAt.isDefined)
+    val c = OltpConnector("app", () => use.store, setup.tables, () => use.release())
+    put(c, "accounts", Array(1L, "alice"))
+    log.held = true
+    def inThread[A](body: => A) = CompletableFuture.supplyAsync(() => body, r => Thread(r).start())
+    val closed                  = inThread(c.close())
+    try
+      log.reading.await(30, TimeUnit.SECONDS) shouldBe true
+      inThread(stores.acquire(f.dir.resolve("other").toString, setup))
+        .get(30, TimeUnit.SECONDS)
+        .release()
+      closed.isDone shouldBe false
+    finally
+      log.go.countDown()
+    closed.get(30, TimeUnit.SECONDS)
+    f.rows("accounts") shouldBe Seq("1,alice")
   }
 
   test("should reject settings that can't work") {
