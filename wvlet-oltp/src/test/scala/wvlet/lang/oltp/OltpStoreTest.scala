@@ -421,4 +421,21 @@ class OltpStoreTest extends UniTest:
     store.close()
   }
 
+  test("should merge runs while commits keep the flushes busy") {
+    val dir = OltpTestDirs.newDir("busy-flushes")
+    val s   = OltpStore.open(dir, OltpConfig(memtableBytes = 1))
+    try
+      var most = 0
+      (0 until 500).foreach { i =>
+        val t = s.begin()
+        t.put(Bytes(s"key-${i % 10}"), Bytes(s"${i}"))
+        t.commit()
+        most = most.max(s.stats.lsm.runs.size)
+      }
+      debug(s"At most ${most} runs")
+      most < 100 shouldBe true
+    finally
+      s.close()
+  }
+
 end OltpStoreTest
