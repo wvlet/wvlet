@@ -107,3 +107,11 @@ jobs:
         env:
           WVLET_NO_UPDATE_CHECK: '1'
         run: wvlet run "select 40 + 2 as answer" | tee out.txt && grep -q "42" out.txt
+
+      - name: All rows reach a slow reader before a failure ends the command
+        env:
+          WVLET_NO_UPDATE_CHECK: '1'
+        run: |
+          query='from unnest(range(0, 200000)) as t(i)'
+          { wvlet run --format csv "${query}"$'\ntest _.size = 1' || true; } | { sleep 5; wc -l; } | tee rows.txt
+          [ "$(tr -d ' ' < rows.txt)" -ge 200000 ]

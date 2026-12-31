@@ -188,10 +188,28 @@ object WvletCli:
 
   /** Run a command line. An unknown command or option is an error with the closest name */
   def execute(launcher: Launcher, args: Array[String]): Unit =
-    UnknownCommand.report(launcher, args) {
-      UnknownOption.reject(launcher, args.toSeq)
-      launcher.execute(args)
+    val prepared = protectLeadingComment(args)
+    UnknownCommand.report(launcher, prepared) {
+      UnknownOption.reject(launcher, prepared.toSeq)
+      launcher.execute(prepared)
     }
+
+  private val queryCommands = Set("run", "compile", "to_wvlet")
+
+  /**
+    * The option parser takes every argument that starts with `-` for an option. A query may start
+    * with a `-- comment`, which no option has, so put a line break before it
+    */
+  private[cli] def protectLeadingComment(args: Array[String]): Array[String] =
+    if commandName(args).exists(queryCommands.contains) then
+      args.map { a =>
+        if a.startsWith("--") && a.lift(2).exists(_.isWhitespace) then
+          s"\n${a}"
+        else
+          a
+      }
+    else
+      args
 
   /** Commands that only the JVM CLI (`WvletMain`) has */
   val jvmOnlyCommands: Set[String] = Set("server")

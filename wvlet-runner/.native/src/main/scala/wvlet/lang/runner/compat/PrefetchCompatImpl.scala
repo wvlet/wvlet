@@ -14,5 +14,8 @@
 package wvlet.lang.runner.compat
 
 private[runner] trait PrefetchCompatImpl:
+  /** The most bytes of one response */
+  def maxResponseBytes: Int = Int.MaxValue
+
   /** One request at a time: tasks run when their value is read */
   def newPrefetcher(parallelism: Int): Prefetcher = NoPrefetcher

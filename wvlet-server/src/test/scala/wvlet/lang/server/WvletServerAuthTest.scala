@@ -19,6 +19,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.runner.connector.WvletServerClient
 import wvlet.lang.runner.connector.WvletStatementClient
 import wvlet.lang.test.WvletDITest
+import wvlet.uni.http.HttpException
 import wvlet.uni.http.HttpServer
 
 /**
@@ -111,6 +112,24 @@ class WvletServerAuthTest extends WvletDITest:
       try r.rows.size shouldBe 2
       finally r.close()
     finally
+      client.close()
+  }
+
+  test("ask for the token of each request") {
+    @volatile
+    var token  = "expired"
+    val url    = s"http://localhost:${dep[HttpServer].localPort}"
+    val client = WvletStatementClient(url, tokenSource = Some(() => Some(token)))
+    val rpc    = WvletServerClient.newRPCClient(url, () => Some(token))
+    try
+      intercept[WvletLangException](client.execute("select 1")).statusCode shouldBe
+        StatusCode.UNAUTHENTICATED
+      intercept[HttpException](rpc.FrontendApi.status).statusCode shouldBe Some(401)
+      token = serverToken
+      client.execute("select 1").close()
+      rpc.FrontendApi.status
+    finally
+      rpc.close()
       client.close()
   }
 

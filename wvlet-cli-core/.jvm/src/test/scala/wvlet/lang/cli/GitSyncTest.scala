@@ -12,6 +12,7 @@ import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 import java.io.File
+import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.concurrent.Callable
@@ -566,6 +567,44 @@ class GitSyncTest extends UniTest:
     r.exported shouldBe Nil
     a.tip shouldBe pushed
     db.syncRows("main").filter(_._2 == GitSync.Export).map(_._1) shouldBe Seq(pushed)
+  }
+
+  test("should read the history of signed commits when git log shows signatures") {
+    val repo = Repo("signed")
+    val key  = File(root, "signing-key")
+    val made =
+      try
+        ProcessBuilder("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key.getPath)
+          .inheritIO()
+          .start()
+          .waitFor()
+      catch
+        case e: IOException =>
+          skip(s"No ssh-keygen: ${e.getMessage}")
+    made shouldBe 0
+    repo.write("a.txt", "a\n")
+    git(repo.work, "add", "-A")
+    git(
+      repo.work,
+      "-c",
+      "gpg.format=ssh",
+      "-c",
+      s"user.signingkey=${key.getPath}",
+      "commit",
+      "-q",
+      "-S",
+      "-m",
+      "Signed"
+    )
+    repo.push()
+    val remote = repo.remote
+    val tip    = remote.readRef("main").get
+    // The settings of the mirror stand in for the user's
+    File(root, "mirrors")
+      .listFiles
+      .filter(_.isDirectory)
+      .foreach(m => git(m, "config", "log.showSignature", "true"))
+    remote.firstParents(tip).toSeq.map(_.message.trim) shouldBe Seq("Signed")
   }
 
   test("should land each commit once when two rounds import at the same time") {

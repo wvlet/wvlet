@@ -627,6 +627,56 @@ class WvletFlowCommandTest extends UniTest:
     runs.head.state shouldBe "success"
   }
 
+  test("fail scheduler --once when a run fails, or can't start") {
+    val dir = Files.createTempDirectory("wvlet-flow-sched-fails")
+    Files.writeString(
+      dir.resolve("scheduled.wv"),
+      """flow Broken with { schedule: cron('* * * * *') } = {
+        |  stage src = from [[1]] as t(id) cross join nonexistent_table_xyz
+        |}
+        |flow NeedsArgument(day: string) with { schedule: cron('* * * * *') } = {
+        |  stage src = from [[1]] as t(id) where day = 'x'
+        |}
+        |flow Works with { schedule: cron('* * * * *') } = {
+        |  stage src = from [[1]] as t(id)
+        |}
+        |""".stripMargin
+    )
+    val e = intercept[WvletLangException](WvletMain.main(s"flow scheduler --once -w ${dir}"))
+    e.statusCode shouldBe StatusCode.TASK_FAILED
+    e.getMessage shouldContain "2 scheduled"
+    FlowRunRegistry
+      .forWorkEnv(WorkEnv(dir.toString))
+      .list()
+      .map(r => r.flowName -> r.state)
+      .toMap shouldBe Map("Broken" -> "failed", "Works" -> "success")
+  }
+
+  test("go on looking for changed files after an error") {
+    var files: () => Map[String, Long] = () => Map("a.wv" -> 1L)
+    var reloads                        = 0
+    var onChange: () => Unit           = () => reloads += 1
+    val changes                        = SourceChanges(() => files(), () => onChange())
+    changes.poll()
+    reloads shouldBe 0
+    // A file that disappears while the folder is read
+    files = () => throw java.io.UncheckedIOException(java.nio.file.NoSuchFileException("b.wv"))
+    changes.poll()
+    files = () => Map("a.wv" -> 1L)
+    changes.poll()
+    reloads shouldBe 0
+    files = () => Map("a.wv" -> 2L)
+    changes.poll()
+    reloads shouldBe 1
+    onChange = () => throw IllegalStateException("can't compile")
+    files = () => Map("a.wv" -> 3L)
+    changes.poll()
+    onChange = () => reloads += 1
+    files = () => Map("a.wv" -> 4L)
+    changes.poll()
+    reloads shouldBe 2
+  }
+
   test("trigger a missed schedule with scheduler --catchup") {
     val dir = Files.createTempDirectory("wvlet-flow-sched-catchup")
     Files.writeString(

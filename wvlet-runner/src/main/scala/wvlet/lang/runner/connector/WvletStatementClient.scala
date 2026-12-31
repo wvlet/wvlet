@@ -68,6 +68,9 @@ import scala.util.control.NonFatal
   *   the name of the client program, which the queue rules can match too
   * @param reconnectMillis
   *   how long a fetch asks again while the server doesn't answer, e.g. as it restarts
+  * @param tokenSource
+  *   gives the token of each request instead of `token`, for one that may expire while a query
+  *   runs. Requests call it from several threads
   */
 class WvletStatementClient(
     baseUri: String,
@@ -79,7 +82,8 @@ class WvletStatementClient(
     queue: Option[String] = None,
     clientTag: Option[String] = None,
     source: Option[String] = None,
-    reconnectMillis: Long = WvletStatementClient.DefaultReconnectMillis
+    reconnectMillis: Long = WvletStatementClient.DefaultReconnectMillis,
+    tokenSource: Option[() => Option[String]] = None
 ) extends AutoCloseable
     with LogSupport:
 
@@ -118,10 +122,13 @@ class WvletStatementClient(
       .withRequestFilter { req =>
         // Batches are Arrow bytes; identity keeps the Native (libcurl) client from seeing gzip
         val r = req.setHeader("Accept-Encoding", "identity")
-        token.map(t => r.setHeader("Authorization", s"Bearer ${t}")).getOrElse(r)
+        tokenSource
+          .fold(token)(_())
+          .map(t => r.setHeader("Authorization", s"Bearer ${t}"))
+          .getOrElse(r)
       }
       .withReadTimeoutMillis(math.max(waitMillis, fetchWaitMillis) + 60000L)
-      .withMaxResponseBytes(Int.MaxValue)
+      .withMaxResponseBytes(Prefetch.maxResponseBytes)
       .noRetry
       .newSyncClient
 

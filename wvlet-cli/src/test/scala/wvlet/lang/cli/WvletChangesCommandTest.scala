@@ -109,6 +109,27 @@ class WvletChangesCommandTest extends UniTest:
     ).statusCode shouldBe StatusCode.INVALID_ARGUMENT
   }
 
+  test("should keep a subscription where it was when standard output takes no more") {
+    val sub = s"target/cli-changes/closed-${System.nanoTime()}"
+    WvletMain.main(
+      Array(
+        "run",
+        s"create database '${sub}' as s\nuse s\nfrom [[1]] as t(id)\nsave to orders\n" +
+          "create subscription etl on orders\nfrom [[2]] as t(id)\nappend to orders"
+      )
+    )
+    val closed =
+      new java.io.OutputStream:
+        override def write(b: Int): Unit = throw java.io.IOException("Broken pipe")
+    intercept[WvletLangException](
+      Console.withOut(closed)(
+        // Unlike with an array, a failed task doesn't end the process
+        WvletMain.main(s"changes ${sub} orders --subscription etl")
+      )
+    ).statusCode shouldBe StatusCode.TASK_FAILED
+    output("changes", sub, "orders", "--subscription", "etl") shouldContain "\"id\":2"
+  }
+
   test("should post each transaction to a webhook and advance only after it answered") {
     import com.sun.net.httpserver.HttpServer
     import java.net.InetSocketAddress
