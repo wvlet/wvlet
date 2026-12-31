@@ -228,6 +228,13 @@ object CdpBenchSweep:
       .map(d => Paths.get(d, "sweep.tsv"))
       .filter(Files.exists(_))
       .map(CdpSweepRow.read)
+    // Before the applications covered every flow, `recovery` was one of its own
+    if rows.flatten.exists(_.application == "recovery") then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          "A sweep.tsv of an earlier version, whose applications leave out some flows: run the sweep again"
+        )
     val segments = dirs.flatMap(d => CdpSegmentScaling.read(Paths.get(d, "segment_cells.tsv")))
     val churn    = dirs.flatMap(d => CdpChurnReport.read(Paths.get(d, "churn_cells.tsv")))
     val jobs     = dirs.map(d => CdpJobCells.read(Paths.get(d, CdpJobCells.fileName)))
@@ -242,6 +249,8 @@ object CdpBenchSweep:
           .mkString(", ")}: ${path}"
     )
     path
+
+  end report
 
   /**
     * The strategies named in `names`, with the reference first; `L2-auto` and `B` run only when
@@ -378,14 +387,20 @@ object CdpBenchSweep:
       }
       .toMap
 
-  /** The application a flow belongs to */
+  // The flows that keep the reference data the audience rules read
+  private val catalogFlows = Seq("cdp_product_catalog", "cdp_campaign_catalog", "cdp_order_lines")
+
+  /**
+    * The application a flow belongs to: one of [[applications]] for every flow of the prep and the
+    * journeys, except `progress`
+    */
   def application(flow: String): String =
     flow match
-      case f if f.startsWith("cdp_events") =>
+      case f if f.startsWith("cdp_events") || f == CdpStrategy.erasure.name =>
         "events"
       case f if f.startsWith("cdp_identity") || f.startsWith("cdp_unify") =>
         "identity"
-      case f if f.startsWith("cdp_profile") =>
+      case f if f.startsWith("cdp_profile") || f.startsWith("cdp_activities") =>
         "profiles"
       case f if f.startsWith("cdp_attribute") =>
         "attributes"
@@ -393,6 +408,10 @@ object CdpBenchSweep:
         "window"
       case f if f.startsWith("cdp_audience") || f == CdpStrategy.segments.name =>
         "audiences"
+      case f if catalogFlows.exists(f.startsWith) =>
+        "audiences"
+      case f if f.startsWith("cdp_journey") || f == "cdp_recovery" =>
+        "journey"
       case "cdp_auto_publish" =>
         "events"
       case f if f.startsWith("cdp_auto_") =>
@@ -400,7 +419,17 @@ object CdpBenchSweep:
       case f =>
         f.stripPrefix("cdp_")
 
-  /** Applications in report order; `stats` includes the lazy strategy's reads */
+  /**
+    * Whether a flow or model counts as segmentation: those of the audiences, without the flows that
+    * keep the reference data. The models of `L2-auto` read that data in one graph, so all count
+    */
+  def isSegmentation(flow: String): Boolean =
+    application(flow) == "audiences" && !catalogFlows.exists(flow.startsWith)
+
+  /**
+    * Applications in report order; `stats` includes the lazy strategy's reads. `journey` is every
+    * journey, since one flow, the tick, runs them all in some strategies
+    */
   val applications: Seq[String] = Seq(
     "events",
     "identity",
@@ -409,7 +438,6 @@ object CdpBenchSweep:
     "window",
     "audiences",
     "journey",
-    "recovery",
     "stats"
   )
 
@@ -435,6 +463,8 @@ object CdpBenchSweep:
         names(s.window)
       case "audiences" =>
         names(s.audiences)
+      case "journey" if s.journeyTick || s.journeyScoped =>
+        "cdp_journey_tick"
       case "stats" if s.lazyStats =>
         "lazy"
       case other =>

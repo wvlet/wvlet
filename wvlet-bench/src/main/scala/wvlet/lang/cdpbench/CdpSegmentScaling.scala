@@ -30,17 +30,38 @@ case class CdpSegmentScalingRow(
     strategy: String,
     audiences: Int,
     complexity: String,
+    churn: String,
+    probes: String,
     epochs: Int,
     segmentationMs: Double,
     statisticsMs: Double,
     compileMs: Double,
     queryChars: Long,
     planNodes: Long
+):
+  /** The cells that differ from this one only in their number of audiences */
+  def series: CdpSegmentSeries = CdpSegmentSeries(
+    fixtureId,
+    intervalSec,
+    strategy,
+    complexity,
+    churn,
+    probes
+  )
+
+/** What the cells of one growth exponent share */
+case class CdpSegmentSeries(
+    fixtureId: String,
+    intervalSec: Long,
+    strategy: String,
+    complexity: String,
+    churn: String,
+    probes: String
 )
 
 /**
   * The scaling report over sweep cells: `segment_cells.tsv` has one [[CdpSegmentScalingRow]] per
-  * cell and strategy, and `segment_scaling.tsv` adds, per strategy and complexity, the growth
+  * cell and strategy, and `segment_scaling.tsv` adds, per strategy and workload, the growth
   * exponent of segmentation and statistics time against the number of audiences: the least-squares
   * slope of log time over log count (1 is linear growth)
   */
@@ -51,6 +72,8 @@ object CdpSegmentScaling:
     "strategy",
     "audiences",
     "complexity",
+    "churn",
+    "probes",
     "epochs",
     "segmentation_ms",
     "statistics_ms",
@@ -62,6 +85,7 @@ object CdpSegmentScaling:
   /** The rows of one sweep cell, one per strategy */
   def rows(fixtureId: String, cell: CdpSweepCell): Seq[CdpSegmentScalingRow] =
     val run                             = cell.run
+    val (complexity, churn, probes)     = CdpJobCells.workloadOf(run)
     val epochs                          = run.clock.map(_.epoch)
     val timed                           = cell.timedEpochs
     def median(xs: Seq[Double]): Double = CdpBenchSweep.median(xs).getOrElse(0.0)
@@ -82,7 +106,9 @@ object CdpSegmentScaling:
           run.intervalSec,
           s,
           run.audiences,
-          run.segmentComplexity.name,
+          complexity,
+          churn,
+          probes,
           epochs.size,
           median(timed.map(segmentation)),
           median(timed.map(stepMs("statistics", _))),
@@ -117,6 +143,8 @@ object CdpSegmentScaling:
     r.strategy,
     r.audiences,
     r.complexity,
+    r.churn,
+    r.probes,
     r.epochs,
     f"${r.segmentationMs}%.1f",
     f"${r.statisticsMs}%.1f",
@@ -127,20 +155,22 @@ object CdpSegmentScaling:
 
   /**
     * Write `segment_cells.tsv` and `segment_scaling.tsv` to `dir`; returns the scaling report's
-    * path
+    * path. Of rows that measured the same cell, the last one counts
     */
-  def write(dir: Path, rows: Seq[CdpSegmentScalingRow]): Path =
+  def write(dir: Path, measured: Seq[CdpSegmentScalingRow]): Path =
+    val last = measured.map(r => (r.series, r.audiences) -> r).toMap
+    val rows = measured.map(r => last((r.series, r.audiences))).distinct
     Files.createDirectories(dir)
     Files.writeString(
       dir.resolve("segment_cells.tsv"),
       (columns.mkString("\t") +: rows.map(line)).mkString("", "\n", "\n")
     )
     val sorted = rows.sortBy(r =>
-      (r.fixtureId, r.intervalSec, r.strategy, r.complexity, r.audiences)
+      (r.fixtureId, r.intervalSec, r.strategy, r.complexity, r.churn, r.probes, r.audiences)
     )
     val slopes =
       rows
-        .groupBy(r => (r.fixtureId, r.intervalSec, r.strategy, r.complexity))
+        .groupBy(_.series)
         .view
         .mapValues { rs =>
           (
@@ -156,7 +186,7 @@ object CdpSegmentScaling:
       (
         (columns ++ Seq("segmentation_exponent", "statistics_exponent")).mkString("\t") +:
           sorted.map { r =>
-            val (seg, stats) = slopes((r.fixtureId, r.intervalSec, r.strategy, r.complexity))
+            val (seg, stats) = slopes(r.series)
             s"${line(r)}\t${fmt(seg)}\t${fmt(stats)}"
           }
       ).mkString("", "\n", "\n")
@@ -169,7 +199,7 @@ object CdpSegmentScaling:
   /** `segment_scaling.md`: the cells and the growth exponents as tables */
   private def markdown(
       rows: Seq[CdpSegmentScalingRow],
-      slopes: Map[(String, Long, String, String), (Option[Double], Option[Double])]
+      slopes: Map[CdpSegmentSeries, (Option[Double], Option[Double])]
   ): String =
     def fmt(v: Option[Double]): String = v.map(x => f"${x}%.2f").getOrElse("n/a")
     val md                             = StringBuilder()
@@ -186,20 +216,25 @@ object CdpSegmentScaling:
       .foreach { case ((f, i), rs) =>
         md ++= s"\n## ${f}, interval ${CdpBenchSweep.label(i)}\n\n"
         md ++=
-          "| strategy | complexity | audiences | segmentation ms | statistics ms | compile ms | " +
-            "query chars |\n|---|---|---:|---:|---:|---:|---:|\n"
+          "| strategy | complexity | churn | probes | audiences | segmentation ms | statistics ms | compile ms | " +
+            "query chars |\n|---|---|---|---|---:|---:|---:|---:|---:|\n"
         rs.foreach { r =>
           md ++=
-            f"| ${r.strategy} | ${r.complexity} | ${r.audiences} | ${r.segmentationMs}%.0f | ${r
-                .statisticsMs}%.0f | ${r.compileMs}%.0f | ${r.queryChars} |\n"
+            f"| ${r.strategy} | ${r.complexity} | ${r.churn} | ${r.probes} | ${r.audiences} | ${r
+                .segmentationMs}%.0f | ${r.statisticsMs}%.0f | ${r.compileMs}%.0f | ${r
+                .queryChars} |\n"
         }
-        md ++= "\n| strategy | complexity | segmentation exponent | statistics exponent |\n"
-        md ++= "|---|---|---:|---:|\n"
-        rs.map(r => (r.strategy, r.complexity))
+        md ++=
+          "\n| strategy | complexity | churn | probes | segmentation exponent | statistics exponent |\n"
+        md ++= "|---|---|---|---|---:|---:|\n"
+        rs.map(_.series)
           .distinct
-          .foreach { (s, c) =>
-            val (seg, stats) = slopes((f, i, s, c))
-            md ++= s"| ${s} | ${c} | ${fmt(seg)} | ${fmt(stats)} |\n"
+          .foreach { s =>
+            val (seg, stats) = slopes(s)
+            md ++=
+              s"| ${s.strategy} | ${s.complexity} | ${s.churn} | ${s.probes} | ${fmt(seg)} | ${fmt(
+                  stats
+                )} |\n"
           }
       }
     md.result()
@@ -228,12 +263,14 @@ object CdpSegmentScaling:
             f(2),
             f(3).toInt,
             f(4),
-            f(5).toInt,
-            f(6).toDouble,
-            f(7).toDouble,
+            f(5),
+            f(6),
+            f(7).toInt,
             f(8).toDouble,
-            f(9).toLong,
-            f(10).toLong
+            f(9).toDouble,
+            f(10).toDouble,
+            f(11).toLong,
+            f(12).toLong
           )
         }
 

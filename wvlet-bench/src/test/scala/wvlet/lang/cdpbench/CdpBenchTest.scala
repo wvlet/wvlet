@@ -1290,7 +1290,21 @@ class CdpBenchTest extends UniTest:
     CdpSegmentScaling.exponent(Seq(10 -> 1.0, 10 -> 2.0)) shouldBe None
     CdpSegmentScaling.exponent(Seq(10 -> 0.0, 100 -> 5.0)) shouldBe None
     val rows = Seq(7, 24, 100).map(n =>
-      CdpSegmentScalingRow("f", 86400, "B", n, "simple", 2, n * 3.0, n * n * 1.0, 1.5, n * 100L, n)
+      CdpSegmentScalingRow(
+        "f",
+        86400,
+        "B",
+        n,
+        "simple",
+        "none",
+        "off",
+        2,
+        n * 3.0,
+        n * n * 1.0,
+        1.5,
+        n * 100L,
+        n
+      )
     )
     val dir  = Paths.get("target", "cdp-bench", newRunId("scaling"))
     val path = CdpSegmentScaling.write(dir, rows)
@@ -1298,6 +1312,18 @@ class CdpBenchTest extends UniTest:
     val lines = Files.readAllLines(path).asScala.toSeq
     lines.size shouldBe 4
     lines(1).split("\t").takeRight(2).toSeq shouldBe Seq("1.00", "2.00")
+    // Another workload has a slope of its own, and a cell measured twice counts once, the last time
+    val churned = rows.map(r => r.copy(churn = "agent", segmentationMs = r.audiences * 1000.0))
+    val twice   = rows.head.copy(segmentationMs = 1e6)
+    CdpSegmentScaling.write(dir, Seq(twice) ++ churned ++ rows)
+    CdpSegmentScaling.read(dir.resolve("segment_cells.tsv")).toSet shouldBe (rows ++ churned).toSet
+    Files
+      .readAllLines(path)
+      .asScala
+      .toSeq
+      .tail
+      .map(_.split("\t").takeRight(2).head)
+      .distinct shouldBe Seq("1.00")
   }
 
   test("an empty tick expires waits and emits intents") {

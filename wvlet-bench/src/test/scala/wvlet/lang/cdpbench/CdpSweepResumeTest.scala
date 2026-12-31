@@ -137,6 +137,16 @@ class CdpSweepResumeTest extends UniTest:
     segmentation(1) shouldBe 900.0
   }
 
+  test("mark the first epoch that each strategy runs after a restart") {
+    val units = CdpSweepUnit.all(Seq("L0", "L1"), 4)
+    // The last process stopped in epoch 3, between the two strategies
+    val left = units.dropWhile(_ != CdpSweepUnit(3, Some("L1")))
+    Seq("L0", "L1").map(CdpSweepUnit.restartEpoch(left, _)) shouldBe Seq(Some(4), Some(3))
+    // Or in the last epoch, which leaves L0 none
+    val last = units.dropWhile(_ != CdpSweepUnit(4, Some("L1")))
+    CdpSweepUnit.restartEpoch(last, "L0") shouldBe None
+  }
+
   test("refuse to continue a cell with other parameters, strategies, or build") {
     val dir  = Files.createTempDirectory("cdp-cell")
     val id   = CdpCellIdentity.of(CdpBenchArm.tinyRun, Seq(CdpStrategy.L0, CdpStrategy.L1))

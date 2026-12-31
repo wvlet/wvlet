@@ -545,8 +545,9 @@ object CdpGraphBench:
       (run.copy(passes = ps), query("select node, label from label_cur").iterator)
 
     def components(): (Run, Iterator[(String, String)]) =
-      val (rows, run) = measure(query(componentsSQL))
-      (run, rows.iterator)
+      // Into a table, as every variant keeps its result where it is until the clock stops
+      val (_, run) = measure(exec(s"create or replace table components as ${componentsSQL}"))
+      (run, query("select * from components").iterator)
 
     override def close(): Unit = conn.close()
 

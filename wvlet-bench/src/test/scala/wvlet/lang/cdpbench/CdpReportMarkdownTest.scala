@@ -251,6 +251,24 @@ class CdpReportMarkdownTest extends UniTest:
       (c.name, CdpJobReport.jobOf(c.name)) shouldBe (c.name, Some(job))
   }
 
+  test("give every flow of a strategy a column of the sweep tables") {
+    val journeys = Seq("cdp_journey", "cdp_recovery", "cdp_journey_tick", "cdp_journey_tick_scope")
+    journeys.map(CdpBenchSweep.application).distinct shouldBe Seq("journey")
+    for
+      s <- CdpStrategy.selectable
+      c <- s.initFlows ++ s.prepFlows(rebuild = true)
+    do
+      (c.name, CdpBenchSweep.applications.contains(CdpBenchSweep.application(c.name))) shouldBe
+        (c.name, true)
+    // The tick isn't the reference's journeys, and segmentation leaves out the reference data
+    CdpBenchSweep.flowOf(CdpStrategy.baseline, "journey") shouldBe "cdp_journey_tick"
+    CdpBenchSweep.flowOf(CdpStrategy.L1, "journey") shouldBe "journey"
+    CdpBenchSweep.isSegmentation("cdp_order_lines_full") shouldBe false
+    Seq("cdp_audiences_level", "segment_queries", "cdp_auto_audience_matches").filterNot(
+      CdpBenchSweep.isSegmentation
+    ) shouldBe Nil
+  }
+
   test("explain the break-even lifetime of each churn cell with B") {
     def cell(s: String, fixture: String, audiences: Int, breakEven: Option[Long]) = CdpChurnCell(
       fixture,
