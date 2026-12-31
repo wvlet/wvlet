@@ -13,6 +13,7 @@
  */
 package wvlet.lang.server.job
 
+import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.uni.json.JSON
@@ -48,7 +49,12 @@ private[server] class ConfigReader(file: String):
         names
           .find(k => known.nonEmpty && !known.contains(k))
           .foreach { k =>
-            fail(s"unknown key '${k}' in ${what} (known: ${known.toSeq.sorted.mkString(", ")})")
+            val shown =
+              if ConfigReader.mayHoldSecret(k) then
+                "***"
+              else
+                k
+            fail(s"unknown key '${shown}' in ${what} (known: ${known.toSeq.sorted.mkString(", ")})")
           }
         names.diff(names.distinct).headOption.foreach(k => fail(s"'${k}' repeats in ${what}"))
         o.v.toMap
@@ -79,6 +85,11 @@ private[server] class ConfigReader(file: String):
 end ConfigReader
 
 private[server] object ConfigReader:
+  /** Whether `text` holds a URL with a user name or parameters, which a message must not quote */
+  def mayHoldSecret(text: String): Boolean =
+    // Also without the characters that end a URL in a text: `https://us er:password@host`
+    Seq(text, text.filterNot(UrlRedaction.endsToken)).exists(t => UrlRedaction.redact(t) != t)
+
   /**
     * `text` with its control and formatting characters as `\uXXXX`. The author of a file may use
     * them to hide or fake a message on the reader's terminal
