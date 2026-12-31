@@ -66,4 +66,24 @@ class EngineAggregateArgConformanceTest extends UniTest:
     )
   }
 
+  test("median and quantile_cont of infinities") {
+    check(
+      "select median(x) as m from (values ('inf'::double)) t(x)",
+      "select median(x) as m from (values ('-inf'::double), ('-inf'::double)) t(x)",
+      "select quantile_cont(x, 0.75) as m from (values (1.0::double), ('inf'::double), ('inf'::double)) t(x)",
+      "select median(x) as m from (values ('-inf'::double), ('inf'::double)) t(x)"
+    )
+  }
+
+  test("mode and histogram count equal values as one, also NaN, lists, and intervals") {
+    check(
+      "select mode(x) as m from (values (1.0::double), ('nan'::double), ('nan'::double)) t(x)",
+      "select mode(x) as m from (values ([1.0::double]), (['nan'::double]), (['nan'::double])) t(x)",
+      "select mode(x) as m from (values (interval 5 day), (interval 1 month), (interval 30 day)) t(x)",
+      "select histogram(x)::varchar as m from (values (1.0::double), ('nan'::double), ('nan'::double)) t(x)",
+      "select cardinality(histogram(x))::integer as n from (values (interval 1 month), (interval 30 day)) t(x)",
+      "select mode(x) as m from (values ('b'), ('a'), ('b'), (NULL)) t(x)"
+    )
+  }
+
 end EngineAggregateArgConformanceTest
