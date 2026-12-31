@@ -1,45 +1,46 @@
-const should = require('should');
+require('should');
 const fs = require('fs');
 const path = require('path');
 const hljs = require('highlight.js');
 
-// Load the Wvlet language definition from the built UMD file
-// Create a mock environment for the UMD wrapper
-const mockGlobal = {};
-const wvletDist = fs.readFileSync(path.join(__dirname, '../../dist/wvlet.js'), 'utf8');
-const wvletFactory = eval(`(function() {
-  var global = mockGlobal;
-  var exports = {};
-  var module = { exports: exports };
-  ${wvletDist}
-  return module.exports || mockGlobal.hljsWvlet;
-})()`)
+// The built files, whose UMD wrapper returns the definition to CommonJS
+const builds = ['wvlet.js', 'wvlet.min.js'];
+const read = file => fs.readFileSync(path.join(__dirname, file), 'utf8');
 
-hljs.registerLanguage('wvlet', wvletFactory);
+for (const build of builds) {
+  describe(`Wvlet Markup Tests of ${build}`, () => {
+    before(() => hljs.registerLanguage('wvlet', require(`../../dist/${build}`)));
+    const highlight = text => hljs.highlight(text, { language: 'wvlet' }).value;
 
-describe('Wvlet Markup Tests', () => {
-  it('should highlight basic Wvlet syntax', () => {
-    const input = fs.readFileSync(path.join(__dirname, 'wvlet/basic.txt'), 'utf8');
-    const expected = fs.readFileSync(path.join(__dirname, 'wvlet/basic.expect.txt'), 'utf8');
-    
-    const result = hljs.highlight(input, { language: 'wvlet' });
-    
-    // For now, just check that highlighting produces output
-    // Full comparison would need proper normalization
-    result.value.should.be.a.String();
-    result.value.length.should.be.greaterThan(0);
-    
-    // Check for some expected patterns
-    result.value.should.match(/hljs-keyword/);
-    result.value.should.match(/hljs-string/);
-    result.value.should.match(/hljs-comment/);
+    it('should highlight basic Wvlet syntax', () => {
+      highlight(read('wvlet/basic.txt')).should.equal(read('wvlet/basic.expect.txt'));
+    });
+
+    it('should highlight block comments', () => {
+      highlight("/* it's */ from t").should.equal(
+        '<span class="hljs-comment">/* it&#x27;s */</span> <span class="hljs-keyword">from</span> t');
+    });
+
+    it('should not start a block comment inside a line comment', () => {
+      highlight('-- data/*.json\nfrom').should.equal(
+        '<span class="hljs-comment">-- data/*.json</span>\n<span class="hljs-keyword">from</span>');
+    });
+
+    it('should not take a keyword before a parenthesis for a function', () => {
+      highlight('x in (1)').should.equal('x <span class="hljs-keyword">in</span> (<span class="hljs-number">1</span>)');
+      highlight('concat(a)').should.equal('<span class="hljs-built_in">concat</span>(a)');
+    });
+
+    it('should highlight every keyword of the language', () => {
+      const source = read('../../../wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/WvletToken.scala');
+      const keywords = [...source.matchAll(/^  case \w+\s+extends WvletToken\(Keyword, "(\w+)"\)/gm)].map(m => m[1]);
+      keywords.length.should.be.greaterThan(90);
+      // In the middle of a line, as `test` starts a rule of its own
+      keywords.filter(k => !/hljs-(keyword|literal|built_in)/.test(highlight(`, ${k}`))).should.eql([]);
+    });
+
+    it('should detect Wvlet language', () => {
+      hljs.highlightAuto(read('../detect/wvlet/default.txt'), ['wvlet']).language.should.equal('wvlet');
+    });
   });
-
-  it('should detect Wvlet language', () => {
-    const code = fs.readFileSync(path.join(__dirname, '../detect/wvlet/default.txt'), 'utf8');
-    
-    // Test that the language can be auto-detected (if detection patterns are set)
-    const result = hljs.highlightAuto(code, ['wvlet']);
-    result.language.should.equal('wvlet');
-  });
-});
+}
