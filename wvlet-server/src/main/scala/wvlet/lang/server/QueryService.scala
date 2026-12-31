@@ -387,7 +387,9 @@ class QueryService(
     *   it may, and PERMISSION_DENIED if no queue rule allows the queue it asks for
     */
   def enqueue(request: QueryRequest, principal: Principal = Principal.admin): QueryResponse =
-    admit(request, principal, ResultStore.Rows)._1
+    // The rows stay on the heap until the query is evicted
+    val limited = request.copy(maxRows = request.maxRows.map(_.min(QueryService.MaxRows)))
+    admit(limited, principal, ResultStore.Rows)._1
 
   /**
     * Admit a query of the native protocol: its last query's rows go to a [[NativeResult]], read
@@ -1518,6 +1520,9 @@ class QueryService(
 end QueryService
 
 object QueryService:
+  /** The most rows that a query keeps for clients that page through it with `fetchNext` */
+  val MaxRows: Int = 100000
+
   /** The rows of the last statement that returned rows */
   private[server] def lastTableRows(r: QueryResult): Option[TableRows] =
     r match
