@@ -86,6 +86,13 @@ class ServerConnectionTest extends UniTest:
     }
   }
 
+  test("should tell what the server doesn't have from other errors") {
+    def http(s: HttpStatus) = HttpException.fromResponse(Response(s))
+    ServerConnection.isNotFound(http(HttpStatus.NotFound_404)) shouldBe true
+    ServerConnection.isNotFound(http(HttpStatus.Forbidden_403)) shouldBe false
+    ServerConnection.isNotFound(IllegalStateException("not found")) shouldBe false
+  }
+
   test("should renew a token before its end, but not over and over") {
     val minute = 60_000L
     renewalWaitMillis(60 * minute, 0) shouldBe 59 * minute

@@ -21,11 +21,30 @@ import scala.scalajs.js.URIUtils
 
 /**
   * A securable object of the access policy: a catalog, schema, or table (nested by `parts`), or a
-  * connection, org, or project (one part)
+  * connection, org, or project (one part). Two spellings of a name are one object, as the policy
+  * ignores their case, except for projects
   */
 case class AccessObject(kind: String, parts: List[String]):
   /** The name as the policy writes it, e.g. `wvlet.main.orders` */
   def name: String = parts.mkString(".")
+
+  private def policyParts: List[String] =
+    if kind == "project" then
+      parts
+    else
+      parts.map(_.toLowerCase)
+
+  /** The name as the policy stores it */
+  def policyName: String = policyParts.mkString(".")
+
+  override def equals(other: Any): Boolean =
+    other match
+      case o: AccessObject =>
+        kind == o.kind && policyParts == o.policyParts
+      case _ =>
+        false
+
+  override def hashCode: Int = (kind, policyParts).hashCode
 
   def leaf: String = parts.lastOption.getOrElse("")
 
@@ -63,7 +82,7 @@ object AccessObject:
   def fromKey(key: String): Option[AccessObject] =
     key.split("/", 2).toList match
       case kind :: name :: Nil if name.nonEmpty =>
-        Some(of(kind, URIUtils.decodeURIComponent(name)))
+        Page.decode(name).map(of(kind, _))
       case _ =>
         None
 
@@ -194,7 +213,7 @@ object ReachMap:
           overview.projects.map(p => AccessObject("project", List(p.name)))
         case _ =>
           Nil
-    (fromGrants ++ extra).distinct.sortBy(_.name.toLowerCase).toList
+    (extra ++ fromGrants).distinct.sortBy(_.name.toLowerCase).toList
 
   /** The users, groups, and orgs the policy names, for "View as" */
   def grantees(overview: AccessOverview): List[GranteeRef] =
@@ -246,7 +265,7 @@ object ReachMap:
     */
   def canGrant(who: WhoAmI, overview: AccessOverview, obj: AccessObject): Boolean =
     who.serverAdmin ||
-      (who.orgAdmin && obj.kind == "org" && who.org.contains(obj.name)) || {
+      (who.orgAdmin && obj.kind == "org" && who.org.exists(_.equalsIgnoreCase(obj.name))) || {
         val mine =
           Set(GranteeRef("user", who.user)) ++ who.groups.map(GranteeRef("group", _)) ++
             who.org.map(GranteeRef("org", _))

@@ -147,13 +147,7 @@ class PulseView(live: LiveData, actions: UiActions) extends RxElement:
           .map(_.minBy(_.createdAt.toEpochMilli).createdAt)
           .toSeq
       val histories = live.histories.values.toSeq
-      val onTime    = histories.count { h =>
-        h.latest
-          .exists(r =>
-            r.state == "success" &&
-              h.baseline.forall(b => !b.isFarOver(Workload.runMillis(r, nowMs).toDouble))
-          )
-      }
+      val onTime    = histories.count(Workload.isOnTime(_, nowMs))
       val runStarts = Workload.perMinute(
         live.runs.get.map(r => java.time.Instant.ofEpochMilli(r.startedAtMillis)),
         now,

@@ -35,12 +35,15 @@ import java.time.Instant
   *   whether the drawer shows the job of this id
   * @param keepFocus
   *   runs a change that draws the jobs anew without losing the keyboard focus
+  * @param serverNow
+  *   the time by the server's clock, once it is known
   */
 class QueueTimeline(
     conn: ServerConnection,
     isOpen: String => Rx[Boolean],
     open: JobInfo => Unit,
-    keepFocus: (=> Unit) => Unit
+    keepFocus: (=> Unit) => Unit,
+    serverNow: () => Option[Long]
 ):
   import QueueTimeline.*
 
@@ -112,6 +115,7 @@ class QueueTimeline(
 
   private def loadPages(seq: Long, request: JobListRequest, pages: Int): Unit =
     loading := loading.get.copy(busy = true, failure = None, rest = Some(request))
+    val askedAt = serverNow()
     conn
       .rpc
       .JobApi
@@ -120,12 +124,12 @@ class QueueTimeline(
         add(l.jobs)
         if seq == loadSeq then
           if request.pageToken.isEmpty && isLive.get then
-            readUntil = l
-              .jobs
-              .headOption
-              .map(_.createdAt)
-              .orElse(request.createdAfter)
-              .map(_.toEpochMilli)
+            // The older pages are read below
+            readUntil = JobTimeline.readUntil(
+              askedAt,
+              l.jobs,
+              request.createdAfter.map(_.toEpochMilli)
+            )
           // A page may hold none of the caller's jobs
           val back = l.jobs.lastOption.map(_.createdAt.toEpochMilli).orElse(loading.get.back)
           val rest = l.nextPageToken.map(t => request.copy(pageToken = Some(t)))
@@ -195,7 +199,7 @@ class QueueTimeline(
       }
       .recover { case e: Throwable =>
         asked -= id
-        if conn.errorMessage(e).equalsIgnoreCase("not found") then
+        if ServerConnection.isNotFound(e) then
           jobs -= id
           changed = true
       }
@@ -203,7 +207,8 @@ class QueueTimeline(
 
   /** Jobs that were sent and ended between two polls never show as unfinished */
   private def loadNew(): Unit = readUntil.foreach { t =>
-    val seq = loadSeq
+    val seq     = loadSeq
+    val askedAt = serverNow()
     conn
       .rpc
       .JobApi
@@ -221,7 +226,7 @@ class QueueTimeline(
             // Too much happened since, such as while the computer slept
             load()
           else
-            readUntil = l.jobs.headOption.map(_.createdAt.toEpochMilli.max(t)).orElse(readUntil)
+            readUntil = JobTimeline.readUntil(askedAt, l.jobs, Some(t))
       }
       .recover { case _: Throwable =>
         // The next one reads from the same time, and the poll of the board shows a lost connection

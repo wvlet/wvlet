@@ -99,6 +99,19 @@ object Workload:
   /** Whether a run still waits in a queue or runs, so that its state will change */
   def isLive(r: FlowRunSummary): Boolean = r.state == "running" || r.state == "queued"
 
+  /** Whether the latest run ended well, runs, or waits, and took no longer than usual so far */
+  def isOnTime(h: FlowHistory, nowMillis: Long): Boolean = h
+    .latest
+    .exists { r =>
+      r.state match
+        case "queued" =>
+          true
+        case "running" | "success" =>
+          h.baseline.forall(b => !b.isFarOver(runMillis(r, nowMillis).toDouble))
+        case _ =>
+          false
+    }
+
   /** Run time of a flow run in ms, up to `nowMillis` while it runs */
   def runMillis(r: FlowRunSummary, nowMillis: Long): Long =
     r.finishedAtMillis.getOrElse(nowMillis) - r.startedAtMillis

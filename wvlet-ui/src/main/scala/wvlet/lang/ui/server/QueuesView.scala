@@ -65,7 +65,8 @@ class QueuesView(conn: ServerConnection, live: LiveData) extends Polling:
     conn,
     id => selection.map(_.contains(QueueSelection.Job(id))),
     openJob,
-    Widgets.keepFocus
+    Widgets.keepFocus,
+    () => live.serverNow
   )
 
   private var ticks        = 0L
@@ -194,13 +195,12 @@ class QueuesView(conn: ServerConnection, live: LiveData) extends Polling:
           }
           .recover { case e: Throwable =>
             if isShown(id) then
-              val m = conn.errorMessage(e)
               jobError :=
                 Some(
-                  if m.equalsIgnoreCase("not found") then
+                  if ServerConnection.isNotFound(e) then
                     "No job with this id. The server may no longer keep it, or you may not see it."
                   else
-                    m
+                    conn.errorMessage(e)
                 )
           }
           .run()
@@ -261,7 +261,8 @@ class QueuesView(conn: ServerConnection, live: LiveData) extends Polling:
       call
         .map { r =>
           busy := false
-          if selection.get == from then
+          // The user may have opened another page, which must stay
+          if isMounted && selection.get == from then
             done(r)
           refresh()
           loadFinished()

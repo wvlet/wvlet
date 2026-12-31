@@ -335,13 +335,22 @@ object ServerConnection:
         0L
     (lifeMillis - lead - ageMillis).max(atLeast).min(MaxWaitMillis)
 
-  private def isRejected(e: Throwable): Boolean =
+  private def isRejected(e: Throwable): Boolean = isStatus(
+    e,
+    ServiceStatus.UNAUTHENTICATED_U13,
+    401
+  )
+
+  /** Whether the server has nothing by the id of a call, or doesn't show it to the caller */
+  def isNotFound(e: Throwable): Boolean = isStatus(e, ServiceStatus.NOT_FOUND_U5, 404)
+
+  private def isStatus(e: Throwable, status: ServiceStatus, httpStatus: Int): Boolean =
     e match
       case s: ServiceException =>
-        s.status == ServiceStatus.UNAUTHENTICATED_U13
+        s.status == status
       // The browser client reports an RPC error as an HTTP error carrying the JSON body
       case h: HttpException =>
-        h.response.exists(_.statusCode == 401)
+        h.response.exists(_.statusCode == httpStatus)
       case _ =>
         false
 
