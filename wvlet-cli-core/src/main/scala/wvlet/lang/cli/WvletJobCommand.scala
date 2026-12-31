@@ -31,6 +31,7 @@ import wvlet.lang.api.v1.job.TaskSpec
 import wvlet.lang.api.v1.job.TaskSubmitRequest
 import wvlet.lang.runner.compat.Sleep
 import wvlet.lang.runner.connector.WvletServerClient
+import wvlet.lang.skill.SkillEnv
 import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.command
 import wvlet.uni.cli.launcher.option
@@ -275,7 +276,7 @@ object WvletJobCommand:
 
   // The output of a command isn't trusted, so a terminal gets its colors and nothing else to act on
   private def logFilter: AnsiFilter = AnsiFilter(keepsStyles =
-    usesColors(TerminalIO.default.isTTY, sys.env.get)
+    usesColors(TerminalIO.default.isTTY, SkillEnv.get)
   )
 
   private def endStyle(filter: AnsiFilter): Unit =

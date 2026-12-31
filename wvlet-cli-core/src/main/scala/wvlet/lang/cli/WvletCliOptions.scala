@@ -11,6 +11,7 @@ import wvlet.lang.compiler.ProjectVariables
 import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.WvletProject
 import wvlet.lang.runner.ModelBuildPlan
+import wvlet.lang.skill.SkillEnv
 import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.option
 import wvlet.uni.io.FileSystem
@@ -550,7 +551,7 @@ case class WvletProjectServerOption(
   private def configured: (String, Option[String]) =
     server match
       case Some(url) =>
-        (url.stripSuffix("/"), sys.env.get(WvletProjectServerOption.TokenEnv).filter(_.nonEmpty))
+        (url.stripSuffix("/"), SkillEnv.get(WvletProjectServerOption.TokenEnv))
       case None =>
         val engine =
           Profile.getProfile(profile, default = Profile.defaultGenericProfile).defaultEngine

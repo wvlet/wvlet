@@ -121,7 +121,7 @@ class WvletStatementClient(
         token.map(t => r.setHeader("Authorization", s"Bearer ${t}")).getOrElse(r)
       }
       .withReadTimeoutMillis(math.max(waitMillis, fetchWaitMillis) + 60000L)
-      .withMaxResponseBytes(Int.MaxValue)
+      .withMaxResponseBytes(Prefetch.maxResponseBytes)
       .noRetry
       .newSyncClient
 

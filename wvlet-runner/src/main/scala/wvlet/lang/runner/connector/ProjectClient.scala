@@ -21,6 +21,7 @@ import wvlet.lang.api.v1.project.ProjectApi.*
 import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.WvletProject
 import wvlet.lang.engine.expr.Encoding
+import wvlet.lang.skill.SkillEnv
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IO
 import wvlet.uni.io.IOPath
@@ -165,11 +166,9 @@ object ProjectClient:
     * The commit to record: the CI's commit variable, else `git rev-parse HEAD` in the root, else
     * none
     */
-  def detectGitCommit(root: String): Option[String] = sys
-    .env
+  def detectGitCommit(root: String): Option[String] = SkillEnv
     .get("GITHUB_SHA")
-    .orElse(sys.env.get("CI_COMMIT_SHA"))
-    .filter(_.nonEmpty)
+    .orElse(SkillEnv.get("CI_COMMIT_SHA"))
     .orElse(
       Try(IO.run(Seq("git", "-C", root, "rev-parse", "HEAD"), ProcessConfig()))
         .toOption
@@ -179,8 +178,7 @@ object ProjectClient:
     )
 
   /** The deployer to report: the CI's actor, else the local user */
-  def detectDeployer: Option[String] = Seq("GITHUB_ACTOR", "GITLAB_USER_LOGIN", "USER", "USERNAME")
-    .flatMap(sys.env.get)
-    .find(_.nonEmpty)
+  def detectDeployer: Option[String] =
+    Seq("GITHUB_ACTOR", "GITLAB_USER_LOGIN", "USER", "USERNAME").flatMap(SkillEnv.get).headOption
 
 end ProjectClient

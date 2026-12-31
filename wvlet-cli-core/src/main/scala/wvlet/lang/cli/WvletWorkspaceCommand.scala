@@ -14,6 +14,7 @@
 package wvlet.lang.cli
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
@@ -29,6 +30,7 @@ import wvlet.lang.runner.compat.Sleep
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.runner.engine.EngineTableRows
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.skill.SkillEnv
 import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.command
 import wvlet.uni.cli.launcher.option
@@ -551,14 +553,13 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
         throw StatusCode.INVALID_ARGUMENT.newException("wvlet workspace sync needs --remote <url>")
       )
     )
-    val home  = sys.props.getOrElse("user.home", ".")
-    val token = sys.env.get("GITHUB_TOKEN").filter(_.nonEmpty)
+    val token = SkillEnv.get("GITHUB_TOKEN")
     val git   = GitSyncTransport.remote(
       url,
       GitSyncTransport.viaOf(via, GitProcessCompat.isAvailable, url, apiUrl),
       apiUrl,
       token,
-      IOPath.parse(s"${home}/.cache/wvlet/git")
+      IOPath.parse(s"${WorkEnv.homeDirectory}/.cache/wvlet/git")
     )
     val options = GitSync
       .Options()
