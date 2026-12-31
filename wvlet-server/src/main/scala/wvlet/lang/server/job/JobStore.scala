@@ -627,9 +627,14 @@ class JobStore private (
 
   /**
     * The jobs matching `request` that `visible` accepts, newest first. The page token names the
-    * last job of the page, so pages stay stable while jobs arrive
+    * last job of the page, so pages stay stable while jobs arrive. A page reads at most `maxScan`
+    * jobs of the history
     */
-  def list(request: JobListRequest, visible: JobInfo => Boolean): JobList =
+  def list(
+      request: JobListRequest,
+      visible: JobInfo => Boolean,
+      maxScan: Int = MaxListScan
+  ): JobList =
     val limit = request.limit.max(1).min(JobListRequest.MaxLimit)
     val start = request
       .pageToken
@@ -653,7 +658,7 @@ class JobStore private (
         page.lastOption.filter(_ => found.size > limit).map(l => tokenOf(l._1))
       )
     else
-      listHistory(request, visible, start, until, limit)
+      listHistory(request, visible, start, until, limit, maxScan)
 
   end list
 
@@ -662,7 +667,8 @@ class JobStore private (
       visible: JobInfo => Boolean,
       start: Bytes,
       until: Option[Bytes],
-      limit: Int
+      limit: Int,
+      maxScan: Int
   ): JobList = reading { tx =>
     val out      = IndexedSeq.newBuilder[JobInfo]
     var n        = 0
@@ -670,12 +676,13 @@ class JobStore private (
     var from     = start
     var lastKey  = Option.empty[Bytes]
     var finished = false
-    // A page reads at most MaxListScan jobs, so a filter that matches few jobs doesn't read the
+    // A page reads at most maxScan jobs, so a filter that matches few jobs doesn't read the
     // whole history per call: the page then ends early with a token to continue from
-    while !finished && n < limit && scanned < MaxListScan do
-      val page = tx.scan(from, until, ListScanBatch)
+    while !finished && n < limit && scanned < maxScan do
+      val batch = ListScanBatch.min(maxScan - scanned)
+      val page  = tx.scan(from, until, batch)
       page.foreach { (k, _) =>
-        if n < limit && scanned < MaxListScan then
+        if n < limit then
           scanned += 1
           lastKey = Some(k)
           readJob(tx, jobIdOfIndex(k))
@@ -685,7 +692,7 @@ class JobStore private (
               n += 1
             }
       }
-      if page.size < ListScanBatch then
+      if page.size < batch then
         finished = true
       else
         from = successor(page.last._1)

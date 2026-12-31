@@ -166,6 +166,23 @@ class JobStoreTest extends UniTest:
     }
   }
 
+  test("should give a page token for the jobs that a page didn't scan") {
+    withStore() { s =>
+      s.write((0 until 300).map(i => JobWrite.Create(job(s"q${i}", t0.plusSeconds(i)))))
+      def pages(maxScan: Int): Seq[Seq[String]] =
+        def from(token: Option[String]): LazyList[Seq[String]] =
+          val page = s.list(JobListRequest(pageToken = token), _.jobId == "q0", maxScan)
+          page.jobs.map(_.jobId) #::
+            page.nextPageToken.map(t => from(Some(t))).getOrElse(LazyList.empty)
+        from(None).take(100).toList
+      // The limit falls into the first batch, into the last one, on the last job, and behind it
+      pages(10).flatten shouldBe Seq("q0")
+      pages(290) shouldBe Seq(Nil, Seq("q0"))
+      pages(300).flatten shouldBe Seq("q0")
+      pages(301) shouldBe Seq(Seq("q0"))
+    }
+  }
+
   test("should list unfinished jobs in the order and pages of the whole list") {
     withStore() { s =>
       s.write((0 until 6).map(i => JobWrite.Create(job(s"q${i}", t0.plusSeconds(i)))))
