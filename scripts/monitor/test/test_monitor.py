@@ -1,7 +1,9 @@
 """Run with: python3 -m unittest discover scripts/monitor/test
 UPDATE=1 rewrites samples.wv, which MonitorScriptsTest runs on a real store."""
+import http.server
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -9,6 +11,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import collect
@@ -17,6 +20,65 @@ import sampler
 
 TICKS = os.sysconf("SC_CLK_TCK")
 BOOT = 1_000_000  # seconds
+
+
+class ServerTest(unittest.TestCase):
+    """What the answers of a server mean"""
+
+    def setUp(self):
+        self.answers, self.requests = answers, requests = [], []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                requests.append((self.path, self.headers["Authorization"]))
+                status, body = answers.pop(0)
+                self.send_response(status)
+                self.send_header("X-Wvlet-Query-Id", "q")
+                self.send_header("X-Wvlet-Slug", "s")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body.encode())
+
+            def log_message(self, *_):
+                pass
+
+        http_server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(http_server.server_close)
+        self.addCleanup(http_server.shutdown)
+        threading.Thread(target=http_server.serve_forever, args=(0.01,), daemon=True).start()
+        self.server = collect.Server(f"http://127.0.0.1:{http_server.server_port}", "secret")
+
+    def test_which_failures_are_sent_again(self):
+        for status, body, kind in ((429, "", OSError), (409, "COMMIT_CONFLICT", OSError), (500, "", collect.ServerFailure),
+                                   (400, "", ValueError)):
+            self.answers.append((status, body))
+            with self.assertRaises((OSError, ValueError)) as raised:
+                self.server.run("select 1")
+            self.assertIs(type(raised.exception), kind, status)
+
+    def test_waits_for_a_statement_that_still_runs(self):
+        self.answers += [(202, ""), (202, ""), (200, "")]
+        self.server.run("select 1")
+        wait = "/v1/statement/q/s/batch/0?wait=30000"
+        self.assertEqual(self.requests, [(p, "Bearer secret") for p in ("/v1/statement", wait, wait)])
+
+
+class DeleteOldTest(unittest.TestCase):
+    def test_deletes_old_rows_by_columns_of_the_schema(self):
+        statements, day = [], 86_400_000
+        with mock.patch.object(collect, "now", lambda: 100 * day):
+            collect.delete_old(mock.Mock(run=statements.append), 90)
+        schema = (Path(collect.__file__).parent / "schema.sql").read_text()
+        columns = {t: re.findall(r"(\w+) bigint", c) for t, c in re.findall(r"create table (\w+) \((.*?)\n\);", schema, re.S)}
+        cleaned = set()
+        for statement in statements:
+            table, column, limit = re.fullmatch(r"from monitor\.(\w+) where (\w+) < (\d+) delete", statement).groups()
+            self.assertIn(column, columns[table])
+            self.assertEqual(int(limit), 10 * day)
+            cleaned.add(table)
+        # It has one row for each machine and repository
+        self.assertEqual(set(columns) - cleaned, {"sources"})
 
 
 class FakeProc:

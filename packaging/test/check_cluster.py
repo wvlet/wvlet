@@ -36,7 +36,10 @@ def request(path, body=None):
 
 def metric(name):
     text = request("/metrics").read().decode()
-    return sum(float(v) for v in re.findall(rf"^{name}(?:{{.*}})? (\S+)$", text, re.M))
+    values = re.findall(rf"^{name}(?:{{.*}})? (\S+)$", text, re.M)
+    if not values:
+        raise OSError(f"/metrics has no {name}")
+    return sum(map(float, values))
 
 
 def statement(query, session):

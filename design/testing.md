@@ -353,4 +353,4 @@ GitHub's CodeQL scans `main` and PRs into it (the default setup, in the reposito
 - The evidence (the report, each run's log, the patch, the diagnosis) is in the run's artifacts for 90 days, also when no PR is opened.
 - The tests of "L-Store on S3" can't be reproduced by it, as they need an S3 server.
 - To see what it says about a run: `python3 scripts/flaky/detect.py --run <id>`. A run of a PR is only shown, never tried. To reproduce by hand: `python3 scripts/flaky/reproduce.py target/flaky/candidate-<key>.json`.
-- Gate: `python3 -m unittest discover scripts/flaky/test`, which "Develop check" runs when `scripts/` changes.
+- Gate: `python3 -m unittest discover scripts/flaky/test`, which "Develop check" runs when `scripts/` or `flaky-tests.yml` changes.
