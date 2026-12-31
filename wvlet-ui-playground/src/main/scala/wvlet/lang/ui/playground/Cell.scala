@@ -47,11 +47,12 @@ class Cell(
     x
   }
 
-  /** The text of an unchanged example that a language switch converted */
-  var convertedExample: Option[String] = None
+  /** What the last switch from Wvlet to SQL did to this cell. None in Wvlet */
+  var switched: Option[SwitchedText] = None
 
   /** Whether the reader changed the text the cell started with */
-  def isChanged: Boolean = text.get != initial && !convertedExample.contains(text.get)
+  def isChanged: Boolean =
+    text.get != initial && !switched.exists(s => s.wvlet == initial && s.sql == text.get)
 
   /** An example of a function page that the reader didn't change */
   def isExampleAsIs: Boolean = example.isDefined && !isChanged
