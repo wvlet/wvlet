@@ -16,6 +16,8 @@ package wvlet.lang.http.server.static
 import wvlet.uni.http.HttpStatus
 import wvlet.uni.test.UniTest
 
+import java.nio.file.Files
+
 /**
   * Smoke test for the static-content helper. Exercises the StaticContent helper directly via
   * classpath lookup, without an HTTP server.
@@ -50,6 +52,19 @@ class StaticContentTest extends UniTest:
     resp.status shouldBe HttpStatus.Ok_200
     resp.header("Content-Type") shouldBe Some("text/javascript")
     resp.content.contentType.map(_.toString) shouldBe Some("text/javascript")
+  }
+
+  test("serve files of a folder, but none that a link in it reaches outside") {
+    val dir     = Files.createTempDirectory("static-content")
+    val folder  = Files.createDirectory(dir.resolve("site"))
+    val outside = Files.writeString(dir.resolve("outside.txt"), "outside")
+    Files.writeString(folder.resolve("in.txt"), "inside")
+    Files.createSymbolicLink(folder.resolve("inner.txt"), folder.resolve("in.txt"))
+    Files.createSymbolicLink(folder.resolve("link.txt"), outside)
+    val site = StaticContent.fromDirectory(folder.toString)
+    site("in.txt").contentAsString shouldBe Some("inside")
+    site("inner.txt").contentAsString shouldBe Some("inside")
+    site("link.txt").status shouldBe HttpStatus.NotFound_404
   }
 
   test("404 on missing file") {

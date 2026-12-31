@@ -141,15 +141,27 @@ class ServerLogin(credentialsDir: => String):
           val rt = tokens
             .flatMap(_.refreshToken)
             .getOrElse(throw OAuthException(OAuthException.LoginRequired, "No refresh token"))
-          val fresh = LoginCompat.await(store.client.refresh(rt))
-          store.save(fresh.copy(refreshToken = fresh.refreshToken.orElse(Some(rt))))
-          fresh.idToken.getOrElse(throw OAuthException(OAuthException.LoginRequired, "No ID token"))
+          try
+            val fresh = LoginCompat.await(store.client.refresh(rt))
+            store.save(fresh.copy(refreshToken = fresh.refreshToken.orElse(Some(rt))))
+            fresh
+              .idToken
+              .getOrElse(throw OAuthException(OAuthException.LoginRequired, "No ID token"))
+          catch
+            // Another process may have used the refresh token just before, and saved new tokens
+            case e: OAuthException if e.error == "invalid_grant" =>
+              storeOf(saved, baseUri)
+                .tokens
+                .flatMap(_.idToken)
+                .filterNot(expiresSoon(_, store.client.clock()))
+                .getOrElse(throw e)
     catch
       case e: OAuthException
           if e.error == OAuthException.LoginRequired || e.error == "invalid_grant" =>
         throw StatusCode
           .UNAUTHENTICATED
           .newException(s"The sign-in to ${baseUri} expired; run wvlet login again")
+    end try
   }
 
   // Whether the JWT's `exp` is within a minute of `nowMillis` (or the token can't be read)

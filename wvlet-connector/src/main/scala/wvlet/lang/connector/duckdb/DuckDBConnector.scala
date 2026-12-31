@@ -86,7 +86,8 @@ class DuckDBConnector(
       try
         timed("Opened DuckDB connection")(newConnection)
       catch
-        case NonFatal(e) =>
+        // The driver fails to load its native library with a LinkageError
+        case e @ (NonFatal(_) | _: LinkageError) =>
           openFailure = Some(e)
           throw e
     try

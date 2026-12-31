@@ -17,11 +17,13 @@ import wvlet.lang.jdbc.WvletConnection
 import wvlet.lang.test.WvletDITest
 import wvlet.uni.http.HttpServer
 
+import java.net.ServerSocket
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.SQLException
 import java.sql.SQLFeatureNotSupportedException
 import java.util.Properties
+import scala.util.Using
 
 /** The JDBC driver's remote mode, `jdbc:wvlet://host`, against a live server */
 class RemoteJdbcTest extends WvletDITest:
@@ -80,6 +82,21 @@ class RemoteJdbcTest extends WvletDITest:
         m += 1
       m shouldBe 3
     }
+  }
+
+  test("should tell whether the server still answers") {
+    withConnection { c =>
+      c.isValid(5) shouldBe true
+      c.isValid(0) shouldBe true
+      intercept[SQLException](c.isValid(-1))
+      c.close()
+      c.isValid(5) shouldBe false
+    }
+    // Nothing listens on this port
+    val port   = Using.resource(ServerSocket(0))(_.getLocalPort)
+    val closed = DriverManager.getConnection(s"jdbc:wvlet://localhost:${port}?token=${token}")
+    try closed.isValid(5) shouldBe false
+    finally closed.close()
   }
 
   test("should keep one server session per connection, and run SQL") {

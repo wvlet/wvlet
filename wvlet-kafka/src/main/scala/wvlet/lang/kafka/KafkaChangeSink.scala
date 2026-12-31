@@ -91,7 +91,8 @@ object KafkaChangeSink:
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
-          s"A Kafka sink is kafka://<host:port>[,<host:port>...]/<topic>[?<property>=<value>]: ${uri}"
+          s"A Kafka sink is kafka://<host:port>[,<host:port>...]/<topic>[?<property>=<value>]: ${uri
+              .takeWhile(_ != '?')}"
         )
     def decode(s: String) = URLDecoder.decode(s, "UTF-8")
     val props             =

@@ -16,37 +16,65 @@ import scala.util.control.NonFatal
   */
 case class LocalFileCompleter(workEnv: WorkEnv) extends Completer:
 
+  // The position and the character of the quote that is open at the cursor. Quotes in comments and
+  // in backquoted names open nothing
+  private def openQuote(input: String, cursor: Int): Option[(Int, Char)] =
+    val end                       = cursor.min(input.length)
+    var open: Option[(Int, Char)] = None
+    var i                         = 0
+    def next: Char                =
+      if i + 1 < end then
+        input(i + 1)
+      else
+        '\u0000'
+    while i < end do
+      val c = input(i)
+      open match
+        case Some((_, '"')) if c == '\\' =>
+          i += 1
+        case Some((_, '\'')) if c == '\'' && next == '\'' =>
+          i += 1
+        case Some((_, q)) =>
+          if c == q then
+            open = None
+        case None =>
+          if c == '-' && next == '-' then
+            val newLine = input.indexOf('\n', i)
+            i =
+              if newLine < 0 then
+                end
+              else
+                newLine
+          else if c == '\'' || c == '"' || c == '`' then
+            open = Some((i, c))
+      i += 1
+    open.filter(_._2 != '`')
+
+  end openQuote
+
+  private def unescapeQuotes(s: String, quoteChar: Char): String =
+    if quoteChar == '\'' then
+      s.replace("''", "'")
+    else
+      s.replace("\\\"", "\"")
+
   override def complete(input: String, cursor: Int): Completion =
     val noCompletion = Completion(cursor, Seq.empty)
 
-    // Find the most recent quote (either single or double) before cursor
-    // (a closing quote at or after the cursor is not a start)
-    val singleQuoteStart = input.lastIndexOf('\'', cursor - 1)
-    val doubleQuoteStart = input.lastIndexOf('"', cursor - 1)
-
-    // Determine which type of quote we're in (if any)
-    val (quoteStart, quoteChar) =
-      if singleQuoteStart > doubleQuoteStart then
-        (singleQuoteStart, '\'')
-      else if doubleQuoteStart >= 0 then
-        (doubleQuoteStart, '"')
-      else
-        (-1, ' ')
-
-    // Check if cursor is inside the quoted string
+    val (quoteStart, quoteChar) = openQuote(input, cursor).getOrElse((-1, ' '))
+    // An existing closing quote is kept
     val closingQuote =
       if quoteStart >= 0 then
-        input.indexOf(quoteChar, quoteStart + 1)
+        input.indexOf(quoteChar, cursor)
       else
         -1
-    val insideQuotes = quoteStart >= 0 && (closingQuote == -1 || cursor <= closingQuote)
 
-    if !insideQuotes then
+    if quoteStart < 0 then
       noCompletion
     else
       // Extract the in-quote prefix up to the cursor
       val afterQuote   = quoteStart + 1
-      val prefixInWord = input.substring(afterQuote, cursor)
+      val prefixInWord = unescapeQuotes(input.substring(afterQuote, cursor), quoteChar)
 
       // Resolve the typed directory (relative to the work folder) and the leaf prefix
       val (dir, leafPrefix) =

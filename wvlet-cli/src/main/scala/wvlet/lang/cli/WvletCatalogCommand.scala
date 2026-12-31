@@ -89,7 +89,7 @@ class WvletCatalogCommand(opts: WvletCliGlobalOption)
       body
     catch
       case e: WvletLangException =>
-        error(e.getMessage)
+        WvletCliCommands.printError(e)
         if !WvletMain.isInSbt then
           System.exit(1)
         throw e
@@ -131,10 +131,19 @@ class WvletCatalogCommand(opts: WvletCliGlobalOption)
           catalogOpts.path
         else
           s"${catalogOpts.workFolder}/${catalogOpts.path}"
+      // Also a schema of an earlier import, whose file is in the same folder
+      def hasFunctionsSchema: Boolean = (
+        schemaNames ++ (
+          if catalogOpts.schema.isDefined then
+            connector.listSchemaNames(catalogName)
+          else
+            Nil
+        )
+      ).exists(_.equalsIgnoreCase("functions"))
       val functionsPath =
         if catalogOpts.noFunctions then
           None
-        else if schemaNames.exists(_.equalsIgnoreCase("functions")) then
+        else if hasFunctionsSchema then
           // The functions file would collide with the schema file of a schema literally
           // named functions; the table schemas win
           warn(

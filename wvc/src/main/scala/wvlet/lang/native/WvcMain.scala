@@ -6,7 +6,7 @@ import wvlet.lang.cli.WvletCliMain
 
 /**
   * Native `wvc` CLI binary. The end-user surface (`wvc compile foo.wv`, `wvc version`, ...) is the
-  * unified `WvletCliMain` shared with the JVM and Node.js builds.
+  * unified `WvletCliMain` shared with the Node.js build.
   */
 object WvcMain:
   def main(args: Array[String]): Unit = WvletCliMain.main(args)

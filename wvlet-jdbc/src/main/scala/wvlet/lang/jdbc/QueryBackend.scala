@@ -35,6 +35,9 @@ private[jdbc] trait QueryBackend extends AutoCloseable:
   def query(q: BoundQuery, cancelled: () => Boolean): WvletEmbedResult =
     openQuery(q, 0, false, cancelled).toResult
 
+  /** Whether the engine can be reached, waiting for `timeoutSeconds`, or for the default with 0 */
+  def isAlive(timeoutSeconds: Int): Boolean = true
+
   /** Stop the running call */
   def cancel(): Unit
 
@@ -114,6 +117,8 @@ private[jdbc] class RemoteBackend(client: WvletStatementClient) extends QueryBac
     val r = running
     if r != null then
       r.cancel()
+
+  override def isAlive(timeoutSeconds: Int): Boolean = client.isServerAlive(timeoutSeconds * 1000L)
 
   override def close(): Unit =
     open.forEach(_.close())

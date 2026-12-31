@@ -152,6 +152,8 @@ class HttpSlackApiClient(token: String, baseUrl: String = "https://slack.com/api
         .getOrElse("")
       more = nextCursor.nonEmpty && nextCursor != cursor
       cursor = nextCursor
+    if more && collected < maxItems then
+      warn(s"Slack API ${method} has more than ${pages} pages: the rest is left out")
     results.result()
 
   end paginate

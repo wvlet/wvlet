@@ -53,7 +53,13 @@ class WvletStatement(protected val connection: WvletConnection) extends Statemen
     closeResult()
     val rows = connection.run(q, this, queryTimeout, maxRows)
     if rows.columns.nonEmpty then
-      currentResult = new WvletResultSet(rows, this, maxRows)
+      currentResult =
+        new WvletResultSet(rows, this, maxRows):
+          override def close(): Unit =
+            super.close()
+            // Not when the statement itself replaces its result
+            if closeWhenDone && (currentResult eq this) then
+              WvletStatement.this.close()
       updateCount = -1
       true
     else
@@ -64,9 +70,10 @@ class WvletStatement(protected val connection: WvletConnection) extends Statemen
   end run
 
   private def closeResult(): Unit =
-    if currentResult != null then
-      currentResult.close()
-      currentResult = null
+    val r = currentResult
+    currentResult = null
+    if r != null then
+      r.close()
 
   override def executeQuery(sql: String): ResultSet =
     run(sql)

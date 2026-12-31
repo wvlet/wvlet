@@ -45,6 +45,7 @@ import wvlet.uni.weaver.Weaver
 import scala.collection.immutable.ListMap
 import scala.collection.mutable
 import scala.util.Try
+import scala.util.Using
 import scala.util.control.NonFatal
 
 /**
@@ -84,6 +85,31 @@ class WvletStatementClient(
 
   /** The server session of this client's queries */
   val sessionId: String = ULID.newULIDString
+
+  /**
+    * Whether the server answers its health check within `timeoutMillis`, or within 10 seconds when
+    * it is 0. It doesn't check the token
+    */
+  def isServerAlive(timeoutMillis: Long): Boolean =
+    val limit =
+      if timeoutMillis > 0 then
+        timeoutMillis
+      else
+        10_000L
+    try
+      Using.resource(
+        Http
+          .client
+          .withBaseUri(baseUri)
+          .withConnectTimeoutMillis(limit)
+          .withReadTimeoutMillis(limit)
+          .noRetry
+          .newSyncClient
+      )(_.send(Request.get("/health")).status.isSuccessful)
+    catch
+      case NonFatal(e) =>
+        debug(s"No answer from ${baseUri}: ${e.getMessage}")
+        false
 
   private val http =
     Http

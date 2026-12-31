@@ -62,6 +62,15 @@ class KafkaChangeSinkTest extends UniTest:
       intercept[WvletLangException](KafkaChangeSink.parse(u)).statusCode shouldBe
         StatusCode.INVALID_ARGUMENT
     }
+    // The properties may hold a password
+    Seq[(String, String => Any)](
+      ("kafka://a:9092?ssl.key.password=secret", KafkaChangeSink.parse(_)),
+      ("a:9092/t?ssl.key.password=secret", WvletChangeSink.open(_, "t"))
+    ).foreach { (uri, open) =>
+      val message = intercept[WvletLangException](open(uri)).getMessage
+      message shouldContain "a:9092"
+      message shouldNotContain "secret"
+    }
     val props = KafkaChangeSink.properties("a:9092", Map("acks" -> "0"))
     // At least once needs every replica's acknowledgement, whatever the URI says
     props.getProperty("acks") shouldBe "all"
