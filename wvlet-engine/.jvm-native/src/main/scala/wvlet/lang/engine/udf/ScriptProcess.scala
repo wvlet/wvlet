@@ -48,16 +48,16 @@ private[udf] final class ScriptProcess private (
   import ScriptProcess.*
 
   // Lines of stdout, then one End
-  private val lines  = LinkedBlockingQueue[Out]()
-  private val stderr = StderrTail()
-  private val stdin  = proc.getOutputStream
-
-  daemon(s"wvlet-udf-${name}-out")(readLines(java.io.BufferedInputStream(proc.getInputStream)))
-  daemon(s"wvlet-udf-${name}-err")(stderr.drain(proc.getErrorStream))
-
+  private val lines = LinkedBlockingQueue[Out]()
   // Bytes of the lines not taken yet, each with its cost in the queue
   private val waiting = AtomicLong()
+  private val stderr  = StderrTail()
+  private val stdin   = proc.getOutputStream
 
+  daemon(s"wvlet-udf-${name}-out")(readLines(proc.getInputStream))
+  daemon(s"wvlet-udf-${name}-err")(stderr.drain(proc.getErrorStream))
+
+  // Not a BufferedInputStream, which Scala Native fills to the end of `chunk` before it returns
   private def readLines(in: InputStream): Unit =
     val max   = policy.maxOutputBytes
     val chunk = new Array[Byte](8192)
