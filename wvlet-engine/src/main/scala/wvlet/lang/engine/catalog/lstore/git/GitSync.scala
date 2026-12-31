@@ -35,6 +35,7 @@ import wvlet.lang.lstore.LogBranches
 import wvlet.uni.log.LogSupport
 
 import java.nio.charset.StandardCharsets
+import scala.annotation.tailrec
 import scala.collection.mutable
 
 /**
@@ -123,9 +124,7 @@ class GitSync(
     var result = Result()
     if chain.nonEmpty || hasImportBranch then
       if !hasImportBranch then
-        // Unrelated histories start from the empty workspace, so the merge sees both sides added
-        val fork = Option.when(unrelated)(wsId.seq)
-        main.catalog.createBranch(importBranch, fork)
+        main.catalog.createBranch(importBranch)
       val imp = openImportBranch()
       // A round that stopped after its imports merges them first
       if chain.nonEmpty || unmergedImports(imp) then
@@ -135,14 +134,9 @@ class GitSync(
           case Right(vs) =>
             result = result.copy(merged = vs)
       if chain.nonEmpty then
-        if stop.isEmpty then
-          // A workspace that is younger than the import branch starts there empty, too
-          if imp.workspaceIdAt(workspace, imp.catalog.head).isEmpty then
-            mergeMain(imp, Some(wsId.seq))
-        else
-          // The import branch takes main's state first, so a merge that changes nothing on main
-          // since the export maps to the imported commit
-          mergeMain(imp, None)
+        // The import branch takes main's state first, so a merge that changes nothing on main since
+        // the export maps to the imported commit
+        mergeMain(imp)
         val (imported, skipped) = importCommits(imp, stop.map(_.sha), tip.get, chain.reverse.toSeq)
         result = result.copy(imported = imported, skipped = skipped)
         mergeImports(imp) match
@@ -190,9 +184,8 @@ class GitSync(
 
   // ---- Import ----
 
-  // Merges version `at` of main (its head without one) into the import branch
-  private def mergeMain(imp: LogWarehouse, at: Option[Long]): Unit =
-    imp.mergeBranch(LogBranches.Main, None, None, at) match
+  private def mergeMain(imp: LogWarehouse): Unit =
+    imp.mergeBranch(LogBranches.Main, None, None) match
       case c: StagedMerges.Outcome.Conflicts =>
         imp.abortMerge(Some(c.id))
         throw StatusCode
@@ -312,8 +305,9 @@ class GitSync(
     )
     val imported = Seq.newBuilder[GitSha]
     val skipped  = Seq.newBuilder[String]
-    // The version at which the import branch has the files of the parent of the next commit
-    var base   = Option.empty[Long]
+    // The version at which the import branch has the files of the parent of the next commit, but for
+    // the changes given
+    var base   = Option.empty[(Long, Seq[GitFileChange])]
     var parent = after
     commits
       .indices
@@ -328,10 +322,14 @@ class GitSync(
             case None =>
               // Another importer landed it
               done = true
-            case Some(b) =>
-              val (puts, deletes, skips) = changesOf(imp, c, blobs)
-              val author                 = c.author.getOrElse(c.committer)
-              val row                    = Seq[Any](
+            case Some((b, resets)) =>
+              val (puts, deletes, skips) = changesOf(
+                imp,
+                c.copy(changes = resets ++ c.changes),
+                blobs
+              )
+              val author = c.author.getOrElse(c.committer)
+              val row    = Seq[Any](
                 e.sha.hex,
                 Import,
                 remote.url,
@@ -357,7 +355,7 @@ class GitSync(
                     row,
                     b,
                     pathsSince = Some(b)
-                  )
+                  ) -> Nil
                 )
                 imported += e.sha
                 skipped ++= skips.map(s => s"${e.sha.abbreviated(10)} ${s}")
@@ -380,27 +378,59 @@ class GitSync(
     * Gives the paths that `commits` touch the content they have in `parent`, the commit below them,
     * on the import branch. It has main's changes, also those that git doesn't have yet, and an
     * imported commit holds whole files, so it would undo them. Main then merges that state keeping
-    * its own files, which makes it the base for the merge of the imports. Returns the version with
-    * that state, or None when another importer landed the first of `commits`
+    * its own files, which makes it the base for the merge of the imports. Without a parent the
+    * state is empty, so the merge sees that both sides added files. Returns the version with that
+    * state, or None when another importer landed the first of `commits`.
+    *
+    * A file that imports left which a force-push dropped is no change of main's, so the state keeps
+    * it. The first of `commits` has to take it back, whether it touches the file or not: the
+    * changes for that come with the version
     */
   private def takeGitState(
       imp: LogWarehouse,
       parent: Option[GitSha],
       commits: Seq[GitStreamCommand.Commit]
-  ): Option[Long] =
-    val touches    = touchedBy(commits.flatMap(_.changes))
-    lazy val inGit = parent.fold(Map.empty)(p => remote.files(p).filter((f, _) => touches(f)))
-    var state      = Option.empty[Long]
+  ): Option[(Long, Seq[GitFileChange])] =
+    // A root commit holds the whole tree
+    val touches: String => Boolean =
+      if parent.isEmpty then
+        _ => true
+      else
+        touchedBy(commits.flatMap(_.changes))
+    lazy val inGit = parent.fold(Map.empty)(remote.files)
+    var state      = Option.empty[(Long, Seq[GitFileChange])]
     var landed     = false
     var n          = 0
     while state.isEmpty && !landed do
       val view = imp.catalog.latest
       if importedAt(imp, view.seq).exists(commits.head.originalOid.contains) then
         landed = true
-      else if parent.isEmpty then
-        state = Some(view.seq)
       else
-        val id = imp.workspaceIdAt(workspace, view.seq).get
+        val id   = imp.workspaceIdAt(workspace, view.seq).get
+        val left =
+          droppedImports(imp, id, parent)
+            .collect {
+              case (p, e)
+                  if e.map(LogWorkspaces.keyOf) == view.entry(id, p).map(LogWorkspaces.keyOf) =>
+                p
+            }
+            .toSet
+        // A path can't be taken back while another file has the name of its folder, or is under it
+        @tailrec
+        def withoutClashes(ps: Set[String]): Set[String] =
+          val others = view.entries(id).map(_._1) ++ inGit.keysIterator
+          val near   = touchedBy(others.filterNot(ps).map(GitFileChange.Delete(_)).toSeq)
+          val rest   = ps.filterNot(near)
+          if rest.size == ps.size then
+            ps
+          else
+            withoutClashes(rest)
+        // Main has these as the dropped imports left them
+        val dropped =
+          if left.isEmpty then
+            left
+          else
+            withoutClashes(left)
         def isSame(p: String, mode: GitMode, sha: GitSha): Boolean = view
           .entry(id, p)
           .exists { e =>
@@ -409,26 +439,35 @@ class GitSync(
                 GitObjects.blobSha(imp.readEntry(e)) == sha
             )
           }
-        val puts = inGit
-          .toSeq
-          .sortBy(_._1)
-          .collect {
-            case (p, (mode @ (GitMode.File | GitMode.Executable), sha)) if !isSame(p, mode, sha) =>
-              GitFileChange.Modify(mode, GitDataRef.Object(sha), p)
-          }
-        val deletes =
-          view
-            .entries(id)
-            .map(_._1)
-            .filter(p => touches(p) && !inGit.contains(p))
-            .map(GitFileChange.Delete(_))
+        // What gives the paths that `wanted` takes their content in `parent`
+        def changesTo(wanted: String => Boolean): Seq[GitFileChange] =
+          val deletes =
+            view
+              .entries(id)
+              .map(_._1)
+              .filter(p => wanted(p) && !inGit.contains(p))
+              .map(GitFileChange.Delete(_))
+              .toSeq
+          val puts = inGit
             .toSeq
-        val tree = commits
-          .head
-          .copy(from = parent.map(GitCommitRef.Object(_)), changes = deletes ++ puts)
+            .sortBy(_._1)
+            .collect {
+              case (p, (mode @ (GitMode.File | GitMode.Executable), sha))
+                  if wanted(p) && !isSame(p, mode, sha) =>
+                GitFileChange.Modify(mode, GitDataRef.Object(sha), p)
+            }
+          deletes ++ puts
+        lazy val resets =
+          if dropped.isEmpty then
+            Nil
+          else
+            changesTo(dropped)
+        // On some commit in any case, as one without a parent would replace the whole tree
+        val on   = parent.orElse(commits.head.originalOid).map(GitCommitRef.Object(_))
+        val tree = commits.head.copy(from = on, changes = changesTo(p => touches(p) && !dropped(p)))
         val (changed, gone, _) = changesOf(imp, tree, Map.empty)
         if changed.isEmpty && gone.isEmpty then
-          state = Some(view.seq)
+          state = Some(view.seq -> resets)
         else
           try
             state = Some(
@@ -437,13 +476,13 @@ class GitSync(
                 syncKey,
                 changed,
                 gone,
-                s"${GitState}${parent.get.abbreviated(10)} of ${remote.url}",
+                s"${GitState}${parent.fold("nothing")(_.abbreviated(10))} of ${remote.url}",
                 "wvlet",
                 schema,
                 Nil,
                 view.seq,
                 pathsSince = Some(view.seq)
-              )
+              ) -> resets
             )
           catch
             case x: WvletLangException if x.statusCode == StatusCode.COMMIT_CONFLICT && n < 3 =>
@@ -451,7 +490,7 @@ class GitSync(
       end if
     end while
     // Also a state that another round of this workspace made
-    if state.isDefined && parent.isDefined then
+    if state.isDefined then
       mergeImports(imp)
         .left
         .foreach(c =>
@@ -464,6 +503,44 @@ class GitSync(
     state
 
   end takeGitState
+
+  /**
+    * The files, by path, that imports wrote after commit `parent`, as the last one left them: when
+    * `parent` is the commit below new ones, a force-push took these imports out of the git branch
+    */
+  private def droppedImports(
+      imp: LogWarehouse,
+      id: LogId,
+      parent: Option[GitSha]
+  ): Map[String, Option[WorkspaceEntry]] =
+    val imports = importsOf(imp)
+    val since   =
+      parent.fold(0L) { p =>
+        imports
+          .find(_._2 == p)
+          .map(_._1)
+          .orElse(
+            rowsOf(main, main.catalog.head)
+              .find(r => r.direction == Export && r.remote == remote.url && r.sha == p.hex)
+              .flatMap(_.version)
+              // An export holds the imports that main had merged by then
+              .map(v => mergedBefore(main.catalog, v + 1, imp.catalog.branchId))
+          )
+          .getOrElse(Long.MaxValue)
+      }
+    val dropped = imports.map(_._1).filter(_ > since)
+    if dropped.isEmpty then
+      Map.empty
+    else
+      val c    = imp.catalog
+      val from = dropped.head - 1
+      LogWorkspaces
+        .txChanges(c.at(from), id, LogChangesets.read(c, from, dropped.last))
+        .filter(_.changeset.exists(cs => dropped.contains(cs.seq)))
+        .map(p => p.path -> p.neu)
+        .toMap
+
+  end droppedImports
 
   private def changesOf(
       imp: LogWarehouse,
