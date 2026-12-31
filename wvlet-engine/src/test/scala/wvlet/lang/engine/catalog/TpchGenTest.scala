@@ -118,18 +118,17 @@ class TpchGenTest extends UniTest:
 
   test("should scan split parts to the same rows as the whole scan, in part order") {
     // At SF 0.01, orders and line items span 2 blocks of 10,000 orders
-    Seq("supplier", "orders", "lineitem", "partsupp").foreach { name =>
-      val s     = sources(name)
-      val whole = s.scan(ScanSpec()).flatMap(b => Iterator.range(0, b.size).map(b.row(_).toSeq))
-      val parts =
-        s.scanSplits(ScanSpec()) match
-          case Some(sp) =>
-            sp.parts
-              .iterator
-              .flatMap(_())
-              .flatMap(b => Iterator.range(0, b.size).map(b.row(_).toSeq))
-          case None =>
-            s.scan(ScanSpec()).flatMap(b => Iterator.range(0, b.size).map(b.row(_).toSeq))
+    // Parts and their suppliers come in blocks of 10,000 parts, so two blocks need SF 0.1
+    val partsupp = TpchGen.sources(0.1).find(_.name == "partsupp").get
+    Seq(sources("orders"), sources("lineitem"), partsupp).foreach { s =>
+      val name   = s.name
+      val whole  = s.scan(ScanSpec()).flatMap(b => Iterator.range(0, b.size).map(b.row(_).toSeq))
+      val splits = s.scanSplits(ScanSpec()).get.parts
+      (name, splits.size) shouldBe (name, 2)
+      val parts = splits
+        .iterator
+        .flatMap(_())
+        .flatMap(b => Iterator.range(0, b.size).map(b.row(_).toSeq))
       (name, parts.toSeq == whole.toSeq) shouldBe (name, true)
     }
     sources("orders").scanSplits(ScanSpec()).map(_.parts.size) shouldBe Some(2)

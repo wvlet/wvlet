@@ -35,6 +35,8 @@ import wvlet.uni.cloud.iceberg.IcebergCommitUncertain
 import wvlet.uni.cloud.iceberg.IcebergSnapshotConflict
 import wvlet.uni.cloud.parquet.ParquetException
 import wvlet.uni.cloud.parquet.ParquetFilter
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -47,6 +49,10 @@ import scala.jdk.CollectionConverters.*
   * between the query and the commit: the other writer's rows stay, or the command fails
   */
 class IcebergConcurrentCommandsTest extends UniTest:
+  private val base = Files.createDirectories(
+    Path.of(s"target/iceberg-race-test/${System.nanoTime()}")
+  )
+
   private given Context = Context.testGlobalContext(".").getContextOf(CompilationUnit.empty)
 
   private val schema = Schema(IndexedSeq(Field("k", PType.Int64), Field("v", PType.Int64)))
@@ -61,7 +67,7 @@ class IcebergConcurrentCommandsTest extends UniTest:
     )
   )
 
-  private def newRoot(): String = Files.createTempDirectory("wvlet-iceberg-race").toString
+  private def newRoot(): String = Files.createTempDirectory(base, "t").toString
 
   private def contentOf(root: String): Seq[Seq[Any]] = IcebergWarehouse(root)
     .table("t")
@@ -947,5 +953,7 @@ class IcebergConcurrentCommandsTest extends UniTest:
     contentOf(root) shouldBe Seq(Seq(1L), Seq(2L))
     w.table("t").schema.names shouldBe Seq("k")
   }
+
+  override protected def afterAll: Unit = FileSystem.deleteRecursively(IOPath.parse(base.toString))
 
 end IcebergConcurrentCommandsTest

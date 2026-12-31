@@ -133,4 +133,32 @@ class CsvTypesTest extends UniTest:
     CsvLayoutCache.contains(file) shouldBe false
   }
 
+  test("should keep the layouts of the last text files, each for one version of its file") {
+    def check[A](cache: TextLayoutCache[A], first: String, second: String): Unit =
+      val written = System.currentTimeMillis() - 60000
+      var reads   = 0
+      def layout(path: String, text: String, lastModified: Long): A =
+        val bytes = text.getBytes("UTF-8")
+        cache.getOrElseUpdate(path, FileVersion(bytes.length, lastModified)) {
+          reads += 1
+          TextInput.ofBytes(bytes)
+        }
+      def path(i: Int) = s"/layout-cache-test/${i}"
+      val a            = layout(path(0), first, written)
+      layout(path(0), first, written) shouldBe a
+      reads shouldBe 1
+      // Rewritten with as many bytes
+      layout(path(0), second, written + 1) shouldNotBe a
+      reads shouldBe 2
+      // Written just now, so another write may get the same time
+      layout(path(1), first, System.currentTimeMillis())
+      cache.contains(path(1)) shouldBe false
+      (2 to 65).foreach(i => layout(path(i), first, written))
+      cache.contains(path(0)) shouldBe false
+      cache.contains(path(2)) shouldBe true
+
+    check(CsvLayoutCache, "a,b\n1,2\n", "a,b\n1,x\n")
+    check(JsonLayoutCache, "{\"a\":1}\n", "{\"b\":1}\n")
+  }
+
 end CsvTypesTest
