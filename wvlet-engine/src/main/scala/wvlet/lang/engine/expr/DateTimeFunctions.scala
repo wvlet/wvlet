@@ -216,27 +216,27 @@ object DateTimeFunctions:
       .INVALID_ARGUMENT
       .newException(s"strftime: unknown format code ${code}")
 
-    // The codes that %- writes without leading zeros
-    def number(c: Char, pad: (Int, Int) => String): Option[String] =
+    // The value of a code that %- writes without leading zeros, or -1 for another code
+    def number(c: Char): Int =
       c match
         case 'y' =>
-          Some(pad(math.abs(y % 100), 2))
+          math.abs(y % 100)
         case 'm' =>
-          Some(pad(m, 2))
+          m
         case 'd' =>
-          Some(pad(d, 2))
+          d
         case 'j' =>
-          Some(pad(yearDay + 1, 3))
+          yearDay + 1
         case 'H' =>
-          Some(pad(hour, 2))
+          hour
         case 'I' =>
-          Some(pad((hour + 11) % 12 + 1, 2))
+          (hour + 11) % 12 + 1
         case 'M' =>
-          Some(pad(minute, 2))
+          minute
         case 'S' =>
-          Some(pad(second, 2))
+          second
         case _ =>
-          None
+          -1
 
     def text(c: Char): String =
       c match
@@ -302,11 +302,22 @@ object DateTimeFunctions:
         throw unknown("%")
       else if format.charAt(i + 1) == '-' then
         val code = format.slice(i, i + 3)
-        sb.append(number(code.last, (x, _) => x.toString).getOrElse(throw unknown(code)))
+        val n    = number(code.last)
+        if n < 0 then
+          throw unknown(code)
+        sb.append(n)
         i += 3
       else
         val code = format.charAt(i + 1)
-        sb.append(number(code, ValueOps.pad).getOrElse(text(code)))
+        val n    = number(code)
+        if n < 0 then
+          sb.append(text(code))
+        else
+          if code == 'j' && n < 100 then
+            sb.append('0')
+          if n < 10 then
+            sb.append('0')
+          sb.append(n)
         i += 2
     sb.toString
 
