@@ -34,6 +34,16 @@ class ReplicatedCommitLogTest extends UniTest:
     @volatile
     var node: Option[LogNode] = Some(LogNode(id, dir))
 
+    /** Whether the node fails every delivery */
+    @volatile
+    var refusesDeliveries: Boolean = false
+
+    /** The disk is gone, and the node comes back with an empty one */
+    def wipe(): Unit =
+      kill()
+      FileSystem.deleteRecursively(dir)
+      restart()
+
     /** Called with the last version of each delivery before the node takes it */
     @volatile
     var beforeDelivery: Long => Unit = _ => ()
@@ -50,14 +60,30 @@ class ReplicatedCommitLogTest extends UniTest:
 
     private def up: LogNode = node.getOrElse(throw java.io.IOException(s"Node ${id} is down"))
 
-    override def seal(e: Long) = up.seal(e)
+    /** Called before each read of the node's log for a recovery */
+    @volatile
+    var beforeRead: () => Unit = () => ()
 
-    override def deliver(e: Long, start: Long, rs: IndexedSeq[TxnRecord]) =
-      beforeDelivery(start + rs.size)
-      try up.deliver(e, start, rs)
-      finally offered = start + rs.size
+    override def info() = up.info()
 
-    override def truncateBefore(v: Long) = up.truncateBefore(v)
+    override def seal(to: LogEpoch) = up.seal(to)
+
+    override def read(to: LogEpoch, version: Long, maxBytes: Long) =
+      beforeRead()
+      up.read(to, version, maxBytes)
+
+    override def deliver(to: LogEpoch, part: LogPart) =
+      beforeDelivery(part.end)
+      try
+        if refusesDeliveries then
+          throw java.io.IOException(s"Node ${id} refuses")
+        up.deliver(to, part)
+      finally
+        offered = part.end
+
+    override def truncateBefore(to: LogEpoch, v: Long) = up.truncateBefore(to, v)
+
+  end Switchable
 
   private class Cluster:
     val root    = OltpTestDirs.newDir("replicated")
@@ -65,12 +91,8 @@ class ReplicatedCommitLogTest extends UniTest:
     val objects = MemoryObjectStore()
     val archive = LogArchive(objects, ObjectUri("test", "oltp"))
 
-    def openLog(writer: String): ReplicatedCommitLog = ReplicatedCommitLog.open(
-      nodes,
-      archive,
-      writer,
-      timeoutMillis = 5000
-    )
+    def openLog(writer: String, timeoutMillis: Long = 5000): ReplicatedCommitLog =
+      ReplicatedCommitLog.open(nodes, archive, writer, timeoutMillis, checkMillis = 50)
 
     def openStore(writer: String): OltpStore = OltpStore(
       OltpConfig(),
@@ -127,7 +149,7 @@ class ReplicatedCommitLogTest extends UniTest:
 
   test("should commit with one node down and catch it up when it returns") {
     val c   = Cluster()
-    val log = c.openLog("a")
+    val log = c.openLog("a", timeoutMillis = 1500)
     val s   = OltpStore(OltpConfig(), log, LsmStore.inMemory())
     c.nodes(2).kill()
     (1 to 10).foreach(i => put(s, s"k${i}", "v"))
@@ -295,13 +317,25 @@ class ReplicatedCommitLogTest extends UniTest:
   test("should give racing writers different epochs") {
     val archive = LogArchive(MemoryObjectStore(), ObjectUri("test", "race"))
     val pool    = Executors.newFixedThreadPool(8)
-    val epochs  = (0 until 16)
-      .map(i => pool.submit((() => archive.claimNext(s"w${i}")): Callable[Long]))
+    val claims  = (0 until 16)
+      .map(i =>
+        pool.submit(
+          (() => archive.claimNext(s"w${i}")(IndexedSeq(s"disk-${i}"))): Callable[
+            (Long, EpochClaim)
+          ]
+        )
+      )
       .map(_.get())
     pool.shutdown()
-    epochs.sorted shouldBe (1L to 16L)
-    archive.claim(18, "gap") shouldBe false
-    archive.claim(16, "again") shouldBe false
+    claims.map(_._1).sorted shouldBe (1L to 16L)
+    // They are all of the log that the first one created
+    claims.map((_, c) => (c.group, c.members)).distinct.size shouldBe 1
+    val (last, claim) = claims.maxBy(_._1)
+    archive.claim(last + 2, claim) shouldBe false
+    archive.claim(last, claim.copy(token = "another")) shouldBe false
+    // A writer whose answer was lost asks again
+    archive.claim(last, claim) shouldBe true
+    archive.claimOf(last) shouldBe claim
   }
 
   test("should not truncate a node that holds another epoch's records below the cut") {
@@ -309,8 +343,9 @@ class ReplicatedCommitLogTest extends UniTest:
     def records(tag: String, vs: Range): IndexedSeq[TxnRecord] = vs.map(v =>
       TxnRecord(v.toLong, IndexedSeq(Write(Bytes(s"${tag}${v}"), Some(Bytes(tag)))))
     )
-    val a = c.openLog("a")
+    val a = c.openLog("a", timeoutMillis = 1500)
     // Only node 2 takes epoch 1's records, which are never acknowledged
+    waitUntil(c.nodes.forall(_.node.get.epoch == 1L))
     c.nodes(0).kill()
     c.nodes(1).kill()
     statusOf(a.append(records("a", 1 to 5))) shouldBe StatusCode.INTERNAL_ERROR
@@ -326,12 +361,219 @@ class ReplicatedCommitLogTest extends UniTest:
     val deadline = System.currentTimeMillis() + 5000
     while c.nodes(2).offered < 5L && System.currentTimeMillis() < deadline do
       Thread.sleep(10)
+    c.nodes(2).refusesDeliveries = true
     c.nodes(2).restart()
     b.truncateBefore(4)
     b.close()
+    // Nor does it do so when it is told to
+    c.nodes(2).truncateBefore(LogEpoch(b.writer.group, 2), 4)
     // Epoch 2's archive holds b1 to b3; node 2 keeps its own versions 1 to 5
     c.nodes(2).node.get.readFrom(1).map(_.writes.head.key.utf8) shouldBe (1 to 5).map(i => s"a${i}")
     c.nodes(0).node.get.readFrom(1).map(_.version) shouldBe (4L to 5L)
+    c.close()
+  }
+
+  private def waitUntil(cond: => Boolean): Unit =
+    val deadline = System.currentTimeMillis() + 10000
+    while !cond && System.currentTimeMillis() < deadline do
+      Thread.sleep(5)
+    cond shouldBe true
+
+  private def records(vs: Range, bytes: Int = 1): IndexedSeq[TxnRecord] = vs.map(v =>
+    TxnRecord(v.toLong, IndexedSeq(Write(Bytes(s"k${v}"), Some(Bytes.wrap(Array.fill(bytes)(1))))))
+  )
+
+  test("should keep every acknowledged commit when a node loses its disk before a failover") {
+    // Whichever node lost it, and whether the writer noticed or not
+    for
+      lost      <- 0 until 3
+      isNoticed <- Seq(false, true)
+    do
+      val c   = Cluster()
+      val log = c.openLog("a")
+      val a   = OltpStore(OltpConfig(), log, LsmStore.inMemory())
+      // The two nodes that acknowledge, one of which loses its disk
+      val away = (lost + 1) % 3
+      waitUntil(c.nodes.forall(_.node.get.epoch == 1L))
+      c.nodes(away).refusesDeliveries = true
+      (1 to 20).foreach(i => put(a, s"k${i}", s"v${i}"))
+      if isNoticed then
+        c.nodes(lost).wipe()
+        c.nodes(away).refusesDeliveries = false
+        put(a, "k21", "v21") shouldBe 21L
+        waitUntil(log.writer.members(lost) == c.nodes(lost).node.get.disk)
+        a.close()
+        // The new disk is needed now
+        c.nodes((lost + 2) % 3).kill()
+        val b = c.openStore("b")
+        (1 to 21).foreach(i => value(b, s"k${i}") shouldBe Some(s"v${i}"))
+        put(b, "k22", "v22") shouldBe 22L
+        b.close()
+      else
+        // The writer is gone, and only the last node has the commits
+        val third = (lost + 2) % 3
+        a.close()
+        c.nodes(lost).wipe()
+        c.nodes(away).refusesDeliveries = false
+        c.nodes(third).kill()
+        statusOf(c.openLog("b", timeoutMillis = 300)) shouldBe StatusCode.INTERNAL_ERROR
+        c.nodes(third).restart()
+        val b = c.openStore("b")
+        (1 to 20).foreach(i => value(b, s"k${i}") shouldBe Some(s"v${i}"))
+        b.close()
+      c.close()
+  }
+
+  test("should survive the loss of every disk, one after another") {
+    val c = Cluster()
+    val l = c.openLog("a")
+    val a = OltpStore(OltpConfig(), l, LsmStore.inMemory())
+    c.nodes
+      .indices
+      .foreach { i =>
+        put(a, s"k${i}", s"v${i}")
+        l.truncateBefore(i)
+        c.nodes(i).wipe()
+        // An idle writer notices, too
+        waitUntil(l.writer.members(i) == c.nodes(i).node.get.disk)
+      }
+    a.close()
+    c.archive.latestEpoch shouldBe 4L
+    val b = c.openStore("b")
+    (0 until 3).foreach(i => value(b, s"k${i}") shouldBe Some(s"v${i}"))
+    b.close()
+    c.close()
+  }
+
+  test("should not make a disk a member once a later writer took the next epoch") {
+    val c = Cluster()
+    val a = c.openLog("a")
+    a.append(records(1 to 3))
+    val claim = c.archive.claimOf(1)
+    c.archive.claim(2, claim.copy(token = "later")) shouldBe true
+    c.nodes(2).wipe()
+    a.append(records(4 to 4))
+    waitUntil(a.writer.tookBy(2) == 4L)
+    Thread.sleep(100)
+    a.writer.members shouldBe claim.members
+    c.archive.latestEpoch shouldBe 2L
+    a.close()
+    c.close()
+  }
+
+  test("should make the same claim again when its answer was lost") {
+    val c    = Cluster()
+    val a    = c.openLog("a\t b")
+    val lost = java.util.concurrent.atomic.AtomicInteger()
+    a.append(records(1 to 3))
+    c.objects.afterWrite =
+      (_, _) =>
+        lost.incrementAndGet()
+        throw java.io.IOException("The answer was lost")
+    c.nodes(2).wipe()
+    a.append(records(4 to 4))
+    waitUntil(lost.get > 0)
+    // Commits go on meanwhile
+    a.append(records(5 to 5))
+    c.objects.afterWrite = (_, _) => ()
+    waitUntil(a.writer.members(2) == c.nodes(2).node.get.disk)
+    c.archive.latestEpoch shouldBe 2L
+    a.close()
+    c.close()
+  }
+
+  test("should recover from another majority when the best log can't be read") {
+    val c = Cluster()
+    val a = c.openLog("a")
+    c.nodes(2).refusesDeliveries = true
+    a.append(records(1 to 5))
+    a.close()
+    c.nodes(2).refusesDeliveries = false
+    // Dies between its seal and the read
+    c.nodes(0).beforeRead = () => c.nodes(0).kill()
+    val b = c.openLog("b")
+    b.lastVersion shouldBe 5L
+    b.close()
+    c.close()
+  }
+
+  test("should send and read a long log in parts, over HTTP too") {
+    val root    = OltpTestDirs.newDir("parts")
+    val nodes   = (0 until 3).map(i => LogNode(i, root / s"node-${i}"))
+    val servers = nodes.map(n => LogNodeServer.start(n))
+    val largest = java.util.concurrent.atomic.AtomicLong()
+    val clients = servers
+      .zipWithIndex
+      .map { (s, i) =>
+        val remote = RemoteLogNode(i, s"http://127.0.0.1:${s.localPort}")
+        new LogNodeClient:
+          export remote.{info, seal, truncateBefore}
+          override def id: Int                              = i
+          private def seen(rs: IndexedSeq[TxnRecord]): Unit = largest.accumulateAndGet(
+            rs.map(TxnRecordCodec.encodedSize(_).toLong).sum,
+            _ max _
+          )
+          override def read(to: LogEpoch, version: Long, maxBytes: Long) =
+            val rs = remote.read(to, version, maxBytes)
+            seen(rs)
+            rs
+          override def deliver(to: LogEpoch, part: LogPart) =
+            seen(part.records)
+            remote.deliver(to, part)
+      }
+    val archive = LogArchive(MemoryObjectStore(), ObjectUri("test", "parts"))
+    val a       = ReplicatedCommitLog.open(clients, archive, "a")
+    // 60 MB, and a record that is larger than a part
+    (1 to 6).foreach(g => a.append(records((g * 10 - 9) to g * 10, bytes = 1 << 20)))
+    a.append(records(61 to 61, bytes = 20 << 20))
+    a.close()
+    largest.set(0)
+    val b = ReplicatedCommitLog.open(clients, archive, "b")
+    b.lastVersion shouldBe 61L
+    b.readFrom(1).map(_.version).toList shouldBe (1L to 61L).toList
+    b.close()
+    nodes.foreach(n => (n.epoch, n.length) shouldBe (2L, 61L))
+    (largest.get < (21L << 20)) shouldBe true
+    servers.foreach(_.stop())
+    nodes.foreach(_.close())
+  }
+
+  test("should refuse nodes of another log, and an archive that isn't theirs") {
+    val c = Cluster()
+    val a = c.openLog("a")
+    a.append(records(1 to 3))
+    a.close()
+    // An archive without the log's claims, as after a wrong setting
+    val empty = LogArchive(MemoryObjectStore(), ObjectUri("test", "oltp"))
+    statusOf(ReplicatedCommitLog.open(c.nodes, empty, "b", 300)) shouldBe
+      StatusCode.CORRUPTED_LOG_RECORD
+    empty.latestEpoch shouldBe 0L
+    // The archive of another log
+    val d = Cluster()
+    d.openLog("d").close()
+    statusOf(ReplicatedCommitLog.open(c.nodes, d.archive, "b", 300)) shouldBe
+      StatusCode.INTERNAL_ERROR
+    // One node twice
+    val e = Cluster()
+    statusOf(
+      ReplicatedCommitLog.open(IndexedSeq(e.nodes(0), e.nodes(0), e.nodes(1)), e.archive, "e", 300)
+    ) shouldBe StatusCode.INVALID_ARGUMENT
+    val b = c.openLog("b")
+    b.lastVersion shouldBe 3L
+    b.close()
+    Seq(c, d, e).foreach(_.close())
+  }
+
+  test("should create a log while a node is away, which becomes a member later") {
+    val c = Cluster()
+    c.nodes(1).kill()
+    val a = c.openLog("a")
+    a.append(records(1 to 3))
+    c.nodes(1).restart()
+    waitUntil(a.writer.members(1) == c.nodes(1).node.get.disk)
+    c.nodes(0).kill()
+    a.append(records(4 to 4))
+    a.close()
     c.close()
   }
 

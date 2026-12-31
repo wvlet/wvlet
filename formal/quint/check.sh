@@ -78,6 +78,13 @@ OltpFailover ReadsBeforeSync  invariant safe           violation small
 OltpFailover OldReadsPass     invariant safe           violation small
 OltpFailover AnswersBeforeSync invariant safe           violation small
 OltpFailover LongestLogWins   invariant safe           violation large
+OltpFailover LostDisk         temporal  commitsEnd     ok        small
+OltpFailover LostDisk         invariant safe           ok        small
+OltpFailover LostDisks        invariant safe           ok        large
+OltpFailover EmptyNodeAnswers invariant safe           violation small
+OltpFailover HolesPass        invariant safe           violation small
+OltpFailover AdmitsWithoutClaim invariant safe         violation small
+OltpFailover LostDisk         invariant neverNeedsNew  violation small
 OltpFailover TwoWriters       invariant neverAllCommit violation small
 OltpFailover TwoWriters       invariant neverTwoOpen   violation small
 OltpFailover TwoWriters       invariant neverRevives   violation small

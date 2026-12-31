@@ -201,6 +201,12 @@ class SegmentCommitLog(
       .filter(_.version >= version)
   }
 
+  override def readFrom(version: Long, until: Long): Iterator[TxnRecord] =
+    if synchronized(segments.headOption.forall(_.first > until)) then
+      Iterator.empty
+    else
+      super.readFrom(version, until)
+
   override def lastVersion: Long = synchronized(last)
 
   override def truncateBefore(version: Long): Unit = synchronized {

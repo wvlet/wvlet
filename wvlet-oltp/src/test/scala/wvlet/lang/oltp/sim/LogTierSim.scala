@@ -13,6 +13,7 @@
  */
 package wvlet.lang.oltp.sim
 
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.lang.oltp.*
 import wvlet.uni.cloud.storage.ObjectUri
@@ -41,6 +42,10 @@ import SimCheck.*
   *   the mean time between partitions, in microseconds
   * @param zombieRate
   *   the chance that a replaced writer keeps running, unaware that it was replaced
+  * @param wipeEvery
+  *   the mean time between losses of a node's disk, in microseconds
+  * @param partBytes
+  *   the size of the parts that logs are sent and read in
   */
 case class LogFaults(
     dropRate: Double,
@@ -50,7 +55,9 @@ case class LogFaults(
     nodeCrashEvery: Long,
     failoverEvery: Long,
     partitionEvery: Long,
-    zombieRate: Double
+    zombieRate: Double,
+    wipeEvery: Long,
+    partBytes: Long
 )
 
 object LogFaults:
@@ -62,7 +69,9 @@ object LogFaults:
     nodeCrashEvery = Seq(50000L, 200000L, 1000000L)(rng.nextInt(3)),
     failoverEvery = Seq(30000L, 150000L, 600000L)(rng.nextInt(3)),
     partitionEvery = Seq(40000L, 200000L, 1000000L)(rng.nextInt(3)),
-    zombieRate = Seq(0.0, 0.5, 1.0)(rng.nextInt(3))
+    zombieRate = Seq(0.0, 0.5, 1.0)(rng.nextInt(3)),
+    wipeEvery = Seq(60000L, 200000L, 1000000L)(rng.nextInt(3)),
+    partBytes = Seq(1L, 300L, EpochWriter.partBytes)(rng.nextInt(3))
   )
 
 /**
@@ -86,7 +95,22 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
   var faultsOn: Boolean = true
 
   /** The model state the code's steps must follow */
-  var model: EpochModel = EpochModel.init(nodeCount)
+  var model: EpochModel = EpochModel.init((0 until nodeCount).toVector)
+
+  // The k-th disk of node i is `i.k`, and node `i + nodeCount * k` of the model
+  private def diskName(node: Int, k: Int): String = s"${node}.${k}"
+  private def modelNode(disk: String): Int        =
+    disk.split('.') match
+      case Array(i, k) =>
+        i.toInt + nodeCount * k.toInt
+      case _ =>
+        violation(s"Unknown disk ${disk}")
+
+  private val group = "sim"
+
+  /** The disks lost and the new ones made members so far */
+  var wipes: Int      = 0
+  var admissions: Int = 0
 
   // Model entries for records: the model's logs are numbers
   private val entryIds                   = mutable.HashMap.empty[TxnRecord, Int]
@@ -102,31 +126,53 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
 
   private val stubs: IndexedSeq[LogNodeClient] = (0 until nodeCount).map { i =>
     new LogNodeClient:
-      override def id: Int                              = i
-      override def seal(epoch: Long): Option[SealReply] =
-        throw UnsupportedOperationException("simulated")
-      override def deliver(epoch: Long, start: Long, records: IndexedSeq[TxnRecord]): Delivery =
-        throw UnsupportedOperationException("simulated")
-      override def truncateBefore(version: Long): Unit =
-        throw UnsupportedOperationException("simulated")
+      private def simulated: Nothing   = throw UnsupportedOperationException("simulated")
+      override def id: Int             = i
+      override def info(): LogNodeInfo = simulated
+      override def seal(to: LogEpoch)  = simulated
+      override def read(to: LogEpoch, version: Long, maxBytes: Long) = simulated
+      override def deliver(to: LogEpoch, part: LogPart)              = simulated
+      override def truncateBefore(to: LogEpoch, version: Long)       = simulated
   }
 
   /** A log node and its disk; down after a crash until it restarts */
   class SimNode(val id: Int):
     val name: String          = s"n${id}"
-    val fs                    = SimFileSystem(rng, faults.crashRate, faults.keepUnsynced)
+    private def newDisk()     = SimFileSystem(rng, faults.crashRate, faults.keepUnsynced)
+    private var disks         = 0
+    var fs                    = newDisk()
     private val dir           = IOPath.parse(s"/node-${id}")
-    var node: Option[LogNode] = Some(LogNode(id, dir, segmentBytes = 256, fs = fs))
+    var node: Option[LogNode] = Some(open())
     fs.armed = faultsOn
 
     def isUp: Boolean = node.nonEmpty
 
-    private def open(): LogNode = LogNode(id, dir, segmentBytes = 256, fs = fs)
+    /** The node's disk as a node of the model */
+    def inModel: Int = id + nodeCount * disks
+
+    private def open(): LogNode = LogNode(
+      id,
+      dir,
+      segmentBytes = 256,
+      fs = fs,
+      newDisk = () => diskName(id, disks)
+    )
+
+    /** The disk is gone, and the node comes back with an empty one */
+    def wipe(): Unit = node.foreach { n =>
+      loop.note(s"${name} loses its disk")
+      wipes += 1
+      n.close()
+      fs = newDisk()
+      disks += 1
+      node = Some(open())
+      fs.armed = faultsOn
+    }
 
     /** The node's state equals the model's node */
     def checkState(n: LogNode, what: String): Unit = expect(
-      matches(n, model.nodes(id)),
-      s"Node ${id} ${what}: ${describe(n)} but the model has ${show(model.nodes(id))}"
+      matches(n, model.node(inModel)),
+      s"Node ${id} ${what}: ${describe(n)} but the model has ${show(model.node(inModel))}"
     )
 
     private def matches(n: LogNode, m: EpochModel.Node): Boolean =
@@ -167,7 +213,7 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
       fs.armed = false
       fs.crash()
       val n = open()
-      posts.find(p => matches(n, p.nodes(id))) match
+      posts.find(p => matches(n, p.node(inModel))) match
         case Some(p) =>
           model = p
         case None =>
@@ -196,16 +242,20 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
 
   val nodes: IndexedSeq[SimNode] = (0 until nodeCount).map(SimNode(_))
 
+  /** Whether a node can lose its disk: the log is lost, too, once a majority of the members are */
+  def canWipe: Boolean = nodes.forall(nd => nd.isUp && model.members.contains(nd.inModel))
+
   private def onSeal(i: Int, w: SimWriter): Unit =
     val nd   = nodes(i)
+    val d    = nd.inModel
     val e    = w.epoch
     val late = model.wlog.contains(e)
     val post =
       if late then
-        model.lateSeal(e, i)
+        model.lateSeal(e, d)
       else
-        model.sealNode(e, i)
-    nd.step(s"seal ${e}", post.toSeq)(_.seal(e))
+        model.sealNode(e, d)
+    nd.step(s"seal ${e}", post.toSeq)(_.seal(w.to))
       .foreach { reply =>
         expect(
           reply.isDefined == post.isDefined,
@@ -218,8 +268,7 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
           val m = model.replies.getOrElse(e, Vector.empty).lastOption
           if !late then
             expect(
-              m.exists(x => x.epoch == r.epoch && x.log.length == r.length) &&
-                r.records.map(entryOf) == m.get.log.drop(r.start.toInt),
+              m.exists(x => x.epoch == r.epoch && x.log.length == r.length),
               s"Node ${i}'s seal reply ${r} differs from the model's ${m}"
             )
           net.send(nd.name, w.name, s"sealed ${e} by ${i}")(w.onSealReply(r))
@@ -229,44 +278,63 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
 
   end onSeal
 
-  private def onDeliver(
-      i: Int,
-      w: SimWriter,
-      start: Long,
-      records: IndexedSeq[TxnRecord],
-      sentAt: Long
-  ): Unit =
+  private def onDeliver(i: Int, w: SimWriter, part: LogPart, sentAt: Long): Unit =
     val nd   = nodes(i)
+    val d    = nd.inModel
     val e    = w.epoch
-    val n    = start + records.size
-    val post = model.deliver(e, i, n)
+    val post = model.deliver(e, d, part.end)
     // A torn append may keep some whole records: the node then took a shorter prefix
-    val partial = (start + 1 until n).flatMap(model.deliver(e, i, _))
-    nd.step(s"deliver ${e} ${start}+${records.size}", post.toSeq ++ partial)(
-        _.deliver(e, start, records)
+    val partial = (part.start until part.end).flatMap(model.deliver(e, d, _))
+    nd.step(s"deliver ${e} ${part.start}+${part.records.size}", post.toSeq ++ partial)(
+        _.deliver(w.to, part)
       )
-      .foreach { d =>
-        d match
+      .foreach { reply =>
+        reply.delivery match
           case Delivery.Taken(len) =>
             expect(
-              post.nonEmpty && len == n,
+              post.nonEmpty && len == part.end,
               s"Node ${i} took ${len} of epoch ${e}; model: ${post}"
             )
             model = post.get
+          case Delivery.Staged(len) =>
+            // The node keeps its older log until it has the new one's base
+            expect(len < part.base, s"Node ${i} kept its log at ${len} of epoch ${e}: ${part.base}")
+          case Delivery.Missing =>
+            expect(!part.fromArchive, s"Node ${i} refused what follows the archive's end")
           case other =>
             expect(
               post.isEmpty,
-              s"Node ${i} answered ${other} to epoch ${e} at ${n}; the model takes it"
+              s"Node ${i} answered ${other} to epoch ${e} at ${part.end}; the model takes it"
             )
         nd.node.foreach(nd.checkState(_, s"after a delivery of epoch ${e}"))
-        net.send(nd.name, w.name, s"delivered ${e} to ${i}: ${d}")(w.onDelivery(i, d, sentAt))
+        net.send(nd.name, w.name, s"delivered ${e} to ${i}: ${reply}")(
+          w.onDelivery(i, reply, sentAt)
+        )
       }
 
   end onDeliver
 
-  private def onTruncate(i: Int, v: Long): Unit =
+  private def onNodeRead(i: Int, w: SimWriter, r: SealReply, version: Long): Unit =
     val nd = nodes(i)
-    nd.step(s"truncate ${v}", Nil)(_.truncateBefore(v))
+    nd.step(s"read ${version} for ${w.epoch}", Nil)(n =>
+        try
+          Some(n.read(w.to, version, faults.partBytes))
+        catch
+          case e: WvletLangException =>
+            loop.note(s"${nd.name} can't be read: ${e.getMessage}")
+            None
+      )
+      .flatten
+      .foreach(rs => net.send(nd.name, w.name, s"read ${rs.size} from ${i}")(w.onRead(r, rs)))
+
+  private def onCheck(i: Int, w: SimWriter): Unit =
+    val nd = nodes(i)
+    nd.step("info", Nil)(_.info())
+      .foreach(info => net.send(nd.name, w.name, s"disk ${info.disk}")(w.onDisk(i, info.disk)))
+
+  private def onTruncate(i: Int, w: SimWriter, v: Long): Unit =
+    val nd = nodes(i)
+    nd.step(s"truncate ${v}", Nil)(_.truncateBefore(w.to, v))
       .foreach(_ => nd.node.foreach(nd.checkState(_, s"after truncating ${v}")))
 
   // ---------------------------------------------------------------- writers
@@ -278,13 +346,21 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
       Stopped
 
   /** The writer of one epoch: [[ReplicatedCommitLog]]'s steps as events */
-  class SimWriter(val epoch: Long):
+  class SimWriter(val epoch: Long, claim: EpochClaim):
     val name: String        = s"w${epoch}"
+    val to: LogEpoch        = LogEpoch(group, epoch)
     val writer: EpochWriter =
       if epoch == 0 then
-        EpochWriter.first(stubs)
+        EpochWriter.first(stubs, group, claim.members)
       else
-        EpochWriter(epoch, stubs)
+        EpochWriter(epoch, stubs, group, claim.members)
+
+    // The last claim of this writer, or None once another writer took the one after it
+    private var lastClaim: Option[Long] = Some(epoch)
+    private var claiming                = false
+    // The log being read for the recovery: whose, the majority that chose it, and what came so far
+    private var reading: Option[(SealReply, Seq[Int], Vector[TxnRecord])] = None
+    private var readSinceTick                                             = false
 
     private var phase =
       if epoch == 0 then
@@ -318,23 +394,58 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
     private def tick(): Unit =
       if phase != Phase.Stopped then
         if phase == Phase.Sealing then
+          // The node being read doesn't answer: another one, or it again, once it is sealed again
+          if !readSinceTick then
+            reading.foreach((r, _, _) => writer.forgetSeal(r.node))
+            reading = None
+          readSinceTick = false
           sendSeals()
         else
+          checkDisks()
           pump()
         loop.after(timeout, s"${name} tick")(tick())
 
     def onSealReply(r: SealReply): Unit =
-      if phase == Phase.Sealing && writer.recordSeal(r) && writer.isQuorum(writer.sealedNodes) then
-        recover(writer.sealedNodes)
+      if phase == Phase.Sealing then
+        writer.recordSeal(r)
+        val m = writer.sealedNodes
+        if reading.isEmpty && writer.isQuorum(m) then
+          writer
+            .mostUpToDate(m)
+            .foreach { best =>
+              reading = Some((best, m, Vector.empty))
+              readMore()
+            }
 
-    private def recover(m: Seq[Int]): Unit =
-      val r    = writer.recover(m)
-      val post = model.recover(epoch, m)
-      expect(r.isDefined == post.isDefined, s"${name} recovered ${r}; the model gives ${post}")
-      r.foreach { reply =>
+    private def readMore(): Unit = reading.foreach { (r, m, records) =>
+      readSinceTick = true
+      val next = r.start + records.size + 1
+      if next > r.length then
+        recover(m, r, records)
+      else
+        net.send(name, nodes(r.node).name, s"read ${epoch} ${next}")(
+          onNodeRead(r.node, this, r, next)
+        )
+    }
+
+    def onRead(r: SealReply, part: IndexedSeq[TxnRecord]): Unit =
+      if phase == Phase.Sealing then
+        reading
+          .filter((of, _, records) =>
+            of == r && part.headOption.exists(_.version == r.start + records.size + 1)
+          )
+          .foreach { (_, m, records) =>
+            reading = Some((r, m, records ++ part))
+            readMore()
+          }
+
+    private def recover(m: Seq[Int], r: SealReply, records: IndexedSeq[TxnRecord]): Unit =
+      val post = model.recover(epoch, m.map(i => modelNode(writer.members(i))))
+      expect(post.isDefined, s"${name} recovered ${r}; the model does not")
+      expect(writer.startFrom(r, records), s"${name} recovered twice")
+      Some(r).foreach { reply =>
         val (next, rb) = post.get
-        val log        =
-          archive.read(1, reply.start).map(entryOf).toIndexedSeq ++ reply.records.map(entryOf)
+        val log = archive.read(1, reply.start).map(entryOf).toIndexedSeq ++ records.map(entryOf)
         expect(
           log == rb.log,
           s"${name} recovered ${log} from node ${reply.node}; the model recovers ${rb.log}"
@@ -371,54 +482,105 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
           val busy = inflight(i) >= 0 && loop.now - inflight(i) < timeout
           if !busy && writer.tookBy(i) < n then
             writer
-              .deliveryFor(i, n)
-              .foreach { (start, records) =>
+              .deliveryFor(i, n, faults.partBytes)
+              .foreach { part =>
                 val sentAt = loop.now
                 inflight(i) = sentAt
-                net.send(name, nd.name, s"deliver ${epoch} ${start}+${records.size}")(
-                  onDeliver(i, this, start, records, sentAt)
+                net.send(name, nd.name, s"deliver ${epoch} ${part.start}+${part.records.size}")(
+                  onDeliver(i, this, part, sentAt)
                 )
               }
         }
 
-    def onDelivery(i: Int, d: Delivery, sentAt: Long): Unit =
+    /** Asks the nodes that lack nothing for their disk, as one may have lost it since */
+    private def checkDisks(): Unit = nodes
+      .filter(nd => writer.tookBy(nd.id) >= writer.length)
+      .foreach(nd => net.send(name, nd.name, "check")(onCheck(nd.id, this)))
+
+    def onDisk(i: Int, disk: String): Unit =
+      if phase == Phase.Syncing || phase == Phase.Serving then
+        writer.observe(i, disk)
+        disks(i) = disk
+        admit()
+        pump()
+
+    /** Claims the next epoch for a new disk, some time after the writer decided to */
+    private def admit(): Unit =
+      // An empty node answers that it is at epoch 0 and length 0, which the model doesn't count as
+      // having taken epoch 0's empty log. Real logs start with epoch 1
+      val hasTaken = epoch > 0 || writer.acknowledged > 0
+      if !claiming && phase == Phase.Serving && lastClaim.nonEmpty && hasTaken then
+        writer
+          .admission()
+          .foreach { members =>
+            claiming = true
+            loop.after(1 + rng.nextLong(20000), s"${name} claims for ${members}") {
+              claiming = false
+              if phase != Phase.Stopped then
+                val e       = lastClaim.get + 1
+                val claimed = archive.claim(e, claim.copy(members = members))
+                if claimed then
+                  val n = writer.acknowledged.max(writer.baseLength)
+                  val c = members.map(modelNode).toVector
+                  model.admit(epoch, c, n, c.filter(model.took(epoch, _, n))) match
+                    case Some(next) =>
+                      model = next
+                    case None =>
+                      violation(s"${name} made ${members} members at ${n}; the model does not")
+                  admissions += 1
+                else
+                  expect(archive.latestEpoch >= e, s"${name} could not claim ${e}")
+                writer.admitted(claimed)
+                lastClaim = Option.when(claimed)(e)
+                tryAck()
+            }
+          }
+
+    end admit
+
+    // The disk of each node by its last answer
+    private val disks = Array.fill(nodeCount)("")
+
+    def onDelivery(i: Int, reply: DeliveryReply, sentAt: Long): Unit =
       if phase != Phase.Stopped then
         // A late answer to a timed-out request leaves the newer request in flight
         if inflight(i) == sentAt then
           inflight(i) = -1
-        writer.recordDelivery(i, d)
-        d match
+        disks(i) = reply.disk
+        writer.recordDelivery(i, reply) match
           case Delivery.Fenced(p) =>
             loop.note(s"${name} fenced by epoch ${p}")
             phase = Phase.Stopped
           case _ =>
             sendTruncate(i)
             tryAck()
+            admit()
             pump()
 
     private def tryAck(): Unit =
-      val took  = nodes.map(nd => writer.tookBy(nd.id)).sorted.reverse
-      val n     = took(nodeCount / 2)
-      val ready =
+      // The recovered log must be durable in this epoch before it serves, even when empty
+      val from =
         if phase == Phase.Syncing then
-          // The recovered log must be durable in this epoch before it serves, even when empty
-          n >= writer.baseLength
+          writer.baseLength
         else
-          n > writer.acknowledged
-      if ready then
-        val m = nodes.map(_.id).filter(i => writer.tookBy(i) >= n)
-        expect(writer.ack(n, m), s"${name} could not acknowledge ${n} with ${m}")
-        model.ack(epoch, n, m) match
-          case Some(next) =>
-            model = next
-          case None =>
-            violation(s"${name} acknowledged ${n} with nodes ${m}; the model does not")
-        val prefix = entries.take(n.toInt)
-        acks += epoch -> prefix
-        loop.note(s"${name} acked ${n}")
-        if phase == Phase.Syncing then
-          phase = Phase.Serving
-        onAck(epoch, n)
+          writer.acknowledged + 1
+      val lengths = nodes.map(nd => writer.tookBy(nd.id)).filter(_ >= from).distinct.sorted.reverse
+      lengths
+        .find(writer.ackIfHeld)
+        .foreach { n =>
+          val m = nodes.indices.filter(i => writer.tookBy(i) >= n).map(i => modelNode(disks(i)))
+          model.ack(epoch, n, m) match
+            case Some(next) =>
+              model = next
+            case None =>
+              violation(s"${name} acknowledged ${n} with nodes ${m}; the model does not")
+          val prefix = entries.take(n.toInt)
+          acks += epoch -> prefix
+          loop.note(s"${name} acked ${n}")
+          if phase == Phase.Syncing then
+            phase = Phase.Serving
+          onAck(epoch, n)
+        }
 
     /** Archives the acknowledged prefix and lets the nodes drop it, as truncateBefore does */
     def archiveAcked(): Unit =
@@ -443,11 +605,13 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
       val v = truncates(i)
       if v > 0 && writer.tookBy(i) >= v - 1 then
         truncates(i) = 0
-        net.send(name, nodes(i).name, s"truncate ${v}")(onTruncate(i, v))
+        net.send(name, nodes(i).name, s"truncate ${v}")(onTruncate(i, this, v))
 
   end SimWriter
 
-  val writers = mutable.ArrayBuffer[SimWriter](SimWriter(0))
+  val writers = mutable.ArrayBuffer[SimWriter](
+    SimWriter(0, EpochClaim(group, "w0", "w0", (0 until nodeCount).map(diskName(_, 0))))
+  )
 
   /** The newest writer */
   def current: SimWriter = writers.last
@@ -460,12 +624,18 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
 
   /** Starts the writer of the next epoch; the current one stops, or runs on as a zombie */
   def failover(zombie: Boolean): SimWriter =
-    val e = archive.latestEpoch + 1
-    expect(archive.claim(e, s"w${e}"), s"Epoch ${e} could not be claimed")
+    val e      = archive.latestEpoch + 1
+    val before =
+      if e == 1 then
+        EpochClaim(group, "", "", (0 until nodeCount).map(diskName(_, 0)))
+      else
+        archive.claimOf(e - 1)
+    val claim = before.copy(writer = s"w${e}", token = s"w${e}")
+    expect(archive.claim(e, claim), s"Epoch ${e} could not be claimed")
     model = model.start(e).getOrElse(violation(s"The model can't start epoch ${e}"))
     if !zombie then
       current.stop()
-    val w = SimWriter(e)
+    val w = SimWriter(e, claim)
     writers += w
     loop.note(
       s"failover to ${w.name}${
@@ -489,6 +659,10 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
       expect(log.startsWith(p), s"The final log ${log} lost the prefix ${p} acknowledged in ${e}")
     }
     nodes.foreach(nd => nd.node.foreach(nd.checkState(_, "at the end")))
+    expect(
+      nodes.forall(nd => model.members.contains(nd.inModel)),
+      s"A new disk is not a member at the end: ${w.writer.members}"
+    )
 
   /** The number of acknowledged prefixes, crashes, and epochs, for the run summary */
   def summary: String =
@@ -496,6 +670,6 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
     s"epochs ${writers.size}, acks ${acks.size}, acked length ${acks
         .map(_._2.size)
         .maxOption
-        .getOrElse(0)}, crashes in calls ${crashes}"
+        .getOrElse(0)}, crashes in calls ${crashes}, disks lost ${wipes}, admitted ${admissions}"
 
 end LogTierSim

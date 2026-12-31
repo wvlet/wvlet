@@ -24,29 +24,57 @@ import wvlet.uni.log.LogSupport
 import wvlet.uni.rx.Rx
 
 import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets.UTF_8
 
 /**
-  * The HTTP protocol between a log writer and a [[LogNode]]. Every request is a POST with its
-  * numbers in the query and records in the body, framed as in [[TxnRecordCodec]]:
+  * The HTTP protocol between a log writer and a [[LogNode]]. Every request is a POST. Its numbers
+  * and ids are in the query, with the log's `group` and the writer's `epoch` in all but the first,
+  * and records are in the body, framed as in [[TxnRecordCodec]]:
   *
-  *   - `/log/seal?epoch=e`: the answer is 0 for a node that promised a later epoch, or 1, the
-  *     node's id (4 bytes), its log's epoch and start (8 bytes each), and its records.
-  *   - `/log/deliver?epoch=e&start=s` with the records after `s`: the answer is a tag (0 taken, 1
-  *     stale, 2 fenced) and the numbers of the [[Delivery]].
+  *   - `/log/info`: the answer is the node's disk and its log's group, or an empty one.
+  *   - `/log/seal`: the answer is 0 for a node that promised a later epoch, or 1, the node's id (4
+  *     bytes), its log's epoch, start, and length (8 bytes each), and its disk.
+  *   - `/log/read?version=v&bytes=n`: the answer is records from v on.
+  *   - `/log/deliver?start=s&archived=0|1&base=b` with the records after `s`: the answer is a tag
+  *     (0 taken, 1 stale, 2 fenced, 3 staged, 4 missing), the numbers of the [[Delivery]], and the
+  *     node's disk.
   *   - `/log/truncate?version=v`: no answer body.
+  *
+  * Every path starts with the version of this protocol, so that builds with another one refuse each
+  * other.
   */
 object LogNodeWire:
-  val maxBodyBytes: Int = 256 << 20
+  /** A part of a log has less, but for a single record, which may take this much */
+  val maxBodyBytes: Int = (1 << 30) + (1 << 20)
+
+  /** The version of the protocol, before every path */
+  val prefix = "/v1/log"
+
+  private def putText(b: ByteBuffer, s: Array[Byte]): ByteBuffer = b.putInt(s.length).put(s)
+  private def readText(b: ByteBuffer): String = String(TxnRecordCodec.readBytes(b), UTF_8)
+
+  def encodeInfo(i: LogNodeInfo): Array[Byte] =
+    val disk  = i.disk.getBytes(UTF_8)
+    val group = i.group.getOrElse("").getBytes(UTF_8)
+    val b     = ByteBuffer.allocate(8 + disk.length + group.length)
+    putText(putText(b, disk), group).array()
+
+  def decodeInfo(a: Array[Byte]): LogNodeInfo =
+    TxnRecordCodec.reading("The answer of a log node") {
+      val b    = ByteBuffer.wrap(a)
+      val disk = readText(b)
+      LogNodeInfo(disk, Some(readText(b)).filter(_.nonEmpty))
+    }
 
   def encodeSeal(r: Option[SealReply]): Array[Byte] =
     r match
       case None =>
         Array[Byte](0)
       case Some(r) =>
-        val records = TxnRecordCodec.encode(r.records)
-        val b       = ByteBuffer.allocate(1 + 4 + 16 + records.length)
-        b.put(1.toByte).putInt(r.node).putLong(r.epoch).putLong(r.start).put(records)
-        b.array()
+        val disk = r.disk.getBytes(UTF_8)
+        val b    = ByteBuffer.allocate(1 + 4 + 24 + 4 + disk.length)
+        b.put(1.toByte).putInt(r.node).putLong(r.epoch).putLong(r.start).putLong(r.length)
+        putText(b, disk).array()
 
   def decodeSeal(a: Array[Byte]): Option[SealReply] =
     TxnRecordCodec.reading("The answer of a log node") {
@@ -54,38 +82,55 @@ object LogNodeWire:
       if b.get() == 0 then
         None
       else
-        val node  = b.getInt()
-        val epoch = b.getLong()
-        val start = b.getLong()
-        Some(SealReply(node, epoch, start, TxnRecordCodec.decodeAll(a.drop(b.position()))))
+        val node   = b.getInt()
+        val epoch  = b.getLong()
+        val start  = b.getLong()
+        val length = b.getLong()
+        if start < 0 || length < start then
+          throw StatusCode
+            .CORRUPTED_LOG_RECORD
+            .newException(s"A log node answered with a log from ${start} to ${length}")
+        Some(SealReply(node, readText(b), epoch, start, length))
     }
 
-  def encodeDelivery(d: Delivery): Array[Byte] =
-    val b = ByteBuffer.allocate(17)
-    d match
+  def encodeDelivery(r: DeliveryReply): Array[Byte] =
+    val disk = r.disk.getBytes(UTF_8)
+    val b    = ByteBuffer.allocate(17 + 4 + disk.length)
+    r.delivery match
       case Delivery.Taken(n) =>
         b.put(0.toByte).putLong(n).putLong(0)
       case Delivery.Stale(e, n) =>
         b.put(1.toByte).putLong(e).putLong(n)
       case Delivery.Fenced(p) =>
         b.put(2.toByte).putLong(p).putLong(0)
-    b.array()
+      case Delivery.Staged(n) =>
+        b.put(3.toByte).putLong(n).putLong(0)
+      case Delivery.Missing =>
+        b.put(4.toByte).putLong(0).putLong(0)
+    putText(b, disk).array()
 
-  def decodeDelivery(a: Array[Byte]): Delivery =
+  def decodeDelivery(a: Array[Byte]): DeliveryReply =
     TxnRecordCodec.reading("The answer of a log node") {
-      val b   = ByteBuffer.wrap(a)
-      val tag = b.get()
-      val x   = b.getLong()
-      val y   = b.getLong()
-      tag match
-        case 0 =>
-          Delivery.Taken(x)
-        case 1 =>
-          Delivery.Stale(x, y)
-        case 2 =>
-          Delivery.Fenced(x)
-        case other =>
-          throw StatusCode.CORRUPTED_LOG_RECORD.newException(s"Unknown delivery answer ${other}")
+      val b        = ByteBuffer.wrap(a)
+      val tag      = b.get()
+      val x        = b.getLong()
+      val y        = b.getLong()
+      val disk     = readText(b)
+      val delivery =
+        tag match
+          case 0 =>
+            Delivery.Taken(x)
+          case 1 =>
+            Delivery.Stale(x, y)
+          case 2 =>
+            Delivery.Fenced(x)
+          case 3 =>
+            Delivery.Staged(x)
+          case 4 =>
+            Delivery.Missing
+          case other =>
+            throw StatusCode.CORRUPTED_LOG_RECORD.newException(s"Unknown delivery answer ${other}")
+      DeliveryReply(disk, delivery)
     }
 
 end LogNodeWire
@@ -102,20 +147,28 @@ object LogNodeServer extends LogSupport:
     .start()
 
   private def handle(node: LogNodeClient, req: Request): Response =
-    def num(name: String): Long = req
+    def param(name: String): String = req
       .getQueryParam(name)
-      .flatMap(_.toLongOption)
       .getOrElse(throw StatusCode.INVALID_ARGUMENT.newException(s"No ${name} in ${req.uri}"))
+    def num(name: String): Long = param(name)
+      .toLongOption
+      .getOrElse(throw StatusCode.INVALID_ARGUMENT.newException(s"No ${name} in ${req.uri}"))
+    def to = LogEpoch(param("group"), num("epoch"))
     try
-      req.path match
-        case "/log/seal" =>
-          Response.ok.withBytesContent(LogNodeWire.encodeSeal(node.seal(num("epoch"))))
-        case "/log/deliver" =>
+      req.path.stripPrefix(LogNodeWire.prefix) match
+        case "/info" =>
+          Response.ok.withBytesContent(LogNodeWire.encodeInfo(node.info()))
+        case "/seal" =>
+          Response.ok.withBytesContent(LogNodeWire.encodeSeal(node.seal(to)))
+        case "/read" =>
+          val records = node.read(to, num("version"), num("bytes"))
+          Response.ok.withBytesContent(TxnRecordCodec.encode(records))
+        case "/deliver" =>
           val records = TxnRecordCodec.decodeAll(req.content.toContentBytes)
-          val d       = node.deliver(num("epoch"), num("start"), records)
-          Response.ok.withBytesContent(LogNodeWire.encodeDelivery(d))
-        case "/log/truncate" =>
-          node.truncateBefore(num("version"))
+          val part    = LogPart(num("start"), num("archived") == 1, num("base"), records)
+          Response.ok.withBytesContent(LogNodeWire.encodeDelivery(node.deliver(to, part)))
+        case "/truncate" =>
+          node.truncateBefore(to, num("version"))
           Response.noContent
         case other =>
           Response(HttpStatus.NotFound_404).withTextContent(s"No route ${other}")
@@ -123,6 +176,8 @@ object LogNodeServer extends LogSupport:
       case e: Throwable =>
         warn(s"Log node ${node.id} failed ${req.path}: ${e.getMessage}")
         Response(HttpStatus.InternalServerError_500).withTextContent(String.valueOf(e.getMessage))
+
+  end handle
 
 end LogNodeServer
 
@@ -143,24 +198,41 @@ class RemoteLogNode(val id: Int, baseUri: String, timeoutMillis: Long = 10000)
       .noRetry
       .newSyncClient
 
-  private def post(uri: String, body: Array[Byte] = Array.emptyByteArray): Array[Byte] =
-    val resp = http.send(Request.post(uri).withBytesContent(body))
+  private def post(path: String, body: Array[Byte] = Array.emptyByteArray): Array[Byte] =
+    val resp = http.send(Request.post(LogNodeWire.prefix + path).withBytesContent(body))
     if !resp.isSuccessful then
       throw StatusCode
         .INTERNAL_ERROR
         .newException(s"Log node ${id} answered ${resp.statusCode}: ${resp.contentAsString}")
     resp.content.toContentBytes
 
-  override def seal(epoch: Long): Option[SealReply] = LogNodeWire.decodeSeal(
-    post(s"/log/seal?epoch=${epoch}")
+  private def query(to: LogEpoch): String = s"group=${to.group}&epoch=${to.epoch}"
+
+  override def info(): LogNodeInfo = LogNodeWire.decodeInfo(post("/info"))
+
+  override def seal(to: LogEpoch): Option[SealReply] = LogNodeWire.decodeSeal(
+    post(s"/seal?${query(to)}")
   )
 
-  override def deliver(epoch: Long, start: Long, records: IndexedSeq[TxnRecord]): Delivery =
+  override def read(to: LogEpoch, version: Long, maxBytes: Long): IndexedSeq[TxnRecord] =
+    TxnRecordCodec.decodeAll(post(s"/read?${query(to)}&version=${version}&bytes=${maxBytes}"))
+
+  override def deliver(to: LogEpoch, part: LogPart): DeliveryReply =
+    val archived =
+      if part.fromArchive then
+        1
+      else
+        0
     LogNodeWire.decodeDelivery(
-      post(s"/log/deliver?epoch=${epoch}&start=${start}", TxnRecordCodec.encode(records))
+      post(
+        s"/deliver?${query(to)}&start=${part.start}&archived=${archived}&base=${part.base}",
+        TxnRecordCodec.encode(part.records)
+      )
     )
 
-  override def truncateBefore(version: Long): Unit = post(s"/log/truncate?version=${version}")
+  override def truncateBefore(to: LogEpoch, version: Long): Unit = post(
+    s"/truncate?${query(to)}&version=${version}"
+  )
 
   override def close(): Unit = http.close()
 

@@ -14,18 +14,20 @@
 package wvlet.lang.oltp.sim
 
 /**
-  * `Epoch.step` of `formal/WvletFormal/Oltp/Epoch.lean`, transcribed for majority quorums over
-  * `nodes` nodes, with the ghost state the proofs use (`acc`, `acked`). Entries are numbers, as in
-  * the model. The simulator replays every step the code takes here and compares.
+  * `Epoch.step` of `formal/WvletFormal/Oltp/Epoch.lean`, transcribed for majority quorums, with the
+  * ghost state the proofs use (`acc`, `acked`). Entries are numbers, as in the model, and a node is
+  * the number of its disk. The simulator replays every step the code takes here and compares.
   *
   * [[lateSeal]] is the one step the Lean model leaves out: a seal that reaches a node after its
   * epoch's writer recovered. The model's `sealNode` doesn't apply then, but a real node can't tell
   * and raises its promise, which only makes it reject more.
   */
 case class EpochModel(
-    nodeCount: Int,
     next: Long,
-    nodes: Vector[EpochModel.Node],
+    latest: Long,
+    members: Vector[Int],
+    cfg: Map[Long, Vector[Int]],
+    nodes: Map[Int, EpochModel.Node],
     wlog: Map[Long, Vector[Int]],
     base: Map[Long, Vector[Int]],
     replies: Map[Long, Vector[EpochModel.Reply]],
@@ -33,17 +35,27 @@ case class EpochModel(
 ):
   import EpochModel.*
 
-  def isQuorum(m: Seq[Int]): Boolean =
-    val s = m.filter(i => i >= 0 && i < nodeCount).distinct
-    2 * s.size > nodeCount
+  def isQuorum(of: Vector[Int], m: Seq[Int]): Boolean = of.size < 2 * of.count(m.contains)
+
+  def node(i: Int): Node = nodes.getOrElse(i, Node(0, 0, Vector.empty, Vector.empty))
 
   private def upd(i: Int, n: Node): EpochModel = copy(nodes = nodes.updated(i, n))
 
-  def start(e: Long): Option[EpochModel] = Option.when(e == next)(copy(next = next + 1))
+  def start(e: Long): Option[EpochModel] =
+    Option.when(e == next)(copy(next = next + 1, latest = e, cfg = cfg.updated(e, members)))
+
+  def admit(e: Long, c: Vector[Int], n: Long, m: Seq[Int]): Option[EpochModel] =
+    Option.when(
+      e == latest && wlog.contains(e) && isQuorum(c, m) && m.forall(took(e, _, n)) &&
+        acked.forall((x, p) => x != e || p.length <= n)
+    )(copy(next = next + 1, members = c, cfg = cfg.updated(e, c)))
+
+  /** Whether node `i` took a log of epoch `e` with at least `n` entries */
+  def took(e: Long, i: Int, n: Long): Boolean = node(i).acc.exists((ae, len) => ae == e && n <= len)
 
   def sealNode(e: Long, i: Int): Option[EpochModel] =
-    val n = nodes(i)
-    Option.when(e < next && !wlog.contains(e) && n.promised <= e) {
+    val n = node(i)
+    Option.when(cfg.contains(e) && !wlog.contains(e) && n.promised <= e) {
       upd(i, n.copy(promised = e)).copy(replies =
         replies.updated(e, replies.getOrElse(e, Vector.empty) :+ Reply(i, n.epoch, n.log))
       )
@@ -51,12 +63,16 @@ case class EpochModel(
 
   /** A seal that reaches node `i` after epoch `e` recovered: the node only raises its promise */
   def lateSeal(e: Long, i: Int): Option[EpochModel] =
-    val n = nodes(i)
-    Option.when(e < next && wlog.contains(e) && n.promised <= e)(upd(i, n.copy(promised = e)))
+    val n = node(i)
+    Option.when(cfg.contains(e) && wlog.contains(e) && n.promised <= e)(
+      upd(i, n.copy(promised = e))
+    )
 
   def recover(e: Long, m: Seq[Int]): Option[(EpochModel, Reply)] =
     val rs = replies.getOrElse(e, Vector.empty)
-    if !wlog.contains(e) && isQuorum(m) && m.forall(i => rs.exists(_.node == i)) then
+    if cfg.contains(e) && !wlog.contains(e) && isQuorum(cfg(e), m) &&
+      m.forall(i => rs.exists(_.node == i))
+    then
       best(rs.filter(r => m.contains(r.node))).map { rb =>
         (copy(wlog = wlog.updated(e, rb.log), base = base.updated(e, rb.log)), rb)
       }
@@ -70,7 +86,7 @@ case class EpochModel(
   def deliver(e: Long, i: Int, n: Long): Option[EpochModel] = wlog
     .get(e)
     .flatMap { l =>
-      val nd = nodes(i)
+      val nd = node(i)
       Option.when(
         base.getOrElse(e, Vector.empty).length <= n && n <= l.length && nd.promised <= e &&
           (nd.epoch < e || nd.log.length < n)
@@ -83,10 +99,9 @@ case class EpochModel(
   def ack(e: Long, n: Long, m: Seq[Int]): Option[EpochModel] = wlog
     .get(e)
     .flatMap { l =>
-      Option.when(
-        isQuorum(m) && n <= l.length &&
-          m.forall(i => nodes(i).acc.exists((ae, len) => ae == e && n <= len))
-      )(copy(acked = acked :+ (e -> l.take(n.toInt))))
+      Option.when(isQuorum(cfg(e), m) && n <= l.length && m.forall(took(e, _, n)))(
+        copy(acked = acked :+ (e -> l.take(n.toInt)))
+      )
     }
 
 end EpochModel
@@ -101,10 +116,12 @@ object EpochModel:
   case class Reply(node: Int, epoch: Long, log: Vector[Int])
 
   /** `Epoch.init`: epoch 0's writer has the empty log, and every node holds it */
-  def init(nodeCount: Int): EpochModel = EpochModel(
-    nodeCount,
+  def init(members: Vector[Int]): EpochModel = EpochModel(
     1,
-    Vector.fill(nodeCount)(Node(0, 0, Vector.empty, Vector.empty)),
+    0,
+    members,
+    Map(0L -> members),
+    Map.empty,
     Map(0L -> Vector.empty),
     Map.empty,
     Map.empty,

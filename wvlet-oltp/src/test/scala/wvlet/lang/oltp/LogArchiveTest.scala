@@ -89,4 +89,33 @@ class LogArchiveTest extends UniTest:
     statusOf(a.read(5, 7).toSeq) shouldBe StatusCode.CORRUPTED_LOG_RECORD
   }
 
+  test("should archive a long log in several segments") {
+    val a  = LogArchive(MemoryObjectStore(), ObjectUri("test", "archive"), segmentBytes = 100)
+    val rs = records(1 to 10)
+    // At least one record, even when it is larger
+    LogArchive(MemoryObjectStore(), ObjectUri("test", "archive"), 1).write(0, rs) shouldBe 1L
+    val size = TxnRecordCodec.encodedSize(rs.head)
+    val n    = 100L / size
+    a.write(0, rs) shouldBe n
+    a.write(n, rs.drop(n.toInt)) shouldBe 2 * n
+    a.read(1, 2 * n).toList shouldBe rs.take(2 * n.toInt).toList
+  }
+
+  test("should not download the newest segment again to learn where it ends") {
+    val objects = MemoryObjectStore()
+    val a       = LogArchive(objects, ObjectUri("test", "archive"))
+    a.write(0, records(1 to 4))
+    a.write(4, records(5 to 6))
+    a.write(6, records(7 to 8))
+    a.lastVersion shouldBe 8L
+    objects.requests.get("get") shouldBe None
+    // Another writer's segment is read once
+    val b = LogArchive(objects, ObjectUri("test", "archive"))
+    b.write(8, records(9 to 9)) shouldBe 9L
+    a.write(8, records(9 to 12)) shouldBe 9L
+    objects.requests("get") shouldBe 2L
+    a.write(9, records(10 to 12)) shouldBe 12L
+    objects.requests("get") shouldBe 2L
+  }
+
 end LogArchiveTest

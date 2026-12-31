@@ -67,6 +67,26 @@ class HistoryMarksTest extends UniTest:
     }
   }
 
+  test("should not open with the log of another store, or one that ends before the runs") {
+    def newStore(commits: Int): IOPath =
+      val dir = OltpTestDirs.newDir("logs")
+      withStore(dir, OltpConfig(memtableBytes = 1))(s =>
+        (1 to commits).foreach(i => put(s, s"k${i}"))
+      )
+      dir
+    def openWithLogOf(other: IOPath): StatusCode =
+      val dir = newStore(5)
+      FileSystem.deleteRecursively(dir / "log")
+      FileSystem.createDirectory(dir / "log")
+      FileSystem
+        .list(other / "log")
+        .foreach(p => FileSystem.writeBytes(dir / "log" / p.fileName, FileSystem.readBytes(p)))
+      intercept[WvletLangException](OltpStore.open(dir)).statusCode
+    openWithLogOf(newStore(9)) shouldBe StatusCode.CORRUPTED_LOG_RECORD
+    openWithLogOf(newStore(2)) shouldBe StatusCode.CORRUPTED_LOG_RECORD
+    openWithLogOf(OltpTestDirs.newDir("empty")) shouldBe StatusCode.CORRUPTED_LOG_RECORD
+  }
+
   test("should keep the marks through flushes, merges, and a truncated log") {
     val dir    = OltpTestDirs.newDir("marks-runs")
     val config = OltpConfig().withMemtableBytes(1).withMergeWidth(2)

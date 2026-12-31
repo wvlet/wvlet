@@ -4,8 +4,9 @@ Licensed under the Apache License, Version 2.0.
 Recovery epochs of the OLTP engine's log tier (plans/2026-12-12-oltp-engine.md, "Durability" and
 "Recovery").
 
-Log nodes are numbered. Each writer (sequencer plus log writer) has an epoch, taken by CAS
-(`start`), and its own log `wlog e`. Epoch 0 is the first writer and starts with the empty log.
+Log nodes are numbered by their disk, so a node that lost its disk and came back empty is another
+node. Each writer (sequencer plus log writer) has an epoch, taken by CAS (`start`), its members (the
+nodes whose quorums count), and its own log `wlog e`. Epoch 0 is the first writer and starts with the empty log.
 A later epoch e first seals nodes (`seal`): a node promises to reject every append of an epoch
 below e and replies its epoch and log. Once a quorum replied, the writer starts from the most up
 to date reply, highest epoch first, then longest (`recover`); that log is its `base`. Then it
@@ -15,6 +16,12 @@ later epoch, or a longer log of the same epoch. A prefix of the writer's log is 
 a quorum took logs that hold it (`ack`). Every step may happen in any order, at any time, and
 messages may arrive late, out of order, or never.
 
+A claim names the members, and a writer starts with those of the claim before its own. The writer
+that holds the last claim may change them by taking the next one (`admit`), once a quorum of the new
+members took its log through everything it acknowledged. So the claims, which the CAS puts in one
+order, also order the changes, and a replaced writer can't make one. Any node may take deliveries,
+also one that isn't a member yet; its answers just don't count.
+
 The ghost fields record what the proofs need: `acc`, every log a node took; `replies`, the seal
 replies of each epoch; `acked`, every acknowledged prefix.
 
@@ -22,15 +29,16 @@ replies of each epoch; `acked`, every acknowledged prefix.
   that has recovered: no acknowledged commit is lost.
 - `sealed_rejects`: a node sealed by epoch x takes no log of an earlier epoch. With
   `acked_in_later`, a fenced writer can acknowledge only what the new epoch already holds.
-- Quorums are any system whose quorums intersect (`Quorums`); `majority n` is one, for n nodes.
+- Quorums are any system in which two quorums of the same members intersect (`Quorums`); `majority`
+  is one. Quorums of different members need not intersect.
 -/
 
 namespace Wvlet.Oltp.Epoch
 
-/-- A quorum system: any two quorums share a node. -/
+/-- A quorum system: any two quorums of the members c share a node. -/
 structure Quorums where
-  isQ : List Nat → Bool
-  inter : ∀ a b, isQ a = true → isQ b = true → ∃ i, i ∈ a ∧ i ∈ b
+  isQ : List Nat → List Nat → Bool
+  inter : ∀ c a b, isQ c a = true → isQ c b = true → ∃ i, i ∈ a ∧ i ∈ b
 
 theorem countP_overlap (L : List Nat) (pa pb : Nat → Bool)
     (h : L.length < L.countP pa + L.countP pb) : ∃ i ∈ L, pa i = true ∧ pb i = true := by
@@ -45,18 +53,15 @@ theorem countP_overlap (L : List Nat) (pa pb : Nat → Bool)
       obtain ⟨i, hi, hab⟩ := ih this
       exact ⟨i, by simp [hi], hab⟩
 
-/-- More than half of the nodes 0..n-1. -/
-def majorityQ (n : Nat) (m : List Nat) : Bool :=
-  decide (n < 2 * (List.range n).countP fun i => m.contains i)
+/-- More than half of the members c. -/
+def majorityQ (c m : List Nat) : Bool := decide (c.length < 2 * c.countP fun i => m.contains i)
 
-def majority (n : Nat) : Quorums where
-  isQ := majorityQ n
+def majority : Quorums where
+  isQ := majorityQ
   inter := by
-    intro a b ha hb
+    intro c a b ha hb
     simp only [majorityQ, decide_eq_true_eq] at ha hb
-    have : (List.range n).length <
-        (List.range n).countP (fun i => a.contains i) + (List.range n).countP (fun i => b.contains i) := by
-      simp only [List.length_range]; omega
+    have : c.length < c.countP (fun i => a.contains i) + c.countP (fun i => b.contains i) := by omega
     obtain ⟨i, _, hai, hbi⟩ := countP_overlap _ _ _ this
     exact ⟨i, by simpa using hai, by simpa using hbi⟩
 
@@ -79,26 +84,44 @@ structure Reply where
 structure Sys where
   /-- The next epoch the CAS hands out. -/
   next : Nat
+  /-- The writer of the last claim. -/
+  latest : Nat
+  /-- The members that the last claim names. -/
+  members : List Nat
+  /-- Whether a writer took the epoch; false for the claims that changed the members. -/
+  claimed : Nat → Bool
+  /-- The members of each writer. -/
+  cfg : Nat → List Nat
   node : Nat → Node
   /-- The log of each epoch's writer, once it has one. -/
   wlog : Nat → Option (List Nat)
   /-- The log each epoch recovered with. -/
   base : Nat → List Nat
+  /-- Ghost: the members each writer started with. -/
+  cfg0 : Nat → List Nat
   /-- Ghost: the seal replies of each epoch. -/
   replies : Nat → List Reply
   /-- Ghost: the acknowledged (epoch, prefix) pairs. -/
   acked : List (Nat × List Nat)
 
-def init : Sys where
+/-- Epoch 0 is the first writer's, with the members c. -/
+def init (c : List Nat) : Sys where
   next := 1
+  latest := 0
+  members := c
+  claimed := fun e => e == 0
+  cfg := fun _ => c
   node := fun _ => ⟨0, 0, [], []⟩
   wlog := fun e => if e = 0 then some [] else none
   base := fun _ => []
+  cfg0 := fun _ => c
   replies := fun _ => []
   acked := []
 
 inductive Action where
   | start (e : Nat)
+  /-- Writer e makes `c` the members, once `m`, a quorum of them, took its first n entries. -/
+  | admit (e : Nat) (c : List Nat) (n : Nat) (m : List Nat)
   | sealNode (e i : Nat)
   | recover (e : Nat) (m : List Nat)
   | append (e : Nat) (xs : List Nat)
@@ -121,15 +144,30 @@ def best : List Reply → Option Reply
     | some b => if better r b then some r else some b
 
 def step (q : Quorums) (s : Sys) : Action → Option Sys
-  | .start e => if e = s.next then some { s with next := s.next + 1 } else none
+  | .start e =>
+    if e = s.next then
+      some { s with
+        next := s.next + 1
+        latest := e
+        claimed := upd s.claimed e true
+        cfg := upd s.cfg e s.members
+        cfg0 := upd s.cfg0 e s.members }
+    else none
+  | .admit e c n m =>
+    if e = s.latest ∧ (s.wlog e).isSome ∧ q.isQ c m ∧
+        m.all (fun i => (s.node i).acc.any fun a => a.1 == e && decide (n ≤ a.2.length)) ∧
+        s.acked.all (fun a => a.1 != e || decide (a.2.length ≤ n)) then
+      some { s with next := s.next + 1, members := c, cfg := upd s.cfg e c }
+    else none
   | .sealNode e i =>
-    if e < s.next ∧ (s.wlog e).isNone ∧ (s.node i).promised ≤ e then
+    if s.claimed e ∧ (s.wlog e).isNone ∧ (s.node i).promised ≤ e then
       some { s with
         node := upd s.node i { s.node i with promised := e }
         replies := upd s.replies e (s.replies e ++ [⟨i, (s.node i).epoch, (s.node i).log⟩]) }
     else none
   | .recover e m =>
-    if (s.wlog e).isNone ∧ q.isQ m ∧ m.all (fun i => (s.replies e).any (·.node == i)) then
+    if s.claimed e ∧ (s.wlog e).isNone ∧ q.isQ (s.cfg e) m ∧
+        m.all (fun i => (s.replies e).any (·.node == i)) then
       match best ((s.replies e).filter fun r => m.contains r.node) with
       | some rb => some { s with wlog := upd s.wlog e (some rb.log), base := upd s.base e rb.log }
       | none => none
@@ -149,7 +187,7 @@ def step (q : Quorums) (s : Sys) : Action → Option Sys
   | .ack e n m =>
     match s.wlog e with
     | some L =>
-      if q.isQ m ∧ n ≤ L.length ∧
+      if q.isQ (s.cfg e) m ∧ n ≤ L.length ∧
           m.all (fun i => (s.node i).acc.any fun a => a.1 == e && decide (n ≤ a.2.length)) then
         some { s with acked := s.acked ++ [(e, L.take n)] }
       else none
@@ -173,6 +211,14 @@ def Dom (x : Nat) (l0 : List Nat) (ep : Nat) (l : List Nat) : Prop :=
 def Up (r rb : Reply) : Prop :=
   r.epoch < rb.epoch ∨ (r.epoch = rb.epoch ∧ r.log.length ≤ rb.log.length)
 
+/-- Each node of m took a log of epoch y. -/
+def Took (s : Sys) (y : Nat) (m : List Nat) : Prop := ∀ i ∈ m, ∃ l, (y, l) ∈ (s.node i).acc
+
+/-- The members c follow from writer w's: they are the same, or a quorum of c took the log of a
+writer after w and before x. -/
+def Follows (q : Quorums) (s : Sys) (c : List Nat) (w x : Nat) : Prop :=
+  c = s.cfg w ∨ ∃ y m, w < y ∧ y < x ∧ q.isQ c m = true ∧ Took s y m
+
 structure Inv (q : Quorums) (s : Sys) : Prop where
   writer : ∀ x L, s.wlog x = some L → s.base x <+: L
   nodeFits : ∀ i, Fits s (s.node i).epoch (s.node i).log
@@ -183,11 +229,18 @@ structure Inv (q : Quorums) (s : Sys) : Prop where
     Fits s r.epoch r.log ∧ r.epoch < e ∧ e ≤ (s.node r.node).promised
   replyDom : ∀ e r, r ∈ s.replies e → ∀ x l0, (x, l0) ∈ (s.node r.node).acc → x < e →
     Dom x l0 r.epoch r.log
-  recovered : ∀ x L, 0 < x → s.wlog x = some L → ∃ m rb, q.isQ m = true ∧ rb ∈ s.replies x ∧
+  recovered : ∀ x L, 0 < x → s.wlog x = some L → ∃ m rb, q.isQ (s.cfg0 x) m = true ∧ rb ∈ s.replies x ∧
     rb.log = s.base x ∧ (∀ i ∈ m, ∃ r ∈ s.replies x, r.node = i) ∧
     (∀ r ∈ s.replies x, r.node ∈ m → Up r rb)
   acked : ∀ e p, (e, p) ∈ s.acked →
-    ∃ m, q.isQ m = true ∧ ∀ i ∈ m, ∃ l0, (e, l0) ∈ (s.node i).acc ∧ p <+: l0
+    (∃ L, s.wlog e = some L ∧ p <+: L) ∧
+    ∃ m, q.isQ (s.cfg e) m = true ∧ ∀ i ∈ m, ∃ l0, (e, l0) ∈ (s.node i).acc ∧ p <+: l0
+  order : s.latest < s.next ∧ s.claimed s.latest = true ∧ s.cfg s.latest = s.members ∧
+    ∀ x, s.claimed x = true → x ≤ s.latest
+  logClaimed : ∀ x L, s.wlog x = some L → s.claimed x = true
+  starts : ∀ x, s.wlog x = none → s.claimed x = true → s.cfg0 x = s.cfg x
+  follows : ∀ x w, s.claimed x = true → s.claimed w = true → w < x → Follows q s (s.cfg0 x) w x
+  followsNext : ∀ w, s.claimed w = true → Follows q s s.members w s.next
 
 /-! ### Lemmas -/
 
@@ -195,6 +248,17 @@ theorem upd_same {α : Type} (f : Nat → α) (i : Nat) (a : α) : upd f i a i =
 
 theorem upd_other {α : Type} (f : Nat → α) (i j : Nat) (a : α) (h : j ≠ i) : upd f i a j = f j := by
   simp [upd, h]
+
+/-- Follows carries over to a state with the same members of w and at least the same taken logs. -/
+theorem follows_mono {q : Quorums} {s s' : Sys} {c : List Nat} {w x x' : Nat}
+    (h : Follows q s c w x) (hc : s'.cfg w = s.cfg w) (hx : x ≤ x')
+    (ha : ∀ i a, a ∈ (s.node i).acc → a ∈ (s'.node i).acc) : Follows q s' c w x' := by
+  rcases h with h | ⟨y, m, h1, h2, h3, h4⟩
+  · left; rw [h, hc]
+  · right
+    refine ⟨y, m, h1, Nat.lt_of_lt_of_le h2 hx, h3, fun i hi => ?_⟩
+    obtain ⟨l, hl⟩ := h4 i hi
+    exact ⟨l, ha i _ hl⟩
 
 theorem prefix_take_of_prefix {a L : List Nat} (n : Nat) (h : a <+: L) (hn : a.length ≤ n) :
     a <+: L.take n :=
@@ -271,7 +335,7 @@ theorem best_mem (rs : List Reply) (b : Reply) (h : best rs = some b) :
 
 /-! ### Each step keeps the invariant -/
 
-theorem init_inv (q : Quorums) : Inv q init where
+theorem init_inv (q : Quorums) (c : List Nat) : Inv q (init c) where
   writer := by intro x L h; simp [init]
   nodeFits := by intro i; exact ⟨[], by simp [init], by simp [init], List.prefix_refl _⟩
   nodeProm := by intro i; simp [init]
@@ -284,10 +348,120 @@ theorem init_inv (q : Quorums) : Inv q init where
     have hx0 : x ≠ 0 := by omega
     simp [init, hx0] at h
   acked := by intro e p h; simp [init] at h
+  order := by simp [init]
+  logClaimed := by
+    intro x L h
+    by_cases hx : x = 0
+    · simp [init, hx]
+    · simp [init, hx] at h
+  starts := by intro x _ _; rfl
+  follows := by intro x w _ _ _; left; rfl
+  followsNext := by intro w _; left; rfl
 
-theorem start_inv {q : Quorums} {s : Sys} (h : Inv q s) (n : Nat) : Inv q { s with next := n } :=
-  ⟨h.writer, h.nodeFits, h.nodeProm, h.accFits, h.accDom, h.replyFits, h.replyDom, h.recovered,
-    h.acked⟩
+theorem start_inv {q : Quorums} {s : Sys} (h : Inv q s) :
+    Inv q { s with
+      next := s.next + 1
+      latest := s.next
+      claimed := upd s.claimed s.next true
+      cfg := upd s.cfg s.next s.members
+      cfg0 := upd s.cfg0 s.next s.members } := by
+  obtain ⟨hlt, hcl, hcm, hle⟩ := h.order
+  -- an epoch that a writer took or recovered isn't the next one
+  have hne : ∀ x, s.claimed x = true → x ≠ s.next := by
+    intro x hx; have := hle x hx; omega
+  have hcfg : ∀ x, s.claimed x = true → upd s.cfg s.next s.members x = s.cfg x :=
+    fun x hx => upd_other _ _ _ _ (hne x hx)
+  constructor <;> dsimp only
+  · exact h.writer
+  · exact h.nodeFits
+  · exact h.nodeProm
+  · exact h.accFits
+  · exact h.accDom
+  · exact h.replyFits
+  · exact h.replyDom
+  · intro x L hx hL
+    rw [upd_other _ _ _ _ (hne x (h.logClaimed x L hL))]
+    exact h.recovered x L hx hL
+  · intro e p hp
+    obtain ⟨⟨L, hL, hpL⟩, m, hq, hall⟩ := h.acked e p hp
+    exact ⟨⟨L, hL, hpL⟩, m, by rw [hcfg e (h.logClaimed e L hL)]; exact hq, hall⟩
+  · refine ⟨by omega, by simp [upd], by simp [upd], ?_⟩
+    intro x hx
+    by_cases hxn : x = s.next
+    · omega
+    · rw [upd_other _ _ _ _ hxn] at hx; have := hle x hx; omega
+  · intro x L hL
+    have := h.logClaimed x L hL
+    rw [upd_other _ _ _ _ (hne x this)]; exact this
+  · intro x hw hx
+    by_cases hxn : x = s.next
+    · subst hxn; simp [upd]
+    · rw [upd_other _ _ _ _ hxn] at hx ⊢; rw [upd_other _ _ _ _ hxn]; exact h.starts x hw hx
+  · intro x w hx hw hwx
+    have hwn : w ≠ s.next := by
+      intro hc
+      by_cases hxn : x = s.next
+      · omega
+      · rw [upd_other _ _ _ _ hxn] at hx; have := hle x hx; omega
+    rw [upd_other _ _ _ _ hwn] at hw
+    by_cases hxn : x = s.next
+    · subst hxn; rw [upd_same]
+      exact follows_mono (h.followsNext w hw) (hcfg w hw) (Nat.le_refl _) (fun _ _ ha => ha)
+    · rw [upd_other _ _ _ _ hxn] at hx ⊢
+      exact follows_mono (h.follows x w hx hw hwx) (hcfg w hw) (Nat.le_refl _) (fun _ _ ha => ha)
+  · intro w hw
+    by_cases hwn : w = s.next
+    · subst hwn; left; simp [upd]
+    · rw [upd_other _ _ _ _ hwn] at hw
+      exact follows_mono (h.followsNext w hw) (hcfg w hw) (Nat.le_succ _) (fun _ _ ha => ha)
+
+theorem admit_inv {q : Quorums} {s : Sys} (h : Inv q s) (c : List Nat) (n : Nat) (m : List Nat)
+    (hw : s.wlog s.latest ≠ none) (hq : q.isQ c m = true)
+    (hall : ∀ i ∈ m, ∃ a ∈ (s.node i).acc, a.1 = s.latest ∧ n ≤ a.2.length)
+    (hmax : ∀ p, (s.latest, p) ∈ s.acked → p.length ≤ n) :
+    Inv q { s with next := s.next + 1, members := c, cfg := upd s.cfg s.latest c } := by
+  obtain ⟨hlt, hcl, hcm, hle⟩ := h.order
+  have htook : Took s s.latest m := by
+    intro i hi
+    obtain ⟨⟨x, l⟩, ha, hx, _⟩ := hall i hi
+    simp only at hx; subst hx
+    exact ⟨l, ha⟩
+  constructor <;> dsimp only
+  · exact h.writer
+  · exact h.nodeFits
+  · exact h.nodeProm
+  · exact h.accFits
+  · exact h.accDom
+  · exact h.replyFits
+  · exact h.replyDom
+  · exact h.recovered
+  · intro e p hp
+    obtain ⟨⟨L, hL, hpL⟩, m', hq', hall'⟩ := h.acked e p hp
+    refine ⟨⟨L, hL, hpL⟩, ?_⟩
+    by_cases he : e = s.latest
+    · subst he
+      refine ⟨m, by rw [upd_same]; exact hq, fun i hi => ?_⟩
+      obtain ⟨⟨x, l0⟩, ha, hx, hn⟩ := hall i hi
+      simp only at hx hn; subst hx
+      refine ⟨l0, ha, ?_⟩
+      obtain ⟨L', hL', _, hl0⟩ := h.accFits i _ l0 ha
+      rw [hL] at hL'; cases hL'
+      exact List.prefix_of_prefix_length_le hpL hl0 (Nat.le_trans (hmax p hp) hn)
+    · exact ⟨m', by rw [upd_other _ _ _ _ he]; exact hq', hall'⟩
+  · exact ⟨by omega, hcl, by simp [upd], hle⟩
+  · exact h.logClaimed
+  · intro x hx hc
+    have : x ≠ s.latest := fun he => hw (by rw [← he]; exact hx)
+    rw [upd_other _ _ _ _ this]; exact h.starts x hx hc
+  · intro x w hx hcw hwx
+    have : w ≠ s.latest := by have := hle x hx; omega
+    exact follows_mono (h.follows x w hx hcw hwx) (upd_other _ _ _ _ this) (Nat.le_refl _)
+      (fun _ _ ha => ha)
+  · intro w hcw
+    by_cases hwl : w = s.latest
+    · subst hwl; left; simp [upd]
+    · right; have := hle w hcw
+      exact ⟨s.latest, m, by omega, by omega, hq, htook⟩
 
 theorem seal_inv {q : Quorums} {s : Sys} (h : Inv q s) (e i : Nat) (hw : s.wlog e = none)
     (hp : (s.node i).promised ≤ e) :
@@ -356,11 +530,18 @@ theorem seal_inv {q : Quorums} {s : Sys} (h : Inv q s) (e i : Nat) (hw : s.wlog 
       rw [upd_other _ _ _ _ hxe] at hr
       exact h5 r hr
   · intro e' p hp'
-    obtain ⟨m, hm, hall⟩ := h.acked e' p hp'
-    exact ⟨m, hm, fun j hj => by rw [hacc]; exact hall j hj⟩
+    obtain ⟨hL, m, hm, hall⟩ := h.acked e' p hp'
+    exact ⟨hL, m, hm, fun j hj => by rw [hacc]; exact hall j hj⟩
+  · exact h.order
+  · exact h.logClaimed
+  · exact h.starts
+  · intro x w hx hcw hwx
+    exact follows_mono (h.follows x w hx hcw hwx) rfl (Nat.le_refl _) (fun j a ha => by rw [hacc]; exact ha)
+  · intro w hcw
+    exact follows_mono (h.followsNext w hcw) rfl (Nat.le_refl _) (fun j a ha => by rw [hacc]; exact ha)
 
 theorem recover_inv {q : Quorums} {s : Sys} (h : Inv q s) (e : Nat) (m : List Nat) (rb : Reply)
-    (hw : s.wlog e = none) (hq : q.isQ m = true) (hall : ∀ i ∈ m, ∃ r ∈ s.replies e, r.node = i)
+    (hcl : s.claimed e = true) (hw : s.wlog e = none) (hq : q.isQ (s.cfg e) m = true) (hall : ∀ i ∈ m, ∃ r ∈ s.replies e, r.node = i)
     (hb : best ((s.replies e).filter fun r => m.contains r.node) = some rb) :
     Inv q { s with wlog := upd s.wlog e (some rb.log), base := upd s.base e rb.log } := by
   have hfits : ∀ x l, Fits s x l →
@@ -392,14 +573,30 @@ theorem recover_inv {q : Quorums} {s : Sys} (h : Inv q s) (e : Nat) (m : List Na
     by_cases hxe : x = e
     · subst hxe
       simp only [List.mem_filter, List.contains_iff_mem] at hbm
-      refine ⟨m, rb, hq, hbm.1, by show _ = upd s.base x _ x; rw [upd_same], hall, ?_⟩
+      refine ⟨m, rb, by rw [h.starts x hw hcl]; exact hq, hbm.1, by show _ = upd s.base x _ x; rw [upd_same], hall, ?_⟩
       intro r hr hrm
       exact hbup r (by simp [hr, hrm])
     · rw [upd_other _ _ _ _ hxe] at hL
       obtain ⟨m', rb', h1, h2, h3, h4, h5⟩ := h.recovered x L hx hL
       exact ⟨m', rb', h1, h2, by rw [h3]; show _ = upd s.base e _ x; rw [upd_other _ _ _ _ hxe],
         h4, h5⟩
-  · exact h.acked
+  · intro x p hp
+    obtain ⟨⟨L, hL, hpL⟩, hrest⟩ := h.acked x p hp
+    have hxe : x ≠ e := fun hc => by rw [hc, hw] at hL; cases hL
+    exact ⟨⟨L, by rw [upd_other _ _ _ _ hxe]; exact hL, hpL⟩, hrest⟩
+  · exact h.order
+  · intro x L hL
+    by_cases hxe : x = e
+    · subst hxe; exact hcl
+    · rw [upd_other _ _ _ _ hxe] at hL; exact h.logClaimed x L hL
+  · intro x hx hc
+    by_cases hxe : x = e
+    · subst hxe; simp [upd] at hx
+    · rw [upd_other _ _ _ _ hxe] at hx; exact h.starts x hx hc
+  · intro x w hx hcw hwx
+    exact follows_mono (h.follows x w hx hcw hwx) rfl (Nat.le_refl _) (fun _ _ ha => ha)
+  · intro w hcw
+    exact follows_mono (h.followsNext w hcw) rfl (Nat.le_refl _) (fun _ _ ha => ha)
 
 theorem append_inv {q : Quorums} {s : Sys} (h : Inv q s) (e : Nat) (L xs : List Nat)
     (hL : s.wlog e = some L) : Inv q { s with wlog := upd s.wlog e (some (L ++ xs)) } := by
@@ -434,7 +631,26 @@ theorem append_inv {q : Quorums} {s : Sys} (h : Inv q s) (e : Nat) (L xs : List 
     by_cases hxe : x = e
     · subst hxe; exact h.recovered x L hx hL
     · rw [upd_other _ _ _ _ hxe] at hL'; exact h.recovered x L' hx hL'
-  · exact h.acked
+  · intro x p hp
+    obtain ⟨⟨L', hL', hpL⟩, hrest⟩ := h.acked x p hp
+    refine ⟨?_, hrest⟩
+    by_cases hxe : x = e
+    · subst hxe; rw [hL] at hL'; cases hL'
+      exact ⟨L ++ xs, by rw [upd_same], hpL.trans (List.prefix_append _ _)⟩
+    · exact ⟨L', by rw [upd_other _ _ _ _ hxe]; exact hL', hpL⟩
+  · exact h.order
+  · intro x L' hL'
+    by_cases hxe : x = e
+    · subst hxe; exact h.logClaimed x L hL
+    · rw [upd_other _ _ _ _ hxe] at hL'; exact h.logClaimed x L' hL'
+  · intro x hx hc
+    by_cases hxe : x = e
+    · subst hxe; simp [upd] at hx
+    · rw [upd_other _ _ _ _ hxe] at hx; exact h.starts x hx hc
+  · intro x w hx hcw hwx
+    exact follows_mono (h.follows x w hx hcw hwx) rfl (Nat.le_refl _) (fun _ _ ha => ha)
+  · intro w hcw
+    exact follows_mono (h.followsNext w hcw) rfl (Nat.le_refl _) (fun _ _ ha => ha)
 
 theorem deliver_inv {q : Quorums} {s : Sys} (h : Inv q s) (e i n : Nat) (L : List Nat)
     (hL : s.wlog e = some L) (hbase : (s.base e).length ≤ n)
@@ -506,13 +722,20 @@ theorem deliver_inv {q : Quorums} {s : Sys} (h : Inv q s) (e i n : Nat) (L : Lis
       exact h.replyDom e' r hr x l0 ha hx
   · exact h.recovered
   · intro e' p hp'
-    obtain ⟨m, hm, hall⟩ := h.acked e' p hp'
-    refine ⟨m, hm, fun j hj => ?_⟩
+    obtain ⟨hL', m, hm, hall⟩ := h.acked e' p hp'
+    refine ⟨hL', m, hm, fun j hj => ?_⟩
     obtain ⟨l0, ha, hpre⟩ := hall j hj
     exact ⟨l0, hacc j _ ha, hpre⟩
+  · exact h.order
+  · exact h.logClaimed
+  · exact h.starts
+  · intro x w hx hcw hwx
+    exact follows_mono (h.follows x w hx hcw hwx) rfl (Nat.le_refl _) hacc
+  · intro w hcw
+    exact follows_mono (h.followsNext w hcw) rfl (Nat.le_refl _) hacc
 
 theorem ack_inv {q : Quorums} {s : Sys} (h : Inv q s) (e n : Nat) (m : List Nat) (L : List Nat)
-    (hL : s.wlog e = some L) (hq : q.isQ m = true)
+    (hL : s.wlog e = some L) (hq : q.isQ (s.cfg e) m = true)
     (hall : ∀ i ∈ m, ∃ a ∈ (s.node i).acc, a.1 = e ∧ n ≤ a.2.length) :
     Inv q { s with acked := s.acked ++ [(e, L.take n)] } := by
   constructor <;> dsimp only
@@ -528,13 +751,20 @@ theorem ack_inv {q : Quorums} {s : Sys} (h : Inv q s) (e n : Nat) (m : List Nat)
     simp only [List.mem_append, List.mem_singleton, Prod.mk.injEq] at hp'
     rcases hp' with hp' | ⟨rfl, rfl⟩
     · exact h.acked e' p hp'
-    · refine ⟨m, hq, fun i hi => ?_⟩
+    · refine ⟨⟨L, hL, List.take_prefix n L⟩, m, hq, fun i hi => ?_⟩
       obtain ⟨⟨x, l0⟩, ha, hx, hlen⟩ := hall i hi
       simp only at hx hlen
       subst hx
       obtain ⟨L', hL', _, hpL⟩ := h.accFits i x l0 ha
       rw [hL] at hL'; cases hL'
       exact ⟨l0, ha, take_prefix_of_prefix n hpL hlen⟩
+  · exact h.order
+  · exact h.logClaimed
+  · exact h.starts
+  · intro x w hx hcw hwx
+    exact follows_mono (h.follows x w hx hcw hwx) rfl (Nat.le_refl _) (fun _ _ ha => ha)
+  · intro w hcw
+    exact follows_mono (h.followsNext w hcw) rfl (Nat.le_refl _) (fun _ _ ha => ha)
 
 theorem step_inv {q : Quorums} {s s' : Sys} (h : Inv q s) (a : Action) (hs : step q s a = some s') :
     Inv q s' := by
@@ -542,7 +772,20 @@ theorem step_inv {q : Quorums} {s s' : Sys} (h : Inv q s) (a : Action) (hs : ste
   | start e =>
     simp only [step] at hs
     split at hs
-    · cases hs; exact start_inv h _
+    · next hc => cases hs; subst hc; exact start_inv h
+    · cases hs
+  | admit e c n m =>
+    simp only [step] at hs
+    split at hs
+    · next hc =>
+      cases hs
+      obtain ⟨rfl, hw, hq, hall, hmax⟩ := hc
+      simp only [List.all_eq_true, List.any_eq_true, Bool.and_eq_true, beq_iff_eq,
+        decide_eq_true_eq] at hall
+      refine admit_inv h c n m (by intro hn; simp [hn] at hw) hq hall ?_
+      intro p hp
+      have := List.all_eq_true.1 hmax _ hp
+      simpa using this
     · cases hs
   | sealNode e i =>
     simp only [step] at hs
@@ -559,7 +802,7 @@ theorem step_inv {q : Quorums} {s s' : Sys} (h : Inv q s) (a : Action) (hs : ste
       · next rb hb =>
         cases hs
         simp only [List.all_eq_true, List.any_eq_true, beq_iff_eq] at hc
-        exact recover_inv h e m rb (by simpa using hc.1) hc.2.1 hc.2.2 hb
+        exact recover_inv h e m rb hc.1 (by simpa using hc.2.1) hc.2.2.1 hc.2.2.2 hb
       · cases hs
     · cases hs
   | append e xs =>
@@ -608,43 +851,54 @@ theorem acked_in_base {q : Quorums} {s : Sys} (h : Inv q s) :
   | ind x ih =>
     intro e p L hack hex hL
     obtain ⟨m, rb, hq, hrb, hbase, hcover, hup⟩ := h.recovered x L (by omega) hL
-    obtain ⟨ma, hqa, hacc⟩ := h.acked e p hack
-    obtain ⟨j, hja, hjm⟩ := q.inter ma m hqa hq
-    obtain ⟨l0, hl0, hpl0⟩ := hacc j hja
+    obtain ⟨⟨Le, hLe, _⟩, ma, hqa, hacc⟩ := h.acked e p hack
+    -- a quorum of the members that x started with took a log with p, in an epoch y from e on
+    have ⟨y, my, hey, hyx, hqy, hty⟩ : ∃ y my, e ≤ y ∧ y < x ∧ q.isQ (s.cfg0 x) my = true ∧
+        ∀ i ∈ my, ∃ l0, (y, l0) ∈ (s.node i).acc ∧ p <+: l0 := by
+      rcases h.follows x e (h.logClaimed x L hL) (h.logClaimed e Le hLe) hex with
+        hc | ⟨y, my, h1, h2, h3, h4⟩
+      · exact ⟨e, ma, Nat.le_refl _, hex, by rw [hc]; exact hqa, hacc⟩
+      · refine ⟨y, my, Nat.le_of_lt h1, h2, h3, fun i hi => ?_⟩
+        obtain ⟨l0, hl0⟩ := h4 i hi
+        obtain ⟨Ly, hLy, hby, _⟩ := h.accFits i y l0 hl0
+        exact ⟨l0, hl0, (ih y h2 e p Ly hack h1 hLy).trans hby⟩
+    obtain ⟨j, hja, hjm⟩ := q.inter _ my m hqy hq
+    obtain ⟨l0, hl0, hpl0⟩ := hty j hja
     obtain ⟨r, hr, hrn⟩ := hcover j hjm
-    have hdom := h.replyDom x r hr e l0 (by rw [hrn]; exact hl0) hex
+    have hdom := h.replyDom x r hr y l0 (by rw [hrn]; exact hl0) hyx
     have hupr := hup r hr (by rw [hrn]; exact hjm)
     obtain ⟨⟨Lb, hLb, hbb, hrbL⟩, hbx, _⟩ := h.replyFits x rb hrb
     rw [← hbase]
     unfold Dom at hdom
     unfold Up at hupr
-    by_cases hlt : e < rb.epoch
-    · exact (ih rb.epoch hbx e p Lb hack hlt hLb).trans hbb
-    · have he : e = rb.epoch := by omega
-      have hre : r.epoch = e := by omega
+    by_cases hlt : y < rb.epoch
+    · exact (ih rb.epoch hbx e p Lb hack (by omega) hLb).trans hbb
+    · have hy : y = rb.epoch := by omega
+      have hre : r.epoch = y := by omega
       have hpre : l0 <+: r.log := by
         rcases hdom with hd | hd
         · omega
         · exact hd.2
       obtain ⟨⟨Lr, hLr, _, hrL⟩, _, _⟩ := h.replyFits x r hr
       have hlen : r.log.length ≤ rb.log.length := by omega
-      rw [hre, he, hLb] at hLr
+      rw [hre, hy, hLb] at hLr
       cases hLr
       exact hpl0.trans (hpre.trans (List.prefix_of_prefix_length_le hrL hrbL hlen))
 
 /-- No acknowledged commit is lost: in any run, a prefix acknowledged in epoch e is a prefix of
 the log of every later epoch. -/
-theorem acked_in_later (q : Quorums) (acts : List Action) (e x : Nat) (p L : List Nat)
-    (hack : (e, p) ∈ (run q init acts).acked) (hex : e < x)
-    (hL : (run q init acts).wlog x = some L) : p <+: L :=
-  have h := run_inv q init acts (init_inv q)
+theorem acked_in_later (q : Quorums) (c : List Nat) (acts : List Action) (e x : Nat)
+    (p L : List Nat)
+    (hack : (e, p) ∈ (run q (init c) acts).acked) (hex : e < x)
+    (hL : (run q (init c) acts).wlog x = some L) : p <+: L :=
+  have h := run_inv q (init c) acts (init_inv q c)
   (acked_in_base h x e p L hack hex hL).trans (h.writer x L hL)
 
 /-- A node that replied to the seal of epoch x takes no log of an earlier epoch. -/
-theorem sealed_rejects (q : Quorums) (acts : List Action) (x e n : Nat) (r : Reply)
-    (hr : r ∈ (run q init acts).replies x) (hex : e < x) :
-    step q (run q init acts) (.deliver e r.node n) = none := by
-  have h3 := ((run_inv q init acts (init_inv q)).replyFits x r hr).2.2
+theorem sealed_rejects (q : Quorums) (c : List Nat) (acts : List Action) (x e n : Nat) (r : Reply)
+    (hr : r ∈ (run q (init c) acts).replies x) (hex : e < x) :
+    step q (run q (init c) acts) (.deliver e r.node n) = none := by
+  have h3 := ((run_inv q (init c) acts (init_inv q c)).replyFits x r hr).2.2
   simp only [step]
   split
   · split
