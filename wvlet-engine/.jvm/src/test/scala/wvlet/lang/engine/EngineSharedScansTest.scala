@@ -58,7 +58,8 @@ class EngineSharedScansTest extends UniTest:
     */
   private def sharesScan(query: String): Boolean =
     val on = conformance.compareQuery(query)
-    on.matched shouldBe true
+    if !on.matched then
+      fail(on.message)
     on.message.startsWith("skipped") shouldBe false
     val unit      = CompilationUnit.fromWvletString(query)
     val r         = compiler.compileSingleUnit(unit)
@@ -130,6 +131,82 @@ class EngineSharedScansTest extends UniTest:
         |limit 10
         |""".stripMargin
     sharesScan(query) shouldBe false
+  }
+
+  for (name, items) <- Seq(
+      "*"              -> "*",
+      "a qualified *"  -> "c.*",
+      "a column and *" -> "c_custkey + 1 as k, *"
+    )
+  do
+    test(s"keep every column of ${name} in a query with a subquery over the same rows") {
+      val query =
+        s"""select ${items} from customer c
+           |where c_mktsegment = 'BUILDING'
+           |  and c_acctbal > (select avg(c_acctbal) from customer where c_mktsegment = 'BUILDING')
+           |order by c_custkey
+           |limit 10""".stripMargin
+      val r = conformance.compareSql(query)
+      if !r.matched then
+        fail(r.message)
+    }
+
+  test("share the scan below a selection whose columns * reads") {
+    val query =
+      """from {
+        |  from customer
+        |  where c_mktsegment = 'BUILDING'
+        |    and c_acctbal > {
+        |      from customer where c_mktsegment = 'BUILDING' select c_acctbal.avg
+        |    }
+        |  select c_custkey, c_name
+        |} as big
+        |where c_custkey < 500
+        |select *
+        |order by c_custkey
+        |""".stripMargin
+    sharesScan(query) shouldBe true
+  }
+
+  test("keep the columns that a template or the rows of a group read") {
+    def query(rest: String): String =
+      s"""from customer
+         |where c_mktsegment = 'BUILDING'
+         |  and c_acctbal > {
+         |    from customer where c_mktsegment = 'BUILDING' select c_acctbal.avg
+         |  }
+         |${rest}
+         |""".stripMargin
+    sharesScan(query("""select c_custkey, n = sql"upper(c_name)"""")) shouldBe true
+    sharesScan(query("""select c_custkey, n = sql"count(*) over ()"""")) shouldBe true
+    sharesScan(query("""select c_custkey, n = s"${c_name}!"""")) shouldBe true
+    // The structs of `_` have every column of customer
+    readsCTE(
+      explain(conformance.engine, query("group by c_nationkey\nselect c_nationkey, items = _"))
+    ) shouldBe false
+  }
+
+  test("keep the columns that a table alias names by position") {
+    val query =
+      """from { from customer where c_mktsegment = 'BUILDING' } as t(k, name)
+        |where c_acctbal > {
+        |  from customer where c_mktsegment = 'BUILDING' select c_acctbal.avg
+        |}
+        |select k, name
+        |""".stripMargin
+    sharesScan(query) shouldBe false
+  }
+
+  test("keep the columns that a sort reads by position") {
+    val average = "from customer where c_mktsegment = 'BUILDING' select c_acctbal.avg"
+    // DuckDB's SQL has no such form: it would sort by the final select's second column
+    def sortedBy(key: String): Seq[IndexedSeq[Any]] = conformance.engineRows(s"""from customer
+         |where c_mktsegment = 'BUILDING' and c_acctbal > { ${average} }
+         |order by ${key} desc
+         |limit 3
+         |select c_custkey
+         |""".stripMargin)
+    sortedBy("2") shouldBe sortedBy("c_name")
   }
 
   test("keep reading the table when dedup compares every column") {
