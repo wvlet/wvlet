@@ -921,7 +921,7 @@ class CdpBenchArm(
   private var prepCommitSec: Double = 0
   // (arrival, event) times of the events the last prep accepted
   private var acceptedTimes: Seq[(Long, Long)] = Nil
-  // Rows of every kind that the last offer landed
+  // Arrivals and attribute updates the last offer landed
   private var lastSealed: Long = 0
   // The data files of each output table after the last step, and the versions seen
   private val tableStates   = collection.mutable.Map.empty[String, CdpTableState]
@@ -1676,16 +1676,7 @@ class CdpBenchArm(
       s"from cdp.main.${table}\nwhere arrival_sec > ${e.prevCutoff} and arrival_sec <= ${e
           .cutoff}\nagg _.count"
     )
-    lastSealed =
-      Seq(
-        "landing",
-        "attribute_landing",
-        "deletion_landing",
-        "order_line_landing",
-        "order_update_landing",
-        "product_landing",
-        "campaign_landing"
-      ).map(landed).sum
+    lastSealed = landed("landing") + landed("attribute_landing")
 
   // A capped baseline publishes its unconverged edges; the others must converge
   private def convergenceAudit: String =
