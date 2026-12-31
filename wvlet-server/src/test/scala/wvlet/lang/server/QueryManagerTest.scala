@@ -90,9 +90,11 @@ class QueryManagerTest extends UniTest:
     private def gate(id: String) = gates.computeIfAbsent(id, _ => CountDownLatch(1))
 
     override def onEvent(e: QueryEvent): Unit =
+      // Made before the event shows, so that `releaseAll` opens the gate of every started query
+      val opened = gate(e.queryId)
       events.add(e)
       if e.eventType == QueryEventType.STARTED then
-        gate(e.queryId).await(30, TimeUnit.SECONDS)
+        opened.await(30, TimeUnit.SECONDS)
 
     def release(queryId: String): Unit = gate(queryId).countDown()
     def releaseAll(): Unit             = gates.values().asScala.foreach(_.countDown())
@@ -394,22 +396,18 @@ class QueryManagerTest extends UniTest:
         """select count(*) from tpch.tiny.lineitem a, tpch.tiny.lineitem b, tpch.tiny.lineitem c
           |where a.l_partkey + b.l_partkey < c.l_partkey""".stripMargin
     ).foreach { (engine, sql) =>
+      val session = Some(engine + "-limit")
+      // Start the session's engine first, which can take longer than the limit
+      withService(QueryManagerConfig()) { (service, listener) =>
+        val id =
+          service.enqueue(QueryRequest(query = s"use ${engine}", sessionId = session)).queryId
+        listener.release(id)
+        awaitFinished(service, id).status shouldBe QueryStatus.FINISHED
+      }
+      val request = QueryRequest(query = sql, language = Some("sql"), sessionId = session)
       withService(QueryManagerConfig().withMaxQueryRunTime(2.seconds)) { (service, listener) =>
-        def submit(query: String, language: Option[String]): String =
-          val id =
-            service
-              .enqueue(
-                QueryRequest(
-                  query = query,
-                  language = language,
-                  sessionId = Some(engine + "-limit")
-                )
-              )
-              .queryId
-          listener.release(id)
-          id
-        awaitFinished(service, submit(s"use ${engine}", None)).status shouldBe QueryStatus.FINISHED
-        val id = submit(sql, Some("sql"))
+        val id = service.enqueue(request).queryId
+        listener.release(id)
         shouldBeTimedOut(awaitFinished(service, id))
         // The worker returned, so the statement no longer runs
         eventually(service.stats.running == 0, timeoutMillis = 10000)
@@ -418,11 +416,6 @@ class QueryManagerTest extends UniTest:
         shouldBeTimedOut(service.fetchNext(QueryInfoRequest(id, "0")))
       }
       withService(QueryManagerConfig()) { (service, listener) =>
-        val request = QueryRequest(
-          query = sql,
-          language = Some("sql"),
-          sessionId = Some(engine + "-limit")
-        )
         val id = service.enqueue(request).queryId
         listener.release(id)
         eventually(listener.started(id))
@@ -596,12 +589,13 @@ class QueryManagerTest extends UniTest:
     withService(QueryManagerConfig().withMaxFinishedQueries(1)) { (service, listener) =>
       val first = service.enqueue(QueryRequest(query = "select 1"))
       listener.release(first.queryId)
-      awaitFinished(service, first.queryId)
+      eventually(service.stats.finished == 1)
 
       val second = service.enqueue(QueryRequest(query = "select 2"))
       listener.release(second.queryId)
-      awaitFinished(service, second.queryId)
-      eventually(service.stats.finished == 1)
+      eventually(service.liveStatusOf(first.queryId).isEmpty)
+      service.stats.finished shouldBe 1
+      statusOf(service, second.queryId) shouldBe QueryStatus.FINISHED
 
       intercept[WvletLangException] {
         statusOf(service, first.queryId)
@@ -613,7 +607,8 @@ class QueryManagerTest extends UniTest:
     withService(QueryManagerConfig().withFinishedQueryRetention(1.millis)) { (service, listener) =>
       val q = service.enqueue(QueryRequest(query = "select 1"))
       listener.release(q.queryId)
-      eventually(service.stats.running == 0 && listener.eventsOf(q.queryId).size == 3)
+      eventually(service.stats.finished == 1)
+      // Past the retention
       Thread.sleep(10)
       // Eviction runs on the next submission
       val next = service.enqueue(QueryRequest(query = "select 2"))
