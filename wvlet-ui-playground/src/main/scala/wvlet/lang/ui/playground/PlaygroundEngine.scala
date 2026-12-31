@@ -495,6 +495,7 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
         .withDebugRun(false)
         .newContext(Symbol.NoSymbol)
       val selected = select(unit, position, selection, firstLine)
+      bindVals(unit, selected)(GenSQL.bindVal(_))
       // Drop the `-- wvlet version=..., src=...` header line of each statement
       GenSQL
         .generateSQL(unit, targetPlan = Some(selected))
@@ -556,30 +557,40 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
           loop(q)
         case ExecuteValDef(v) =>
           try
-            ValEvaluator.bind(v)(q => EngineTableRows.of(target.execute(q), Int.MaxValue))
+            bind(v)
+          catch
+            case NonFatal(e) =>
+              debug(e)
+        case _ =>
+    def bind(v: ValDef): Unit =
+      ValEvaluator.bind(v)(q => EngineTableRows.of(target.execute(q), Int.MaxValue))
+    bindVals(unit, selected)(bind)
+    loop(ExecutionPlanner.plan(unit, selected))
+    out.result()
+
+  end runnable
+
+  /** Bind the vals of the whole file, which are all visible to the selected statement */
+  private def bindVals(unit: CompilationUnit, selected: LogicalPlan)(
+      bind: ValDef => Unit
+  )(using ctx: Context): Unit =
+    if !selected.isInstanceOf[PackageDef] then
+      val tasks =
+        ExecutionPlanner.plan(unit, ctx) match
+          case ExecuteTasks(ts) =>
+            ts
+          case p =>
+            List(p)
+      tasks.foreach {
+        case ExecuteValDef(v) =>
+          try
+            bind(v)
           catch
             // The selected statement may not read this val. If it does, it reports the error
             case NonFatal(e) =>
               debug(e)
         case _ =>
-    // Vals defined anywhere in the file are visible to the selected statement
-    if !selected.isInstanceOf[PackageDef] then
-      ExecutionPlanner
-        .plan(unit, ctx)
-        .match
-          case ExecuteTasks(ts) =>
-            ts.foreach {
-              case v: ExecuteValDef =>
-                loop(v)
-              case _ =>
-            }
-          case v: ExecuteValDef =>
-            loop(v)
-          case _ =>
-    loop(ExecutionPlanner.plan(unit, selected))
-    out.result()
-
-  end runnable
+      }
 
   /** The queries whose error a test expected */
   private def expectedErrors(checks: Seq[Check]): Seq[Relation] = checks.collect {
