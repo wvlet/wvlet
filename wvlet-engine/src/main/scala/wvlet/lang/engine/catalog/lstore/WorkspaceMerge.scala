@@ -573,7 +573,9 @@ object WorkspaceMerge:
       .flatMap(_.operations)
       .foreach {
         case _: PutFiles | _: DeleteFiles | _: CommitMessage | _: MergeFrom |
-            _: TransactionMetadata =>
+            _: TransactionMetadata | _: SetHorizon =>
+          ()
+        case op: CreateTable if LogWarehouse.isSyncTable(op.name) =>
           ()
         case op: AddFiles if isSyncTable(op.table) =>
           ()

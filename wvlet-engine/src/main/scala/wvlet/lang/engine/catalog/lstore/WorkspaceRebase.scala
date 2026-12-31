@@ -2,9 +2,13 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.lstore.LogChangesets.Changeset
 import wvlet.lang.lstore.LogBranches
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ULID
+
+import scala.util.Try
+import scala.util.control.NonFatal
 
 /**
   * Rebases of workspace branches: the changesets of a branch since its merge base with another
@@ -65,13 +69,18 @@ object WorkspaceRebase extends LogSupport:
 
   end versionsOf
 
+  private def isHorizon(t: Changeset): Boolean =
+    t.operations.nonEmpty && t.operations.forall(_.isInstanceOf[CatalogOp.SetHorizon])
+
   // The versions of `source` after `from`, without merges of the versions in the clock `covered`,
-  // whose changes are there already
+  // whose changes are there already, and without what only expiry wrote. A version may hold the
+  // transactions of several sessions: it is replayed when any of them is to be
   private def versionsAfter(source: LogCatalog, from: Long, covered: Map[String, Long]): Seq[Long] =
     (from + 1 to source.head).filter { seq =>
-      !LogChangesets
-        .read(source, seq - 1, seq)
-        .exists(_.merge.exists(m => covered.get(m.branch).exists(_ >= m.seq)))
+      val txs = LogChangesets.read(source, seq - 1, seq)
+      !txs.forall(t =>
+        t.merge.exists(m => covered.get(m.branch).exists(_ >= m.seq)) || isHorizon(t)
+      )
     }
 
   /**
@@ -190,7 +199,7 @@ object WorkspaceRebase extends LogSupport:
       try
         c.dropBranch(name)
       catch
-        case e: WvletLangException =>
+        case NonFatal(e) =>
           warn(s"Can't drop branch ${name}: ${e.getMessage}")
     val replayed =
       try
@@ -251,16 +260,18 @@ object WorkspaceRebase extends LogSupport:
       Outcome.Rebased(source.branch, replayed + late)
     catch
       // The drop was refused, such as for a branch that starts from it since
-      case e: WvletLangException if c.branches.exists(_.id == source.branchId) =>
+      // A store that can't list its branches now may have dropped this one
+      case NonFatal(e) if Try(c.branches.exists(_.id == source.branchId)).getOrElse(false) =>
         dropTemp()
         throw e
-      case e: WvletLangException =>
+      case NonFatal(e) =>
         throw StatusCode
           .UNEXPECTED_STATE
           .newException(
             s"Rebasing branch ${source.branch} in place failed after dropping it: ${e
                 .getMessage}. Branch ${name} holds the rebased changesets: rebase it as ${source
-                .branch}, or merge it"
+                .branch}, or merge it",
+            e
           )
 
   end inPlace
