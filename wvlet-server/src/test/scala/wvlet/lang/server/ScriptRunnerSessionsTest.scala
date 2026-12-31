@@ -189,4 +189,38 @@ class ScriptRunnerSessionsTest extends UniTest:
       shortLived.close()
   }
 
+  test("should count the idle time of a session from the end of its last statement") {
+    var now      = 0L
+    val sessions = ScriptRunnerSessions(
+      workEnv,
+      config,
+      provider,
+      threadManager,
+      TaskQueue(InMemoryItemStore()),
+      Duration(1000, "ms"),
+      clock = () => now
+    )
+    try
+      val first =
+        sessions.withRunner(Some("a")) { r =>
+          now += 5000
+          // Another session's request evicts what is idle
+          sessions.runnerFor(Some("b"))
+          r
+        }
+      now += 1000
+      sessions.runnerFor(Some("a")) shouldBeTheSameInstanceAs first
+      now += 1001
+      (sessions.runnerFor(Some("a")) eq first) shouldBe false
+      // A failed statement leaves its session too
+      intercept[IllegalStateException] {
+        sessions.withRunner(Some("a"))(_ => throw IllegalStateException("failed"))
+      }
+      now += 1001
+      sessions.runnerFor(None)
+      sessions.sessionCount shouldBe 1
+    finally
+      sessions.close()
+  }
+
 end ScriptRunnerSessionsTest

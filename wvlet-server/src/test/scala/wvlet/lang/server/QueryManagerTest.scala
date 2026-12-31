@@ -64,7 +64,11 @@ class QueryManagerTest extends UniTest:
   private val profile       = Profile(name = "test", connectors = Seq(engine, inProcess))
   private val provider      = ConnectorProvider(workEnv)
   private val threadManager = ThreadManager()
-  private val sessions      = ScriptRunnerSessions(
+  // What tests add to the clock of the sessions
+  @volatile
+  private var clockOffset = 0L
+
+  private val sessions = ScriptRunnerSessions(
     workEnv,
     WvletScriptRunnerConfig(
       interactive = false,
@@ -75,7 +79,8 @@ class QueryManagerTest extends UniTest:
     provider,
     threadManager,
     TaskQueue(InMemoryItemStore()),
-    ScriptRunnerSessions.DefaultIdleTimeout
+    ScriptRunnerSessions.DefaultIdleTimeout,
+    clock = () => System.currentTimeMillis() + clockOffset
   )
 
   override def afterAll: Unit =
@@ -148,6 +153,35 @@ class QueryManagerTest extends UniTest:
       eventually(listener.started(second.queryId))
       listener.release(second.queryId)
       awaitFinished(service, second.queryId).status shouldBe QueryStatus.FINISHED
+    }
+  }
+
+  test("keep the session of a query that waits longer than the idle timeout") {
+    withService(QueryManagerConfig().withMaxRunningQueries(1)) { (service, listener) =>
+      def runner(session: String) = sessions.runnerFor(Some(session))
+      val waiting                 = runner("long-wait")
+      val canceled                = runner("canceled")
+      val first  = service.enqueue(QueryRequest(query = "select 1", sessionId = Some("s1")))
+      val second = service.enqueue(QueryRequest(query = "select 2", sessionId = Some("long-wait")))
+      val third  = service.enqueue(QueryRequest(query = "select 3", sessionId = Some("canceled")))
+      eventually(listener.started(first.queryId))
+
+      clockOffset += ScriptRunnerSessions.DefaultIdleTimeout.toMillis + 60000
+      sessions.evictIdleSessions()
+      runner("long-wait") shouldBeTheSameInstanceAs waiting
+      runner("canceled") shouldBeTheSameInstanceAs canceled
+
+      service.cancel(third.queryId)
+      listener.release(first.queryId)
+      eventually(listener.started(second.queryId))
+      listener.release(second.queryId)
+      awaitFinished(service, second.queryId).status shouldBe QueryStatus.FINISHED
+      eventually(service.stats.running == 0)
+
+      // They end like others once nothing waits or runs in them
+      clockOffset += ScriptRunnerSessions.DefaultIdleTimeout.toMillis + 60000
+      (runner("long-wait") eq waiting) shouldBe false
+      (runner("canceled") eq canceled) shouldBe false
     }
   }
 

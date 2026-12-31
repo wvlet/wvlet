@@ -97,11 +97,13 @@ private[monitor] class MonitorReader(
     // A runner keeps every statement it compiled, so a page that polls needs a new one at times.
     // The old one is evicted once idle
     val period = System.currentTimeMillis() / MonitorReader.SessionMillis
-    val runner = sessions.runnerFor(Some(s"monitor-${period}"), None, caller)
-    // A session's compiler is not thread-safe
-    val result = runner.synchronized {
-      runner.runStatement(request)(using QueryProgressMonitor.noOp)
-    }
+    val result =
+      sessions.withRunner(Some(s"monitor-${period}"), None, caller) { runner =>
+        // A session's compiler is not thread-safe
+        runner.synchronized {
+          runner.runStatement(request)(using QueryProgressMonitor.noOp)
+        }
+      }
     result.getAllErrors.headOption match
       case Some(e: WvletLangException) if MonitorReader.missingCodes.contains(e.statusCode) =>
         debug(s"Not readable for ${caller.user}: ${e.getMessage}")
