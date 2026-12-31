@@ -138,4 +138,17 @@ class ExecutionPlannerTest extends UniTest:
     steps.count(_.isInstanceOf[ExecuteTest]) shouldBe 1
   }
 
+  test("should plan a long query as one step, not as deep as its relations") {
+    val concats = s"from [[1]] as t(a)${"\nconcat { from [[2]] as u(a) }" * 30}"
+    for debugRun <- List(false, true) do
+      plan(concats, debugRun).isInstanceOf[ExecuteQuery] shouldBe true
+      plan(s"${concats}\ntest _.size should be 31", debugRun) match
+        case ExecuteTasks(tasks) =>
+          tasks.exists(_.isInstanceOf[ExecuteTasks]) shouldBe false
+          tasks.map(_.planName) shouldBe List("ExecuteQuery", "ExecuteTest")
+        case other =>
+          debugRun shouldBe false
+          other.isInstanceOf[ExecuteQuery] shouldBe true
+  }
+
 end ExecutionPlannerTest

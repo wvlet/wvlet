@@ -111,15 +111,28 @@ sealed trait ExecutionPlan extends TreeNode with Product:
 end ExecutionPlan
 
 object ExecutionPlan:
-  def empty: ExecutionPlan                             = ExecuteNothing
+  def empty: ExecutionPlan = ExecuteNothing
+
+  /**
+    * The tasks in one flat list, however deep the relations they come from are nested: the plan is
+    * walked recursively
+    */
   def apply(tasks: List[ExecutionPlan]): ExecutionPlan =
-    tasks match
+    val steps = tasks.flatMap {
+      case ExecuteTasks(nested) =>
+        nested
+      case ExecuteNothing =>
+        Nil
+      case task =>
+        List(task)
+    }
+    steps match
       case Nil =>
         ExecuteNothing
       case task :: Nil =>
         task
-      case lst =>
-        ExecuteTasks(lst)
+      case _ =>
+        ExecuteTasks(steps)
 
 case object ExecuteNothing extends ExecutionPlan:
   override def isEmpty: Boolean = true
