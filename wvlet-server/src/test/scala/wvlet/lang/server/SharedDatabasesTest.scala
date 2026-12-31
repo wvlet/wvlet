@@ -272,7 +272,8 @@ class SharedDatabasesTest extends SharedDatabasesFixture:
       val blocker = Files.createDirectories(folder.resolve("databases.json.tmp/x"))
       try
         val e = s.failure(root, "create database 's3://lake/ops/half' as half")
-        e.getMessage shouldContain "Database half isn't shared"
+        e.getMessage shouldContain "Failed to share database half"
+        e.getMessage shouldContain "DirectoryNotEmptyException"
         e.getMessage shouldContain "`if not exists`"
       finally
         Files.delete(blocker)

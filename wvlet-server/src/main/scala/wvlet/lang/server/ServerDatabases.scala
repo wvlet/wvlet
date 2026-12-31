@@ -327,7 +327,7 @@ class ServerDatabases(
           catch
             case NonFatal(e) =>
               isUnread = isPassing(e)
-              error(s"Keeping the last list of databases: ${e.getMessage}")
+              error(s"Keeping the last list of databases: ${ServerDatabases.reasonOf(e)}")
       }
     list
 
@@ -384,6 +384,7 @@ class ServerDatabases(
               forget()
             catch
               case NonFatal(e2) =>
+                warn(s"Database ${db.name} stays in the list without an owner: ${e2}")
                 e.addSuppressed(e2)
             throw e
     catch
@@ -395,7 +396,8 @@ class ServerDatabases(
             case _ =>
               StatusCode.INTERNAL_ERROR
         throw code.newException(
-          s"Database ${db.name} isn't shared: ${e.getMessage}. Its folder ${db.root} holds a " +
+          s"Failed to share database ${db.name}: ${ServerDatabases.reasonOf(e)}. The folder ${db
+              .root} holds a " +
             "database now, so use another folder, or let an admin run the statement with " +
             "`if not exists`",
           e
@@ -438,6 +440,14 @@ object ServerDatabases:
 
   /** How long the start of a server waits for its databases */
   val StartMillis: Long = 10_000L
+
+  // Some I/O errors have only a path as their message
+  private def reasonOf(e: Throwable): String =
+    e match
+      case w: WvletLangException =>
+        w.getMessage
+      case _ =>
+        e.toString
 
   private def isIn(obj: SecurableObject, database: String): Boolean = obj
     .selfAndAncestors
