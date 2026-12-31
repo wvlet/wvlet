@@ -485,58 +485,78 @@ class GitHistory(
           var prev = Option.empty[GitSha]
           x.imports
             .take(upTo + 1)
-            .foreach { case Imported(cs, s, row, tree, _) =>
-              if !shaMarks.contains(s) then
-                val parent = parentOf(s, row, cs, tree, prev).orElse(prev.flatMap(shaMarks.get))
-                emitImport(cs, s, row, parent, tree)
-              prev = Some(s)
+            .foreach { i =>
+              if !shaMarks.contains(i.sha) then
+                val (parent, tree) = parentOf(i, prev)
+                emitImport(i.changeset, i.sha, i.row, parent, tree)
+              prev = Some(i.sha)
             }
           shaMarks(sha)
 
-    // The mark of the commit among those written so far that is the parent of import `sha`
+    /**
+      * The mark of the commit among those written so far that is the parent of import `i`, or else
+      * the import before it, and the tree of `i`. The branch may hold changes of main that the
+      * remote didn't have when it got the commit, so the tree is its parent's with the paths that
+      * the commit changed
+      */
     private def parentOf(
-        sha: GitSha,
-        row: Row,
-        cs: Changeset,
-        tree: Map[String, WorkspaceEntry],
+        i: Imported,
         prev: Option[GitSha]
-    ): Option[Int] =
-      // The tree as the walk exports it: LFS pointers in place of their files
-      val t = GitObjects.buildTree(
-        tree
-          .toSeq
-          .flatMap((p, e) =>
-            exportAs(p, e, tree, imported = true) match
-              case GitSync.ExportAs.Content =>
-                Some(
-                  (
-                    p,
-                    GitSync.modeOf(e),
-                    blobShas.getOrElseUpdate((e.sha256, false), GitObjects.blobSha(w.readEntry(e)))
-                  )
-                )
-              case GitSync.ExportAs.Pointer(ptr) =>
-                Some(
-                  (
-                    p,
-                    GitSync.modeOf(e),
-                    blobShas.getOrElseUpdate((e.sha256, true), GitObjects.blobSha(ptr.toBytes))
-                  )
-                )
-              case GitSync.ExportAs.Skipped(_) =>
-                None
+    ): (Option[Int], Map[String, WorkspaceEntry]) =
+      val message   = originalMessage(i.changeset.message.getOrElse(""), i.sha)
+      val author    = GitIdent.parse(i.row.author)
+      val committer = GitIdent.parse(i.row.committer)
+      def isChildOf(parent: Option[GitSha], tree: GitSha): Boolean =
+        GitObjects.commitSha(GitCommit(tree, parent.toSeq, author, committer, message)) == i.sha
+      def treeOn(parent: GitSha): Map[String, WorkspaceEntry] =
+        i.paths
+          .foldLeft(states(shaMarks(parent)))((t, p) =>
+            i.tree.get(p).fold(t - p)(e => t.updated(p, e))
           )
-      )
-      val message                         = originalMessage(cs.message.getOrElse(""), sha)
-      val author                          = GitIdent.parse(row.author)
-      val committer                       = GitIdent.parse(row.committer)
-      val candidates: Seq[Option[GitSha]] =
-        prev.toSeq.map(Some(_)) ++ shaMarks.keys.toSeq.map(Some(_)) :+ None
-      candidates
-        .find(p => GitObjects.commitSha(GitCommit(t, p.toSeq, author, committer, message)) == sha)
-        .flatMap(_.map(shaMarks))
+      // What the remote's branch was at: the import before, or what main exported last
+      val exported = from.flatMap(m => shaMarks.find(_._2 == m).map(_._1))
+      (prev ++ exported)
+        .find(p => isChildOf(Some(p), treeShaOf(treeOn(p))))
+        .map(p => (shaMarks.get(p), treeOn(p)))
+        .getOrElse {
+          val t          = treeShaOf(i.tree)
+          val candidates = shaMarks.keys.toSeq.map(Some(_)) :+ None
+          candidates.find(isChildOf(_, t)) match
+            case Some(p) =>
+              (p.map(shaMarks), i.tree)
+            case None =>
+              // Signed, or a merge, which can't be written again as it was
+              (prev.flatMap(shaMarks.get), prev.fold(i.tree)(treeOn))
+        }
 
     end parentOf
+
+    // The id of `tree` as the walk exports it: LFS pointers in place of their files
+    private def treeShaOf(tree: Map[String, WorkspaceEntry]): GitSha = GitObjects.buildTree(
+      tree
+        .toSeq
+        .flatMap((p, e) =>
+          exportAs(p, e, tree, imported = true) match
+            case GitSync.ExportAs.Content =>
+              Some(
+                (
+                  p,
+                  GitSync.modeOf(e),
+                  blobShas.getOrElseUpdate((e.sha256, false), GitObjects.blobSha(w.readEntry(e)))
+                )
+              )
+            case GitSync.ExportAs.Pointer(ptr) =>
+              Some(
+                (
+                  p,
+                  GitSync.modeOf(e),
+                  blobShas.getOrElseUpdate((e.sha256, true), GitObjects.blobSha(ptr.toBytes))
+                )
+              )
+            case GitSync.ExportAs.Skipped(_) =>
+              None
+        )
+    )
 
   end Walker
 
