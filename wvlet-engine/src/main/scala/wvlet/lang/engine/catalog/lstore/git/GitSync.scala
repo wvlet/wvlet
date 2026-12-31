@@ -742,7 +742,7 @@ object GitSync:
             // folder takes the name of a file, git fast-export writes its files before the delete
             val under =
               view
-                .entries(id, s"${path}/")
+                .entriesUnder(id, s"${path}/")
                 .map(_._1)
                 .filterNot(p => state.get(p).exists(_.isDefined))
                 .toSeq
