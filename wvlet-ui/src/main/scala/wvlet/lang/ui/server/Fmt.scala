@@ -75,10 +75,10 @@ object Fmt:
     else
       f"${v}%.1f${units(i)}"
 
-  /** A percentage of `part` in `whole`, 0 when the whole is 0 */
   /** A share of a length, as CSS takes it */
   def cssPercent(share: Double): String = f"${share * 100}%.3f%%"
 
+  /** A percentage of `part` in `whole`, 0 when the whole is 0 */
   def percent(part: Long, whole: Long): Int =
     if whole <= 0 then
       0
