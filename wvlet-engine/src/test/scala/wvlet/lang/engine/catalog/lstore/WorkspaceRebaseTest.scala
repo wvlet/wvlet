@@ -166,7 +166,7 @@ class WorkspaceRebaseTest extends UniTest:
     }
     val temp = branches.find(_.startsWith("dev_rebase_")).get
     e.getMessage shouldContain s"Branch ${temp} holds"
-    e.getMessage shouldContain "conflicts at docs/'a.md' and was left out"
+    e.getMessage shouldContain "conflicts at docs/'a.md', so it and any later ones were left out"
     files(temp) shouldBe Map("a.md" -> lines.replace("1\n", "one\n"), "b.md" -> "b")
   }
 

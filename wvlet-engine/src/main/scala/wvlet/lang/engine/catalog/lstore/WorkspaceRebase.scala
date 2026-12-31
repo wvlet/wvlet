@@ -226,26 +226,19 @@ object WorkspaceRebase extends LogSupport:
         case Outcome.Rebased(_, n) =>
           n
         case x: Outcome.Conflicts =>
-          // A staged merge of a branch that was dropped can't be settled
+          // The source was dropped, so nobody could settle it
           StagedMerges.abort(to, Some(x.conflicts.id))
           throw StatusCode
             .UNEXPECTED_STATE
             .newException(
-              s"Version ${x.version} of branch ${from.branch}, committed meanwhile, conflicts at ${x
+              s"Version ${x.version} of branch ${from.branch} conflicts at ${x
                   .conflicts
                   .conflicts
                   .map(y => s"${y.name}/'${y.path}'")
-                  .mkString(", ")} and was left out"
+                  .mkString(", ")}, so it and any later ones were left out"
             )
     try
       c.dropBranch(source.branch)
-    catch
-      case e: WvletLangException =>
-        // Refused, such as for a branch that starts from it since
-        if c.branches.exists(_.id == source.branchId) then
-          dropTemp()
-        throw e
-    try
       val late = replayAll(
         source,
         versionsAfter(source, head, LogMerges.clock(done, done.head)),
@@ -257,6 +250,10 @@ object WorkspaceRebase extends LogSupport:
       dropTemp()
       Outcome.Rebased(source.branch, replayed + late)
     catch
+      // The drop was refused, such as for a branch that starts from it since
+      case e: WvletLangException if c.branches.exists(_.id == source.branchId) =>
+        dropTemp()
+        throw e
       case e: WvletLangException =>
         throw StatusCode
           .UNEXPECTED_STATE
