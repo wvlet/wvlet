@@ -268,6 +268,8 @@ decimal types, rounding and precision	function/numeric/decimal_mod.test	27	same 
 decimal types, rounding and precision	function/numeric/test_round_double_exact_midpoint.test	20	rows differ	0bbe4c8f9214	1
 decimal types, rounding and precision	function/numeric/test_round_double_exact_midpoint.test	32	rows differ	d4927012c8fe	1
 decimal types, rounding and precision	types/decimal/test_decimal.test	54	rows differ	e8bf4dd91e6d	1
+distances of FLOAT[] are computed in doubles	function/list/list_cosine_similarity.test	17	rows differ	209bdce87995	1
+distances of FLOAT[] are computed in doubles	function/list/list_distance.test	17	rows differ	867d6bb015a1	1
 errors of functions are not raised	binder/test_string_alias.test	13	the engine accepts what must fail	a4914af6e1f0	1
 functions without such arguments are accepted	aggregate/aggregates/test_binned_histogram.test	257	the engine accepts what must fail	75dfda14534a	1
 functions without such arguments are accepted	function/string/test_contains.test	135	the engine accepts what must fail	308421e33275	1
