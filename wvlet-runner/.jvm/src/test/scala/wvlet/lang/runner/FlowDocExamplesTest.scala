@@ -123,7 +123,10 @@ abstract class FlowDocExamples extends UniTest:
         if compiledOnly.exists(code.contains) then
           compile(withContext)
         else if code.contains("run flow ") then
-          summaryStates(execute(withContext)).filter(_ != "success") shouldBe Nil
+          val states = summaryStates(execute(withContext))
+          states.filter(_ != "success") shouldBe Nil
+          if !code.contains("where state != 'success'") then
+            states.isEmpty shouldBe false
         else
           runFlows(withContext)
       catch

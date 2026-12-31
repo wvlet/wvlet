@@ -253,6 +253,11 @@ class FlowStageEngineTest extends UniTest:
         )
         engine.rowValues("summary", List("state", "attempts")) shouldBe
           List(List(Some("it's"), Some("2")), List(None, Some("1")))
+        // Engines write a time with or without a "T" and a fraction
+        engine
+          .rowValues("summary", List("at"))
+          .map(_.head.map(_.replace('T', ' ').take(19))) shouldBe
+          List(Some("2026-01-02 03:04:05"), None)
         engine.replaceTableWithRows("summary", columns, Nil)
         engine.rowCount("summary") shouldBe Some(0L)
       }

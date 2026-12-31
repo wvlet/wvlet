@@ -99,24 +99,52 @@ class FlowConnectorStagingTest extends UniTest:
     val result = compiler.compileSingleUnit(unit)
     executor.executeSingle(unit, result.context)
 
+  /** The state of each stage. A failed stage is a row of the result of `run flow`, not an error */
+  private def runFlow(flow: String): Seq[(Any, Any)] =
+    val name = flow.trim.split("\\s+")(1)
+    run(s"${flow.stripMargin}\n\nrun flow ${name}") match
+      case QueryResultList(rs) =>
+        rs.collect { case t: TableRows =>
+            t.rows.map(r => r("stage") -> r("state"))
+          }
+          .flatten
+      case t: TableRows =>
+        t.rows.map(r => r("stage") -> r("state"))
+      case other =>
+        fail(s"Unexpected result: ${other}")
+
+  private def tablesOf(c: ConnectorConfig): List[String] = provider
+    .getDBConnector(c)
+    .queryJsonRows("select table_name from duckdb_tables() order by table_name")
+
   test("should stage a cross-connector table into the stage's engine") {
-    val result = run("""flow staging_flow = {
-        |  stage copied = from second.remote_events
-        |  stage counted = from copied | select count(*) as cnt
-        |}
-        |
-        |run flow staging_flow""".stripMargin)
-    result.isSuccess shouldBe true
+    provider
+      .getDBConnector(second)
+      .execute("""create table typed_events as select * from (values
+        |  (1, 1.50::decimal(10,2), date '2026-01-02', '007'),
+        |  (2, null, null, null)) t(id, price, day, code)""".stripMargin)
+    runFlow("""flow staging_flow = {
+        |  stage copied = from second.typed_events
+        |  stage saved = from copied | save to staged_events
+        |}""") shouldBe Seq("copied" -> "success", "saved" -> "success")
+    provider
+      .getDBConnector(first)
+      .queryJsonRows("""select id, price::varchar as price, typeof(price) as price_type,
+        |  day::varchar as day, typeof(day) as day_type, code
+        |from staged_events order by id""".stripMargin) shouldBe
+      List(
+        """{"id":1,"price":"1.50","price_type":"DECIMAL(10,2)","day":"2026-01-02","day_type":"DATE","code":"007"}""",
+        """{"id":2,"price":null,"price_type":"DECIMAL(10,2)","day":null,"day_type":"DATE","code":null}"""
+      )
   }
 
   test("should stage a 4-part cross-connector table into the stage's engine") {
-    val result = run("""flow four_part_flow = {
+    runFlow("""flow four_part_flow = {
         |  stage copied = from second.extra.main.extra_events
-        |  stage checked = from copied | select count(*) as cnt
-        |}
-        |
-        |run flow four_part_flow""".stripMargin)
-    result.isSuccess shouldBe true
+        |  stage saved = from copied | save to extra_copy
+        |}""") shouldBe Seq("copied" -> "success", "saved" -> "success")
+    provider.getDBConnector(first).queryJsonRows("from extra_copy") shouldBe
+      List("""{"id":9,"tag":"x"}""")
   }
 
   test("should drop the copies of a stage that was stopped") {
@@ -159,12 +187,33 @@ class FlowConnectorStagingTest extends UniTest:
   test("should run a stage on an explicitly selected engine") {
     // `in first` names the default engine explicitly; resolution must go through the
     // engine-name path (not the default fallback)
-    val result = run("""flow on_engine_flow = {
-        |  stage base in first = from second.remote_events | select id
-        |}
-        |
-        |run flow on_engine_flow""".stripMargin)
-    result.isSuccess shouldBe true
+    runFlow("""flow on_engine_flow = {
+        |  stage base in first = from second.remote_events | select id | save to first_ids
+        |}""") shouldBe Seq("base" -> "success")
+    provider.getDBConnector(first).queryJsonRows("from first_ids order by id") shouldBe
+      List("""{"id":1}""", """{"id":2}""")
+  }
+
+  test("should run stages after each other on another engine, and drop their run tables") {
+    val before = tablesOf(second)
+    runFlow("""flow second_engine_flow = {
+        |  stage a in second = from remote_events | where id > 1
+        |  stage b in second = from a | select id, tag | save to second_events
+        |}""") shouldBe Seq("a" -> "success", "b" -> "success")
+    provider.getDBConnector(second).queryJsonRows("from second_events") shouldBe
+      List("""{"id":2,"tag":"b"}""")
+    tablesOf(second).diff(before) shouldBe List("""{"table_name":"second_events"}""")
+  }
+
+  test("should refuse a stage that reads a stage of another engine, before any runs") {
+    val e = intercept[WvletLangException] {
+      runFlow("""flow two_engines_flow = {
+          |  stage a in second = from remote_events | save to never_written
+          |  stage b in first = from a
+          |}""")
+    }
+    e.getMessage shouldContain "Stage b runs on 'first' but reads stage a"
+    tablesOf(second).filter(_.contains("never_written")) shouldBe Nil
   }
 
   test("should reject stage on with a hint to use in") {
