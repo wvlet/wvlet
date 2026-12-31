@@ -2986,7 +2986,7 @@ class LogWarehouse(
         )
     // The declaration holds the other indexes too, as this transaction read them
     if kind.allowsSeveral then
-      tx.requireUnchanged(tx.ref(id), kind.property)
+      tx.requireUnchanged(tx.ref(id), kind.property)(_.properties.get(kind.property))
     tx.stage(Seq(SetProperties(tx.ref(id), Map(kind.property -> declaration))))
 
   // Whether the configuration of the table's mirror is what declares its indexes
@@ -3645,6 +3645,22 @@ class LogWarehouse(
       reads: Seq[TableRead]
   ): WarehouseTable = write(key, schema, batches, properties, mustBeNew = false, reads = reads)
 
+  override def rewrite(
+      key: String,
+      schema: Schema,
+      batches: Seq[Batch],
+      properties: Map[String, String],
+      reads: Seq[TableRead]
+  ): WarehouseTable = write(
+    key,
+    schema,
+    batches,
+    properties,
+    mustBeNew = false,
+    reads = reads,
+    keepsSpec = true
+  )
+
   /**
     * Replaces table `key` as [[replace]] does, but with new columns in the order of `schema`, where
     * [[replace]] keeps the column ids of columns it finds by name. Columns are in the order of
@@ -3711,8 +3727,8 @@ class LogWarehouse(
     }
     own.map(_.seq).minOption
 
-  // A write that sets the declared constraints and defaults of a table sets all of them, as the
-  // statement made them from the ones in `reads`. It fails when another command changed them since
+  // Fails a write that sets the declared constraints and defaults of a table, all of them made from
+  // the ones in `reads`, when another command changed them since
   private def checkSpecUnchanged(
       tx: StagedChanges,
       view: CatalogReader,
@@ -3725,14 +3741,17 @@ class LogWarehouse(
         (id, row) <- lookup(view, key)
         r         <- readsOf(view, key, reads).find(_.table == id)
       do
-        if r.spec != LogWarehouse.specOf(row.properties) then
+        if r.spec.filter(TableWriter.declaresAny) != LogWarehouse.declaredIn(row.properties) then
           throw StatusCode
             .COMMIT_CONFLICT
             .newException(
               s"The constraints or defaults of table ${key} changed since this statement read " +
                 "them: run it again"
             )
-        tx.requireUnchanged(tx.ref(id), TableWriter.SpecProperty)
+        // The new ones name the columns, too
+        tx.requireUnchanged(tx.ref(id), "the columns, constraints, or defaults")(row =>
+          (row.schemaVersion, LogWarehouse.declaredIn(row.properties))
+        )
 
   // Checks for an existing table inside the transaction, so a concurrent create isn't overwritten
   private def write(
@@ -3743,11 +3762,13 @@ class LogWarehouse(
       mustBeNew: Boolean,
       reserved: Boolean = false,
       reads: Seq[TableRead] = Nil,
-      newColumns: Boolean = false
+      newColumns: Boolean = false,
+      keepsSpec: Boolean = false
   ): WarehouseTable =
     committed(key) { (tx, view) =>
       val since = readAt(view, key, reads)
-      checkSpecUnchanged(tx, view, key, properties.keys, reads)
+      if keepsSpec then
+        checkSpecUnchanged(tx, view, key, properties.keys, reads)
       val s = stageTable(tx, view, key, schema, properties, mustBeNew, reserved, newColumns)
       stageRows(tx, s, writeInTableOrder(tx, s.table, schema, batches), since)
     }
@@ -4400,6 +4421,11 @@ object LogWarehouse:
   private def specOf(properties: Map[String, String]): Option[String] = properties
     .get(TableWriter.SpecProperty)
     .filter(_.nonEmpty)
+
+  // `specOf` where it declares something: `create table` stores the columns also when none has a
+  // constraint or default
+  private def declaredIn(properties: Map[String, String]): Option[String] = specOf(properties)
+    .filter(TableWriter.declaresAny)
 
   private def checkMayCommitAlone(what: String): Unit =
     if stagesOnly.get() then

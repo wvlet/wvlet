@@ -791,6 +791,52 @@ class LogConcurrentCommandsTest extends UniTest:
       conflicts > 0 shouldBe true
     }
 
+  // Table t whose spec, as `create table` stores it, has the default `v` of column v
+  private def createTable(w: LogWarehouse, v: Any): Unit =
+    val spec = TableWriter.TableSpec(
+      Seq(ColumnSpec("k", PType.Int64), ColumnSpec("v", PType.Int64, v))
+    )
+    w.replace(
+      "t",
+      schema,
+      batches(1L                   -> 10L),
+      Map(TableWriter.SpecProperty -> TableWriter.specToJson(spec))
+    )
+    ()
+
+  private def alter(w: LogWarehouse, op: AlterOp): Unit =
+    w.refresh()
+    writing(w)(_.alterTable("t", Seq(op)))
+
+  test("should run a save of a table's own rows while another command sets a default") {
+    interrupted(createTable(_, 1L))(w => writing(w)(_.saveTo("t", scan("t"))))(
+      alter(_, AlterOp.SetDefault("v", 5L, PType.Int64))
+    ) { (w, failure) =>
+      failure shouldBe None
+      contentOf(w.table("t")) shouldBe Seq(1L -> 10L)
+    }
+  }
+
+  test("should run two alters at once that leave a table without constraints") {
+    interrupted(createTable(_, null))(alter(_, AlterOp.DropNotNull("v")))(
+      alter(_, AlterOp.DropNotNull("k"))
+    )((_, failure) => failure shouldBe None)
+  }
+
+  test("should not lose a default while another command renames its column") {
+    interrupted(createTable(_, null))(alter(_, AlterOp.SetDefault("v", 5L, PType.Int64)))(
+      alter(_, AlterOp.RenameColumn("v", "u"))
+    ) { (w, failure) =>
+      val t = w.table("t").asInstanceOf[WarehouseTable]
+      if failure.isEmpty then
+        TableWriter
+          .specFromJson(t.properties(TableWriter.SpecProperty), t.schema)
+          .columns
+          .last
+          .default shouldBe 5L
+    }
+  }
+
   test("should notice a target that only a subquery's filter reads") {
     interrupted(_.replace("t", schema, batches(1L -> 10L)))(w =>
       writing(w)(_.saveTo("t", Filter(scan("src"), Not(inTable("t"), NoSpan), NoSpan)))

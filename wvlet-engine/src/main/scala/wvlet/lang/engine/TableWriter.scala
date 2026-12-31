@@ -2511,17 +2511,30 @@ object TableWriter:
       )
     ).toJSON
 
+  private def items(v: Option[JSONValue]): IndexedSeq[JSONValue] =
+    v match
+      case Some(JSONArray(vs)) =>
+        vs
+      case _ =>
+        IndexedSeq.empty
+
+  /** Whether the spec `json` of [[specToJson]] has a constraint or a default */
+  private[engine] def declaresAny(json: String): Boolean =
+    val o = JSON.parse(json).asInstanceOf[JSONObject]
+    items(o.get("uniqueKeys")).nonEmpty ||
+    items(o.get("columns")).exists {
+      case c: JSONObject =>
+        c.get("notNull").contains(JSONBoolean(true)) ||
+        c.get("default").exists(_.isInstanceOf[JSONString])
+      case _ =>
+        false
+    }
+
   /** The spec from [[specToJson]], typed by the table's columns */
   def specFromJson(json: String, schema: Schema): TableSpec =
-    val o                                                = JSON.parse(json).asInstanceOf[JSONObject]
-    def arr(v: Option[JSONValue]): IndexedSeq[JSONValue] =
-      v match
-        case Some(JSONArray(vs)) =>
-          vs
-        case _ =>
-          IndexedSeq.empty
+    val o      = JSON.parse(json).asInstanceOf[JSONObject]
     val byName =
-      arr(o.get("columns"))
+      items(o.get("columns"))
         .collect { case c: JSONObject =>
           c.get("name")
             .collect { case JSONString(n) =>
@@ -2546,8 +2559,8 @@ object TableWriter:
           c.flatMap(_.get("notNull")).contains(JSONBoolean(true))
         )
       }
-    val keys = arr(o.get("uniqueKeys")).map(k =>
-      arr(Some(k)).collect { case JSONString(n) =>
+    val keys = items(o.get("uniqueKeys")).map(k =>
+      items(Some(k)).collect { case JSONString(n) =>
         n
       }
     )
