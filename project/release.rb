@@ -10,7 +10,9 @@ end
 
 def ask(question)
   print question
-  STDIN.gets.to_s.strip
+  answer = STDIN.gets
+  abort("\nStopped: no answer") if answer.nil?
+  answer.strip
 end
 
 current_branch = `git rev-parse --abbrev-ref HEAD`.strip
@@ -46,4 +48,10 @@ next_version = default_version if next_version.empty?
 
 tag = "v#{next_version}"
 run("git", "tag", "-a", "-m", "wvlet #{next_version}", tag)
-run("git", "push", "origin", "refs/tags/#{tag}")
+begin
+  run("git", "push", "--no-follow-tags", "origin", "refs/tags/#{tag}")
+rescue
+  # Else the next attempt takes it for the last release
+  run("git", "tag", "-d", tag)
+  raise
+end

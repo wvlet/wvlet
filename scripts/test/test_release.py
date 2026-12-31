@@ -1,10 +1,14 @@
 """Run with: python3 -m unittest discover scripts/test"""
+import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[2] / "project/release.rb"
+ENV = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null",
+       "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+       "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
 
 
 class ReleaseTest(unittest.TestCase):
@@ -25,17 +29,14 @@ class ReleaseTest(unittest.TestCase):
         self.git("push", "-q", "origin", "main", "v2025.3.1")
 
     def git(self, *args, cwd=None):
-        user = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
-        return subprocess.run(["git", *user, *args], cwd=cwd or self.clone, check=True, text=True,
+        return subprocess.run(["git", *args], cwd=cwd or self.clone, env=ENV, check=True, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.strip()
 
     def commit(self, message):
         self.git("commit", "-q", "--allow-empty", "-m", message)
 
     def release(self, answers):
-        self.git("config", "user.name", "t")
-        self.git("config", "user.email", "t@example.com")
-        return subprocess.run(["ruby", str(SCRIPT)], cwd=self.clone, input=answers, text=True,
+        return subprocess.run(["ruby", str(SCRIPT)], cwd=self.clone, env=ENV, input=answers, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
     def pushed_tags(self):
@@ -52,6 +53,21 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("last version: 2025.3.1", result.stdout)
         self.assertEqual(self.pushed_tags(), ["v2025.3.1", "v2026.1.0"])
         self.assertEqual(self.git("rev-parse", "v2026.1.0^{}", cwd=self.origin), self.git("rev-parse", "HEAD"))
+
+    def test_stops_without_an_answer(self):
+        self.assertNotEqual(self.release("").returncode, 0)
+        self.assertEqual(self.pushed_tags(), ["v2025.3.1"])
+
+    def test_a_failed_push_can_be_repeated(self):
+        hook = self.origin / "hooks/pre-receive"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        self.assertNotEqual(self.release("2026.1.0\n").returncode, 0)
+        hook.unlink()
+        result = self.release("2026.1.0\n")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("last version: 2025.3.1", result.stdout)
+        self.assertEqual(self.pushed_tags(), ["v2025.3.1", "v2026.1.0"])
 
     def test_stops_when_main_is_behind(self):
         self.leave_the_clone_behind()
