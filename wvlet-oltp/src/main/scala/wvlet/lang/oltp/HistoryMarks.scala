@@ -115,6 +115,8 @@ private[oltp] class HistoryMarker(draw: () => Long):
   @volatile
   private var marked = false
 
+  def isMarked: Boolean = marked
+
   /** The writes of the commit at `version`, with the row of a new mark in the first one */
   def apply(version: Long, writes: IndexedSeq[Write])(
       onMark: Long => Unit = _ => ()
