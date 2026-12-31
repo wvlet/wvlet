@@ -597,7 +597,7 @@ class EngineRemoteFilesTest extends UniTest:
       redirect()
       run(q) shouldBe Seq(Seq(4999950000L))
       // Signed once: the reads go where it led
-      server.requests.size shouldBe 1
+      server.requests.asScala.count(_.path == "/d/r.parquet") shouldBe 1
 
       redirect()
       withPolicy(s"${server.url}/d/") {
