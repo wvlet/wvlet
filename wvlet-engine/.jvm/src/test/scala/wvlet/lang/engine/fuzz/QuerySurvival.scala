@@ -116,6 +116,9 @@ class QuerySurvival(deadlineMillis: Long = 3000) extends AutoCloseable:
     CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(folder.toString), dbType = DBType.Wvlet)
   )
 
+  /** Forgets what earlier queries defined: a `def` of a changed query may hide a function */
+  def newSession(): Unit = compiler = newCompiler
+
   /** Compile, check, and run the first query of `text`, stopping it after `stopAfterMillis` */
   def run(text: String, isSQL: Boolean, stopAfterMillis: Long = deadlineMillis): Ending =
     def newUnit =
