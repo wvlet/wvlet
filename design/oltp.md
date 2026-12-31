@@ -134,7 +134,7 @@ The `mirror` setting of an `oltp` connector copies all its tables into an L-Stor
 - The pin is in the store's folder, so the log keeps the mirror's changes across restarts, also when the database can't be opened. A store opened without the mirror drops its pin, as nothing would move it any more (`StoreMirror.dropOldPins`).
 - A seed pins its version before it starts. Otherwise the log could drop the changes after it while a large table is copied, and every later cut would seed again. It writes each table in batches of `MirrorSubscriber.SeedBatchRows` rows, so the table never is in memory.
 - The first cut never replaces a table that no mirror wrote (`MirrorConfig.replaceExisting`), since the database may be the user's own. The job store's mirror may.
-- The last cut runs outside the lock of `OpenStores`, or a slow database would block the stores of all folders. The folder stays locked, and whoever opens it meanwhile waits.
+- A store is opened, with its indexes built, outside the lock of `OpenStores`, and the last cut runs outside it too, or a large table or a slow database would block the stores of all folders. The folder stays locked, and whoever opens it meanwhile waits.
 - `mirror_status` and `rebuild_mirror` are tools of the connector. The rebuild replaces tables, so [it needs an admin](access-control.md#contracts). `wvlet server` opens mirrored stores when it starts, not at their first query.
 
 ### Fresh reads
@@ -155,6 +155,7 @@ A wide scan of a mirrored OLTP table reads the mirror and the store's changes af
 Tables are declared with `CREATE TABLE`/`CREATE INDEX` DDL (`TableDdl`) and encoded by `TableCodec` (`wvlet.lang.oltp.table`).
 
 - A primary key may span several columns, and indexes cover one column outside it. A key of several columns escapes every column's encoding but the last (`TableCodec.compositeKey`), so keys can't collide and a leading part of the key is a byte prefix of the keys it starts; a range scan on that prefix depends on it. Single-column keys keep their plain encoding, so existing stores read the same.
+- The store doesn't record its schema: a row holds its values by position, and only the table definitions say which indexes exist. So opening a folder aligns the index entries with the definitions (`IndexBuilder`), before the mirror starts and before anything else uses the store. It deletes the entries of indexes that a table no longer declares, and builds an index again when it lacks the entry of the table's first or last row. The first row's entry is written last and deleted first, in a transaction of its own, so an index that a crash left half built or half deleted lacks it. Keep that order. `Index.lean` starts from there: it assumes that all writes maintain the same indexes. An index with gaps or stale entries only between those two rows isn't noticed: one that an older build left so, or one whose column got its name from another column in the same change of the definitions.
 
 ## Language path
 

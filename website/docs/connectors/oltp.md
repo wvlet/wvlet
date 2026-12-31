@@ -60,7 +60,7 @@ The connector takes these keys under `properties`:
 | `mirrorInterval` | How long to wait between two copies of the changes, such as `500ms`, `5s` (the default), or `1m` *Not released yet: newer than 2026.12.3.* |
 | `s3Region`, `s3Endpoint`, `s3PathStyle`, `s3Anonymous` | How to reach a `mirror` on S3, with the same values and defaults as for the `wvlet` connector *Not released yet: newer than 2026.12.3.* |
 
-Tables are named `<connector>.<table>`, such as `app.accounts`. Wvlet can't create or drop them yet: change the schema file instead.
+Tables are named `<connector>.<table>`, such as `app.accounts`. Wvlet can't create or drop them yet: [change the schema file](#change-the-schema-file) instead.
 
 :::warning One process per folder
 Only one process can open a store folder at a time. A second `wvlet` process on the same `path` fails with an error that says the store is open in another process.
@@ -73,6 +73,22 @@ The first time this version opens a folder that an older Wvlet wrote, it convert
 :::
 
 If a write to the folder fails, for example because the disk is full, the commit fails. The next transaction opens the store again, so you don't need to reconnect after you fix the cause.
+
+## Change the schema file
+
+You can add tables and add or remove indexes at any time. When Wvlet next opens the folder, it builds a new index from the rows that the table already has, so the first start takes longer for a large table.
+
+Only these column changes are safe for a table that has rows:
+
+- Rename a column, to a name that no column of the table had before the change
+- Remove the last column
+- Change an `int` column to `bigint`
+
+:::warning Other column changes need a new table
+Wvlet stores a row's values in the order of the columns, without their names. If you add a column, remove one that isn't the last, reorder columns, change another type, or change the primary key, Wvlet can't read the old rows, or reads wrong values from them without an error. Add a table with the new columns under another name instead, and copy the rows with `append to`.
+:::
+
+Versions up to 2026.12.3 didn't build a new index from old rows, so queries by such an index can miss rows. To build an index again, take its `create index` statement out, start Wvlet and run a query on the table, and then put the statement back.
 
 ## Read by key
 
@@ -219,7 +235,7 @@ A line such as `mirror at version 120, and 3 keys changed up to version 124` mea
 - **Check the copy** with `call app.mirror_status()`. It returns the version of the store that the copy holds, how many commits it is behind, when it last had every commit, and why the last try failed.
 - **If the database can't be reached**, commits go on, and Wvlet tries again and logs a warning. The store's folder grows until the copy catches up.
 - **If you replace the store's folder with an older backup**, the copy stops, since it has rows that the store doesn't. Run `call app.rebuild_mirror()` to copy the tables again. On a server with an access policy, only an admin can.
-- **If you change a table's columns** in the schema file, Wvlet copies that table again with the next commit.
+- **If you change a table's columns** in the schema file, Wvlet copies that table again with the next commit. Only [some changes](#change-the-schema-file) are safe for a table that has rows.
 - **To stop copying**, take the setting out. The copied tables stay as they are.
 - Wvlet names the store in the database after its folder (`app` for `data/app`), so keep that name, and give two stores that share a database different ones.
 - If the database already has a table of the same name that isn't a copy, Wvlet leaves it alone and copies nothing: rename one of the two.

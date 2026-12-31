@@ -87,12 +87,12 @@ case class OltpTable(
 
   /** Column positions with a secondary index, and the index of each */
   private[oltp] val indexOf: Map[Int, SecondaryIndex] =
-    val tableName = SecondaryIndex.escape(Bytes(name.toLowerCase))
+    val prefix = OltpTable.indexPrefix(name)
     indexes
       .map { c =>
         val i  = find(c)
         val ix = SecondaryIndex(
-          Bytes(Array[Byte](2)) ++ tableName ++ SecondaryIndex.escape(Bytes(c.toLowerCase)),
+          prefix ++ SecondaryIndex.escape(Bytes(c.toLowerCase)),
           row => TableCodec.indexValue(columns(i).tpe, decodeColumn(row, i))
         )
         i -> ix
@@ -115,14 +115,7 @@ case class OltpTable(
       encodeKey(keyIndexes.map(row(_)))
 
   /** A row's values in column order, from its primary key and its stored value */
-  private[oltp] def decodeRow(pk: Bytes, row: Bytes): Array[Any] =
-    try
-      decodeRowFields(pk, row)
-    catch
-      case _: IndexOutOfBoundsException =>
-        throw TableError(SqlState.InternalError, s"A stored row of ${name} is damaged")
-
-  private def decodeRowFields(pk: Bytes, row: Bytes): Array[Any] =
+  private[oltp] def decodeRow(pk: Bytes, row: Bytes): Array[Any] = decoding {
     val out = new Array[Any](columns.size)
     if keyIndexes.size == 1 then
       out(keyIndexes(0)) = TableCodec.decodeKey(keyTypes(0), pk)
@@ -134,11 +127,23 @@ case class OltpTable(
         k += 1
     TableCodec.decodeValues(row, columns, isKey, out)
     out
+  }
 
-  private def decodeColumn(row: Bytes, i: Int): Any =
+  private def decodeColumn(row: Bytes, i: Int): Any = decoding {
     val out = new Array[Any](columns.size)
     TableCodec.decodeValues(row, columns, isKey, out)
     out(i)
+  }
+
+  private def decoding[A](body: => A): A =
+    try
+      body
+    catch
+      case _: IndexOutOfBoundsException =>
+        throw TableError(
+          SqlState.InternalError,
+          s"A stored row of ${name} is damaged, or was written with other columns"
+        )
 
   /**
     * The store keys [from, until) of the rows whose first key columns equal `prefix` and whose next
@@ -205,6 +210,11 @@ case class OltpTable(
   )
 
 end OltpTable
+
+object OltpTable:
+  /** The start of the keys of every index entry of the table `name` */
+  private[oltp] def indexPrefix(name: String): Bytes =
+    Bytes(Array[Byte](2)) ++ SecondaryIndex.escape(Bytes(name.toLowerCase))
 
 /** The encodings of keys, index values, and rows */
 private[oltp] object TableCodec:

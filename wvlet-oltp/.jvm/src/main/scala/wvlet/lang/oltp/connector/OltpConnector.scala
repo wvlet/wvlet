@@ -41,6 +41,7 @@ import wvlet.lang.oltp.OltpConfig
 import wvlet.lang.oltp.OltpStore
 import wvlet.lang.oltp.StoreLock
 import wvlet.lang.oltp.Transaction
+import wvlet.lang.oltp.table.IndexBuilder
 import wvlet.lang.oltp.table.TableCodec
 import wvlet.lang.oltp.table.TableError
 import wvlet.lang.oltp.table.TableDdl
@@ -247,6 +248,8 @@ private[connector] class OpenStores(open: (IOPath, OltpConfig, Option[Long]) => 
     val mirror: Option[StoreMirror] = setup.mirror.map(StoreMirror(_, setup.tables, () => store))
 
   private val entries = mutable.HashMap.empty[String, Entry]
+  // The folders being opened for the first connector, which is outside the lock
+  private val opening = mutable.HashSet.empty[String]
 
   /** One connector's use of a store, until [[release]] */
   class Use private[OpenStores] (key: String, entry: Entry):
@@ -314,7 +317,19 @@ private[connector] class OpenStores(open: (IOPath, OltpConfig, Option[Long]) => 
       entry.store = open(IOPath.of(entry.path), entry.setup.config, Some(failed.currentVersion))
       warn(s"Reopened the failed OLTP store at ${entry.path}")
 
+  private def openEntry(path: String, setup: Setup): Entry =
+    val (store, lock) = StoreLock.openWith(path)(open(IOPath.of(path), setup.config, None))
+    try
+      opened(path, setup, store, lock)
+    catch
+      case e: Throwable =>
+        try store.close()
+        finally lock.releaseWhen(store.hasStopped)
+        throw e
+
   private def opened(path: String, setup: Setup, store: OltpStore, lock: StoreLock): Entry =
+    // Before the mirror starts, since nothing else may use the store meanwhile
+    OltpConnector.checked(setup.tables.foreach(IndexBuilder(store).align))
     val old = StoreMirror.dropOldPins(store, setup.mirror)
     if old.nonEmpty then
       warn(
@@ -332,32 +347,42 @@ private[connector] class OpenStores(open: (IOPath, OltpConfig, Option[Long]) => 
     * @throws wvlet.lang.api.WvletLangException
     *   INVALID_ARGUMENT when another process has it open, or this one with another setup
     */
-  def acquire(path: String, setup: Setup): Use = synchronized {
+  def acquire(path: String, setup: Setup): Use =
     val key = Path.of(path).toAbsolutePath.normalize.toString
-    while entries.get(key).exists(_.closing) do
+    useOpen(key, path, setup).getOrElse {
+      // Building an index may take long, so the stores of other folders don't wait for it
+      var entry = Option.empty[Entry]
+      try entry = Some(openEntry(path, setup))
+      finally synchronized {
+          opening -= key
+          entry.foreach { e =>
+            e.users = 1
+            entries(key) = e
+          }
+          notifyAll()
+        }
+      Use(key, entry.get)
+    }
+
+  /** A use of the store when it is open, or None after marking its folder as being opened */
+  private def useOpen(key: String, path: String, setup: Setup): Option[Use] = synchronized {
+    while opening(key) || entries.get(key).exists(_.closing) do
       wait()
-    val entry = entries.getOrElseUpdate(
-      key, {
-        val (store, lock) = StoreLock.openWith(path)(open(IOPath.of(path), setup.config, None))
-        try
-          opened(path, setup, store, lock)
-        catch
-          case e: Throwable =>
-            try store.close()
-            finally lock.releaseWhen(store.hasStopped)
-            throw e
-      }
-    )
-    if entry.setup != setup then
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(
-          s"The OLTP store at ${path} is already open in this process with other tables or " +
-            "another isolation, buffer, or mirror: use the same settings, or close it first"
-        )
-    reopenIfFailed(entry)
-    entry.users += 1
-    Use(key, entry)
+    val entry = entries.get(key)
+    if entry.isEmpty then
+      opening += key
+    entry.map { e =>
+      if e.setup != setup then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"The OLTP store at ${path} is already open in this process with other tables or " +
+              "another isolation, buffer, or mirror: use the same settings, or close it first"
+          )
+      reopenIfFailed(e)
+      e.users += 1
+      Use(key, e)
+    }
   }
 
 end OpenStores
@@ -572,7 +597,7 @@ object OltpConnector:
   private[connector] def translate(tables: => Seq[OltpTable]): Seq[OltpTable] = checked(tables)
 
   /** Runs `body`, reporting the table layer's errors as Wvlet errors */
-  private def checked[A](body: => A): A =
+  private[connector] def checked[A](body: => A): A =
     try
       body
     catch

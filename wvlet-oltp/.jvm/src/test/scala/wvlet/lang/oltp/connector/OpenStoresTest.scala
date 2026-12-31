@@ -27,6 +27,10 @@ import wvlet.lang.oltp.table.TableDdl
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import scala.util.Try
 
 /** Connectors of one process sharing a store that fails */
@@ -184,6 +188,41 @@ class OpenStoresTest extends UniTest:
     intercept[WvletLangException](StoreLock.acquire(path)).getMessage shouldContain "already open"
     log.get.release()
     HeldLog.eventually("the folder stays locked")(Try(StoreLock.acquire(path).release()).isSuccess)
+  }
+
+  test("should open a store while another folder is still being opened") {
+    val dirs    = Seq("slow", "fast").map(n => Files.createTempDirectory(s"open-stores-${n}"))
+    val started = CountDownLatch(1)
+    val go      = CountDownLatch(1)
+    val opens   = AtomicInteger()
+    val stores  = OpenStores { (dir, config, _) =>
+      opens.incrementAndGet()
+      if dir.toString.contains("open-stores-slow") then
+        started.countDown()
+        go.await()
+      OltpStore.inMemory(config)
+    }
+    val setup = OpenStores.Setup(
+      TableDdl.parse("create table t (id bigint primary key);"),
+      OltpConfig()
+    )
+    def acquire(i: Int) = CompletableFuture.supplyAsync(
+      () => stores.acquire(dirs(i).toString, setup),
+      r => Thread(r).start()
+    )
+    val slow = acquire(0)
+    started.await(30, TimeUnit.SECONDS) shouldBe true
+    val slow2 = acquire(0)
+    try
+      acquire(1).get(30, TimeUnit.SECONDS).release()
+      slow.isDone shouldBe false
+      slow2.isDone shouldBe false
+    finally
+      go.countDown()
+    val uses = Seq(slow, slow2).map(_.get(30, TimeUnit.SECONDS))
+    (uses(0).store eq uses(1).store) shouldBe true
+    uses.foreach(_.release())
+    opens.get() shouldBe 2
   }
 
 end OpenStoresTest
