@@ -19,7 +19,7 @@ open Wvlet.Typer.Ty
 
 /--
 Operand and result types. `ty t` is a type of the coercion model; there `other n` stands for the
-types no operator rule mentions (short, json, varchar, ...). `date`, `timestamp`, `time` (of a
+types no operator rule mentions (json, varchar, ...). `date`, `timestamp`, `time` (of a
 day), and `duration` are the types of date arithmetic (a duration is an interval). `decimal p s` is a decimal with
 known precision and scale, `decimalUnresolved` one whose precision or scale is an unbound type
 parameter, `unresolved` any other data type that is not resolved yet (an unknown column, an
@@ -100,7 +100,7 @@ def isNumber : Operand → Bool
   | _ => false
 
 /-- Integers, the days added to or subtracted from a date. -/
-def isDays (t : Operand) : Bool := t = ty int || t = ty long
+def isDays (t : Operand) : Bool := t = ty byte || t = ty short || t = ty int || t = ty long
 
 /--
 Date arithmetic, before the numeric rules: days added to a date, the days between two dates, the
@@ -126,9 +126,10 @@ def temporal (op : ArithOp) (l r : Operand) : Option Operand :=
   else if op = .add && (l = date && r = time || l = time && r = date) then some timestamp
   else none
 
-/-- A decimal with a number: FLOAT (32-bit) and DOUBLE stay, as in DuckDB, others are the decimal. -/
+/-- A decimal with a number: REAL and FLOAT (32-bit) and DOUBLE stay, as in DuckDB, others are the
+decimal. -/
 def decimalWith (p s : Nat) (b : Ty) : Operand :=
-  if b = .float || b = .double then ty b else decimal p s
+  if b = .real || b = .float || b = .double then ty b else decimal p s
 
 /-- Arithmetic over operands that are neither errors nor deferred. -/
 def arithValue (op : ArithOp) : Operand → Operand → Operand
@@ -150,9 +151,11 @@ def arith (op : ArithOp) (l r : Operand) : Operand :=
 def isNumberOrNull (t : Operand) : Bool := isNumber t || t = ty null
 
 /-- `/` of two numbers on DuckDB and the Wvlet engine: a DOUBLE, also of integers and decimals,
-except that a FLOAT with no DOUBLE stays FLOAT. -/
+except that a FLOAT or a REAL with no wider type stays as it is. -/
 def quotient (l r : Operand) : Operand :=
-  if (l = ty float || r = ty float) && !(l = ty double || r = ty double) then ty float
+  if l = ty double || r = ty double then ty double
+  else if l = ty float || r = ty float then ty float
+  else if l = ty real || r = ty real then ty real
   else ty double
 
 /-- `TyperRules.arithmeticType` in a SQL unit (`sql`) or a flow, for a target whose `/` has a
@@ -231,16 +234,18 @@ theorem arithIn_flow (op : ArithOp) (l r : Operand) :
   simp [arithIn]
 
 theorem quotient_comm (l r : Operand) : quotient l r = quotient r l := by
-  simp only [quotient, Bool.or_comm (decide (l = ty float)), Bool.or_comm (decide (l = ty double))]
+  simp only [quotient, Bool.or_comm (decide (l = ty float)), Bool.or_comm (decide (l = ty double)),
+    Bool.or_comm (decide (l = ty real))]
 
 /-- An exact `/` of numbers is never an integer or a decimal. -/
 theorem arithIn_divide (sql : Bool) (l r : Operand) (hl : isNumberOrNull l = true)
     (hr : isNumberOrNull r = true) :
-    arithIn sql true .divide l r = ty float ∨ arithIn sql true .divide l r = ty double := by
+    arithIn sql true .divide l r ∈ [ty real, ty float, ty double] := by
   simp only [arithIn, hl, hr, quotient]
   simp only [decide_true, Bool.and_true, Bool.and_false, Bool.false_and, reduceCtorEq, decide_false,
     Bool.false_eq_true, ite_false, ite_true]
-  split <;> simp
+  repeat' split
+  all_goals simp
 
 /-- An operand that isn't typed yet defers an exact `/` too. -/
 theorem arithIn_divide_deferred (sql : Bool) (l r : Operand) (hl : l.isDeferred = true)
@@ -335,6 +340,7 @@ theorem arithValue_ne_noType (op : ArithOp) (l r : Operand) (hl : l.isDeferred =
     | (simp only [decimalWith]; split <;> simp_all <;> rintro rfl <;> simp_all)
     | simp
 
+set_option maxHeartbeats 1000000 in
 theorem temporal_ne_noType (op : ArithOp) (l r t : Operand) (h : temporal op l r = some t) :
     t ≠ ty noType := by
   rcases l with a | _ | _ | _ | _ | _ | _ | _ | _ <;> (try cases a) <;>
