@@ -207,7 +207,7 @@ object LogDatabases:
     d.copy(access =
       objectUri(d.root).scheme match
         case "s3" =>
-          a.withS3(RemoteS3.resolved(a.s3))
+          a.withS3(RemoteS3.resolved(a.s3, Some(objectUri(d.root).bucket)))
         case "gs" =>
           a.withEndpoint(a.endpoint.getOrElse(GcsConfig.default.resolvedEndpoint))
         case _ =>
@@ -293,7 +293,7 @@ object LogDatabases:
 
   private def serviceStore(uri: ObjectUri, access: StoreAccess): ObjectStore =
     def s3 =
-      val c = RemoteS3.config(access.s3)
+      val c = RemoteS3.storeConfig(uri.bucket, access.s3)
       access.profile.fold(c)(p => c.withCredentials(AwsCredentialsProvider.profile(p)))
     RemoteHttp.openStore(
       uri.scheme,

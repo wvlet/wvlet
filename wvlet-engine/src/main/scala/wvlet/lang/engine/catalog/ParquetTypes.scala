@@ -68,43 +68,42 @@ private[catalog] object ParquetTypes:
         ParquetSource.ptypeOf(p).toDataType
 
   /**
-    * A LIST group's element type, also of files without the middle group of the three-level form
-    * (the backward-compatibility rules of Parquet's LogicalTypes.md)
+    * A LIST group's element field, also of files without the middle group of the three-level form
+    * (the backward-compatibility rules of Parquet's LogicalTypes.md), and whether it is the
+    * repeated field itself
     */
-  private object ListOf:
-    // The element type, by whether the scan converts the values
-    def unapply(f: ParquetField): Option[Boolean => DataType] =
-      f match
-        case g: ParquetField.Group if g.logicalType.contains(LogicalType.List) =>
-          g.children match
-            case Seq(r: ParquetField.Group) if r.isRepeated =>
-              r.children match
-                case Seq(elem) if r.name != "array" && r.name != s"${g.name}_tuple" =>
-                  Some(nestedType(elem, _))
-                case _ =>
-                  Some(nestedValueType(r, _))
-            case Seq(r) if r.isRepeated =>
-              Some(nestedValueType(r, _))
-            case _ =>
-              None
-        case _ =>
-          None
-
-  /**
-    * Whether the field is a list of UBIGINT, whose values the scan leaves as the reader gives them
-    */
-  def isUnsignedLongList(f: ParquetField): Boolean =
+  private def elementOf(f: ParquetField): Option[(ParquetField, Boolean)] =
     f match
       case g: ParquetField.Group if g.logicalType.contains(LogicalType.List) =>
         g.children match
           case Seq(r: ParquetField.Group) if r.isRepeated =>
-            r.children.size == 1 && ParquetSource.isUnsignedLong(r.children.head)
-          case Seq(r) =>
-            r.isRepeated && ParquetSource.isUnsignedLong(r)
+            r.children match
+              case Seq(elem) if r.name != "array" && r.name != s"${g.name}_tuple" =>
+                Some((elem, false))
+              case _ =>
+                Some((r, true))
+          case Seq(r) if r.isRepeated =>
+            Some((r, true))
           case _ =>
-            false
+            None
       case _ =>
-        false
+        None
+
+  private object ListOf:
+    // The element type, by whether the scan converts the values
+    def unapply(f: ParquetField): Option[Boolean => DataType] = elementOf(f).map((e, isRepeated) =>
+      if isRepeated then
+        nestedValueType(e, _)
+      else
+        nestedType(e, _)
+    )
+
+  /**
+    * Whether the field is a list of UBIGINT, whose values the scan leaves as the reader gives them
+    */
+  def isUnsignedLongList(f: ParquetField): Boolean = elementOf(f).exists((e, _) =>
+    ParquetSource.isUnsignedLong(e)
+  )
 
   private object MapOf:
     def unapply(f: ParquetField): Option[(Boolean => DataType, Boolean => DataType)] =
