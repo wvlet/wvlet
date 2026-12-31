@@ -38,69 +38,14 @@ class CatalogRootStateTest extends UniTest:
     Some(lo)
   )
 
-  // One random operation on the catalog's latest state, which may be rejected
-  private def randomOps(c: LogCatalog, r: Random, n: Int): Seq[CatalogOp] =
-    val v                                     = c.latest
-    val tables                                = v.tables.toIndexedSeq
-    def pick[A](xs: IndexedSeq[A]): Option[A] = Option.when(xs.nonEmpty)(xs(r.nextInt(xs.size)))
-    val table                                 = pick(tables)
-    val workspace                             = pick(v.workspaces.map(_._1).toIndexedSeq)
-    r.nextInt(16) match
-      case 0 | 1 =>
-        Seq(CreateTable(s"t${n}", Seq(ColumnDef("id", "long"), ColumnDef("name", "string"))))
-      case 2 | 3 | 4 =>
-        table
-          .map((id, t) =>
-            AddFiles(id, t.schemaVersion, (0 to r.nextInt(3)).map(k => file(s"f${n}-${k}", n * 10)))
-          )
-          .toSeq
-      case 5 =>
-        table
-          .flatMap((id, _) =>
-            pick(v.files(id).map(_._1).toIndexedSeq).map(f => RetireFiles(id, Seq(f)))
-          )
-          .toSeq
-      case 6 =>
-        table.map((id, _) => RetireAll(id)).toSeq
-      case 7 =>
-        table.map((id, _) => DropTable(id)).toSeq
-      case 8 =>
-        table.map((id, _) => RenameTable(id, s"r${n}")).toSeq
-      case 9 =>
-        table.map((id, _) => CloneTable(s"c${n}", id, (c.head - r.nextInt(3)).max(id.seq))).toSeq
-      case 10 =>
-        Seq(CreateSnapshot(s"s${n}", table.map(_._1), (c.head - r.nextInt(3)).max(1L)))
-      case 12 =>
-        Seq(CreateWorkspace(s"w${n}", Map.empty))
-      case 13 | 14 =>
-        // Paths of a few chunks, so roots reuse some chunks and cut others again
-        workspace
-          .map(w =>
-            PutFiles(
-              w,
-              (0 to r.nextInt(6))
-                .map(_ => f"p${r.nextInt(40)}%02d")
-                .distinct
-                .map(p => p -> WorkspaceEntry(s"workspaces/w/tx${n}-${p}", n, n, "0" * 64))
-            )
-          )
-          .toSeq
-      case 15 =>
-        workspace
-          .flatMap(w => pick(v.entries(w).map(_._1).toIndexedSeq).map(p => DeleteFiles(w, Seq(p))))
-          .toSeq
-      case _ =>
-        table
-          .map((id, t) =>
-            val cols = v
-              .schema(id)
-              .map((cid, col) => SchemaColumn(Some(cid), col.name, col.dataType))
-            SetSchema(id, t.schemaVersion, cols :+ SchemaColumn(None, s"x${n}", "long"))
-          )
-          .toSeq ++ table.map((id, _) => SetProperties(id, Map("k" -> n.toString))).toSeq
-    end match
-
-  end randomOps
+  private def randomOps(c: LogCatalog, r: Random, n: Int): Seq[CatalogOp] = RandomCatalogOps.next(
+    c,
+    r,
+    n,
+    file,
+    (path, k) => WorkspaceEntry(path, k, k, "0" * 64),
+    maxBack = 2
+  )
 
   // Commits `randomOps` as transaction `tx<n>`, whose workspace objects it names
   private def step(c: LogCatalog, r: Random, n: Int): Unit = c.commitAll(
