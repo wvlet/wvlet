@@ -21,6 +21,7 @@ import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.runner.engine.NewSharedDatabase
 
 import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
@@ -239,6 +240,47 @@ class SharedDatabasesTest extends SharedDatabasesFixture:
             None
       }
       s.run(root, "from later.t", "new") shouldBe Seq("late row")
+    }
+  }
+
+  test("should read an edited list again that could not be read at first") {
+    withServer() { s =>
+      s.run(root, "create database 's3://lake/ops/r1' as r1")
+      LogWarehouse.create("s3://lake/ops/r2", s3 = S3Settings.of(engine))
+      Files.writeString(
+        file,
+        """{"databases": {
+          |  "r1": {"path": "s3://lake/ops/r1"}, "r2": {"path": "s3://lake/ops/r2"}
+          |}}""".stripMargin
+      )
+      def names = s.databases.get.current().map(_.name)
+      // Changes neither the time nor the size of the file
+      Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("---------"))
+      try
+        if Files.isReadable(file) then
+          skip("This user can read every file")
+        names shouldNotContain "r2"
+      finally
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"))
+      awaited("the list is read")(Option.when(names.contains("r2"))(true))
+    }
+  }
+
+  test("should say how to go on when a new database could not be added to the list") {
+    withServer() { s =>
+      // In the way of the new list
+      val blocker = Files.createDirectories(folder.resolve("databases.json.tmp/x"))
+      try
+        val e = s.failure(root, "create database 's3://lake/ops/half' as half")
+        e.getMessage shouldContain "Failed to share database half"
+        e.getMessage shouldContain "DirectoryNotEmptyException"
+        e.getMessage shouldContain "`if not exists`"
+      finally
+        Files.delete(blocker)
+        Files.delete(blocker.getParent)
+      s.run(root, "create database 's3://lake/ops/half' as half if not exists")
+      s.run(root, "from [['half row']] as r(v) save to half.main.t")
+      s.run(root, "from half.t") shouldBe Seq("half row")
     }
   }
 
