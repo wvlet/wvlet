@@ -87,6 +87,17 @@ trait ip_address in duckdb extends string = {
 }
 ```
 
+A trait with the name of a standard type adds its methods to those of the standard library, and replaces the ones of the same name:
+
+```wvlet
+trait double = {
+  def half: double = this / 2
+}
+
+from [[5.0::double]] as t(x)
+select x.half, x.round(1)
+```
+
 Trait bodies carry `def` members only. Column fields are a compile-time error, because a trait never describes storage. Likewise, `in` on a trait always names an engine dialect; binding a trait to a `<catalog>.<schema>` location is an error (declare a `table` instead).
 
 ## Choose between table, trait, and type {#table-vs-trait-vs-type}
