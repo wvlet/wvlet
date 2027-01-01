@@ -10,7 +10,7 @@ The interactive shell is where you explore data: write a query, run it, look at 
 
 Type a query at the `wv>` prompt and end it with `;` to run it. A result that doesn't fit the screen opens in a `less`-style pager: use the arrow and page keys to move, and `q` to return to the prompt. While you write a query, `ctrl-j ctrl-d` shows the columns at the cursor's line and `ctrl-j ctrl-t` shows its rows, so you can check each step before you add the next one; see [Shortcut Keys](#shortcut-keys) and the [Quick Start](../syntax/quick-start.md#look-inside-a-query).
 
-![wvlet shell](/img/demo.gif)
+<img src={require('@site/static/img/demo.gif').default} alt="wvlet shell" width="640" />
 
 The npm `wvlet` runs the same shell on the in-process wvlet engine, DuckDB (with a system libduckdb, see [npm](install.md#npm)), and Trino. Snowflake and other JDBC connectors, and `run flow` statements, need the [Homebrew or release-package `wvlet`](install.md#homebrew-recommended).
 
