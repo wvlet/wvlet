@@ -18,7 +18,6 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.LogBranches
-import wvlet.lang.lstore.LogFileInfo
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
@@ -36,49 +35,12 @@ class LogCommandExpiryRaceTest extends UniTest:
 
   private def row(v: Long): Seq[Batch] = Seq(Batch(Array(Vec.fromValues(PType.Int64, Seq(v))), 1))
 
-  /** The storage of one process, which stops once before its `at`th call until it is resumed */
-  private class ProcessStorage(shared: LogStorage, at: Int) extends LogStorage:
-    private val calls   = AtomicInteger()
-    private val resumed = CountDownLatch(1)
-    val stopped         = CountDownLatch(1)
-    @volatile
-    var counting: Boolean = false
-
-    def resume(): Unit = resumed.countDown()
-
-    private def step(): Unit =
-      if counting && calls.incrementAndGet() == at then
-        stopped.countDown()
-        resumed.await()
-
-    override def read(path: String): Option[Array[Byte]] =
-      step()
-      shared.read(path)
-
-    override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean =
-      step()
-      shared.putIfAbsent(path, bytes)
-
-    override def list(prefix: String, after: Option[String], limit: Int): Seq[String] =
-      step()
-      shared.list(prefix, after, limit)
-
-    override def put(path: String, bytes: Array[Byte]): Unit =
-      step()
-      shared.put(path, bytes)
-
-    override def delete(path: String): Unit =
-      step()
-      shared.delete(path)
-
-    override def info(path: String): Option[LogFileInfo] = shared.info(path)
-
-  end ProcessStorage
-
-  /** A process that opens the database, then runs `body` until its storage stops it */
+  /** A process that opens the database, then runs `body` until its `at`th storage call */
   private class Process(shared: LogStorage, at: Int)(body: LogWarehouse => Unit):
-    private val storage   = ProcessStorage(shared, at)
+    private val storage   = InterruptedStorage(shared)
     private val warehouse = open(storage)
+    private val stopped   = CountDownLatch(1)
+    private val resumed   = CountDownLatch(1)
     @volatile
     private var failure: Option[Throwable] = None
 
@@ -93,20 +55,23 @@ class LogCommandExpiryRaceTest extends UniTest:
           failure = Some(e)
       finally
         done = true
-        storage.stopped.countDown()
+        stopped.countDown()
     )
 
     thread.setDaemon(true)
 
     /** Runs until the stop or the end; true when it stopped */
     def runToStop(): Boolean =
-      storage.counting = true
+      storage.arm(at) {
+        stopped.countDown()
+        resumed.await()
+      }
       thread.start()
-      storage.stopped.await()
+      stopped.await()
       !done
 
     def finish(): Option[Throwable] =
-      storage.resume()
+      resumed.countDown()
       thread.join()
       failure
 
