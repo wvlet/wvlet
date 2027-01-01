@@ -1,5 +1,7 @@
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.model.plan.DDL
+import wvlet.lang.model.plan.PackageDef
 import wvlet.uni.test.UniTest
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
@@ -110,6 +112,21 @@ class HiveSqlGeneratorTest extends UniTest:
     val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
       .compileSingleUnit(unit)
     GenSQL.generateSQL(unit)(using result.context).replaceAll("\\s+", " ")
+
+  test("should not drop the table whose columns its replacement copies") {
+    def trino(sql: String): String =
+      val unit   = CompilationUnit.fromSqlString(sql)
+      val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.Trino))
+        .compileSingleUnit(unit)
+      unit.resolvedPlan match
+        case PackageDef(_, List(ddl: DDL), _, _) =>
+          GenSQL.generateDDLSQL(ddl, result.context).mkString(";")
+        case other =>
+          fail(s"Not a DDL statement: ${other}")
+    trino("create or replace table t (like u, b int)") shouldContain "drop table if exists t"
+    intercept[WvletLangException](trino("create or replace table t (like t, b int)"))
+      .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+  }
 
   test("should count the elements of an array from 1") {
     val sql = compiledSQL(

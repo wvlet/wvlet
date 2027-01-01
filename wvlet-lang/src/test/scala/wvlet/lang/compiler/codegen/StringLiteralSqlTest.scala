@@ -130,8 +130,9 @@ class StringLiteralSqlTest extends UniTest:
     for db <- backslashDBs do
       printSQL("select decimal 'z\\'", db) shouldContain db.stringLiteral("z\\")
     printSQL("select decimal 'a''b'", DBType.Trino) shouldContain "DECIMAL 'a''b'"
+    // Double quotes are for names, so this is a column and its alias
     printSQL("select decimal \"1\"\", (select 2) --\"", DBType.Trino) shouldContain
-      "DECIMAL '1\", (select 2) --'"
+      "\"decimal\" as \"1\"\", (select 2) --\""
     printSQL("select decimal '1.50'", DBType.Snowflake) shouldContain "DECIMAL '1.50'"
   }
 
