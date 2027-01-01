@@ -1944,7 +1944,11 @@ class FlowExecutorTest extends UniTest:
 
   test("claim a run slot when resuming a run that was cancelled in its wait for one") {
     val registry    = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
-    val (flow, ctx) = compileFlow("""flow WaitingFlow with { concurrency: 1 } = {
+    val sink        = RecordingSink()
+    val (flow, ctx) = compileFlow("""flow WaitingFlow with {
+        |  concurrency: 1
+        |  on_finish: activate('test_notify')
+        |} = {
         |  stage src = from [[1]] as t(id)
         |}""".stripMargin)
     val started = CountDownLatch(1)
@@ -1955,23 +1959,40 @@ class FlowExecutorTest extends UniTest:
           started.countDown()
           release.await(30, TimeUnit.SECONDS)
     val firstRun = Thread { () =>
-      FlowExecutor(connector, workEnv, stageRunner = Some(runner), registry = Some(registry))
-        .execute(flow)(using ctx)
+      FlowExecutor(
+        connector,
+        workEnv,
+        stageRunner = Some(runner),
+        registry = Some(registry),
+        activationSinks = List(sink)
+      ).execute(flow)(using ctx)
       ()
     }
     firstRun.start()
     started.await(10, TimeUnit.SECONDS) shouldBe true
 
-    val waiting = FlowExecutor(connector, workEnv, registry = Some(registry), waitForRunSlot = true)
+    val waiting = FlowExecutor(
+      connector,
+      workEnv,
+      registry = Some(registry),
+      activationSinks = List(sink),
+      waitForRunSlot = true
+    )
     waiting.cancel()
     val cancelled = registry.get(waiting.execute(flow)(using ctx).runId).get
     cancelled.state shouldBe FlowRunRecord.STATE_CANCELLED
+    sink.requests.map(_._2).toList shouldBe List(List("src:cancelled"))
+
+    // A run that is skipped at the limit never ran, so it tells nothing
+    FlowExecutor(connector, workEnv, registry = Some(registry), activationSinks = List(sink))
+      .execute(flow)(using ctx)
+      .stageResults
+      .map(_.state) shouldBe List(StageState.Skipped)
+    sink.requests.size shouldBe 1
 
     def resume() =
-      FlowExecutor(connector, workEnv, registry = Some(registry)).execute(
-        flow,
-        resumeFrom = Some(cancelled)
-      )(using ctx)
+      FlowExecutor(connector, workEnv, registry = Some(registry), activationSinks = List(sink))
+        .execute(flow, resumeFrom = Some(cancelled))(using ctx)
     val e = intercept[WvletLangException](resume())
     e.statusCode shouldBe StatusCode.RESOURCE_EXHAUSTED
     // It can still be resumed
