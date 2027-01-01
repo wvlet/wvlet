@@ -2045,10 +2045,6 @@ class WvletGenerator(
 
   private def hole(e: Expression)(using sc: SyntaxContext): Doc = text("$") + brace(expr(e))
 
-  /** Whether the first element of an array is `a[0]` in the SQL of the database */
-  private def countsFromZero: Boolean =
-    config.sqlDBType == DBType.Hive || config.sqlDBType == DBType.Snowflake
-
   /** The name of a type in the SQL of a template, which is not translated for the database later */
   private def sqlTypeName(t: DataType): String =
     def isTrino = config.sqlDBType == DBType.Trino
@@ -2541,7 +2537,9 @@ class WvletGenerator(
         case r: RowConstructor =>
           paren(cl(r.values.map(x => expr(x))))
         case a: ArrayAccess
-            if ofSqlText && countsFromZero && !a.index.isInstanceOf[StringLiteral] =>
+            if ofSqlText && config.sqlDBType.countsArraysFromZero && !a
+              .index
+              .isInstanceOf[StringLiteral] =>
           // Wvlet counts from 1, and only the database knows an array from a map
           sqlTemplate(hole(a.arrayExpr), "[", hole(a.index), "]")
         case a: ArrayAccess =>
