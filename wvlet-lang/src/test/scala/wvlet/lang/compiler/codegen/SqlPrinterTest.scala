@@ -19,6 +19,8 @@ import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.DBType.*
 import wvlet.lang.compiler.parser.ParserPhase
+import wvlet.lang.model.expr.SingleColumn
+import wvlet.lang.model.expr.UnresolvedGroupingKey
 import wvlet.uni.test.UniTest
 
 /** Printed SQL says what the text said. `ParserFuzzTest` checks the same with random texts */
@@ -553,6 +555,30 @@ class SqlPrinterTest extends UniTest:
   test("should keep the precedence of SQL in Wvlet text") {
     val plan = ParserPhase.parseOnly(CompilationUnit.fromSqlString("select a = b in (1, 2) from t"))
     WvletGenerator().print(plan) shouldContain "a = (b in (1, 2))"
+  }
+
+  test("should print a comparison at the start of a select item so that Wvlet gives it no name") {
+    for condition <- List(
+        "a = b and c",
+        "a = b or c",
+        "a = b and c and d",
+        "a = b is null",
+        "(a = b) in (true)",
+        "count = b or c"
+      )
+    do
+      val plan = ParserPhase.parseOnly(
+        CompilationUnit.fromSqlString(s"select ${condition}, 1 from t group by ${condition}")
+      )
+      val text = WvletGenerator().print(plan)
+      debug(text)
+      val read = ParserPhase.parseOnly(CompilationUnit.fromWvletString(text))
+      read.collectExpressions {
+        case c: SingleColumn =>
+          !c.nameExpr.isEmpty
+        case k: UnresolvedGroupingKey =>
+          !k.name.isEmpty
+      } shouldBe Nil
   }
 
 end SqlPrinterTest

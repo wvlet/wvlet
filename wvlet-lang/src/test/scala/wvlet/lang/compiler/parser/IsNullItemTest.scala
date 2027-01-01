@@ -13,7 +13,9 @@
  */
 package wvlet.lang.compiler.parser
 
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.codegen.WvletGenerator
 import wvlet.lang.model.expr.*
 import wvlet.uni.test.UniTest
 
@@ -54,6 +56,72 @@ class IsNullItemTest extends UniTest:
     item("x = (y is null)") shouldMatch {
       case SingleColumn(n, _: ParenthesizedExpression, _) if n.leafName == "x" =>
     }
+  }
+
+  test("take the whole rest of an item after `x =` as the value") {
+    for value <- List(
+        "y > 1",
+        "y and z",
+        "not y",
+        "y = z",
+        "y is null",
+        "y in (1, 2)",
+        "y like 'a%' or z",
+        "y between 1 and 2"
+      )
+    do
+      val expected =
+        nodes(s"from t select (${value}) as x") { case p: ParenthesizedExpression =>
+          p.child.getClass
+        }
+      def valueClass(text: String) =
+        nodes(text) {
+          case SingleColumn(n, e, _) if n.leafName == "x" =>
+            e.getClass
+          case k: UnresolvedGroupingKey if k.name.leafName == "x" =>
+            k.child.getClass
+          case a: FunctionArg if a.name.exists(_.name == "x") =>
+            a.value.getClass
+        }
+      for text <- List(
+          s"from t select x = ${value}, b",
+          s"from t add x = ${value}",
+          s"from t group by x = ${value}",
+          s"from t group by a agg x = ${value}",
+          s"from m(x = ${value}, 1)",
+          s"run flow f(x = ${value})",
+          s"call f(x = ${value})",
+          s"from t activate('a', x = ${value})"
+        )
+      do
+        valueClass(text) shouldBe expected
+  }
+
+  test("keep a comparison that doesn't start with a name and =") {
+    for text <- List("(x = y) and z", "t.x = y", "_ = 1", "1 = x", "(x = y) as b", "x != y") do
+      item(text) shouldMatch {
+        case c: SingleColumn if c.nameExpr.isEmpty || c.nameExpr.leafName == "b" =>
+      }
+    // An argument of a function is a comparison, unless the function has a parameter x
+    nodes("from t select count_if(x = y and z) as n") { case a: FunctionArg =>
+      (a.name, a.value.isInstanceOf[And])
+    } shouldBe List((None, true))
+  }
+
+  test("print parentheses only where x = v would name the rest of the item") {
+    def printed(query: String): String = WvletGenerator().print(
+      WvletParser(CompilationUnit.fromWvletString(query)).parse()
+    )
+    printed("from t select count_if(x = y and z) as n") shouldContain "count_if(x = y and z)"
+    for text <- List("from f((x = y) and z)", "from f((x = y and z))") do
+      printed(text) shouldContain "(x = y"
+      printed(printed(text)) shouldBe printed(text)
+  }
+
+  test("refuse a second name") {
+    for text <- List("x = y as z", "x = y > 1 as z") do
+      intercept[WvletLangException](item(text)).getMessage shouldContain
+        "The column already has the name x"
   }
 
   private def nodes[A](query: String)(f: PartialFunction[Any, A]): List[A] =
