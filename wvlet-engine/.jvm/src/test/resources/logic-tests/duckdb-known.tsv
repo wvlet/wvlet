@@ -15,8 +15,6 @@ BLOB is kept as text	function/string/sha256.test	16	rows differ	745c3d742946	1
 BLOB is kept as text	function/string/test_printf.test	67	rows differ	463dd8c9c3ca	1
 BLOB is kept as text	function/string/test_repeat.test	65	same values, other class	07c98cc7bd9d	1
 BLOB is kept as text	json/scalar/test_json_extract.test	121	same values, other class	598776d59365	1
-BLOB is kept as text	json/scalar/test_json_extract.test	151	same values, other class	66e3a7787dfe	1
-BLOB is kept as text	json/scalar/test_json_value.test	90	same values, other class	c154bb15678b	1
 BLOB is kept as text	json/test_json_cast.test	143	same values, other class	a5639d5e4a92	1
 BLOB is kept as text	types/blob/test_blob.test	104	same values, other class	db7207a31478	1
 BLOB is kept as text	types/blob/test_blob.test	66	the engine accepts what must fail	1db96ff1722c	1
