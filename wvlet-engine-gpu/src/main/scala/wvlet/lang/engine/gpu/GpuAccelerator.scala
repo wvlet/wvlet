@@ -26,6 +26,7 @@ import ai.rapids.cudf.OutOfBoundsPolicy
 import ai.rapids.cudf.Scalar
 import ai.rapids.cudf.Table
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ParquetFooterCache
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.exec.JoinKind
@@ -1028,7 +1029,12 @@ private[gpu] class GpuPlans(cache: GpuColumnCache, config: GpuConfig) extends Lo
               0L
           )
         if kept * 2 >= t.rows && kept > 0 then
-          groupByOver(a, t, positions(a.child), Some(m))
+          try
+            groupByOver(a, t, positions(a.child), Some(m))
+          catch
+            // An integer may be out of range only in a row that the condition drops
+            case e: WvletLangException if e.statusCode == StatusCode.INVALID_ARGUMENT =>
+              aggregate(a, filterBy(t, m))
         else
           aggregate(a, filterBy(t, m))
       }
@@ -1302,7 +1308,78 @@ private[gpu] class GpuPlans(cache: GpuColumnCache, config: GpuConfig) extends Lo
               c
             )
       case Some(p) =>
-        AggInput.single(GpuExprs.evalColumn(c.args.head.lower(pos), p, t.cols, t.rows), c)
+        val e     = c.args.head.lower(pos)
+        val input = GpuExprs.evalColumn(e, p, t.cols, t.rows)
+        // A table has fewer than 2^31 rows, so a sum of 32-bit integers always fits
+        if p == PType.Int64 && isSum(c) && e.ptype != PType.Int32 &&
+          !DecimalSum.fitsSum(GpuExprs.bound(e), 0, t.rows)
+        then
+          AggInput(
+            IndexedSeq(input),
+            IndexedSeq(GroupByAggregation.sumOverflow()),
+            r => checkedSum(r.head)
+          )
+        else if p == PType.Float64 && isMinMax(c) && hasNaN(e, input) then
+          minMaxOfNaN(input, c)
+        else
+          AggInput.single(input, c)
+
+  /** Whether `input` (owned), the value of `e`, has a NaN. Closes it when the check fails */
+  private def hasNaN(e: VExpr, input: ColumnVector): Boolean =
+    try
+      GpuExprs.hasNaN(e, input)
+    catch
+      case t: Throwable =>
+        input.close()
+        throw t
+
+  /**
+    * min or max of doubles (owned) with a NaN, which is above every other double, while cudf's
+    * result depends on the order of the rows: NaN is left out, and becomes the result of a group
+    * that has one (max) or nothing else (min)
+    */
+  private def minMaxOfNaN(input: ColumnVector, c: AggregateCall): AggInput =
+    using(input) { in =>
+      val others = in.nansToNulls()
+      val isNaN  =
+        try
+          in.isNan()
+        catch
+          case e: Throwable =>
+            others.close()
+            throw e
+      AggInput(
+        IndexedSeq(others, isNaN),
+        IndexedSeq(aggregation(c), GroupByAggregation.max()),
+        r =>
+          def select(pred: ColumnVector): ColumnVector =
+            using(Scalar.fromDouble(Double.NaN))(nan => pred.ifElse(nan, r(0)))
+          if c.name.toLowerCase == "max" then
+            select(r(1))
+          else
+            using(r(0).isNull())(empty => using(empty.and(r(1)))(select))
+      )
+    }
+
+  /**
+    * The sums of a `sumOverflow` aggregation. Fails when one overflowed: the plan then runs on the
+    * CPU, which reports it
+    */
+  private def checkedSum(sums: ColumnVector): ColumnVector =
+    val overflowed = sums.getChildColumnView(1)
+    val any        =
+      try
+        val s = overflowed.any()
+        try s.isValid && s.getBoolean
+        finally s.close()
+      finally
+        overflowed.close()
+    if any then
+      throw StatusCode.INVALID_ARGUMENT.newException("Integer overflow in sum")
+    val values = sums.getChildColumnView(0)
+    // A group without values is a NULL struct
+    try values.mergeAndSetValidity(ai.rapids.cudf.BinaryOp.BITWISE_AND, values, sums)
+    finally values.close()
 
   /**
     * The inputs of an exact sum of `e` (a decimal or integer) with 64-bit accumulators: one sum, or
@@ -2354,6 +2431,10 @@ private[gpu] object GpuPlans:
         Some(PType.Int64)
       case _ =>
         None
+
+  private def isMinMax(c: AggregateCall): Boolean =
+    val n = c.name.toLowerCase
+    n == "min" || n == "max"
 
   def isSum(c: AggregateCall): Boolean = c.name.toLowerCase == "sum" && !c.distinct
 
