@@ -29,7 +29,9 @@ import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -113,6 +115,29 @@ class ClusterRaceTest extends UniTest:
       strings(race.schema, out) shouldBe expected
       started.getCount shouldBe 0
       awaitDropped(cluster)
+    finally
+      cluster.close()
+  }
+
+  test("should run the local side alone when the cluster side's thread can't start") {
+    val e       = engine()
+    val cluster = LocalCluster(e, options)
+    try
+      val remote                            = clusterOp(e, cluster)
+      val expected                          = rows(engine(), "q3")
+      def noThread(r: Runnable): Thread     = throw OutOfMemoryError("no threads left")
+      def race(local: Operator): Seq[Batch] = CompletableFuture
+        .supplyAsync(() => QueryToken.asQuery(_ => RaceOp(local, remote, noThread).drain()))
+        .get(30, TimeUnit.SECONDS)
+      val q3 =
+        withQuery("q3")(q => e.noAccelerator().physicalPlan(GenSQL.expand(q, summon[Context])))
+      strings(q3.schema, race(q3)) shouldBe expected
+      // Both sides failed: the query fails instead of waiting for the cluster's rows
+      val failing =
+        new Operator:
+          def schema: Schema               = remote.schema
+          protected def nextBatch(): Batch = throw IllegalStateException("local failure")
+      intercept[ExecutionException](race(failing)).getCause.getMessage shouldBe "local failure"
     finally
       cluster.close()
   }
