@@ -653,9 +653,8 @@ class EngineRemoteFilesTest extends UniTest:
   }
 
   test("should check the members of a table on an object store") {
-    fresh()
-    // An Iceberg table whose manifest list is in another bucket
-    server.put(
+    // An Iceberg table with its manifest list at another place
+    def putTable(manifestList: String): Unit = server.put(
       "/bucket/t/metadata/v1.metadata.json",
       """{"format-version":2,"table-uuid":"u","location":"s3://bucket/t","last-sequence-number":1,
         |"last-updated-ms":1,"last-column-id":1,"current-schema-id":0,
@@ -663,16 +662,37 @@ class EngineRemoteFilesTest extends UniTest:
         |"default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}],"last-partition-id":999,
         |"default-sort-order-id":0,"sort-orders":[{"order-id":0,"fields":[]}],
         |"current-snapshot-id":1,"snapshots":[{"snapshot-id":1,"sequence-number":1,"timestamp-ms":1,
-        |"summary":{"operation":"append"},"manifest-list":"s3://private/t/snap.avro","schema-id":0}]}"""
+        |"summary":{"operation":"append"},"manifest-list":"@","schema-id":0}]}"""
         .stripMargin
+        .replace("@", manifestList)
         .getBytes,
       None
     )
-    withPolicy("s3://bucket/t/") {
-      intercept[Throwable](run("from 's3://bucket/t/metadata/v1.metadata.json'"))
+    val query                            = "from 's3://bucket/t/metadata/v1.metadata.json'"
+    def requested(path: String): Boolean = server.requests.asScala.exists(_.path == path)
+
+    // Another bucket is refused under any policy
+    fresh()
+    putTable("s3://private/t/snap.avro")
+    withPolicy("s3://bucket/t/", "s3://private/t/") {
+      intercept[WvletLangException](run(query)).getMessage shouldContain
+        "outside the table location"
     }
-    server.requests.asScala.exists(_.path.startsWith("/bucket/t/")) shouldBe true
-    server.requests.asScala.exists(_.path.startsWith("/private")) shouldBe false
+    requested("/bucket/t/metadata/v1.metadata.json") shouldBe true
+    requested("/private/t/snap.avro") shouldBe false
+
+    // Another folder of the bucket is read only when the policy allows it
+    fresh()
+    putTable("s3://bucket/other/snap.avro")
+    withPolicy("s3://bucket/t/") {
+      intercept[WvletLangException](run(query)).getMessage shouldContain "not allowed"
+    }
+    requested("/bucket/t/metadata/v1.metadata.json") shouldBe true
+    requested("/bucket/other/snap.avro") shouldBe false
+    withPolicy("s3://bucket/t/", "s3://bucket/other/") {
+      intercept[Throwable](run(query))
+    }
+    requested("/bucket/other/snap.avro") shouldBe true
   }
 
   test("should send If-Match and a valid signature with credentials") {

@@ -87,6 +87,8 @@ class EngineUnsignedParquetTest extends UniTest:
     "u > 9223372036854775807",
     "u >= 9223372036854775808",
     "u = 18446744073709546219",
+    "u = 18446744073709546218",
+    "u in (1, 2, 18446744073709541619)",
     "not (u > 42)"
   )
 
@@ -104,6 +106,14 @@ class EngineUnsignedParquetTest extends UniTest:
           duckdb(s"select id from '${f}' where ${c} order by id")
       }
     }
+
+    if f == big then
+      test(s"should find rows by values past Long.MaxValue (${name})") {
+        run(s"from '${f}' where u = 18446744073709546218 select id", o) shouldBe Seq(Seq("5397"))
+        run(s"from '${f}' where u in (1, 2, 18446744073709541619) select id", o).contains(
+          Seq("9996")
+        ) shouldBe true
+      }
 
     Seq(
       "agg u.bit_and as a, u.bit_or as b, u.bit_xor as c" ->
