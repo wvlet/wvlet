@@ -337,6 +337,11 @@ object SqlGenerator:
           !hasWhere && !hasGroup && !hasHaving && !isDistinct && !hasOrderBy && !hasOffset &&
           !windowed
 
+    /** The expressions of all clauses */
+    def expressions: List[Expression] =
+      selectItems ++ whereFilter.map(_.filterExpr) ++ groupingKeys ++ having.map(_.filterExpr) ++
+        qualify ++ orderBy ++ partitionOptions.flatMap(o => o.expressions ++ o.sortItems)
+
     def isEmpty: Boolean =
       child.isEmpty && !isDistinct && selectItems.isEmpty && whereFilter.isEmpty &&
         groupingKeys.isEmpty && !aggregated && having.isEmpty && orderBy.isEmpty && limit.isEmpty &&
@@ -358,6 +363,50 @@ object SqlGenerator:
         printsAsJoin(s.child)
       case _ =>
         false
+
+  /**
+    * The name of the table that `r` reads if the clauses of `block` qualify columns with it, as in
+    * `from orders as o | limit 10 | where o.price > 10`: SQL hides the name in the subquery of `r`
+    */
+  private def nameReadBy(r: Relation, block: SQLBlock): Option[NameExpr] =
+    def isRead(name: String): Boolean = block
+      .expressions
+      .exists { e =>
+        var found                                   = false
+        val rule: PartialFunction[Expression, Unit] =
+          case DotRef(q: Identifier, _, _, _) if q.leafName.equalsIgnoreCase(name) =>
+            found = true
+        e.traverseExpressions(rule)
+        // A correlated subquery may read the name below its top operator
+        e.traversePlan { case p =>
+          p.childExpressions.foreach(_.traverseExpressions(rule))
+        }
+        found
+      }
+    @scala.annotation.tailrec
+    def nameOf(x: Relation): Option[NameExpr] =
+      x match
+        case s: Sample =>
+          JoinInput.visibleName(s.child) match
+            case Some(n) =>
+              Some(NameExpr.quotedName(n))
+            case None =>
+              nameOf(s.child)
+        case _: Filter | _: Sort | _: Limit | _: Offset | _: Dedup
+            if JoinInput.hiddenName(x).isEmpty =>
+          x.children.head match
+            case c: Relation =>
+              nameOf(c)
+            case _ =>
+              None
+        case _ =>
+          JoinInput.hiddenName(x)
+    nameOf(r).filter { n =>
+      // A column of this name is read before the table
+      isRead(n.leafName) && !r.relationType.fields.exists(_.name.name.equalsIgnoreCase(n.leafName))
+    }
+
+  end nameReadBy
 
   /** A window in SQL text, such as `sql"row_number() over (order by x)"` */
   private val sqlWindow = "(?i)\\bover\\s*(\\(|[a-z_\"`]|$)".r.unanchored
@@ -2122,15 +2171,15 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       }
     wl("with", Option.when(q.isRecursive)("recursive"), concat(subQueries, text(",") + linebreak))
 
-  /** `d` in the block: nested, or below the clauses of the block */
-  private def selectFrom(d: Doc, block: SQLBlock)(using sc: SyntaxContext): Doc =
+  /** `d`, the SQL of `r`, in the block: nested, or below the clauses of the block */
+  private def selectFrom(d: Doc, r: Relation, block: SQLBlock)(using sc: SyntaxContext): Doc =
     if block.isEmpty then
       if sc.isNested && !sc.inFromClause then
         indentedParen(d)
       else
         d
     else
-      selectAll(derivedTable(indentedParen(d)), block)
+      selectAll(derivedTable(indentedParen(d), r, block), block)
 
   /**
     * Print Relation nodes while tracking the parent nodes (e.g., filter, sort) for merging them
@@ -2142,7 +2191,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     * @return
     */
   def relation(r: Relation, block: SQLBlock)(using sc: SyntaxContext): Doc =
-    def selectExpr(d: Doc): Doc = selectFrom(d, block)
+    def selectExpr(d: Doc): Doc = selectFrom(d, r, block)
 
     r match
       case SelectOverGroupsAt(rewritten) =>
@@ -2262,7 +2311,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           // Start a new SQLBlock with the given select items
           val r = relation(s, SQLBlock())(using InSubQuery)
           // Wrap with a SELECT statement
-          selectAll(derivedTable(r), block)
+          selectAll(derivedTable(r, s, block), block)
       case r: RawSQL if block.isEmpty && sc == InNamedFromClause =>
         indentedParen(expr(r.sqlExpr))
       case r: RawSQL if block.isEmpty && sc.inFromClause =>
@@ -2298,7 +2347,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     * stack frame
     */
   private def combinedRelation(r: Relation, block: SQLBlock)(using sc: SyntaxContext): Doc =
-    def selectExpr(d: Doc): Doc = selectFrom(d, block)
+    def selectExpr(d: Doc): Doc = selectFrom(d, r, block)
 
     r match
       case a: AliasedRelation =>
@@ -2461,7 +2510,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     * frame
     */
   private def appliedRelation(r: Relation, block: SQLBlock)(using sc: SyntaxContext): Doc =
-    def selectExpr(d: Doc): Doc = selectFrom(d, block)
+    def selectExpr(d: Doc): Doc = selectFrom(d, r, block)
 
     r match
       case s: Sample if s.method.contains(SamplingMethod.rendezvous) =>
@@ -2647,7 +2696,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 
   /** SHOW statements and what is left, apart from `relation` for the size of its stack frame */
   private def catalogRelation(r: Relation, block: SQLBlock)(using sc: SyntaxContext): Doc =
-    def selectExpr(d: Doc): Doc = selectFrom(d, block)
+    def selectExpr(d: Doc): Doc = selectFrom(d, r, block)
 
     r match
       case r: RelationInspector =>
@@ -3134,7 +3183,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case r: Relation if block.isEmpty =>
         // Rendering it again as a nested relation would come back here forever
         unsupportedNode(r.nodeName, r.span)
-      case r: Relation if isHive =>
+      case r: Relation if isHive || SqlGenerator.nameReadBy(r, block).nonEmpty =>
         // Hive rejects `((select ...)) as t`
         selectExpr(relation(r, SQLBlock())(using InStatement))
       case r: Relation =>
@@ -3805,9 +3854,21 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     * Render `r` as a nested SELECT that becomes the FROM source of `block`
     */
   private def nestedSelect(r: Relation, block: SQLBlock)(using sc: SyntaxContext): Doc = selectAll(
-    derivedTable(relation(r, SQLBlock())(using InSubQuery)),
+    derivedTable(relation(r, SQLBlock())(using InSubQuery), r, block),
     block
   )
+
+  /**
+    * The subquery of `r` in the FROM of `block`, with the name of its table if the block reads it
+    */
+  private def derivedTable(subquery: Doc, r: Relation, block: SQLBlock)(using
+      sc: SyntaxContext
+  ): Doc =
+    SqlGenerator.nameReadBy(r, block) match
+      case Some(n) =>
+        wl(subquery, "as", expr(n))
+      case None =>
+        derivedTable(subquery)
 
   /** A subquery in FROM, which has to have an alias in Hive */
   private def derivedTable(subquery: Doc): Doc =
