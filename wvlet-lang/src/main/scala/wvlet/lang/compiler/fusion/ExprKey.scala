@@ -28,12 +28,14 @@ object ExprKey:
   /** Thrown inside [[of]] for an expression that has no key */
   private class NoKey extends Exception(null, null, false, false)
 
-  /** Functions whose value changes per call, which a fused query must not evaluate once for all */
-  private val volatileFunctions = IncrementalSources.volatileFunctions + "shuffle"
+  // Not the stdlib's SQL text of them: the time is fixed within a statement, and a filter on it has
+  // to move out of a join's way
+  private val timeFunctions =
+    IncrementalSources.volatileFunctions -- IncrementalSources.perCallFunctions
 
   /**
-    * The key of `e`, or None when e holds a subquery, a volatile call, or a context reference whose
-    * meaning depends on where it appears
+    * The key of `e`, or None when e holds a subquery, a call of a user-defined function or of one
+    * whose value changes per call, or a reference to the current time
     */
   def of(e: Expression): Option[String] =
     try
@@ -49,9 +51,11 @@ object ExprKey:
       case _: Span | _: DataType =>
       case _: LogicalPlan        =>
         throw NoKey()
-      case _: CurrentTimeBase =>
+      case _: CurrentTimeBase | _: UserFunctionCall =>
         throw NoKey()
-      case f: FunctionApply if functionName(f).exists(volatileFunctions.contains) =>
+      case f: FunctionApply if functionName(f).exists(timeFunctions.contains) =>
+        throw NoKey()
+      case e: Expression if IncrementalSources.callsPerCall(e) =>
         throw NoKey()
       case i: UnquotedIdentifier =>
         sb.append("id(").append(i.unquotedValue.toLowerCase).append(')')
