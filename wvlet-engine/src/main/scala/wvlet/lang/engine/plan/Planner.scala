@@ -616,7 +616,7 @@ class Planner(
                   true
             case _ =>
               true
-        ok && (op.children ++ op.sharedInputs).forall(check)
+        ok && (op.children ++ op.sharedInputs ++ op.alternatives).forall(check)
       }
     check(root)
 

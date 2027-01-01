@@ -201,6 +201,9 @@ trait PhysicalSteps:
         LeftMatchPrefilter(prunedOnly)
       else
         prunedOnly
+    Planner.foreachOffloaded(pruned)(
+      _.withPhysical(cpu => MemoryContext.withCurrent(memory)(optimizePhysical(cpu())))
+    )
     if !enabled(Optimization.LateGather) then
       Planner.disableLateGather(pruned)
     if !enabled(Optimization.DenseSelectedRows) then
@@ -344,6 +347,15 @@ end PhysicalSteps
   * [[PhysicalSteps.optimizePhysical]]; `Planner.disableLateGather` and the others are these
   */
 trait PhysicalWalkers:
+
+  /** Run `f` on the operators that run on another device, which hide their CPU plans */
+  private[engine] def foreachOffloaded(op: Operator)(f: OffloadedOp => Unit): Unit =
+    op match
+      case o: OffloadedOp =>
+        f(o)
+      case _ =>
+    op.children.foreach(foreachOffloaded(_)(f))
+    op.sharedInputs.foreach(foreachOffloaded(_)(f))
 
   /** Tell the scan pipelines directly under a LIMIT how many rows it reads (`limit_first_parts`) */
   private[engine] def setRowGoals(op: Operator): Unit =

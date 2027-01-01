@@ -13,10 +13,16 @@
  */
 package wvlet.lang.engine
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.SourceFile
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.engine.exec.OffloadedOp
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.runtime.PlanAccelerator
@@ -116,6 +122,90 @@ class EnginePlanAcceleratorTest extends UniTest:
         .rows
         .toList shouldBe expected
       off.offered shouldBe 0
+    }
+  }
+
+  // Takes aggregations for a device that fails with `error` whenever it runs
+  private class Failing(error: => Throwable) extends PlanAccelerator:
+    var fallbacks = List.empty[FailingOp]
+    def name      = "failing"
+    def accelerate(p: RuntimePlan, cpu: RuntimePlan => Operator): Option[Operator] =
+      p match
+        case _: RuntimePlan.Aggregate =>
+          val op = FailingOp(p, () => cpu(p), () => error)
+          fallbacks = op :: fallbacks
+          Some(op)
+        case _ =>
+          None
+
+  private class FailingOp(p: RuntimePlan, cpu: () => Operator, error: () => Throwable)
+      extends OffloadedOp(cpu, readsSharedResults = FailingOp.readsCTE(p)):
+    val schema: Schema                       = p.schema
+    protected def offload(): Iterator[Batch] = throw error()
+    override def name: String                = "Failing"
+
+  private object FailingOp:
+    def readsCTE(p: RuntimePlan): Boolean =
+      p.isInstanceOf[RuntimePlan.CTERef] || p.children.exists(readsCTE)
+
+  private val sql = Compiler(
+    CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = DBType.Wvlet)
+  )
+
+  private def withSQL[A](q: String)(f: Context ?=> wvlet.lang.model.plan.Relation => A): A =
+    val unit      = CompilationUnit(SourceFile.fromString("q.sql", q))
+    val ctx       = sql.compileSingleUnit(unit).context
+    given Context = ctx
+    f(EngineTPCHBench.queryOf(unit).get)
+
+  // Run `q` with every aggregation falling back to the CPU, which must not change its rows
+  private def checkFallback(q: String): Failing =
+    withSQL(q) { r =>
+      val failing = Failing(IllegalStateException("out of device memory"))
+      val rows    = engine().withAccelerator(failing).execute(r).rows.toList.map(_.toString).sorted
+      rows shouldBe engine().execute(r).rows.toList.map(_.toString).sorted
+      failing.fallbacks.nonEmpty shouldBe true
+      failing
+    }
+
+  test("keep the columns of a shared CTE that only the CPU fallback of an accelerator reads") {
+    checkFallback("""with c as (
+      select l_orderkey as k, l_linenumber as a, l_quantity as b from lineitem where l_orderkey < 500)
+      select x.k, x.r, y.s
+      from (select k, row_number() over (partition by k order by a) as r from c) x
+      join (select k, sum(b) as s from c group by k) y on x.k = y.k""")
+  }
+
+  test("keep a shared CTE for a CPU fallback that reads it after its other readers") {
+    checkFallback("""with c as (
+      select l_orderkey as k, l_linenumber as a, l_quantity as b from lineitem where l_orderkey < 500)
+      select k, a, row_number() over (partition by k order by a) as r from c
+      union all
+      select k, a, count(b) as r from c group by k, a""")
+  }
+
+  test("keep the duplicates of a shared CTE that only a CPU fallback reads") {
+    checkFallback("""with c as (
+      select o_orderkey as k from orders join lineitem on l_orderkey = o_orderkey)
+      select c_custkey as n from customer where c_custkey in (select k from c)
+      union all
+      select count(*) as n from c""")
+  }
+
+  test("run the CPU fallback of an accelerator with the physical optimizations") {
+    val failing = checkFallback(
+      "select l_suppkey, sum(l_quantity) from lineitem group by l_suppkey"
+    )
+    failing.fallbacks.head.fallback.explain() shouldContain "Morsel"
+  }
+
+  test("stop a cancelled query instead of running it on the CPU") {
+    withSQL("select count(l_orderkey) from lineitem") { r =>
+      val failing = Failing(StatusCode.QUERY_CANCELLED.newException("The query was cancelled"))
+      val e       = intercept[WvletLangException](
+        engine().withAccelerator(failing).execute(r).rows.toList
+      )
+      e.statusCode shouldBe StatusCode.QUERY_CANCELLED
     }
   }
 

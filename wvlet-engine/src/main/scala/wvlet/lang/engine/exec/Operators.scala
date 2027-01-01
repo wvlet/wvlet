@@ -120,6 +120,12 @@ trait Operator:
     */
   def sharedInputs: Seq[Operator] = Nil
 
+  /**
+    * Plans that may run instead of this operator ([[OffloadedOp]]). They read shared results only
+    * then, so a shared result must keep what they read, but must not be computed for them
+    */
+  def alternatives: Seq[Operator] = Nil
+
   protected def details: String = ""
 
   /** Drain every remaining batch, compacted (see [[Batch]]) */

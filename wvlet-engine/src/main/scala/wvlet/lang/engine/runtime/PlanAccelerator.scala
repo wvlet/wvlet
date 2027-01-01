@@ -34,7 +34,9 @@ trait PlanAccelerator:
   /**
     * An operator computing all of `p`, or None to lower `p` (and offer its inputs) on the CPU.
     * `cpu` lowers a plan to CPU operators only, without the accelerator: the operator may run it
-    * instead when the device fails at run time (e.g. out of memory)
+    * instead when the device fails at run time (e.g. out of memory). Such an operator extends
+    * [[wvlet.lang.engine.exec.OffloadedOp]], so that the planner knows what the CPU operators read
+    * and runs its physical passes over them
     */
   def accelerate(p: RuntimePlan, cpu: RuntimePlan => Operator): Option[Operator]
 

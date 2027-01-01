@@ -29,7 +29,9 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.ParquetFooterCache
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.exec.JoinKind
+import wvlet.lang.engine.exec.OffloadedOp
 import wvlet.lang.engine.exec.Operator
+import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.expr.AndExpr
 import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.OrExpr
@@ -72,15 +74,8 @@ class GpuAccelerator(config: GpuConfig = GpuConfig.fromEnv())
     else
       val q = GpuPlans.inlineCTEs(p)(using config)
       if GpuPlans.reduces(q) && supported(q) && withinLimits(q) then
-        val fallback: () => Operator =
-          if q eq p then
-            () => cpu(p)
-          else
-            // Lowered now, while planning: a shared CTE counts its readers before it is finalized
-            // and rejects one that reads it later
-            val op = cpu(p)
-            () => op
-        Some(GpuOp(q, () => GpuPlans(cache, config), fallback, config))
+        // Only a plan with a shared CTE changes when its CTEs are inlined
+        Some(GpuOp(q, () => GpuPlans(cache, config), () => cpu(p), readsSharedCTE = q ne p, config))
       else
         None
 
@@ -644,6 +639,7 @@ private[gpu] class GpuPlans(cache: GpuColumnCache, config: GpuConfig) extends Lo
 
   /** Run `p`, passing the key filters it can push down to its children */
   private def execNode(p: RuntimePlan, kfs: List[KeyFilter]): GTable =
+    QueryToken.check()
     def child0(c: RuntimePlan): GTable = exec(c, childFilters(p, kfs, 0))
     p match
       case s: Scan if bound.containsKey(s) =>
@@ -2432,36 +2428,20 @@ end GpuPlans
   * Runs a supported plan subtree on the GPU when first read, and returns its rows from the host. If
   * the device fails at run time (e.g. out of memory), the subtree runs on the CPU instead.
   */
-class GpuOp(plan: RuntimePlan, plans: () => GpuPlans, cpu: () => Operator, config: GpuConfig)
-    extends Operator
-    with LogSupport:
+class GpuOp(
+    plan: RuntimePlan,
+    plans: () => GpuPlans,
+    cpu: () => Operator,
+    readsSharedCTE: Boolean,
+    config: GpuConfig
+) extends OffloadedOp(cpu, readsSharedCTE):
   override val schema: Schema = plan.schema
-
-  private var batches: Iterator[Batch] = null
-  private var fallback: Operator       = null
 
   override def name: String = "Gpu"
 
   override protected def details: String = s"[${GpuOp.describe(plan)}]"
 
-  protected def nextBatch(): Batch =
-    if fallback != null then
-      fallback.next()
-    else
-      if batches == null then
-        try
-          batches = run()
-        catch
-          case e: Throwable if NonFatal(e) || e.isInstanceOf[OutOfMemoryError] =>
-            warn(s"GPU execution failed, running on the CPU instead: ${e.getMessage}")
-            fallback = cpu()
-            return fallback.next()
-      if batches.hasNext then
-        batches.next()
-      else
-        null
-
-  private def run(): Iterator[Batch] =
+  protected def offload(): Iterator[Batch] =
     val nano = System.nanoTime()
     val p    = GpuOp.rewrite(plan, config)
     val gp   = plans()
@@ -2478,10 +2458,6 @@ class GpuOp(plan: RuntimePlan, plans: () => GpuPlans, cpu: () => Operator, confi
         Iterator(Batch(vecs, t.rows))
     finally
       t.close()
-
-  override def close(): Unit =
-    if fallback != null then
-      fallback.close()
 
 end GpuOp
 
