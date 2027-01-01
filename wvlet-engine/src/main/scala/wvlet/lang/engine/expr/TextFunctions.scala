@@ -29,6 +29,12 @@ trait TextCompat:
     */
   def compileRegex(p: String, caseInsensitive: Boolean, dotAll: Boolean): Pattern
 
+  /** Java's upper case of a text, in no locale */
+  def rootUpperCase(s: String): String
+
+  /** Java's lower case of a text, in no locale */
+  def rootLowerCase(s: String): String
+
   /** Whether the platform's regex library has lookahead and lookbehind */
   def regexLookaround: Boolean
 
@@ -46,38 +52,18 @@ object TextFunctions extends TextCompatImpl:
     * `SS`, and a sigma at the end of a word is `σ`
     */
   def mapCase(s: String, upper: Boolean): String =
-    val from =
-      if upper then
-        'a'
-      else
-        'A'
-    val to      = from + 25
-    var ascii   = true
-    var changes = false
-    var i       = 0
-    while ascii && i < s.length do
-      val c = s.charAt(i)
-      if c >= 128 then
-        ascii = false
-      else if c >= from && c <= to then
-        changes = true
+    // Java maps ASCII texts the same way, and faster. Without a branch, this loop costs little
+    var all = 0
+    var i   = 0
+    while i < s.length do
+      all |= s.charAt(i)
       i += 1
-    if !ascii then
+    if all >= 128 then
       mapCodePoints(s, upper)
-    else if !changes then
-      s
+    else if upper then
+      rootUpperCase(s)
     else
-      val out = s.getBytes(StandardCharsets.ISO_8859_1)
-      i = 0
-      while i < out.length do
-        val c = out(i)
-        if c >= from && c <= to then
-          // The cases of an ASCII letter differ in this bit only
-          out(i) = (c ^ 0x20).toByte
-        i += 1
-      String(out, StandardCharsets.ISO_8859_1)
-
-  end mapCase
+      rootLowerCase(s)
 
   private def mapCodePoints(s: String, upper: Boolean): String =
     def mapped(cp: Int): Int =

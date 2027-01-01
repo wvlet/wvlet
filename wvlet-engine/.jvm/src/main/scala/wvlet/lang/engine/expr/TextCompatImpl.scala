@@ -16,6 +16,9 @@ package wvlet.lang.engine.expr
 import java.util.regex.Pattern
 
 trait TextCompatImpl extends TextCompat:
+  def rootUpperCase(s: String): String = s.toUpperCase(java.util.Locale.ROOT)
+  def rootLowerCase(s: String): String = s.toLowerCase(java.util.Locale.ROOT)
+
   def nfcNormalize(s: String): String = java
     .text
     .Normalizer
