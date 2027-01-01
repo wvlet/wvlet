@@ -5074,16 +5074,14 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         wl(left, a.operatorName, operand(a.right, SqlPrecedence.of(a) + 1))
       case a: ArithmeticBinaryExpr =>
         // Operators of the same level associate to the left
-        val p  = SqlPrecedence.of(a)
-        val op =
-          if a.exprType != BinaryExprType.DivideWhole then
-            a.operatorName
-          else if dbType == DBType.Hive then
-            "DIV"
-          else
-            a.checkWholeOperands()
-            a.operatorName
-        wl(operand(a.left, p), op, operand(a.right, p + 1))
+        val p = SqlPrecedence.of(a)
+        if a.exprType != BinaryExprType.DivideWhole then
+          wl(operand(a.left, p), a.operatorName, operand(a.right, p + 1))
+        else if dbType == DBType.Hive then
+          wl(operand(a.left, p), "DIV", operand(a.right, p + 1))
+        else
+          val (l, r) = a.wholeOperands
+          wl(operand(l, p), a.operatorName, operand(r, p + 1))
       case b: BinaryExpression =>
         wl(
           operand(b.left, SqlPrecedence.Other),

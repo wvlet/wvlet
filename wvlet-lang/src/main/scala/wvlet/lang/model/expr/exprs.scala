@@ -858,20 +858,22 @@ case class ArithmeticBinaryExpr(
 ) extends ArithmeticExpression
     with BinaryExpression:
 
-  /** Fail for a `DIV` of operands known to have fractions */
-  def checkWholeOperands(): Unit =
-    def isFraction(t: DataType): Boolean =
-      t match
+  /**
+    * The operands of a `DIV` for an engine without it, whose `//` truncates only integers: a
+    * DECIMAL without a fraction is cast to one. Fails for operands known to have fractions
+    */
+  def wholeOperands: (Expression, Expression) =
+    def whole(e: Expression): Expression =
+      e.dataType match
         case DataType.FloatType | DataType.DoubleType =>
-          true
-        case DataType.DecimalType(_, scale) =>
-          scale != DataType.IntConstant(0)
+          throw ArithmeticBinaryExpr.divOfFraction
+        case DataType.DecimalType(_, scale) if scale != DataType.IntConstant(0) =>
+          throw ArithmeticBinaryExpr.divOfFraction
+        case _: DataType.DecimalType if !e.isInstanceOf[DecimalLiteral] =>
+          Cast(e, DataType.GenericType(Name.typeName("hugeint")), span = e.span)
         case _ =>
-          false
-    if exprType == BinaryExprType.DivideWhole &&
-      (isFraction(left.dataType) || isFraction(right.dataType))
-    then
-      throw ArithmeticBinaryExpr.divOfFraction
+          e
+    (whole(left), whole(right))
 
   override protected def structuralType: DataType =
     left.dataType match

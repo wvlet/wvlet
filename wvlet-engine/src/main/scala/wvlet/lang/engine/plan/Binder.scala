@@ -1926,8 +1926,10 @@ class Binder(
         case PType.Float64 =>
           true
         // The engine holds integers past BIGINT as decimals of these two types
-        case PType.Decimal(20 | 38, 0) =>
+        case PType.Decimal(20, 0) =>
           declaredDecimal(e)
+        case PType.Decimal(38, 0) =>
+          declaredDecimal(e) || isDecimalType(e.dataType)
         case t =>
           t.isDecimal
     a.exprType match
@@ -1972,6 +1974,17 @@ class Binder(
         declaredDecimal(a.left) || declaredDecimal(a.right)
       case u: ArithmeticUnaryExpr =>
         declaredDecimal(u.child)
+      case _ =>
+        false
+
+  /**
+    * Whether this type comes from a DECIMAL. Integers past BIGINT are also typed as decimals: a
+    * UBIGINT column of 20 digits, and a literal of 19 or more
+    */
+  private def isDecimalType(t: DataType): Boolean =
+    t match
+      case DataType.DecimalType(DataType.IntConstant(p), _) =>
+        p < 19 || p == 38
       case _ =>
         false
 

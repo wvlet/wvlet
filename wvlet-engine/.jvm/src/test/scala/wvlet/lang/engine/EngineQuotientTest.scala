@@ -18,6 +18,10 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.engine.generated.DifferentialRunner
 import wvlet.lang.engine.generated.KnownDifferences
 import wvlet.uni.test.UniTest
+import wvlet.uni.util.ULID
+
+import java.sql.DriverManager
+import scala.util.Using
 
 /** `//` compared with DuckDB, and the `DIV` of Hive and MySQL */
 class EngineQuotientTest extends UniTest:
@@ -43,6 +47,8 @@ class EngineQuotientTest extends UniTest:
       "select x // 2 as y, x // 0.5 as z from (values (7.5::decimal(5,1)), (-7.5::decimal(5,1))) t(x)",
       "select x // y as z from (values (7, 0.5::decimal(3,1)), (-7, 2.5::decimal(3,1))) t(x, y)",
       "select 7::decimal(10,0) // 2 as a, 7::decimal(38,0) // 2 as b, 7.5::double // 2 + 1 as c",
+      "select x // 2 as y from (select 7::decimal(38,0) as x)",
+      "select sum(x) // 2 as y from (values (7::decimal(10,0))) t(x)",
       "select 7::float // 2 as a, 7::float // 3 as b"
     )
   }
@@ -52,11 +58,22 @@ class EngineQuotientTest extends UniTest:
     def rows(text: String) = text.substring(text.indexOf(':'))
     Seq(
       "select 18446744073709551615::ubigint // 2 as a, 7::hugeint // 2 as b",
-      "select sum(x) // 2 as y from (values (7::bigint), (8)) t(x)"
+      "select sum(x) // 2 as y from (values (7::bigint), (8)) t(x)",
+      "select x // 2 as a, y // 2 as b from (select 7::hugeint as x, 7::ubigint as y)"
     ).foreach { q =>
       val (d, e) = results(q)
       (q, rows(e)) shouldBe (q, rows(d))
     }
+  }
+
+  test("should truncate the quotient of an unsigned column of a Parquet file") {
+    val f = s"target/quotient-${ULID.newULIDString}.parquet"
+    Using.resource(DriverManager.getConnection("jdbc:duckdb:")) { c =>
+      c.createStatement().execute(s"copy (select 18446744073709551615::ubigint as x) to '${f}'")
+    }
+    val q = s"select x // 2 as a, max(x) // 2 as b from '${f}' group by x"
+    FlowRows.engineSql(q).map(_.toString.filter(_.isDigit)) shouldBe
+      FlowRows.duckdb(q).map(_.toString.filter(_.isDigit))
   }
 
   test("should fail for a fraction divided by zero") {
@@ -83,6 +100,12 @@ class EngineQuotientTest extends UniTest:
       intercept[WvletLangException](FlowRows.engineSql(q)).getMessage shouldContain "trunc(a / b)"
       intercept[WvletLangException](FlowRows.sqlFromSql(q)).getMessage shouldContain "trunc(a / b)"
     }
+    Seq("7::decimal(10,0)", "-7::decimal(10,0)", "99999999999999999999").foreach { e =>
+      val q                          = s"select ${e} DIV 2 as x"
+      def digits(rows: List[String]) = rows.map(_.filter(c => c.isDigit || c == '-'))
+      digits(FlowRows.duckdb(FlowRows.sqlFromSql(q))) shouldBe digits(FlowRows.engineSql(q))
+    }
+    FlowRows.sqlFromSql("select 7::hugeint DIV 2 as x") shouldContain "// 2"
     FlowRows.sqlFromSql("select 7 DIV 2 as x") shouldContain "7 // 2"
     FlowRows.sqlFromSql("select 7.5 DIV 2 as x", DBType.Hive) shouldContain "7.5 DIV 2"
   }

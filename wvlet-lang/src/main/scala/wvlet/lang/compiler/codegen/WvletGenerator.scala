@@ -2321,13 +2321,10 @@ class WvletGenerator(
         case ArithmeticBinaryExpr(BinaryExprType.DivideInt | BinaryExprType.DivideWhole, l, r, _)
             if WvletGenerator.isInteger(l) && WvletGenerator.isInteger(r) =>
           receiver(l) + text(".div") + paren(expr(r))
-        case a @ ArithmeticBinaryExpr(
-              BinaryExprType.DivideInt | BinaryExprType.DivideWhole,
-              l,
-              r,
-              _
-            ) =>
-          a.checkWholeOperands()
+        case a @ ArithmeticBinaryExpr(BinaryExprType.DivideWhole, _, _, _) =>
+          val (l, r) = a.wholeOperands
+          sqlTemplate("(", hole(l), " // ", hole(r), ")")
+        case ArithmeticBinaryExpr(BinaryExprType.DivideInt, l, r, _) =>
           sqlTemplate("(", hole(l), " // ", hole(r), ")")
         case a @ ArithmeticBinaryExpr(_, l, r, _)
             if (
