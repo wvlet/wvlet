@@ -293,29 +293,40 @@ end IncrementalState
   */
 object IncrementalSources:
 
+  /** Functions that return a new value on every call, on any engine */
+  val perCallFunctions: Set[String] = Set(
+    "random",
+    "rand",
+    "shuffle",
+    "uuid",
+    "uuidv4",
+    "uuidv7",
+    "uuid_string",
+    "gen_random_uuid",
+    "generate_uuid",
+    "nanoid",
+    "ulid_string"
+  )
+
   /**
     * Functions whose result changes between builds without any source change. A model calling one
     * is rebuilt fully on every build, except the build's time in one filter ([[ContextWindow]])
     */
-  val volatileFunctions: Set[String] = Set(
-    "random",
-    "rand",
-    "uuid",
-    "uuidv4",
-    "uuidv7",
-    "gen_random_uuid",
-    "nanoid",
-    "ulid_string",
-    "now",
-    "today",
-    "current_date",
-    "current_time",
-    "current_timestamp",
-    "localtime",
-    "localtimestamp",
-    "getdate",
-    "sysdate"
-  )
+  val volatileFunctions: Set[String] =
+    perCallFunctions ++
+      Set(
+        "now",
+        "today",
+        "current_date",
+        "current_time",
+        "current_timestamp",
+        "localtime",
+        "localtimestamp",
+        "getdate",
+        "sysdate"
+      )
+
+  private val perCallSql = s"(?i)\\b(?:${perCallFunctions.toList.sorted.mkString("|")})\\s*\\(".r
 
   // Volatile calls in SQL text: SQL's special date/time values, and the other functions when called
   private val volatileSql =
@@ -365,6 +376,24 @@ object IncrementalSources:
         Left(first)
 
   end of
+
+  /** Whether `e` itself, not its children, calls one of [[perCallFunctions]] */
+  def callsPerCall(e: Expression): Boolean =
+    e match
+      case f: FunctionApply =>
+        functionName(f).exists(perCallFunctions.contains)
+      case n: NativeExpression =>
+        perCallFunctions.contains(n.name)
+      case s: InterpolatedString =>
+        s.parts
+          .exists {
+            case p: StringPart =>
+              perCallSql.findFirstIn(p.value).isDefined
+            case _ =>
+              false
+          }
+      case _ =>
+        false
 
   /**
     * The call that `e` itself makes, not one in its children, when its value differs between two

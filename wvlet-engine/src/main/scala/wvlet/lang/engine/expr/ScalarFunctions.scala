@@ -15,6 +15,7 @@ package wvlet.lang.engine.expr
 
 import wvlet.lang.ext.NativeFunction
 import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.pipeline.IncrementalSources
 import wvlet.lang.engine.QueryClock
 import wvlet.lang.engine.plan.VExprs
 import wvlet.lang.engine.vector.*
@@ -322,7 +323,7 @@ object ScalarFunctions:
           .newException(s"${name} of ${other} is not supported in the engine; pass a string")
 
   /** Functions that return a new value on every call, so must not be folded or moved */
-  val volatileFunctions: Set[String] = Set("random", "uuid", "uuidv7", "nanoid", "ulid_string")
+  val volatileFunctions: Set[String] = IncrementalSources.perCallFunctions
 
   /** A random version-4 UUID string */
   private def randomUUID(): String =

@@ -76,7 +76,7 @@ A model is `full` on every build when `IncrementalSources.of` or the session can
 
 - its target isn't an L-Store table: Iceberg and in-memory engine tables, and SQL connectors (`no change feed on <target>`);
 - a source is outside the build's L-Store databases (a database added with `use '<path>' as x` or `import database`, another connector), or isn't an L-Store table (files, `sql"..."`, table functions);
-- it calls a function whose result changes between builds other than a context function in its time window: `random`, `uuid`, `nanoid`, `current_time` and the other time functions that aren't bound to the build's time, also inside inlined stdlib functions. Add a new volatile function to `IncrementalSources.volatileFunctions`, or such a model reports `no data` while a full rebuild would differ; a new function reading the build's time goes in `ContextWindow.isContext` and the engine's `QueryClock`.
+- it calls a function whose result changes between builds other than a context function in its time window: `random`, `uuid`, `nanoid`, `current_time` and the other time functions that aren't bound to the build's time, also inside inlined stdlib functions. Add a new volatile function to `IncrementalSources.perCallFunctions`, which query fusion and the engine read too, or to `volatileFunctions` when it reads the time, or such a model reports `no data` while a full rebuild would differ; a new function reading the build's time goes in `ContextWindow.isContext` and the engine's `QueryClock`.
 
 Reads pinned with `at version` are constant and aren't sources; `at snapshot` and `at branch` reads can move, and `changes(...)` without `to` or since a subscription grows, so they give `full`.
 

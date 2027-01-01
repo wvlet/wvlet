@@ -22,6 +22,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.SourceLocator
 import wvlet.lang.compiler.parser.SqlParser
+import wvlet.lang.compiler.udf.UdfCalls
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.runtime.FoldConstants
@@ -2311,10 +2312,10 @@ class Binder(
     */
   private def bindsOnce(e: Expression): Boolean =
     var found = false
-    e.traverseExpressions { case _: Between | _: NotBetween | _: UserFunctionCall =>
+    e.traverseExpressions { case _: Between | _: NotBetween =>
       found = true
     }
-    found || Binder.callsVolatile(e)
+    found || UdfCalls.in(e) || Binder.callsVolatile(e)
 
   /**
     * A BETWEEN that binds its operand once ([[BetweenExpr]]), except for nested types and an
@@ -2780,7 +2781,7 @@ class Binder(
 
     val inputs       = list +: init.toSeq
     val lambdaText   = KeyedFn.textOf(lambda)
-    val isVolatile   = Binder.callsVolatile(lambda.body)
+    val isVolatile   = Binder.callsVolatile(lambda.body) || UdfCalls.in(lambda.body)
     val readsContext = Binder.readsContext(lambda.body)
     val common       = Seq(name, list.ptype, lambdaText, isVolatile, readsContext)
     listElementType(list) match
@@ -2822,7 +2823,7 @@ class Binder(
       Seq(Binder(planner, BindScope(schema)).bind(lambda.body), xType, yType)
 
     val lambdaText   = KeyedFn.textOf(lambda)
-    val isVolatile   = Binder.callsVolatile(lambda.body)
+    val isVolatile   = Binder.callsVolatile(lambda.body) || UdfCalls.in(lambda.body)
     val readsContext = Binder.readsContext(lambda.body)
     val common       = Seq(xs.ptype, ys.ptype, lambdaText, isVolatile, readsContext)
     val xStatic      = listElementType(xs)

@@ -78,6 +78,22 @@ class WvletEmbedUdfTest extends UniTest:
     }
   }
 
+  test("should call a function in a lambda over a constant list for each row") {
+    val calls = AtomicInteger()
+    val next  =
+      UserFunction.scalarRows("next_id", Seq("x" -> "long"), "long")(_ =>
+        calls.incrementAndGet().toLong
+      )
+    withEngine { engine =>
+      engine.registerFunction(next)
+      val r = engine.query(
+        "select list_transform([1, 1], x -> next_id(x)) from (values (1), (2), (3)) t(id)",
+        QueryLanguage.Sql
+      )
+      r.rows.flatMap(_(0).asInstanceOf[Seq[Long]]).toSet shouldBe (1L to 6L).toSet
+    }
+  }
+
   test("should name an unaliased call's column after the call") {
     withEngine { engine =>
       engine.registerFunction(plusOne)
