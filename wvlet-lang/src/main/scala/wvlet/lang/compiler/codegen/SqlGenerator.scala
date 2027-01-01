@@ -3553,7 +3553,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   ): Option[List[Attribute]] =
     val items = kept.map { (c, to) =>
       val sameNames = columns.filter(_.hasName(c.name))
-      val name      = NameExpr.ofField(c.name, s.span)
+      val name      = NameExpr.quotedName(c.name, s.span)
       val reference =
         // DuckDB reads a bare name as the key that a join merged. Others report that it's ambiguous
         if sameNames.size == 1 || (c.source.isEmpty && c.isMerged) then
@@ -3570,20 +3570,26 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   private def selectItemsOf(s: Selection)(using sc: SyntaxContext): List[Attribute] =
     // The items of exclude, rename, and shift
     def edited(child: Relation): List[Attribute] =
-      val group = groupColumns(child)
-      val input = group.map(_.map(InputColumn(_))).getOrElse(InputColumn.of(child))
+      val group  = groupColumns(child)
+      val isOpen = group.isEmpty && child.relationType.hasOpenColumns
+      // Without star modifiers, the names have to be listed, such as those of a list of aliases
+      val names =
+        if isOpen && dbType.starExcludeKeyword.isEmpty && !hasOpenAliases(child) then
+          GenSQL.outputColumnNamesOf(child)(using ctx)
+        else
+          group
+      val own   = InputColumn.of(child)
+      val input = names
+        .filterNot(ns => group.isEmpty && ns == own.map(_.name))
+        .map(_.map(InputColumn(_)))
+        .getOrElse(own)
       InputColumn.checkAmbiguity(editedNames(s), input, ctx.sourceLocationAt(_))
-      // Without star modifiers, a list of aliases tells the names
-      def hasAllNames =
-        dbType.starExcludeKeyword.isEmpty && !hasOpenAliases(child) &&
-          GenSQL.outputColumnNamesOf(child)(using ctx).contains(input.map(_.name))
-      val isListed = group.isEmpty && child.relationType.hasUnknownColumns && hasAllNames
-      if group.isEmpty && child.relationType.hasUnknownColumns && !isListed then
+      if child.relationType.hasUnknownColumns && names.isEmpty then
         s.selectItems
       else
         val columns = editedColumns(s, input)
         starItems(s, child, input, columns, isGrouped = group.isDefined).getOrElse {
-          if group.isEmpty && !isListed then
+          if names.isEmpty then
             s.selectItems
           else
             columns.map((c, to) =>

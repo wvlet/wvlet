@@ -894,11 +894,11 @@ case class ExcludeColumnsFromRelation(child: Relation, columnNames: List[NameExp
   private def outputColumns: List[NamedType] = keep(inputRelationType.fields)(_.name.name)
 
   override def selectItems: List[Attribute] =
-    if inputRelationType.hasUnknownColumns then
+    if inputRelationType.hasOpenColumns then
       List(allColumnsWithModifiers("exclude", inputRelationType, columnNames, Nil, span))
     else
       outputColumns.map { c =>
-        val name = NameExpr.ofField(c.name.name, span)
+        val name = NameExpr.quotedName(c.name.name, span)
         SingleColumn(NameExpr.EmptyName, name, span)
       }
 
@@ -925,7 +925,7 @@ case class RenameColumnsFromRelation(child: Relation, columnAliases: List[Alias]
   private lazy val inputNewNames: Map[Int, NameExpr] = newNames(InputColumn.of(child))
 
   override def selectItems: List[Attribute] =
-    if inputRelationType.hasUnknownColumns then
+    if inputRelationType.hasOpenColumns then
       List(allColumnsWithModifiers("rename", inputRelationType, Nil, columnAliases, span))
     else
       knownSelectItems
@@ -935,7 +935,11 @@ case class RenameColumnsFromRelation(child: Relation, columnAliases: List[Alias]
     .zipWithIndex
     .map { (f, i) =>
       val alias = inputNewNames.get(i).map(n => NameExpr.quotedName(n.leafName, span))
-      SingleColumn(alias.getOrElse(NameExpr.EmptyName), NameExpr.ofField(f.name.name, span), span)
+      SingleColumn(
+        alias.getOrElse(NameExpr.EmptyName),
+        NameExpr.quotedName(f.name.name, span),
+        span
+      )
     }
 
   override lazy val relationType: RelationType = RelationType.projectColumns(
@@ -959,7 +963,7 @@ case class ShiftColumns(
   override def toString: String = s"Shift[${shiftItems.mkString(", ")}](${child})"
 
   override def selectItems: List[Attribute] =
-    if inputRelationType.hasUnknownColumns then
+    if inputRelationType.hasOpenColumns then
       // Name the shifted columns explicitly and keep the other, unknown columns with a star
       val shifted = shiftItems.map(c => SingleColumn(NameExpr.EmptyName, c, span))
       val rest    = allColumnsWithModifiers("shift", inputRelationType, shiftItems, Nil, span)
@@ -969,7 +973,7 @@ case class ShiftColumns(
         rest :: shifted
     else
       outputColumns.map { c =>
-        val name = NameExpr.ofField(c.name.name, span)
+        val name = NameExpr.quotedName(c.name.name, span)
         SingleColumn(NameExpr.EmptyName, name, span)
       }
 

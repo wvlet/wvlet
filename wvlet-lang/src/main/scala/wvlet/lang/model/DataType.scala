@@ -106,6 +106,9 @@ sealed abstract class RelationType(
     */
   def hasUnknownColumns: Boolean = false
 
+  /** Whether [[fields]] lacks the names of some columns, which may be behind a field `*` */
+  def hasOpenColumns: Boolean = hasUnknownColumns || fields.exists(_.name.name == "*")
+
   /**
     * The names in [[fields]] that several grouping keys have. Computed once for each type, as types
     * of self-joins share their inputs
