@@ -76,4 +76,10 @@ class MapArgumentsTest extends UniTest:
     sql(q, DBType.DuckDB) shouldContain "MAP {concat(k, v): reverse(v)}"
   }
 
+  test("should decide on a key of many parts without reading each of them again and again") {
+    val key = List.fill(40)("k").mkString(" + ")
+    sql(s"from [['a', 'b']] as t(k, v) select `map`(${key}, v) as m", DBType.DuckDB) shouldContain
+      "MAP {"
+  }
+
 end MapArgumentsTest

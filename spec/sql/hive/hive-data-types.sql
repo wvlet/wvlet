@@ -43,4 +43,4 @@ CREATE TABLE IF NOT EXISTS user_sessions (
         event_type: STRING,
         properties: MAP<STRING, STRING>>>,
     metadata MAP<STRING, STRING>
-) STORED AS PARQUET;
+);

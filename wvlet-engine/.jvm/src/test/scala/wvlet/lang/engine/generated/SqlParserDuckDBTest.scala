@@ -369,6 +369,31 @@ class SqlParserDuckDBTest extends UniTest:
     sameAsDuckDB("select 2 =--comment\n2 as a, 3 *-- c\n 2 as b, 1 - -1 as c")
   }
 
+  test("group all rows by (), also when there are none") {
+    for where <- Seq("", "where false") do
+      val t = s"from (values (1), (2), (2)) as t(a) ${where}"
+      sameAsDuckDB(s"select count(*) as n ${t} group by ()")
+      sameAsDuckDB(s"select 1 as x ${t} group by ()")
+      sameAsDuckDB(s"select a, count(*) as n ${t} group by a, () order by a")
+      sameAsDuckDB(s"select count(*) as n ${t} group by () having count(*) > 1")
+  }
+
+  test("read grouping sets with keys without parentheses") {
+    val t = "from (values (1, 2), (1, 3)) as t(a, b)"
+    sameAsDuckDB(
+      s"select a, b, count(*) as n ${t} group by grouping sets (a, (a, b), ()) " +
+        "order by a nulls first, b nulls first"
+    )
+    sameAsDuckDB(s"select a, count(*) as n ${t} group by grouping sets (a)")
+  }
+
+  test("sort and limit a subquery in parentheses inside the parentheses of another") {
+    val q = "(select * from (values (1), (3), (2)) as t(x))"
+    sameAsDuckDB(s"select * from (${q} order by x desc limit 2) order by x")
+    sameAsDuckDB(s"select u.x from ((${q}) order by x limit 1) as u")
+    sameAsDuckDB(s"select * from (${q} limit 1 offset 1)")
+  }
+
   test("read ISNULL and NOTNULL after a value") {
     val t = "from (values (1, 1), (null, 2)) as t(a, b)"
     sameAsDuckDB(s"select b, a isnull as n, a notnull as m ${t} order by b")

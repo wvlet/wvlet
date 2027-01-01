@@ -16,6 +16,7 @@ package wvlet.lang.compiler.codegen
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.fusion.ExprKey
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
@@ -103,6 +104,12 @@ object QualifyRewrite:
           true
         case _ =>
           SqlGenerator.outputName(i).contains("*")
+    // Databases without QUALIFY ignore the case of quoted names too
+    def keyOf(e: Expression): Option[String] = ExprKey.of(
+      e.transformExpression { case i: Identifier =>
+        UnquotedIdentifier(i.unquotedValue, i.span)
+      }
+    )
     def repeats(e: Expression): Boolean =
       (key, e) match
         case (a: Identifier, b: QualifiedName) =>
@@ -110,7 +117,12 @@ object QualifyRewrite:
         case (a: QualifiedName, b: Identifier) =>
           a.leafName.equalsIgnoreCase(b.leafName)
         case (a, b) =>
-          LogicalPlanPrinter.printExpr(a).equalsIgnoreCase(LogicalPlanPrinter.printExpr(b))
+          (keyOf(a), keyOf(b)) match
+            case (Some(x), Some(y)) =>
+              x == y
+            case _ =>
+              // A subquery or a volatile call
+              LogicalPlanPrinter.printExpr(a).equalsIgnoreCase(LogicalPlanPrinter.printExpr(b))
     val isOutputName =
       key match
         case id: Identifier =>
