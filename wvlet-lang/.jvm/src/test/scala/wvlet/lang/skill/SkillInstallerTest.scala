@@ -39,6 +39,14 @@ class SkillInstallerTest extends UniTest:
 
   private def statuses(results: Seq[SkillResult]): Seq[String] = results.map(_.status)
 
+  test("refuse to preview an install, which has no dry run") {
+    val (installer, project, _) = newInstaller()
+    intercept[WvletLangException] {
+      SkillOption.run(SkillOption(args = Seq("install"), dryRun = true), installer)
+    }.getMessage shouldContain "--dry-run"
+    Files.exists(project.resolve(".agents")) shouldBe false
+  }
+
   test("install for every agent into the project folders") {
     val (installer, project, _) = newInstaller()
     val results                 = installer.install(Nil)
