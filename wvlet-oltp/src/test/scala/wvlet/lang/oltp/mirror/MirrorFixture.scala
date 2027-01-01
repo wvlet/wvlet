@@ -14,11 +14,16 @@
 package wvlet.lang.oltp.mirror
 
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.lstore.CatalogCodec
+import wvlet.lang.engine.catalog.lstore.CatalogOp
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.catalog.lstore.TableIndex
+import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.Field
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.Schema
+import wvlet.lang.lstore.index.IndexFiles
 import wvlet.lang.oltp.Bytes
 import wvlet.lang.oltp.OltpStore
 import wvlet.uni.io.FileSystem
@@ -124,5 +129,38 @@ object MirrorFixture:
         )
         .sorted
     finally tx.rollback()
+
+  /** The properties of table `docs` */
+  def propertiesOf(w: LogWarehouse): Map[String, String] =
+    w.catalog.latest.tableNamed("docs").get._2.properties
+
+  /** The live files of `docs` without a segment of its index of `kind` */
+  def lacking(w: LogWarehouse, kind: TableIndex): Seq[String] =
+    val v        = w.catalog.latest
+    val (id, r)  = v.tableNamed("docs").get
+    val settings = kind.declared(r.properties)
+    require(settings.nonEmpty, s"No index of ${kind}")
+    v.files(id)
+      .map(_._2.file.path)
+      .flatMap(p => settings.map(IndexFiles.pathOf(p, _).get))
+      .filter(w.catalog.database.info(_).isEmpty)
+
+  /** How many operations of the commits after `from` write the property of the index of `kind` */
+  def declarationsSince(w: LogWarehouse, from: Long, kind: TableIndex): Int = w
+    .catalog
+    .batches(from + 1, w.catalog.head)
+    .flatMap(_._2.transactions)
+    .flatMap(_.operations.map(CatalogCodec.decode))
+    .count {
+      case CatalogOp.SetProperties(_, props) =>
+        props.contains(kind.property)
+      case _ =>
+        false
+    }
+
+  /** The rows that an operator returns */
+  def rowsOf(op: Operator): Seq[Seq[Any]] = op
+    .drain()
+    .flatMap(b => (0 until b.size).map(r => b.columns.map(_.get(r)).toSeq))
 
 end MirrorFixture

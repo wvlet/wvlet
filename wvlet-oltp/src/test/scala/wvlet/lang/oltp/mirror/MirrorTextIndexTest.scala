@@ -17,8 +17,6 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.search.TextAnalyzer
 import wvlet.lang.engine.catalog.TableSource
-import wvlet.lang.engine.catalog.lstore.CatalogCodec
-import wvlet.lang.engine.catalog.lstore.CatalogOp
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.TextIndexes
 import wvlet.lang.engine.exec.*
@@ -41,6 +39,8 @@ import scala.util.Random
 
 /** The text index of mirrored tables: cuts keep it, and the work after a cut builds its segments */
 class MirrorTextIndexTest extends UniTest:
+  import MirrorFixture.propertiesOf
+  import MirrorFixture.rowsOf
   import MirrorFixture.commit
   import MirrorFixture.newWarehouse
   import MirrorFixture.subscribed
@@ -67,15 +67,6 @@ class MirrorTextIndexTest extends UniTest:
     w.createTextIndex("docs", Seq("body"), TextAnalyzer.default)
     w
 
-  /** The live files of `docs` without a segment */
-  private def lacking(w: LogWarehouse): Seq[String] =
-    val v        = w.catalog.latest
-    val (id, r)  = v.tableNamed("docs").get
-    val settings = TextIndexes.declared(r.properties).head
-    v.files(id)
-      .map(_._2.file.path)
-      .filter(p => w.catalog.database.info(IndexFiles.pathOf(p, settings).get).isEmpty)
-
   // Mirrors a new store into an indexed table, and closes both
   private def mirrored(name: String, config: MirrorConfig)(
       body: (OltpStore, LogWarehouse, MirrorSubscriber) => Unit
@@ -88,10 +79,6 @@ class MirrorTextIndexTest extends UniTest:
     finally
       sub.close()
       store.close()
-
-  private def rowsOf(op: Operator): Seq[Seq[Any]] = op
-    .drain()
-    .flatMap(b => (0 until b.size).map(r => b.columns.map(_.get(r)).toSeq))
 
   /**
     * Checks a search through the index against the scan of the same version of the table. False
@@ -340,25 +327,17 @@ class MirrorTextIndexTest extends UniTest:
     Seq(docs.withTextIndex(i))
   )
 
-  private def propertiesOf(w: LogWarehouse): Map[String, String] =
-    w.catalog.latest.tableNamed("docs").get._2.properties
+  private def lacking(w: LogWarehouse): Seq[String] = MirrorFixture.lacking(w, TextIndexes)
+
+  private def declarationsSince(w: LogWarehouse, from: Long): Int = MirrorFixture.declarationsSince(
+    w,
+    from,
+    TextIndexes
+  )
 
   private def declared(w: LogWarehouse): Seq[TextIndexSettings] = TextIndexes.declared(
     propertiesOf(w)
   )
-
-  /** How many operations of the commits after `from` write the index property */
-  private def declarationsSince(w: LogWarehouse, from: Long): Int = w
-    .catalog
-    .batches(from + 1, w.catalog.head)
-    .flatMap(_._2.transactions)
-    .flatMap(_.operations.map(CatalogCodec.decode))
-    .count {
-      case CatalogOp.SetProperties(_, props) =>
-        props.contains(TextIndexes.property)
-      case _ =>
-        false
-    }
 
   test("should declare the configured index with the first copy") {
     withStore("text-config-first") { (store, w) =>
