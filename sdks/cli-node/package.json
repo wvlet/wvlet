@@ -20,7 +20,7 @@
     "README.md"
   ],
   "dependencies": {
-    "koffi": "^3.5.1"
+    "koffi": "^3.6.0"
   },
   "keywords": [
     "wvlet",
