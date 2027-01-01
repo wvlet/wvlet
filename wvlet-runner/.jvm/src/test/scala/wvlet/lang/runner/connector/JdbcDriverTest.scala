@@ -84,6 +84,40 @@ class JdbcDriverTest extends UniTest:
     }
   }
 
+  test("should install a jar that other accounts can read as far as the folder lets them") {
+    val d = JdbcDriver.duckdb
+    withRepository(d) { (repo, drivers) =>
+      val jar   = JdbcDriver.install(d, drivers, repo, _ => ())
+      val other = Files.createFile(jar.resolveSibling("other"))
+      Files.getPosixFilePermissions(jar) shouldBe Files.getPosixFilePermissions(other)
+    }
+  }
+
+  test("should replace a damaged jar") {
+    val d = JdbcDriver.duckdb
+    withRepository(d) { (repo, drivers) =>
+      val jar = d.installedJar(drivers)
+      Files.createDirectories(jar.getParent)
+      Files.writeString(jar, "x")
+      // A failed download is reported, though there is a file
+      intercept[WvletLangException] {
+        JdbcDriver.install(d, drivers, drivers.toUri.toString, _ => ())
+      }.message shouldContain "Failed to download"
+      JdbcDriver.install(d, drivers, repo, _ => ())
+      sha256(jar) shouldBe d.sha256
+    }
+  }
+
+  test("should tell how to install manually when the folder can't be written") {
+    val d = JdbcDriver.duckdb
+    withRepository(d) { (repo, drivers) =>
+      Files.writeString(drivers, "a file, not a folder")
+      val e = intercept[WvletLangException](JdbcDriver.install(d, drivers, repo, _ => ()))
+      e.statusCode shouldBe StatusCode.CONNECTOR_NOT_INSTALLED
+      e.message shouldContain s"Copy ${d.jarFileName}"
+    }
+  }
+
   test("should reject a jar whose checksum does not match") {
     val d = JdbcDriver.duckdb
     withRepository(d) { (repo, drivers) =>

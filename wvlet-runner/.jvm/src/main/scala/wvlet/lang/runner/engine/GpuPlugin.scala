@@ -199,24 +199,23 @@ object GpuPlugin extends LogSupport:
           )
       )
     val jar = dir.resolve(cudfJarName(c))
-    if !Files.isRegularFile(jar) then
-      val url =
-        s"${repository.stripSuffix("/")}/ai/rapids/cudf/${CudfVersions.version}/${cudfJarName(c)}"
-      VerifiedDownload.fetch(
-        url,
-        jar,
-        sha256,
-        size => log(s"Installing cudf ${CudfVersions.version} (${c})${size} into ${dir}"),
-        e =>
-          StatusCode
-            .CONNECTOR_NOT_INSTALLED
-            .newException(
-              s"Failed to download cudf from ${url}: ${e.getMessage}. Copy ${cudfJarName(
-                  c
-                )} into ${dir}",
-              e
-            )
-      )
+    val url =
+      s"${repository.stripSuffix("/")}/ai/rapids/cudf/${CudfVersions.version}/${cudfJarName(c)}"
+    VerifiedDownload.fetch(
+      url,
+      jar,
+      sha256,
+      size => log(s"Installing cudf ${CudfVersions.version} (${c})${size} into ${dir}"),
+      e =>
+        StatusCode
+          .CONNECTOR_NOT_INSTALLED
+          .newException(
+            s"Failed to download cudf from ${url}: ${e.getMessage}. Copy ${cudfJarName(
+                c
+              )} into ${dir}",
+            e
+          )
+    )
     // One cudf build at a time: the loader picks the first installed one
     CudfVersions
       .sha256
