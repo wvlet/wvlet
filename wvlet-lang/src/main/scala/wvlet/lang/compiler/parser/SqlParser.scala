@@ -2996,6 +2996,13 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
                 scanner.lookAhead()
               )
           end match
+        // `x ISNULL` and `x NOTNULL` of DuckDB and PostgreSQL
+        case SqlToken.IDENTIFIER if t.str.equalsIgnoreCase("isnull") =>
+          consumeToken()
+          valueExpressionRest(IsNull(expr, spanFrom(t)))
+        case SqlToken.IDENTIFIER if t.str.equalsIgnoreCase("notnull") =>
+          consumeToken()
+          valueExpressionRest(IsNotNull(expr, spanFrom(t)))
         case _ =>
           expr
       end match
@@ -3170,8 +3177,6 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         signed(Sign.Positive)
       case SqlToken.MINUS =>
         signed(Sign.Negative)
-      case SqlToken.QUESTION | SqlToken.DOLLAR =>
-        queryParameter()
       case _ =>
         primaryExpression()
 
@@ -3654,8 +3659,6 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           else
             Sign.Negative
         ArithmeticUnaryExpr(sign, nested(timeZone()), spanFrom(t))
-      case SqlToken.QUESTION | SqlToken.DOLLAR =>
-        queryParameter()
       case _ =>
         nested(primaryExpressionBody(isTimeZone = true))
 
@@ -3760,6 +3763,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         intervalOrIdentifier()
       case SqlToken.EXTRACT =>
         extractExpression()
+      case SqlToken.QUESTION | SqlToken.DOLLAR =>
+        queryParameter()
       case id if id.isIdentifier && t.str.equalsIgnoreCase("lambda") =>
         lambdaOrIdentifier()
       case id if id.isIdentifier =>
@@ -3818,7 +3823,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           case Some(w) =>
             if !expr.isInstanceOf[FunctionApply] then
               unexpected(t, "OVER needs a function call before it")
-            WindowApply(expr, w, None, spanFrom(t))
+            primaryExpressionRest(WindowApply(expr, w, None, spanFrom(t)), isTimeZone)
           case _ =>
             expr
       case SqlToken.IGNORE | SqlToken.RESPECT
@@ -3830,7 +3835,10 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         if !expr.isInstanceOf[FunctionApply] then
           unexpected(t, "IGNORE or RESPECT NULLS needs a function call before it")
         val nullTreatment = parseNullTreatment().get
-        WindowApply(expr, window().get, Some(nullTreatment), spanFrom(t))
+        primaryExpressionRest(
+          WindowApply(expr, window().get, Some(nullTreatment), spanFrom(t)),
+          isTimeZone
+        )
       case SqlToken.DOUBLE_COLON =>
         consume(SqlToken.DOUBLE_COLON)
         val tpe = typeName()

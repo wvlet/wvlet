@@ -107,6 +107,9 @@ class SqlScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig()
 
   end fetchToken
 
+  /** No operator of SQL has a sign or the start of a parameter after its first character */
+  override protected def endsOperator(c: Char): Boolean = true
+
   /** SQL has no doc comments: `---` starts a line comment */
   override protected def getDocComment(): Unit = getLineComment()
 
