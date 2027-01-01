@@ -148,7 +148,7 @@ lake exe oltp-traces        # regenerate the OLTP conformance fixture
 | `WvletFormal/Rewrite/Findings.lean` | — | what the old rules got wrong: a NULL operand made `concat` NULL on Trino but not DuckDB (`f1_*`), no cast for a non-string operand (`f2_no_cast`), a string `+` with the string on the right was never rewritten (`f3_right_string`), and `s"${x}"` stayed `x` (`f4_single_part`) |
 | `WvletFormal/Rewrite/Traces.lean`, `RewriteExprTraces.lean` | — | exports the expression rewrite conformance fixture |
 | `WvletFormal/NameLookup/Scope.lean` | `Scope.add`, `enter`, `newChildScope`, `newFreshScope`, `lookupSymbol`; scope programs over handles | `lookup_add_self`: the newest `add` wins; `lookup_add_ne` / `lookup_add_comm`: a binding never changes another name, so entry order of different names is irrelevant; `enter_bound`: `enter` never shadows; `lookup_child_add`: an inner `add` shadows the outer binding; `step_frame`: an operation changes only its own handle, so a child never sees later parent bindings |
-| `WvletFormal/NameLookup/Global.lean` | `visibleEntries` (visible packages, buckets, stable sort by basename), `findFirstAnywhere` | `mem_visiblePackages` / `mem_entriesIn`: exactly presets, the default package, the own package, and every prefix of an import are visible; `visibleEntries_head`: the winner has the smallest basename; `visibleEntries_unique_min`: a strictly smallest basename wins whatever the registration order |
+| `WvletFormal/NameLookup/Global.lean` | `visibleEntries` (visible packages, buckets, stable sort by basename, then path), `findFirstAnywhere` | `mem_visiblePackages` / `mem_entriesIn`: exactly presets, the default package, the own package, and every prefix of an import are visible; `visibleEntries_head`: the winner has the smallest rank; `visibleEntries_unique_min`: a strictly smallest rank wins whatever the registration order |
 | `WvletFormal/NameLookup/Resolve.lean` | `findSymbolByName` tiers, the identifier rule, relation-name resolution over symbol kinds | `findSymbol_local` / `findSymbol_global` / `findSymbol_anywhere`: scope, then visible globals, then the import-by-name fallback; `findSymbol_add` / `identify_after_add`: re-running lookup after a pass adds a local binding returns it (multi-pass typing); `identify_column_iff`: a column wins exactly over nothing, a function definition that is not completing, or a model argument, whatever the column's type (`identify_argument_column`, `identify_argument_untyped`); `identify_constant_parameter`: a model's parameter also hides a `val`; `resolveRelation_table_iff`: tables are the last tier; `resolveQualified_imported`: `<alias>.<schema>.<table>` of a database imported on the engine resolves there whatever connector is active, and `resolveQualified_engine_iff` / `resolveQualified_declared_iff`: only an imported alias reaches the engine's tables, and a table declaration binds only names whose first part names no catalog of the session |
 | `WvletFormal/NameLookup/Traces.lean`, `NameLookupTraces.lean` | — | exports the name lookup conformance fixture |
 | `WvletFormal/Algebra/Bag.lean` | rows as maps from column ids to `Rewrite.Value`, relations as lists (bags), conditions in Kleene logic (`Rewrite.Tri`), WHERE (keeps TRUE rows only), and inner, left, right, full, semi, and anti joins with a general ON condition and NULL padding; shared by the optimizer rule models | `Cond.eval_congr`: a condition sees only the columns it reads; `Cond.holds_and`: `p and q` is TRUE exactly when both are |
@@ -596,10 +596,9 @@ The model proves today's behavior. These are left for follow-ups:
 
 ## Known gaps of the name lookup model
 
-- Tie order is replayed but not proved: within one file, and between same-named files of
-  different folders, the newest registration wins; the proofs cover only strictly smaller
-  basenames. `findFirstAnywhere` breaks basename ties in hash-map order, so the fixture accepts any
-  tied candidate.
+- Tie order is replayed but not proved: within one file, and between presets of
+  one basename, the newest registration wins; the proofs cover only strictly smaller ranks.
+  `findFirstAnywhere` breaks ties in hash-map order, so the fixture accepts any tied candidate.
 - Relation symbols are assumed well formed: `resolveTableRef` also leaves `from x` unresolved
   for a model whose type is not a relation, a table value whose expression is not a row array, or
   an alias whose tree is not a relation, which the model does not distinguish.

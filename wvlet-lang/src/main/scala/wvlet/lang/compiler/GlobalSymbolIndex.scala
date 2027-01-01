@@ -34,7 +34,8 @@ object GlobalSymbolIndex:
   object Entry:
     /**
       * The order in which definitions of one name are looked up: those of a session's statements,
-      * the newest first, then those of files by file name, and by path for files of one name
+      * the newest first, then those of files by file name. Of one name, the standard library comes
+      * first, and then the files by path
       */
     given lookupOrder: Ordering[Entry] =
       (a, b) =>
@@ -47,13 +48,21 @@ object GlobalSymbolIndex:
             1
           case (None, None) =>
             a.fileName.compareTo(b.fileName) match
-              case 0 if a.unit.isPreset && b.unit.isPreset =>
-                // The files of two engines stay in the order of `presetEntries`
-                0
               case 0 =>
-                a.path.compareTo(b.path)
+                (a.unit.isPreset, b.unit.isPreset) match
+                  case (true, true) =>
+                    // The files of two engines stay in the order of `presetEntries`
+                    0
+                  case (true, false) =>
+                    -1
+                  case (false, true) =>
+                    1
+                  case (false, false) =>
+                    a.path.compareTo(b.path)
               case c =>
                 c
+
+  end Entry
 
 end GlobalSymbolIndex
 
