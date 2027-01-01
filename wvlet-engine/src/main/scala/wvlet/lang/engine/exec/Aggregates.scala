@@ -369,7 +369,11 @@ object Aggregates:
       case "avg" | "mean" if out == PType.IntervalT =>
         IntervalAvg()
       case "avg" | "mean" =>
-        Avg()
+        argTypes.headOption match
+          case Some(d: PType.Decimal) =>
+            AvgDecimal(d.scale)
+          case _ =>
+            Avg()
       case "min" =>
         MinMax(out, isMax = false, bytes = byteMinMax)
       case "max" =>
@@ -732,6 +736,13 @@ object Aggregates:
         g += 1
       b.result()
 
+    /** The sum of group g as a double, also past 38 digits. 0 without values */
+    private[exec] def double(g: Int): Double =
+      if big(g) == null then
+        Kernels.decimalToDouble(sums(g), ptype.scale)
+      else
+        big(g).add(JBigDecimal.valueOf(sums(g), ptype.scale)).doubleValue
+
   end SumDecimal
 
   final class SumIf(inner: Accumulator) extends Accumulator:
@@ -795,21 +806,6 @@ object Aggregates:
       val v = args(0)
       if v.ptype == PType.Null then
         return
-      v.ptype match
-        case d: PType.Decimal =>
-          // Sum decimals exactly per batch to avoid accumulating binary rounding errors
-          val u = Kernels.asUnscaled(v, d.scale)
-          if u != null then
-            val scale = math.pow(10, d.scale)
-            var i     = 0
-            while i < n do
-              if !v.isNull(i) then
-                val g = groups(i)
-                sums(g) += u(i) / scale
-                counts(g) += 1
-              i += 1
-            return
-        case _ =>
       val a = Kernels.asDoubles(v)
       var i = 0
       while i < n do
@@ -834,6 +830,46 @@ object Aggregates:
       DoubleVec(o, nulls)
 
   end Avg
+
+  /**
+    * avg of decimals: their exact sum, divided once, as `TwoPhaseAgg.finish` computes it, so that
+    * the last digits don't depend on the plan
+    */
+  final class AvgDecimal(scale: Int) extends Accumulator:
+    private val sum                       = SumDecimal(PType.decimal(38, scale))
+    private val count                     = CountNonNull()
+    def ptype: PType                      = PType.Float64
+    protected def grow(newCap: Int): Unit =
+      sum.ensureGroups(newCap)
+      count.ensureGroups(newCap)
+
+    def update(groups: Array[Int], n: Int, args: Array[Vec]): Unit =
+      if args(0).ptype != PType.Null then
+        sum.update(groups, n, args)
+        count.update(groups, n, args)
+
+    override def updateSelected(groups: Array[Int], n: Int, src: Vec, sel: Array[Int]): Boolean =
+      sum.updateSelected(groups, n, src, sel) && {
+        count.updateSelected(groups, n, src, sel)
+      }
+
+    def result(numGroups: Int): Vec =
+      // A running window asks for the result after every row, so nothing else is allocated
+      val o                     = new Array[Double](numGroups)
+      var nulls: Array[Boolean] = null
+      var g                     = 0
+      while g < numGroups do
+        val n = count.counts(g)
+        if n == 0 then
+          if nulls == null then
+            nulls = new Array[Boolean](numGroups)
+          nulls(g) = true
+        else
+          o(g) = sum.double(g) / n
+        g += 1
+      DoubleVec(o, nulls)
+
+  end AvgDecimal
 
   /**
     * The min or max of each group, or with `keepFirst` its first non-NULL value (any_value), held

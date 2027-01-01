@@ -1570,7 +1570,15 @@ object Kernels:
         k += 1
       o
 
-  // Powers of ten exactly representable as doubles (10^22 is the largest)
+  /** The decimal `unscaled` / 10^`scale` as the double nearest to it */
+  def decimalToDouble(unscaled: Long, scale: Int): Double =
+    val limit = 1L << 53
+    // Powers of ten up to 10^22 are exact doubles
+    if scale <= 22 && unscaled <= limit && unscaled >= -limit then
+      unscaled / ValueOps.DoublePow10(scale)
+    else
+      java.math.BigDecimal.valueOf(unscaled, scale).doubleValue
+
   /**
     * Decimal values as doubles, or null when some |unscaled| exceeds 2^53. Below that bound both
     * the unscaled value and 10^scale are exact doubles, so one division rounds the decimal value
