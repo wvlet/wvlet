@@ -74,7 +74,7 @@ class EngineIntervalOperatorsTest extends UniTest:
     def v(x: Option[Long]) = x.map(_.toString).getOrElse("null")
     val rows               = ivs.map((s, e) => s"[${v(s)}, ${v(e)}]").mkString(", ")
     s"""from [${rows}] as iv(s, e)
-       || ${op}(s, e)""".stripMargin
+       |apply ${op}(s, e)""".stripMargin
 
   private def check(query: String): Unit =
     val r = conformance.compareQuery(query)
@@ -103,11 +103,11 @@ class EngineIntervalOperatorsTest extends UniTest:
 
   test("should run over a table") {
     check("""from lineitem
-        || interval_depth(l_shipdate, l_receiptdate)
+        |apply interval_depth(l_shipdate, l_receiptdate)
         || agg depth.max as peak, _.count as boundaries""".stripMargin)
     check("""from lineitem
         || where l_shipmode = 'AIR'
-        || interval_merge(l_commitdate, l_receiptdate)
+        |apply interval_merge(l_commitdate, l_receiptdate)
         || agg _.count as ranges, intervals.sum as items""".stripMargin)
   }
 
@@ -120,11 +120,11 @@ class EngineIntervalOperatorsTest extends UniTest:
                      |""".stripMargin
     check(s"""${shipping}from lineitem
              |cast as shipping
-             |interval_depth
+             |apply interval_depth
              |agg depth.max as peak, _.count as boundaries""".stripMargin)
     check(s"""${shipping.replace("shipping", "lineitem")}from lineitem
              |where l_shipmode = 'AIR'
-             |interval_merge
+             |apply interval_merge
              |agg _.count as ranges, intervals.sum as items""".stripMargin)
   }
 

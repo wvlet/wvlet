@@ -143,6 +143,18 @@ object KnownMistakes:
     }
     .orElse(minusHint(symbol))
 
+  /** What to write for `word`, an operator of SQL or another language that Wvlet doesn't have */
+  def wvletStepHint(word: String, hasOperand: Boolean): Option[String] =
+    word.toLowerCase match
+      case "union" =>
+        Some("use 'concat { ... }', and 'dedup' after it to remove duplicate rows")
+      case "sort" if hasOperand =>
+        Some("use 'order by'")
+      case "filter" if hasOperand =>
+        Some("use 'where'")
+      case _ =>
+        None
+
   /** The keyword of Wvlet that `word`, at the start of a statement or after one, misspells */
   def wvletWordFor(word: String, startsStatement: Boolean): Option[String] = closest(
     word,

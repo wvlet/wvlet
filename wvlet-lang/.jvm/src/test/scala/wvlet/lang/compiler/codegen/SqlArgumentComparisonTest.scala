@@ -220,7 +220,7 @@ class SqlArgumentComparisonTest extends DuckDBRows:
         "q(hi = 3, 2)"
       )
     do
-      val sql = fromWv(s"${q}| ${call}\norder by k")
+      val sql = fromWv(s"${q}apply ${call}\norder by k")
       (sql, rows(sql)) shouldBe (sql, List(List("2"), List("3")))
   }
 
@@ -232,7 +232,7 @@ class SqlArgumentComparisonTest extends DuckDBRows:
   test("reject a parameter bound twice") {
     intercept[WvletLangException] {
       fromWv(
-        "def q(lo: int, hi: int) = where k >= lo and k <= hi\nfrom [[1]] as t(k) | q(lo = 1, lo = 2)"
+        "def q(lo: int, hi: int) = where k >= lo and k <= hi\nfrom [[1]] as t(k) apply q(lo = 1, lo = 2)"
       )
     }.getMessage shouldContain "Duplicate argument for parameter 'lo'"
   }

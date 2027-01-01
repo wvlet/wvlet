@@ -42,7 +42,7 @@ class ConnectedComponentsSqlTest extends UniTest:
       .mkString(" ")
 
   test("should compile to a min-label recursion for DuckDB") {
-    val q = sql(s"${edges} | connected_components(src, dst)", DBType.DuckDB)
+    val q = sql(s"${edges} apply connected_components(src, dst)", DBType.DuckDB)
     q shouldContain "with recursive"
     q shouldContain "__cc(node, component) using key (node)"
     q shouldContain "recurring.__cc"
@@ -51,7 +51,7 @@ class ConnectedComponentsSqlTest extends UniTest:
 
   test("should nest the recursion as a subquery of later operators") {
     val q = sql(
-      s"${edges} | connected_components(src, dst) | where node != component | select node",
+      s"${edges} apply connected_components(src, dst) | where node != component | select node",
       DBType.DuckDB
     )
     q shouldContain "( with recursive"
@@ -59,14 +59,17 @@ class ConnectedComponentsSqlTest extends UniTest:
   }
 
   test("should nest the recursion in the body of a with query") {
-    val q = sql(s"with g as { ${edges} } from g | connected_components(src, dst)", DBType.DuckDB)
+    val q = sql(
+      s"with g as { ${edges} } from g apply connected_components(src, dst)",
+      DBType.DuckDB
+    )
     q shouldContain "from ( with recursive"
   }
 
   test("should report the engines that lack aggregating recursion") {
     for dbType <- Seq(DBType.Trino, DBType.Snowflake, DBType.Hive) do
       val e = intercept[WvletLangException] {
-        sql(s"${edges} | connected_components(src, dst)", dbType)
+        sql(s"${edges} apply connected_components(src, dst)", dbType)
       }
       e.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
       e.getMessage shouldContain dbType.toString
@@ -77,7 +80,7 @@ class ConnectedComponentsSqlTest extends UniTest:
   test("should use a partial query of the same name instead of the operator") {
     val q = sql(
       s"""def connected_components(a: int, b: int) = select src + a + b as x
-         |${edges} | connected_components(1, 2)""".stripMargin,
+         |${edges} apply connected_components(1, 2)""".stripMargin,
       DBType.DuckDB
     )
     q shouldContain "src + 1 + 2"

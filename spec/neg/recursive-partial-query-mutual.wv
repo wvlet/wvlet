@@ -1,7 +1,7 @@
 -- error: RECURSIVE_PARTIAL_QUERY_REFERENCE pq_b -> pq_a -> pq_b
 -- Mutually recursive partial query references must be reported as a user
 -- error, not looping forever
-def pq_a = where age >= 18 | pq_b
-def pq_b = where age <= 60 | pq_a
+def pq_a = where age >= 18 apply pq_b
+def pq_b = where age <= 60 apply pq_a
 
-from 'person.json' | pq_a
+from 'person.json' apply pq_a

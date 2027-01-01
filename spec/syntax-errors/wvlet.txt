@@ -1023,7 +1023,7 @@ from sales pivot on country product
    |
  1 | from sales pivot on country product
    |                             ^^^^^^^
-   = hint: add a comma between two keys, or '|' before a query fragment
+   = hint: add a comma between two keys, or 'apply' before a def
 
 === case without a branch
 from t select case a else 1 as b
@@ -1129,3 +1129,110 @@ from t select s`col_${i}`
  1 | from t select s`col_${i}`
    |               ^
    = hint: write it after the name of its table, as in t.s`col_${i}`
+
+=== fragment without apply
+from t
+is_adult
+=>
+[SYNTAX_ERROR] Expected an operator after 't', but found 'is_adult'
+  --> query.wv:2:1
+   |
+ 2 | is_adult
+   | ^^^^^^^^
+   = hint: write 'apply is_adult' to apply a def
+
+=== fragment after a pipe
+from t | in_segment('a')
+=>
+[SYNTAX_ERROR] Expected an operator after '|', but found 'in_segment'
+  --> query.wv:1:10
+   |
+ 1 | from t | in_segment('a')
+   |          ^^^^^^^^^^
+   = hint: write 'apply in_segment(...)' to apply a def
+
+=== table alias without as
+from t x
+where x.a = 1
+=>
+[SYNTAX_ERROR] Expected an operator after 't', but found 'x'
+  --> query.wv:1:8
+   |
+ 1 | from t x
+   |        ^
+   = hint: write 'as x' to name the table, or 'apply x' to apply a def
+
+=== column alias without as
+from t select a total
+=>
+[SYNTAX_ERROR] Expected an operator after 'a', but found 'total'
+  --> query.wv:1:17
+   |
+ 1 | from t select a total
+   |                 ^^^^^
+   = hint: write 'as total' to name the column, add a comma before another column, or write 'apply total' to apply a def
+
+=== misspelled operator without an operand
+from t
+dedpu
+=>
+[SYNTAX_ERROR] Expected an operator after 't', but found 'dedpu'
+  --> query.wv:2:1
+   |
+ 2 | dedpu
+   | ^^^^^
+   = hint: did you mean 'dedup'? Or write 'apply dedpu' to apply a def
+
+=== misspelled operator with an operand
+from t
+wher a = 1
+=>
+[SYNTAX_ERROR] Unexpected 'wher'
+  --> query.wv:2:1
+   |
+ 2 | wher a = 1
+   | ^^^^
+   = hint: did you mean 'where'?
+
+=== sort instead of order by
+from t
+sort a
+=>
+[SYNTAX_ERROR] Wvlet has no 'sort'
+  --> query.wv:2:1
+   |
+ 2 | sort a
+   | ^^^^
+   = hint: use 'order by'
+
+=== union of two queries
+from t
+union { from u }
+=>
+[SYNTAX_ERROR] Wvlet has no 'union'
+  --> query.wv:2:1
+   |
+ 2 | union { from u }
+   | ^^^^^
+   = hint: use 'concat { ... }', and 'dedup' after it to remove duplicate rows
+
+=== apply without a name
+from t
+apply
+where a = 1
+=>
+[SYNTAX_ERROR] 'apply' needs the name of a def after it
+  --> query.wv:2:1
+   |
+ 2 | apply
+   | ^^^^^
+
+=== unknown operator with an operand
+from t
+foo a
+=>
+[SYNTAX_ERROR] Expected an operator after 't', but found 'foo'
+  --> query.wv:2:1
+   |
+ 2 | foo a
+   | ^^^

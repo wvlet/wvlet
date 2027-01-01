@@ -31,7 +31,7 @@ class LambdaNamesDuckDBTest extends UniTest:
       "a def" -> s"""def add_to(xs: array[int], n: int) = xs.transform(x -> x + n)
            |${lists} select add_to(ys, x).mk_string(',') as v""".stripMargin,
       "a fragment" -> s"""def add_to(n: int) = select ys.transform(x -> x + n).mk_string(',') as v
-           |${lists} | add_to(x)""".stripMargin,
+           |${lists} apply add_to(x)""".stripMargin,
       "a template" ->
         s"""def add_to(xs: any, n: int): array[int] = sql"list_transform($${xs}, lambda x: x + $${n})"
            |${lists} select add_to(ys, x).mk_string(',') as v""".stripMargin

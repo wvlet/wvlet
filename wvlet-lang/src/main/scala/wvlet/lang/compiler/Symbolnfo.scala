@@ -159,7 +159,7 @@ case class ModelSymbolInfo(
 
 /**
   * Symbol info for partial query definitions. Partial queries are reusable query fragments (where,
-  * select, etc.) that can be applied via pipe.
+  * select, etc.) that can be applied with `apply`.
   *
   * @param owner
   *   The owning symbol (typically package)

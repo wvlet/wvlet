@@ -39,7 +39,7 @@ class TableValRowsTest extends UniTest:
       newCompiler,
       """def p = where id = 1
         |val w(id, b) = [[1, 'a'], [2, 'c']]
-        |val v(id, n) = [[1, (from w | p | count)]]
+        |val v(id, n) = [[1, (from w apply p | count)]]
         |from v""".stripMargin
     )
     sql shouldContain "id = 1"

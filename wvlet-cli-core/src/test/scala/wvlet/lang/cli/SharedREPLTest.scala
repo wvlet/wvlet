@@ -177,7 +177,7 @@ class SharedREPLTest extends UniTest:
          |""".stripMargin
     )
     val nodes =
-      "from [[1, 222, 33333]] as e(a, b, second_b) cast as link connected_components order by node"
+      "from [[1, 222, 33333]] as e(a, b, second_b) cast as link apply connected_components order by node"
     linkTo("b")
     val runner = PlanScriptRunner(
       WorkEnv(path = workFolder),

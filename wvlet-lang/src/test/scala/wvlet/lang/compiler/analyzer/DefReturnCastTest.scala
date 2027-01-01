@@ -192,7 +192,7 @@ class DefReturnCastTest extends UniTest with SqlPrinting:
     val query =
       """def small_rc(n: int) = where x < n
         |from [[7], [1]] as t_rc(x)
-        |small_rc(5)
+        |apply small_rc(5)
         |""".stripMargin
     generateSQL(query) shouldNotContain "cast("
   }

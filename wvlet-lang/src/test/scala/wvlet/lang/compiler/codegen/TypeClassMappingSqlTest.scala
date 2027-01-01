@@ -59,19 +59,20 @@ class TypeClassMappingSqlTest extends UniTest:
   private def error(wv: String): WvletLangException = intercept[WvletLangException](sql(wv))
 
   test("should give connected_components the edge columns of a cast") {
-    sql(s"${link}${edges}\ncast as link\nconnected_components") shouldBe
-      sql(s"${edges}\nconnected_components(a, b)")
+    sql(s"${link}${edges}\ncast as link\napply connected_components") shouldBe
+      sql(s"${edges}\napply connected_components(a, b)")
   }
 
   test("should keep a cast through where and order by") {
-    sql(s"${link}${edges}\ncast as link\nwhere a > 0\norder by a\nconnected_components") shouldBe
-      sql(s"${edges}\nwhere a > 0\norder by a\nconnected_components(a, b)")
+    sql(
+      s"${link}${edges}\ncast as link\nwhere a > 0\norder by a\napply connected_components"
+    ) shouldBe sql(s"${edges}\nwhere a > 0\norder by a\napply connected_components(a, b)")
   }
 
   test("should give interval operators the interval columns of a cast") {
     for op <- Seq("interval_depth", "interval_merge") do
-      sql(s"${jobRun}${jobs}\ncast as job_run\n${op}") shouldBe
-        sql(s"${jobs}\n${op}(created_at, created_at + elapsed)")
+      sql(s"${jobRun}${jobs}\ncast as job_run\napply ${op}") shouldBe
+        sql(s"${jobs}\napply ${op}(created_at, created_at + elapsed)")
   }
 
   test("should change no SQL for a cast without an operator") {
@@ -88,7 +89,7 @@ class TypeClassMappingSqlTest extends UniTest:
         |  from [[1, 2], [2, 3]] as f(follower, followee)
         |}
         |""".stripMargin
-    sql(s"${follows}from follows connected_components") shouldContain
+    sql(s"${follows}from follows apply connected_components") shouldContain
       "as ( select follower, followee from ("
   }
 
@@ -99,7 +100,7 @@ class TypeClassMappingSqlTest extends UniTest:
          |  def interval_end = ended_at
          |}
          |val jobs(started_at, ended_at) = [[1, 5], [3, 7]]
-         |from jobs interval_depth""".stripMargin
+         |from jobs apply interval_depth""".stripMargin
     sql(q) shouldContain "started_at < ended_at"
   }
 
@@ -114,12 +115,12 @@ class TypeClassMappingSqlTest extends UniTest:
         |  def edge_dst = b
         |}
         |val t(a, b) = [[1, 2], [2, 3]]
-        |from t connected_components""".stripMargin
-    sql(q) shouldBe sql("val t(a, b) = [[1, 2], [2, 3]]\nfrom t connected_components(b, a)")
+        |from t apply connected_components""".stripMargin
+    sql(q) shouldBe sql("val t(a, b) = [[1, 2], [2, 3]]\nfrom t apply connected_components(b, a)")
   }
 
   test("should end a cast's mapping at select") {
-    val e = error(s"${link}${edges}\ncast as link\nselect a, b\nconnected_components")
+    val e = error(s"${link}${edges}\ncast as link\nselect a, b\napply connected_components")
     e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
     e.getMessage shouldContain "cast as X before connected_components"
   }
@@ -162,8 +163,8 @@ class TypeClassMappingSqlTest extends UniTest:
   }
 
   test("should still take explicit columns") {
-    sql(s"${link}${edges}\ncast as link\nconnected_components(b, a)") shouldBe
-      sql(s"${edges}\nconnected_components(b, a)")
+    sql(s"${link}${edges}\ncast as link\napply connected_components(b, a)") shouldBe
+      sql(s"${edges}\napply connected_components(b, a)")
   }
 
 end TypeClassMappingSqlTest

@@ -37,7 +37,6 @@ import wvlet.lang.compiler.typer.Typer
 import wvlet.lang.compiler.typer.TyperRules
 import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.ext.NativeFunction
-import wvlet.lang.compiler.parser.KnownMistakes
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.TypeParameter
 import wvlet.lang.model.DataType.UnknownType
@@ -1561,7 +1560,7 @@ object FunctionInliner extends ContextLogSupport:
               throw StatusCode
                 .PARTIAL_QUERY_NOT_FOUND
                 .newException(
-                  s"'${partialQueryName}' is not a partial query definition${aliasHint(p)}",
+                  s"'${partialQueryName}' is not a partial query definition",
                   SourceLocator.locationOf(p)
                 )
             }
@@ -1606,20 +1605,10 @@ object FunctionInliner extends ContextLogSupport:
       case None if partialQueryName.name == Nearest.name =>
         nearest(p)
       case None =>
-        val hint =
-          // Wvlet has no union keyword, so `q1 union { q2 }` is parsed as a partial query
-          if partialQueryName.name.equalsIgnoreCase("union") then
-            ". Wvlet has no union operator: use concat { ... } (UNION ALL), and add dedup for UNION"
-          else
-            val similar = KnownMistakes
-              .wvletWordFor(partialQueryName.name, startsStatement = false)
-              .map(w => s". Did you mean '${w}'?")
-              .getOrElse("")
-            s"${aliasHint(p)}${similar}"
         throw StatusCode
           .PARTIAL_QUERY_NOT_FOUND
           .newException(
-            s"Partial query '${partialQueryName}' is not found${hint}",
+            s"Partial query '${partialQueryName}' is not found",
             SourceLocator.locationOf(p)
           )
     end match
@@ -1898,26 +1887,6 @@ object FunctionInliner extends ContextLogSupport:
     catch
       case e: WvletLangException =>
         throw e.statusCode.newException(e.message, SourceLocator.locationOf(p))
-
-  /**
-    * A SQL-style implicit alias (`select c1 total`) is parsed as a partial query application, since
-    * Wvlet requires `as` to name a column. When the name follows an operator taking a column list
-    * (select, select distinct, add, add to left, agg), return a hint suggesting the alias forms.
-    */
-  private def aliasHint(p: PartialQueryApply): String =
-    val endsWithColumnList =
-      p.child match
-        case _: Project | _: Distinct | _: AddColumnsToRelation | _: PrependColumnsToRelation |
-            _: Agg =>
-          true
-        case _ =>
-          false
-    if p.args.isEmpty && endsWithColumnList then
-      val name = p.partialQueryRef.leafName
-      s". To name a column, write `<expr> as ${name}` or `${name} = <expr>` " +
-        "(Wvlet has no implicit column aliases), or add a comma if it is another column"
-    else
-      ""
 
   /**
     * Replace EmptyRelation nodes in the partial query body with the input relation.

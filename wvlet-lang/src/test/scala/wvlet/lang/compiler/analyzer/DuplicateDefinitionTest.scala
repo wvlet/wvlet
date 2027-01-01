@@ -113,7 +113,7 @@ class DuplicateDefinitionTest extends UniTest:
   test("use the variant of a partial query for the target, whichever file defines it") {
     def sqlFor(dbType: DBType, definitions: String*): String =
       val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-      val ref      = CompilationUnit.fromWvletString("from [[1], [25]] as t(age) | pq_v")
+      val ref      = CompilationUnit.fromWvletString("from [[1], [25]] as t(age) apply pq_v")
       val result   = compiler.compileMultipleUnits(
         definitions.map(CompilationUnit.fromWvletString(_)).toList,
         contextUnit = ref
@@ -132,7 +132,7 @@ class DuplicateDefinitionTest extends UniTest:
 
   test("not type a model that has the name of a partial query") {
     val defs = CompilationUnit.fromWvletString("""def pq_w = where age > 10
-        |model m_w = { from [[1], [25]] as t(age) | pq_w }""".stripMargin)
+        |model m_w = { from [[1], [25]] as t(age) apply pq_w }""".stripMargin)
     val model  = CompilationUnit.fromWvletString("model pq_w = { from m_w }")
     val ref    = CompilationUnit.fromWvletString("from m_w")
     val result = Compiler(CompilerOptions(workEnv = WorkEnv("."))).compileMultipleUnits(

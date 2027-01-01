@@ -32,10 +32,10 @@ class MalformedTextTest extends UniTest:
     refused("from t pivot on a b", "Expected ',' before 'b'")
     refused("from t pivot on a in ('x') b", "Expected ',' before 'b'")
     for text <- List(
-        "from t pivot on a\nf",
-        "from t pivot on a | f",
+        "from t pivot on a\napply f",
         "from t pivot on a apply f",
-        "from t pivot on a,\n| f"
+        "from t pivot on a | apply f",
+        "from t pivot on a,\n| apply f"
       )
     do
       bodyOf(text) shouldMatch { case PartialQueryApply(p: Pivot, f, _, _) =>

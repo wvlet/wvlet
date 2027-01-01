@@ -270,8 +270,8 @@ agg _.count as customers
 - A declared return type converts the result: `def f(...): int = expr` returns `expr::int`. `def half(n: int): int = n / 2` returns `4` for `7`, because `7 / 2` is `3.5` and a cast to `int` rounds it. PostgreSQL, Redshift, SQLite, and SQL Server divide integers as integers and give `3`. Without a return type, the result keeps the body's type. A body written as `sql"..."` returns whatever the SQL gives, and its declared type only tells the compiler what to expect.
 - A query fragment applies to any input that has the columns it uses, so `in_segment` works on `tpch.tiny.customer` and on any model built from it.
 - Built-in operators such as [`reachable`](reachable.md) and [`interval_depth`](intervals.md) are applied the same way: `apply reachable(manager, employee)`.
-- `apply` is optional: a fragment's name alone on a line, or after `|`, applies it too.
-- Fragments chain with other operators: `def high_balance = where c_acctbal >= 5000 | select c_name` is one fragment of two operators.
+- `apply` is required: a fragment's name alone, or after `|`, is a syntax error. Version 2026.12.3 and earlier also accept those.
+- Fragments chain with other operators: `def high_balance = where c_acctbal >= 5000 select c_name` is one fragment of two operators.
 - To give a function or a query fragment a different implementation per SQL engine, write a variant with `in <engine>`, as the [standard library](stdlib.md) does: with `def tag = add 'generic' as t` and `def tag in trino = add 'trino' as t`, Trino gets the second and every other engine the first.
 
 In a function call, `x = v` names an argument only when the called `def` declares a parameter `x`. Otherwise it is a comparison, as in SQL: `count_if(status = 'F')` counts the rows whose `status` is `'F'`. Functions of the target database have no argument names, except for table functions such as `from read_csv('a.csv', header = true)`. Parenthesize a comparison to keep it one whatever the parameters are: `f((x = v))`. `x => v` and `x := v` always name an argument, which is how to pass the named arguments of the target database's functions and macros: `my_macro(1, b => 5)`.

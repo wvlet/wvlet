@@ -1,6 +1,5 @@
--- error: PARTIAL_QUERY_NOT_FOUND Partial query 'union' is not found. Wvlet has no union operator: use concat
--- Wvlet has no union keyword, so `union` is parsed as a partial query application.
--- It must be reported as a user error suggesting concat, not crash the SQL generator
+-- error: SYNTAX_ERROR Wvlet has no 'union'
+-- Wvlet has no union keyword, so the parser must suggest concat
 val a(x) = [[1]]
 val b(x) = [[2]]
 

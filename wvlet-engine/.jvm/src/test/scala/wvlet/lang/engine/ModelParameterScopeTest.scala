@@ -254,7 +254,7 @@ class ModelParameterScopeTest extends UniTest:
       ),
       (
         "a def that reads a column named like the caller's parameter",
-        "def big = where v > 15\nmodel a = { from r0 | big }\nmodel m(v: int) = { from a select id where id < v }\nfrom m(100)",
+        "def big = where v > 15\nmodel a = { from r0 apply big }\nmodel m(v: int) = { from a select id where id < v }\nfrom m(100)",
         "select id from t where v > 15"
       ),
       (

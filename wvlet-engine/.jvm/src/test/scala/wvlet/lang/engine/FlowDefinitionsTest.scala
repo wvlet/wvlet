@@ -68,17 +68,17 @@ class FlowDefinitionsTest extends UniTest:
       ),
       (
         "a query fragment after shift",
-        "def p = where id > 1\nfrom t\nshift s\np",
+        "def p = where id > 1\nfrom t\nshift s\napply p",
         "select s, id, k from t where id > 1"
       ),
       (
         "a query fragment after exclude",
-        "def p(n: int) = add id * n as x\nfrom t\nexclude s, k\np(3)",
+        "def p(n: int) = add id * n as x\nfrom t\nexclude s, k\napply p(3)",
         "select id, id * 3 from t"
       ),
       (
         "a query fragment after group by",
-        "def p = select id\nfrom t\ngroup by id, (k + 1) as x\np",
+        "def p = select id\nfrom t\ngroup by id, (k + 1) as x\napply p",
         "select id from t"
       ),
       (
@@ -176,7 +176,7 @@ class FlowDefinitionsTest extends UniTest:
 
   for (name, define, use) <- List(
       ("function", "def f(x: int) = x + lo", "select f(id) as x"),
-      ("query fragment", "def f = where id > lo", "f")
+      ("query fragment", "def f = where id > lo", "apply f")
     )
   do
     test(s"reject a ${name} that reads a val hidden by a parameter of the calling model") {

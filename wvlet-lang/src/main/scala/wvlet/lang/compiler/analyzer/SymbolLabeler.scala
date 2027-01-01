@@ -225,7 +225,7 @@ object SymbolLabeler extends Phase("symbol-labeler"):
 
   /**
     * Register a partial query definition symbol. Partial queries are reusable query fragments that
-    * can be applied to relations via pipe.
+    * can be applied to relations with `apply`.
     */
   private def registerPartialQueryDef(p: PartialQueryDef)(using ctx: Context): Symbol =
     val partialQueryName = p.name

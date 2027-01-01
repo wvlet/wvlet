@@ -68,18 +68,18 @@ class ReachableQueryTest extends UniTest:
     |] as e(manager, report)""".stripMargin
 
   test("should list every node below each start with its shortest depth") {
-    rows(s"${org} | reachable(manager, report)") shouldBe
+    rows(s"${org} apply reachable(manager, report)") shouldBe
       Seq("ann|bob|1", "ann|cat|1", "ann|dan|2", "ann|eve|3", "bob|dan|1", "bob|eve|2", "dan|eve|1")
   }
 
   test("should stop at max_depth") {
-    rows(s"${org} | reachable(manager, report, max_depth = 2) | where origin = 'ann'") shouldBe
+    rows(s"${org} apply reachable(manager, report, max_depth = 2) | where origin = 'ann'") shouldBe
       Seq("ann|bob|1", "ann|cat|1", "ann|dan|2")
   }
 
   test("should walk only from the nodes a filter on origin keeps") {
     val query =
-      s"${org} | reachable(manager, report) | where origin in ('bob', 'zed') and depth > 1"
+      s"${org} apply reachable(manager, report) | where origin in ('bob', 'zed') and depth > 1"
     rows(query) shouldBe Seq("bob|eve|2")
     // The rows are the same when the filter runs after a walk from every node
     explain(query, options) shouldContain ", origin: "
@@ -88,7 +88,7 @@ class ReachableQueryTest extends UniTest:
 
   test("should end on cycles and list a start that a cycle returns to") {
     rows("""from [[1, 2], [2, 3], [3, 1], [3, 4]] as e(src, dst)
-        || reachable(src, dst)
+        |apply reachable(src, dst)
         || where origin = 1""".stripMargin) shouldBe Seq("1|1|3", "1|2|1", "1|3|2", "1|4|3")
   }
 
@@ -99,7 +99,7 @@ class ReachableQueryTest extends UniTest:
         |}
         |from [[1, 2], [2, 3]] as e(src, dst)
         |cast as e
-        |reachable(max_depth = 1)""".stripMargin) shouldBe Seq("1|2|1", "2|3|1")
+        |apply reachable(max_depth = 1)""".stripMargin) shouldBe Seq("1|2|1", "2|3|1")
   }
 
 end ReachableQueryTest

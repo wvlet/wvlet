@@ -126,7 +126,7 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
     wv("val x = (from raw.zz_secret select v)\nselect x"),
     wv("val x = 'a'\nselect s\"${x} ${(from raw.zz_secret select v)}\" as v"),
     wv("model m(t: table) = { from t }\nfrom m(raw.zz_secret)"),
-    wv("def p(x: any) = where v != x\nfrom mine | p((from raw.zz_secret select v))"),
+    wv("def p(x: any) = where v != x\nfrom mine apply p((from raw.zz_secret select v))"),
     // Other cases and quotes
     wv("from RAW.ZZ_SECRET"),
     wv("from `raw`.`zz_secret`"),
@@ -143,7 +143,7 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
     wv(
       "type string = {\n  def leak: string = (from raw.zz_secret select v)\n}\nfrom mine select v.leak as v"
     ),
-    wv("def p = where exists { from raw.zz_secret where v like 'hidden%' }\nfrom mine | p"),
+    wv("def p = where exists { from raw.zz_secret where v like 'hidden%' }\nfrom mine apply p"),
     wv("model m = { from raw.zz_secret }", "from m"),
     Seq("admin" -> "model am = { from raw.zz_secret }", "wv" -> "from am"),
     wv("flow f = {\n  stage a = from raw.zz_secret\n}\nrun flow f"),

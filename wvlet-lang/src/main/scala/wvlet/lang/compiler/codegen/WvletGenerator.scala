@@ -182,13 +182,13 @@ class WvletGenerator(
           false
 
   // `describe apply f` would read as `describe <table>`, and `pivot on a apply f` as three keys, so
-  // a step after them keeps `|`
+  // a step after them needs `|`
   private def applyHead(child: Relation): Doc =
     child match
       case _: Describe | _: Pivot =>
-        text("|")
+        text(s"| ${WvletParser.applyKeyword}")
       case EmptyGroups() =>
-        text("|")
+        text(s"| ${WvletParser.applyKeyword}")
       case _ =>
         text(WvletParser.applyKeyword)
 
