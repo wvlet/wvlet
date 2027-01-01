@@ -21,7 +21,7 @@ trait binary = {
   def md5 in trino: binary = sql"md5(${this})"
   -- The bytes from position start (1-based) for length bytes. A negative start counts from the end
   -- @example 'Hello'.to_utf8.substring(2, 3).to_hex
-  def substring(start:long, length:long): binary = sql"unhex(case when ${this} is null or ${length} is null then null when ${length} < 0 then error('substring: a negative length') when ${start} = 0 or abs(${start}) > octet_length(${this}) then '' else substring(hex(${this}), case when ${start} < 0 then 2 * ${start} else 2 * ${start} - 1 end, 2 * ${length}) end)"
+  def substring(start:long, length:long): binary = sql"unhex(case when ${this} is null or ${length} is null then null when ${length} < 0 or ${start} = 0 or abs(${start}) > octet_length(${this}) then '' else substring(hex(${this}), case when ${start} < 0 then 2 * ${start} else 2 * ${start} - 1 end, 2 * ${length}) end)"
   def substring(start:long, length:long) in wvlet: binary = sql"substr(${this}, ${start}, ${length})"
   def substring(start:long, length:long) in trino: binary = sql"substr(${this}, ${start}, ${length})"
   def substring(start:long, length:long) in hive: binary = sql"substr(${this}, cast(${start} as int), if(${start} = 0, 0, cast(${length} as int)))"
