@@ -215,6 +215,9 @@ object RemoteLocation:
 
   private val httpPathSymbols = "-._~!$&'()*+,;=:@/%{}[]".toSet
 
+  // Each decoding reads the whole path, and a name that is encoded for a URL of a URL has two or three
+  private val MaxEncodings = 8
+
   private def checkPath(path: String, http: Boolean, invalid: String => Nothing): Unit =
     if path.exists(c => c < ' ' || c == 127) then
       invalid("control characters are not allowed")
@@ -222,8 +225,12 @@ object RemoteLocation:
       invalid("the path has characters that a URL must percent-encode")
     // Servers and proxies decode a path once or more: no decoding of it may climb or add a segment
     var decoded = path
+    var levels  = 0
     var again   = true
     while again do
+      if levels > MaxEncodings then
+        invalid(s"the path is percent-encoded more than ${MaxEncodings} times")
+      levels += 1
       if hasDotSegment(decoded) then
         invalid("'.' and '..' path segments are not allowed")
       val next = decodeAscii(decoded)

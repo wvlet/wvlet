@@ -71,9 +71,9 @@ object DuckDBAnalyzer:
   /**
     * True if the schema of the file is inferred by [[JSONAnalyzer]] rather than DuckDB: local
     * JSON-family files that are plain or gzip-compressed. Remote files are left to DuckDB, which
-    * fetches them itself.
+    * fetches them itself, and so are names with wildcards.
     */
   def usesJsonAnalyzer(path: String, dataFile: DataFilePath): Boolean =
-    dataFile.canUseJsonAnalyzer && !DataFilePath.isRemote(path)
+    dataFile.canUseJsonAnalyzer && !DataFilePath.isRemote(path) && !path.exists("*?".contains(_))
 
 end DuckDBAnalyzer

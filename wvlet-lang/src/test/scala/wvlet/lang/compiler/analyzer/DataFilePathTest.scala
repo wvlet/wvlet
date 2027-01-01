@@ -48,11 +48,20 @@ class DataFilePathTest extends UniTest:
       Some(DataFilePath(Format.CSV, Some(Compression.GZ)))
   }
 
+  test("should read `?` and `#` as parts of a local file name") {
+    DataFilePath.parse("dir/part-?.csv") shouldBe Some(DataFilePath(Format.CSV, None))
+    DataFilePath.parse("report#1.json.gz") shouldBe
+      Some(DataFilePath(Format.JSON, Some(Compression.GZ)))
+  }
+
   test("should leave remote JSON files to the query engine") {
     val jsonl = DataFilePath.parse("events.jsonl").get
     DuckDBAnalyzer.usesJsonAnalyzer("events.jsonl", jsonl) shouldBe true
     DuckDBAnalyzer.usesJsonAnalyzer("https://host/events.jsonl", jsonl) shouldBe false
     DuckDBAnalyzer.usesJsonAnalyzer("s3://bucket/events.jsonl", jsonl) shouldBe false
+    // DuckDB expands the wildcards
+    DuckDBAnalyzer.usesJsonAnalyzer("events-?.jsonl", jsonl) shouldBe false
+    DuckDBAnalyzer.usesJsonAnalyzer("events-*.jsonl", jsonl) shouldBe false
   }
 
   test("should route JSON family to JSONAnalyzer unless zstd-compressed") {

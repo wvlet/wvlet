@@ -297,4 +297,24 @@ class BuildDataTestsTest extends UniTest:
     bad("dt_history: id primary key") shouldBe "success"
   }
 
+  test("test the current versions of a snapshot for nulls") {
+    def models(code: String, row: String) =
+      s"""type h_row = {
+         |  id: int primary key
+         |  code: ${code}
+         |}
+         |
+         |model dt_history extends h_row with { materialized: 'snapshot' } = {
+         |  from [${row}] as t(id, code)
+         |}
+         |""".stripMargin
+    val dir = project("models.wv" -> models("string", "[1, null::string]"))
+    build(dir).hasError shouldBe false
+    // The repaired row ends the version with the null, which stays in the history
+    IO.writeString(IO.path(s"${dir}/models.wv"), models("string not null", "[1, 'a']"))
+    statesOf(build(dir))("dt_history: code not null") shouldBe "success"
+    IO.writeString(IO.path(s"${dir}/models.wv"), models("string not null", "[1, null::string]"))
+    statesOf(build(dir))("dt_history: code not null") shouldContain "failed"
+  }
+
 end BuildDataTestsTest

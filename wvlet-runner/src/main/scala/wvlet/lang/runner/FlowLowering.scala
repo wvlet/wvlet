@@ -405,23 +405,26 @@ object FlowLowering:
 
   private val durationPattern = """(\d+)\s*([a-zA-Z]+)""".r
 
-  private def parseDurationString(s: String): Long =
+  private[runner] def parseDurationString(s: String): Long =
     s match
       case durationPattern(num, unit) =>
-        val n = num.toLong
-        unit.toLowerCase match
-          case "ms" | "millisecond" | "milliseconds" =>
-            n
-          case "s" | "sec" | "second" | "seconds" =>
-            n * 1000L
-          case "m" | "min" | "minute" | "minutes" =>
-            n * 60000L
-          case "h" | "hour" | "hours" =>
-            n * 3600000L
-          case "d" | "day" | "days" =>
-            n * 86400000L
-          case other =>
-            throw StatusCode.NOT_IMPLEMENTED.newException(s"Unknown duration unit: ${other}")
+        // More digits than a Long has are also the longest duration
+        val n      = num.toLongOption.getOrElse(Long.MaxValue)
+        val length =
+          unit.toLowerCase match
+            case "ms" | "millisecond" | "milliseconds" =>
+              DurationUnit.Milliseconds
+            case "s" | "sec" | "second" | "seconds" =>
+              DurationUnit.Seconds
+            case "m" | "min" | "minute" | "minutes" =>
+              DurationUnit.Minutes
+            case "h" | "hour" | "hours" =>
+              DurationUnit.Hours
+            case "d" | "day" | "days" =>
+              DurationUnit.Days
+            case other =>
+              throw StatusCode.NOT_IMPLEMENTED.newException(s"Unknown duration unit: ${other}")
+        length.toMillis(n)
       case _ =>
         throw StatusCode.NOT_IMPLEMENTED.newException(s"Cannot parse wait duration: '${s}'")
 

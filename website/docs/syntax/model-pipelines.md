@@ -270,7 +270,7 @@ Nothing was published: the tables are those of the last successful build
 
 Copy the command under a failed test to see all its rows. It has `--inline` when the failed build didn't publish the tested table, so it runs the models again.
 
-- `primary key` checks that the columns are unique together and that none is null. `unique` ignores nulls. In a [snapshot](#snapshots), both look only at the current versions.
+- `primary key` checks that the columns are unique together and that none is null. `unique` ignores nulls. In a [snapshot](#snapshots), these and `not null` look only at the current versions.
 - A test query counts as a data test when it names a model of the project and writes nothing. See [Test syntax](test-syntax.md) for what `test` can check.
 - `-s` runs the tests that name a selected model. A test that also reads a model that has never been built is skipped with a warning.
 - A test that reads several models runs after all of them, and stops only the models that are downstream of all of them.

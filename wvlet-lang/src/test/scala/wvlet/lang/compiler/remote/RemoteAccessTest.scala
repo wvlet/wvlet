@@ -377,4 +377,13 @@ class RemoteAccessTest extends UniTest:
       fails(StatusCode.INVALID_ARGUMENT)(RemoteAccessPolicy.allowPrefixes(Nil, locations))
     }
 
+  test("should refuse a path that is percent-encoded many times") {
+    withPolicy(policy) {
+      RemoteAccess.check("https://data.example.com/public/50%252525.parquet")
+      fails(StatusCode.INVALID_ARGUMENT)(
+        RemoteAccess.check(s"https://data.example.com/public/%${"25" * 20}.parquet")
+      )
+    }
+  }
+
 end RemoteAccessTest
