@@ -824,6 +824,25 @@ object SqlGenerator:
         false
 
   /**
+    * `items` with the columns of `b` in place of a `b.*` that has a merged key of the join `j`.
+    * Hive leaves the key out of the star of one input, and reads `b.id`
+    */
+  private def withListedStars(items: List[Attribute], j: Join): List[Attribute] = items.flatMap {
+    case s @ SingleColumn(_, star @ DotRef(q: NameExpr, _: Wildcard, _, _), _) =>
+      val names = RelationType
+        .findRelation(j.relationType, q.leafName)
+        .flatMap(GenSQL.columnNamesOf)
+        .filterNot(_.exists(GenSQL.isUnnamed))
+        .getOrElse(Nil)
+      if names.exists(isMergedKey(j, _)) then
+        names.map(n => s.copy(expr = star.copy(name = NameExpr.quotedName(n))))
+      else
+        List(s)
+    case other =>
+      List(other)
+  }
+
+  /**
     * The select items below `s` when its `key`, an expression of SQL's ORDER BY, reads an input
     * column that one of them redefines. Otherwise empty: the key means the same over the output
     */
@@ -2255,7 +2274,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         SqlGenerator.withoutFilteredJoins(j) match
           case same if same eq j =>
             // Append select * from (left) join (right) where ...
-            selectAll(joinedInputs(j, Set.empty), block)
+            val items =
+              if isHive then
+                withListedStars(block.selectItems, j)
+              else
+                block.selectItems
+            selectAll(joinedInputs(j, Set.empty), block.copy(selectItems = items))
           case moved =>
             relation(moved, block)
       case s: SetOperation =>

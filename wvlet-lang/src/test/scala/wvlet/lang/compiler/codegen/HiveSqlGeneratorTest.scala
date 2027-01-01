@@ -350,4 +350,28 @@ class HiveSqlGeneratorTest extends UniTest:
     printSQL("select a from t where a > .06") shouldContain "a > 0.06"
   }
 
+  test("should list the columns of one input of a join that merges its key") {
+    val a = "[[1, 'x']] as a(id, v)"
+    val b = "{ from [['z', 1]] as b0(w, id) } as b"
+    def compiled(wv: String, dbType: DBType = DBType.Hive): String =
+      val unit   = CompilationUnit.fromWvletString(wv)
+      val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
+        .compileSingleUnit(unit)
+      GenSQL.generateSQL(unit)(using result.context).replaceAll("\\s+", " ")
+    // Hive leaves id out of b.*
+    compiled(s"from ${a} left join ${b} on id select b.*") shouldContain "select b.w, b.id from"
+    compiled(s"from ${a} left join ${b} on id select b.* where id is not null") shouldContain
+      "select b.w, b.id from"
+    compiled(s"from ${a} join ${b} on id select distinct a.v, b.*") shouldContain
+      "select distinct a.v, b.w, b.id from"
+    compiled(s"val b(w, id) = [['z', 1]]\nfrom ${a} join b on id select b.*") shouldContain
+      "select b.w, b.id from"
+    // A column without a name can't be listed
+    compiled(s"from ${a} join { from ${a} select id, 1 + 2 } as b on id select b.*") shouldContain
+      "select b.* from"
+    compiled(s"from ${a} join ${b} on a.id = b.id select b.*") shouldContain "select b.* from"
+    compiled(s"from ${a} join ${b} on id") shouldContain "select * from"
+    compiled(s"from ${a} join ${b} on id select b.*", DBType.DuckDB) shouldContain "select b.* from"
+  }
+
 end HiveSqlGeneratorTest
