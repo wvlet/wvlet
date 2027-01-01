@@ -15,6 +15,7 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.IcebergInDuckDB
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.TableWriter.AlterOp
 import wvlet.lang.engine.TableWriter.ColumnSpec
@@ -31,14 +32,11 @@ import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 import java.nio.file.Paths
-import java.sql.DriverManager
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import scala.jdk.CollectionConverters.*
-import scala.util.Using
-import scala.util.control.NonFatal
 
 /**
   * Iceberg exports of L-Store tables ([[IcebergExport]]): files of several schema versions read
@@ -111,28 +109,9 @@ class LogIcebergExportTest extends UniTest:
     w
 
   // The rows DuckDB reads, or None when its iceberg extension can't be loaded
-  private def duckdb(path: String, columns: String): Option[Seq[Seq[Any]]] =
-    Using.resource(DriverManager.getConnection("jdbc:duckdb:")) { conn =>
-      Using.resource(conn.createStatement()) { stmt =>
-        val loaded =
-          try
-            stmt.execute("install iceberg")
-            stmt.execute("load iceberg")
-            true
-          catch
-            case NonFatal(e) =>
-              warn(s"DuckDB's iceberg extension is not available: ${e.getMessage}")
-              false
-        Option.when(loaded) {
-          val rs   = stmt.executeQuery(s"select ${columns} from iceberg_scan('${path}')")
-          val n    = rs.getMetaData.getColumnCount
-          val rows = Seq.newBuilder[Seq[Any]]
-          while rs.next() do
-            rows += (1 to n).map(i => normalize(rs.getObject(i)))
-          rows.result().sortBy(_.map(String.valueOf).mkString("|"))
-        }
-      }
-    }
+  private def duckdb(path: String, columns: String): Option[Seq[Seq[Any]]] = IcebergInDuckDB
+    .query(s"select ${columns} from iceberg_scan('${path}')")
+    .map(_.map(_.map(normalize)).sortBy(_.map(String.valueOf).mkString("|")))
 
   private def text(w: LogWarehouse, path: String): String = String(
     w.catalog.database.read(path).getOrElse(fail(s"${path} is missing")),

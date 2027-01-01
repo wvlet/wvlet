@@ -33,7 +33,6 @@ import java.sql.DriverManager
 import scala.collection.immutable.ListMap
 import scala.util.Random
 import scala.util.Using
-import scala.util.control.NonFatal
 
 /**
   * The engine writes nested columns to Parquet files and Iceberg tables with their types: DuckDB
@@ -51,17 +50,10 @@ class NestedParquetWriteTest extends UniTest:
 
   // Whether DuckDB reads Iceberg tables here, whose extension it downloads
   private lazy val readsIceberg =
-    try
-      Using.resource(conn.createStatement()) { st =>
-        st.execute("install iceberg")
-        st.execute("load iceberg")
-        st.execute("set unsafe_enable_version_guessing = true")
-      }
-      true
-    catch
-      case NonFatal(e) =>
-        warn(s"DuckDB's iceberg extension is not available: ${e.getMessage}")
-        false
+    val loaded = IcebergInDuckDB.load(conn)
+    if loaded then
+      Using.resource(conn.createStatement())(_.execute("set unsafe_enable_version_guessing = true"))
+    loaded
 
   private def query(sql: String): Seq[Seq[String]] =
     Using.resource(conn.createStatement()) { st =>

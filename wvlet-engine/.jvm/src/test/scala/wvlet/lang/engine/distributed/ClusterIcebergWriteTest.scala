@@ -16,6 +16,7 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.query.QueryMetric
 import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.engine.IcebergInDuckDB
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.TableWriter.ColumnSpec
 import wvlet.lang.engine.TableWriter.TableSpec
@@ -37,7 +38,6 @@ import java.nio.file.Path
 import java.sql.DriverManager
 import java.util.concurrent.atomic.AtomicBoolean
 import scala.jdk.CollectionConverters.*
-import scala.util.control.NonFatal
 
 /** `save to` and `append to` an Iceberg table, whose files the tasks of a cluster write */
 class ClusterIcebergWriteTest extends ClusterWriteSuite:
@@ -139,17 +139,8 @@ class ClusterIcebergWriteTest extends ClusterWriteSuite:
   private def duckdb(sql: String): Option[Seq[Seq[String]]] =
     val c = DriverManager.getConnection("jdbc:duckdb:")
     try
-      val s      = c.createStatement()
-      val loaded =
-        try
-          s.execute("install iceberg")
-          s.execute("load iceberg")
-          true
-        catch
-          case NonFatal(e) if sys.env.get("CI").forall(_.isEmpty) =>
-            warn(s"DuckDB's iceberg extension is not available: ${e.getMessage}")
-            false
-      Option.when(loaded) {
+      Option.when(IcebergInDuckDB.load(c)) {
+        val s = c.createStatement()
         s.execute("set unsafe_enable_version_guessing = true")
         val rs = s.executeQuery(sql)
         val n  = rs.getMetaData.getColumnCount
@@ -159,8 +150,7 @@ class ClusterIcebergWriteTest extends ClusterWriteSuite:
           .map(_ => (1 to n).map(rs.getString(_)))
           .toList
       }
-    finally
-      c.close()
+    finally c.close()
 
   private val longSchema                   = Schema(IndexedSeq(Field("id", PType.Int64)))
   private def longs(xs: Long*): Seq[Batch] = Seq(
