@@ -123,9 +123,19 @@ object BindScope:
   * where they resolve (`Planner.bindsIn`, `isCorrelated`) and catches this, so without `stackTrace`
   * it is thrown without filling in one
   */
-class ColumnNotFound(msg: String, stackTrace: Boolean = true)
-    extends Exception(msg, null, true, stackTrace)
+class ColumnNotFound(
+    msg: String,
+    stackTrace: Boolean = true,
+    // The qualifier and name that didn't resolve
+    val column: Option[(Option[String], String)] = None
+) extends Exception(msg, null, true, stackTrace)
     with TracedError
+
+/**
+  * A scalar subquery that reads the outer row in a way the engine doesn't support. A
+  * [[ColumnNotFound]], since the callers that try other plans handle it in the same way
+  */
+class UnsupportedCorrelation(msg: String) extends ColumnNotFound(msg)
 
 /** A subquery used as a value that returns `n` columns instead of one */
 class SubqueryColumnCount(n: Int)
@@ -1175,7 +1185,8 @@ class Binder(
           s"Column not found: ${qualifier
               .map(q => s"${q}.")
               .getOrElse("")}${name} (available: ${scope.schema.names.mkString(", ")})",
-          stackTrace = !planner.enabled(Optimization.PlanningMemo)
+          stackTrace = !planner.enabled(Optimization.PlanningMemo),
+          column = Some((qualifier, name))
         )
 
   // `e` in the type PType.compared gave: a boolean beside a number is an integer first

@@ -18,7 +18,9 @@ import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.generated.DifferentialRunner
 import wvlet.lang.engine.generated.DuckDB
 import wvlet.lang.engine.generated.KnownDifferences
+import wvlet.lang.engine.plan.ColumnNotFound
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.engine.plan.UnsupportedCorrelation
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -42,20 +44,31 @@ class EnginePlannerEdgeCasesTest extends UniTest:
     wrong.mkString("\n") shouldBe ""
 
   /** The rows of a flow query */
-  private def rows(engine: WvletEngine, query: String): List[Seq[Any]] =
-    val unit      = CompilationUnit.fromWvletString(query)
+  private def rows(engine: WvletEngine, query: String): List[Seq[Any]] = run(
+    engine,
+    CompilationUnit.fromWvletString(query)
+  )
+
+  private def runSql(query: String): List[Seq[Any]] = run(
+    WvletEngine(),
+    CompilationUnit.fromSqlString(query)
+  )
+
+  private def run(engine: WvletEngine, unit: CompilationUnit): List[Seq[Any]] =
     val compiler  = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
     val compiled  = compiler.compileSingleUnit(unit)
     given Context = compiled.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
+    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail("No query"))
     engine.execute(GenSQL.expand(q, compiled.context)).rows.toList
 
   test("should group by a select item only within their number") {
     same(
       "select a, count(*) as c from (values (1), (1), (2)) t(a) group by 1 order by 1",
-      "select count(*) as c from (values (1), (2)) t(a) group by 'x'"
+      "select count(*) as c from (values (1), (2)) t(a) group by 'x'",
+      "select count(*) as c from (values (1), (2)) t(a) group by (-1)::bigint",
+      "select count(*) as c from (values (1), (2)) t(a) group by cast(-1 as bigint)"
     )
-    val wrong = Seq("5", "0", "4294967297").flatMap { i =>
+    val wrong = Seq("5", "0", "-1", "4294967297").flatMap { i =>
       val (d, e) = results(s"select count(*) as c from (values (1), (2)) t(a) group by ${i}")
       Option.unless(
         d.startsWith("error:") &&
@@ -63,6 +76,79 @@ class EnginePlannerEdgeCasesTest extends UniTest:
       )(s"group by ${i}\n  duckdb: ${d}\n  engine: ${e}")
     }
     wrong.mkString("\n") shouldBe ""
+  }
+
+  test("should count the columns of a star as positions of group by") {
+    val t = "from (values (1, 2), (1, 2), (3, 4)) t(a, b)"
+    same(
+      s"select * ${t} group by 1, 2",
+      s"select b, * ${t} group by 1, 2, 3",
+      s"select t.*, count(*) as c ${t} group by 1, 2",
+      s"select u.*, t.b ${t} join (values (1), (3)) u(a) on t.a = u.a group by 1, 2"
+    )
+    results(s"select b, * ${t} group by 4") shouldBe (
+      "error: Binder Error: GROUP BY term out of range - should be between",
+      "error: GROUP BY term out of range - should be between 1 and 3"
+    )
+    // A column that isn't a key
+    results(s"select * ${t} group by 1")._2 shouldContain "must appear in the GROUP BY"
+  }
+
+  test("should say why a correlated scalar subquery isn't supported") {
+    val t                                = "from (values (1), (2)) t(id)"
+    def value(q: String): String         = s"select id, (select ${q}) as v ${t}"
+    def error(sql: String): Exception    = intercept[ColumnNotFound](runSql(sql))
+    def unsupported(sql: String): String = intercept[UnsupportedCorrelation](runSql(sql)).getMessage
+
+    val u = "from (values (1)) u(k)"
+    unsupported(value(s"sum(u.k) ${u} where u.k < t.id")) shouldContain "only in equalities"
+    unsupported(
+      s"select count(*) as c, (select max(u.k) ${u} where u.k < t.id) as v ${t} group by id"
+    ) shouldContain "only in equalities"
+    unsupported(value("t.id from (select 1 as x) u")) shouldContain "Unsupported correlated"
+    unsupported(value(s"sum(u.k) + t.id ${u} where u.k = t.id")) shouldContain "t.id"
+    unsupported(value(s"sum(u.k) ${u} where u.k = t.id group by u.k")) shouldContain
+      "GROUP BY or HAVING"
+    // A column of neither query
+    error(value(s"sum(u.k) ${u} where u.k < t.x")).getMessage shouldContain "not found: t.x"
+    error(value(s"sum(u.k) ${u} where u.k = t.id and u.nope = 3")).getMessage shouldContain
+      "not found: u.nope"
+  }
+
+  test("should read all columns of a star beside an IN subquery over the same table") {
+    val dir    = Files.createTempDirectory("planner")
+    val engine = WvletEngine(optimizer = OptimizerOptions().withValidatePlans(true))
+    try
+      Using.resource(DuckDB.connect()) { conn =>
+        Seq(
+          "o" -> "select * from (values (1), (2)) t(ok)",
+          "l" -> "select * from (values (1, 10), (1, 20), (2, 3)) t(k, q)"
+        ).foreach { (name, sql) =>
+          val path = dir.resolve(s"${name}.parquet").toString
+          DuckDB.execute(conn, s"copy (${sql}) to '${path}' (format parquet)")
+          engine.catalog.registerParquet(name, path)
+        }
+      }
+      run(
+        engine,
+        CompilationUnit.fromSqlString("""select l.*, sum(q) as s from o join l on ok = k
+            |where ok in (select k from l group by k having sum(q) > 10)
+            |group by 1, 2
+            |order by 2""".stripMargin)
+      ).map(_.map(_.toString)) shouldBe List(Seq("1", "10", "10"), Seq("1", "20", "20"))
+    finally
+      Using.resource(Files.list(dir))(_.forEach(Files.delete(_)))
+      Files.delete(dir)
+  }
+
+  test("should keep a listed pivot value that the column can't hold as a column without rows") {
+    rows(
+      WvletEngine(),
+      """from [[2, 1], [1, 3]] as t(x, v)
+        |pivot on x in (1.5, 1)
+        |agg v.sum
+        |""".stripMargin
+    ).map(_.map(String.valueOf)) shouldBe List(Seq("null", "3"))
   }
 
   test("should make one pivot column of the rows with NaN") {
