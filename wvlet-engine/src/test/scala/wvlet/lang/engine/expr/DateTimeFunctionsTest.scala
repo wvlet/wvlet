@@ -24,6 +24,8 @@ import wvlet.uni.test.UniTest
   * are checked in EngineStdlibDateTimeTest
   */
 class DateTimeFunctionsTest extends UniTest:
+  private def day(s: String): Int = Math.floorDiv(ts(s), ValueOps.MicrosPerDay).toInt
+
   private def ts(s: String): Long = ValueOps.parseTimestamp(s)
 
   /** Run zone-dependent checks except on Scala Native, which supports only UTC */
@@ -35,10 +37,10 @@ class DateTimeFunctionsTest extends UniTest:
         debug(s"skipped: ${e.getMessage}")
 
   test("should name days and months and compute the ISO year") {
-    DateTimeFunctions.dayName(ts("2024-01-01")) shouldBe "Monday"
-    DateTimeFunctions.monthName(ts("1969-12-31 23:00:00")) shouldBe "December"
-    DateTimeFunctions.isoYear(ts("2024-12-30")) shouldBe 2025L
-    DateTimeFunctions.isoYear(ts("2021-01-03")) shouldBe 2020L
+    DateTimeFunctions.dayName(day("2024-01-01")) shouldBe "Monday"
+    DateTimeFunctions.monthName(day("1969-12-31 23:00:00")) shouldBe "December"
+    DateTimeFunctions.isoYear(day("2024-12-30")) shouldBe 2025L
+    DateTimeFunctions.isoYear(day("2021-01-03")) shouldBe 2020L
   }
 
   test("should parse strftime patterns and reject partial matches") {

@@ -42,6 +42,29 @@ class EngineDateRangeTest extends UniTest:
     )
   }
 
+  test("should read the parts of a date past the range of timestamps") {
+    for d <- Seq("(date '2000-01-15' + (i::int + 1800000000))", "(date '2000-01-15' - 800000000)")
+    do
+      same(
+        s"year(${d})",
+        s"year(${d}) * 100 + month(${d})",
+        s"extract(day from ${d})",
+        s"quarter(${d})",
+        s"dayofweek(${d})",
+        s"isodow(${d})",
+        s"dayofyear(${d})",
+        s"week(${d})",
+        s"isoyear(${d})",
+        s"monthname(${d})",
+        s"dayname(${d})"
+      )
+    same("last_day(date '2000-01-15' + (i::int + 1800000000))")
+    // These go through the microseconds of a timestamp: DuckDB has a value for most of them
+    for f <- Seq("date_diff('day', date '1970-01-01', x)", "strftime(x, '%Y')", "epoch(x)") do
+      results(f.replace("x", "(date '2000-01-15' + (i::int + 1800000000))"))._2 shouldContain
+        "not in timestamp range"
+  }
+
   test("should make only dates that the calendar has") {
     same(
       "make_date(2024, 2, 29)",

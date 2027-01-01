@@ -59,6 +59,7 @@ class EngineQuotientTest extends UniTest:
     Seq(
       "select 18446744073709551615::ubigint // 2 as a, 7::hugeint // 2 as b",
       "select sum(x) // 2 as y from (values (7::bigint), (8)) t(x)",
+      "select sum(x) // 2 as y, sum(x) // -2 as z from (values (18446744073709551614::ubigint)) t(x)",
       "select x // 2 as a, y // 2 as b from (select 7::hugeint as x, 7::ubigint as y)"
     ).foreach { q =>
       val (d, e) = results(q)

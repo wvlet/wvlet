@@ -167,12 +167,18 @@ object RowFns:
       s"Unknown field or function '${name}' for a value of type ${typeName}. If it is a function, check its name, arguments, and the type of the value"
     )
 
-  private def tupleIn(key: String, negate: Boolean, rows: Seq[IndexedSeq[Any]]): Array[Any] => Any =
+  private def tupleIn(
+      key: String,
+      negate: Boolean,
+      subqueryRows: Seq[IndexedSeq[Any]]
+  ): Array[Any] => Any =
+    // NaN equals NaN, as in joins and groups
+    val rows            = subqueryRows.map(_.map(Doubles.boxedKey))
     val (full, partial) = rows.partition(_.forall(_ != null))
     val exact           = full.toSet
     val withNull        = partial.distinct
     KeyedFn.ofSubquery(key) { a =>
-      val t       = a.toIndexedSeq
+      val t       = a.iterator.map(Doubles.boxedKey).toIndexedSeq
       val isFull  = t.forall(_ != null)
       val in: Any =
         if isFull && exact.contains(t) then

@@ -17,15 +17,19 @@ import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
 class TupleInTest extends UniTest:
-  private def notIn(tuples: Seq[Seq[Any]], rows: Seq[IndexedSeq[Any]]): Seq[Any] =
-    val cols = tuples.head.indices.map(i => Vec.fromValues(PType.Int64, tuples.map(_(i))))
+  private def notIn(
+      tuples: Seq[Seq[Any]],
+      rows: Seq[IndexedSeq[Any]],
+      t: PType = PType.Int64
+  ): Seq[Any] =
+    val cols = tuples.head.indices.map(i => Vec.fromValues(t, tuples.map(_(i))))
     val f    =
-      RowFns(
-        "tuple_not_in",
-        cols.indices.map(i => ColRef(i, PType.Int64, s"c${i}")),
-        PType.Bool,
-        true
-      )("tuple_in", "key", true, rows)
+      RowFns("tuple_not_in", cols.indices.map(i => ColRef(i, t, s"c${i}")), PType.Bool, true)(
+        "tuple_in",
+        "key",
+        true,
+        rows
+      )
     val v = f.eval(Batch(cols.toArray, tuples.size))
     tuples.indices.map(v.get)
 
@@ -34,6 +38,15 @@ class TupleInTest extends UniTest:
     notIn(Seq(Seq(1L, null), Seq(2L, null)), Seq(IndexedSeq(1L, 3L))) shouldBe Seq(null, true)
     notIn(Seq(Seq(1L, 3L), Seq(1L, 4L)), Seq(IndexedSeq(1L, 3L), IndexedSeq(5L, null))) shouldBe
       Seq(false, true)
+  }
+
+  test("should find a NaN equal to a NaN, and -0.0 to 0.0") {
+    val nan = Double.NaN
+    notIn(
+      Seq(Seq(nan, 1.0), Seq(nan, 2.0), Seq(0.0, 3.0), Seq(nan, null)),
+      Seq(IndexedSeq(nan, 1.0), IndexedSeq(-0.0, 3.0)),
+      PType.Float64
+    ) shouldBe Seq(false, true, false, null)
   }
 
   test("should not compare a tuple without a match with every row") {
