@@ -13,54 +13,26 @@
  */
 package wvlet.lang.engine.distributed
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.engine.EngineTPCHBench
-import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.uni.test.UniTest
 
 /**
   * Each re-planning rewrite of a [[LocalCluster]]'s coordinator, forced on small inputs, returns
   * the local engine's rows, and doesn't happen with its toggle off
   */
-class LocalClusterReplanTest extends UniTest:
-
-  private def engine(o: OptimizerOptions = OptimizerOptions()): WvletEngine =
-    val e = WvletEngine(baseDir = "spec/tpch", optimizer = o)
-    EngineTPCHBench
-      .tables
-      .foreach(t => e.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
-    e
-
-  // The query of `sql` expanded for the engine
-  private def queryOf(sql: String): (wvlet.lang.model.plan.Relation, Context) =
-    val unit = CompilationUnit(SourceFile.fromString("q.sql", sql))
-    val c    = Compiler(
-      CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("spec/tpch"), dbType = DBType.Wvlet)
-    )
-    val result = c.compileSingleUnit(unit)
-    result.reportAllErrors
-    given Context = result.context
-    (GenSQL.expand(EngineTPCHBench.queryOf(unit).get, summon[Context]), summon[Context])
-
-  private def rows(e: WvletEngine, sql: String): Seq[String] =
-    val (q, ctx) = queryOf(sql)
-    e.execute(q)(using ctx).toExternalRows().map(_.mkString("|")).sorted
+class LocalClusterReplanTest extends TpchClusterSuite:
 
   // Run `sql` on a cluster of `options` with the toggles of `o`, check its rows against the local
   // engine's, and return what the cluster did
   private def onCluster(sql: String, options: ClusterOptions, o: OptimizerOptions): ClusterStats =
-    val local   = rows(engine(), sql)
-    val e       = engine(o)
+    val local   = withSql(sql)(q => rows(tpchEngine().execute(q)))
+    val e       = tpchEngine(o)
     val cluster = LocalCluster(e, options)
     try
-      debug({
-        val (q, ctx) = queryOf(sql)
-        cluster.prepare(e.runtimePlan(q)(using ctx)).explain
-      })
-      rows(e.withAccelerator(ClusterAccelerator(cluster)), sql) shouldBe local
+      withSql(sql) { q =>
+        debug(cluster.prepare(e.runtimePlan(q)).explain)
+        rows(e.withAccelerator(ClusterAccelerator(cluster)).execute(q)) shouldBe local
+      }
       cluster.stats
     finally
       cluster.close()

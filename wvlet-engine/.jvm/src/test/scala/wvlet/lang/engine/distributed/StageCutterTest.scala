@@ -21,26 +21,12 @@ import wvlet.lang.engine.exec.JoinKind
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.RuntimePlan
-import wvlet.uni.test.UniTest
 
 /** The stages [[StageCutter]] cuts TPC-H queries into, with and without each of its toggles */
-class StageCutterTest extends UniTest:
-  private val compiler = Compiler(
-    CompilerOptions(sourceFolders = List("spec/tpch"), workEnv = WorkEnv("spec/tpch"))
-  )
+class StageCutterTest extends TpchClusterSuite:
+  private val engine = tpchEngine()
 
-  private val engine =
-    val e = WvletEngine(baseDir = "spec/tpch")
-    EngineTPCHBench
-      .tables
-      .foreach(t => e.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
-    e
-
-  private def planOf(query: String): RuntimePlan =
-    val unit      = compiler.localCompilationUnits.find(_.sourceFile.fileName == s"${query}.wv").get
-    val ctx       = compiler.compileSingleUnit(unit).context
-    given Context = ctx
-    engine.runtimePlan(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, ctx))
+  private def planOf(query: String): RuntimePlan = withQuery(query)(engine.runtimePlan(_))
 
   // The stages of a TPC-H query cut with the choices of these toggles
   private def stagesOf(
@@ -272,13 +258,7 @@ class StageCutterTest extends UniTest:
   }
 
   private def sqlPlan(sql: String, engine: WvletEngine = engine): RuntimePlan =
-    val unit = CompilationUnit(SourceFile.fromString("q.sql", sql))
-    val c    = Compiler(
-      CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("spec/tpch"), dbType = DBType.Wvlet)
-    )
-    val ctx       = c.compileSingleUnit(unit).context
-    given Context = ctx
-    engine.runtimePlan(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, ctx))
+    withSql(sql)(engine.runtimePlan(_))
 
   test("should aggregate by the DISTINCT arguments in the tasks with distributed_distinct_aggs") {
     val off = OptimizerOptions().withDisabled(Optimization.DistributedDistinctAggs)

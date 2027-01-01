@@ -19,12 +19,11 @@ import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.cloud.CloudErrorCode
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.cloud.storage.StorageException
-import wvlet.uni.test.UniTest
 
 import scala.jdk.CollectionConverters.*
 
 /** What deletes the exchange objects of durable queries, and the check of their location */
-class ExchangeCleanerTest extends UniTest:
+class ExchangeCleanerTest extends ClusterSuite:
   private val root = ObjectUri("bucket", "exchange")
   private val hour = 60L * 60 * 1000
   private val day  = 24 * hour
@@ -33,13 +32,6 @@ class ExchangeCleanerTest extends UniTest:
     val uri = ObjectUri("bucket", key)
     store.put(uri, Array[Byte](1))
     store.setModified(uri, millis)
-
-  private def eventually(what: String)(cond: => Boolean): Unit =
-    val deadline = System.currentTimeMillis() + 10_000
-    while !cond && System.currentTimeMillis() < deadline do
-      Thread.sleep(5)
-    if !cond then
-      fail(s"Timed out waiting for ${what}")
 
   test("should delete only the folders of queries that nothing wrote to for an hour") {
     val store = MemoryObjectStore()

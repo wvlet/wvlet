@@ -22,7 +22,6 @@ import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.runtime.RuntimePlan
-import wvlet.uni.test.UniTest
 
 import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -35,11 +34,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import scala.jdk.CollectionConverters.*
 
 /** A cluster whose workers a [[WorkerScaler]] starts and stops */
-class WorkerScalerTest extends UniTest:
-  private val token    = ClusterToken("scaler-token")
-  private val compiler = Compiler(
-    CompilerOptions(sourceFolders = List("spec/tpch"), workEnv = WorkEnv("spec/tpch"))
-  )
+class WorkerScalerTest extends TpchClusterSuite:
+  private val token = ClusterToken("scaler-token")
 
   private val engine: WvletEngine =
     val e = WvletEngine(baseDir = "spec/tpch")
@@ -75,16 +71,11 @@ class WorkerScalerTest extends UniTest:
 
     def start(id: String): StartedWorker =
       val alive = AtomicBoolean(true)
-      val w     = HttpClusterWorker(
+      val w     = localWorker(
         id,
-        WvletEngine(),
         s"http://127.0.0.1:${cluster.boundPort}",
-        "127.0.0.1",
-        0,
-        "127.0.0.1",
         token,
-        ClusterOptions().withSlots(slots),
-        None
+        ClusterOptions().withSlots(slots)
       )
       w.setOnTaskStart(_ => onTask())
       workers.add(w)
@@ -95,13 +86,6 @@ class WorkerScalerTest extends UniTest:
             w.close()
         def describe: String = "in process"
         w.setOnReleased(() => stop())
-
-  private def eventually(what: String, seconds: Int = 60)(cond: => Boolean): Unit =
-    val deadline = System.currentTimeMillis() + seconds * 1000L
-    while !cond && System.currentTimeMillis() < deadline do
-      Thread.sleep(10)
-    if !cond then
-      fail(s"Timed out waiting for ${what}")
 
   private final class Query(name: String):
     private val unit =
@@ -118,8 +102,6 @@ class WorkerScalerTest extends UniTest:
       .runtimePlan(relation)
 
   end Query
-
-  private def rows(r: EngineResult): Seq[String] = r.toExternalRows().map(_.mkString("|")).sorted
 
   // Compiled once, as concurrent queries share them
   private lazy val queries = Seq("q1", "q3", "q5", "q6", "q12").map(Query(_))

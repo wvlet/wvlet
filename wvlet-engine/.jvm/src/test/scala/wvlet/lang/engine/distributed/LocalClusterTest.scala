@@ -13,69 +13,30 @@
  */
 package wvlet.lang.engine.distributed
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineResult
-import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.Stats
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
-import wvlet.uni.test.UniTest
 import java.util.concurrent.atomic.AtomicLong
 
 /** [[LocalCluster]]: which stages stay in this process, and runs that lose a worker */
-class LocalClusterTest extends UniTest:
-
-  private def eventually(cond: => Boolean): Unit =
-    val deadline = System.currentTimeMillis() + 10000
-    while !cond && System.currentTimeMillis() < deadline do
-      Thread.sleep(10)
-    cond shouldBe true
-
-  private val compiler = Compiler(
-    CompilerOptions(sourceFolders = List("spec/tpch"), workEnv = WorkEnv("spec/tpch"))
-  )
-
-  private def engine(o: OptimizerOptions = OptimizerOptions()): WvletEngine =
-    val e = WvletEngine(baseDir = "spec/tpch", optimizer = o)
-    EngineTPCHBench
-      .tables
-      .foreach(t => e.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
-    e
-
-  private def withQuery[A](name: String)(f: Context ?=> wvlet.lang.model.plan.Relation => A): A =
-    val unit      = compiler.localCompilationUnits.find(_.sourceFile.fileName == s"${name}.wv").get
-    given Context = compiler.compileSingleUnit(unit).context
-    f(EngineTPCHBench.queryOf(unit).get)
-
-  private def withSql[A](sql: String)(f: Context ?=> wvlet.lang.model.plan.Relation => A): A =
-    val unit = CompilationUnit(SourceFile.fromString("q.sql", sql))
-    val c    = Compiler(
-      CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("spec/tpch"), dbType = DBType.Wvlet)
-    )
-    given Context = c.compileSingleUnit(unit).context
-    f(EngineTPCHBench.queryOf(unit).get)
-
-  private def rows(e: WvletEngine, query: String): Seq[String] =
-    withQuery(query)(q =>
-      e.execute(GenSQL.expand(q, summon[Context])).toExternalRows().map(_.mkString("|")).sorted
-    )
+class LocalClusterTest extends TpchClusterSuite:
 
   test("should run q15's scalar subquery on the cluster, sharing its aggregation of lineitem") {
-    val expected = rows(engine(), "q15")
+    val expected = rows(tpchEngine(), "q15")
     // Stages, and those that read lineitem
     def stages(o: OptimizerOptions): (Int, Int) =
-      val e       = engine(o)
+      val e       = tpchEngine(o)
       val cluster = LocalCluster(e, ClusterOptions().withWorkers(2))
       try
         val dist = e.withAccelerator(ClusterAccelerator(cluster))
         rows(dist, "q15") shouldBe expected
         // The plan the query runs, after the planner shares its equal scans
         withQuery("q15") { q =>
-          val text  = dist.physicalPlan(GenSQL.expand(q, summon[Context])).explain()
+          val text  = dist.physicalPlan(q).explain()
           val lines = text.linesIterator.toSeq
           (lines.count(_.trim.startsWith("Stage ")), lines.count(_.contains("Scan[lineitem]")))
         }
@@ -90,7 +51,7 @@ class LocalClusterTest extends UniTest:
   }
 
   test("should aggregate DISTINCT values on the cluster as the local engine does") {
-    val e       = engine()
+    val e       = tpchEngine()
     val cluster = LocalCluster(e, ClusterOptions().withWorkers(2).withChunkRows(500))
     try
       val dist = e.withAccelerator(ClusterAccelerator(cluster))
@@ -105,8 +66,7 @@ class LocalClusterTest extends UniTest:
       ).foreach { calls =>
         // Some rows, and none: counts are 0 then, and other calls NULL
         Seq("l_orderkey < 5000", "l_orderkey < 0").foreach { where =>
-          withSql(s"select ${calls} from lineitem where ${where}") { q =>
-            val sql                                 = GenSQL.expand(q, summon[Context])
+          withSql(s"select ${calls} from lineitem where ${where}") { sql =>
             def rowsOf(x: WvletEngine): Seq[String] = x
               .execute(sql)
               .toExternalRows()
@@ -120,7 +80,7 @@ class LocalClusterTest extends UniTest:
   }
 
   test("should draw a volatile key once per row on the cluster") {
-    val e       = engine(OptimizerOptions().withDisabled(Optimization.DistributedModeSelection))
+    val e       = tpchEngine(OptimizerOptions().withDisabled(Optimization.DistributedModeSelection))
     val cluster = LocalCluster(
       e,
       ClusterOptions().withWorkers(2).withTasks(3).withBuckets(8).withChunkRows(500)
@@ -137,12 +97,12 @@ class LocalClusterTest extends UniTest:
           |where r = 1""".stripMargin
       ).foreach { sql =>
         withSql(sql) { q =>
-          dist.execute(GenSQL.expand(q, summon[Context])).toExternalRows().size shouldBe 5
+          dist.execute(q).toExternalRows().size shouldBe 5
         }
       }
       // Each task cuts its rows to the first ones by the key that the coordinator sorts by
       withSql("select l_orderkey from lineitem order by random() limit 10") { q =>
-        val plan  = dist.physicalPlan(GenSQL.expand(q, summon[Context])).explain()
+        val plan  = dist.physicalPlan(q).explain()
         val sorts = plan.linesIterator.filter(_.contains("Sort(")).toSeq
         sorts.nonEmpty shouldBe true
         sorts.filter(_.contains("random()")) shouldBe Nil
@@ -152,7 +112,7 @@ class LocalClusterTest extends UniTest:
   }
 
   test("should run a query over TIME and BINARY values on the cluster") {
-    val e       = engine(OptimizerOptions().withDisabled(Optimization.DistributedModeSelection))
+    val e       = tpchEngine(OptimizerOptions().withDisabled(Optimization.DistributedModeSelection))
     val cluster = LocalCluster(e, ClusterOptions().withWorkers(2).withTasks(2))
     try
       val dist = e.withAccelerator(ClusterAccelerator(cluster))
@@ -161,8 +121,7 @@ class LocalClusterTest extends UniTest:
         """select l_orderkey, array_agg(l_shipmode::blob order by l_linenumber) as bs
           |from lineitem where l_orderkey < 40 group by l_orderkey""".stripMargin
       ).foreach { sql =>
-        withSql(sql) { q =>
-          val x                                   = GenSQL.expand(q, summon[Context])
+        withSql(sql) { x =>
           def rowsOf(e: WvletEngine): Seq[String] =
             e.execute(x).toExternalRows().map(_.mkString("|")).sorted
           dist.physicalPlan(x).explain() shouldContain "Distributed"
@@ -180,15 +139,14 @@ class LocalClusterTest extends UniTest:
         |select u.i, u.a, u.b
         |from (select 1 as i, k as a, c as b from x union all select 2, c, k from x) u
         |join customer on u.a = c_custkey where c_nationkey = 3""".stripMargin
-    val e       = engine(OptimizerOptions().withDisabled(Optimization.DistributedModeSelection))
+    val e       = tpchEngine(OptimizerOptions().withDisabled(Optimization.DistributedModeSelection))
     val cluster = LocalCluster(
       e,
       ClusterOptions().withWorkers(2).withBroadcastRows(5000).withBroadcastBytes(0)
     )
     try
       val dist = e.withAccelerator(ClusterAccelerator(cluster))
-      withSql(sql) { q =>
-        val x                                   = GenSQL.expand(q, summon[Context])
+      withSql(sql) { x =>
         def rowsOf(e: WvletEngine): Seq[String] =
           e.execute(x).toExternalRows().map(_.mkString("|")).sorted
         val local = rowsOf(e)
@@ -200,7 +158,7 @@ class LocalClusterTest extends UniTest:
   }
 
   test("should reject a grouped scalar subquery on the cluster, as the local engine does") {
-    val e       = engine()
+    val e       = tpchEngine()
     val cluster = LocalCluster(e, ClusterOptions().withWorkers(2))
     try
       val dist = e.withAccelerator(ClusterAccelerator(cluster))
@@ -211,7 +169,7 @@ class LocalClusterTest extends UniTest:
           .stripMargin
       ) { q =>
         intercept[wvlet.lang.api.WvletLangException] {
-          dist.execute(GenSQL.expand(q, summon[Context])).toExternalRows()
+          dist.execute(q).toExternalRows()
         }.getMessage shouldContain "more than one row"
       }
     finally
@@ -219,9 +177,9 @@ class LocalClusterTest extends UniTest:
   }
 
   test("should filter q18's orders by its HAVING build with distributed_having_build_filters") {
-    val expected                           = rows(engine(), "q18")
+    val expected                           = rows(tpchEngine(), "q18")
     def filters(o: OptimizerOptions): Long =
-      val e = engine(o)
+      val e = tpchEngine(o)
       // Partitioned joins, as at SF1000, where the HAVING build isn't known to be small
       val cluster = LocalCluster(
         e,
@@ -253,7 +211,7 @@ class LocalClusterTest extends UniTest:
           on
         else
           on.withDisabled(Optimization.DistributedCandidateJoinFilters)
-      val e       = engine(options)
+      val e       = tpchEngine(options)
       val cluster = LocalCluster(
         e,
         ClusterOptions()
@@ -263,11 +221,10 @@ class LocalClusterTest extends UniTest:
           .withAdaptiveBroadcastRows(broadcastRows)
       )
       try
-        withSql(sql) { q =>
-          val expanded               = GenSQL.expand(q, summon[Context])
+        withSql(sql) { expanded =>
           def sorted(x: WvletEngine) =
             x.execute(expanded).toExternalRows().map(_.mkString("|")).sorted
-          sorted(e.withAccelerator(ClusterAccelerator(cluster))) shouldBe sorted(engine())
+          sorted(e.withAccelerator(ClusterAccelerator(cluster))) shouldBe sorted(tpchEngine())
         }
         (cluster.stats.joinFilters.get(), cluster.stats.broadcastSwitches.get())
       finally
@@ -282,11 +239,11 @@ class LocalClusterTest extends UniTest:
   }
 
   test("should say which stages can't leave this process") {
-    val e       = engine()
+    val e       = tpchEngine()
     val cluster = LocalCluster(e)
     try
       withSql("select table_name from information_schema.tables") { q =>
-        val plan = cluster.prepare(e.runtimePlan(GenSQL.expand(q, summon[Context])))
+        val plan = cluster.prepare(e.runtimePlan(q))
         debug(plan.explain)
         plan.processBound.values.mkString shouldContain "MemTable"
         plan.explain shouldContain "runs only in this process"
@@ -295,8 +252,8 @@ class LocalClusterTest extends UniTest:
   }
 
   test("should run workers on pools of their own and count exchange pages") {
-    val local   = rows(engine(), "q3")
-    val e       = engine()
+    val local   = rows(tpchEngine(), "q3")
+    val e       = tpchEngine()
     val cluster = LocalCluster(
       e,
       ClusterOptions()
@@ -320,9 +277,9 @@ class LocalClusterTest extends UniTest:
   }
 
   test("should run a lost worker's replayable tasks again") {
-    val local = rows(engine(), "q3")
+    val local = rows(tpchEngine(), "q3")
     // Stage 0 (a probe side) would merge into its join under distributed_adaptive_broadcast
-    val e       = engine(OptimizerOptions().withDisabled(Optimization.DistributedAdaptiveBroadcast))
+    val e = tpchEngine(OptimizerOptions().withDisabled(Optimization.DistributedAdaptiveBroadcast))
     val cluster = LocalCluster(
       e,
       ClusterOptions()
@@ -349,8 +306,8 @@ class LocalClusterTest extends UniTest:
   }
 
   test("should run the query again when a worker with a consumer task is lost") {
-    val local   = rows(engine(), "q1")
-    val e       = engine()
+    val local   = rows(tpchEngine(), "q1")
+    val e       = tpchEngine()
     val cluster = LocalCluster(
       e,
       ClusterOptions()
@@ -369,7 +326,7 @@ class LocalClusterTest extends UniTest:
       }
       rows(e.withAccelerator(ClusterAccelerator(cluster)), "q1") shouldBe local
       // A parallel read can run the query again before the lease expires
-      eventually(cluster.stats.lostWorkers.get() == 1L)
+      eventually("the loss of the worker")(cluster.stats.lostWorkers.get() == 1L)
       cluster.stats.queryRetries.get() shouldBe 1L
     finally
       cluster.close()
@@ -385,7 +342,7 @@ class LocalClusterTest extends UniTest:
         |(select count(*) as n from lineitem join part on l_partkey = p_partkey
         |  where p_name like 'forest%') b""".stripMargin
     def run(o: OptimizerOptions): (Seq[String], Seq[Int], ClusterPlan) =
-      val e       = engine(o.withDisabled(Optimization.DistributedAdaptiveBroadcast))
+      val e       = tpchEngine(o.withDisabled(Optimization.DistributedAdaptiveBroadcast))
       val cluster = LocalCluster(
         e,
         ClusterOptions().withWorkers(1).withSlots(1).withBroadcastRows(0).withBroadcastBytes(0)
@@ -396,13 +353,13 @@ class LocalClusterTest extends UniTest:
         withSql(sql) { q =>
           val r = e
             .withAccelerator(ClusterAccelerator(cluster))
-            .execute(GenSQL.expand(q, summon[Context]))
+            .execute(q)
             .toExternalRows()
             .map(_.mkString("|"))
           (
             r,
             started.toArray.toSeq.map(_.asInstanceOf[Int]).distinct,
-            cluster.prepare(e.runtimePlan(GenSQL.expand(q, summon[Context])))
+            cluster.prepare(e.runtimePlan(q))
           )
         }
       finally
@@ -430,7 +387,7 @@ class LocalClusterTest extends UniTest:
   test("should not let a long query's queued tasks hold up a short query") {
     // The number of the long query's tasks that started after the short one came, before it ended
     def longTasksMeanwhile(o: OptimizerOptions): Int =
-      val e       = engine(o)
+      val e       = tpchEngine(o)
       val cluster = LocalCluster(e, ClusterOptions().withWorkers(1).withSlots(1).withTasks(16))
       try
         val dist    = e.withAccelerator(ClusterAccelerator(cluster))
@@ -443,10 +400,10 @@ class LocalClusterTest extends UniTest:
         val long = java.util.concurrent.CompletableFuture.supplyAsync(() => rows(dist, "q9"))
         started.await(30, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
         val short = java.util.concurrent.CompletableFuture.supplyAsync(() => rows(dist, "q6"))
-        eventually(cluster.coordinator.status("auto").runningQueries == 2)
+        eventually("two running queries")(cluster.coordinator.status("auto").runningQueries == 2)
         both.countDown()
-        short.get(30, java.util.concurrent.TimeUnit.SECONDS) shouldBe rows(engine(), "q6")
-        long.get(30, java.util.concurrent.TimeUnit.SECONDS) shouldBe rows(engine(), "q9")
+        short.get(30, java.util.concurrent.TimeUnit.SECONDS) shouldBe rows(tpchEngine(), "q6")
+        long.get(30, java.util.concurrent.TimeUnit.SECONDS) shouldBe rows(tpchEngine(), "q9")
         val spans = cluster.coordinator.taskSpans(0, Long.MaxValue)
         val ids   = spans.map(_.clusterQueryId).distinct
         ids.size shouldBe 2
@@ -467,12 +424,11 @@ class LocalClusterTest extends UniTest:
 
   test("should return a result that doesn't fit in the coordinator's memory from a file") {
     val spill = java.nio.file.Files.createTempDirectory("wvlet-cluster-result").toFile
-    val e     = engine().withSpillDirectory(spill.getPath)
+    val e     = tpchEngine().withSpillDirectory(spill.getPath)
     val sql   = "select l_orderkey, l_comment, l_shipdate, l_quantity, l_shipmode from lineitem"
     def files = Option(spill.listFiles()).toSeq.flatten.filterNot(_.getName.contains("exchange"))
-    withSql(sql) { q =>
-      val r        = GenSQL.expand(q, summon[Context])
-      val expected = engine().execute(r).toExternalRows().map(_.mkString("|")).sorted
+    withSql(sql) { r =>
+      val expected = tpchEngine().execute(r).toExternalRows().map(_.mkString("|")).sorted
       val cluster = LocalCluster(e, ClusterOptions().withWorkers(2).withResultMemoryBytes(1L << 16))
       try
         val p      = e.runtimePlan(r)
@@ -506,14 +462,13 @@ class LocalClusterTest extends UniTest:
   }
 
   test("should compute a CTE with a volatile function once for all of its readers") {
-    val e       = engine(OptimizerOptions().withDisabled(Optimization.DistributedModeSelection))
+    val e       = tpchEngine(OptimizerOptions().withDisabled(Optimization.DistributedModeSelection))
     val cluster = LocalCluster(e, ClusterOptions().withWorkers(2).withTasks(2))
     try
       val dist = e.withAccelerator(ClusterAccelerator(cluster))
       withSql("""with t as (select o_orderkey as k, random() as r from orders)
           |select count(*) as c from t a join t b on a.k = b.k where a.r = b.r""".stripMargin) {
-        q =>
-          val x = GenSQL.expand(q, summon[Context])
+        x =>
           dist.physicalPlan(x).explain() shouldContain "Distributed"
           dist.execute(x).toExternalRows().map(_.mkString("|")) shouldBe Seq("15000")
       }

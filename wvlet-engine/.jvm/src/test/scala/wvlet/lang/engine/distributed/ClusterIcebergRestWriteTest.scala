@@ -16,12 +16,10 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
-import wvlet.lang.compiler.*
 import wvlet.lang.compiler.query.QueryMetric
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
-import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.ObjectDatabase
@@ -35,7 +33,6 @@ import wvlet.lang.engine.catalog.hosted.FakeIcebergRest
 import wvlet.lang.engine.catalog.hosted.HostedCatalog
 import wvlet.lang.engine.catalog.hosted.HostedTarget
 import wvlet.lang.engine.catalog.hosted.HostedTable
-import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.iceberg.IcebergRestCatalog
 import wvlet.uni.cloud.iceberg.IcebergRestConfig
@@ -48,10 +45,8 @@ import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
-import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
-import java.sql.DriverManager
 import java.util.concurrent.atomic.AtomicBoolean
 import scala.jdk.CollectionConverters.*
 
@@ -59,24 +54,18 @@ import scala.jdk.CollectionConverters.*
   * Writes to an Iceberg REST catalog with the user's own credentials (`storageCredentials: aws`),
   * whose files the tasks of a cluster put on S3
   */
-class ClusterIcebergRestWriteTest extends UniTest:
-  private val fake     = FakeIcebergRest()
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-  private val Rows     = 6_000
+class ClusterIcebergRestWriteTest extends ClusterWriteSuite:
+  private val fake = FakeIcebergRest()
+  private val Rows = 6_000
 
   override def afterAll: Unit = fake.close()
 
-  private val source =
-    val d = Files.createTempDirectory("wvlet-cluster-rest").toRealPath()
-    val c = DriverManager.getConnection("jdbc:duckdb:")
-    try (0 until 3).foreach { i =>
-        c.createStatement()
-          .execute(s"""copy (select i::bigint as id, 'n' || i as name
-               |from range(${i * Rows / 3}, ${(i + 1) * Rows / 3}) t(i))
-               |to '${d}/part-${i}.parquet' (format parquet, row_group_size 2048)""".stripMargin)
-      }
-    finally c.close()
-    d
+  private val source = writeSource(
+    Files.createTempDirectory("wvlet-cluster-rest").toRealPath().resolve("source"),
+    Rows,
+    files = 3,
+    columns = "i::bigint as id, 'n' || i as name"
+  )
 
   private val copy = s"from '${source}' select id, name"
 
@@ -155,14 +144,6 @@ class ClusterIcebergRestWriteTest extends UniTest:
     /** Lets queries read the table as `t` */
     def registerTable(): Unit = base.catalog.register(c.find("sales", "t", "t").get)
 
-    /** Runs `change` once, while the query of a write runs */
-    def during(change: => Unit): Unit =
-      val once = AtomicBoolean(false)
-      cluster.setOnAttemptStart((_, _) =>
-        if once.compareAndSet(false, true) then
-          change
-      )
-
   end Session
 
   private def withSession[A](properties: (String, Any)*)(f: Session => A): A =
@@ -180,13 +161,6 @@ class ClusterIcebergRestWriteTest extends UniTest:
       try f(Session(c, cluster, on))
       finally cluster.close()
     }
-
-  private def relation(query: String): (wvlet.lang.model.plan.Relation, Context) =
-    val unit = CompilationUnit.fromWvletString(query)
-    val r    = compiler.compileSingleUnit(unit)
-    if r.hasFailures then
-      fail(r.failureReport.values.mkString("\n"))
-    (EngineTPCHBench.queryOf(unit).get, r.context)
 
   private def ids(c: HostedCatalog): Seq[Long] =
     c.find("sales", "t", "t")
@@ -206,8 +180,6 @@ class ClusterIcebergRestWriteTest extends UniTest:
       .filter(_.contains("/wh/t/"))
       .filterNot(_.contains("/metadata/"))
       .toSet
-
-  private def failure(run: => Any): WvletLangException = intercept[WvletLangException](run)
 
   private val longs                       = Schema(IndexedSeq(Field("id", PType.Int64)))
   private def rows(xs: Long*): Seq[Batch] = Seq(
@@ -293,19 +265,19 @@ class ClusterIcebergRestWriteTest extends UniTest:
   test("should append after another writer's commit, and refuse a table that changed under it") {
     withSession() { s =>
       s.write(s"from '${source}' where id < 10 select id")
-      s.during(other(append = true, longs, rows(-1)))
+      during(s.cluster)(other(append = true, longs, rows(-1)))
       s.write(s"from '${source}' where id >= 10 select id", append = true)
       ids(s.c) shouldBe (-1L until Rows.toLong)
 
       // Other columns
-      s.during(other(append = false, Schema(IndexedSeq(Field("x", PType.Int64))), rows(7)))
+      during(s.cluster)(other(append = false, Schema(IndexedSeq(Field("x", PType.Int64))), rows(7)))
       failure(s.write(s"from '${source}' select id", append = true)).statusCode shouldBe
         StatusCode.COMMIT_CONFLICT
       ids(s.c) shouldBe Seq(7L)
 
       // Another table of the same name and columns
       s.write(s"from '${source}' where id < 10 select id")
-      s.during {
+      during(s.cluster) {
         s.c.writer.drop("sales", "t")
         other(append = false, longs, rows(8))
       }
@@ -322,7 +294,7 @@ class ClusterIcebergRestWriteTest extends UniTest:
       .withExchangeStore(ExchangeStore(store, ObjectUri("bucket", "exchange")))
     withSessionOn(durable)() { s =>
       s.monitor = Some(DurableRun())
-      s.during(other(append = false, longs, rows(7)))
+      during(s.cluster)(other(append = false, longs, rows(7)))
       failure(s.write(s"from '${source}' select id", ifNotExists = true))
       s.target.get.lostToCreator shouldBe true
       ids(s.c) shouldBe Seq(7L)
@@ -386,12 +358,12 @@ class ClusterIcebergRestWriteTest extends UniTest:
 
   test("should not replace a table that another writer creates first") {
     withSession() { s =>
-      s.during(other(append = false, longs, rows(7)))
+      during(s.cluster)(other(append = false, longs, rows(7)))
       failure(s.write(s"from '${source}' select id", ifNotExists = true))
       s.target.get.lostToCreator shouldBe true
       ids(s.c) shouldBe Seq(7L)
       s.c.writer.drop("sales", "t")
-      s.during(other(append = false, longs, rows(7)))
+      during(s.cluster)(other(append = false, longs, rows(7)))
       failure(s.write(s"from '${source}' select id"))
       s.target.get.lostToCreator shouldBe false
       ids(s.c) shouldBe Seq(7L)

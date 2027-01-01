@@ -16,7 +16,6 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.engine.EngineConformance
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.uni.test.UniTest
 
 /**
   * TPC-H and TPC-DS on [[HttpCluster]]s with [[HttpClusterWorker]]s on localhost must return
@@ -24,7 +23,7 @@ import wvlet.uni.test.UniTest
   * workers with every join partitioned and a 1 KB page buffer, so producers spill most pages and
   * consumers read them from the spools; TPC-DS on 4 workers with small joins broadcast.
   */
-class HttpClusterTest extends UniTest:
+class HttpClusterTest extends ClusterSuite:
   private val token    = ClusterToken("test-token")
   private val spoolDir = java.io.File("target/http-cluster-test")
 
@@ -32,16 +31,12 @@ class HttpClusterTest extends UniTest:
     val coordinator = HttpCluster(WvletEngine(), options, "127.0.0.1", 0, token)
     val workers     =
       IndexedSeq.tabulate(options.workers) { i =>
-        HttpClusterWorker(
+        localWorker(
           s"w${i}",
-          WvletEngine(),
           s"http://127.0.0.1:${coordinator.boundPort}",
-          "127.0.0.1",
-          0,
-          "127.0.0.1",
           token,
           options,
-          Some(java.io.File(spoolDir, s"${coordinator.boundPort}-w${i}"))
+          spoolDir = Some(java.io.File(spoolDir, s"${coordinator.boundPort}-w${i}"))
         )
       }
 

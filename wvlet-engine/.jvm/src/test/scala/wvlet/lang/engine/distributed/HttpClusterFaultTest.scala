@@ -17,7 +17,6 @@ import wvlet.lang.engine.EngineConformance
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.uni.test.UniTest
 
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -27,13 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean
   * consumer task runs the query again. Results still match DuckDB. The lease is the default one: a
   * short lease would also count a healthy worker that a loaded host holds up as lost.
   */
-class HttpClusterFaultTest extends UniTest:
-
-  private def eventually(cond: => Boolean): Unit =
-    val deadline = System.currentTimeMillis() + 10000
-    while !cond && System.currentTimeMillis() < deadline do
-      Thread.sleep(10)
-    cond shouldBe true
+class HttpClusterFaultTest extends ClusterSuite:
 
   private val token   = ClusterToken("fault-token")
   private val options = ClusterOptions()
@@ -56,17 +49,7 @@ class HttpClusterFaultTest extends UniTest:
     val cluster = HttpCluster(coordinator, options, "127.0.0.1", 0, token)
     val workers =
       IndexedSeq.tabulate(options.workers) { i =>
-        HttpClusterWorker(
-          s"w${i}",
-          WvletEngine(),
-          s"http://127.0.0.1:${cluster.boundPort}",
-          "127.0.0.1",
-          0,
-          "127.0.0.1",
-          token,
-          options,
-          None
-        )
+        localWorker(s"w${i}", s"http://127.0.0.1:${cluster.boundPort}", token, options)
       }
     try
       f(cluster, workers)
@@ -117,7 +100,7 @@ class HttpClusterFaultTest extends UniTest:
       }
       check(cluster, "q1")
       // A parallel read can run the query again before the lease expires
-      eventually(cluster.stats.lostWorkers.get() == 1L)
+      eventually("the loss of the worker")(cluster.stats.lostWorkers.get() == 1L)
       cluster.stats.queryRetries.get() shouldBe 1L
     }
   }
