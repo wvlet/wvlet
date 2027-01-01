@@ -129,6 +129,12 @@ class QueryFusionTest extends UniTest:
     queryText(m, "j2.wv") shouldContain "select i, dt"
   }
 
+  test("share a join on a quoted column under other aliases") {
+    def query(o: String) =
+      s"""select c.a, sum(${o}.v) as s from orders ${o} join c on ${o}."OrderKey" = c.k group by c.a"""
+    extract(sql("q1.sql", query("o")), sql("q2.sql", query("x"))).models.size shouldBe 1
+  }
+
   test("leave out queries that fusion can't handle, with the reason") {
     val r = extract(
       sql("outer.sql", "select * from s left join d on s.dk = d.k"),
