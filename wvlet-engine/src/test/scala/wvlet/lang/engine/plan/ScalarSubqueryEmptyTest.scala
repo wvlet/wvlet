@@ -209,11 +209,11 @@ class ScalarSubqueryEmptyTest extends UniTest:
   }
 
   test("reject unknown columns in EXISTS over an aggregation") {
-    intercept[Exception] {
+    intercept[ColumnNotFound] {
       sql(
         s"select l.a from ${outer} where exists (select count(*) from ${inner} where r.nosuch = l.a)"
       )
-    }
+    }.getMessage shouldContain "nosuch"
   }
 
   test("find a column of an outer query in the HAVING of a nested EXISTS") {
@@ -256,7 +256,8 @@ class ScalarSubqueryEmptyTest extends UniTest:
          |  where r.b = l.a
          |) as v from (values ${keys}) as l(a)""".stripMargin
     sql(query("(1), (3)")) shouldBe Seq("1|1", "3|1")
-    intercept[Exception](sql(query("(1), (2)")))
+    intercept[WvletLangException](sql(query("(1), (2)"))).getMessage shouldContain
+      "Could not convert"
   }
 
   test("give NULL to unmatched rows in flow queries") {
