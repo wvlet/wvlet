@@ -13,8 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
 
 import scala.util.control.NonFatal

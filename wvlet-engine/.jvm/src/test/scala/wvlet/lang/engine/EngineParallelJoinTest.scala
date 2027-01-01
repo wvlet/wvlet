@@ -16,7 +16,6 @@ package wvlet.lang.engine
 import wvlet.lang.compiler.*
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files

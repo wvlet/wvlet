@@ -21,7 +21,6 @@ import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.FlatDoubles
 import wvlet.lang.engine.vector.ObjVec
-import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files

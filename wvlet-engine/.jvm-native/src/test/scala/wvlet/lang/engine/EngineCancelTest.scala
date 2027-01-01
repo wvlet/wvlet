@@ -19,7 +19,6 @@ import wvlet.lang.compiler.*
 import wvlet.lang.engine.exec.MemoryPool
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.TaskRunner
-import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.CountDownLatch

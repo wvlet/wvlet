@@ -1793,7 +1793,6 @@ object CompiledExpr:
       temps: IndexedSeq[VExpr] = IndexedSeq.empty,
       reads: Array[Int] = null
   ):
-    private val tree  = outputs.head
     private val kinds = mutable.ArrayBuffer.empty[Int]
     private val free  = Array.fill(4)(mutable.Stack.empty[Int])
     // Registers holding a value still to be read, in allocation order

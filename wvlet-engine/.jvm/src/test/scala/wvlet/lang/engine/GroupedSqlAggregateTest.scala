@@ -13,8 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.engine.generated.DuckDB
 import wvlet.uni.test.UniTest
 
 /**

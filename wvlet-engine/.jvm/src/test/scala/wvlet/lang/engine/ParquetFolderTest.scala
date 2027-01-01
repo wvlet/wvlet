@@ -24,7 +24,6 @@ import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.LongVec
 import wvlet.lang.engine.vector.PType
-import wvlet.lang.model.plan.*
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.test.UniTest
 

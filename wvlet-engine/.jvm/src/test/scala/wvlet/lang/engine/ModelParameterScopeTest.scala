@@ -17,8 +17,6 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.engine.generated.DuckDB
-import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
 
 import scala.util.control.NonFatal
