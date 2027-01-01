@@ -3,8 +3,8 @@ package wvlet.lang.skill
 import scala.scalajs.js
 
 /**
-  * Environment variables for the skill installer. `sys.env` is empty on Scala.js, so read Node's
-  * `process.env`.
+  * Environment variables, for code that also runs on Node.js. `sys.env` is empty on Scala.js, so
+  * read Node's `process.env`
   */
 private[lang] object SkillEnv:
   /** The variable, also when it is set to an empty text */
@@ -19,4 +19,5 @@ private[lang] object SkillEnv:
       else
         Some(v.toString)
 
+  /** The variable, unless it is empty */
   def get(name: String): Option[String] = lookup(name).filter(_.nonEmpty)
