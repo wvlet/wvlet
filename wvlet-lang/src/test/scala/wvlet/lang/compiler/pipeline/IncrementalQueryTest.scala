@@ -99,6 +99,8 @@ class IncrementalQueryTest extends UniTest:
       Left("calls random() in the CTE a")
     of("with a as { from t } from a select x, random() as r").sources shouldBe
       Left("calls random()")
+    of("from t where x in (from t | where random() < 0.5 | select x)").sources shouldBe
+      Left("calls random()")
     // A CTE that nothing reads has no effect on the rows
     of("with a as { from t select x, random() as r } from u").sources shouldBe Right(List("u"))
     val recent = "with a as { from t where d > now() }"

@@ -72,4 +72,12 @@ class DateStringOperandTest extends UniTest:
     e.getMessage shouldContain "1.days"
   }
 
+  test("accept methods of lists in the subquery of a type's def") {
+    sql("""type rows = {
+        |  def big: int = (from [[1, [1, 2]]] as t(id, xs) | where xs.max > 1 | select id)
+        |  def sums: int = (from [[1, 2]] as t(k, v) | group by k | agg v.sum as s | select s)
+        |}
+        |select 1 as x""".stripMargin) shouldContain "1 as x"
+  }
+
 end DateStringOperandTest
