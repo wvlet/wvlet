@@ -173,6 +173,13 @@ class QueueBoardTest extends UniTest:
     times(job("j", "a", JobState.CANCELED, 0, None, Some(9))) shouldBe (9_000L, 0L)
   }
 
+  test("should name the target and the pool of a queue") {
+    QueueBoard.limitText(QueueInfo("a", maxRunning = Some(2), target = Some("cluster"))) shouldBe
+      "2 at once · cluster"
+    QueueBoard.limitText(QueueInfo("a", pool = Some("small"))) shouldBe
+      "no limit of its own · flow stages on small"
+  }
+
   test("should send only the limits that were changed") {
     val q     = QueueInfo("etl", maxRunning = Some(2), weight = 3)
     val typed = QueueBoard.LimitFields.of(q)
