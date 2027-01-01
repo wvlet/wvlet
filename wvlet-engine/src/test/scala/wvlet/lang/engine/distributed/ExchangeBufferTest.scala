@@ -21,18 +21,23 @@ import scala.collection.mutable.ArrayBuffer
 
 /** A spool in memory, for tests of the tiers above it */
 class MemorySpool extends ExchangeSpool:
-  val pages                                    = ArrayBuffer.empty[Array[Byte]]
-  var flushes                                  = 0
-  var deleted                                  = false
-  def bytesWritten                             = pages.iterator.map(_.length.toLong).sum
-  def flush(): Unit                            = flushes += 1
-  def delete(): Unit                           = deleted = true
-  var index: SpoolIndex                        = null
+  val pages             = ArrayBuffer.empty[Array[Byte]]
+  var flushes           = 0
+  var deleted           = false
+  def bytesWritten      = pages.iterator.map(_.length.toLong).sum
+  def flush(): Unit     = flushes += 1
+  def delete(): Unit    = deleted = true
+  var index: SpoolIndex = null
+  // Called before a write returns
+  var onWrite: () => Unit                      = () => ()
   def writeIndex(i: SpoolIndex): Unit          = index = i
-  def write(page: ExchangePage): SpoolLocation = synchronized {
-    pages += page.bytes.clone()
-    SpoolLocation(0, pages.size - 1, page.size)
-  }
+  def write(page: ExchangePage): SpoolLocation =
+    val loc = synchronized {
+      pages += page.bytes.clone()
+      SpoolLocation(0, pages.size - 1, page.size)
+    }
+    onWrite()
+    loc
 
   def read(loc: SpoolLocation): ExchangePage = ExchangePage.read(
     synchronized(pages(loc.offset.toInt))
@@ -338,6 +343,32 @@ class ExchangeBufferTest extends UniTest:
     keysOf(pagesOf(buf.fetch("a", 0, 0L, Long.MaxValue)).pages) shouldBe Seq(0L, 1L, 2L, 3L)
     buf.finish()
     spool.flushes shouldBe 1
+  }
+
+  test("should keep a page acknowledged during its write in memory until its copy is there") {
+    val spool = MemorySpool()
+    val buf   = buffer(durability = ExchangeDurability.Local, spool = spool)
+    buf.setReaders(0, Set("a"))
+    var during = Seq.empty[Long]
+    spool.onWrite =
+      () =>
+        buf.fetch("a", 0, 1L, Long.MaxValue)
+        during = buf.memorySeqs(0)
+    buf.add(0, batch(Seq(0L)))
+    during shouldBe Seq(0L)
+    buf.memorySeqs(0) shouldBe Seq()
+    buf.spooledSeqs(0) shouldBe Seq(0L)
+  }
+
+  test("should forget a page acknowledged while it is spilled") {
+    val spool = MemorySpool()
+    val buf   = buffer(spool = spool, limit = 1L)
+    buf.setReaders(0, Set("a"))
+    spool.onWrite = () => buf.fetch("a", 0, 1L, Long.MaxValue)
+    buf.add(0, batch(Seq(0L)))
+    spool.pages.size shouldBe 1
+    buf.memorySeqs(0) shouldBe Seq()
+    buf.spooledSeqs(0) shouldBe Seq()
   }
 
   test("should spill to the spool once memory stays full past the threshold, never blocking") {

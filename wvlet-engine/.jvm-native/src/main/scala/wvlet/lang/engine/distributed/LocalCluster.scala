@@ -153,6 +153,9 @@ class LocalCluster(engine: WvletEngine, clusterOptions: ClusterOptions = Cluster
   /** Task attempts running or holding output on any worker (for tests) */
   def liveAttempts: Int = workers.map(_.liveAttempts).sum
 
+  /** Task attempts whose threads may still write, also after [[crash]] (for tests) */
+  private[distributed] def runningTasks: Int = workers.map(_.runningTasks).sum
+
   /** Files in the workers' spools (for tests) */
   def spoolFiles: Int =
     spoolRoot.fold(0) { root =>

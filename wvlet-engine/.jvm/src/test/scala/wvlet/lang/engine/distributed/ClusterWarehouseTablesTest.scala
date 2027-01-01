@@ -41,6 +41,8 @@ import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.iceberg.Iceberg
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.cloud.parquet.ParquetWriteMode
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -93,10 +95,12 @@ class ClusterWarehouseTablesTest extends UniTest:
     s"create table t as select i::bigint as id, (i % 7)::bigint as v from range(${3 *
         PerFile}) r(i)"
 
+  private val base = Files.createTempDirectory("wvlet-cluster-warehouse").toRealPath()
+
+  override def afterAll: Unit = FileSystem.deleteRecursively(IOPath.parse(base.toString))
+
   private def newWarehouse(): IcebergWarehouse =
-    val w = IcebergWarehouse(
-      Files.createTempDirectory("wvlet-cluster-warehouse").toRealPath().toString
-    )
+    val w = IcebergWarehouse(Files.createTempDirectory(base, "").toString)
     IcebergWriter.write(
       w.pathOf("t"),
       two,
@@ -516,6 +520,18 @@ class ClusterWarehouseTablesTest extends UniTest:
       s.placed.head shouldContain "the cluster in part"
       s.moved shouldBe Seq(Hidden)
     }
+  }
+
+  test("should ask the workers again for a hidden table as long after as for a failing worker") {
+    var now    = 1000L
+    val hidden = HiddenTables(() => now)
+    hidden.add("/w/s/t/metadata/v1.metadata.json")
+    now += ClusterCoordinator.StrikeKeptMillis - 1
+    // The folder counts, not the version
+    hidden.contains("/w/s/t/metadata/v2.metadata.json") shouldBe true
+    hidden.contains("/w/s/u/metadata/v1.metadata.json") shouldBe false
+    now += 1
+    hidden.contains("/w/s/t/metadata/v2.metadata.json") shouldBe false
   }
 
   test("should move a query for a hidden table only before it returns rows") {

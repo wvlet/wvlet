@@ -151,7 +151,7 @@ class S3CompatibleClusterTest extends UniTest with wvlet.uni.log.LogSupport:
   }
 
   test("should run TPC-H over Iceberg tables with delete files on S3 on worker processes") {
-    withFiles(IcebergTpchTables.files(IcebergTpchTables.write()))((root, s3) =>
+    withFiles(IcebergTpchTables.files())((root, s3) =>
       runTpch(IcebergTpchTables.conformance(root, s3, _))
     )
   }

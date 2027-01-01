@@ -28,21 +28,22 @@ import scala.collection.mutable
 
 /**
   * The Iceberg tables whose folders workers of a cluster didn't see, by a metadata file of each.
-  * Queries on them run on the local engine for a while instead of failing on the workers first
+  * Queries on them run on the local engine for a while instead of failing on the workers first.
+  * `clock` gives the time in milliseconds
   */
-final class HiddenTables:
+final class HiddenTables(clock: () => Long = () => System.currentTimeMillis()):
   // Folders, with the time in milliseconds at which workers may be asked again
   private val until = ConcurrentHashMap[String, Long]()
 
   def add(metadataFile: String): Unit = until.put(
     HiddenTables.folderOf(metadataFile),
-    System.currentTimeMillis() + HiddenTables.KeptMillis
+    clock() + HiddenTables.KeptMillis
   )
 
   def contains(metadataFile: String): Boolean =
     val folder = HiddenTables.folderOf(metadataFile)
     val t      = until.getOrDefault(folder, 0L)
-    val hidden = System.currentTimeMillis() < t
+    val hidden = clock() < t
     if !hidden && t > 0 then
       until.remove(folder, t)
     hidden
