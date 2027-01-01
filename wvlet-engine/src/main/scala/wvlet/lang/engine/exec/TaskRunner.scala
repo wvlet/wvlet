@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.exec
 
+import wvlet.lang.skill.SkillEnv
+
 /**
   * Runs independent tasks, concurrently on platforms with threads (JVM, Scala Native) and one at a
   * time on Scala.js. The engine's parallel operators submit work here and wait for the results on
@@ -224,7 +226,7 @@ object TaskRunner extends TaskRunnerCompatImpl:
   def configuredParallelism(processors: Int): Int = sys
     .props
     .get("wvlet.engine.parallelism")
-    .orElse(sys.env.get("WVLET_ENGINE_PARALLELISM"))
+    .orElse(SkillEnv.get("WVLET_ENGINE_PARALLELISM"))
     .flatMap(_.trim.toIntOption)
     .getOrElse(processors)
     .max(1)

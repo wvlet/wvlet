@@ -14,6 +14,7 @@
 package wvlet.lang.engine.plan
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.skill.SkillEnv
 
 /**
   * An optimization of the engine planner that can be turned off. The names are stable: they are the
@@ -2674,7 +2675,7 @@ object OptimizerOptions:
   def fromSystem(): OptimizerOptions = sys
     .props
     .get(PropertyName)
-    .orElse(sys.env.get(EnvName))
+    .orElse(SkillEnv.get(EnvName))
     .map(parse)
     .getOrElse(OptimizerOptions())
 
