@@ -49,6 +49,26 @@ class EngineMapKeysTest extends UniTest:
     )
   }
 
+  test("should find a number among the keys whatever its type and scale") {
+    val maps = "(values (1.5::double, 1.25::decimal(5,2), 7::int), (2, 1, 8)) t(d, e, i)"
+    same(
+      s"select map([d], ['a'])[1.5] as x, map([e], ['a'])[1.250] as y, map([e], ['a'])[1] as z from ${maps}",
+      s"select map([i], ['a'])[7.0] as x, map([i], ['a'])[7.5] as y, map([i], ['a'])[8::bigint] as z from ${maps}",
+      s"select map_contains(map([e], ['a']), 1.250) as x, map_contains(map([d], ['a']), 2) as y from ${maps}",
+      s"select map([d], ['a'])['nan'::double] as x, map(['nan'::double], ['a'])['nan'::double] as y from ${maps}",
+      "select map([0.1::double], ['a'])[0.1] as x"
+    )
+  }
+
+  test("should look for the keys of a map with contains") {
+    same(
+      "select contains(map(['a', 'b'], [1, 2]), '1') as x, contains(map(['a', 'b'], [1, 2]), 'a') as y",
+      "select contains(map(['a'], [1]), null) as x, contains(map([1.0], [1]), 1) as y",
+      "select contains([1, 2], 2) as x, contains('abc', 'b') as y"
+    )
+    fails("contains takes", "select contains(struct_pack(a := 1), 1) as x")
+  }
+
   test("should take NaN once in list_distinct") {
     same(
       "select len(list_distinct(['nan'::double, 'nan'::double, 1]))::int as n",

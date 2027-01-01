@@ -367,7 +367,7 @@ object RowFns:
           else
             null
         case m: Map[?, ?] =>
-          m.asInstanceOf[Map[Any, Any]].getOrElse(x(1), null)
+          CollectionArguments.entry(m.asInstanceOf[Map[Any, Any]], x(1)).orNull
         case _ =>
           null
     },
