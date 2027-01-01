@@ -16,14 +16,13 @@ package wvlet.lang.runner
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.embedded.WvletEmbed
+import wvlet.lang.engine.IcebergInDuckDB
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 import java.nio.file.Paths
-import java.sql.DriverManager
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
-import scala.util.control.NonFatal
 
 /**
   * `call export_iceberg()`: a read-only Iceberg view of an L-Store table that DuckDB's
@@ -83,30 +82,7 @@ class LogIcebergExportTest extends UniTest:
 
   // The rows DuckDB reads from the export, or None when the iceberg extension can't be loaded
   private def duckdb(path: String, columns: String, where: String = "true"): Option[Seq[Seq[Any]]] =
-    Using.resource(DriverManager.getConnection("jdbc:duckdb:")) { conn =>
-      Using.resource(conn.createStatement()) { stmt =>
-        val loaded =
-          try
-            stmt.execute("install iceberg")
-            stmt.execute("load iceberg")
-            true
-          catch
-            // CI must show it, since another tool then reads no export
-            case NonFatal(e) if sys.env.get("CI").forall(_.isEmpty) =>
-              warn(s"DuckDB's iceberg extension is not available: ${e.getMessage}")
-              false
-        Option.when(loaded) {
-          val rs = stmt.executeQuery(
-            s"select ${columns} from iceberg_scan('${path}') where ${where}"
-          )
-          val n    = rs.getMetaData.getColumnCount
-          val rows = Seq.newBuilder[Seq[Any]]
-          while rs.next() do
-            rows += (1 to n).map(i => rs.getObject(i))
-          rows.result()
-        }
-      }
-    }
+    IcebergInDuckDB.query(s"select ${columns} from iceberg_scan('${path}') where ${where}")
 
   /**
     * Exports `table` (at `version` when given) and checks that DuckDB and the engine read what the

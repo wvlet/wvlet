@@ -23,6 +23,7 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.planner.ExecutionPlanner
+import wvlet.lang.engine.IcebergInDuckDB
 import wvlet.lang.runner.PlanExecutor
 import wvlet.lang.runner.connector.SqlConnectorProvider
 import wvlet.uni.log.LogLevel
@@ -30,9 +31,6 @@ import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 import java.nio.file.Path
-import java.sql.DriverManager
-import scala.util.Using
-import scala.util.control.NonFatal
 
 /**
   * Warehouse tables the engine writes are plain Iceberg tables: DuckDB's iceberg extension reads
@@ -80,32 +78,8 @@ class WvletEngineWarehouseDuckDBTest extends UniTest:
 
   // The rows DuckDB reads from a warehouse table, or None when the extension can't be loaded
   // (no network to download it)
-  private def duckdb(table: String, orderBy: String = "1"): Option[Seq[Seq[Any]]] = duckdbQuery(
-    s"select * from iceberg_scan('${warehouse}/${table}') order by ${orderBy}"
-  )
-
-  private def duckdbQuery(sql: String): Option[Seq[Seq[Any]]] =
-    Using.resource(DriverManager.getConnection("jdbc:duckdb:")) { conn =>
-      Using.resource(conn.createStatement()) { stmt =>
-        val loaded =
-          try
-            stmt.execute("install iceberg")
-            stmt.execute("load iceberg")
-            true
-          catch
-            case NonFatal(e) =>
-              warn(s"DuckDB's iceberg extension is not available: ${e.getMessage}")
-              false
-        Option.when(loaded) {
-          val rs   = stmt.executeQuery(sql)
-          val n    = rs.getMetaData.getColumnCount
-          val rows = Seq.newBuilder[Seq[Any]]
-          while rs.next() do
-            rows += (1 to n).map(i => rs.getObject(i))
-          rows.result()
-        }
-      }
-    }
+  private def duckdb(table: String, orderBy: String = "1"): Option[Seq[Seq[Any]]] = IcebergInDuckDB
+    .query(s"select * from iceberg_scan('${warehouse}/${table}') order by ${orderBy}")
 
   private def check(table: String, expected: Seq[Seq[Any]]): Unit =
     duckdb(table) match
@@ -161,13 +135,15 @@ append to narrowed""")
             .map(i => s"[${i}, ${i}, ${i}, '2024-01-02', ${i}]")
             .mkString("[", ", ", "]")}""".stripMargin
       run(q)
-      duckdbQuery(s"""select id, l::varchar, s::varchar, m::varchar
-           |from iceberg_scan('${warehouse}/main/nested') order by id""".stripMargin).foreach(
-        _.map(_.map(normalize)) shouldBe
-          ids.map(i =>
-            Seq(i.toLong, s"[${i}, NULL]", s"{'a': ${i}, 'd': [2024-01-02]}", s"{k=${i}}")
-          )
-      )
+      IcebergInDuckDB
+        .query(s"""select id, l::varchar, s::varchar, m::varchar
+           |from iceberg_scan('${warehouse}/main/nested') order by id""".stripMargin)
+        .foreach(
+          _.map(_.map(normalize)) shouldBe
+            ids.map(i =>
+              Seq(i.toLong, s"[${i}, NULL]", s"{'a': ${i}, 'd': [2024-01-02]}", s"{k=${i}}")
+            )
+        )
     run(s"${rows("[1], [2]")}\nsave to nested")
     expect(1, 2)
     run(s"${rows("[3], [4]")}\nappend to nested")
