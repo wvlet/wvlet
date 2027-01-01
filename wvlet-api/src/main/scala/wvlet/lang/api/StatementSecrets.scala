@@ -53,6 +53,9 @@ object StatementSecrets:
     "signingkey"
   )
 
+  // What may come before the secret of an `Authorization:` header
+  private val AuthSchemes = Seq("bearer ", "basic ", "token ", "apikey ")
+
   private val LongestName = 100
   // How far to look for the end of a comment, or for a string in a function call
   private val MaxGap = 1000
@@ -436,6 +439,11 @@ object StatementSecrets:
         literalAfterPrefix(i) match
           case Some(l) =>
             hideLiterals(l)
+          case None if op.contains(":") && typedValue(i) >= 0 =>
+            val at = typedValue(i)
+            literalAfterPrefix(at).fold(hideExpression(at, "="))(hideLiterals)
+          case None if op.contains(":") =>
+            hideHeader(text.substring(start, from).toLowerCase, i)
           case None if op.isDefined =>
             hideExpression(i, op.get)
           case None =>
@@ -484,6 +492,42 @@ object StatementSecrets:
       if text.charAt(l.from - 1) == quote then
         quote = 0
       l.end
+
+    // Where the value of `token: array[string] = '...'` starts, given the position of the type, or -1
+    private def typedValue(i: Int): Int =
+      val name = wordEnd(i)
+      val end  =
+        if name < n && "([".indexOf(text.charAt(name)) >= 0 then
+          var close = name
+          while close < n && close < name + LongestName && ")]=".indexOf(text.charAt(close)) < 0 do
+            close += 1
+          close + 1
+        else
+          name
+      val at = afterSpace(end)
+      if name > i && at < n && text.charAt(at) == '=' then
+        afterSpace(at + 1)
+      else
+        -1
+
+    // The value of a header such as `Authorization: Bearer ...`, which isn't quoted itself
+    private def hideHeader(name: String, i: Int): Int =
+      val isAuthorization = name.contains("authorization")
+      val scheme          = Option
+        .when(isAuthorization)(AuthSchemes)
+        .getOrElse(Nil)
+        .find(s => text.regionMatches(true, i, s, 0, s.length))
+      // Not after every name: `can't read the token: expected ...` is a message
+      if scheme.isDefined || (quote != 0 && (isAuthorization || name.contains("-"))) then
+        val from           = i + scheme.fold(0)(_.length)
+        var until          = from
+        def isEnd(c: Char) = isQuote(c) || c == '\\' || c.isWhitespace
+        while until < n && !isEnd(text.charAt(until)) do
+          until += 1
+        hide(from, until, RangeKind.Unquoted)
+        until
+      else
+        hideExpression(i, ":")
 
     // `password = f('...')`, or password=... in a connection string
     private def hideExpression(i: Int, op: String): Int =

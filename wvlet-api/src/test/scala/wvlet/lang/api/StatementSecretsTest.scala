@@ -59,6 +59,17 @@ class StatementSecretsTest extends UniTest:
       "select '{\"token\": \"s3cret-x\", \"a\": 1}'" -> "select '{\"token\": \"***\", \"a\": 1}'",
       "\"{\\\"token\\\": \\\"s3cret-x\\\", \\\"a\\\": 1}\"" ->
         "\"{\\\"token\\\": \\\"***\\\", \\\"a\\\": 1}\"",
+      "val token: string = 's3cret-x'"                   -> "val token: string = '***'",
+      "val secret: decimal(10, 2)='s3cret-x'"            -> "val secret: decimal(10, 2)='***'",
+      "val tokens_secret: array[string] = f('s3cret-x')" ->
+        "val tokens_secret: array[string] = f(***)",
+      "def f(api_key: string = 's3cret-x', n: int = 1) = n" ->
+        "def f(api_key: string = '***', n: int = 1) = n",
+      "sh\"curl -H 'Authorization: Bearer s3cret-x' https://h/x\"" ->
+        "sh\"curl -H 'Authorization: Bearer ***' https://h/x\"",
+      s"sh${Q3}curl -H \"X-Api-Key: s3cret-x\" -d 'a: b' https://h/x${Q3}" ->
+        s"sh${Q3}curl -H \"X-Api-Key: ***\" -d 'a: b' https://h/x${Q3}",
+      "> Authorization: Basic s3cret-x\n> Accept: a" -> "> Authorization: Basic ***\n> Accept: a",
       // Cut, or its end isn't certain
       "alter user u password 's3cret-x"             -> "alter user u password '***",
       "alter user u password 'a\\' s3cret-x' "      -> "alter user u password '***",
@@ -71,6 +82,42 @@ class StatementSecretsTest extends UniTest:
     }
   }
 
+  test("should hide the value of every name that marks a secret") {
+    Seq(
+      "password",
+      "passwd",
+      "passphrase",
+      "passcode",
+      "pwd",
+      "secret",
+      "SecretString",
+      "session_token",
+      "credential",
+      "credentials",
+      "authorization",
+      "access_signature",
+      "connection_string",
+      "api_key",
+      "accessKey",
+      "secret_key",
+      "private_key_2",
+      "account_key",
+      "encryption_key",
+      "master_key",
+      "shared_key",
+      "signing_key"
+    ).foreach { name =>
+      StatementSecrets.redact(s"set ${name} = 's3cret-x'") shouldBe s"set ${name} = '***'"
+    }
+  }
+
+  test("should hide the whole query string of a URL that holds another URL") {
+    Seq(
+      "get https://h/x?to=https://k/y&sig=s3cret-x now" -> "get https://h/x?*** now",
+      "s3://a/b,https://h/x?sig=s3cret-x,s3://c/d"      -> "s3://a/b,https://h/x?***"
+    ).foreach((text, shown) => UrlRedaction.redact(text) shouldBe shown)
+  }
+
   test("should leave other statements as they are") {
     Seq(
       "select token, 'x' as password from t where a.token = b.token and secret_id = '1'",
@@ -81,7 +128,11 @@ class StatementSecretsTest extends UniTest:
       "drop secret s; create table catalog_x (a int)",
       "update t set token = upper(token), n = 'x'",
       "from t select tokens = 'x', primary_key: 'id'",
-      "select 'my password' , 'x' from t group by password"
+      "select 'my password' , 'x' from t group by password",
+      "def f(password: string, n: string = 'x') = n",
+      "can't parse: unexpected token: from",
+      "can't read the password: expected a string",
+      "from t select token: id where a = 'x'"
     ).foreach(s => StatementSecrets.redact(s) shouldBe s)
     StatementSecrets.redact(null) shouldBe null
   }
@@ -113,6 +164,9 @@ class StatementSecretsTest extends UniTest:
     shown("LINE 1: ...ong-secret's-val...") shouldBe "LINE 1: ...***..."
     shown("no such table: orders") shouldBe "no such table: orders"
     StatementSecrets.valuesIn("select 1 where a = 'b'").isEmpty shouldBe true
+    StatementSecrets
+      .valuesIn("sh\"curl -H 'Authorization: Bearer s3cret-x' https://h/x\"")
+      .hide("curl: (22) bad header s3cret-x") shouldBe "curl: (22) bad header ***"
     Seq(
       "alter user u password 'it''s-long-secret'"  -> "it's-long-secret",
       "alter user u password 'a\"long-secret\"b'"  -> "a\"long-secret\"b",
@@ -135,11 +189,17 @@ class StatementSecretsTest extends UniTest:
       "password=x' ",
       "--password\n",
       "--password 'x'\n",
-      "password=' || 'x"
+      "password=' || 'x",
+      "password: array[",
+      "'Authorization: Bearer ",
+      "'s3://bucket/path', ",
+      "a://b,",
+      "a://b?c ",
+      "a://b&c "
     ).foreach { part =>
       val text  = part * 100000
       val start = System.nanoTime()
-      StatementSecrets.redact(text)
+      UrlRedaction.redact(text)
       val millis = (System.nanoTime() - start) / 1000000
       if millis > 30000 then
         fail(s"${part}: ${millis} ms")
