@@ -1387,26 +1387,29 @@ case class Join(
 
         // The rows that only the right side has take their keys from it
         val keysOfBoth = joinType == JoinType.RightOuterJoin || joinType == JoinType.FullOuterJoin
+        def isKey(f: NamedType) = joinColumns.exists(_.equalsIgnoreCase(f.name.name))
         mergedColumns ++=
           left
             .relationType
             .fields
-            .map { f =>
-              val isKey = keysOfBoth && joinColumns.exists(_.equalsIgnoreCase(f.name.name))
-              right
-                .relationType
-                .fields
-                .find(r => isKey && r.name.name.equalsIgnoreCase(f.name.name))
-                .map(r =>
-                  f.copy(dataType = SetOperation.commonNumber(List(f.dataType, r.dataType)))
-                )
-                .getOrElse(f)
+            .map {
+              case f if keysOfBoth && isKey(f) =>
+                val types = right
+                  .relationType
+                  .fields
+                  .collect {
+                    case r if r.name.name.equalsIgnoreCase(f.name.name) =>
+                      r.dataType
+                  }
+                f.copy(dataType = SetOperation.commonNumber(f.dataType :: types.toList))
+              case f =>
+                f
             }
         right
           .relationType
           .fields
           .foreach { f =>
-            if !joinColumns.exists(_.equalsIgnoreCase(f.name.name)) then
+            if !isKey(f) then
               mergedColumns += f
           }
         ConcatType(
