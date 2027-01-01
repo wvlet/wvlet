@@ -45,6 +45,8 @@ class LocalFileDialectTest extends UniTest:
 
   private val dir = Files.createTempDirectory("wvlet-local-file-dialect")
   Files.writeString(dir.resolve("one.json"), """[{"id": 1, "age": 24}]""")
+  // Keeps the log in the folder
+  Files.writeString(dir.resolve("empty.wv"), "")
   Files.writeString(dir.resolve("ages.json"), """[{"id": 1, "age": 10}, {"id": 2, "age": 24}]""")
 
   // Databases without tables that fail each statement, as nothing listens at port 1
@@ -203,13 +205,52 @@ class LocalFileDialectTest extends UniTest:
     }
 
     test(s"should round as the engine does beside a statement of ${name} only") {
-      val e = intercept[Exception] {
-        db.run(s"""${ageGroups}
-             |test _.rows should be {[1, 10], [2, 20]}
-             |
-             |select no_such_function_of_the_engine(1) as x""".stripMargin)
-      }
-      e.getMessage shouldNotContain "Rows differ"
+      val script = s"${ageGroups};\nselect no_such_function_of_the_engine(1) as x"
+      db.run(script, QuerySelection.Single, line = 1) shouldBe Seq("1\t10", "2\t20")
+    }
+
+    test(s"should round as the engine does in an OLTP table beside a statement of ${name} only") {
+      db.run("from [[11, 24]] as t(id, age) append to app.ages")
+      val query = "from app.ages where id > 10 select (age / 5).to_int * 5 as g"
+      try
+        val other = "select no_such_function_of_the_engine(1) as x"
+        db.run(s"${query};\n${other}", QuerySelection.Single, line = 1) shouldBe Seq("20")
+        // With the models that it reads, and without one that compiles only for the database
+        val models =
+          s"""model fives = { ${query} }
+             |model sums = { from fives select g + 1 as g }
+             |model others = { ${other} }
+             |from sums;
+             |${other}""".stripMargin
+        db.run(models, QuerySelection.Single, line = 4) shouldBe Seq("21")
+      finally
+        db.run("from app.ages where id > 10 delete")
+    }
+
+    test(s"should warn once about a val of an OLTP table in a loop under ${name}") {
+      // Written with the first warning
+      val log      = dir.resolve("target/wvlet-out.log")
+      def warnings =
+        if Files.exists(log) then
+          Files.readString(log).linesIterator.filter(_.contains("with the functions of")).toList
+        else
+          Nil
+      db.run("from [[31, 24]] as t(id, age) append to app.ages")
+      try
+        val script =
+          """for i in [1, 2] {
+            |  val n = (from app.ages where id = 31 select max(age) as m)
+            |  from 'one.json' select n as v
+            |  test _.rows should be {[24]}
+            |}""".stripMargin
+        for other <- Seq("", "\nmodel other = { select no_such_function_of_the_engine(1) as x }") do
+          val before = warnings.size
+          db.run(s"${script}${other}")
+          val added = warnings.drop(before)
+          added.size shouldBe 1
+          added.head shouldNotContain "compile"
+      finally
+        db.run("from app.ages where id = 31 delete")
     }
 
     test(s"should round as the engine does in a selected part of a query under ${name}") {

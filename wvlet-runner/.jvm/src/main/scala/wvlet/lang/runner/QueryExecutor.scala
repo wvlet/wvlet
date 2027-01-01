@@ -94,6 +94,7 @@ import java.nio.file.Path
 import java.sql.SQLException
 import java.util.IdentityHashMap
 import scala.util.Try
+import scala.util.control.NonFatal
 
 case class QueryExecutorConfig(
     rowLimit: Int = 40,
@@ -1580,6 +1581,9 @@ class QueryExecutor(
   private var recompiled: (CompilationUnit, Map[Recompile, Option[(ExecutionPlan, Context)]]) =
     (CompilationUnit.empty, Map.empty)
 
+  // The statements of that unit whose warning was shown, as a loop runs one many times
+  private val warnedDialects = scala.collection.mutable.Set.empty[(Span, DBType)]
+
   /**
     * Compile statements again with `compiler` when they run on an engine with another dialect. The
     * caller releases each copy that `onCopy` gets with [[Compiler.releaseCopies]], also one that
@@ -1595,12 +1599,9 @@ class QueryExecutor(
       newUnit.dbTypeOverride = Some(dbType)
       newUnit.sourceFile.hideParametersOf(unit.sourceFile)
       onCopy(newUnit)
-      val result = compiler.compileCopyOf(unit, newUnit)
-      if result.hasFailures then
-        // Another statement of the unit may not compile for the dialect
-        debug(s"Not compiled for ${dbType}: ${result.failureException.getMessage}")
-        None
-      else
+      try
+        val result = compiler.compileCopyOf(unit, newUnit)
+        result.reportAllErrors
         val newContext = result
           .context
           .global
@@ -1609,6 +1610,11 @@ class QueryExecutor(
           .withQueryProgressMonitor(context.queryProgressMonitor)
           .withRequiredPlacement(context.requiredPlacement)
         Some((newUnit, newContext))
+      catch
+        case NonFatal(e) if !isStopped(e) =>
+          // Another statement of the unit may not compile for the dialect
+          debug(s"Not compiled for ${dbType}: ${e.getMessage}")
+          None
     }
 
   private def engineConfig: ConnectorConfig = inProcessEngines.head
@@ -2366,45 +2372,71 @@ class QueryExecutor(
 
   /**
     * The statement compiled for `dbType`: stdlib functions are inlined for the dialect that runs
-    * them, so a statement leaving its connector is compiled again
+    * them, so a statement leaving its connector is compiled again. Another statement of the script
+    * may compile only for the active database, so it is left out then
     */
   private def forDialect(plan: LogicalPlan, dbType: DBType)(using
       context: Context
   ): (LogicalPlan, Context) =
     val unit = context.compilationUnit
-    if context.dbType == dbType || unit.isEmpty then
+    if context.dbType == dbType || unit.isEmpty || recompiler.isEmpty then
       (plan, context)
     else
-      compiledAs(plan, dbType, unit.sourceFile.getContentAsString).getOrElse {
-        debug(s"Running a statement compiled for ${context.dbType} on ${dbType}")
-        (plan, context)
-      }
-
-  /**
-    * The statement compiled for the wvlet engine, which runs it in place of the active database.
-    * Another statement of the script may compile only for that database, so it is left out then
-    */
-  private def forEngine[P <: LogicalPlan](plan: P)(using context: Context): (P, Context) =
-    val unit            = context.compilationUnit
-    val (compiled, ctx) =
-      if context.dbType == DBType.Wvlet || unit.isEmpty || recompiler.isEmpty then
-        (plan, context)
-      else
-        compiledAs(plan, DBType.Wvlet, unit.sourceFile.getContentAsString)
-          .orElse(compiledAs(plan, DBType.Wvlet, textWithout(unit, plan)))
-          .getOrElse {
+      val text                         = unit.sourceFile.getContentAsString
+      lazy val rest                    = textWithout(unit, plan)
+      def compiles(t: String): Boolean = recompiled
+        ._2
+        .get(Recompile(t, dbType, runningSelection))
+        .exists(_.isDefined)
+      compiledAs(plan, dbType, text)
+        .orElse {
+          if compiles(text) then
+            None
+          else
+            compiledAs(plan, dbType, rest)
+        }
+        .getOrElse {
+          // The query that reads a val is no statement of the script, so it isn't found there
+          val reason =
+            if compiles(text) || compiles(rest) then
+              ""
+            else
+              s": it doesn't compile for ${dbType}"
+          // The engine has the functions of DuckDB
+          val isSame = reason.isEmpty && context.dbType == DBType.DuckDB
+          if !isSame && warnedDialects.add((plan.span, dbType)) then
             workEnv.warn(
-              s"This statement runs on the wvlet engine with the functions of ${context
-                  .dbType}, which may round or format values in another way: it doesn't compile " +
-                "for the engine"
+              s"This statement runs on ${dbType} with the functions of ${context
+                  .dbType}, which may round or format values in another way${reason}"
             )
-            (plan, context)
-          }
+          (plan, context)
+        }
+    end if
+
+  end forDialect
+
+  /** The statement compiled for the wvlet engine, which runs it in place of the active database */
+  private def forEngine[P <: LogicalPlan](plan: P)(using context: Context): (P, Context) =
+    val (compiled, ctx) = forDialect(plan, DBType.Wvlet)
     (withKnownNames(compiled.asInstanceOf[P])(using ctx), ctx)
 
   /** The text of `unit` with blanks for the statements that `plan` doesn't need */
   private def textWithout(unit: CompilationUnit, plan: LogicalPlan): String =
-    val text = StringBuilder(unit.sourceFile.getContentAsString)
+    val text                              = StringBuilder(unit.sourceFile.getContentAsString)
+    val models                            = scala.collection.mutable.Set.empty[String]
+    def addModelsOf(p: LogicalPlan): Unit = p
+      .collectAllNodes
+      .foreach {
+        case m: ModelScan if models.add(m.name.name) =>
+          unit
+            .resolvedPlan
+            .traverse {
+              case d: ModelDef if d.name.name == m.name.name =>
+                addModelsOf(d.child)
+            }
+        case _ =>
+      }
+    addModelsOf(plan)
     QuerySelector
       .statements(unit.unresolvedPlan)
       .foreach { (statement, range) =>
@@ -2413,6 +2445,8 @@ class QueryExecutor(
             statement match
               case _: TypeDef | _: TopLevelFunctionDef | _: ValDef | _: Import =>
                 true
+              case m: ModelDef =>
+                models.contains(m.name.name)
               case other =>
                 var isNamed = false
                 other.traverse { case _: SelectAsAlias =>
@@ -2429,6 +2463,8 @@ class QueryExecutor(
       }
     text.toString
 
+  end textWithout
+
   private def isPreview(plan: LogicalPlan): Boolean =
     var found = false
     plan.traverse { case g: GroupBy =>
@@ -2442,6 +2478,7 @@ class QueryExecutor(
     val unit = context.compilationUnit
     if !(recompiled._1 eq unit) then
       recompiled = (unit, Map.empty)
+      warnedDialects.clear()
     val key    = Recompile(text, dbType, runningSelection)
     val result = recompiled
       ._2
