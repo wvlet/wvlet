@@ -112,8 +112,8 @@ class SortOpTest extends UniTest:
   }
 
   /** The whole of every run, merged */
-  private def merge(runs: Array[Array[Int]], cmp: SortOp.RowComparator): Array[Int] =
-    SortOp.mergeRange(runs, cmp, new Array[Int](runs.length), runs.map(_.length))
+  private def merge(runs: Array[Array[Int]], cmp: SortOp.RowComparator): Array[Int] = SortOp
+    .mergeRange(runs, cmp, new Array[Int](runs.length), runs.map(_.length))
 
   test("should merge sorted runs with ties going to the earlier run") {
     val v    = LongVec(PType.Int64, Array(1L, 2L, 2L, 1L, 2L, 3L), null)
