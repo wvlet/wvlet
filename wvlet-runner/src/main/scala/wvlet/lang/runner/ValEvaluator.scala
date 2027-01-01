@@ -63,6 +63,40 @@ object ValEvaluator extends LogSupport:
         (bound.expr, bound.evaluatedParts)
   )
 
+  /**
+    * A query of [[bind]], with the parts that it computes as written in `v`, the same val in a unit
+    * that was compiled again for another dialect
+    */
+  def queryFor(v: ValDef, query: LogicalPlan)(using ctx: Context): Option[Relation] =
+    query match
+      case p @ Project(_: EmptyRelation, columns, span) if span == v.span =>
+        var parts = List.empty[Expression]
+        GenSQL.bindVal(
+          v,
+          expr =>
+            parts = Changing.partsOf(expr)
+            (expr, Nil)
+        )(using ctx.newContext(ctx.owner))
+        val recompiled = columns.collect {
+          case c @ SingleColumn(PartColumn(i, n), e, _) if n == parts.size =>
+            c.copy(expr = Changing.replaceParts(e)(_ => parts(i)))
+        }
+        Option.when(recompiled.size == columns.size)(p.copy(selectItems = recompiled))
+      case _ =>
+        None
+
+  /** The name of a column with the index of its part, and the number of parts of the val */
+  private object PartColumn:
+    private val pattern                      = "__val_([0-9]+)_of_([0-9]+)".r
+    def apply(index: Int, size: Int): String = s"__val_${index}_of_${size}"
+
+    def unapply(name: NameExpr): Option[(Int, Int)] =
+      name.leafName match
+        case pattern(index, size) =>
+          Some((index.toInt, size.toInt))
+        case _ =>
+          None
+
   private def withValues(
       expr: Expression,
       values: List[Option[Expression]]
@@ -89,7 +123,7 @@ object ValEvaluator extends LogSupport:
   ): List[Option[Expression]] =
     val columns =
       try
-        valuesOf(v, parts, query)
+        valuesOf(v, parts.size, parts.zipWithIndex, query)
       catch
         case e: WvletLangException if e.statusCode == StatusCode.NOT_IMPLEMENTED =>
           // DuckDB's readers on Scala.js and Native decode only numbers, booleans, and strings
@@ -101,17 +135,17 @@ object ValEvaluator extends LogSupport:
               throw e
     // A SQL engine returns an array as text to show. As JSON, its elements can be told apart
     val arrays = columns
-      .zip(parts)
+      .zip(parts.zipWithIndex)
       .collect {
-        case ((_: String, a: DataType.ArrayType), part) if hasLiterals(a) =>
+        case ((_: String, a: DataType.ArrayType), (part, i)) if hasLiterals(a) =>
           val texts = Cast(part, asStrings(a), false, part.span)
-          part -> Cast(texts, DataType.JsonType, false, part.span)
+          Cast(texts, DataType.JsonType, false, part.span) -> i
       }
     val arrayValues =
       if arrays.isEmpty then
         Iterator.empty
       else
-        valuesOf(v, arrays.map(_._2), query)
+        valuesOf(v, parts.size, arrays, query)
           .iterator
           .map((json, _) => Option(json).map(parseArray).orNull)
     columns
@@ -142,30 +176,34 @@ object ValEvaluator extends LogSupport:
   ): List[(Any, DataType)] =
     val types = valuesOf(
       v,
-      parts.map { p =>
-        FunctionApply(
-          NameExpr.fromString("typeof", p.span),
-          List(FunctionArg(None, p, false, Nil, p.span)),
-          None,
-          None,
-          None,
-          p.span
-        )
-      },
+      parts.size,
+      parts
+        .zipWithIndex
+        .map { (p, i) =>
+          FunctionApply(
+            NameExpr.fromString("typeof", p.span),
+            List(FunctionArg(None, p, false, Nil, p.span)),
+            None,
+            None,
+            None,
+            p.span
+          ) -> i
+        },
       query
     ).map((name, _) => Try(DataType.parse(name.toString)).getOrElse(DataType.AnyType))
     def isText(t: DataType): Boolean = hasLiterals(t) && !t.isInstanceOf[DataType.ArrayType]
     val textParts                    = parts
+      .zipWithIndex
       .zip(types)
       .collect {
-        case (part, t) if isText(t) =>
-          Cast(part, DataType.StringType, false, part.span)
+        case ((part, i), t) if isText(t) =>
+          Cast(part, DataType.StringType, false, part.span) -> i
       }
     val texts =
       if textParts.isEmpty then
         Iterator.empty
       else
-        valuesOf(v, textParts, query).iterator.map(_._1)
+        valuesOf(v, parts.size, textParts, query).iterator.map(_._1)
     types.map {
       case t if isText(t) =>
         (texts.next(), t)
@@ -177,15 +215,19 @@ object ValEvaluator extends LogSupport:
 
   end valuesFromText
 
-  /** The values and types of the expressions, computed by one query */
-  private def valuesOf(v: ValDef, exprs: List[Expression], query: Relation => QueryResult)(using
-      ctx: Context
-  ): List[(Any, DataType)] =
-    val columns = exprs
-      .zipWithIndex
-      .map { (e, i) =>
-        SingleColumn(NameExpr.fromString(s"__val_${i}", v.span), e, v.span)
-      }
+  /**
+    * The values and types of expressions, computed by one query. Each one has the index of its part
+    * among the `size` parts of the val
+    */
+  private def valuesOf(
+      v: ValDef,
+      size: Int,
+      exprs: List[(Expression, Int)],
+      query: Relation => QueryResult
+  )(using ctx: Context): List[(Any, DataType)] =
+    val columns = exprs.map { (e, i) =>
+      SingleColumn(NameExpr.fromString(PartColumn(i, size), v.span), e, v.span)
+    }
     query(Project(EmptyRelation(v.span), columns, v.span)) match
       case t: TableRows if t.valueRows.size == 1 =>
         t.valueRows.head.toList.zip(t.schema.fields.map(_.dataType))

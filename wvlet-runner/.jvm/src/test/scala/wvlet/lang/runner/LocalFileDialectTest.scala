@@ -227,7 +227,7 @@ class LocalFileDialectTest extends UniTest:
         db.run("from app.ages where id > 10 delete")
     }
 
-    test(s"should warn once about a val of an OLTP table in a loop under ${name}") {
+    test(s"should round as the engine does in a val that reads a file or a table under ${name}") {
       // Written with the first warning
       val log      = dir.resolve("target/wvlet-out.log")
       def warnings =
@@ -235,22 +235,24 @@ class LocalFileDialectTest extends UniTest:
           Files.readString(log).linesIterator.filter(_.contains("with the functions of")).toList
         else
           Nil
-      db.run("from [[31, 24]] as t(id, age) append to app.ages")
+      val before = warnings
+      db.run("from [[31, 24], [32, 10]] as t(id, age) append to app.ages")
       try
-        val script =
-          """for i in [1, 2] {
-            |  val n = (from app.ages where id = 31 select max(age) as m)
-            |  from 'one.json' select n as v
-            |  test _.rows should be {[24]}
-            |}""".stripMargin
-        for other <- Seq("", "\nmodel other = { select no_such_function_of_the_engine(1) as x }") do
-          val before = warnings.size
-          db.run(s"${script}${other}")
-          val added = warnings.drop(before)
-          added.size shouldBe 1
-          added.head shouldNotContain "compile"
-      finally
-        db.run("from app.ages where id = 31 delete")
+        for
+          table <- Seq("app.ages", "'ages.json'")
+          // Also beside a statement that compiles only for the database
+          other <- Seq("", "\nmodel other = { select no_such_function_of_the_engine(1) as x }")
+        do
+          db.run(s"""model fives = { from app.ages where age = 24 select (age / 5).to_int as r }
+               |val m = (from fives)
+               |for i in [1, 2] {
+               |  val n = (from ${table} where age = 24 select (age / 5).to_int * i as r)
+               |  val both = [(from ${table} where age = 24 select (age / 5).to_int * m as r), n]
+               |  from 'one.json' select m as a, n - 4 * i as b, both[1] as c, both[2] - 4 * i as d
+               |  test _.rows should be {[4, 0, 16, 0]}
+               |}${other}""".stripMargin)
+      finally db.run("from app.ages where id > 30 delete")
+      warnings shouldBe before
     }
 
     test(s"should round as the engine does in a selected part of a query under ${name}") {

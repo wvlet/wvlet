@@ -2396,7 +2396,7 @@ class QueryExecutor(
             compiledAs(plan, dbType, rest)
         }
         .getOrElse {
-          // The query that reads a val is no statement of the script, so it isn't found there
+          // A val may have other parts to compute in the new dialect, so its query isn't found there
           val reason =
             if compiles(text) || compiles(rest) then
               ""
@@ -2497,19 +2497,35 @@ class QueryExecutor(
         }
       )
     result.flatMap { (executionPlan, newContext) =>
+      lazy val bound = withBoundNames(newContext)
       sameStatement(plan, executionPlan)
         .orElse(sameRelation(plan, newContext.compilationUnit))
+        .orElse(
+          // The query that computes a val isn't in the script
+          valDefsOf(newContext.compilationUnit)
+            .get(plan.span)
+            .flatMap(v => ValEvaluator.queryFor(v, plan)(using bound))
+        )
         .map { p =>
           val shown =
             if isPreview(plan) then
               GroupedRows.preview(p)
             else
               p
-          shown -> withBoundNames(newContext)
+          shown -> bound
         }
     }
 
   end compiledAs
+
+  private def valDefsOf(unit: CompilationUnit): Map[Span, ValDef] =
+    val defs = Map.newBuilder[Span, ValDef]
+    unit
+      .resolvedPlan
+      .traverse { case v: ValDef =>
+        defs += v.span -> v
+      }
+    defs.result()
 
   private def isConstant(e: Expression): Boolean =
     e match
@@ -2527,16 +2543,8 @@ class QueryExecutor(
     * variables bound in the running one. The next iteration of a loop has other values
     */
   private def withBoundNames(recompiled: Context)(using context: Context): Context =
-    val ctx                             = recompiled.newContext(recompiled.owner)
-    lazy val valDefs: Map[Span, ValDef] =
-      val defs = Map.newBuilder[Span, ValDef]
-      recompiled
-        .compilationUnit
-        .resolvedPlan
-        .traverse { case v: ValDef =>
-          defs += v.span -> v
-        }
-      defs.result()
+    val ctx          = recompiled.newContext(recompiled.owner)
+    lazy val valDefs = valDefsOf(recompiled.compilationUnit)
     context
       .scope
       .getAllEntries
