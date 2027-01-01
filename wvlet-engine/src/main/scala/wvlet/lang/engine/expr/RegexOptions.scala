@@ -70,6 +70,22 @@ case class RegexOptions(
     )
   }
 
+  /**
+    * [[pattern]] for one call, whose pattern is most often a constant: it keeps the last one, so
+    * that threads don't take turns at the lock for every row
+    */
+  def patternsOfCall: String => Pattern =
+    @volatile
+    var last: (String, Pattern) = null
+    p =>
+      val l = last
+      if l != null && l._1 == p then
+        l._2
+      else
+        val compiled = pattern(p)
+        last = (p, compiled)
+        compiled
+
 end RegexOptions
 
 object RegexOptions:

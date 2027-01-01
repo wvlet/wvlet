@@ -1131,7 +1131,8 @@ object ScalarFunctions:
         nullGroup: Boolean = false
     )(f: (Array[Any], java.util.regex.Pattern, RegexOptions) => Any): VExpr =
       val o                        = RegexOptions.of(name, options)
-      def call(a: Array[Any]): Any = f(a, o.pattern(a(1).asInstanceOf[String]), o)
+      val pattern                  = o.patternsOfCall
+      def call(a: Array[Any]): Any = f(a, pattern(a(1).asInstanceOf[String]), o)
       if options.isEmpty then
         fn(name, args, out)(call)
       else
