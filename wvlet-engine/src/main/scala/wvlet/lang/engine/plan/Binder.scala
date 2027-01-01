@@ -1932,8 +1932,32 @@ class Binder(
   end bindPlainCast
 
   private def bindArithmetic(a: ArithmeticBinaryExpr): VExpr =
-    val l = bind(a.left)
-    val r = bind(a.right)
+    val l                                   = bind(a.left)
+    val r                                   = bind(a.right)
+    def isFraction(e: Expression, t: PType) =
+      t match
+        case PType.Float64 =>
+          true
+        // The engine holds integers past BIGINT as decimals of these two types
+        case PType.Decimal(20, 0) =>
+          declaredDecimal(e)
+        case PType.Decimal(38, 0) =>
+          declaredDecimal(e) || isDecimalType(e.dataType)
+        case t =>
+          t.isDecimal
+    a.exprType match
+      case BinaryExprType.DivideInt
+          if isFraction(a.left, l.ptype) || isFraction(a.right, r.ptype) =>
+        // DuckDB divides fractions, where its // of integers truncates
+        return bindArith(a.exprType, castTo(l, PType.Float64), castTo(r, PType.Float64))
+      case BinaryExprType.DivideWhole if Seq(l.ptype, r.ptype).exists {
+            case d: PType.Decimal =>
+              d.scale > 0
+            case t =>
+              t == PType.Float64
+          } =>
+        throw ArithmeticBinaryExpr.divOfFraction
+      case _ =>
     narrowRange(a) match
       case Some(u) =>
         rangeChecked(bindArith(a.exprType, l, r), u)
@@ -1944,6 +1968,8 @@ class Binder(
         decimal38Checked(bindArith(a.exprType, l, r))
       case None =>
         bindArith(a.exprType, l, r)
+
+  end bindArithmetic
 
   /**
     * Whether `e` is a DECIMAL by its own type (a cast, or a literal with a fraction), not an
@@ -1961,6 +1987,17 @@ class Binder(
         declaredDecimal(a.left) || declaredDecimal(a.right)
       case u: ArithmeticUnaryExpr =>
         declaredDecimal(u.child)
+      case _ =>
+        false
+
+  /**
+    * Whether this type comes from a DECIMAL. Integers past BIGINT are also typed as decimals: a
+    * UBIGINT column of 20 digits, and a literal of 19 or more
+    */
+  private def isDecimalType(t: DataType): Boolean =
+    t match
+      case DataType.DecimalType(DataType.IntConstant(p), _) =>
+        p < 19 || p == 38
       case _ =>
         false
 
@@ -2322,7 +2359,7 @@ class Binder(
           ArithOp.Mul
         case BinaryExprType.Divide =>
           ArithOp.Div
-        case BinaryExprType.DivideInt =>
+        case BinaryExprType.DivideInt | BinaryExprType.DivideWhole =>
           ArithOp.IntDiv
         case BinaryExprType.Modulus =>
           ArithOp.Mod

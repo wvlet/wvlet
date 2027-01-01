@@ -3152,10 +3152,14 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           expr = ArithmeticBinaryExpr(BinaryExprType.Modulus, expr, unaryExpression(), spanFrom(t))
         case token
             if token == SqlToken.DIV_INT || (token.isIdentifier && t.str.toUpperCase == "DIV") =>
-          // Support DIV keyword (Hive/MySQL) and // operator (DuckDB) for integer division
+          // The DIV keyword of Hive and MySQL, and the // operator of DuckDB
           consumeToken()
           expr = ArithmeticBinaryExpr(
-            BinaryExprType.DivideInt,
+            if token == SqlToken.DIV_INT then
+              BinaryExprType.DivideInt
+            else
+              BinaryExprType.DivideWhole
+            ,
             expr,
             unaryExpression(),
             spanFrom(t)
@@ -3163,6 +3167,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         case _ =>
           continue = false
     expr
+
+  end multiplicativeRest
 
   private def unaryExpression(): Expression =
     scanner.lookAhead().token match

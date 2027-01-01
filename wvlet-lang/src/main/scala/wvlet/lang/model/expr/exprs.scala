@@ -15,6 +15,8 @@ package wvlet.lang.model.expr
 
 import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.parser.SqlToken
 import wvlet.lang.compiler.parser.WvletToken
 import wvlet.lang.compiler.Name
@@ -832,9 +834,21 @@ enum BinaryExprType(val expr: String):
   case Multiply  extends BinaryExprType("*")
   case Divide    extends BinaryExprType("/")
   case DivideInt extends BinaryExprType("//")
-  case Modulus   extends BinaryExprType("%")
+
+  /** `a DIV b` of Hive and MySQL: the whole part, where DuckDB's `//` of a fraction keeps it */
+  case DivideWhole extends BinaryExprType("//")
+  case Modulus     extends BinaryExprType("%")
 
 sealed trait ArithmeticExpression extends Expression
+
+object ArithmeticBinaryExpr:
+  /** The error of `DIV` with a fraction, which means the whole part only in Hive and MySQL */
+  def divOfFraction: WvletLangException = StatusCode
+    .INVALID_ARGUMENT
+    .newException(
+      "DIV needs whole numbers, but an operand can have a fraction. Write trunc(a / b) for the " +
+        "whole part of the quotient"
+    )
 
 case class ArithmeticBinaryExpr(
     exprType: BinaryExprType,
@@ -843,6 +857,23 @@ case class ArithmeticBinaryExpr(
     span: Span
 ) extends ArithmeticExpression
     with BinaryExpression:
+
+  /**
+    * The operands of a `DIV` for an engine without it, whose `//` truncates only integers: a
+    * DECIMAL without a fraction is cast to one. Fails for operands known to have fractions
+    */
+  def wholeOperands: (Expression, Expression) =
+    def whole(e: Expression): Expression =
+      e.dataType match
+        case DataType.FloatType | DataType.DoubleType =>
+          throw ArithmeticBinaryExpr.divOfFraction
+        case DataType.DecimalType(_, scale) if scale != DataType.IntConstant(0) =>
+          throw ArithmeticBinaryExpr.divOfFraction
+        case _: DataType.DecimalType if !e.isInstanceOf[DecimalLiteral] =>
+          Cast(e, DataType.GenericType(Name.typeName("hugeint")), span = e.span)
+        case _ =>
+          e
+    (whole(left), whole(right))
 
   override protected def structuralType: DataType =
     left.dataType match

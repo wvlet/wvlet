@@ -863,10 +863,10 @@ object CompiledExpr:
 
   end LongArith
 
-  private inline def floorQuotient(x: Double, y: Double, skipped: Boolean): Double =
+  private inline def checkedQuotient(x: Double, y: Double, skipped: Boolean): Double =
     if y == 0.0 && !skipped then
       throw Bail
-    math.floor(x / y)
+    x / y
 
   /** DOUBLE arithmetic, as [[Kernels.arith]] computes it */
   private final class DoubleArith(op: Int, a: Operand, b: Operand, dst: Int, act: Int) extends Step:
@@ -887,7 +887,7 @@ object CompiledExpr:
         case _ =>
           val nl = nullsOf(f, dst)
           val ac = activeOf(f, act)
-          loopDouble(f, n, o, a, b, (x, y, i) => floorQuotient(x, y, skip(nl, ac, i)))
+          loopDouble(f, n, o, a, b, (x, y, i) => checkedQuotient(x, y, skip(nl, ac, i)))
 
   /** INTEGER or BIGINT comparison */
   private final class CompareLong(op: CmpOp, a: Operand, b: Operand, dst: Int) extends Step:

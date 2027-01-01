@@ -816,13 +816,11 @@ object GpuExprs:
               case ArithOp.Mul =>
                 binary(l, r, BinaryOp.MUL, out, rows)
               // A double divided by zero is an infinity or NaN, as on the CPU
-              case ArithOp.Div if floating =>
+              case ArithOp.Div | ArithOp.IntDiv if floating =>
                 binary(l, r, BinaryOp.TRUE_DIV, out, rows)
               case op =>
                 val bop =
                   op match
-                    case ArithOp.IntDiv if floating =>
-                      BinaryOp.FLOOR_DIV
                     case ArithOp.Mod =>
                       BinaryOp.MOD
                     case _ =>

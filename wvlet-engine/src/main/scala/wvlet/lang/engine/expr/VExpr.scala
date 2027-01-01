@@ -1822,7 +1822,7 @@ object Kernels:
             while i < n do
               if b(i) == 0.0 && (nulls == null || !nulls(i)) then
                 divisionByZero()
-              o(i) = math.floor(a(i) / b(i))
+              o(i) = a(i) / b(i)
               i += 1
         end match
         DoubleVec(o, resultNulls)

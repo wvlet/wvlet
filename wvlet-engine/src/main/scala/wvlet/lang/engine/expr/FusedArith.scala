@@ -360,10 +360,10 @@ object FusedArith:
       if int32 then
         checkInts(f.longs(dst), n)
 
-  private inline def floorQuotient(f: Frame, mask: Int, x: Double, y: Double, k: Int): Double =
+  private inline def checkedQuotient(f: Frame, mask: Int, x: Double, y: Double, k: Int): Double =
     if y == 0.0 && !isNull(f, mask, k) then
       throw Bail
-    math.floor(x / y)
+    x / y
 
   /** DOUBLE arithmetic, as [[Kernels.arith]] computes it */
   private final class DoubleArith(op: Int, a: Operand, b: Operand, dst: Int, mask: Int)
@@ -381,7 +381,7 @@ object FusedArith:
         case Mod =>
           loopDouble(f, s, n, dst, a, b, (x, y, _) => x % y)
         case _ =>
-          loopDouble(f, s, n, dst, a, b, (x, y, k) => floorQuotient(f, mask, x, y, k))
+          loopDouble(f, s, n, dst, a, b, (x, y, k) => checkedQuotient(f, mask, x, y, k))
 
   /** The compiled tree: its leaves, its steps, and the register holding the result */
   private[expr] final class Program(
