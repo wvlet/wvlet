@@ -34,6 +34,9 @@ enum WvletToken(val tokenType: TokenType, val str: String):
 
   def isNonReservedKeyword: Boolean = isKeyword && WvletToken.nonReservedKeywords.contains(this)
 
+  /** Whether this is a name without backquotes: an identifier, or a keyword that isn't reserved */
+  def isName: Boolean = isIdentifier || isNonReservedKeyword
+
   def canStartSelectItem: Boolean =
     tokenType != Keyword || WvletToken.literalStartKeywords.contains(this) ||
       WvletToken.nonReservedKeywords.contains(this) ||
