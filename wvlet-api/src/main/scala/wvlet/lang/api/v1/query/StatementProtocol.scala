@@ -54,8 +54,8 @@ case class StatementError(code: String, message: String)
   * Paths, headers, and statuses of the native query protocol: a query is submitted with `POST
   * /v1/statement`, which answers with its first result batch when one is ready within the wait. The
   * remaining batches are fetched by index, in parallel if the client likes, at [[batchPath]]. Each
-  * batch body is a self-contained Arrow IPC stream (the schema, one record batch, the end-of-stream
-  * marker).
+  * batch body is a self-contained Arrow IPC stream (the schema, one or more record batches, the
+  * end-of-stream marker).
   *
   * Every request is a POST, so the server's bearer-token check covers all of them. Paths after the
   * submit carry the query's slug, a random secret returned only to the submitter.
