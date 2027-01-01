@@ -394,9 +394,11 @@ object LogWorkspaces:
         case '?' =>
           re ++= "[^/]"
           i += 1
-        case c =>
-          re ++= java.util.regex.Pattern.quote(c.toString)
-          i += 1
+        case _ =>
+          // By code point: a quoted half of a surrogate pair matches nothing
+          val c = p.substring(i, i + Character.charCount(p.codePointAt(i)))
+          re ++= java.util.regex.Pattern.quote(c)
+          i += c.length
     val compiled = re.result().r
     path => compiled.matches(path)
 
