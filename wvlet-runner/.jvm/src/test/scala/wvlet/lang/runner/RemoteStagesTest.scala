@@ -806,6 +806,153 @@ class RemoteStagesTest extends UniTest:
       )
     )
 
+  // What alice may do with `usage` on the connection, which raw SQL needs
+  private def rawSQLPolicy: InMemoryAccessControl =
+    val base = alicesPolicy(Privilege.read -> "visible").currentPolicy
+    InMemoryAccessControl(
+      base.copy(grants =
+        base.grants :+
+          Grant(Privilege.usage, SecurableObject.connection("memory"), Grantee.User("alice"))
+      )
+    )
+
+  test("should run a stage elsewhere whose file has statements that need other grants") {
+    val database = newDatabase()
+    check(
+      RemoteStagesProject(
+        Map("f.wv" -> "flow Setup = { stage a = from [[1]] as t(id) | save to visible }"),
+        database
+      ).runHere("Setup")
+    )
+    val p = RemoteStagesProject(
+      Map(
+        "f.wv" -> """flow F = {
+            |  stage a = from sql"select 1 as id"
+            |  stage b = from a
+            |}
+            |flow G = {
+            |  stage a = from [[1]] as t(id)
+            |}
+            |from visible select id""".stripMargin,
+        "g.wv" -> """select sql"1" as one"""
+      ),
+      database,
+      principal = alice,
+      accessControl = rawSQLPolicy
+    )
+    val launcher = Launcher()
+    val r        = p.run("F", launcher)
+    check(r)
+    launcher.stages shouldBe Set("b")
+    p.rows(r, "b") shouldBe Seq(Seq(1))
+    check(p.run("G", OnlyThere()))
+  }
+
+  test("should need no grant for the SQL in functions of the standard library") {
+    val p = RemoteStagesProject(
+      Map("f.wv" -> """flow F = {
+          |  stage a = from [["x", 1], ["y", 2]] as t(name, v)
+          |  stage b = from a | add name.upper as u | where v.to_double > 1
+          |  stage c = from a | agg v.sum as s, count(*) as n
+          |}""".stripMargin),
+      newDatabase(),
+      principal = alice,
+      accessControl = alicesPolicy()
+    )
+    val r = p.run("F", OnlyThere())
+    check(r)
+    p.rows(r, "b") shouldBe Seq(Seq("y", 2, "Y"))
+    p.rows(r, "c") shouldBe Seq(Seq(3, 2))
+  }
+
+  test("should keep a stage here that has raw SQL in an expression") {
+    val p = RemoteStagesProject(
+      Map("f.wv" -> """def one: int = sql"1"
+          |def plus(x: int): int = sql"${x} + 1"
+          |flow F(n: int = sql"1") = {
+          |  stage a = from [[1]] as t(id)
+          |  stage b = from a | add sql"id + 1" as next
+          |  stage c = from a | add one as next
+          |  stage d = from a | add plus(id) as next
+          |  stage e = from a | add n as next
+          |}""".stripMargin),
+      newDatabase(),
+      principal = alice,
+      accessControl = rawSQLPolicy
+    )
+    val launcher = Launcher()
+    check(p.run("F", launcher))
+    launcher.stages shouldBe Set("a")
+  }
+
+  test("should refuse a task whose text was changed to hold raw SQL") {
+    val text =
+      """def one: int = 1
+        |def other(x: int = 1): int = x
+        |flow F(n: int = 1) = {
+        |  stage a = from [[1]] as t(id)
+        |  stage b = from a | add 1 as x
+        |}
+        |flow R = {
+        |  stage a = from [[1]] as t(id) | route {
+        |    case id = 1 -> b
+        |    else -> c
+        |  }
+        |  stage b = from a
+        |  stage c = from a
+        |}""".stripMargin
+    val p = RemoteStagesProject(
+      Map("f.wv" -> text),
+      newDatabase(),
+      principal = alice,
+      accessControl = rawSQLPolicy
+    )
+    val launcher = Launcher()
+    check(p.run("F", launcher))
+    check(p.run("R", launcher))
+    val answers                             = List.newBuilder[String]
+    def taskOf(flow: String): FlowStageTask =
+      launcher.tasks.asScala.find(t => t.flowName == flow && t.stage == "b").get
+    def refused(task: FlowStageTask, changes: (String, String)*): Unit =
+      val changed =
+        changes.foldLeft(text) { case (s, (from, to)) =>
+          s shouldContain from
+          s.replace(from, to)
+        }
+      val answer =
+        try
+          FlowStageTask
+            .run(
+              task.copy(sources = Map("f.wv" -> changed), request = None),
+              Files.createTempDirectory("wvlet-querier").toString
+            )
+            .toString
+        catch
+          case e: WvletLangException =>
+            s"${e.statusCode}: ${e.getMessage}"
+      answers += s"${changes.mkString(", ")}: ${answer.linesIterator.next}"
+    val f          = taskOf("F")
+    val use        = "add 1 as x"
+    refused(f, use        -> """add sql"1" as x""")
+    refused(f, "from a |" -> """from sql"select 1 as id" |""")
+    refused(f, "from a |" -> "from json\"\"\"[{\"id\": 1}]\"\"\" |")
+    // In a definition
+    refused(f, "def one: int = 1" -> """def one: int = sql"1"""", use -> "add one as x")
+    // In the default value of a definition, and of the flow. Or in an argument of the run
+    refused(f, "other(x: int = 1)" -> """other(x: int = sql"1")""", use -> "add other() as x")
+    refused(
+      f.copy(args = Map.empty),
+      "F(n: int = 1)" -> """F(n: int = sql"1")""",
+      use             -> "add n as x"
+    )
+    refused(f.copy(args = Map("n" -> """sql"1"""")), use -> "add n as x")
+    // In the condition of another stage that routes rows to it
+    refused(taskOf("R"), "case id = 1" -> """case id = sql"1"""")
+    val refusal =
+      "PERMISSION_DENIED: [PERMISSION_DENIED] user alice has no usage privilege on connection"
+    answers.result().filterNot(_.contains(refusal)) shouldBe Nil
+  }
+
   test("should save a stage to a file whose path has several dots while access is controlled") {
     val file = Files.createTempDirectory("remote-stages").resolve("v1.2.3.4/x.parquet")
     val p    = RemoteStagesProject(

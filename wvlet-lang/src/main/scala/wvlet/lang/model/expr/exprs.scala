@@ -1556,7 +1556,9 @@ case class InterpolatedString(
     parts: List[Expression],
     givenDataType: DataType,
     isTripleQuote: Boolean,
-    span: Span
+    span: Span,
+    // Whether the standard library has the text, also once its function is inlined into a query
+    isFromStdLib: Boolean = false
 ) extends Expression:
   override protected def structuralType: DataType = givenDataType
   override def children: Seq[Expression]          = parts

@@ -194,6 +194,14 @@ object FlowLowering:
   ):
     def stageNames: Set[String] = stages.map(_.name).toSet
 
+    /** The conditions of other stages that the query of `stage` applies to their rows */
+    def routesTo(stage: String): List[Expression] =
+      routeFilters
+        .collect { case ((`stage`, _), condition) =>
+          condition
+        }
+        .toList
+
   def lower(flow: FlowDef): LoweredFlow =
     val flatStages   = flow.allStages
     val routeFilters = Map.newBuilder[(String, String), Expression]

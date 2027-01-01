@@ -109,6 +109,18 @@ private[compiler] object RawSQLUse:
 
   end of
 
+  def ofExpression(e: Expression): RawSQLUse = read(e)
+
+  /** Whether a user wrote `sql"..."` somewhere in `n` */
+  def hasSQL(n: SyntaxTreeNode): Boolean =
+    n match
+      case s: InterpolatedString if s.prefix.fullName == "sql" && !s.isFromStdLib =>
+        true
+      case _ =>
+        var found = false
+        foreachChild(n)(c => found ||= hasSQL(c))
+        found
+
   /** What the statements of a unit say, and the file as a whole, which `from 'query.wv'` reads */
   def ofUnit(fileName: String, plan: LogicalPlan): List[RawSQLUse] =
     val uses = statementsOf(plan).flatMap(of)
@@ -131,7 +143,7 @@ private[compiler] object RawSQLUse:
     val uses                          = Set.newBuilder[String]
     def loop(n: SyntaxTreeNode): Unit =
       n match
-        case s: InterpolatedString if isRawSQL(s) =>
+        case s: InterpolatedString if isRawSQL(s) && !s.isFromStdLib =>
           hasRawSQL = true
         case _: RawSQL | _: RawJSON =>
           hasRawSQL = true

@@ -5194,7 +5194,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           DataType.UnknownType
         ,
         isTripleQuote = isTripleQuote,
-        spanFrom(prefix)
+        spanFrom(prefix),
+        isFromStdLib = unit.isPreset
       )
     }
 

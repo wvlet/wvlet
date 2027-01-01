@@ -812,7 +812,8 @@ class FlowExecutor(
               ls.stage,
               stageNames,
               engineFor(ls).targetExists(_),
-              hasSaved = committedBefore
+              hasSaved = committedBefore,
+              routes = lowered.routesTo(ls.name)
             )
             val needsAtStart = checkAccess()
             ls.activateTargets
