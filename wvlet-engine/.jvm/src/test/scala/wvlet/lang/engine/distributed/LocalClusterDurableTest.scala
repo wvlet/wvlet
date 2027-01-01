@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.v1.query.ResourceUsage
 import wvlet.lang.api.v1.frontend.ClusterWorkerStatus
 import wvlet.lang.compiler.*
@@ -431,6 +432,151 @@ class LocalClusterDurableTest extends UniTest:
     finally
       w.close()
       second.close()
+  }
+
+  test("should keep nothing of a query whose resume failed") {
+    val store     = MemoryObjectStore()
+    val e         = engine()
+    val o         = options(store).withWorkers(1)
+    var worker    = Option.empty[ClusterWorker]
+    val transport = pagesOf(() => worker.get, o)
+    val first     = ClusterCoordinator(e, o, transport)
+    val w         = ClusterWorker(WorkerInfo("w0", "local/w0"), e, first, transport, o)
+    worker = Some(w)
+    w.onTaskStart = _ => first.crash()
+    w.start()
+    val second = ClusterCoordinator(e, o, transport)
+    try
+      intercept[Exception](rows(e.withAccelerator(ClusterAccelerator(clusterOf(first, e))), "q3"))
+      w.close()
+      val query = objects(store).head.key.split('/')(1)
+      // The second read of a marker comes when the run already counts
+      val reads = ConcurrentHashMap[String, Integer]()
+      store.beforeRequest =
+        (op, uri) =>
+          if op == "get" && uri.key.endsWith("/_commit") && reads.merge(uri.key, 1, _ + _) == 2 then
+            throw StorageException("ConnectionReset", "connection reset")
+      intercept[Exception](second.resume(query)).getMessage shouldContain "connection reset"
+      second.wantedSlots shouldBe 0
+    finally
+      w.close()
+      second.close()
+  }
+
+  test("should run a task again when the store can't tell whether it committed") {
+    val e           = engine()
+    val expected    = rows(e, "q3")
+    val store       = MemoryObjectStore()
+    val o           = options(store).withWorkers(1)
+    var worker      = Option.empty[ClusterWorker]
+    val transport   = pagesOf(() => worker.get, o)
+    val coordinator = ClusterCoordinator(e, o, transport)
+    val api         = SwitchedCoordinator(coordinator)
+    api.isRemote = true
+    val failed = AtomicBoolean(false)
+    store.beforeRequest =
+      (op, uri) =>
+        if op == "get" && uri.key.endsWith("/_commit") && failed.compareAndSet(false, true) then
+          throw StorageException("ConnectionReset", "connection reset")
+    val w = ClusterWorker(WorkerInfo("w0", "local/w0"), e, api, transport, o)
+    worker = Some(w)
+    w.start()
+    try
+      val accelerated = e.withAccelerator(ClusterAccelerator(clusterOf(coordinator, e)))
+      val answer      = CompletableFuture.supplyAsync(() => rows(accelerated, "q3"))
+      answer.get(30, TimeUnit.SECONDS) shouldBe expected
+      failed.get() shouldBe true
+      coordinator.stats.taskRetries.get() shouldBe 1L
+      coordinator.stats.queryRetries.get() shouldBe 0L
+    finally
+      w.close()
+      coordinator.close()
+  }
+
+  test("should ignore the failure of an attempt that was already lost") {
+    val e        = engine()
+    val expected = rows(e, "q3")
+    val o      = options(MemoryObjectStore()).withWorkers(1).withDurability(ExchangeDurability.None)
+    var worker = Option.empty[ClusterWorker]
+    val transport   = pagesOf(() => worker.get, o)
+    val coordinator = ClusterCoordinator(e, o, transport)
+    val info        = WorkerInfo("w0", "local/w0")
+    val reported    = CountDownLatch(1)
+    coordinator.register(WorkerRegistration(info, slots = 1, threads = 1))
+    // The same worker after a restart
+    val w = ClusterWorker(info, e, coordinator, transport, o)
+    w.onTaskStart = _ => reported.await(10, TimeUnit.SECONDS)
+    worker = Some(w)
+    try
+      val accelerated = e.withAccelerator(ClusterAccelerator(clusterOf(coordinator, e)))
+      val answer      = CompletableFuture.supplyAsync(() => rows(accelerated, "q3"))
+      val lost = coordinator.lease("w0", leafOnly = true, 10_000, LeaseCall(1, 1)).get.attempt
+      w.start()
+      val deadline = System.currentTimeMillis() + 10_000
+      while coordinator.stats.taskRetries.get() == 0 && System.currentTimeMillis() < deadline do
+        Thread.sleep(5)
+      coordinator.stats.taskRetries.get() shouldBe 1L
+      coordinator.fail("w0", lost, IllegalStateException("late"), TaskFailure.Query)
+      reported.countDown()
+      answer.get(30, TimeUnit.SECONDS) shouldBe expected
+      coordinator.stats.queryRetries.get() shouldBe 0L
+    finally
+      w.close()
+      coordinator.close()
+  }
+
+  test("should finish a task that ran a leaf of a query cancelled meanwhile") {
+    val e        = engine()
+    val expected = rows(e, "q6")
+    val o        = options(MemoryObjectStore())
+      .withWorkers(1)
+      .withSlots(2)
+      .withDurability(ExchangeDurability.None)
+    var worker      = Option.empty[ClusterWorker]
+    val transport   = pagesOf(() => worker.get, o)
+    val coordinator = ClusterCoordinator(e, o, transport)
+    val api         = SwitchedCoordinator(coordinator)
+    val w           = ClusterWorker(WorkerInfo("w0", "local/w0"), e, api, transport, o)
+    worker = Some(w)
+    val plan  = AtomicReference[ClusterPlan]()
+    val query = AtomicReference[String]()
+    // A task that waits for its producers, as a scan is held back on the other slot
+    val held     = AtomicBoolean(false)
+    val released = CountDownLatch(1)
+    val waiting  = CompletableFuture[AttemptId]()
+    api.hidesProducers = true
+    w.onTaskStart =
+      a =>
+        query.compareAndSet(null, a.query)
+        if a.query != query.get then
+          throw IllegalStateException("unreported")
+        else if plan.get.stages.stages(a.stage).inputs.nonEmpty then
+          waiting.complete(a)
+        else if held.compareAndSet(false, true) then
+          released.await(20, TimeUnit.SECONDS)
+    w.start()
+    try
+      val cluster     = clusterOf(coordinator, e, plan.set(_))
+      val accelerated = e.withAccelerator(ClusterAccelerator(cluster))
+      val answer      = CompletableFuture.supplyAsync(() => rows(accelerated, "q6"))
+      val consumer    = waiting.get(10, TimeUnit.SECONDS)
+      val cancel      = ClusterCancel()
+      val other       = CompletableFuture.supplyAsync(() => coordinator.run(plan.get, cancel))
+      val deadline    = System.currentTimeMillis() + 10_000
+      while api.unreported.isEmpty && System.currentTimeMillis() < deadline do
+        Thread.sleep(5)
+      api.unreported.isEmpty shouldBe false
+      api.completed.contains(consumer) shouldBe false
+      cancel.cancel()
+      intercept[Exception](other.get(10, TimeUnit.SECONDS))
+      api.hidesProducers = false
+      released.countDown()
+      answer.get(10, TimeUnit.SECONDS) shouldBe expected
+    finally
+      released.countDown()
+      w.close()
+      coordinator.close()
+    end try
   }
 
   test("should repeat a lease call that got no answer") {
@@ -886,6 +1032,10 @@ private class SwitchedCoordinator(
   /** The attempts whose completion arrived */
   val completed = ConcurrentHashMap.newKeySet[AttemptId]()
 
+  /** Whether errors arrive as over HTTP, with their status code only */
+  @volatile
+  var isRemote = false
+
   /** Whether reports of finished tasks get lost */
   @volatile
   var losesReports = false
@@ -906,7 +1056,17 @@ private class SwitchedCoordinator(
       throw CoordinatorUnreachable(java.io.IOException("connection reset"))
     l
 
-  def locate(task: ProducerTask, avoid: Int, waitMillis: Long) = to.locate(task, avoid, waitMillis)
+  /** Whether readers are told that their producers have no attempt yet */
+  @volatile
+  var hidesProducers = false
+
+  def locate(task: ProducerTask, avoid: Int, waitMillis: Long) =
+    if hidesProducers then
+      Thread.sleep(5)
+      ProducerLocation.Wait
+    else
+      to.locate(task, avoid, waitMillis)
+
   def complete(
       worker: String,
       attempt: AttemptId,
@@ -917,11 +1077,21 @@ private class SwitchedCoordinator(
   ): Unit =
     if losesReports then
       throw CoordinatorUnreachable(java.io.IOException("connection reset"))
-    to.complete(worker, attempt, stats, keys, files, used)
+    try
+      to.complete(worker, attempt, stats, keys, files, used)
+    catch
+      case e: Exception if isRemote =>
+        throw StatusCode.QUERY_EXECUTION_FAILURE.newException(e.getMessage)
     completed.add(attempt)
 
-  def fail(worker: String, attempt: AttemptId, error: Throwable, cause: TaskFailure): Unit = to
-    .fail(worker, attempt, error, cause)
+  /** The attempts whose failure can't be reported */
+  val unreported = ConcurrentHashMap.newKeySet[AttemptId]
+
+  def fail(worker: String, attempt: AttemptId, error: Throwable, cause: TaskFailure): Unit =
+    if error.getMessage == "unreported" then
+      unreported.add(attempt)
+      throw CoordinatorUnreachable(java.io.IOException("connection reset"))
+    to.fail(worker, attempt, error, cause)
 
   def bloom(query: String, id: Long): Array[Byte] = to.bloom(query, id)
 
