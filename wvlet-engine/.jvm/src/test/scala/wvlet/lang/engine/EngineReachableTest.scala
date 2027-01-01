@@ -34,7 +34,7 @@ class EngineReachableTest extends UniTest:
       .sortBy((a, b) => a.isEmpty || b.isEmpty)
       .map((a, b) => s"[${a.map(key).getOrElse("null")}, ${b.map(key).getOrElse("null")}]")
     s"""from [${rows.mkString(", ")}] as e(src, dst)
-       || ${rest}""".stripMargin
+       |apply ${rest}""".stripMargin
 
   private def check(query: String): Unit =
     val r = conformance.compareQuery(query)
