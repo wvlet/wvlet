@@ -2693,7 +2693,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     t.token match
       case WvletToken.DEF =>
         funDef()
-      case id if id.isIdentifier =>
+      case id if id.isName =>
         val name = identifier()
         consume(WvletToken.COLON)
         val valType = identifier()
@@ -3886,8 +3886,25 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       )
     items
 
-  private def columnList(): List[Identifier] =
-    commaSeparated(_.tokenType != TokenType.Keyword)(() => identifierSingle())
+  /**
+    * Names separated by commas. After the first one, a keyword that isn't reserved may start what
+    * follows the list, so it is a name only before another comma
+    */
+  private def nameList[A](item: () => A): List[A] =
+    var isFirst = true
+    commaSeparated(_ => isFirst && scanner.lookAhead().token.isName || isNameInList) { () =>
+      isFirst = false
+      item()
+    }
+
+  private def isNameInList: Boolean =
+    val t = scanner.lookAhead().token
+    t.tokenType != TokenType.Keyword ||
+    // `exclude a, count, b` counts the rows and joins b
+    t != WvletToken.COUNT &&
+    t.isNonReservedKeyword && scanner.peekAhead(2).lift(1).exists(_.token == WvletToken.COMMA)
+
+  private def columnList(): List[Identifier] = nameList(() => identifierSingle())
 
   /** The rest of a column name that starts with `name`: `id`, or `t.id` */
   private def qualifiedColumn(name: QualifiedName): QualifiedName =
@@ -3911,11 +3928,11 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     val t     = consume(WvletToken.RENAME)
     val first = scanner.lookAhead()
     first.token match
-      case WvletToken.IDENTIFIER | WvletToken.BACKQUOTED_IDENTIFIER =>
+      case id if id.isName =>
         val name              = identifierSingle()
         val next              = scanner.lookAhead()
         val isRenameStatement =
-          (name.leafName == "table" || name.leafName == "schema") && next.token.isIdentifier
+          (name.leafName == "table" || name.leafName == "schema") && next.token.isName
         if isRenameStatement then
           val target = qualifiedId()
           consume(WvletToken.TO)
@@ -3997,9 +4014,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
       val items =
         itemsOf(t) {
-          commaSeparated(_.tokenType != TokenType.Keyword)(() =>
-            qualifiedColumn(identifierSingle())
-          )
+          nameList(() => qualifiedColumn(identifierSingle()))
         }
       ShiftColumns(input, isLeftShift, items, spanFrom(t))
     }
@@ -4066,10 +4081,10 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         values.result()
       end pivotValues
 
-      def pivotKeys: List[PivotKey] =
+      def pivotKeys(isFirst: Boolean): List[PivotKey] =
         val t = scanner.lookAhead()
         t.token match
-          case id if id.isIdentifier =>
+          case id if id.isIdentifier || id.isNonReservedKeyword && (isFirst || isNameInList) =>
             val pivotKey = identifierSingle()
             scanner.lookAhead().token match
               case WvletToken.IN =>
@@ -4077,19 +4092,19 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
                 consume(WvletToken.L_PAREN)
                 val values = pivotValues
                 consume(WvletToken.R_PAREN)
-                PivotKey(pivotKey, values, spanFrom(t)) :: pivotKeys
+                PivotKey(pivotKey, values, spanFrom(t)) :: pivotKeys(isFirst = false)
               case _ =>
-                PivotKey(pivotKey, Nil, spanFrom(t)) :: pivotKeys
+                PivotKey(pivotKey, Nil, spanFrom(t)) :: pivotKeys(isFirst = false)
           case WvletToken.COMMA =>
             consume(WvletToken.COMMA)
-            pivotKeys
+            pivotKeys(isFirst)
           case _ =>
             Nil
       end pivotKeys
 
       val t = consume(WvletToken.PIVOT)
       consume(WvletToken.ON)
-      val keys = itemsOf(t)(pivotKeys)
+      val keys = itemsOf(t)(pivotKeys(isFirst = true))
 
       val groupByItems =
         scanner.lookAhead().token match
@@ -4497,7 +4512,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   def relationPrimary(): Relation = node {
     val t = scanner.lookAhead()
     t.token match
-      case id if id.isIdentifier =>
+      case id if id.isName =>
         val tableOrFunctionName = qualifiedId()
         scanner.lookAhead().token match
           case WvletToken.L_PAREN =>
@@ -5043,7 +5058,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             fields += StructField(name, value, spanFrom(t))
             endOfItem(WvletToken.R_BRACE)
             nextField
-          case s if s.isStringStart =>
+          case s if s.isStringStart || s.isNonReservedKeyword =>
             val name = identifier()
             consume(WvletToken.COLON)
             val value = expression()
@@ -5279,7 +5294,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       case WvletToken.OVER =>
         window() match
           case Some(w) =>
-            WindowApply(expr, w, None, spanFrom(t))
+            primaryExpressionRest(WindowApply(expr, w, None, spanFrom(t)))
           case None =>
             expr
       case WvletToken.DOUBLE_COLON =>
@@ -5511,7 +5526,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         functionArg(isNamed, isDistinct = true)
       case id
           if isNamed &&
-            (id.isIdentifier || id == WvletToken.FROM || id == WvletToken.TO) &&
+            (id.isName || id == WvletToken.FROM || id == WvletToken.TO) &&
             scanner.peekAhead(2).lift(1).exists(_.token == WvletToken.COLON) =>
         // `x: v` names an argument of a table function call; `from` and `to` may be names here
         val name = consumeToken()
@@ -5538,7 +5553,15 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           else
             expression()
         FunctionArg(Some(Name.termName(name.str)), value, isDistinct, Nil, spanFrom(t))
-      case id if id.isIdentifier =>
+      case id
+          if id.isIdentifier ||
+            id.isNonReservedKeyword &&
+            scanner
+              .peekAhead(2)
+              .lift(1)
+              .exists(n =>
+                n.token == WvletToken.R_DOUBLE_ARROW || n.token == WvletToken.COLON_EQ
+              ) =>
         // `x is null` is also parsed as Eq, but doesn't name an argument
         val hasName = scanner.peekAhead(2).lift(1).exists(_.token == WvletToken.EQ)
         expression() match

@@ -2884,7 +2884,7 @@ class WvletGenerator(
   private def unnest(u: Unnest)(using sc: SyntaxContext): Doc =
     text("unnest") + paren(cl(u.columns.map(notAssignment)))
 
-  /** The name of a table, which can't start with a word such as `count` though columns can */
+  /** The name of a table, where a keyword such as `count` is in quotes, unlike in a column */
   private def sourceName(e: NameExpr)(using sc: SyntaxContext): Doc =
     e match
       case DotRef(qual: NameExpr, name, _, _) =>
