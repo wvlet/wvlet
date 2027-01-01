@@ -5,12 +5,8 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.catalog.Profile
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Name
-import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.lang.lstore.ObjectLogStorage
@@ -23,6 +19,7 @@ import wvlet.lang.model.expr.SingleQuoteString
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.StageDef
 import wvlet.lang.connector.duckdb.DuckDBConnector
+import wvlet.lang.runner.FlowText.compileFlow
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.uni.test.UniTest
 
@@ -34,7 +31,7 @@ import scala.concurrent.duration.*
 /**
   * Tests for the stage execution model of FlowExecutor using DuckDB
   */
-class FlowExecutorTest extends UniTest:
+class FlowExecutorTest extends UniTest with FlowRouteSuite:
   private val workEnv             = WorkEnv(".")
   private val profile             = Profile.defaultDuckDBProfile
   private val dbConnectorProvider = ConnectorProvider(workEnv)
@@ -42,23 +39,9 @@ class FlowExecutorTest extends UniTest:
 
   override def afterAll: Unit = dbConnectorProvider.close()
 
-  private def compileFlowUnit(wv: String): (CompilationUnit, FlowDef, Context) =
-    val compiler              = Compiler(CompilerOptions(workEnv = workEnv))
-    val unit                  = CompilationUnit.fromWvletString(wv)
-    val result                = compiler.compileSingleUnit(unit)
-    val ctx                   = result.context.withCompilationUnit(unit).newContext(Symbol.NoSymbol)
-    var flow: Option[FlowDef] = None
-    unit
-      .resolvedPlan
-      .traverse { case f: FlowDef =>
-        if flow.isEmpty then
-          flow = Some(f)
-      }
-    (unit, flow.getOrElse(fail("No FlowDef found in the compiled plan")), ctx)
-
-  private def compileFlow(wv: String): (FlowDef, Context) =
-    val (_, flow, ctx) = compileFlowUnit(wv)
-    (flow, ctx)
+  private def compileFlowsByName(wv: String): (Map[String, FlowDef], Context) =
+    val t = FlowText.compile(wv)
+    (t.byName, t.context)
 
   private def runFlow(
       wv: String,
@@ -76,20 +59,6 @@ class FlowExecutorTest extends UniTest:
       args = args,
       runTime = runTime
     )(using ctx)
-
-  /** Compile a unit possibly containing multiple flows and return them by name */
-  private def compileFlows(wv: String): (Map[String, FlowDef], Context) =
-    val compiler = Compiler(CompilerOptions(workEnv = workEnv))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    val ctx      = result.context.withCompilationUnit(unit).newContext(Symbol.NoSymbol)
-    val flows    = Map.newBuilder[String, FlowDef]
-    unit
-      .resolvedPlan
-      .traverse { case f: FlowDef =>
-        flows += f.name.name -> f
-      }
-    (flows.result(), ctx)
 
   private def countRows(table: String): Long =
     connector.runQuery(s"""select count(*) cnt from "${table}"""") { rs =>
@@ -117,6 +86,12 @@ class FlowExecutorTest extends UniTest:
         ids += rs.getLong(1)
       ids.result()
     }
+
+  override protected def runForIds(wv: String): String => List[Long] =
+    val result = runFlow(wv)
+    result.getAllErrors.map(_.getMessage) shouldBe Nil
+    result.isSuccess shouldBe true
+    stageIds(result, _)
 
   test("run all stages of a successful flow in order") {
     val result = runFlow("""flow SimpleFlow = {
@@ -750,7 +725,7 @@ class FlowExecutorTest extends UniTest:
 
   test("trigger the jump target flow as a new run") {
     val registry     = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
-    val (flows, ctx) = compileFlows("""flow MainFlow = {
+    val (flows, ctx) = compileFlowsByName("""flow MainFlow = {
         |  stage entry = from [[1], [2]] as t(id)
         |  stage jump = from entry | -> Downstream
         |}
@@ -775,7 +750,7 @@ class FlowExecutorTest extends UniTest:
 
   test("keep the result of a run whose jump target can't start") {
     val registry     = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
-    val (flows, ctx) = compileFlows("""flow MainFlow = {
+    val (flows, ctx) = compileFlowsByName("""flow MainFlow = {
         |  stage first = from [[1]] as t(id) | -> NeedsArg
         |  stage second = from [[1]] as t(id) | -> Downstream
         |}
@@ -800,7 +775,7 @@ class FlowExecutorTest extends UniTest:
 
   test("ignore a late attempt of a run that jumped") {
     val registry     = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
-    val (flows, ctx) = compileFlows("""flow MainFlow = {
+    val (flows, ctx) = compileFlowsByName("""flow MainFlow = {
         |  stage slow with { timeout: 50ms } = from [[1]] as t(id)
         |  stage jump = from [[1]] as t(id) | -> Downstream
         |}
@@ -886,7 +861,7 @@ class FlowExecutorTest extends UniTest:
 
   test("skip jumps of failed stages") {
     val registry     = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
-    val (flows, ctx) = compileFlows("""flow BrokenJumpFlow = {
+    val (flows, ctx) = compileFlowsByName("""flow BrokenJumpFlow = {
         |  stage jump = from nonexistent_table_xyz | -> Downstream
         |}
         |
@@ -904,7 +879,7 @@ class FlowExecutorTest extends UniTest:
 
   test("bound jump chains with the max jump depth") {
     val registry     = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
-    val (flows, ctx) = compileFlows("""flow PingFlow = {
+    val (flows, ctx) = compileFlowsByName("""flow PingFlow = {
         |  stage ping = from [[1]] as t(id) | -> PongFlow
         |}
         |
@@ -984,119 +959,6 @@ class FlowExecutorTest extends UniTest:
     val result2 = runFlow(flowWv)
     countStageRows(result2, "variant_a") shouldBe a1
     countStageRows(result2, "variant_b") shouldBe b1
-  }
-
-  test("route the rows of every case that names the same target to it") {
-    val result = runFlow("""flow SameTargetRouteFlow = {
-        |  stage src = from [[1, 'us'], [2, 'ca'], [3, 'jp'], [4, 'mx'], [5, 'de']] as t(id, c)
-        |  stage gate = from src | route {
-        |    case _.c = 'us' -> na
-        |    case _.c = 'jp' -> other
-        |    case _.c = 'ca' -> na
-        |    case _.c = 'mx' -> na
-        |    else -> other
-        |  }
-        |  stage na = from gate | select id
-        |  stage other = from gate | select id
-        |}""".stripMargin)
-    result.isSuccess shouldBe true
-    stageIds(result, "na") shouldBe List(1L, 2L, 4L)
-    stageIds(result, "other") shouldBe List(3L, 5L)
-  }
-
-  test("route a row whose condition is null to the next matching case or else") {
-    val result = runFlow("""flow NullRouteFlow = {
-        |  stage src = from [[1, 25, 'a'], [2, 15, 'b'], [3, null, 'c'], [4, null, 'd']] as t(id, age, c)
-        |  stage gate = from src | route {
-        |    case _.age >= 18 -> adult
-        |    case _.c = 'd' -> special
-        |    else -> minor
-        |  }
-        |  stage adult = from gate | select id
-        |  stage special = from gate | select id
-        |  stage minor = from gate | select id
-        |}""".stripMargin)
-    result.isSuccess shouldBe true
-    stageIds(result, "adult") shouldBe List(1L)
-    stageIds(result, "special") shouldBe List(4L)
-    stageIds(result, "minor") shouldBe List(2L, 3L)
-  }
-
-  test("route each row once when percentages, conditions, and null keys mix") {
-    val result = runFlow("""flow MixedRouteFlow = {
-        |  stage src = from [[1, 5], [2, 60], [3, 75], [4, null], [5, 7], [6, 95]] as t(id, k)
-        |  stage gate = from src | route by k {
-        |    case _.id = 5 -> pinned
-        |    case 50 -> a
-        |    case 20 -> b
-        |    case 10 -> a
-        |    case 20 -> b
-        |  }
-        |  stage pinned = from gate | select id
-        |  stage a = from gate | select id
-        |  stage b = from gate | select id
-        |}""".stripMargin)
-    result.isSuccess shouldBe true
-    stageIds(result, "pinned") shouldBe List(5L)
-    stageIds(result, "a") shouldBe List(1L, 3L)
-    stageIds(result, "b") shouldBe List(2L, 4L, 6L)
-  }
-
-  test("route a row with a null key of hash as one with a null key") {
-    val result = runFlow("""flow HashNullRouteFlow = {
-        |  stage src = from [[1, 5, 'x'], [2, null, 'x'], [3, 7, null], [4, null, null]] as t(id, k, v)
-        |  stage gate_one = from src | route by hash(k) {
-        |    case 50 -> one_a
-        |    case 50 -> one_b
-        |    else -> one_else
-        |  }
-        |  stage one_a = from gate_one | select id
-        |  stage one_b = from gate_one | select id
-        |  stage one_else = from gate_one | select id
-        |  stage gate_two = from src | route by hash(k, v) {
-        |    case 100 -> two_all
-        |    else -> two_else
-        |  }
-        |  stage two_all = from gate_two | select id
-        |  stage two_else = from gate_two | select id
-        |  stage gate_last = from src | route by hash(k) {
-        |    case 1 -> last_a
-        |    case 99 -> last_b
-        |  }
-        |  stage last_a = from gate_last | select id
-        |  stage last_b = from gate_last | select id
-        |  stage gate_part = from src | route by hash(k) {
-        |    case 99 -> part
-        |  }
-        |  stage part = from gate_part | select id
-        |  stage gate_given = from src | route by hash(coalesce(k, 0)) {
-        |    case 100 -> given
-        |    else -> given_else
-        |  }
-        |  stage given = from gate_given | select id
-        |  stage given_else = from gate_given | select id
-        |  stage gate_guarded = from src | route by (if k is null then 0 else hash(k)) {
-        |    case 100 -> guarded
-        |    else -> guarded_else
-        |  }
-        |  stage guarded = from gate_guarded | select id
-        |  stage guarded_else = from gate_guarded | select id
-        |}""".stripMargin)
-    result.isSuccess shouldBe true
-    stageIds(result, "one_else") shouldBe List(2L, 4L)
-    (stageIds(result, "one_a") ++ stageIds(result, "one_b")).sorted shouldBe List(1L, 3L)
-    // One null key is enough
-    stageIds(result, "two_all") shouldBe List(1L)
-    stageIds(result, "two_else") shouldBe List(2L, 3L, 4L)
-    // Without an else, to the last case of percentages that add up to 100, else nowhere
-    stageIds(result, "last_b").filter(Set(2L, 4L)) shouldBe List(2L, 4L)
-    (stageIds(result, "last_a") ++ stageIds(result, "last_b")).sorted shouldBe List(1L, 2L, 3L, 4L)
-    stageIds(result, "part").filter(Set(2L, 4L)) shouldBe Nil
-    // These keys are never null
-    stageIds(result, "given") shouldBe List(1L, 2L, 3L, 4L)
-    stageIds(result, "given_else") shouldBe Nil
-    stageIds(result, "guarded") shouldBe List(1L, 2L, 3L, 4L)
-    stageIds(result, "guarded_else") shouldBe Nil
   }
 
   test("flatten fork stages and run them against the shared input") {
@@ -1235,11 +1097,11 @@ class FlowExecutorTest extends UniTest:
   }
 
   test("execute a flow via the ExecuteFlow execution plan") {
-    val (unit, flow, ctx) = compileFlowUnit("""flow WiredFlow = {
+    val FlowText(unit, flows, ctx) = FlowText.compile("""flow WiredFlow = {
         |  stage src = from [[1], [2]] as t(id)
         |  stage doubled = from src | select id * 2 as id2
         |}""".stripMargin)
-    val executionPlan = ExecutionPlanner.plan(unit, flow)(using ctx)
+    val executionPlan = ExecutionPlanner.plan(unit, flows.head)(using ctx)
     val queryExecutor = QueryExecutor(dbConnectorProvider, profile, workEnv)
     val result        = queryExecutor.execute(executionPlan, ctx)
     result match
@@ -1251,7 +1113,7 @@ class FlowExecutorTest extends UniTest:
   }
 
   test("execute a flow with the run flow statement and query its summary") {
-    val (unit, _, ctx) = compileFlowUnit("""flow StmtFlow = {
+    val FlowText(unit, _, ctx) = FlowText.compile("""flow StmtFlow = {
         |  stage src = from [[1], [2]] as t(id)
         |  stage doubled = from src | select id * 2 as id2
         |}
@@ -1281,7 +1143,7 @@ class FlowExecutorTest extends UniTest:
 
   test("report an error when running an undefined flow") {
     val e = intercept[WvletLangException] {
-      compileFlowUnit("""flow DefinedFlow = {
+      FlowText.compile("""flow DefinedFlow = {
           |  stage src = from [[1]] as t(id)
           |}
           |
@@ -1292,7 +1154,7 @@ class FlowExecutorTest extends UniTest:
   }
 
   test("not execute flow definitions on whole-file execution") {
-    val (unit, _, ctx) = compileFlowUnit("""flow DefinedOnlyFlow = {
+    val FlowText(unit, _, ctx) = FlowText.compile("""flow DefinedOnlyFlow = {
         |  stage boom = from nonexistent_table_xyz
         |}""".stripMargin)
     val executionPlan = ExecutionPlanner.plan(unit, ctx)
@@ -1422,7 +1284,7 @@ class FlowExecutorTest extends UniTest:
 
   test("evaluate cross-flow dependencies against the run registry") {
     val registry     = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
-    val (flows, ctx) = compileFlows("""flow Upstream = {
+    val (flows, ctx) = compileFlowsByName("""flow Upstream = {
         |  stage src = from [[1]] as t(id)
         |}
         |
@@ -1469,11 +1331,13 @@ class FlowExecutorTest extends UniTest:
   }
 
   test("run dependent flows by the terminal state of the upstream run, as the docs list") {
-    val (flows, ctx) = compileFlows("""flow StateUpstream = { stage src = from [[1]] as t(id) }
+    val (flows, ctx) = compileFlowsByName(
+      """flow StateUpstream = { stage src = from [[1]] as t(id) }
         |flow OnSuccess depends on StateUpstream = { stage s = from [[1]] as t(id) }
         |flow OnFailed if StateUpstream.failed = { stage s = from [[1]] as t(id) }
         |flow OnDone if StateUpstream.done = { stage s = from [[1]] as t(id) }
-        |""".stripMargin)
+        |""".stripMargin
+    )
     def ranAfter(state: String): List[String] =
       val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-states"))
       val now      = System.currentTimeMillis()
@@ -1492,9 +1356,11 @@ class FlowExecutorTest extends UniTest:
 
   test("run a dependent flow once for each success of its upstream flow") {
     val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-new-success"))
-    val (flows, ctx) = compileFlows("""flow FreshUpstream = { stage src = from [[1]] as t(id) }
+    val (flows, ctx) = compileFlowsByName(
+      """flow FreshUpstream = { stage src = from [[1]] as t(id) }
         |flow FreshReport depends on FreshUpstream = { stage s = from [[1]] as t(id) }
-        |""".stripMargin)
+        |""".stripMargin
+    )
     def run(name: String, isBackfill: Boolean = false): StageState =
       // Runs that start or end in the same millisecond have no order
       Thread.sleep(2)
@@ -1531,7 +1397,7 @@ class FlowExecutorTest extends UniTest:
 
   test("run a dependent flow again when its upstream succeeded between a failure and the resume") {
     val registry     = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-resumed"))
-    val (flows, ctx) = compileFlows("""flow ResumeUpstream = { stage src = from [[1]] as t(id) }
+    val (flows, ctx) = compileFlowsByName("""flow ResumeUpstream = { stage src = from [[1]] as t(id) }
         |flow ResumeReport depends on ResumeUpstream = {
         |  stage input = from [[1]] as t(id)
         |  stage report = from input | join resume_report_input as r on input.id = r.id | select input.id
@@ -1560,9 +1426,11 @@ class FlowExecutorTest extends UniTest:
 
   test("count a failed run of a dependent flow as a run, which a resume retries") {
     val registry = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-failed-run"))
-    val (flows, ctx) = compileFlows("""flow RetryUpstream = { stage src = from [[1]] as t(id) }
+    val (flows, ctx) = compileFlowsByName(
+      """flow RetryUpstream = { stage src = from [[1]] as t(id) }
         |flow RetryReport depends on RetryUpstream = { stage s = from retry_report_input }
-        |""".stripMargin)
+        |""".stripMargin
+    )
     def executor = FlowExecutor(connector, workEnv, registry = Some(registry))
     executor.execute(flows("RetryUpstream"))(using ctx).isSuccess shouldBe true
     Thread.sleep(2)
@@ -1583,7 +1451,7 @@ class FlowExecutorTest extends UniTest:
 
   test("treat a stale running record as failed in cross-flow dependency evaluation") {
     val registry     = FlowRunRegistry(java.nio.file.Files.createTempDirectory("wv-flow-reg"))
-    val (flows, ctx) = compileFlows("""flow LeaseUpstream = {
+    val (flows, ctx) = compileFlowsByName("""flow LeaseUpstream = {
         |  stage src = from [[1]] as t(id)
         |}
         |
@@ -2593,32 +2461,6 @@ class FlowExecutorTest extends UniTest:
         |}""".stripMargin)
     result.isSuccess shouldBe true
     countStageRows(result, "gate") shouldBe 2L
-  }
-
-  test("call methods on the input columns in a sensor condition") {
-    val result = runFlow("""flow SensorMethodFlow = {
-        |  stage src = from [[1, 'ab'], [2, 'cd']] as t(id, s)
-        |  stage gate with { poll_interval: 20ms, timeout: 20s } = from src | wait until _.s.upper = 'AB'
-        |  stage bare with { poll_interval: 20ms, timeout: 20s } = from src | wait until s.upper.length = 2
-        |}""".stripMargin)
-    result.getAllErrors.map(_.getMessage) shouldBe Nil
-    countStageRows(result, "gate") shouldBe 2L
-    countStageRows(result, "bare") shouldBe 2L
-  }
-
-  test("call methods on the input columns in route cases") {
-    val result = runFlow("""flow RouteMethodFlow = {
-        |  stage src = from [[1, 'ab'], [2, 'cd'], [3, 'ab']] as t(id, s)
-        |  stage gate = from src | route {
-        |    case _.s.upper = 'AB' -> hit
-        |    else -> miss
-        |  }
-        |  stage hit = from gate | select id
-        |  stage miss = from gate | select id
-        |}""".stripMargin)
-    result.getAllErrors.map(_.getMessage) shouldBe Nil
-    countStageRows(result, "hit") shouldBe 2L
-    countStageRows(result, "miss") shouldBe 1L
   }
 
   test("read a flow parameter, not the function of the same name") {

@@ -6,19 +6,15 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.vector.Schema
 import wvlet.lang.model.expr.DoubleQuotedIdentifier
-import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.StageDef
 import wvlet.lang.model.plan.TableRef
+import wvlet.lang.runner.FlowText.compileFlow
 import wvlet.lang.runner.activity.ActivityExecutor
 import wvlet.lang.runner.activity.ActivityRequest
 import wvlet.lang.runner.activity.ActivityResult
@@ -38,26 +34,12 @@ import scala.jdk.CollectionConverters.*
   * Flows and `wvlet build` on the in-process wvlet engine: stages run as Wvlet plans, with no SQL
   * connector
   */
-class EngineFlowExecutorTest extends UniTest:
+class EngineFlowExecutorTest extends UniTest with FlowRouteSuite:
   private val workEnv  = WorkEnv(".")
   private val provider = ConnectorProvider(workEnv)
   private val engine   = provider.getConnector(Profile.defaultWvletProfile.defaultEngine)
 
   override def afterAll: Unit = provider.close()
-
-  private def compileFlow(wv: String): (FlowDef, Context) =
-    val compiler              = Compiler(CompilerOptions(workEnv = workEnv))
-    val unit                  = CompilationUnit.fromWvletString(wv)
-    val result                = compiler.compileSingleUnit(unit)
-    val ctx                   = result.context.withCompilationUnit(unit).newContext(Symbol.NoSymbol)
-    var flow: Option[FlowDef] = None
-    unit
-      .resolvedPlan
-      .traverse { case f: FlowDef =>
-        if flow.isEmpty then
-          flow = Some(f)
-      }
-    (flow.getOrElse(fail("No FlowDef found in the compiled plan")), ctx)
 
   private def rowsOf(connector: Any, table: String)(using Context): Seq[Map[String, Any]] =
     connector
@@ -73,6 +55,14 @@ class EngineFlowExecutorTest extends UniTest:
     engine,
     result.stageResult(stage).flatMap(_.table).getOrElse(fail(s"Stage ${stage} has no table"))
   )
+
+  override protected def runForIds(wv: String): String => List[Long] =
+    val (flow, ctx) = compileFlow(wv)
+    given Context   = ctx
+    val result      = FlowExecutor(engine, workEnv).execute(flow)
+    result.getAllErrors.map(_.getMessage) shouldBe Nil
+    result.isSuccess shouldBe true
+    stageRows(result, _).map(_("id").asInstanceOf[Long]).toList.sorted
 
   test("run query stages, routes, and merges on the engine") {
     val (flow, ctx) = compileFlow("""flow EngineFlow = {
@@ -155,169 +145,6 @@ class EngineFlowExecutorTest extends UniTest:
     val result = FlowExecutor(engine, workEnv, stageRunner = Some(runner)).execute(flow)(using ctx)
     result.stageResults.map(r => (r.name, r.state, r.attempts)) shouldBe
       List(("a", StageState.Success, 1))
-  }
-
-  test("route the rows of every case that names the same target to it") {
-    val (flow, ctx) = compileFlow("""flow SameTargetRouteFlow = {
-        |  stage src = from [[1, 'us'], [2, 'ca'], [3, 'jp'], [4, 'mx'], [5, 'de']] as t(id, c)
-        |  stage gate = from src | route {
-        |    case _.c = 'us' -> na
-        |    case _.c = 'jp' -> other
-        |    case _.c = 'ca' -> na
-        |    case _.c = 'mx' -> na
-        |    else -> other
-        |  }
-        |  stage na = from gate | select id
-        |  stage other = from gate | select id
-        |}""".stripMargin)
-    given Context = ctx
-    val result    = FlowExecutor(engine, workEnv).execute(flow)
-    result.isSuccess shouldBe true
-    stageRows(result, "na").map(_("id")).toSet shouldBe Set[Any](1L, 2L, 4L)
-    stageRows(result, "na").size shouldBe 3
-    stageRows(result, "other").map(_("id")).toSet shouldBe Set[Any](3L, 5L)
-    stageRows(result, "other").size shouldBe 2
-  }
-
-  test("route a row whose condition is null to the next matching case or else") {
-    val (flow, ctx) = compileFlow("""flow NullRouteFlow = {
-        |  stage src = from [[1, 25, 'a'], [2, 15, 'b'], [3, null, 'c'], [4, null, 'd']] as t(id, age, c)
-        |  stage gate = from src | route {
-        |    case _.age >= 18 -> adult
-        |    case _.c = 'd' -> special
-        |    else -> minor
-        |  }
-        |  stage adult = from gate | select id
-        |  stage special = from gate | select id
-        |  stage minor = from gate | select id
-        |}""".stripMargin)
-    given Context = ctx
-    val result    = FlowExecutor(engine, workEnv).execute(flow)
-    result.isSuccess shouldBe true
-    stageRows(result, "adult").map(_("id")).toSet shouldBe Set[Any](1L)
-    stageRows(result, "adult").size shouldBe 1
-    stageRows(result, "special").map(_("id")).toSet shouldBe Set[Any](4L)
-    stageRows(result, "special").size shouldBe 1
-    stageRows(result, "minor").map(_("id")).toSet shouldBe Set[Any](2L, 3L)
-    stageRows(result, "minor").size shouldBe 2
-  }
-
-  test("route each row once when percentages, conditions, and null keys mix") {
-    val (flow, ctx) = compileFlow("""flow MixedRouteFlow = {
-        |  stage src = from [[1, 5], [2, 60], [3, 75], [4, null], [5, 7], [6, 95]] as t(id, k)
-        |  stage gate = from src | route by k {
-        |    case _.id = 5 -> pinned
-        |    case 50 -> a
-        |    case 20 -> b
-        |    case 10 -> a
-        |    case 20 -> b
-        |  }
-        |  stage pinned = from gate | select id
-        |  stage a = from gate | select id
-        |  stage b = from gate | select id
-        |}""".stripMargin)
-    given Context = ctx
-    val result    = FlowExecutor(engine, workEnv).execute(flow)
-    result.isSuccess shouldBe true
-    stageRows(result, "pinned").map(_("id")).toSet shouldBe Set[Any](5L)
-    stageRows(result, "pinned").size shouldBe 1
-    stageRows(result, "a").map(_("id")).toSet shouldBe Set[Any](1L, 3L)
-    stageRows(result, "a").size shouldBe 2
-    stageRows(result, "b").map(_("id")).toSet shouldBe Set[Any](2L, 4L, 6L)
-    stageRows(result, "b").size shouldBe 3
-  }
-
-  test("call methods on the input columns in a sensor condition") {
-    val (flow, ctx) = compileFlow("""flow EngineSensorMethodFlow = {
-        |  stage src = from [[1, 'ab'], [2, 'cd']] as t(id, s)
-        |  stage gate with { poll_interval: 20ms, timeout: 20s } = from src | wait until _.s.upper = 'AB'
-        |  stage bare with { poll_interval: 20ms, timeout: 20s } = from src | wait until s.upper.length = 2
-        |}""".stripMargin)
-    given Context = ctx
-    val result    = FlowExecutor(engine, workEnv).execute(flow)
-    result.getAllErrors.map(_.getMessage) shouldBe Nil
-    stageRows(result, "gate").size shouldBe 2
-    stageRows(result, "bare").size shouldBe 2
-  }
-
-  test("route a row with a null key of hash as one with a null key") {
-    val (flow, ctx) = compileFlow("""flow HashNullRouteFlow = {
-        |  stage src = from [[1, 5, 'x'], [2, null, 'x'], [3, 7, null], [4, null, null]] as t(id, k, v)
-        |  stage gate_one = from src | route by hash(k) {
-        |    case 50 -> one_a
-        |    case 50 -> one_b
-        |    else -> one_else
-        |  }
-        |  stage one_a = from gate_one | select id
-        |  stage one_b = from gate_one | select id
-        |  stage one_else = from gate_one | select id
-        |  stage gate_two = from src | route by hash(k, v) {
-        |    case 100 -> two_all
-        |    else -> two_else
-        |  }
-        |  stage two_all = from gate_two | select id
-        |  stage two_else = from gate_two | select id
-        |  stage gate_last = from src | route by hash(k) {
-        |    case 1 -> last_a
-        |    case 99 -> last_b
-        |  }
-        |  stage last_a = from gate_last | select id
-        |  stage last_b = from gate_last | select id
-        |  stage gate_part = from src | route by hash(k) {
-        |    case 99 -> part
-        |  }
-        |  stage part = from gate_part | select id
-        |  stage gate_given = from src | route by hash(coalesce(k, 0)) {
-        |    case 100 -> given
-        |    else -> given_else
-        |  }
-        |  stage given = from gate_given | select id
-        |  stage given_else = from gate_given | select id
-        |  stage gate_guarded = from src | route by (if k is null then 0 else hash(k)) {
-        |    case 100 -> guarded
-        |    else -> guarded_else
-        |  }
-        |  stage guarded = from gate_guarded | select id
-        |  stage guarded_else = from gate_guarded | select id
-        |}""".stripMargin)
-    given Context = ctx
-    val result    = FlowExecutor(engine, workEnv).execute(flow)
-    result.isSuccess shouldBe true
-    def ids(stage: String): List[Any] = stageRows(result, stage)
-      .map(_("id"))
-      .toList
-      .sortBy(_.toString)
-    ids("one_else") shouldBe List(2L, 4L)
-    (ids("one_a") ++ ids("one_b")).sortBy(_.toString) shouldBe List(1L, 3L)
-    // One null key is enough
-    ids("two_all") shouldBe List(1L)
-    ids("two_else") shouldBe List(2L, 3L, 4L)
-    // Without an else, to the last case of percentages that add up to 100, else nowhere
-    ids("last_b").filter(Set[Any](2L, 4L)) shouldBe List(2L, 4L)
-    (ids("last_a") ++ ids("last_b")).sortBy(_.toString) shouldBe List(1L, 2L, 3L, 4L)
-    ids("part").filter(Set[Any](2L, 4L)) shouldBe Nil
-    // These keys are never null
-    ids("given") shouldBe List(1L, 2L, 3L, 4L)
-    ids("given_else") shouldBe Nil
-    ids("guarded") shouldBe List(1L, 2L, 3L, 4L)
-    ids("guarded_else") shouldBe Nil
-  }
-
-  test("call methods on the input columns in route cases") {
-    val (flow, ctx) = compileFlow("""flow EngineRouteMethodFlow = {
-        |  stage src = from [[1, 'ab'], [2, 'cd']] as t(id, s)
-        |  stage gate = from src | route {
-        |    case _.s.upper = 'AB' -> hit
-        |    else -> miss
-        |  }
-        |  stage hit = from gate | select id
-        |  stage miss = from gate | select id
-        |}""".stripMargin)
-    given Context = ctx
-    val result    = FlowExecutor(engine, workEnv).execute(flow)
-    result.getAllErrors.map(_.getMessage) shouldBe Nil
-    stageRows(result, "hit").map(_("id")) shouldBe Seq(1L)
-    stageRows(result, "miss").map(_("id")) shouldBe Seq(2L)
   }
 
   test("record stage row counts and timings on the engine") {
