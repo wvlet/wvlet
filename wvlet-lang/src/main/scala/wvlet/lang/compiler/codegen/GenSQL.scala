@@ -616,26 +616,7 @@ object GenSQL extends Phase("generate-sql"):
     then
       None
     else
-      val missing = names.filterNot(has)
-      if missing.nonEmpty then
-        throw StatusCode
-          .COLUMN_NOT_FOUND
-          .newException(
-            s"Table ${tableName} has no column ${missing
-                .map(n =>
-                  if isUnnamed(n) then
-                    "(without a name)"
-                  else
-                    n
-                )
-                .mkString(", ")} (columns: ${tableNames.mkString(
-                ", "
-              )}). `append to` matches columns by name: rename the query's " +
-              s"columns, or list the target columns as in append to ${a.targetName}(${tableNames
-                  .take(names.size)
-                  .mkString(", ")})",
-            a.sourceLocation
-          )
+      checkColumnsExist(a, tableName, tableNames, names)
       if names.distinctBy(_.toLowerCase).size != names.size then
         throw StatusCode
           .SYNTAX_ERROR
@@ -647,6 +628,39 @@ object GenSQL extends Phase("generate-sql"):
     end if
 
   end appendColumnsByName
+
+  /** Fails for columns of the appended rows that the table doesn't have */
+  private def checkColumnsExist(
+      a: AppendTo,
+      tableName: String,
+      tableNames: Seq[String],
+      names: List[String]
+  )(using Context): Unit =
+    val missing = names.filterNot(n => tableNames.exists(_.equalsIgnoreCase(n)))
+    if missing.nonEmpty then
+      val fix =
+        if a.keyColumns.isEmpty then
+          "rename the query's columns, or list the target columns as in " +
+            s"append to ${a.targetName}(${tableNames.take(names.size).mkString(", ")})"
+        else
+          "rename or exclude the query's columns"
+      throw StatusCode
+        .COLUMN_NOT_FOUND
+        .newException(
+          s"Table ${tableName} has no column ${missing
+              .map(n =>
+                if isUnnamed(n) then
+                  "(without a name)"
+                else
+                  n
+              )
+              .mkString(", ")} (columns: ${tableNames.mkString(
+              ", "
+            )}). `append to` matches columns by name: ${fix}",
+          a.sourceLocation
+        )
+
+  end checkColumnsExist
 
   /**
     * The MERGE INTO statement of a merge (`append to t on keys when ...`): the incoming rows are
@@ -1304,9 +1318,9 @@ object GenSQL extends Phase("generate-sql"):
               if listed.nonEmpty then
                 listed.map(c => columnOf(c).getOrElse(c))
               else
-                rowColumns
-                  // With a misspelled name, the database reports the column that is missing
-                  .filter(_.forall(columnOf(_).isDefined))
+                val names = rowColumns.orElse(describe.map(_(baseSQL.sql)))
+                names.foreach(checkColumnsExist(a, t.fullName, tableColumns, _))
+                names
                   .map(names => tableColumns.filter(c => names.exists(_.equalsIgnoreCase(c))))
                   .filter(columns => keys.forall(columns.contains))
                   .getOrElse(tableColumns)

@@ -2132,6 +2132,19 @@ class TableWriter private (
         throw StatusCode.COLUMN_NOT_FOUND.newException(s"Column ${c} is not found in ${name}")
     }
 
+  private def unknownColumns(
+      name: String,
+      schema: Schema,
+      missing: Seq[String],
+      fix: String
+  ): WvletLangException = StatusCode
+    .COLUMN_NOT_FOUND
+    .newException(
+      s"Table ${name} has no column ${missing.mkString(", ")} (columns: ${schema
+          .names
+          .mkString(", ")}). `append to` matches columns by name: ${fix}"
+    )
+
   /**
     * The target columns of a table append: the listed `columns`, else the query's column names, so
     * rows match the table by name. Nil (by position) when the names are the table's in order, or
@@ -2155,17 +2168,15 @@ class TableWriter private (
         Nil
       else
         if missing.nonEmpty then
-          throw StatusCode
-            .COLUMN_NOT_FOUND
-            .newException(
-              s"Table ${name} has no column ${missing.mkString(", ")} (columns: ${schema
-                  .names
-                  .mkString(", ")}). `append to` matches columns by name: rename the query's " +
-                s"columns, or list the target columns as in append to ${name}(${schema
-                    .names
-                    .take(names.size)
-                    .mkString(", ")})"
-            )
+          throw unknownColumns(
+            name,
+            schema,
+            missing,
+            s"rename the query's columns, or list the target columns as in append to ${name}(${schema
+                .names
+                .take(names.size)
+                .mkString(", ")})"
+          )
         if names.distinctBy(_.toLowerCase).size != names.size then
           throw StatusCode
             .SYNTAX_ERROR
@@ -2230,7 +2241,11 @@ class TableWriter private (
       if columns.nonEmpty then
         columns
       else
-        result.schema.names
+        val names   = result.schema.names
+        val missing = names.filter(indexOfColumn(schema.names, _) < 0)
+        if missing.nonEmpty then
+          throw unknownColumns(name, schema, missing, "rename or exclude the query's columns")
+        names
     if sourceNames.size != result.schema.size then
       throw StatusCode
         .SYNTAX_ERROR

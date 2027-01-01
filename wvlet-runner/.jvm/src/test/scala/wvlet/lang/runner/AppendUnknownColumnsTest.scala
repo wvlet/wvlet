@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
@@ -138,6 +139,34 @@ class AppendUnknownColumnsTest extends UniTest:
         |from sql"select 20 as q, 10 as other"
         |append to append_raw_partial""".stripMargin))
     e.getMessage shouldContain "has no column other"
+  }
+
+  test("reject a keyed append with a column that the table doesn't have") {
+    def append(source: String) =
+      s"""from [[1, 'a']] as t(id, v)
+        |save to append_keyed_extra
+        |
+        |${source}
+        |append to append_keyed_extra on id
+        |
+        |from append_keyed_extra
+        |order by id""".stripMargin
+    val rows = "from [[1, 'b', 'x'], [2, 'c', 'y']] as t(id, v, note)"
+    for source <- List(rows, "from sql\"select 1 as id, 'b' as v, 'x' as note\"") do
+      val e = intercept[WvletLangException](run(append(source)))
+      e.statusCode shouldBe StatusCode.COLUMN_NOT_FOUND
+      e.getMessage shouldContain "has no column note (columns: id, v)"
+    lastRows(run(append(s"${rows}\nexclude note"))) shouldBe List(List("1", "b"), List("2", "c"))
+  }
+
+  test("keep the columns that raw SQL leaves out of a keyed append") {
+    lastRows(run("""from [[1, 'a', 5]] as t(id, v, n)
+        |save to append_keyed_fewer
+        |
+        |from sql"select 'b' as v, 1 as id"
+        |append to append_keyed_fewer on id
+        |
+        |from append_keyed_fewer""".stripMargin)) shouldBe List(List("1", "b", "5"))
   }
 
   test("append to a table whose name is written in another case than it was created") {
