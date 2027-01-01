@@ -42,7 +42,6 @@ import wvlet.lang.model.plan.ModelDef
 import wvlet.lang.model.plan.PackageDef
 import wvlet.lang.model.plan.PartialQueryDef
 import wvlet.lang.model.plan.TopLevelFunctionDef
-import wvlet.lang.model.plan.TypeAlias
 import wvlet.lang.model.plan.TypeDef
 import wvlet.lang.model.plan.ValDef
 import wvlet.lang.runner.CloseAll
@@ -1042,8 +1041,6 @@ object WvletEmbed:
         entry("model", m.name.fullName, m.span)
       case t: TypeDef =>
         entry("type", t.name.name, t.span)
-      case a: TypeAlias =>
-        entry("type", a.alias.fullName, a.span)
       case e: ExtendDef =>
         entry("extend", s"${e.name.fullName}:${e.traitName.fullName}", e.span)
       case v: ValDef =>

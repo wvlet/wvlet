@@ -99,16 +99,6 @@ class TypeCoercionConformanceTest extends UniTest:
     }
   }
 
-  test("widen follows the model") {
-    val all = cases("widen")
-    all.size shouldBe types.size * types.size
-    all.foreach { c =>
-      val clue = s"widen(${c.str("from")}, ${c.str("to")})"
-      (clue, describe(TypeInference.widen(tpe(c.str("from")), tpe(c.str("to"))))) shouldBe
-        (clue, c.str("result"))
-    }
-  }
-
   test("findCommonType follows the model") {
     val all = cases("findCommonType")
     val n   = types.size

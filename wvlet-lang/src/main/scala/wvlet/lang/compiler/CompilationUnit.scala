@@ -29,11 +29,9 @@ import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.ForLoop
 import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.ModelDef
-import wvlet.lang.model.plan.NamedRelation
 import wvlet.lang.model.plan.PackageDef
 import wvlet.lang.model.plan.PartialQueryDef
 import wvlet.lang.model.plan.Query
-import wvlet.lang.model.plan.Relation
 import wvlet.lang.model.plan.SelectAsAlias
 import wvlet.lang.model.plan.TableFunctionCall
 import wvlet.lang.model.plan.TableRef
@@ -339,14 +337,6 @@ case class CompilationUnit(
       .getOrElse("")
 
     SourceLocation(sourceFile.relativeFilePath, sourceFile.fileName, codeLineAt, nodeLocation)
-
-  def findRelationRef(name: String): Option[LogicalPlan] =
-    var result: Option[Relation] = None
-    resolvedPlan.traverse {
-      case r: NamedRelation if r.name.leafName == name =>
-        result = Some(r)
-    }
-    result
 
   override def compare(that: CompilationUnit): Int = sourceFile.file.compare(that.sourceFile.file)
 

@@ -347,8 +347,7 @@ object ValEvaluator extends LogSupport:
     private def isChanging(e: Expression): Boolean =
       e match
         // Its tables may change before the next read
-        case _: SubQueryExpression | _: InRelation | _: NotInRelation | _: TupleInRelation |
-            _: TupleNotInRelation | _: Exists =>
+        case _: SubQueryExpression | _: InRelation | _: NotInRelation | _: Exists =>
           true
         case _: UserFunctionCall =>
           true

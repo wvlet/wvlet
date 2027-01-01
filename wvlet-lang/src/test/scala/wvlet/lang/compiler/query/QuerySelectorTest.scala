@@ -4,7 +4,6 @@ import wvlet.lang.api.LinePosition
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
-import wvlet.lang.model.plan.PackageDef
 import wvlet.lang.model.plan.TopLevelStatement
 import wvlet.uni.test.UniTest
 
@@ -48,19 +47,6 @@ class QuerySelectorTest extends UniTest:
     selectedAt(9, 5) shouldBe "from [[3]] as t(c)"
     // The end of the text
     selectedAt(11) shouldBe "from [[3]] as t(c)"
-  }
-
-  test("should select the statements up to the cursor, without the queries inside them") {
-    val unit = CompilationUnit.fromWvletString(text)
-    Compiler.default(".").compileSingleUnit(unit).hasFailures shouldBe false
-    // In the query of the save, and at its keyword
-    for line <- List(5, 6) do
-      QuerySelector.selectQuery(unit, LinePosition(line, 1), QuerySelection.AllBefore) match
-        case p: PackageDef =>
-          p.statements.map(s => text.take(s.span.end).linesIterator.toSeq.last) shouldBe
-            List("from [[1]] as t(a)", "save to second")
-        case other =>
-          fail(s"unexpected: ${other.nodeName}")
   }
 
 end QuerySelectorTest

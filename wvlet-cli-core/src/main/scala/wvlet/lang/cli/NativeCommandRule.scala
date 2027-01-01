@@ -171,8 +171,8 @@ object NativeCommandRule:
         Some(s"model ${m.name} names a connector")
       case m: ModelDef if m.config.exists(c => jvmModelConfig.contains(c.key.leafName)) =>
         Some(s"model ${m.name} sets ${jvmModelConfig.mkString(" or ")}")
-      case _: Relation | _: ModelDef | _: ValDef | _: TypeDef | _: TypeAlias |
-          _: TopLevelFunctionDef | _: PartialQueryDef =>
+      case _: Relation | _: ModelDef | _: ValDef | _: TypeDef | _: TopLevelFunctionDef |
+          _: PartialQueryDef =>
         reasonOfNodes(statement)
       // Statements beside the models of a project don't run
       case _ if !isQuery =>

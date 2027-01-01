@@ -169,19 +169,6 @@ case class TypeMismatch(expected: Type, actual: Type, expr: Expression) extends 
   def span: Span      = expr.span
 
 /**
-  * Error for unresolved table references
-  */
-case class UnresolvedTable(name: String, span: Span) extends TyperError:
-  def message: String = s"Unresolved table: $name"
-
-/**
-  * Error for invalid filter conditions
-  */
-case class InvalidFilterCondition(actualType: Type, expr: Expression) extends TyperError:
-  def message: String = s"Filter condition must be boolean, got: $actualType"
-  def span: Span      = expr.span
-
-/**
   * Generic typing error
   */
 case class GenericTyperError(message: String, span: Span) extends TyperError

@@ -484,8 +484,6 @@ object KeyFilters:
 
   private def columnOf(e: Expression): Option[String] =
     e match
-      case a: ResolvedAttribute =>
-        Some(a.name.name)
       case id: Identifier if !id.isInstanceOf[Wildcard] =>
         Some(id.unquotedValue)
       case _ =>

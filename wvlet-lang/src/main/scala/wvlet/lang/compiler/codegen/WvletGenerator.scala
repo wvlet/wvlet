@@ -1018,8 +1018,6 @@ class WvletGenerator(
               Some(wl("on", paren(expr(column))))
             case u: JoinOn =>
               Some(wl("on", expr(u.expr)))
-            case u: JoinOnEq =>
-              Some(wl("on", expr(Expression.concatWithEq(u.keys))))
 
         code(j) {
           group(left + joinType + ws + right + nest(wsOrNL + cond))
@@ -1981,7 +1979,7 @@ class WvletGenerator(
           j.cond match
             case JoinOn(_: Identifier, _) =>
               false
-            case NoJoinCriteria | _: JoinOn | _: JoinOnEq =>
+            case NoJoinCriteria | _: JoinOn =>
               true
             case _ =>
               false
@@ -2608,14 +2606,6 @@ class WvletGenerator(
         val left  = expr(tupleNotIn.tuple)
         val right = cl(tupleNotIn.list.map(listItem))
         wl(left, "not in", paren(right))
-      case tupleInRel: TupleInRelation =>
-        val left  = expr(tupleInRel.tuple)
-        val right = codeBlock(relation(tupleInRel.in)(using InStatement))
-        wl(left, "in", right)
-      case tupleNotInRel: TupleNotInRelation =>
-        val left  = expr(tupleNotInRel.tuple)
-        val right = codeBlock(relation(tupleNotInRel.in)(using InStatement))
-        wl(left, "not in", right)
       case e: Exists =>
         wl("exists", expr(e.child))
       case a: ArrayConstructor =>

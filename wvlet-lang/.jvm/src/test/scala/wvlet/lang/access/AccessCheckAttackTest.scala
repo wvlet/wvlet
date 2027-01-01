@@ -389,7 +389,7 @@ class AccessCheckAttackTest extends UniTest:
         }
         val running = statements.filter {
           case _: ModelDef | _: FlowDef | _: TopLevelFunctionDef | _: TypeDef | _: Import |
-              _: TypeAlias | _: PartialQueryDef | _: ExtendDef | _: ValDef | _: ExecuteStatement =>
+              _: PartialQueryDef | _: ExtendDef | _: ValDef | _: ExecuteStatement =>
             false
           case s =>
             mentions(s)

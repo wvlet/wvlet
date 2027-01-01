@@ -1035,7 +1035,7 @@ class Binder(
   private def rejectColumnLists(e: Expression, a: AggContext): Unit =
     val operands =
       e match
-        case _: LogicalConditionalExpression | _: Contains =>
+        case _: LogicalConditionalExpression =>
           Nil
         case b: BinaryExpression =>
           List(b.left, b.right)
@@ -1555,8 +1555,6 @@ class Binder(
         bind(a.expr)
       case a: Alias =>
         bind(a.expr)
-      case m: MultiSourceColumn =>
-        bindMultiSource(m)
       case d: DotRef =>
         bindDotRef(d)
       case e: Literal =>
@@ -1773,10 +1771,6 @@ class Binder(
         bindTupleIn(t.tuple, t.list, negate = false)
       case t: TupleNotIn =>
         bindTupleIn(t.tuple, t.list, negate = true)
-      case t: TupleInRelation =>
-        planner.bindTupleInSubquery(this, tupleElements(t.tuple), t.in, negate = false)
-      case t: TupleNotInRelation =>
-        planner.bindTupleInSubquery(this, tupleElements(t.tuple), t.in, negate = true)
       case in: InRelation =>
         planner.bindInSubquery(this, in.a, in.in, negate = false)
       case in: NotInRelation =>
@@ -1789,8 +1783,6 @@ class Binder(
         ScalarFunctions.lookup("regexp_matches", Seq(bind(r.left), bind(r.right))).get
       case r: NotRLike =>
         NotExpr(ScalarFunctions.lookup("regexp_matches", Seq(bind(r.left), bind(r.right))).get)
-      case c: Contains =>
-        ScalarFunctions.lookup("contains", Seq(bind(c.left), bind(c.right))).get
       case _ =>
         unsupported(e)
 
@@ -1818,10 +1810,6 @@ class Binder(
         decimal38Checked(bindFunction(f))
       case f: FunctionApply =>
         bindFunction(f)
-
-  private def bindMultiSource(m: MultiSourceColumn): VExpr =
-    val bound = m.inputs.map(bindExpr)
-    Coalesce(bound, ScalarFunctions.valueType(bound.map(_.ptype)))
 
   private def decimalConst(d: DecimalLiteral): VExpr =
     try

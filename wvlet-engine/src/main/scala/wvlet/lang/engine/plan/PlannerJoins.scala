@@ -60,8 +60,6 @@ trait PlannerJoins:
           j.cond match
             case JoinOn(e, _) =>
               split(e)
-            case JoinOnEq(keys, _) =>
-              split(Expression.concatWithEq(keys))
             case _ =>
               Nil
         (l ++ rr, lc ++ rc ++ cond)
@@ -98,8 +96,6 @@ trait PlannerJoins:
           j.cond match
             case JoinOn(e, _) =>
               conjuncts(e)
-            case JoinOnEq(keys, _) =>
-              conjuncts(Expression.concatWithEq(keys))
             case _ =>
               Nil
         ).filterNot(isTrueLiteral)
@@ -123,7 +119,7 @@ trait PlannerJoins:
   private def isOnJoin(j: Join): Boolean =
     !j.asof && (
       j.cond match
-        case _: JoinOn | _: JoinOnEq | NoJoinCriteria =>
+        case _: JoinOn | NoJoinCriteria =>
           true
         case _ =>
           false
@@ -313,8 +309,6 @@ trait PlannerJoins:
           other match
             case JoinOn(e, _) =>
               e
-            case JoinOnEq(keys, _) =>
-              Expression.concatWithEq(keys)
             case x =>
               throw StatusCode.NOT_IMPLEMENTED.newException(s"Unsupported join condition: ${x}")
         val conds       = conjuncts(condExpr)
@@ -501,8 +495,6 @@ trait PlannerJoins:
       j.cond match
         case JoinOn(e, _) =>
           e
-        case JoinOnEq(keys, _) =>
-          Expression.concatWithEq(keys)
         case other =>
           throw StatusCode
             .NOT_IMPLEMENTED

@@ -65,8 +65,7 @@ private[codegen] object SqlPrecedence:
       case _: LambdaExpr =>
         Lowest
       case _: LikeExpression | _: IsNull | _: IsNotNull | _: Between | _: NotBetween | _: In |
-          _: NotIn | _: InRelation | _: NotInRelation | _: TupleIn | _: TupleNotIn |
-          _: TupleInRelation | _: TupleNotInRelation =>
+          _: NotIn | _: InRelation | _: NotInRelation | _: TupleIn | _: TupleNotIn =>
         Comparison
       case _: BinaryExpression =>
         Comparison

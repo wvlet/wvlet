@@ -1137,7 +1137,7 @@ object AccessCheck extends Phase("access-check"):
         case p: PackageDef =>
           p.statements.foreach(checkStatements)
         case _: ModelDef | _: FlowDef | _: TopLevelFunctionDef | _: TypeDef | _: Import |
-            _: TypeAlias | _: PartialQueryDef | _: ExtendDef =>
+            _: PartialQueryDef | _: ExtendDef =>
           withLenient(visit(plan))
         case other =>
           followUse(other)
@@ -1158,8 +1158,8 @@ object AccessCheck extends Phase("access-check"):
           isJob(q.body)
         case _: Show | _: ShowGrants | _: Describe | _: DescribeInput | _: DescribeOutput |
             _: ShowQuery | _: PrivilegeCommand | _: UseSchema | _: UseDatabase | _: UseConnector |
-            _: UseDevice | _: Import | _: TypeAlias | _: ValDef | _: TopLevelFunctionDef |
-            _: ModelDef | _: FlowDef | _: TypeDef | _: PartialQueryDef | _: ExtendDef =>
+            _: UseDevice | _: Import | _: ValDef | _: TopLevelFunctionDef | _: ModelDef |
+            _: FlowDef | _: TypeDef | _: PartialQueryDef | _: ExtendDef =>
           false
         case _ =>
           true
@@ -1677,10 +1677,7 @@ object AccessCheck extends Phase("access-check"):
             case _ =>
         case c: CreateSchema =>
           c.location.foreach(l => checkWritePath(l.unquotedValue, c.span))
-          checkProperties(
-            c.options.map(o => o.key -> o.value) ++
-              c.properties.toSeq.flatten.map(p => p.key -> p.value)
-          )
+          checkProperties(c.options.map(o => o.key -> o.value))
           val obj = schemaTarget(c.schema)
           obj match
             case SecurableObject.Schema(cn, _) =>
@@ -1709,8 +1706,8 @@ object AccessCheck extends Phase("access-check"):
           checkPath(c.path.unquotedValue, Privilege.write, c.span)
           require(SecurableObject.org(principal.org.get), Privilege.create, c.span)
           c.options.foreach(o => requireAdmin(s"set ${o.key.fullName} of a database", c.span))
-        case _: TableDef | _: AlterVariable =>
-        case other                          =>
+        case _: AlterVariable =>
+        case other            =>
           // Databases, snapshots, and branches change a whole catalog or attach new ones
           requireAdmin(s"run ${other.nodeName}", other.span)
 

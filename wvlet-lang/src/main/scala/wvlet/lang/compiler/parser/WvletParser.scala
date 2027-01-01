@@ -1970,7 +1970,6 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           CreateSchema(
             name,
             ifNotExistsModifier(),
-            None,
             spanFrom(t),
             location = location,
             options = saveOptions()
@@ -4027,40 +4026,6 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     end match
   end renameColumnOrStatement
 
-  def renameColumnExpr(relation: Relation): RenameColumnsFromRelation =
-    node("'rename'") {
-      val t     = consume(WvletToken.RENAME)
-      val items = List.newBuilder[Alias]
-
-      def item(): Alias =
-        val t = scanner.lookAhead()
-        t.token match
-          case WvletToken.IDENTIFIER | WvletToken.BACKQUOTED_IDENTIFIER =>
-            val name = qualifiedColumn(identifierSingle())
-            consume(WvletToken.AS)
-            val alias = identifierSingle()
-            Alias(alias, name, spanFrom(t))
-          case _ =>
-            expected("a column name", t)
-
-      def nextItem(): Unit =
-        val t = scanner.lookAhead()
-        t.token match
-          case WvletToken.COMMA =>
-            consume(WvletToken.COMMA)
-            nextItem()
-          case token if WvletToken.isQueryDelimiter(token) =>
-          // finish
-          case t if t.tokenType == TokenType.Keyword =>
-          // finish
-          case _ =>
-            items += item()
-            nextItem()
-
-      nextItem()
-      RenameColumnsFromRelation(relation, itemsOf(t)(items.result()), spanFrom(t))
-    }
-
   def shiftColumnsExpr(input: Relation): ShiftColumns =
     node("'shift'") {
       val t = consume(WvletToken.SHIFT)
@@ -4597,20 +4562,6 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       case _ =>
         expected("a table, a model, a file, or a query", t)
     end match
-  }
-
-  def attributeList(): List[Attribute] =
-    val t = scanner.lookAhead()
-    t.token match
-      case WvletToken.EOF =>
-        List.empty
-      case _ =>
-        val e = attribute()
-        e :: attributeList()
-
-  def attribute(): Attribute = node {
-    val t = scanner.lookAhead()
-    SingleColumn(EmptyName, expression(), spanFrom(t))
   }
 
   def expression(): Expression = node {

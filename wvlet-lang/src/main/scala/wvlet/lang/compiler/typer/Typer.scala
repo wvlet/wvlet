@@ -73,8 +73,6 @@ import wvlet.lang.model.expr.Window
 import wvlet.lang.model.expr.InRelation
 import wvlet.lang.model.expr.NotInRelation
 import wvlet.lang.model.expr.SubQueryExpression
-import wvlet.lang.model.expr.TupleInRelation
-import wvlet.lang.model.expr.TupleNotInRelation
 import wvlet.lang.model.DataType
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.DataType.AggregationType
@@ -88,7 +86,6 @@ import wvlet.lang.model.expr.UnresolvedGroupingKey
 import wvlet.lang.compiler.parser.DataTypeParser
 import wvlet.lang.model.plan.*
 import wvlet.lang.model.Type
-import wvlet.lang.model.Type.NoType
 import wvlet.lang.model.Type.FunctionType
 import wvlet.uni.log.LogSupport
 
@@ -515,16 +512,16 @@ object Typer extends Phase("typer") with LogSupport:
         // The name in `use <schema>` is a namespace reference, not a value expression: mark it
         // typed so it doesn't surface as an unresolved expression
         markNamespaceRef(u.schema)
-        typeNode(u)
+        u
       case u: UseConnector =>
         markNamespaceRef(u.connector)
-        typeNode(u)
+        u
       case u: UseDatabase =>
         markNamespaceRef(u.name)
-        typeNode(u)
+        u
       case u: UseDevice =>
         markNamespaceRef(u.device)
-        typeNode(u)
+        u
       // `create table <name>` action (Wvlet sources only): the columns come from the `table`
       // declaration in scope. SQL sources may legitimately have column-less CREATE TABLE forms
       // (e.g. Trino's CREATE TABLE ... WITH (properties)), which are left as parsed
@@ -538,7 +535,7 @@ object Typer extends Phase("typer") with LogSupport:
             markNamespaceRef(tableExpr)
             val typed = c.copy(table = tableExpr, tableElems = decl.columns)
             typed.copyMetadataFrom(c)
-            typeNode(typed)
+            typed
           case None =>
             val hint = TableBindings
               .declaredBindingOf(c.table.leafName)
@@ -604,18 +601,17 @@ object Typer extends Phase("typer") with LogSupport:
               }
           case _ =>
         end match
-        typeNode(d)
+        d
       case t: Truncate =>
         t.target match
           case q: QualifiedName =>
             markNamespaceRef(q)
             warnUnknownStaticCatalogTarget("truncate", q)
           case _ =>
-        typeNode(t)
+        t
       // Default: bottom-up typing for other nodes
       case other =>
-        val withTypedChildren = other.mapChildrenOutermost(typePlan)
-        typeNode(withTypedChildren)
+        other.mapChildrenOutermost(typePlan)
 
   /**
     * Type a model definition: the model body is typed in a child context that carries the model
@@ -696,8 +692,8 @@ object Typer extends Phase("typer") with LogSupport:
     */
   private def resolveCalls(e: Expression)(using ctx: Context): Expression =
     val hasCalls = (e :: e.collectSubExpressions).exists {
-      case _: FunctionApply | _: DotRef | _: SubQueryExpression | _: InRelation | _: NotInRelation |
-          _: TupleInRelation | _: TupleNotInRelation =>
+      case _: FunctionApply | _: DotRef | _: SubQueryExpression | _: InRelation |
+          _: NotInRelation =>
         true
       case _ =>
         false
@@ -1391,8 +1387,6 @@ object Typer extends Phase("typer") with LogSupport:
     rel match
       case a: AliasedRelation if a.relationType.isResolved =>
         a.alias.tpe = a.relationType
-      case n: NamedRelation if n.relationType.isResolved =>
-        n.name.tpe = n.relationType
       case t: TableRef if t.relationType.isResolved =>
         t.name.tpe = t.relationType
       case g: GroupBy if !g.isSql =>
@@ -2174,10 +2168,6 @@ object Typer extends Phase("typer") with LogSupport:
         typeRelation(i.in)
       case i: NotInRelation =>
         typeRelation(i.in)
-      case i: TupleInRelation =>
-        typeRelation(i.in)
-      case i: TupleNotInRelation =>
-        typeRelation(i.in)
       case _ =>
         ()
 
@@ -2198,10 +2188,6 @@ object Typer extends Phase("typer") with LogSupport:
         typeExpression(i.a)
       case i: NotInRelation =>
         typeExpression(i.a)
-      case i: TupleInRelation =>
-        typeExpression(i.tuple)
-      case i: TupleNotInRelation =>
-        typeExpression(i.tuple)
       case _ =>
         // Bottom-up: type children first - in place
         expr.children.foreach(typeExpression)
@@ -2333,22 +2319,5 @@ object Typer extends Phase("typer") with LogSupport:
       lambda.body.dataType,
       Nil
     )
-
-  /**
-    * Type a single node (fallback for nodes not handled by specific typing methods)
-    */
-  private def typeNode(plan: LogicalPlan)(using ctx: Context): LogicalPlan =
-    // Ensure type is set
-    if plan.tpe == NoType then
-      plan.tpe = inferType(plan)
-    plan
-
-  /**
-    * Fallback type inference for nodes not covered by rules
-    */
-  private def inferType(plan: LogicalPlan)(using ctx: Context): Type =
-    // For now, return NoType
-    // This will be expanded as we implement specific typing logic
-    NoType
 
 end Typer

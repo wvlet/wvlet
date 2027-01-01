@@ -55,9 +55,6 @@ case class PackageDef(
 case class Import(importRef: NameExpr, alias: Option[NameExpr], span: Span)
     extends LanguageStatement
 
-case class TypeAlias(alias: NameExpr, sourceTypeName: NameExpr, span: Span)
-    extends LanguageStatement
-
 case class TypeDef(
     name: TypeName,
     params: List[TypeParameter],

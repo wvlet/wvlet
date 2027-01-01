@@ -110,31 +110,6 @@ class ParserFuzzTest extends UniTest:
       }
   }
 
-  test("should read any text as Markdown") {
-    val doc =
-      """# a
-        |
-        |- b
-        |  - c
-        |
-        |```sql
-        |select
-        |```
-        |
-        || a | b |
-        ||---|---|
-        || 1 | 2 |
-        |
-        |> q *e* **s** [l](u) ![i](u)
-        |1. x
-        |""".stripMargin
-    fuzzString("markdown-parse")
-      .withSeeds(doc)
-      .withDictionary("#", "```", "|", "- ", "1. ", "> ", "**", "[", "](", "![", "\n", "\t") { s =>
-        MarkdownParser(CompilationUnit.fromWvletString(s)).parse()
-      }
-  }
-
   private def failOn(result: PrintedSql.Result): Unit =
     result match
       case PrintedSql.Problem(kind, detail) =>

@@ -132,12 +132,6 @@ object QuerySelector:
         selection match
           case QuerySelection.Single =>
             statementNear(unit, offset).map(_.span.end).getOrElse(offset)
-          case QuerySelection.AllBefore =>
-            // The span of a save starts at its own keyword, after its query
-            statements(unit.unresolvedPlan)
-              .find(_._2.containsInclusive(offset))
-              .map(_._1.span.end)
-              .getOrElse(offset)
           case _ =>
             offset
 
@@ -176,15 +170,6 @@ object QuerySelector:
             }
           }
           .getOrElse(inputPlan)
-      case QuerySelection.AllBefore =>
-        inputPlan.match
-          case p: PackageDef =>
-            p.copy(statements =
-              p.statements
-                .filter(t => t.span.end <= targetOffset || t.span.containsInclusive(targetOffset))
-            )
-          case _ =>
-            inputPlan
       case QuerySelection.All =>
         inputPlan
     end match

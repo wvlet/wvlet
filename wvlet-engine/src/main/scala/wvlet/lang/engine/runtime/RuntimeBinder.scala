@@ -189,8 +189,6 @@ class RuntimeBinder(planner: Planner):
         bind(r.child)
       case p: PartitioningHint =>
         bind(p.child)
-      case n: NamedRelation =>
-        requalify(bind(n.child), n.name.leafName)
       case e: EmptyRelation =>
         // One row without columns
         RuntimePlan.Values(IndexedSeq.empty, Batch.ofRows(1))
@@ -272,8 +270,6 @@ class RuntimeBinder(planner: Planner):
         unnestProject(p)
       case p: Project =>
         windowProject(p)
-      case s: SQLSelect =>
-        bind(planner.desugarSQLSelect(s))
       // New columns with aggregates or unnest fail in the shared Binder
       case a: AddColumnsToRelation =>
         columnEdit(a.child, prepend = false, a.newColumns)
@@ -1052,8 +1048,6 @@ class RuntimeBinder(planner: Planner):
     j.cond match
       case JoinOn(e, _) =>
         Some(e)
-      case JoinOnEq(keys, _) =>
-        Some(Expression.concatWithEq(keys))
       case _ =>
         None
 

@@ -1268,7 +1268,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         case SqlToken.SCHEMA =>
           val ifNotExists = parseIfNotExists()
           val schemaName  = qualifiedName()
-          CreateSchema(schemaName, ifNotExists, None, spanFrom(t))
+          CreateSchema(schemaName, ifNotExists, spanFrom(t))
         case SqlToken.VIEW =>
           val viewName = qualifiedName()
           consume(SqlToken.AS)

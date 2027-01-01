@@ -474,11 +474,6 @@ object Expression:
       And(a, b, NoSpan)
     }
 
-  def concatWithEq(expr: Seq[Expression]): Expression =
-    concat(expr) { case (a, b) =>
-      Eq(a, b, NoSpan)
-    }
-
   def newIdentifier(x: String): Identifier =
     if x.startsWith("`") && x.endsWith("`") then
       BackQuotedIdentifier(x.stripPrefix("`").stripSuffix("`"), DataType.UnknownType, NoSpan)

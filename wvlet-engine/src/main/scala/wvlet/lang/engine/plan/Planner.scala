@@ -155,10 +155,6 @@ class Planner(
           collectQualifiedNames(in.in)
         case in: NotInRelation =>
           collectQualifiedNames(in.in)
-        case in: TupleInRelation =>
-          collectQualifiedNames(in.in)
-        case in: TupleNotInRelation =>
-          collectQualifiedNames(in.in)
       }
 
   /** The name that `*`, or `q.*` with a qualifier, shows a field by. None for a hidden field */
@@ -240,8 +236,6 @@ class Planner(
           j.cond match
             case JoinOn(e, _) =>
               conjuncts(e)
-            case JoinOnEq(keys, _) =>
-              conjuncts(Expression.concatWithEq(keys))
             case _ =>
               Nil
         cond.foreach {
@@ -1461,26 +1455,6 @@ class Planner(
     builder.union(parts.toIndexedSeq, outSchema)
 
   end unpivot
-
-  // --- SQL SELECT blocks ----------------------------------------------------------------
-
-  /** A SQL SELECT block as wvlet operators: filters, grouping, HAVING, projection, order, limit */
-  private[engine] def desugarSQLSelect(s: SQLSelect): Relation =
-    var r: Relation = s.child
-    s.filters.foreach(f => r = Filter(r, f.filterExpr, f.span))
-    if s.groupingKeys.nonEmpty then
-      r = GroupBy(r, s.groupingKeys, s.span)
-      s.having.foreach(h => r = Filter(r, h.filterExpr, h.span))
-    r = Project(r, s.selectItems, s.span)
-    if s.orderBy.nonEmpty then
-      r = Sort(r, s.orderBy.toList, s.span, readsInput = true)
-    s.limit
-      .foreach {
-        case l: LongLiteral =>
-          r = Limit(r, l, s.span)
-        case _ =>
-      }
-    r
 
   // --- projection -----------------------------------------------------------------------
 

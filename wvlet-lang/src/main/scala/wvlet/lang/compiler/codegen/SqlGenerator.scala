@@ -438,10 +438,6 @@ object SqlGenerator:
         List(i.a)
       case i: NotInRelation =>
         List(i.a)
-      case i: TupleInRelation =>
-        List(i.tuple)
-      case i: TupleNotInRelation =>
-        List(i.tuple)
       case _ =>
         e.children
 
@@ -479,7 +475,7 @@ object SqlGenerator:
       x match
         case _: FunctionApply | _: WindowApply | _: InterpolatedString | _: NativeExpression |
             _: UserFunctionCall | _: SubQueryExpression | _: InRelation | _: NotInRelation |
-            _: TupleInRelation | _: TupleNotInRelation | _: Exists =>
+            _: Exists =>
           false
         case _ =>
           x.children.forall(plain)
@@ -764,10 +760,6 @@ object SqlGenerator:
           ownPlan(r.in)
         case r: NotInRelation =>
           ownPlan(r.in)
-        case r: TupleInRelation =>
-          ownPlan(r.in)
-        case r: TupleNotInRelation =>
-          ownPlan(r.in)
       }
       // Bottom-up, so that a written-out column isn't read again (`10 - v as v`)
       e.transformUpExpression {
@@ -1011,7 +1003,7 @@ object SqlGenerator:
 
   private[lang] def passesThrough(item: Attribute): Boolean =
     item match
-      case _: AllColumns | _: ResolvedAttribute | _: UnresolvedAttribute | _: AttributeRef =>
+      case _: AllColumns =>
         true
       case SingleColumn(name, id: Identifier, _) =>
         name.isEmpty || name.leafName.equalsIgnoreCase(id.leafName)
@@ -1098,7 +1090,7 @@ object SqlGenerator:
         // SQL merges the columns of USING, which `a.k` may not name above the join
         val mergesColumns =
           j.cond match
-            case NoJoinCriteria | _: JoinOn | _: JoinOnEq =>
+            case NoJoinCriteria | _: JoinOn =>
               false
             case _ =>
               true
@@ -1135,8 +1127,6 @@ object SqlGenerator:
           Some(Nil)
         case JoinOn(e, _) =>
           Some(List(e))
-        case JoinOnEq(keys, _) =>
-          Some(List(Expression.concatWithEq(keys)))
         case _ =>
           None
     val isInner =
@@ -4533,8 +4523,6 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           Some(wsOrNL + text("using") + ws + paren(cl(u.columns.map(expr))))
         case JoinOn(e, _) =>
           Some(wsOrNL + wl("on", expr(e)))
-        case JoinOnEq(keys, _) =>
-          Some(wsOrNL + wl("on", expr(Expression.concatWithEq(keys))))
     group(l + joinType + ws + r + c)
 
   end joinedInputs

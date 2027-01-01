@@ -509,8 +509,6 @@ object GenSQL extends Phase("generate-sql"):
         Some(aliases ++ outputColumnNamesOf(a.child).getOrElse(Nil).drop(aliases.size))
       case a: AliasedRelation =>
         outputColumnNamesOf(a.child)
-      case n: NamedRelation =>
-        outputColumnNamesOf(n.child)
       case p: Project =>
         val names = p
           .selectItems
