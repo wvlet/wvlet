@@ -700,7 +700,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     scanner.lookAhead().token match
       case SqlToken.AUTHORIZATION =>
         consume(SqlToken.AUTHORIZATION)
-        consume(SqlToken.L_PAREN)
+        // Trino has no parentheses here
+        val inParen = consumeIfExist(SqlToken.L_PAREN)
 
         val (principal, principalType) =
           scanner.lookAhead().token match
@@ -716,7 +717,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               val principal = identifier()
               (principal, None)
 
-        consume(SqlToken.R_PAREN)
+        if inParen then
+          consume(SqlToken.R_PAREN)
         AlterTable(
           tableName,
           tableIfExists,
@@ -844,7 +846,9 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
   def parseParameter(): (NameExpr, Expression) =
     val name = identifier()
-    consume(SqlToken.EQ) // Using = for parameter assignment
+    // `=>` in Trino
+    if !consumeIfExist(SqlToken.R_DOUBLE_ARROW) then
+      consume(SqlToken.EQ)
     val value = expression()
     (name, value)
 

@@ -1979,7 +1979,15 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               wl("alter", "column", expr(c.column), "set", "not", "null")
             case s: SetAuthorizationOp =>
               val principalType = s.principalType.map(text).getOrElse(empty)
-              wl("set", "authorization", paren(wl(principalType, expr(s.principal))))
+              val principal     = wl(principalType, expr(s.principal))
+              wl(
+                "set",
+                "authorization",
+                if dbType == DBType.Trino then
+                  principal
+                else
+                  paren(principal)
+              )
             case s: SetPropertiesOp =>
               val props = s
                 .properties
@@ -1990,10 +1998,16 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             case e: ExecuteOp =>
               val params =
                 if e.parameters.nonEmpty then
+                  // Trino reads `a = 1` as a comparison
+                  val assign =
+                    if dbType == DBType.Trino then
+                      "=>"
+                    else
+                      "="
                   val paramList = e
                     .parameters
                     .map { case (k, v) =>
-                      wl(expr(k), "=", expr(v))
+                      wl(expr(k), assign, expr(v))
                     }
                   Some(paren(cl(paramList)))
                 else

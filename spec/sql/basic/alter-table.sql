@@ -31,6 +31,13 @@ ALTER TABLE IF EXISTS users SET AUTHORIZATION (USER admin);
 -- Test ALTER TABLE IF EXISTS SET AUTHORIZATION with ROLE
 ALTER TABLE IF EXISTS users SET AUTHORIZATION (ROLE data_team);
 
+-- Trino's forms, without parentheses and with named arguments
+ALTER TABLE users SET AUTHORIZATION alice;
+ALTER TABLE users SET AUTHORIZATION USER alice;
+ALTER TABLE users SET AUTHORIZATION ROLE data_team;
+ALTER TABLE users EXECUTE optimize(file_size_threshold => '10MB');
+ALTER TABLE users EXECUTE optimize(file_size_threshold => '10MB') WHERE created_at < '2023-01-01';
+
 -- Test Trino-style ALTER TABLE ADD COLUMN with options
 ALTER TABLE users ADD COLUMN description VARCHAR NOT NULL COMMENT 'User description';
 

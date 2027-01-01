@@ -95,9 +95,10 @@ alterTableAction:
   |   ADD COLUMN [ IF NOT EXISTS ] column type [ columnAttribute ]*
   |   DROP COLUMN [ IF EXISTS ] column
   |   ALTER [ COLUMN ] column alterColumnAction
+  |   SET AUTHORIZATION [ USER | ROLE ] identifier
   |   SET AUTHORIZATION '(' [ USER | ROLE ] identifier ')'
   |   SET PROPERTIES property [, property ]*
-  |   EXECUTE identifier [ '(' property [, property ]* ')' ] [ WHERE booleanExpression ]
+  |   EXECUTE identifier [ '(' argument [, argument ]* ')' ] [ WHERE booleanExpression ]
 
 alterColumnAction:
       SET DATA TYPE type [ USING expression ]
@@ -218,6 +219,9 @@ drop:
 
 prepare:
       PREPARE identifier { FROM | AS } explainable
+
+argument:
+      identifier { '=>' | '=' } expression
 
 execute:
       EXECUTE identifier [ '(' [ expression [, expression ]* ] ')' ]

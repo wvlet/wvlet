@@ -545,6 +545,7 @@ class AccessCheckTest extends UniTest:
     codeOf(ac, "alter table daily execute optimize", isSQL = true) shouldBe None
     for q <- Seq(
         "alter table daily execute add_files(location = 's3://b/raw', format = 'ORC')",
+        "alter table daily execute add_files(location => 's3://b/raw', format => 'ORC')",
         "alter table daily execute add_files_from_table(schema_name = 'raw', table_name = 'events')"
       )
     do
