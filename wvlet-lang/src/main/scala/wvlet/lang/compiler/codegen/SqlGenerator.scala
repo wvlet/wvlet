@@ -737,6 +737,61 @@ object SqlGenerator:
     shadowed.isEmpty || referencedNames(columns).forall(n => !shadowed.contains(n))
 
   /**
+    * Whether `e`, which reads the output of `items` over `input`, means the same over `input`, as
+    * far as a star such as `c.*` in `items` goes. Above the select, `id` is the column of `c`. In
+    * the input it may be a column of several tables, or the merged key of a USING join
+    */
+  private[codegen] def starScopeSafe(
+      e: Expression,
+      items: List[Attribute],
+      input: Relation
+  ): Boolean =
+    val isStarOfOne = items.exists {
+      case SingleColumn(_, DotRef(q, _: Wildcard, _, _), _) =>
+        !isOnlyTable(input, q)
+      case _ =>
+        false
+    }
+    !isStarOfOne || !readsBareName(e, input)
+
+  /** Whether `table` names all that `from` reads */
+  private def isOnlyTable(from: Relation, table: Expression): Boolean =
+    (from, table) match
+      case (a: AliasedRelation, q: NameExpr) =>
+        a.alias.leafName.equalsIgnoreCase(q.leafName)
+      case (t: HasTableName, q: NameExpr) =>
+        t.name.name.equalsIgnoreCase(q.leafName)
+      case (t: TableRef, q: NameExpr) =>
+        t.name.leafName.equalsIgnoreCase(q.leafName)
+      case (_: Selection | _: SetOperation | _: WithQuery, _) =>
+        false
+      case (u: UnaryRelation, _) =>
+        isOnlyTable(u.child, table)
+      case _ =>
+        false
+
+  /** Whether `e` reads a column of `input` without the name of its table, and none with it */
+  private def readsBareName(e: Expression, input: Relation): Boolean =
+    var bare                      = false
+    var qualified                 = false
+    def loop(x: Expression): Unit =
+      x match
+        case DotRef(q: Identifier, _, _, _) if hasTable(input, q.leafName) =>
+          qualified = true
+        case d: DotRef =>
+          // A field or a method of a column
+          loop(d.qualifier)
+        case f: FunctionApply if f.base.isInstanceOf[Identifier] =>
+          f.children.filterNot(_ eq f.base).foreach(loop)
+        case _: Wildcard | _: ContextInputRef =>
+        case _: Identifier                    =>
+          bare = true
+        case _ =>
+          x.children.foreach(loop)
+    loop(e)
+    bare && !qualified
+
+  /**
     * The select items below `s` when its `key`, an expression of SQL's ORDER BY, reads an input
     * column that one of them redefines. Otherwise empty: the key means the same over the output
     */
@@ -785,6 +840,8 @@ object SqlGenerator:
         a.alias.leafName.equalsIgnoreCase(name)
       case t: TableRef =>
         t.name.leafName.equalsIgnoreCase(name)
+      case t: HasTableName =>
+        t.name.name.equalsIgnoreCase(name)
       case _: Project | _: SetOperation | _: WithQuery =>
         false
       case r =>
@@ -2022,9 +2079,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case d: Distinct =>
         val op =
           if d.child.selectItems.exists(hasWindow) then
-            FoldOp.DistinctWindow(whereOnPartitions(block, d.child.selectItems))
+            FoldOp.DistinctWindow(whereOnPartitions(block, d.child.selectItems, d.child.child))
           else
-            FoldOp.Distinct(whereScopeSafe(block, d.child.selectItems))
+            FoldOp.Distinct(whereScopeSafe(block, d.child.selectItems, d.child.child))
         if block.accepts(op) then
           relation(d.child.child, block.copy(isDistinct = true, selectItems = d.child.selectItems))
         else
@@ -2034,7 +2091,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           val scopeSafe =
             in match
               case g: GroupBy =>
-                inputOrderScopeSafe(block, groupItems(g, block)._1)
+                inputOrderScopeSafe(block, groupItems(g, block)._1, g.child)
               case _ =>
                 true
           if block.accepts(FoldOp.Having(scopeSafe)) then
@@ -2087,9 +2144,14 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         val items = selectItemsOf(s)
         val op    =
           if items.exists(hasWindow) then
-            FoldOp.Window(whereOnPartitions(block, items), inputOrderScopeSafe(block, items))
+            FoldOp.Window(
+              whereOnPartitions(block, items, s.child),
+              inputOrderScopeSafe(block, items, s.child)
+            )
           else
-            FoldOp.Project(whereScopeSafe(block, items) && inputOrderScopeSafe(block, items))
+            FoldOp.Project(
+              whereScopeSafe(block, items, s.child) && inputOrderScopeSafe(block, items, s.child)
+            )
         if block.accepts(op) then
           s.child match
             case g @ (_: GroupBy | Filter(_: GroupBy, _, _)) =>
@@ -3542,23 +3604,33 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         false
 
   /**
-    * Whether every WHERE conjunct of `block` can move below a projection with `items`
+    * Whether every WHERE conjunct of `block` can move below a projection of `input` with `items`
     */
-  private def whereScopeSafe(block: SQLBlock, items: List[Attribute]): Boolean = block
-    .whereFilter
-    .forall(f => scopeSafe(f.filterExpr, items))
+  private def whereScopeSafe(block: SQLBlock, items: List[Attribute], input: Relation): Boolean =
+    block
+      .whereFilter
+      .forall(f => scopeSafe(f.filterExpr, items) && starScopeSafe(f.filterExpr, items, input))
 
   /**
     * Whether a select list with `items` may join `block` under its flow `order by`: SQL reads the
     * names inside an expression or a window of a sort key from the input of the SELECT, while the
     * flow reads the output of the select list. SQL's own ORDER BY means the input
     */
-  private def inputOrderScopeSafe(block: SQLBlock, items: List[Attribute]): Boolean =
+  private def inputOrderScopeSafe(
+      block: SQLBlock,
+      items: List[Attribute],
+      input: Relation
+  ): Boolean =
     block.orderReadsInput || !block.inputOrder ||
-      block.orderBy.forall(k => isColumnName(k.sortKey) || scopeSafe(k.sortKey, items))
+      block
+        .orderBy
+        .forall(k =>
+          isColumnName(k.sortKey) ||
+            scopeSafe(k.sortKey, items) && starScopeSafe(k.sortKey, items, input)
+        )
 
   private def aggOp(block: SQLBlock, s: Selection)(using SyntaxContext): FoldOp = FoldOp.Agg(
-    inputOrderScopeSafe(block, aggregationItems(s)._1)
+    inputOrderScopeSafe(block, aggregationItems(s)._1, s.child)
   )
 
   /**
@@ -3597,8 +3669,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     * Whether every WHERE conjunct of `block` can move below a projection with `items`, because it
     * keeps or drops whole partitions of every window in them
     */
-  private def whereOnPartitions(block: SQLBlock, items: List[Attribute]): Boolean =
-    whereScopeSafe(block, items) &&
+  private def whereOnPartitions(block: SQLBlock, items: List[Attribute], input: Relation): Boolean =
+    whereScopeSafe(block, items, input) &&
       partitionColumns(items).exists { columns =>
         block.whereFilter.forall(f => readsOnly(f.filterExpr, columns))
       }
@@ -4545,7 +4617,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   private def groupBy(g: GroupBy, block: SQLBlock)(using sc: SyntaxContext): Doc =
     // Translate GroupBy node without any projection (select) to Agg node
     val (items, input) = groupItems(g, block)
-    if block.accepts(FoldOp.Group(inputOrderScopeSafe(block, items))) then
+    if block.accepts(FoldOp.Group(inputOrderScopeSafe(block, items, g.child))) then
       val newBlock = block.copy(
         selectItems = items,
         orderBy = groupSortKeys(block.orderBy, g, items),

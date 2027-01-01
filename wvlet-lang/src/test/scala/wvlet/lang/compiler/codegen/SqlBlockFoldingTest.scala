@@ -140,6 +140,30 @@ class SqlBlockFoldingTest extends UniTest:
     sql shouldContain "offset 2"
   }
 
+  test("nest a select of one table's columns below a filter that reads them by their bare names") {
+    val join = "from c join o on c.id = o.id"
+    for q <- List(
+        s"${join} select c.* where id > 1",
+        s"${join} select c.* where id.to_string = '1'",
+        s"${join} select c.* order by id + 1 limit 1",
+        // A field of each row
+        "from t select s.* where x > 1"
+      )
+    do
+      selects(wvletToSQL(q)) shouldBe 2
+    for q <- List(
+        s"${join} select c.* where c.id > 1",
+        s"${join} where x > 1 select c.*",
+        s"${join} order by x select c.*",
+        s"${join} select c.* order by id",
+        s"${join} select * where x > 1",
+        "from t select t.* where x > 1",
+        "from t as a where x > 1 select a.* where y > 1"
+      )
+    do
+      selects(wvletToSQL(q)) shouldBe 1
+  }
+
   test("nest an offset after a limit") {
     // `(… limit 3) offset 2` takes three rows, then skips two
     selects(sqlToSQL("select * from (select * from t order by x limit 3) offset 2")) shouldBe 2
