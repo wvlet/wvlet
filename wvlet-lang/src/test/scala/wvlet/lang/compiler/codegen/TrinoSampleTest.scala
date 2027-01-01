@@ -13,11 +13,15 @@
  */
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.catalog.Catalog
+import wvlet.lang.catalog.InMemoryCatalog
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.parser.ParserPhase
+import wvlet.lang.model.DataType
 import wvlet.uni.test.UniTest
 
 /** Samples in Trino SQL, which has only `tablesample bernoulli (p)` and `tablesample system (p)` */
@@ -95,6 +99,45 @@ class TrinoSampleTest extends UniTest:
       "limit 2 ) as b on a.x = b.x"
     generate(CompilationUnit.fromSqlString(sql), DBType.DuckDB) shouldContain
       "join b tablesample reservoir (2) on a.x = b.x"
+  }
+
+  test("should keep the name of a sampled table in the SQL converted to Wvlet") {
+    Seq(
+      "select * from a cross join b tablesample bernoulli (10) where b.x > 1",
+      "select * from a left join s.b tablesample bernoulli (10) on a.x = b.x",
+      "select * from a left join c as b tablesample bernoulli (10) on a.x = b.x"
+    ).foreach { sql =>
+      val wv = WvletGenerator(fromSQL = true)
+        .print(ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql)))
+        .replaceAll("\\s+", " ")
+      wv shouldContain "} as b"
+      val printed = generate(CompilationUnit.fromWvletString(wv), DBType.DuckDB)
+      printed shouldContain "tablesample bernoulli (10%)"
+      printed shouldContain ") as b"
+    }
+  }
+
+  test("should keep the name of a sampled table that the catalog has") {
+    val catalog = InMemoryCatalog("c", Nil, DBType.Trino)
+    catalog.createSchema(Catalog.TableSchema(Some("c"), "s"), Catalog.CreateMode.FAIL_IF_EXISTS)
+    Seq("a", "b").foreach { t =>
+      catalog.createTable(
+        Catalog.TableDef(
+          Catalog.TableName(Some("c"), Some("s"), t),
+          Seq(Catalog.TableColumn("x", DataType.LongType))
+        ),
+        Catalog.CreateMode.FAIL_IF_EXISTS
+      )
+    }
+    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.Trino))
+    compiler.setDefaultCatalog(catalog)
+    compiler.setDefaultSchema("s")
+    val unit = CompilationUnit.fromSqlString(
+      "select b.x from a join b tablesample reservoir (2 rows) on a.x = b.x"
+    )
+    val result = compiler.compileSingleUnit(unit)
+    GenSQL.generateSQL(unit)(using result.context).replaceAll("\\s+", " ") shouldContain
+      "limit 2 ) as b on a.x = b.x"
   }
 
 end TrinoSampleTest

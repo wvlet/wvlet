@@ -4809,7 +4809,12 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           tableAlias(r)
         case _ =>
           r
-    sampled(aliased)
+    r match
+      case _: Unnest | _: Lateral =>
+        // It reads the rows of the tables before it, so the sample is taken after the join
+        aliased
+      case _ =>
+        sampled(aliased)
 
   end relation
 

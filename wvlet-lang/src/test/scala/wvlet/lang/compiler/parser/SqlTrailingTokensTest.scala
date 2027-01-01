@@ -166,6 +166,9 @@ class SqlTrailingTokensTest extends UniTest:
         case Project(Join(_, _, _: Sample, _, _, _), _, _) =>
       }
     }
+    query("select * from a cross join unnest(a.xs) as t(x) tablesample bernoulli (10)") shouldMatch {
+      case Project(Sample(_: Join, _, _, _, _, _), _, _) =>
+    }
     query("select * from (a cross join b) tablesample bernoulli (10)") shouldMatch {
       case Project(Sample(_: Join, _, _, _, _, _), _, _) =>
     }

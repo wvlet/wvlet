@@ -2429,8 +2429,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           s.child match
             case a: AliasedRelation =>
               Some(expr(a.alias))
-            case t: TableRef if sc.inFromClause =>
-              Some(text(sqlName(NameExpr.quotedName(t.name.leafName))))
+            case t: (TableRef | TableScan) if sc.inFromClause =>
+              JoinInput.visibleName(t).map(n => text(sqlName(NameExpr.quotedName(n))))
             case _ =>
               None
         if sc.inFromClause then
