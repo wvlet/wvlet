@@ -17,10 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.compiler.planner.ExecutionPlanner
-import wvlet.lang.engine.generated.DifferentialRunner
 import wvlet.lang.engine.generated.DuckDB
-import wvlet.lang.engine.generated.Ran
 import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
 
@@ -45,48 +42,9 @@ class ModelParameterScopeTest extends UniTest:
 
   private val cte = "with t(id, v, s) as (values (1, 10, 'x'), (2, 20, 'yy'), (3, 30, 'zzz')) "
 
-  private def duckdb(sql: String): List[String] =
-    val conn = DuckDB.connect()
-    try
-      DifferentialRunner.duckdb(conn, sql, 10000) match
-        case Ran.Ok(r) =>
-          r.rows.map(_.mkString(",")).sorted.toList
-        case other =>
-          fail(s"${other}\n${sql}")
-    finally conn.close()
+  private def engine(lib: String, flow: String): List[String] = FlowRows.engine(flow, lib)
 
-  private def compiled[A](lib: String, flow: String, db: DBType)(
-      body: (CompilationUnit, Context) => A
-  ): A =
-    val unit = CompilationUnit.fromWvletString(flow)
-    val libs =
-      if lib.isEmpty then
-        Nil
-      else
-        List(CompilationUnit.fromWvletString(lib))
-    val r = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = db))
-      .compileMultipleUnits(libs, unit)
-    r.failureReport.headOption.foreach((_, e) => throw e)
-    body(unit, r.context)
-
-  private def engineRows(q: Relation)(using ctx: Context): List[String] =
-    DifferentialRunner
-      .engineRows(WvletEngine().execute(GenSQL.expand(q, ctx)))
-      .rows
-      .map(_.mkString(",").replaceAll("(\\d)L\\b", "$1"))
-      .sorted
-      .toList
-
-  private def engine(lib: String, flow: String): List[String] =
-    compiled(lib, flow, DBType.Wvlet) { (unit, context) =>
-      given Context = context
-      FlowRows.defineVals(ExecutionPlanner.plan(unit, context))
-      engineRows(EngineTPCHBench.queryOf(unit).get)
-    }
-
-  private def generated(lib: String, flow: String): List[String] = duckdb(
-    compiled(lib, flow, DBType.DuckDB)((u, c) => GenSQL.generateSQL(u)(using c))
-  )
+  private def generated(lib: String, flow: String): List[String] = FlowRows.generated(flow, lib)
 
   private val routes = List[(String, (String, String) => List[String])](
     "engine"        -> engine,
@@ -413,7 +371,7 @@ class ModelParameterScopeTest extends UniTest:
           catch
             case NonFatal(e) =>
               fail(s"${e.getClass.getSimpleName}: ${e.getMessage}")
-        rows shouldBe duckdb(cte + sql)
+        rows shouldBe FlowRows.duckdb(cte + sql)
       }
 
   end for
@@ -421,12 +379,12 @@ class ModelParameterScopeTest extends UniTest:
   for (route, run) <- routes do
     test(s"a model of another file: ${route}") {
       run(defs, "model m(v: int) = { from r select id where id < v }\nfrom m(100)") shouldBe
-        duckdb(cte + "select id from t where v > 15")
+        FlowRows.duckdb(cte + "select id from t where v > 15")
     }
 
     test(s"a caller of another file: ${route}") {
       run("model m(v: int) = { from r select id where id < v }\n", defs + "from m(100)") shouldBe
-        duckdb(cte + "select id from t where v > 15")
+        FlowRows.duckdb(cte + "select id from t where v > 15")
     }
 
     test(s"reject a recursive model with parameters: ${route}") {
@@ -458,26 +416,21 @@ class ModelParameterScopeTest extends UniTest:
   end for
 
   test("a model called from a for-loop") {
-    val sql =
-      compiled(
-        "",
-        defs +
-          "model m(v: int) = { from r select id where id < v }\nfor x in [100, 3] {\n  from m(x)\n}",
-        DBType.DuckDB
-      )((u, c) => GenSQL.generateSQL(u)(using c))
-    sql.split(";").toList.filter(_.contains("select")).map(duckdb) shouldBe
-      List(duckdb("select unnest([2, 3])"), duckdb("select 2"))
+    val sql = FlowRows.sql(
+      defs +
+        "model m(v: int) = { from r select id where id < v }\nfor x in [100, 3] {\n  from m(x)\n}"
+    )
+    sql.split(";").toList.filter(_.contains("select")).map(FlowRows.duckdb) shouldBe
+      List(FlowRows.duckdb("select unnest([2, 3])"), FlowRows.duckdb("select 2"))
   }
 
   test("read a for-loop variable in the model that a model reads") {
-    val sql =
-      compiled(
-        "",
-        defs +
-          "model a = { from r0 where v > x }\nmodel m(q: int) = { from a where id < q select id }\nfor x in [15] {\n  from m(100)\n}",
-        DBType.DuckDB
-      )((u, c) => GenSQL.generateSQL(u)(using c))
-    duckdb(sql.split(";").find(_.contains("select")).get) shouldBe duckdb("select unnest([2, 3])")
+    val sql = FlowRows.sql(
+      defs +
+        "model a = { from r0 where v > x }\nmodel m(q: int) = { from a where id < q select id }\nfor x in [15] {\n  from m(100)\n}"
+    )
+    FlowRows.duckdb(sql.split(";").find(_.contains("select")).get) shouldBe
+      FlowRows.duckdb("select unnest([2, 3])")
   }
 
   // Both routes reject from_unixtime on the untyped column, each with its own exception
@@ -497,13 +450,14 @@ class ModelParameterScopeTest extends UniTest:
   // read it had other names
 
   private def schema(flow: String): String =
-    compiled("", defs + flow, DBType.DuckDB) { (unit, context) =>
-      GenSQL
-        .expand(EngineTPCHBench.queryOf(unit).get, context)
-        .relationType
-        .fields
-        .map(f => s"${f.name.name}:${f.dataType}")
-        .mkString(", ")
+    FlowRows.compiled(CompilationUnit.fromWvletString(defs + flow), DBType.DuckDB) {
+      (unit, context) =>
+        GenSQL
+          .expand(EngineTPCHBench.queryOf(unit).get, context)
+          .relationType
+          .fields
+          .map(f => s"${f.name.name}:${f.dataType}")
+          .mkString(", ")
     }
 
   for (name, flow, expected) <- List(
@@ -620,7 +574,8 @@ class ModelParameterScopeTest extends UniTest:
 
     for db <- List(DBType.DuckDB, DBType.Trino, DBType.Hive, DBType.Snowflake, DBType.BigQuery) do
       test(s"the SQL of ${name}: ${db}") {
-        def sql(flow: String) = compiled("", flow, db)((u, c) => GenSQL.generateSQL(u)(using c))
+        def sql(flow: String) = FlowRows
+          .sql(flow, db = db)
           .linesIterator
           .filterNot(_.startsWith("--"))
           .mkString("\n")
@@ -637,7 +592,7 @@ class ModelParameterScopeTest extends UniTest:
         |model b(c: any) = { from q0 select id, c.from_unixtime as x }
         |model m(c: any, d: int) = { from b(c) where id < d select x }
         |from m(d, 2)""".stripMargin
-    val expected = duckdb("select timestamp '1970-01-01 00:00:07.5'")
+    val expected = FlowRows.duckdb("select timestamp '1970-01-01 00:00:07.5'")
     orFail(engine("", flow)) shouldBe expected
     orFail(generated("", flow)) shouldBe expected
   }
@@ -668,7 +623,7 @@ class ModelParameterScopeTest extends UniTest:
       // The test defines every val before the query that the engine runs
       if route == "engine" && name.startsWith("val after") then
         ignore("The val is defined before the query here")
-      orFail(run(lib, q0 + dm)) shouldBe duckdb("select timestamp '1970-01-01 00:00:07.5'")
+      orFail(run(lib, q0 + dm)) shouldBe FlowRows.duckdb("select timestamp '1970-01-01 00:00:07.5'")
     }
 
   for (route, run) <- routes do
@@ -729,7 +684,7 @@ class ModelParameterScopeTest extends UniTest:
             |model m(c: any, d: any) = { from b(c) where id < 9 select x }
             |from m(d, [1])""".stripMargin
         )
-      ) shouldBe duckdb("select timestamp '1970-01-01 00:00:02'")
+      ) shouldBe FlowRows.duckdb("select timestamp '1970-01-01 00:00:02'")
     }
 
     test(s"a lambda parameter named like a column and the caller's parameter: ${route}") {
@@ -741,7 +696,7 @@ class ModelParameterScopeTest extends UniTest:
             |model m(c: any, d: double) = { from b(c) where id < d select x }
             |from m(d, 1.5)""".stripMargin
         )
-      ) shouldBe duckdb("select [11, 21]")
+      ) shouldBe FlowRows.duckdb("select [11, 21]")
     }
 
     test(s"an alias named like a column and the caller's parameter: ${route}") {
@@ -752,7 +707,7 @@ class ModelParameterScopeTest extends UniTest:
             |model m(c: any, d: double) = { from b(c) where id < d select x }
             |from m(id, 1.5)""".stripMargin
         )
-      ) shouldBe duckdb("select 7.5")
+      ) shouldBe FlowRows.duckdb("select 7.5")
     }
 
   end for
@@ -762,10 +717,10 @@ class ModelParameterScopeTest extends UniTest:
   }
 
   test("a column of a table missing from the catalog takes the type of the caller's parameter") {
-    def sql(db: DBType) =
-      compiled("", "model q0 = { from no_such_table }\n" + doubleMethod, db)((u, c) =>
-        GenSQL.generateSQL(u)(using c)
-      )
+    def sql(db: DBType) = FlowRows.sql(
+      "model q0 = { from no_such_table }\n" + doubleMethod,
+      db = db
+    )
     orFail(sql(DBType.DuckDB)) shouldContain "make_timestamp(cast(d * 1000000 as bigint))"
     orFail(sql(DBType.Trino)) shouldContain
       "cast(from_unixtime(d) AT TIME ZONE 'UTC' as timestamp(6))"

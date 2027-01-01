@@ -22,6 +22,8 @@ import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.vector.*
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -43,7 +45,9 @@ class NestedParquetWriteTest extends UniTest:
   private val conn: Connection = DriverManager.getConnection("jdbc:duckdb:")
   Files.createDirectories(dir)
 
-  override def afterAll: Unit = conn.close()
+  override def afterAll: Unit =
+    conn.close()
+    FileSystem.deleteRecursively(IOPath.parse(dir.toString))
 
   // Whether DuckDB reads Iceberg tables here, whose extension it downloads
   private lazy val readsIceberg =

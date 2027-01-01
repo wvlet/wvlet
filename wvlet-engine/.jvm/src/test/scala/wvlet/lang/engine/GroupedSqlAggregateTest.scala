@@ -14,10 +14,7 @@
 package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.engine.generated.DifferentialRunner
 import wvlet.lang.engine.generated.DuckDB
-import wvlet.lang.engine.generated.Ran
 import wvlet.uni.test.UniTest
 
 /**
@@ -32,38 +29,6 @@ class GroupedSqlAggregateTest extends UniTest:
   private val cte =
     "with t(k, n, s, xs) as (values ('a', 4, 'x', [1, 2]), ('a', 9, 'y', [3]), ('b', 1, 'z', [4])) "
 
-  private def compiled(flow: String, db: DBType): (CompilationUnit, Context) =
-    val unit = CompilationUnit.fromWvletString(rows + flow)
-    val r    = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = db))
-      .compileSingleUnit(unit)
-    r.failureReport.headOption.foreach((_, e) => throw e)
-    (unit, r.context)
-
-  private def duckdb(sql: String): List[String] =
-    val conn = DuckDB.connect()
-    try
-      DifferentialRunner.duckdb(conn, sql, 10000) match
-        case Ran.Ok(r) =>
-          r.rows.map(_.mkString(",")).sorted.toList
-        case other =>
-          throw IllegalStateException(s"${other}\n${sql}")
-    finally conn.close()
-
-  private def engine(flow: String): List[String] =
-    val (unit, context) = compiled(flow, DBType.Wvlet)
-    given Context       = context
-    val q               = EngineTPCHBench.queryOf(unit).get
-    DifferentialRunner
-      .engineRows(WvletEngine().execute(GenSQL.expand(q, context)))
-      .rows
-      .map(_.mkString(","))
-      .sorted
-      .toList
-
-  private def generated(flow: String): List[String] =
-    val (unit, context) = compiled(flow, DBType.DuckDB)
-    duckdb(GenSQL.generateSQL(unit)(using context))
-
   for (flow, sql) <- List(
       "agg max(s).concat('z') as c"       -> "select k, max(s) || 'z' as c from t group by k",
       "agg any_value(k).concat('z') as c" -> "select k, k || 'z' as c from t group by k",
@@ -73,9 +38,9 @@ class GroupedSqlAggregateTest extends UniTest:
     )
   do
     test(s"return DuckDB's rows for ${flow}") {
-      val expected = duckdb(cte + sql)
-      engine(flow) shouldBe expected
-      generated(flow) shouldBe expected
+      val expected = FlowRows.duckdb(cte + sql)
+      FlowRows.engine(rows + flow) shouldBe expected
+      FlowRows.generated(rows + flow) shouldBe expected
     }
 
 end GroupedSqlAggregateTest

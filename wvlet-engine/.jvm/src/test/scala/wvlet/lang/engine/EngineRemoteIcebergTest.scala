@@ -55,7 +55,9 @@ class EngineRemoteIcebergTest extends UniTest:
 
   private def newEngine = WvletEngine(baseDir = dir.toString, s3 = s3)
 
-  override def afterAll: Unit = server.close()
+  override def afterAll: Unit =
+    server.close()
+    FileSystem.deleteRecursively(IOPath.parse(dir.toString))
 
   /** A table of 2 commits, each of 3 files, then a delete of 5 rows: 55 rows in v3, 30 in v1 */
   private def newTable(name: String, places: Seq[String]): IOPath =

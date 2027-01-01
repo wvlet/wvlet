@@ -26,6 +26,8 @@ import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.exec.MemoryPool
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 import java.io.ByteArrayOutputStream
@@ -48,7 +50,9 @@ class EngineRemoteTextTest extends UniTest:
 
   private def newEngine = WvletEngine(baseDir = dir.toString, s3 = s3)
 
-  override def afterAll: Unit = server.close()
+  override def afterAll: Unit =
+    server.close()
+    FileSystem.deleteRecursively(IOPath.parse(dir.toString))
 
   private def gzip(b: Array[Byte]): Array[Byte] =
     val out = ByteArrayOutputStream()

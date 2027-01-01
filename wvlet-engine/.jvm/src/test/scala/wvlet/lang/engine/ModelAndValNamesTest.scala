@@ -14,9 +14,6 @@
 package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.compiler.planner.ExecutionPlanner
-import wvlet.lang.engine.generated.DifferentialRunner
 import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
 
@@ -455,35 +452,19 @@ class ModelAndValNamesTest extends UniTest:
       generated(flow) shouldBe expected
     }
 
-  // A def and a model of another file, whose offsets are those of the query by chance
-  private def withLibrary(lib: String, query: String): List[String] =
-    val libUnit = CompilationUnit.fromWvletString(lib)
-    val unit    = CompilationUnit.fromWvletString(query)
-    val r       = Compiler(
-      CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = DBType.Wvlet)
-    ).compileMultipleUnits(List(libUnit), unit)
-    r.failureReport.headOption.foreach((_, e) => throw e)
-    given Context = r.context
-    FlowRows.defineVals(ExecutionPlanner.plan(unit, r.context))
-    DifferentialRunner
-      .engineRows(
-        WvletEngine().execute(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, r.context))
-      )
-      .rows
-      .map(_.mkString(","))
-      .toList
-
+  // The offsets of a def and a model of another file are those of the query by chance
   private val libraryVals = "val p = {a: 1, v: 2}\nval t(id, v) = [[1, 10]]\n"
 
   test("read a field named like the parameter of a def of another file") {
     val lib = "def f(a: int): int = p.a + a\n"
-    withLibrary(lib, s"${libraryVals}from t select f(v) as x") shouldBe List("(exact,11,integer)")
+    FlowRows.engine(s"${libraryVals}from t select f(v) as x", lib) shouldBe
+      List("(exact,11,integer)")
   }
 
   test("read a field in a model of another file") {
     val lib =
       "model m(a: any) = {\n  from [[1, 10], [2, 20]] as r(id, v)\n  where id = p.a\n  select id\n}\n"
-    withLibrary(lib, s"${libraryVals}from m(v)") shouldBe List("(exact,1,integer)")
+    FlowRows.engine(s"${libraryVals}from m(v)", lib) shouldBe List("(exact,1,integer)")
   }
 
 end ModelAndValNamesTest
