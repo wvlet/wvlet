@@ -16,11 +16,14 @@ package wvlet.lang.engine
 import wvlet.lang.compiler.*
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.exec.Operator
+import wvlet.lang.engine.exec.ScanOp
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.Batch
 import wvlet.lang.model.plan.*
+import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.test.UniTest
 
@@ -137,19 +140,25 @@ class EngineParallelColumnDecodeTest extends UniTest:
     runner.submitted.get() shouldBe 0
   }
 
-  // The probe side: 20480 rows in row groups of 2048, so that its scan splits into parts
-  private lazy val fact: String = writeParquet("parallel_column_decode_fact.parquet", 20480, 2048)
-
   private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 
-  private def rows(e: WvletEngine, query: String): Seq[String] =
-    val unit = CompilationUnit.fromWvletString(
-      query.replace("$d", s"'${single}'").replace("$f", s"'${fact}'")
-    )
+  private def scans(op: Operator): Seq[ScanOp] =
+    op match
+      case s: ScanOp =>
+        Seq(s)
+      case other =>
+        other.children.flatMap(scans)
+
+  /** The sorted rows of the query, and its scans after the run */
+  private def run(e: WvletEngine, query: String): (Seq[String], Seq[ScanOp]) =
+    val unit           = CompilationUnit.fromWvletString(query.replace("$d", s"'${single}'"))
     val r              = compiler.compileSingleUnit(unit)
     given ctx: Context = r.context
     val q              = queryOf(unit.executionPlan).getOrElse(fail(s"No query in ${query}"))
-    e.execute(q).rows.map(_.mkString(",")).toSeq.sorted
+    val op             = e.physicalPlan(q)
+    val rows           = values(op.drain().iterator).map(_.mkString(",")).sorted
+    op.close()
+    (rows, scans(op))
 
   private def queryOf(e: ExecutionPlan): Option[Relation] =
     e match
@@ -160,18 +169,27 @@ class EngineParallelColumnDecodeTest extends UniTest:
       case _ =>
         None
 
-  test("return the same rows with the toggle on and off") {
-    // The single row group of $d is the build side of the join
-    val query =
-      """from $f as f
-        |join $d as d on f.k = d.id
-        |where f.id < 1000
-        |select d.name, d.amount, d.day, f.id""".stripMargin
-    val r = rows(on, query)
-    // Every fact row's k (0-24) is a dim id. The filter is on the fact side, so the dim scan has no
-    // row filter and reads its single row group with parallel decode
-    r.size shouldBe 1000
-    r shouldBe rows(off, query)
+  test("decode the single row group of a query's scan as tasks, and not with the toggle off") {
+    if TaskRunner.default.parallelism <= 1 then
+      ignore("Nothing is decoded in parallel on one processor")
+    val file  = Parquet.open(single)
+    val group =
+      try file.rowGroups.head
+      finally file.close()
+    val agg = "group by k agg id.sum as i, name.max as n, amount.sum as a, day.max as d"
+    Seq(s"from $$d ${agg}", s"from $$d concat { from $$d } ${agg}").foreach { query =>
+      val (rows, decoded) = run(on, query)
+      rows.size shouldBe 25
+      decoded.nonEmpty shouldBe true
+      decoded.foreach { scan =>
+        scan.spec.rowFilter shouldBe None
+        scan.spec.decodeRunner.isDefined shouldBe true
+        ParquetSource.decodeTasks(group, scan.spec.columns.get).size shouldBe 2
+      }
+      val (expected, serial) = run(off, query)
+      serial.flatMap(_.spec.decodeRunner) shouldBe Nil
+      rows shouldBe expected
+    }
   }
 
 end EngineParallelColumnDecodeTest
