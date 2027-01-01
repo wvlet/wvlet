@@ -1,5 +1,6 @@
 package wvlet.lang.compiler.parser
 
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.model.plan.PackageDef
 import wvlet.lang.model.plan.TypeDef
@@ -18,6 +19,8 @@ class StatementAfterQueryTest extends UniTest:
   test("keep each statement that follows a query") {
     statementsOf("from t\nrename table a to b\nsave to c { from y }") shouldBe
       List("Query", "AlterTable", "SaveTo")
+    statementsOf("from t\nsave to c { from y\nrename table a to b }") shouldBe
+      List("Query", "SaveTo", "AlterTable")
     // Without a block, save to writes the rows of the query
     statementsOf("from t\nrename table a to b\nsave to c") shouldBe List("SaveTo", "AlterTable")
   }
@@ -31,7 +34,10 @@ class StatementAfterQueryTest extends UniTest:
   }
 
   test("end a query at a transaction block") {
-    statementsOf("from t\ntransaction { from a append to b }").size shouldBe 2
+    statementsOf("from t\ntransaction { from a append to b }") shouldBe
+      List("Query", "TransactionBlock")
+    // A partial query of this name
+    statementsOf("from t | transaction\n{ from b }") shouldBe List("Query", "Query")
   }
 
   test("read a table like another one with a location") {
@@ -40,6 +46,12 @@ class StatementAfterQueryTest extends UniTest:
         t.defContexts.map(_.contextType.fullName) shouldBe List("c.s")
         t.likeSource.map(_.fullName) shouldBe Some("a")
     }
+  }
+
+  test("keep reading a context that isn't complete") {
+    for text <- List("def f(x: int) in", "def f(x: int) in duckdb,", "table b in like a") do
+      intercept[WvletLangException](statementsOf(text))
+    statementsOf("def f(x: int) in like: int = x").size shouldBe 1
   }
 
 end StatementAfterQueryTest

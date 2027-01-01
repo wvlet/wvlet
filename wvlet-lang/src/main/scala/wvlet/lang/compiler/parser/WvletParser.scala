@@ -1335,9 +1335,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           if t.str == "advance" &&
             scanner.peekAhead(2).lift(1).exists(n => n.str == "subscription") =>
         advanceStatement()
-      case WvletToken.IDENTIFIER
-          if t.str == "transaction" &&
-            scanner.peekAhead(2).lift(1).exists(_.token == WvletToken.L_BRACE) =>
+      case WvletToken.IDENTIFIER if isTransactionHead =>
         transactionBlock()
       case _ =>
         if lastToken == null then
@@ -2937,16 +2935,21 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     scanner.lookAhead().token match
       case WvletToken.IN =>
         consume(WvletToken.IN)
-        val scopes          = List.newBuilder[DefContext]
+        val scopes       = List.newBuilder[DefContext]
+        def isAfterScope = lastToken.token != WvletToken.IN && lastToken.token != WvletToken.COMMA
         def nextScope: Unit =
           val t = scanner.lookAhead()
           t.token match
             case WvletToken.COMMA =>
               consume(WvletToken.COMMA)
               nextScope
-            case WvletToken.COLON | WvletToken.EQ | WvletToken.EXTENDS | WvletToken.LIKE |
-                WvletToken.EOF =>
+            case WvletToken.COLON | WvletToken.EQ | WvletToken.EXTENDS =>
             // ok
+            case WvletToken.EOF if isAfterScope =>
+            // A declaration without a body
+            case WvletToken.LIKE
+                if isAfterScope && scanner.peekAhead(2).lift(1).exists(_.token.isIdentifier) =>
+            // table t in c.s like other
             case _ =>
               // A context is either a dialect name (in duckdb) or a catalog.schema table
               // location for schema-bound table types (in mydb.sales)
@@ -2969,6 +2972,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
                     )
               scopes += DefContext(None, nameOrType, spanFrom(t))
               nextScope
+          end match
         end nextScope
         nextScope
         scopes.result()
@@ -3184,11 +3188,18 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   /**
     * Whether the next `with` defines a query, as in `with a as { ... }`, and doesn't start options
     */
-  private def isWithQuery: Boolean = scanner
-    .peekAhead(3)
-    .lift(2)
-    .exists(t => t.token == WvletToken.AS || t.token == WvletToken.L_PAREN)
+  private def isWithQuery: Boolean =
+    scanner.peekAhead(3).map(_.token) match
+      case Array(_, name, next) =>
+        (name.isIdentifier || name.isNonReservedKeyword) &&
+        (next == WvletToken.AS || next == WvletToken.L_PAREN)
+      case _ =>
+        false
 
+  private def isTransactionHead: Boolean =
+    scanner.lookAhead().str == "transaction" && isNextToken(WvletToken.L_BRACE)
+
+  /** Whether `token` comes after the next one */
   private def isNextToken(token: WvletToken): Boolean = scanner
     .peekAhead(2)
     .lift(1)
@@ -3261,7 +3272,10 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     // is handed to statements() through pendingStatements
     def flowOrBlock(makeStatement: Relation => Relation): Relation =
       if scanner.lookAhead().token == WvletToken.L_BRACE then
-        pendingStatements :+= makeStatement(blockQuery())
+        // The block may set aside statements too, which run after this one
+        val before    = pendingStatements
+        val statement = makeStatement(blockQuery())
+        pendingStatements = (before :+ statement) ++ pendingStatements.drop(before.size)
         r
       else
         makeStatement(r)
@@ -3734,7 +3748,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           if isPutHead || isRemoveHead || isResolveHead || isAbortHead || isPickHead ||
             isRebaseHead =>
         input
-      case WvletToken.IDENTIFIER if t.str == "transaction" && isNextToken(WvletToken.L_BRACE) =>
+      case WvletToken.IDENTIFIER if isTransactionHead && lastToken.token != WvletToken.PIPE =>
         input
       case id if id.isIdentifier && WvletParser.statementHeadSoftKeywords.contains(t.str) =>
         // Soft statement heads (`table <name> = { ... }`, `reshape <name> { ... }`) terminate
