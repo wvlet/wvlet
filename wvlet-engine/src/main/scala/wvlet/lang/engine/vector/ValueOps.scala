@@ -656,6 +656,34 @@ object ValueOps:
   val MinTimestampMicros: Long = -9223372022400000000L
   val MaxTimestampMicros: Long = 9223372036854775806L
 
+  /** DuckDB's finite dates, 5877642-06-25 (BC) to 5881580-07-10: the next ones are infinite */
+  private val MaxDateDays = Int.MaxValue - 1
+
+  /** `days + n`, failing past DuckDB's range of dates. An infinite date stays infinite */
+  def addDays(days: Int, n: Long): Int =
+    if days.toLong.abs > MaxDateDays then
+      days
+    else
+      // A sum past 64 bits is far out of the range too
+      val sum = days + math.max(-(1L << 33), math.min(1L << 33, n))
+      if sum.abs > MaxDateDays then
+        throw StatusCode.INVALID_ARGUMENT.newException("Date out of range")
+      sum.toInt
+
+  /** The days of a date that the calendar has, as `make_date` takes it */
+  def checkedDaysFromCivil(y: Long, m: Long, d: Long): Int =
+    def invalid =
+      throw StatusCode.INVALID_ARGUMENT.newException(s"Date out of range: ${y}-${m}-${d}")
+    if y < -5881580L || y > 5881580L || m < 1 || m > 12 || d < 1 ||
+      d > daysInMonth(y.toInt, m.toInt)
+    then
+      invalid
+    val days = daysFromCivil(y.toInt, m.toInt, d.toInt)
+    // The sum of days wraps around in the last years of the range
+    if days.toLong.abs > MaxDateDays || (days < 0) != (y < 1970) then
+      invalid
+    days
+
   /** Add months to a date, clamping the day to the end of the target month */
   def addMonths(days: Int, months: Int): Int =
     val (y, m, d) = civilFromDays(days)
@@ -678,10 +706,10 @@ object ValueOps:
     micros
 
   /** `micros + days + extra`, failing past DuckDB's timestamp range */
-  def addDaysAndMicros(micros: Long, days: Int, extra: Long): Long =
+  def addDaysAndMicros(micros: Long, days: Long, extra: Long): Long =
     try
       checkTimestamp(
-        Math.addExact(Math.addExact(micros, Math.multiplyExact(days.toLong, MicrosPerDay)), extra)
+        Math.addExact(Math.addExact(micros, Math.multiplyExact(days, MicrosPerDay)), extra)
       )
     catch
       case _: ArithmeticException =>

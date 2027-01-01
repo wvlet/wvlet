@@ -535,41 +535,63 @@ object ScalarFunctions:
   def addInterval(ptype: PType, v: Any, unit: String, amount: Long): Any =
     unit.toLowerCase.stripSuffix("s") match
       case "year" =>
-        addMonthsTo(ptype, v, (amount * 12).toInt)
+        addMonthsTo(ptype, v, inUnits(amount, 12))
       case "quarter" =>
-        addMonthsTo(ptype, v, (amount * 3).toInt)
+        addMonthsTo(ptype, v, inUnits(amount, 3))
       case "month" =>
-        addMonthsTo(ptype, v, amount.toInt)
+        addMonthsTo(ptype, v, amount)
       case "week" =>
-        addMicros(ptype, v, amount * 7 * ValueOps.MicrosPerDay)
+        addDays(ptype, v, inUnits(amount, 7))
       case "day" =>
-        addMicros(ptype, v, amount * ValueOps.MicrosPerDay)
+        addDays(ptype, v, amount)
       case "hour" =>
-        addMicros(ptype, v, amount * 3600L * ValueOps.MicrosPerSecond)
+        addMicros(ptype, v, inUnits(amount, 3600L * ValueOps.MicrosPerSecond))
       case "minute" =>
-        addMicros(ptype, v, amount * 60L * ValueOps.MicrosPerSecond)
+        addMicros(ptype, v, inUnits(amount, 60L * ValueOps.MicrosPerSecond))
       case "second" =>
-        addMicros(ptype, v, amount * ValueOps.MicrosPerSecond)
+        addMicros(ptype, v, inUnits(amount, ValueOps.MicrosPerSecond))
       case "millisecond" =>
-        addMicros(ptype, v, amount * 1000L)
+        addMicros(ptype, v, inUnits(amount, 1000L))
       case other =>
         throw StatusCode.INVALID_ARGUMENT.newException(s"Unsupported interval unit: ${unit}")
 
-  private def addMonthsTo(ptype: PType, v: Any, months: Int): Any =
+  /** The product of an amount and its unit, which fails past 64 bits */
+  private def inUnits(amount: Long, unit: Long): Long =
+    try
+      Math.multiplyExact(amount, unit)
+    catch
+      case _: ArithmeticException =>
+        throw amountOutOfRange(amount)
+
+  private def amountOutOfRange(amount: Long): Exception = StatusCode
+    .INVALID_ARGUMENT
+    .newException(s"The value ${amount} is out of range for dates and timestamps")
+
+  private def addMonthsTo(ptype: PType, v: Any, n: Long): Any =
+    if !n.isValidInt then
+      throw amountOutOfRange(n)
+    val months = n.toInt
     ptype match
       case PType.Date =>
         ValueOps.addMonths(v.asInstanceOf[Int], months)
       case _ =>
         ValueOps.addMonthsToTimestamp(DateTimeFunctions.untypedTimestamp("date_add", v), months)
 
+  private def addDays(ptype: PType, v: Any, days: Long): Any =
+    ptype match
+      case PType.Date =>
+        ValueOps.addDays(v.asInstanceOf[Int], days)
+      case _ =>
+        ValueOps.addDaysAndMicros(DateTimeFunctions.untypedTimestamp("date_add", v), days, 0L)
+
   private def addMicros(ptype: PType, v: Any, micros: Long): Any =
     ptype match
       case PType.Date if micros % ValueOps.MicrosPerDay == 0 =>
-        v.asInstanceOf[Int] + (micros / ValueOps.MicrosPerDay).toInt
+        ValueOps.addDays(v.asInstanceOf[Int], micros / ValueOps.MicrosPerDay)
       case PType.Date =>
-        v.asInstanceOf[Int].toLong * ValueOps.MicrosPerDay + micros
+        ValueOps.addDaysAndMicros(0L, v.asInstanceOf[Int], micros)
       case _ =>
-        DateTimeFunctions.untypedTimestamp("date_add", v) + micros
+        ValueOps.addDaysAndMicros(DateTimeFunctions.untypedTimestamp("date_add", v), 0L, micros)
 
   private def dateDiff(unit: String, from: Long, to: Long): Long =
     unit.toLowerCase.stripSuffix("s") match
@@ -1772,10 +1794,10 @@ object ScalarFunctions:
     }
     reg("make_date")(exactly(3)) { args =>
       fn("make_date", args.map(toLong), PType.Date)(a =>
-        ValueOps.daysFromCivil(
-          a(0).asInstanceOf[Long].toInt,
-          a(1).asInstanceOf[Long].toInt,
-          a(2).asInstanceOf[Long].toInt
+        ValueOps.checkedDaysFromCivil(
+          a(0).asInstanceOf[Long],
+          a(1).asInstanceOf[Long],
+          a(2).asInstanceOf[Long]
         )
       )
     }
@@ -1789,9 +1811,13 @@ object ScalarFunctions:
     }
     // Epoch seconds to an instant, rounded to the nearest microsecond as DuckDB does
     reg("to_timestamp")(exactly(1)) { args =>
-      fn("to_timestamp", Seq(toDouble(args.head)), PType.TimestampTz)(a =>
-        Math.rint(a(0).asInstanceOf[Double] * ValueOps.MicrosPerSecond).toLong
-      )
+      fn("to_timestamp", Seq(toDouble(args.head)), PType.TimestampTz) { a =>
+        val micros = Math.rint(a(0).asInstanceOf[Double] * ValueOps.MicrosPerSecond)
+        if micros.isNaN then
+          throw StatusCode.INVALID_ARGUMENT.newException("Epoch seconds out of range")
+        // A double past 64 bits becomes the largest Long, which is out of the range
+        ValueOps.checkTimestamp(micros.toLong)
+      }
     }
     // Milliseconds to a timestamp, or a date or timestamp to its milliseconds
     reg("epoch_ms")(exactly(1)) { args =>
@@ -1800,7 +1826,7 @@ object ScalarFunctions:
           fn("epoch_ms", args, PType.Int64)(a => Math.floorDiv(toMicros(t, a(0)), 1000L))
         case _ =>
           fn("epoch_ms", Seq(toLong(args.head)), PType.Timestamp)(a =>
-            a(0).asInstanceOf[Long] * 1000L
+            ValueOps.checkTimestamp(inUnits(a(0).asInstanceOf[Long], 1000L))
           )
     }
 
@@ -2082,19 +2108,32 @@ object ScalarFunctions:
     // ---- timestamps ----
     reg("make_timestamp")(exactly(1, 6)) { args =>
       if args.size == 1 then
-        fn("make_timestamp", Seq(toLong(args.head)), PType.Timestamp)(a => a(0))
+        fn("make_timestamp", Seq(toLong(args.head)), PType.Timestamp)(a =>
+          ValueOps.checkTimestamp(a(0).asInstanceOf[Long])
+        )
       else
         fn("make_timestamp", args.take(5).map(toLong) :+ toDouble(args(5)), PType.Timestamp) { a =>
-          def i(k: Int): Int = a(k).asInstanceOf[Long].toInt
-          val seconds        = a(5).asInstanceOf[Double]
+          def i(k: Int): Long = a(k).asInstanceOf[Long]
+          val seconds         = a(5).asInstanceOf[Double]
           if seconds.isNaN || seconds.isInfinite then
             throw StatusCode
               .INVALID_ARGUMENT
               .newException("Time out of range: seconds must be a finite number")
-          val day = ValueOps.daysFromCivil(i(0), i(1), i(2)).toLong
-          day * ValueOps.MicrosPerDay +
-            (i(3) * 3600L + i(4) * 60L) * ValueOps.MicrosPerSecond +
-            math.round(seconds * ValueOps.MicrosPerSecond)
+          val (hour, minute) = (i(3), i(4))
+          val micros         = math.round(seconds * ValueOps.MicrosPerSecond)
+          // DuckDB takes a leap second, and 24:00:00 as the end of the day
+          val valid =
+            hour >= 0 && hour < 24 && minute >= 0 && minute < 60 && micros >= 0 && seconds < 61 ||
+              hour == 24 && minute == 0 && micros == 0
+          if !valid then
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(s"Time out of range: ${hour}:${minute}:${seconds}")
+          ValueOps.addDaysAndMicros(
+            0L,
+            ValueOps.checkedDaysFromCivil(i(0), i(1), i(2)),
+            (hour * 3600L + minute * 60L) * ValueOps.MicrosPerSecond + micros
+          )
         }
     }
 
