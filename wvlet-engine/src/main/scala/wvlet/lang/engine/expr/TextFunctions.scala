@@ -79,7 +79,11 @@ object TextFunctions extends TextCompatImpl:
         i += 1
     String(out)
 
-  private def codePoints(s: String): Array[Int] =
+  /**
+    * The code points of a text. `String.codePoints` returns a `java.util.stream.IntStream`, which
+    * Scala.js doesn't have
+    */
+  private[engine] def codePoints(s: String): Array[Int] =
     val out = Array.newBuilder[Int]
     var i   = 0
     while i < s.length do

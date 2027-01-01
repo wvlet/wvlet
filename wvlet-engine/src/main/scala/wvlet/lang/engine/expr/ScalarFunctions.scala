@@ -468,39 +468,13 @@ object ScalarFunctions:
           ofMicros(ValueOps.parseTimestamp(v.asInstanceOf[String]))
         case _ =>
           throw StatusCode.INVALID_ARGUMENT.newException(s"Cannot extract ${part} from ${ptype}")
-    lazy val ymd = ValueOps.civilFromDays(day)
-    part.toLowerCase match
-      case "year" | "years" | "y" =>
-        ymd._1
-      case "month" | "months" | "mon" =>
-        ymd._2
-      case "day" | "days" | "d" | "dayofmonth" =>
-        ymd._3
-      case "quarter" =>
-        (ymd._2 - 1) / 3 + 1
-      case "hour" | "hours" | "h" =>
-        rest / (3600L * ValueOps.MicrosPerSecond)
-      case "minute" | "minutes" | "m" =>
-        (rest / (60L * ValueOps.MicrosPerSecond)) % 60
-      case "second" | "seconds" | "s" =>
-        (rest / ValueOps.MicrosPerSecond) % 60
-      case "millisecond" | "milliseconds" | "ms" =>
-        (rest / 1000L) % 60000L
-      case "microsecond" | "microseconds" | "us" =>
-        rest % (60L * ValueOps.MicrosPerSecond)
-      case "dow" | "dayofweek" =>
-        // Sunday = 0
-        Math.floorMod(day + 4, 7).toLong
-      case "isodow" =>
-        val d = Math.floorMod(day + 3, 7) + 1
-        d.toLong
-      case "doy" | "dayofyear" =>
-        day - ValueOps.daysFromCivil(ymd._1, 1, 1) + 1L
-      case "week" | "weeks" | "w" | "weekofyear" =>
-        DateTimeFunctions.isoWeek(day)
-      case other =>
-        throw StatusCode.INVALID_ARGUMENT.newException(s"Unsupported date part: ${other}")
-    end match
+    DateParts.partOf(part) match
+      case -1 =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Unsupported date part: ${part.toLowerCase}")
+      case p =>
+        DateParts.valueOf(p, day, rest)
 
   end datePart
 
@@ -665,20 +639,10 @@ object ScalarFunctions:
       case _ =>
         ValueOps.parseTimestamp(ValueOps.toStr(v))
 
-  // String.codePoints() returns a java.util.stream.IntStream, which Scala.js doesn't provide
-  private def codePointArray(s: String): Array[Int] =
-    val out = Array.newBuilder[Int]
-    var i   = 0
-    while i < s.length do
-      val cp = s.codePointAt(i)
-      out += cp
-      i += Character.charCount(cp)
-    out.result()
-
   /** Levenshtein distance over code points */
   private def levenshtein(x: String, y: String): Int =
-    val a    = codePointArray(x)
-    val b    = codePointArray(y)
+    val a    = TextFunctions.codePoints(x)
+    val b    = TextFunctions.codePoints(y)
     var prev = Array.tabulate(b.length + 1)(identity)
     var cur  = new Array[Int](b.length + 1)
     var i    = 1
