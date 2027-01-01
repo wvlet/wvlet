@@ -71,6 +71,11 @@ class NestedParquetWriteTest extends UniTest:
       }
     }
 
+  /** The last step of a test with [[checkCopy]], which then left out the reads of Iceberg */
+  private def ignoreWithoutIceberg(): Unit =
+    if !readsIceberg then
+      ignore("DuckDB's iceberg extension is not available")
+
   /** Checks the engine's copy of the rows of `select` */
   private def checkCopy(name: String, select: String): Unit =
     val file = dir.resolve(s"${name}.parquet").toString
@@ -133,6 +138,7 @@ class NestedParquetWriteTest extends UniTest:
         |union all select 4, [NULL], {'a': 2, 'b': ''}, MAP {'z': NULL, 'a': 2}, [[NULL]], [{'d': [], 'c': NULL}], NULL"""
         .stripMargin
     )
+    ignoreWithoutIceberg()
   }
 
   test("copy more rows than a batch holds") {
@@ -142,6 +148,7 @@ class NestedParquetWriteTest extends UniTest:
         |  case when i % 7 > 0 then MAP {i: [i % 3 = 0]} end as m
         |from range(300000) t(i)""".stripMargin
     )
+    ignoreWithoutIceberg()
   }
 
   test("copy random nested values") {
@@ -217,6 +224,8 @@ class NestedParquetWriteTest extends UniTest:
             .mkString("select ", ", ", "")
         )
       checkCopy(s"random-${seed}", rows.mkString(" union all "))
+    end for
+    ignoreWithoutIceberg()
   }
 
   test("copy a JSON file with arrays as DuckDB does") {

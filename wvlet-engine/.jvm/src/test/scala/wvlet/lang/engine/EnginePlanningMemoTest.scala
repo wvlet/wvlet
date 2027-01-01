@@ -54,7 +54,7 @@ class EnginePlanningMemoTest extends UniTest:
 
   test("check a correlated scalar subquery once (TPC-H q17)") {
     val (on, off) = check("""from lineitem, part
-        |where p_partkey = l_partkey and p_brand = 'Brand#23' and p_container = 'MED BOX'
+        |where p_partkey = l_partkey and p_brand = 'Brand#44' and p_container = 'WRAP CAN'
         |  and l_quantity < (
         |    from lineitem
         |    where l_partkey = p_partkey

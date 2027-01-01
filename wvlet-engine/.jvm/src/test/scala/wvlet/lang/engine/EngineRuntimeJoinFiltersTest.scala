@@ -21,6 +21,10 @@ import wvlet.lang.engine.runtime.Lowering
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
 
+import java.nio.file.Files
+import java.sql.DriverManager
+import scala.util.Using
+
 /** Runtime join filters: probe-side scans skip row groups outside the range of the build keys */
 class EngineRuntimeJoinFiltersTest extends UniTest:
   private val options = OptimizerOptions().withValidatePlans(true)
@@ -253,9 +257,39 @@ class EngineRuntimeJoinFiltersTest extends UniTest:
     }
   }
 
+  test("drop the probe rows with NULL keys by the filter of the build keys") {
+    val dir  = Files.createTempDirectory("wvlet-null-join-keys")
+    val file = dir.resolve("probe.parquet")
+    try
+      Using.resource(DriverManager.getConnection("jdbc:duckdb:")) { conn =>
+        Using.resource(conn.createStatement()) { st =>
+          st.execute(
+            s"""copy (select range as i, case when range % 7 = 0 then null else range % 500 end as k
+               |  from range(5000)) to '${file}' (format parquet)""".stripMargin
+          )
+        }
+      }
+      val q =
+        s"""select a.i, a.k, n_name from '${file}' a join nation on a.k = n_nationkey
+           |where n_nationkey < 3 order by 1""".stripMargin
+      val (rows, filters) = runRows(inEngine, q)
+      filters.map(_.droppedRows).sum > 0 shouldBe true
+      // 10 rows each have the keys 0, 1, and 2, of which those with i % 7 = 0 are NULL
+      rows.size shouldBe (0 until 5000).count(i => i % 500 < 3 && i % 7 != 0)
+      rows shouldBe runRows(noRows, q)._1
+    finally
+      Files.deleteIfExists(file)
+      Files.deleteIfExists(dir)
+  }
+
   test("narrow probe batches with eager gathers when late_gather is off") {
-    val eager = engine.withOptimizer(options.withDisabled(Optimization.LateGather))
-    runRows(eager, innerJoin)._1 shouldBe runRows(noRows, innerJoin)._1
+    // Not in the scan's row filter, which would leave nothing to narrow
+    val eager = engine.withOptimizer(
+      options.withDisabled(Optimization.LateGather, Optimization.ScanJoinRowFilters)
+    )
+    val (rows, filters) = runRows(eager, innerJoin)
+    filters.map(_.droppedRows).sum > 0 shouldBe true
+    rows shouldBe runRows(noRows, innerJoin)._1
   }
 
   /** The row filter each scan read with, by table, after running the query */

@@ -564,13 +564,14 @@ class EngineRuntimePlanTest extends UniTest:
     // Over TPC-H tables, with the inequality written right side first
     val query =
       """from orders
-        |asof join lineitem on o_orderkey = l_orderkey and l_shipdate <= o_orderdate
+        |asof join lineitem on o_orderkey = l_orderkey and l_shipdate <= o_orderdate + 30
         |where o_orderkey < 1000
-        |select o_orderkey, l_linenumber
+        |select o_orderkey, l_shipdate
         |order by o_orderkey""".stripMargin
     val p = runtimePlan(query)
     asOfJoins(p).size shouldBe 1
     PlanValidator.violations(p) shouldBe Nil
+    rowsOf(engine, query).nonEmpty shouldBe true
     matchesDuckDB(query)
   }
 

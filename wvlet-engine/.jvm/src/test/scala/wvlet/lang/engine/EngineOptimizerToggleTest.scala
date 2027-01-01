@@ -161,10 +161,21 @@ class EngineOptimizerToggleTest extends UniTest:
       .zipWithIndex
       .exists { (suite, i) =>
         val expected = basePlans.getOrElseUpdate((base, i), suite.plans(base).toMap)
-        suite.plans(options).exists((file, plan) => expected(file) != plan)
+        suite
+          .plans(options)
+          .exists { (file, plan) =>
+            // An error isn't another plan
+            plan
+              .linesIterator
+              .find(_.startsWith("error: "))
+              .foreach(e => fail(s"${file} can't be planned: ${e}"))
+            expected(file) != plan
+          }
       }
 
     def close(): Unit = opened.foreach(_.close())
+
+  end plans
 
   /**
     * Queries too slow to run without an optimization: without OR factoring, q19's join has no
@@ -961,7 +972,8 @@ class EngineOptimizerToggleTest extends UniTest:
           OptimizerOptions().withDisabled(Optimization.CountInSubqueries)
         else
           OptimizerOptions()
-      val changed = plans.differ(base, base.withDisabled(o))
+      val checked = base.withValidatePlans(true)
+      val changed = plans.differ(checked, checked.withDisabled(o))
       if !changed then
         fail(s"Disabling ${o.name} changed no plan: is the flag wired to the optimization?")
     }

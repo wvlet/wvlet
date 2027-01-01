@@ -218,7 +218,8 @@ class EngineScanPushdownTest extends UniTest:
   test("should push comparisons into the Parquet scan") {
     val plan = explain(s"from '${rowGroupFile}' where id >= 950 select id")
     debug(plan)
-    plan shouldContain "filter="
+    // With the space: row_filter= is another filter
+    plan shouldContain " filter="
   }
 
   test("should return the same rows when row groups are skipped") {

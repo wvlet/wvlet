@@ -406,11 +406,7 @@ class ModelParameterScopeTest extends UniTest:
     )
   do
     for (route, run) <- routes do
-      // Generated SQL names the model itself, also without a parameter of the caller
-      val known = name.contains("interpolated") && route == "generated SQL"
       test(s"${name}: ${route}") {
-        if known then
-          ignore("An interpolated name of a model isn't expanded in generated SQL")
         val rows =
           try
             run("", defs + flow)
@@ -607,9 +603,8 @@ class ModelParameterScopeTest extends UniTest:
     )
   do
     val lib = "model q0 = {\n  from [[1, 7.5, 10], [2, 8.5, 20], [3, 9.5, 30]] as t(id, d, v)\n}\n"
-    val clash     = lib + flow.replaceAll("\\bp\\b", param)
-    val expected  = lib + flow.replaceAll("\\bp\\b", "other")
-    val inSQLName = name.contains("interpolated")
+    val clash    = lib + flow.replaceAll("\\bp\\b", param)
+    val expected = lib + flow.replaceAll("\\bp\\b", "other")
 
     test(s"the rows of ${name}: engine") {
       val rows = orFail(engine("", clash))
@@ -618,8 +613,6 @@ class ModelParameterScopeTest extends UniTest:
     }
 
     test(s"the rows of ${name}: generated SQL") {
-      if inSQLName then
-        ignore("An interpolated name of a model isn't expanded in generated SQL")
       val rows = orFail(generated("", clash))
       rows shouldBe orFail(generated("", expected))
       rows.exists(_.nonEmpty) shouldBe true
