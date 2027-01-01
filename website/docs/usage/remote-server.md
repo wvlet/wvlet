@@ -634,6 +634,7 @@ How stages run there:
 - [`sh"..."` stages](../syntax/flow.md#shell-commands-with-sh) go where their `machine:` says. Sensors and activations run on the server.
 - Queries that aren't part of a flow run where they would without the target.
 - The server doesn't start if its machines file has no pool of that name.
+- `wvlet queue list` and the web UI name the pool of a queue. *Not released yet: newer than 2026.12.3.*
 
 ### Settings of the machines file {#machines-file}
 
