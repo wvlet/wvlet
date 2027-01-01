@@ -29,6 +29,7 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.HexFormat
 import java.util.concurrent.TimeUnit
+import scala.util.control.NonFatal
 
 class ConnectorCatalog(
     val catalogName: String,
@@ -83,6 +84,16 @@ class ConnectorCatalog(
             }
       end match
     }
+
+  private object otherTables:
+    private val cache = Caffeine
+      .newBuilder()
+      .expireAfterWrite(5, TimeUnit.MINUTES)
+      .maximumSize(10000)
+      .build[TableName, Catalog.TableDef]()
+
+    def get(name: TableName): Option[Catalog.TableDef]      = Option(cache.getIfPresent(name))
+    def put(name: TableName, table: Catalog.TableDef): Unit = cache.put(name, table)
 
   ThreadUtil.runBackgroundTask(() => init())
 
@@ -139,6 +150,36 @@ class ConnectorCatalog(
         // If an entry is not found in the cache, check again
         dbConnector.getTableDef(catalogName, schemaName, tableName)
       }
+
+  // The server may have other catalogs, such as `iceberg.sales.orders` beside `hive`
+  private def isOther(catalog: String): Boolean = !catalog.equalsIgnoreCase(catalogName)
+
+  override def findTable(tableName: TableName, defaultSchema: String): Option[Catalog.TableDef] =
+    tableName match
+      case TableName(Some(catalog), Some(schema), name) if isOther(catalog) =>
+        otherTables
+          .get(tableName)
+          .orElse {
+            try
+              val found = dbConnector.getTableDef(catalog, schema, name)
+              found.foreach(otherTables.put(tableName, _))
+              found
+            catch
+              // Its columns stay unknown, and the engine reports the name when the query runs
+              case NonFatal(e) =>
+                debug(s"Can't look up ${tableName.fullName}: ${e.getMessage}")
+                None
+          }
+      case _ =>
+        super.findTable(tableName, defaultSchema)
+
+  override def getTable(tableName: TableName): Option[Catalog.TableDef] =
+    tableName match
+      // Fails when the catalog can't be asked: a write must not take the table for a new one
+      case TableName(Some(catalog), Some(schema), name) if isOther(catalog) =>
+        dbConnector.getTableDef(catalog, schema, name)
+      case _ =>
+        super.getTable(tableName)
 
   override def getTable(schemaName: String, tableName: String): Catalog.TableDef = findTable(
     schemaName,

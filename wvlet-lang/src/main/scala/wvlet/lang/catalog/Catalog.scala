@@ -108,9 +108,13 @@ trait Catalog extends LogSupport:
   /** The catalog of a name in [[builtInCatalogNames]], for listing its schemas and tables */
   def builtInCatalog(name: String): Option[Catalog] = None
 
+  /**
+    * The table with this schema and name, in this catalog or the one that the name gives. None also
+    * for a catalog that this one can't ask
+    */
   def getTable(tableName: TableName): Option[Catalog.TableDef] =
     tableName.catalog match
-      case c if c.isEmpty || c.exists(_ == catalogName) =>
+      case c if c.forall(_.equalsIgnoreCase(catalogName)) =>
         if tableName.schema.isDefined then
           findTable(tableName.schema.get, tableName.name)
         else
