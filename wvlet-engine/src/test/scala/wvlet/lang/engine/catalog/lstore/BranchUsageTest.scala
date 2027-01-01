@@ -14,7 +14,6 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
-import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
@@ -24,7 +23,7 @@ import wvlet.uni.util.ULID
   * The storage each branch alone holds, and when it was last written, so forgotten branches can be
   * found and dropped
   */
-class BranchUsageTest extends UniTest:
+class BranchUsageTest extends UniTest with CommitResults:
   protected def newStorage(): LogStorage = MemoryLogStorage()
 
   private val cols = Seq(ColumnDef("id", "long"))
@@ -34,13 +33,6 @@ class BranchUsageTest extends UniTest:
   // Commit times run ahead of the wall clock when commits share a millisecond, so `days: 0`
   // expiry and usage use a time past every commit
   private def later = System.currentTimeMillis() + 1000
-
-  private def committed(r: CommitResult): Long =
-    r match
-      case CommitResult.Committed(seq) =>
-        seq
-      case other =>
-        fail(s"Expected a commit: ${other}")
 
   private def file(storage: LogStorage, path: String, bytes: Int = 10): DataFile =
     storage.put(path, Array.fill(bytes)(1.toByte))

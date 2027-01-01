@@ -6,14 +6,13 @@ import wvlet.lang.engine.catalog.lstore.LogWorkspaces.Upload
 import wvlet.lang.engine.catalog.lstore.StagedMerges.Outcome
 import wvlet.lang.engine.catalog.lstore.WorkspaceMerge.ConflictReason
 import wvlet.lang.engine.catalog.lstore.WorkspaceMerge.PickOp
-import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
 
 import java.nio.charset.StandardCharsets
 
 /** Reverts and cherry-picks of workspace changesets (`WvletFormal/LogCatalog/Merge.lean`) */
-class WorkspacePickTest extends UniTest:
+class WorkspacePickTest extends UniTest with CommitResults:
   private def bytes(s: String): Array[Byte] = s.getBytes(StandardCharsets.UTF_8)
 
   private var storage = MemoryLogStorage()
@@ -155,12 +154,7 @@ class WorkspacePickTest extends UniTest:
       txId = txId
     )
     val group = c.commitAll(Seq(tx("g0", "a.md" -> "a2"), tx("g1", "b.md" -> "b2")))
-    val v     =
-      group.head match
-        case CommitResult.Committed(seq) =>
-          seq
-        case other =>
-          fail(s"Expected a commit: ${other}")
+    val v     = committed(group.head)
     merged(revert(v, Some(1)))
     files("main") shouldBe Map("a.md" -> "a2", "b.md" -> "b")
     failure(revert(v, Some(2))) shouldContain "has transactions 0 to 1"

@@ -16,7 +16,6 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.engine.catalog.lstore.CatalogCondition.*
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.engine.expr.Encoding
-import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.MemoryLogStorage
@@ -24,17 +23,10 @@ import wvlet.uni.test.UniTest
 
 import java.nio.charset.StandardCharsets
 
-class LogCatalogWorkspaceGcTest extends UniTest:
+class LogCatalogWorkspaceGcTest extends UniTest with CommitResults:
   private val day        = 24L * 3600 * 1000
   private val keepLast1  = Some(RetentionPolicy(0, 1))
   private def afterGrace = System.currentTimeMillis() + 4 * day
-
-  private def committed(r: CommitResult): Long =
-    r match
-      case CommitResult.Committed(seq) =>
-        seq
-      case other =>
-        fail(s"Expected a commit: ${other}")
 
   private def commit(
       c: LogCatalog,

@@ -18,7 +18,7 @@ import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
 
-class LogMergesTest extends UniTest:
+class LogMergesTest extends UniTest with CommitResults:
   import CatalogOp.*
 
   private val day = 24 * 3600 * 1000L
@@ -29,20 +29,6 @@ class LogMergesTest extends UniTest:
       ops: Seq[CatalogOp],
       conditions: Seq[CatalogCondition] = Nil
   ): CommitResult = c.commitAll(Seq(c.transaction(ops, conditions, txId = txId))).head
-
-  private def committed(r: CommitResult): Long =
-    r match
-      case CommitResult.Committed(seq) =>
-        seq
-      case other =>
-        fail(s"Expected a commit: ${other}")
-
-  private def conflict(r: CommitResult): String =
-    r match
-      case CommitResult.Conflict(reason) =>
-        reason
-      case other =>
-        fail(s"Expected a conflict: ${other}")
 
   private def put(w: LogId, txId: String, path: String): PutFiles = PutFiles(
     w,

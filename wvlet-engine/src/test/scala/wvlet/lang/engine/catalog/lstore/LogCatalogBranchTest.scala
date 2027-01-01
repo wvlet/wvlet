@@ -15,26 +15,18 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
-import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
 
 /** Branches of a catalog: a fork reads its parent up to the fork version and has its own log */
-class LogCatalogBranchTest extends UniTest:
+class LogCatalogBranchTest extends UniTest with CommitResults:
   protected def newStorage(): LogStorage = MemoryLogStorage()
 
   private val cols = Seq(ColumnDef("id", "int"))
 
   private def file(path: String): DataFile = DataFile(path, 1, 10, Nil)
-
-  private def committed(r: CommitResult): Long =
-    r match
-      case CommitResult.Committed(seq) =>
-        seq
-      case other =>
-        fail(s"Expected a commit: ${other}")
 
   private def paths(v: CatalogView, name: String): Seq[String] =
     v.tableNamed(name).toSeq.flatMap((id, _) => v.files(id).map(_._2.file.path)).sorted

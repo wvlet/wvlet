@@ -18,7 +18,6 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.pipeline.IncrementalState
 import wvlet.lang.compiler.pipeline.SourceState
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
-import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
@@ -27,20 +26,13 @@ import wvlet.uni.test.UniTest
   * Subscriptions: their records, the retention pin on the tables they follow, stale marks past
   * `max_lag`, creation racing an expiry pass, and garbage collection of their records
   */
-class LogSubscriptionsTest extends UniTest:
+class LogSubscriptionsTest extends UniTest with CommitResults:
   private val cols  = Seq(ColumnDef("id", "long"))
   private val grace = LogStorage.GraceMillis
   private val day   = 24L * 3600 * 1000
   // Every version but the latest expires at this time, unless a subscription pins it
   private def soon: Long = System.currentTimeMillis() + 1000
   private val keepLast   = Some(RetentionPolicy(0, 1))
-
-  private def committed(r: CommitResult): Long =
-    r match
-      case CommitResult.Committed(seq) =>
-        seq
-      case other =>
-        fail(s"Expected a commit: ${other}")
 
   private def file(storage: LogStorage, path: String): DataFile =
     storage.put(path, Array.fill(10)(1.toByte))

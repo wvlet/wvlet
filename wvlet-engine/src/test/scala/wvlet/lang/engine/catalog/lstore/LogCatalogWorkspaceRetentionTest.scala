@@ -18,7 +18,6 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.engine.catalog.lstore.LogWorkspaces.Upload
 import wvlet.lang.engine.expr.Encoding
-import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
@@ -26,16 +25,9 @@ import wvlet.uni.test.UniTest
 import java.nio.charset.StandardCharsets
 
 /** A workspace's own retention properties, and `dropped_days` for dropped workspaces */
-class LogCatalogWorkspaceRetentionTest extends UniTest:
+class LogCatalogWorkspaceRetentionTest extends UniTest with CommitResults:
   private val day        = 24L * 3600 * 1000
   private def afterGrace = System.currentTimeMillis() + 4 * day
-
-  private def committed(r: CommitResult): Long =
-    r match
-      case CommitResult.Committed(seq) =>
-        seq
-      case other =>
-        fail(s"Expected a commit: ${other}")
 
   private def commit(c: LogCatalog, txId: String, ops: Seq[CatalogOp]): Long = committed(
     c.commitAll(Seq(c.transaction(ops, Nil, txId = txId))).head

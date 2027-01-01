@@ -26,7 +26,7 @@ import wvlet.uni.test.UniTest
   * Roots move the statistics of files up to their seq into root partition sets; every read, at
   * every version, sees the files and statistics of full replay
   */
-class CatalogRootsTest extends UniTest:
+class CatalogRootsTest extends UniTest with CommitResults:
   protected def newStorage(): LogStorage = MemoryLogStorage()
 
   private val t = LogId(1, 0, 0)
@@ -39,12 +39,7 @@ class CatalogRootsTest extends UniTest:
     Seq(ColumnStats(0, LongValue(lo), LongValue(hi), 0))
   )
 
-  private def committed(c: LogCatalog, ops: CatalogOp*): Long =
-    c.commit(ops) match
-      case CommitResult.Committed(seq) =>
-        seq
-      case other =>
-        fail(s"Expected a commit: ${other}")
+  private def committed(c: LogCatalog, ops: CatalogOp*): Long = committed(c.commit(ops))
 
   // A table with ten single-file appends, holding 0..9, 10..19, ...
   private def appended(storage: LogStorage = newStorage()): LogCatalog =
@@ -251,11 +246,7 @@ class CatalogRootsTest extends UniTest:
     opened.root shouldBe Some(r)
     opened.latest.table(LogId(c.head, 0, 0)).isDefined shouldBe true
     intercept[Exception](opened.latest.files(t, Nil)).getMessage shouldContain "checksum"
-    opened.commit(Seq(RetireFiles(t, Seq(FileId(3, 0, 0, 0))))) match
-      case CommitResult.Conflict(reason) =>
-        reason shouldContain "missing"
-      case other =>
-        fail(s"Expected a rejection: ${other}")
+    conflict(opened.commit(Seq(RetireFiles(t, Seq(FileId(3, 0, 0, 0)))))) shouldContain "missing"
     LogCatalogCheck.run(c.database).issues.map(_.kind).contains("root") shouldBe true
     // Neither failure is kept
     c.database.put(s, saved._1)
