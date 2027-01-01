@@ -78,6 +78,15 @@ class MissingColumnCheckTest extends UniTest:
     val join = "from [[1, 10]] as a(id, k) join [[7, 20]] as b(id, v) on a.id < b.id\n"
     for op <- List("exclude id", "rename a.id as x", "shift b.id", "exclude k\nshift v") do
       compile(s"${join}${op}")
+    // Every column of a shared name goes
+    compile(s"${join}group by a.id, b.id\nagg _.count as c\nexclude id")
+    // The other side of a join has the column
+    missing(
+      "from [[1, 10]] as a(id, k)\njoin {\n  from [[1, 20]] as b(id, v)\n  exclude k\n} on a.id = b.id",
+      "k",
+      4,
+      11
+    )
     // Of unknown columns, and a warning without --strict
     compile("from unknown_table\nexclude nope\nrename nope2 as x\nshift nope3")
     compile(s"${values}exclude nope\nrename nope as x\nshift nope", strict = false)
