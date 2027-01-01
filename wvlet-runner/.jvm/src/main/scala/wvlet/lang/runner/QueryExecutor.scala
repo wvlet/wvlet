@@ -16,6 +16,8 @@ package wvlet.lang.runner
 import wvlet.lang.access.SecurableObject
 import wvlet.lang.api.v1.query.QueryEngine
 import wvlet.lang.api.v1.query.QueryOutcome
+import wvlet.lang.api.v1.query.QuerySelection
+import wvlet.lang.api.LinePosition
 import wvlet.lang.compiler.PinnedModels
 import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.udf.UdfCalls
@@ -29,6 +31,7 @@ import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.compiler.query.QuerySelector
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
@@ -819,7 +822,8 @@ class QueryExecutor(
     workEnv.trace(s"Executing save: ${context.hideSecrets(save.pp)}")
     keyedTargetOf(save) match
       case Some((connector, store, table)) =>
-        shippingForSave(executeKeyedSave(save, connector, store, table))
+        val (written, ctx) = forEngine(save)
+        shippingForSave(executeKeyedSave(written, connector, store, table)(using ctx))
       case None =>
         executeSaveOnActive(save)
 
@@ -1230,7 +1234,8 @@ class QueryExecutor(
         )
     if needsLocalEngine(save.child) then
       workEnv.info("Auto-switched to the wvlet engine for local file read.")
-      localEngineSession.save(save)
+      val (local, ctx) = forEngine(save)
+      localEngineSession.save(local)(using ctx)
       return QueryResult.empty
     val options = localEngineSession.saveOptionsOf(save)
     // The Iceberg writer collects every row before committing, so it can't stream a remote result
@@ -1551,22 +1556,54 @@ class QueryExecutor(
   def setPartEstimator(estimator: PartEstimator): Unit = partEstimator = estimator
 
   /**
-    * Compiles a statement's unit again for another SQL dialect, returning the new unit and its
-    * context. Set by the script runner, which owns the compiler
+    * Compiles the text of a statement's unit again for another SQL dialect, returning the new unit
+    * and its context, or None when it doesn't compile for that dialect
     */
   private var recompiler
-      : Option[(CompilationUnit, DBType, Context) => Option[(CompilationUnit, Context)]] = None
+      : Option[(CompilationUnit, String, DBType, Context) => Option[(CompilationUnit, Context)]] =
+    None
+
+  private case class Recompiled(
+      unit: CompilationUnit,
+      text: String,
+      dbType: DBType,
+      selection: Option[(QuerySelection, LinePosition)],
+      result: Option[(ExecutionPlan, Context)]
+  )
 
   // The last unit compiled again, so a script's federated statements share one recompile
-  private var recompiled: Option[(CompilationUnit, DBType, Option[(ExecutionPlan, Context)])] = None
+  private var recompiled: Option[Recompiled] = None
 
   /**
-    * Compile statements again with `f` when they run on a site with another dialect. `f` returns
-    * None when the unit doesn't compile for that dialect; the statement then runs as compiled
+    * Compile statements again with `compiler` when they run on an engine with another dialect. The
+    * caller releases each copy that `onCopy` gets with [[Compiler.releaseCopies]], also one that
+    * failed to compile
     */
-  def setRecompiler(
-      f: (CompilationUnit, DBType, Context) => Option[(CompilationUnit, Context)]
-  ): Unit = recompiler = Some(f)
+  def recompileWith(compiler: Compiler)(onCopy: CompilationUnit => Unit): Unit =
+    recompiler = Some { (unit, text, dbType, context) =>
+      val newUnit =
+        if unit.isSQL then
+          CompilationUnit.fromSqlString(text)
+        else
+          CompilationUnit.fromWvletString(text)
+      newUnit.dbTypeOverride = Some(dbType)
+      newUnit.sourceFile.hideParametersOf(unit.sourceFile)
+      onCopy(newUnit)
+      val result = compiler.compileCopyOf(unit, newUnit)
+      if result.hasFailures then
+        // Another statement of the unit may not compile for the dialect
+        debug(s"Not compiled for ${dbType}: ${result.failureException.getMessage}")
+        None
+      else
+        val newContext = result
+          .context
+          .global
+          .getContextOf(newUnit)
+          .withDebugRun(context.isDebugRun)
+          .withQueryProgressMonitor(context.queryProgressMonitor)
+          .withRequiredPlacement(context.requiredPlacement)
+        Some((newUnit, newContext))
+    }
 
   private def engineConfig: ConnectorConfig = inProcessEngines.head
 
@@ -2332,32 +2369,88 @@ class QueryExecutor(
     if context.dbType == dbType || unit.isEmpty then
       (plan, context)
     else
-      val compiled =
-        recompiled match
-          case Some((u, d, c)) if (u eq unit) && d == dbType =>
-            c
-          case _ =>
-            val c = recompiler
-              .flatMap(_(unit, dbType, context))
-              .map { (newUnit, newContext) =>
-                (
-                  ExecutionPlanner.plan(newUnit, newContext),
-                  newContext.withPinnedModels(context.pinnedModels)
-                )
-              }
-            recompiled = Some((unit, dbType, c))
-            c
-      compiled
-        .flatMap { (executionPlan, newContext) =>
-          sameStatement(plan, executionPlan).map(_ -> withBoundNames(newContext))
-        }
-        .getOrElse {
-          debug(s"Running a statement compiled for ${context.dbType} on ${dbType}")
-          (plan, context)
-        }
-    end if
+      compiledAs(plan, dbType, unit.sourceFile.getContentAsString).getOrElse {
+        debug(s"Running a statement compiled for ${context.dbType} on ${dbType}")
+        (plan, context)
+      }
 
-  end forDialect
+  /**
+    * The statement compiled for the wvlet engine, which runs it in place of the active database.
+    * Another statement of the script may compile only for that database, so it is left out then
+    */
+  private def forEngine[P <: LogicalPlan](plan: P)(using context: Context): (P, Context) =
+    val unit            = context.compilationUnit
+    val (compiled, ctx) =
+      if context.dbType == DBType.Wvlet || unit.isEmpty || recompiler.isEmpty then
+        (plan, context)
+      else
+        compiledAs(plan, DBType.Wvlet, unit.sourceFile.getContentAsString)
+          .orElse(compiledAs(plan, DBType.Wvlet, textWithout(unit, plan)))
+          .getOrElse {
+            workEnv.warn(
+              s"This statement runs on the wvlet engine with the functions of ${context
+                  .dbType}, which may round or format values in another way: it doesn't compile " +
+                "for the engine"
+            )
+            (plan, context)
+          }
+    (withKnownNames(compiled.asInstanceOf[P])(using ctx), ctx)
+
+  /** The text of `unit` with blanks for the statements that `plan` doesn't need */
+  private def textWithout(unit: CompilationUnit, plan: LogicalPlan): String =
+    val text = StringBuilder(unit.sourceFile.getContentAsString)
+    QuerySelector
+      .statements(unit.unresolvedPlan)
+      .foreach { (statement, range) =>
+        val isNeeded =
+          range.containsInclusive(plan.span.start) || (
+            statement match
+              case _: TypeDef | _: TopLevelFunctionDef | _: ValDef | _: Import =>
+                true
+              case other =>
+                var isNamed = false
+                other.traverse { case _: SelectAsAlias =>
+                  isNamed = true
+                }
+                isNamed
+          )
+        if !isNeeded then
+          // The places of the other statements, and the lines, stay
+          (range.start until range.end.min(text.length)).foreach { i =>
+            if text(i) != '\n' then
+              text(i) = ' '
+          }
+      }
+    text.toString
+
+  private def compiledAs(plan: LogicalPlan, dbType: DBType, text: String)(using
+      context: Context
+  ): Option[(LogicalPlan, Context)] =
+    val unit   = context.compilationUnit
+    val result =
+      recompiled match
+        case Some(r)
+            if (r.unit eq unit) && r.dbType == dbType && r.selection == runningSelection &&
+              r.text == text =>
+          r.result
+        case _ =>
+          val c = recompiler
+            .flatMap(_(unit, text, dbType, context))
+            .map { (newUnit, newContext) =>
+              (
+                executionPlanOf(newUnit, runningSelection)(using newContext),
+                newContext.withPinnedModels(context.pinnedModels)
+              )
+            }
+          recompiled = Some(Recompiled(unit, text, dbType, runningSelection, c))
+          c
+    result.flatMap { (executionPlan, newContext) =>
+      sameStatement(plan, executionPlan)
+        .orElse(sameRelation(plan, newContext.compilationUnit))
+        .map(_ -> withBoundNames(newContext))
+    }
+
+  end compiledAs
 
   private def isConstant(e: Expression): Boolean =
     e match
@@ -3018,7 +3111,10 @@ class QueryExecutor(
   private def compiledOn(to: ConnectorConfig, plan: LogicalPlan)(using
       context: Context
   ): Option[(LogicalPlan, Context)] = recompiler
-    .flatMap(_(context.compilationUnit, dialectOf(siteOf(to)), context))
+    .flatMap { compile =>
+      val unit = context.compilationUnit
+      compile(unit, unit.sourceFile.getContentAsString, dialectOf(siteOf(to)), context)
+    }
     .flatMap { (unit, ctx) =>
       sameStatement(plan, ExecutionPlanner.plan(unit, ctx)).map(
         _ -> ctx.withPinnedModels(context.pinnedModels)
@@ -3031,6 +3127,8 @@ class QueryExecutor(
       e match
         case ExecuteQuery(p) if p.span == plan.span && p.getClass == plan.getClass =>
           Some(p)
+        case ExecuteSave(s, _) if s.span == plan.span && s.getClass == plan.getClass =>
+          Some(s)
         case _: LogicalPlan =>
           None
         case e: ExecutionPlan =>
@@ -3040,6 +3138,24 @@ class QueryExecutor(
         case _ =>
           None
     find(compiled)
+
+  /** The query of a for-loop, which isn't in the execution plan, in a unit compiled again */
+  private def sameRelation(plan: LogicalPlan, unit: CompilationUnit): Option[LogicalPlan] =
+    val found = List.newBuilder[Relation]
+    unit
+      .resolvedPlan
+      .traverseExpressions {
+        case s: SubQueryExpression
+            if s.query.span == plan.span && s.query.getClass == plan.getClass =>
+          found += s.query
+      }
+    (found.result(), plan) match
+      case (q :: Nil, _) =>
+        Some(q)
+      case (Nil, l @ Limit(child, _, _)) =>
+        sameRelation(child, unit).map(q => l.copy(child = q.asInstanceOf[Relation]))
+      case _ =>
+        None
 
   private def executeOnItsSites(plan0: LogicalPlan)(using context: Context): QueryResult =
     remoteQueries.clear()
@@ -3186,8 +3302,11 @@ class QueryExecutor(
       case (q: Relation, None) =>
         if needsLocalEngine(q) then
           workEnv.info("Auto-switched to the wvlet engine for local file read.")
+          val (local, ctx) = forEngine(q)
           return sending(TestedError.Sent.Engine) {
-            localEngineSession.execute(q, config.rowLimit, exactTotal = needsExactTotal)
+            localEngineSession.execute(local, config.rowLimit, exactTotal = needsExactTotal)(using
+              ctx
+            )
           }
         val generatedSQL = GenSQL.generateSQLFromRelation(q)
         logStatement(s"Executing SQL:\n${context.hideSecrets(generatedSQL.sql)}")
