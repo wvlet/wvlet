@@ -3573,12 +3573,17 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       val group = groupColumns(child)
       val input = group.map(_.map(InputColumn(_))).getOrElse(InputColumn.of(child))
       InputColumn.checkAmbiguity(editedNames(s), input, ctx.sourceLocationAt(_))
-      if group.isEmpty && child.relationType.hasUnknownColumns then
+      // Without star modifiers, a list of aliases tells the names
+      def hasAllNames =
+        dbType.starExcludeKeyword.isEmpty && !hasOpenAliases(child) &&
+          GenSQL.outputColumnNamesOf(child)(using ctx).contains(input.map(_.name))
+      val isListed = group.isEmpty && child.relationType.hasUnknownColumns && hasAllNames
+      if group.isEmpty && child.relationType.hasUnknownColumns && !isListed then
         s.selectItems
       else
         val columns = editedColumns(s, input)
         starItems(s, child, input, columns, isGrouped = group.isDefined).getOrElse {
-          if group.isEmpty then
+          if group.isEmpty && !isListed then
             s.selectItems
           else
             columns.map((c, to) =>
