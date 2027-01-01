@@ -1265,6 +1265,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     ) ||
       ctx.global.getContextUnit.getOrElse(ctx.compilationUnit).isSQL
 
+  /** Whether an interval has one unit, which follows its text: `interval '90' day` */
+  private def takesSingleUnits: Boolean = dbType == DBType.Trino || isHive
+
   /**
     * Whether Trino would drop the fraction of a flow's division, which it does for integers. SQL
     * text keeps Trino's own division: the Typer gives it an integer type
@@ -5189,12 +5192,14 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             // window, filter or argument modifiers are left to the regular path
             expr(lowerOperatorMethodCall(f, qual, method.unquotedValue))
           case id: Identifier
-              if dbType == DBType.DuckDB && !ofSqlText &&
+              if (
+                dbType == DBType.DuckDB || isHive
+              ) && !ofSqlText &&
                 Set("count_if", "countif").contains(id.unquotedValue.toLowerCase) && f
                   .args
                   .size == 1 &&
                 f.args.forall(_.isPlainArg) =>
-            // DuckDB's count_if over no rows is NULL, and a flow's is 0
+            // DuckDB's count_if over no rows is NULL, and a flow's is 0. Hive has none
             val one   = LongLiteral(1, "1", f.span)
             val value = CaseExpr(
               None,
@@ -5429,7 +5434,20 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           DurationText
             .parse(g.value.unquotedValue)
             .flatMap(_.toSql(dbType))
-            .getOrElse(genericLiteral(g))
+            .getOrElse {
+              if takesSingleUnits then
+                throw StatusCode
+                  .NOT_IMPLEMENTED
+                  .newException(
+                    s"${dbType} has no single interval for ${g
+                        .value
+                        .sqlExpr}. Write whole months, " +
+                      "or days and smaller units, and add several durations one by one: " +
+                      "d + '1 month':duration + '2 days':duration",
+                    ctx.sourceLocationAt(g.span)
+                  )
+              genericLiteral(g)
+            }
         )
       case g: GenericLiteral =>
         text(genericLiteral(g))
@@ -5741,6 +5759,17 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         )
       case e: Extract =>
         extract(e)
+      case Cast(s: StringLiteral, DataType.DurationType, _, span)
+          if takesSingleUnits && !ofSqlText =>
+        expr(GenericLiteral(DataType.DurationType, s, span))
+      case c: Cast if c.castType == DataType.DurationType && takesSingleUnits && !ofSqlText =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"${dbType} can't cast a value to a duration. Multiply a literal instead: " +
+              "n * '1 day':duration",
+            ctx.sourceLocationAt(c.span)
+          )
       case c: Cast =>
         val castKeyword =
           if c.tryCast then

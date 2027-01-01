@@ -68,6 +68,11 @@ object HiveRewriteFunctions extends Phase("hive-rewrite-functions"):
                     funcWithFilterHandled.copy(base = NameExpr.fromString("collect_list"))
                   case "regexp_like" =>
                     funcWithFilterHandled.copy(base = NameExpr.fromString("regexp"))
+                  // As their variants in the standard library, for calls without a dot
+                  case "bool_and" | "every" if !context.compilationUnit.isSQL =>
+                    funcWithFilterHandled.copy(base = NameExpr.fromString("min"))
+                  case "bool_or" if !context.compilationUnit.isSQL =>
+                    funcWithFilterHandled.copy(base = NameExpr.fromString("max"))
                   case _ =>
                     funcWithFilterHandled
               case _ =>

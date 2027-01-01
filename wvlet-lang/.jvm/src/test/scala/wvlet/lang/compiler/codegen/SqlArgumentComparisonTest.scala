@@ -128,12 +128,21 @@ class SqlArgumentComparisonTest extends UniTest:
         fromWv("from t\nagg count_if(x = 'F') as a, count(distinct x = 'F') as b", db)
       )
       wv shouldContain (
-        if db == DBType.DuckDB then
+        if db == DBType.DuckDB || db == DBType.Hive then
           "count(case when x = 'F' then 1 end)"
         else
           "count_if(x = 'F')"
       )
       wv.replace("(distinct ", "( distinct ") shouldContain "distinct x = 'F'"
+  }
+
+  test("name the aggregates of conditions as Hive does") {
+    val sql = normalized(
+      fromWv("from t\nagg bool_and(x) as a, every(x = 1) as b, bool_or(x) as c", DBType.Hive)
+    )
+    sql shouldContain "min(x) as a"
+    sql shouldContain "min(x = 1) as b"
+    sql shouldContain "max(x) as c"
   }
 
   test("keep the comparison in window arguments") {
