@@ -33,7 +33,8 @@ INCLUDE_OPTS:=-Isrc/main/resources/scala-native
 test: $(LIB_SHARED)
 	$(MAKE) $(TARGET)/test-rust $(TARGET)/test-c $(TARGET)/test-c++
 	for host in rust c c++; do \
-	  $(RUN_OPTS) $(TARGET)/test-$$host compile 'select 1' | grep 'select 1' || exit 1; \
+	  out=$$($(RUN_OPTS) $(TARGET)/test-$$host compile 'select 1') && \
+	    echo "$$out" | grep 'select 1' || exit 1; \
 	done
 	$(MAKE) c-engine c++-engine rust-engine c-udf
 
