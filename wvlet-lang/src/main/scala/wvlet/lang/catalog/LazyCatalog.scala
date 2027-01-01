@@ -61,6 +61,12 @@ class LazyCatalog(
       defaultSchema: String
   ): Option[Catalog.TableDef] = underlying.findTable(tableName, defaultSchema)
 
+  override def findTableAt(
+      tableName: Catalog.TableName,
+      defaultSchema: String,
+      pin: wvlet.lang.model.plan.TablePin
+  ): Option[Catalog.TableDef] = underlying.findTableAt(tableName, defaultSchema, pin)
+
   override def findFileSchema(path: String): Option[DataType.SchemaType] = underlying
     .findFileSchema(path)
 

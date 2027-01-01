@@ -26,7 +26,6 @@ import wvlet.lang.compiler.connector.SqlConnector
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.model.DataType
-import wvlet.lang.model.plan.TablePin
 import wvlet.lang.runner.compat.DriverInstall
 import wvlet.lang.runner.connector.SqlConnectorProvider
 import wvlet.lang.runner.engine.WvletEngineSession
@@ -58,12 +57,6 @@ private[runner] class BuildSourceCatalog(underlying: Catalog, isTarget: TableNam
 
   override def findTable(schemaName: String, tableName: String): Option[Catalog.TableDef] =
     findTable(TableName(None, Some(schemaName), tableName), schemaName)
-
-  override def findTableAt(
-      tableName: TableName,
-      defaultSchema: String,
-      pin: TablePin
-  ): Option[Catalog.TableDef] = underlying.findTableAt(tableName, defaultSchema, pin)
 
 end BuildSourceCatalog
 

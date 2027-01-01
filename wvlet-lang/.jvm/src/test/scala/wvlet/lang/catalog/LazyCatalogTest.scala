@@ -18,6 +18,8 @@ import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.DBType
+import wvlet.lang.model.DataType
+import wvlet.lang.model.plan.TablePin
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.atomic.AtomicInteger
@@ -43,6 +45,23 @@ class LazyCatalogTest extends UniTest:
     catalog.findTable("main", "t") shouldBe None
     catalog.listSchemaNames
     buildCount.get() shouldBe 1
+  }
+
+  test("look up a table at its version") {
+    def table(column: String) = Catalog.TableDef(
+      Catalog.TableName(None, Some("main"), "t"),
+      Seq(Catalog.TableColumn(column, DataType.LongType))
+    )
+    val versions =
+      new InMemoryCatalog("memory", Nil):
+        override def findTableAt(
+            tableName: Catalog.TableName,
+            defaultSchema: String,
+            pin: TablePin
+        ): Option[Catalog.TableDef] = Some(table("old"))
+    LazyCatalog("memory", DBType.Wvlet, () => versions)
+      .findTableAt(Catalog.TableName(None, None, "t"), "main", TablePin.AtVersion(1))
+      .map(_.columns.map(_.name)) shouldBe Some(Seq("old"))
   }
 
   test("type a local Parquet file in a model of another connector without opening it") {

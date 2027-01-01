@@ -4930,6 +4930,14 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                 s"list them, as in pivot on ${name} in ('a', 'b')",
               ctx.sourceLocationAt(p.span)
             )
+        else if dbType == DBType.Trino && p.groupingKeys.isEmpty then
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(
+              s"pivot needs a group by on ${dbType} when the columns of its input are unknown, " +
+                "since it groups by the others: add group by with the columns to keep",
+              ctx.sourceLocationAt(p.span)
+            )
         else if k.values.isEmpty then
           expr(k.name)
         else
