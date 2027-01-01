@@ -2104,6 +2104,11 @@ class Binder(
           // map {"a": 1} keys are strings
           case d: DoubleQuotedIdentifier =>
             Const(d.unquotedValue, PType.Str)
+          // The Wvlet parser reads a bare word as a name, also map {true: 1}
+          case UnquotedIdentifier("true", _) =>
+            Const(true, PType.Bool)
+          case UnquotedIdentifier("false", _) =>
+            Const(false, PType.Bool)
           case k =>
             bind(k)
       }

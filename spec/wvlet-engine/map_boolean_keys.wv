@@ -1,0 +1,3 @@
+-- The bare words true and false are boolean keys
+select map {true: 1, false: 2} as m
+test _.rows should be [[map {true: 1, false: 2}]]
