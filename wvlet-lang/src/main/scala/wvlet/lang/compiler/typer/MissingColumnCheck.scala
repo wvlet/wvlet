@@ -445,6 +445,18 @@ private[lang] object MissingColumnCheck:
           }
         case u: Unpivot =>
           u.unpivotKey.targetColumns.foreach(checkSharedKey(_, inputs, bound))
+        // These read only their own input, and `exclude` drops every column of a shared name
+        case e: ExcludeColumnsFromRelation =>
+          e.columnNames
+            .foreach {
+              case i: Identifier =>
+                missingIn(i, List(r.inputRelationType), bound).foreach(missing += _)
+              case _ =>
+            }
+        case c: RenameColumnsFromRelation =>
+          c.renames.foreach((from, _) => visitExpr(from, List(r.inputRelationType), bound))
+        case s: ShiftColumns =>
+          s.shiftItems.foreach(visitExpr(_, List(r.inputRelationType), bound))
         case s: FlowShell if s.forEachKey.isDefined =>
           visitItems(s.forEachKey.toList ++ ShellStage.holesOf(s), inputs)
         case s: Sort =>
