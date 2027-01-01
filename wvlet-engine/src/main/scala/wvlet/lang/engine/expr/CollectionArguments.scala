@@ -50,11 +50,6 @@ private[engine] object CollectionArguments:
     * compare: a date's text with dates, or a date with timestamps
     */
   def comparable(args: Seq[VExpr]): Seq[VExpr] =
-    def castTo(e: VExpr, t: PType): VExpr =
-      if e.ptype == t then
-        e
-      else
-        CastExpr(e, t)
     (args(0).ptype, args(1).ptype) match
       case (PType.ListT(element), needle)
           if element != PType.Str && needle != PType.Null && !element.isNested &&
@@ -67,6 +62,54 @@ private[engine] object CollectionArguments:
             Seq(castTo(args(0), PType.ListT(t)), castTo(args(1), t))
       case _ =>
         args
+
+  private def castTo(e: VExpr, t: PType): VExpr =
+    if e.ptype == t then
+      e
+    else
+      CastExpr(e, t)
+
+  /**
+    * A map and the key to look up in it, cast to one type where they would not compare: a literal
+    * text with keys of another type, or a date with timestamps
+    */
+  def mapKey(map: VExpr, key: VExpr): (VExpr, VExpr) =
+    def isDay(t: PType): Boolean = t == PType.Date || t.isTimestamp
+    (map.ptype, key) match
+      case (PType.MapT(k, _), Const(_: String, PType.Str))
+          if k != PType.AnyT && k != PType.Null && !k.isNested =>
+        (map, castTo(key, k))
+      case (PType.MapT(k, v), _) if k != key.ptype && isDay(k) && isDay(key.ptype) =>
+        val t = PType.common(k, key.ptype)
+        (castTo(map, PType.MapT(t, v)), castTo(key, t))
+      case _ =>
+        (map, key)
+
+  /** The element at the 1-based position `i`, from the end when negative, or null */
+  def at(xs: Seq[?], i: Long): Any =
+    val k =
+      if i < 0 then
+        xs.size + i
+      else
+        i - 1
+    if k >= 0 && k < xs.size then
+      xs(k.toInt)
+    else
+      null
+
+  /** The character at the 1-based position `i`, from the end when negative, or an empty text */
+  def charAt(s: String, i: Long): String =
+    val n = s.codePointCount(0, s.length)
+    val k =
+      if i < 0 then
+        n + i
+      else
+        i - 1
+    if k < 0 || k >= n then
+      ""
+    else
+      val from = s.offsetByCodePoints(0, k.toInt)
+      s.substring(from, s.offsetByCodePoints(from, 1))
 
   /** The value of `arg` as a map. NULL stays null */
   def map(name: String, arg: VExpr, v: Any): Map[Any, Any] =

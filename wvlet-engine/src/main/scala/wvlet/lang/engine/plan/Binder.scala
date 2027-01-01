@@ -2015,10 +2015,31 @@ class Binder(
         parts.map(_.ptype)
       )
 
+  /** Whether `e` is JSON, which the engine holds as text; a subscript of JSON is JSON again */
+  private def isJson(e: Expression): Boolean =
+    e match
+      case a: ArrayAccess =>
+        a.dataType == DataType.JsonType || isJson(a.arrayExpr)
+      case p: ParenthesizedExpression =>
+        isJson(p.child)
+      case _ =>
+        e.dataType == DataType.JsonType
+
   private def bindArrayAccess(a: ArrayAccess): VExpr =
     val arr = bind(a.arrayExpr)
     val idx = bind(a.index)
-    if arr.ptype == PType.Str then
+    if arr.ptype == PType.Str && isJson(a.arrayExpr) then
+      // A literal names a key, also one that reads like a path
+      val key =
+        idx match
+          case Const(k: String, t) if k.startsWith("$") || k.startsWith("/") =>
+            Const(s"$$.\"${k}\"", t)
+          case _ if idx.ptype.isNumeric =>
+            castTo(idx, PType.Int64)
+          case _ =>
+            idx
+      ScalarFunctions.lookup("json_extract", Seq(arr, key)).get
+    else if arr.ptype == PType.Str then
       RowFns("string_at", Seq(arr, castTo(idx, PType.Int64)), PType.Str)("string_at")
     else
       val element =
@@ -2037,7 +2058,11 @@ class Binder(
         case (_: PType.StructT, Const(k: String, _)) =>
           structField(arr, k)
         case _ =>
-          RowFns("array_access", Seq(arr, idx), element)("element_at")
+          val (map, key) = CollectionArguments.mapKey(arr, idx)
+          RowFns("array_access", Seq(map, key), element)("element_at")
+    end if
+
+  end bindArrayAccess
 
   private def bindStruct(s: StructValue): VExpr =
     val names = s.fields.map(_.name)
