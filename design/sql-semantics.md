@@ -24,6 +24,7 @@ Text of a query must stay text in the SQL of every target, as access checks run 
 
 - Write a string with `DBType.stringLiteral`, never with quotes of your own. A backslash in a Wvlet or SQL string is a plain character, and `StringQuote` escapes it for the databases that read it as an escape.
 - Write a name with `NameExpr.toSQLAttributeName`, `DBType.identifierQuote`, or `DBType.qualifiedName` (a table to write to). A name in backquotes can be any text, also as a type or a struct field.
+- SQL text means what its database does, and a flow means the same on every database. So `to_wvlet` writes out what differs for the target: array indexes from 0 and `rlike` as `sql"..."`, and `nulls first` in a descending order.
 - `StringLiteralSqlTest` covers each kind of text, and `AccessCheckTest` that it can't add a table the check doesn't see.
 
 ## Who decides
