@@ -53,4 +53,14 @@ class MergeSqlTest extends UniTest:
       StatusCode.INVALID_ARGUMENT
   }
 
+  test("call methods on the columns of both rows") {
+    val sql = sqlOf("""from [[1, 'a']] as r(id, n)
+        |append to t on id
+        |  when matched and new.n.upper = 'B' then update n = t.n.abs
+        |  when unmatched then insert id = new.id, n = new.n.length""".stripMargin)
+    sql shouldContain "upper(__wv_new.n) = 'B'"
+    sql shouldContain "abs(__wv_t.n)"
+    sql shouldContain "length(__wv_new.n)"
+  }
+
 end MergeSqlTest

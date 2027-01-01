@@ -49,6 +49,7 @@ import wvlet.lang.compiler.analyzer.ValTableTypes
 import wvlet.lang.compiler.TypeClassMapping
 import wvlet.lang.compiler.transform.FlowCheck
 import wvlet.lang.compiler.transform.FlowParams
+import wvlet.lang.compiler.transform.MergePlan
 import wvlet.lang.compiler.transform.ShellStage
 import wvlet.lang.model.expr.ArithmeticBinaryExpr
 import wvlet.lang.model.expr.ArithmeticUnaryExpr
@@ -65,6 +66,7 @@ import wvlet.lang.model.expr.Identifier
 import wvlet.lang.model.expr.LambdaExpr
 import wvlet.lang.model.expr.LongLiteral
 import wvlet.lang.model.expr.NativeExpression
+import wvlet.lang.model.expr.NoJoinCriteria
 import wvlet.lang.model.expr.SingleColumn
 import wvlet.lang.model.expr.SortItem
 import wvlet.lang.model.expr.Window
@@ -415,7 +417,12 @@ object Typer extends Phase("typer") with LogSupport:
         resolveFlowDef(f)(using ctx.newContext(f.symbol))
       // Handle Relation - propagate input type through relational operators
       case r: Relation =>
-        val resolved = resolveRelation(r)
+        val resolved =
+          resolveRelation(r) match
+            case a: AppendTo if a.isMerge =>
+              resolveMergeClauses(a)
+            case other =>
+              other
         MissingColumnCheck.report(resolved)
         resolved
       // Handle ForLoop - types the body once with the loop variable in scope
@@ -1129,6 +1136,56 @@ object Typer extends Phase("typer") with LogSupport:
             rel
           case o =>
             o
+
+  /**
+    * Resolve the expressions of merge clauses as a `where` over a join does, in which the incoming
+    * rows have the name `new`, and those of the table its name
+    */
+  private def resolveMergeClauses(a: AppendTo)(using ctx: Context): AppendTo =
+    def typeOf(r: Relation): Option[RelationType] = Some(r.relationType).filter(_.isResolved)
+    val table                                     =
+      a.target match
+        case q: QualifiedName =>
+          RelationRefResolver.resolveTableRef(TableRef(q, q.span)) match
+            case t: TableScan =>
+              typeOf(t)
+            case _ =>
+              None
+        case _ =>
+          None
+    val inputs = List(MergePlan.SourceAlias -> typeOf(a.child), a.mergeAlias -> table).collect {
+      case (name, Some(columns)) =>
+        name -> DataType.AliasedType(Name.typeName(name), columns)
+    }
+    val scope: Map[String, RelationType] = inputs.toMap
+    val rows                             = inputs
+      .map[Relation]((name, _) => TableRef(UnquotedIdentifier(name, a.span), a.span))
+      .reduceOption(Join(JoinType.CrossJoin, _, _, NoJoinCriteria, asof = false, a.span))
+    def resolve(e: Expression): Expression =
+      rows.map(r => resolveRelation(Filter(r, e, e.span), scope)) match
+        case Some(f: Filter) =>
+          f.filterExpr
+        case _ =>
+          e
+    def resolved(sets: List[UpdateAssignment]) = sets.map(x => x.copy(expr = resolve(x.expr)))
+    val typed                                  = a.copy(mergeClauses =
+      a.mergeClauses
+        .map { c =>
+          val action =
+            c.action match
+              case MergeAction.Update(sets) =>
+                MergeAction.Update(resolved(sets))
+              case MergeAction.Insert(sets) =>
+                MergeAction.Insert(resolved(sets))
+              case MergeAction.Delete =>
+                MergeAction.Delete
+          c.copy(condition = c.condition.map(resolve), action = action)
+        }
+    )
+    typed.copyMetadataFrom(a)
+    typed
+
+  end resolveMergeClauses
 
   /**
     * Resolve the conditions of route cases as a `where` over the route's input does. A route case
