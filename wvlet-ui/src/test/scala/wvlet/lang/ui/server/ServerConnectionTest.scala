@@ -28,7 +28,7 @@ class ServerConnectionTest extends UniTest:
 
   private val rejected = HttpException.fromResponse(Response(HttpStatus.Unauthorized_401))
 
-  import FakeServer.afterMillis as after
+  import FakeServer.afterMillis
 
   /** Runs `body` with a server that accepts only the token `good` */
   private def withServer[A](body: ServerConnection => Future[A]): Future[A] =
@@ -50,7 +50,7 @@ class ServerConnectionTest extends UniTest:
     withServer { conn =>
       conn.setToken("good")
       conn.errorMessage(rejected) shouldBe "The server requires a token"
-      after(200).map { _ =>
+      afterMillis(200).map { _ =>
         conn.needsToken.get shouldBe false
         conn.identity.get.map(_.user) shouldBe Some("ann")
       }
@@ -61,7 +61,7 @@ class ServerConnectionTest extends UniTest:
     withServer { conn =>
       conn.setToken("wrong")
       conn.errorMessage(rejected)
-      after(200).map(_ => conn.needsToken.get shouldBe true)
+      afterMillis(200).map(_ => conn.needsToken.get shouldBe true)
     }
   }
 

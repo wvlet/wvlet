@@ -24,12 +24,12 @@ import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 /** What the page keeps when another caller signs in, or when another tab changes the notebook */
 class CallerStateTest extends UniTest:
 
-  import FakeServer.afterMillis as after
+  import FakeServer.afterMillis
 
   /** Runs `body` with a server that answers every call with an empty object after 100 ms */
   private def withServer[A](body: => Future[A]): Future[A] = FakeServer
     .use { case _ =>
-      after(100).map(_ => "{}")
+      afterMillis(100).map(_ => "{}")
     }(body)
     .andThen { case _ =>
       dom.window.localStorage.removeItem(Notebook.StorageKey)
@@ -49,7 +49,7 @@ class CallerStateTest extends UniTest:
       nb.cells.get.map(_.run.get).flatten shouldBe Nil
       nb.cells.get.last.text.get shouldBe "from orders"
       editor.run.get shouldBe None
-      after(0)
+      afterMillis(0)
     }
   }
 
@@ -65,16 +65,16 @@ class CallerStateTest extends UniTest:
         }
         .run()
       def calls(): Unit =
-        call(after(50))
-        call(after(50).map(_ => throw IllegalStateException("refused")))
+        call(afterMillis(50))
+        call(afterMillis(50).map(_ => throw IllegalStateException("refused")))
 
       calls()
-      after(100)
+      afterMillis(100)
         .flatMap { _ =>
           n shouldBe 11
           calls()
           conn.setToken("another")
-          after(100)
+          afterMillis(100)
         }
         .map { _ =>
           conn.signOut()
@@ -93,7 +93,7 @@ class CallerStateTest extends UniTest:
       ui.state.checked := Set("q1")
       ui.state.text    := "orders"
       conn.setToken("another")
-      after(20)
+      afterMillis(20)
         .map { _ =>
           cell.run.get shouldBe None
           ui.state.checked.get shouldBe Set.empty
@@ -130,7 +130,7 @@ class CallerStateTest extends UniTest:
       b.add(CellKind.Query, "from added_in_b")
       Notebook(conn).cells.get.map(_.text.get).takeRight(2) shouldBe
         Seq("from added_in_a", "from added_in_b")
-      after(0)
+      afterMillis(0)
     }
   }
 

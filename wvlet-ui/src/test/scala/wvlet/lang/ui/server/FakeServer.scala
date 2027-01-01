@@ -41,14 +41,14 @@ object FakeServer:
   def use[A](answer: PartialFunction[FakeCall, Future[Answer]])(body: => Future[A]): Future[A] =
     val window   = js.Dynamic.global.window
     val original = window.fetch
-    val fake: js.Function2[js.Any, dom.RequestInit, js.Promise[dom.Response]] =
+    val fake: js.Function2[js.Any, js.UndefOr[dom.RequestInit], js.Promise[dom.Response]] =
       (url, init) =>
         val call =
           FakeCall(
             url.toString.split("/").last,
             init
-              .body
               .toOption
+              .flatMap(_.body.toOption)
               .map(b =>
                 js.Dynamic
                   .newInstance(js.Dynamic.global.TextDecoder)()
@@ -58,8 +58,8 @@ object FakeServer:
               .getOrElse("")
           )(
             init
-              .headers
               .toOption
+              .flatMap(_.headers.toOption)
               .flatMap(h => Option(dom.Headers(h).get("Authorization")))
               .getOrElse("")
           )
