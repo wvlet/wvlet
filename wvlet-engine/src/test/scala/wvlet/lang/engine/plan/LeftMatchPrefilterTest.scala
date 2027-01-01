@@ -184,6 +184,16 @@ class LeftMatchPrefilterTest extends UniTest:
     prefilters(LeftMatchPrefilter(plan(cond))) shouldBe Nil
   }
 
+  test("should leave the plan alone for a condition that may differ per row without a match") {
+    // Never true without a match, as random() is below 1
+    val rate = Coalesce(
+      Seq(CastExpr(col(5), PType.Float64), Const(1.0, PType.Float64)),
+      PType.Float64
+    )
+    val cond = Compare(CmpOp.Gt, TestRowFn("random", Nil, PType.Float64, _ => 0.5), rate)
+    prefilters(LeftMatchPrefilter(plan(cond))) shouldBe Nil
+  }
+
   test("should leave the plan alone when the joins probe an aggregate value") {
     prefilters(LeftMatchPrefilter(plan(eitherMatched, joinOn = 2))) shouldBe Nil
   }
