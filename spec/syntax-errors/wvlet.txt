@@ -1107,3 +1107,25 @@ from t select a = b as c
  1 | from t select a = b as c
    |                     ^^
    = hint: write (a = b) as c to name a comparison
+
+=== jump to another flow without a pipe
+flow f = {
+  stage s = from users where active -> Onboarding
+}
+=>
+[SYNTAX_ERROR] A jump to another flow needs '|' before '->'
+  --> query.wv:2:37
+   |
+ 2 |   stage s = from users where active -> Onboarding
+   |                                     ^^
+   = hint: write '| -> Onboarding'
+
+=== interpolated name as a column
+from t select s`col_${i}`
+=>
+[SYNTAX_ERROR] An interpolated name can't be used as a column
+  --> query.wv:1:15
+   |
+ 1 | from t select s`col_${i}`
+   |               ^
+   = hint: write it after the name of its table, as in t.s`col_${i}`

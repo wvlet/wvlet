@@ -294,6 +294,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     pendingStatements = Vector.empty
     statementBlockDepth = 0
     bracketDepth = 0
+    stageDepth = -1
     stageCommands = None
     inTransactionBlock = false
     rowBagAllowed = false
@@ -422,6 +423,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   // The open braces and parentheses, and those around the statement being read
   private var bracketDepth: Int   = 0
   private var statementDepth: Int = 0
+  // Those around the body of the stage being read, or -1 outside of a stage
+  private var stageDepth: Int = -1
 
   /** Fail at `t`, which starts the statement `name`, if a query is being read inside brackets */
   private def noStatementInQuery(name: String, t: TokenData[WvletToken], hint: String): Unit =
@@ -700,7 +703,10 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       // Parse input references (from or merge)
       val outerCommands = stageCommands
       stageCommands = Some(Nil)
+      val outerDepth = stageDepth
+      stageDepth = bracketDepth
       val (inputRefs, body) = parseStageInput()
+      stageDepth = outerDepth
       stageCommands
         .toList
         .flatten
@@ -982,6 +988,31 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               true
             case _ =>
               false
+        }
+
+  /** Fail at the `->` of `where active -> Onboarding`, which ends a stage but has no pipe */
+  private def noJumpWithoutPipe(): Unit =
+    if bracketDepth == stageDepth then
+      val next  = scanner.peekAhead(3)
+      def isEnd = next
+        .lift(2)
+        .forall { t =>
+          t.token match
+            case WvletToken.STAGE | WvletToken.R_BRACE | WvletToken.SEMICOLON | WvletToken.DEPENDS |
+                WvletToken.PIPE | WvletToken.EOF =>
+              true
+            case _ =>
+              false
+        }
+      next
+        .lift(1)
+        .filter(_.token.isIdentifier && isEnd)
+        .foreach { target =>
+          syntaxError(
+            "A jump to another flow needs '|' before '->'",
+            scanner.lookAhead().span,
+            hint = s"write '| -> ${target.str}'"
+          )
         }
 
   /**
@@ -2595,11 +2626,21 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     if t.token != WvletToken.COMMA && t.token != closing then
       missingComma(closing, t)
 
-  def typeParams(): List[TypeParameter] =
+  def typeParams(): List[TypeParameter] = typeParamsOr[TypeParameter](_ => None)
+
+  /** The arguments of a field's type, such as `array[int]` in `array[array[int]]` */
+  private def fieldTypeArgs(): List[DataType] = typeParamsOr[DataType](name =>
+    Option.when(scanner.lookAhead().token == WvletToken.L_BRACKET)(
+      DataTypeParser.parse(name, nested(typeArgs(name)))
+    )
+  )
+
+  /** Type parameters, or what `typeOf` reads after the name of one */
+  private def typeParamsOr[A >: TypeParameter](typeOf: String => Option[A]): List[A] =
     scanner.lookAhead().token match
       case WvletToken.L_BRACKET =>
         consume(WvletToken.L_BRACKET)
-        val params          = List.newBuilder[TypeParameter]
+        val params          = List.newBuilder[A]
         def nextParam: Unit =
           val t = scanner.lookAhead()
           t.token match
@@ -2616,14 +2657,17 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               nextParam
             case _ =>
               val name = identifier()
-              val tpe  =
-                scanner.lookAhead().token match
-                  case WvletToken.OF =>
-                    consume(WvletToken.OF)
-                    Some(identifier())
-                  case _ =>
-                    None
-              params += UnresolvedTypeParameter(name.fullName, tpe)
+              params +=
+                typeOf(name.fullName).getOrElse {
+                  val tpe =
+                    scanner.lookAhead().token match
+                      case WvletToken.OF =>
+                        consume(WvletToken.OF)
+                        Some(identifier())
+                      case _ =>
+                        None
+                  UnresolvedTypeParameter(name.fullName, tpe)
+                }
               endOfItem(WvletToken.R_BRACKET)
               nextParam
         nextParam
@@ -2678,7 +2722,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         consume(WvletToken.COLON)
         val valType = identifier()
         val bracket = scanner.lookAhead()
-        val tp      = typeParams()
+        val tp      = fieldTypeArgs()
         if tp.isEmpty && bracket.token == WvletToken.L_BRACKET then
           emptyTypeArgs(valType.fullName, bracket)
         // Field constraints (#1997) and the `= expr` default trail the type as soft words, in
@@ -4946,6 +4990,12 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         case t if t.isNonReservedKeyword =>
           // For count(*), concat(...) expressions
           identifier()
+        case WvletToken.BACKQUOTE_INTERPOLATION_PREFIX if t.str == "s" =>
+          syntaxError(
+            "An interpolated name can't be used as a column",
+            t.span,
+            hint = "write it after the name of its table, as in t.s`col_${i}`"
+          )
         case _ =>
           expected("a value", t)
     primaryExpressionRest(expr)
@@ -5309,6 +5359,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         consume(WvletToken.R_BRACKET)
         primaryExpressionRest(ArrayAccess(expr, index, spanFrom(t)))
       case WvletToken.R_ARROW if expr.isIdentifier && !isRouteArrow =>
+        noJumpWithoutPipe()
         consume(WvletToken.R_ARROW)
         val body = expression()
         primaryExpressionRest(

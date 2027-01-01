@@ -122,7 +122,7 @@ case class DefArg(
 case class FieldDef(
     name: TermName,
     fieldType: NameExpr,
-    params: List[TypeParameter],
+    params: List[DataType],
     body: Option[Expression],
     span: Span,
     // Column constraints (#1997): soft words in field position, e.g. `id: int primary key`

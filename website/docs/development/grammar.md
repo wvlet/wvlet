@@ -199,7 +199,7 @@ traitDef   : 'trait' identifier typeParams? context? typeExtends? ('=' '{' funDe
 extendDef  : 'extend' qualifiedId 'as' identifier '[' dataType ']' '=' '{' funDef* '}'
 
 // Field constraints must be on the same line as the field
-fieldDef        : identifier ':' identifier typeParams? fieldConstraint*
+fieldDef        : identifier ':' dataType fieldConstraint*
 fieldConstraint : '=' expression
                 | 'not' 'null'
                 | 'primary' 'key'

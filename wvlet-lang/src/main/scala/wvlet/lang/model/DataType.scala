@@ -262,8 +262,10 @@ object DataType extends LogSupport:
       case NonFatal(e) =>
         throw StatusCode.SYNTAX_ERROR.newException(s"Invalid data type: ${s}", e)
 
-  private[lang] def parse(s: String, typeParams: List[TypeParameter]): DataType = DataTypeParser
-    .parse(s, typeParams)
+  private[lang] def parse(s: String, typeParams: List[DataType]): DataType = DataTypeParser.parse(
+    s,
+    typeParams
+  )
 
   private[lang] def parseSqlType(s: String, typeParams: List[TypeParameter]): DataType =
     DataTypeParser.parseSqlType(s, typeParams)
