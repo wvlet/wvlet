@@ -22,15 +22,14 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.model.DataType
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 
 /** Samples in Trino SQL, which has only `tablesample bernoulli (p)` and `tablesample system (p)` */
-class TrinoSampleTest extends UniTest:
+class TrinoSampleTest extends UniTest with SqlPrinting:
 
   private def generate(unit: CompilationUnit, dbType: DBType): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val result   = compiler.compileSingleUnit(unit)
-    GenSQL.generateSQL(unit)(using result.context).replaceAll("\\s+", " ").toLowerCase
+    generateSQL(unit, dbType).replaceAll("\\s+", " ").toLowerCase
 
   private def fromWvlet(sample: String, dbType: DBType = DBType.Trino): String = generate(
     CompilationUnit.fromWvletString(s"from [[1], [2]] as t(id)\n${sample}"),

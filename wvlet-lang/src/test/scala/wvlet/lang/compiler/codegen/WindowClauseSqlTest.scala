@@ -18,17 +18,14 @@ import wvlet.lang.compiler.*
 import wvlet.uni.test.UniTest
 
 /** A window of SQL's WINDOW clause is printed where it is used, for every target */
-class WindowClauseSqlTest extends UniTest:
+class WindowClauseSqlTest extends UniTest with SqlPrinting:
 
   private val t = "(values (1, 'a'), (2, 'b')) t(id, k)"
 
-  private def sqlFor(db: DBType, sql: String): String =
-    val unit   = CompilationUnit.fromSqlString(sql)
-    val result = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = db))
-      .compileSingleUnit(unit)
-    result.failureReport.headOption.foreach((_, e) => throw e)
-    val ctx = result.context.withCompilationUnit(unit).newContext(Symbol.NoSymbol)
-    GenSQL.generateSQL(unit)(using ctx).replaceAll("\\s+", " ")
+  private def sqlFor(db: DBType, sql: String): String = generateSQL(
+    CompilationUnit.fromSqlString(sql),
+    db
+  ).replaceAll("\\s+", " ")
 
   test("write out the windows of a WINDOW clause") {
     Seq(DBType.DuckDB, DBType.Trino, DBType.Snowflake, DBType.Hive).foreach { db =>

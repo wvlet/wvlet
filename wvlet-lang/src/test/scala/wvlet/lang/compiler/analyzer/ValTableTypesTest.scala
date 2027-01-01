@@ -13,25 +13,17 @@
  */
 package wvlet.lang.compiler.analyzer
 
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.codegen.GenSQL
 
 /** The values of `val t(id: int) = [...]` have the declared types */
-class ValTableTypesTest extends UniTest:
+class ValTableTypesTest extends UniTest with SqlPrinting:
 
   private def sqlOf(tpe: String, value: String, dbType: DBType = DBType.DuckDB): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("spec/empty"), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(s"val t(x: ${tpe}) = [[${value}]]\nfrom t")
-    val result   = compiler.compileSingleUnit(unit)
-    result.reportAllErrors
-    GenSQL.generateSQL(unit)(using result.context).toLowerCase
+    generateSQL(s"val t(x: ${tpe}) = [[${value}]]\nfrom t", dbType).toLowerCase
 
   test("convert a constant to the declared type") {
     List(

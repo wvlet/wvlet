@@ -13,24 +13,12 @@
  */
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
 
-class TrinoCastTypeTest extends UniTest:
-  private def generateSQL(wv: String, dbType: DBType): String = generate(
-    CompilationUnit.fromWvletString(wv),
-    dbType
-  )
-
-  private def generate(unit: CompilationUnit, dbType: DBType): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val result   = compiler.compileSingleUnit(unit)
-    GenSQL.generateSQL(unit)(using result.context)
-
+class TrinoCastTypeTest extends UniTest with SqlPrinting:
   test("should print varchar for string inside nested cast types on Trino") {
     val q =
       """from [[1]] as t(x)
@@ -53,7 +41,7 @@ class TrinoCastTypeTest extends UniTest:
 
   test("should keep a row field named string on Trino") {
     val q     = "select cast(row(1, 'a') as row(string bigint, s string))"
-    val trino = generate(CompilationUnit.fromSqlString(q), DBType.Trino).replaceAll("\\s+", " ")
+    val trino = generateSQL(CompilationUnit.fromSqlString(q), DBType.Trino).replaceAll("\\s+", " ")
     trino shouldContain "row(string bigint, s varchar)"
   }
 

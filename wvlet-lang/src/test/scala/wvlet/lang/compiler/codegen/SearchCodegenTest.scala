@@ -16,32 +16,23 @@ package wvlet.lang.compiler.codegen
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 
 /** `search` has no SQL form, and is a partial query name that users may define themselves */
-class SearchCodegenTest extends UniTest:
+class SearchCodegenTest extends UniTest with SqlPrinting:
   private val docs = "from [['a b', 1]] as docs(body, n)"
 
   private def compile(wv: String, dbType: DBType): (CompilationUnit, Context) =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    result.reportAllErrors
-    (unit, result.context)
-
-  private def sql(wv: String, dbType: DBType): String =
-    val (unit, ctx) = compile(wv, dbType)
-    GenSQL.generateSQL(unit)(using ctx)
+    val unit = CompilationUnit.fromWvletString(wv)
+    (unit, compile(unit, dbType))
 
   test("should fail to compile to the SQL of other engines") {
     for dbType <- Seq(DBType.DuckDB, DBType.Trino, DBType.Snowflake, DBType.Hive) do
       val e = intercept[WvletLangException] {
-        sql(s"${docs}\napply search('a', body)", dbType)
+        generateSQL(s"${docs}\napply search('a', body)", dbType)
       }
       e.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
       e.getMessage shouldContain "search runs only on the Wvlet engine"
@@ -49,7 +40,7 @@ class SearchCodegenTest extends UniTest:
   }
 
   test("should run a partial query of the same name instead") {
-    val q = sql(
+    val q = generateSQL(
       s"def search(w: string) = where body = w\n${docs}\napply search('a b')",
       DBType.DuckDB
     )

@@ -159,8 +159,12 @@ class HiveSqlGeneratorTest extends UniTest:
       "from ( select id from a ) as wv_query join b"
   }
 
-  private def compiledSQL(wvlet: String, dbType: DBType = DBType.Hive): String =
-    val unit   = CompilationUnit.fromWvletString(wvlet)
+  private def compiledSQL(wvlet: String, dbType: DBType = DBType.Hive): String = compiledSQL(
+    CompilationUnit.fromWvletString(wvlet),
+    dbType
+  )
+
+  private def compiledSQL(unit: CompilationUnit, dbType: DBType): String =
     val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
       .compileSingleUnit(unit)
     GenSQL.generateSQL(unit)(using result.context).replaceAll("\\s+", " ")
@@ -260,19 +264,17 @@ class HiveSqlGeneratorTest extends UniTest:
     events shouldContain "[0] as h"
     intercept[WvletLangException](sql("from missing_t select a[1] as x")).getMessage shouldContain
       "unknown type"
-    val unit   = CompilationUnit.fromSqlString("select a[1] as x from t")
-    val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.Snowflake))
-      .compileSingleUnit(unit)
-    GenSQL.generateSQL(unit)(using result.context) shouldContain "a[1] as x"
+    compiledSQL(
+      CompilationUnit.fromSqlString("select a[1] as x from t"),
+      DBType.Snowflake
+    ) shouldContain "a[1] as x"
   }
 
   test("should keep the array indexes and the order of NULLs of SQL written for Hive") {
     val unit = CompilationUnit.fromSqlString(
       "select a[0] as x, b[1] as y from (select array(1, 2) as a, c as b from t) s order by x desc"
     )
-    val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.Hive))
-      .compileSingleUnit(unit)
-    val sql = GenSQL.generateSQL(unit)(using result.context).replaceAll("\\s+", " ")
+    val sql = compiledSQL(unit, DBType.Hive)
     sql shouldContain "a[0] as x"
     sql shouldContain "b[1] as y"
     sql.contains("nulls last") shouldBe false
@@ -404,11 +406,7 @@ class HiveSqlGeneratorTest extends UniTest:
   }
 
   test("should quote the catalog column of show schemas in the dialect's quote") {
-    def showSchemas(dbType: DBType): String =
-      val unit   = CompilationUnit.fromWvletString("show schemas")
-      val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-        .compileSingleUnit(unit)
-      GenSQL.generateSQL(unit)(using result.context)
+    def showSchemas(dbType: DBType): String = compiledSQL("show schemas", dbType)
     showSchemas(DBType.BigQuery) shouldContain "catalog_name as `catalog`"
     showSchemas(DBType.Trino) shouldContain "catalog_name as \"catalog\""
     // Hive has no information_schema to read
@@ -436,25 +434,22 @@ class HiveSqlGeneratorTest extends UniTest:
   test("should list the columns of one input of a join that merges its key") {
     val a = "[[1, 'x']] as a(id, v)"
     val b = "{ from [['z', 1]] as b0(w, id) } as b"
-    def compiled(wv: String, dbType: DBType = DBType.Hive): String =
-      val unit   = CompilationUnit.fromWvletString(wv)
-      val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-        .compileSingleUnit(unit)
-      GenSQL.generateSQL(unit)(using result.context).replaceAll("\\s+", " ")
     // Hive leaves id out of b.*
-    compiled(s"from ${a} left join ${b} on id select b.*") shouldContain "select b.w, b.id from"
-    compiled(s"from ${a} left join ${b} on id select b.* where id is not null") shouldContain
+    compiledSQL(s"from ${a} left join ${b} on id select b.*") shouldContain "select b.w, b.id from"
+    compiledSQL(s"from ${a} left join ${b} on id select b.* where id is not null") shouldContain
       "select b.w, b.id from"
-    compiled(s"from ${a} join ${b} on id select distinct a.v, b.*") shouldContain
+    compiledSQL(s"from ${a} join ${b} on id select distinct a.v, b.*") shouldContain
       "select distinct a.v, b.w, b.id from"
-    compiled(s"val b(w, id) = [['z', 1]]\nfrom ${a} join b on id select b.*") shouldContain
+    compiledSQL(s"val b(w, id) = [['z', 1]]\nfrom ${a} join b on id select b.*") shouldContain
       "select b.w, b.id from"
     // A column without a name can't be listed
-    compiled(s"from ${a} join { from ${a} select id, 1 + 2 } as b on id select b.*") shouldContain
+    compiledSQL(
+      s"from ${a} join { from ${a} select id, 1 + 2 } as b on id select b.*"
+    ) shouldContain "select b.* from"
+    compiledSQL(s"from ${a} join ${b} on a.id = b.id select b.*") shouldContain "select b.* from"
+    compiledSQL(s"from ${a} join ${b} on id") shouldContain "select * from"
+    compiledSQL(s"from ${a} join ${b} on id select b.*", DBType.DuckDB) shouldContain
       "select b.* from"
-    compiled(s"from ${a} join ${b} on a.id = b.id select b.*") shouldContain "select b.* from"
-    compiled(s"from ${a} join ${b} on id") shouldContain "select * from"
-    compiled(s"from ${a} join ${b} on id select b.*", DBType.DuckDB) shouldContain "select b.* from"
   }
 
 end HiveSqlGeneratorTest

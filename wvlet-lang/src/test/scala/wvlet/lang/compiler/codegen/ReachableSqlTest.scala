@@ -15,31 +15,18 @@ package wvlet.lang.compiler.codegen
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 
 /**
   * `reachable` compiles to a keyed recursion on DuckDB, to a depth-bounded `UNION ALL` recursion on
   * Trino and Snowflake, and to an error elsewhere
   */
-class ReachableSqlTest extends UniTest:
+class ReachableSqlTest extends UniTest with SqlPrinting:
   private val edges = "from [['a', 'b'], ['b', 'c']] as e(src, dst)"
 
-  private def sql(wv: String, dbType: DBType): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    result.reportAllErrors
-    GenSQL
-      .generateSQL(unit)(using result.context)
-      .linesIterator
-      .filterNot(_.startsWith("--"))
-      .map(_.trim)
-      .mkString(" ")
+  private def sql(wv: String, dbType: DBType): String = generateLine(wv, dbType)
 
   test("should compile to a keyed recursion for DuckDB") {
     val q = sql(s"${edges} apply reachable(src, dst)", DBType.DuckDB)

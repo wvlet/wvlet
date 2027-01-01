@@ -15,25 +15,13 @@ package wvlet.lang.compiler.codegen
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 
 /** Trino has no pivot, so a pivot becomes a group by, which needs the values of its keys */
-class TrinoPivotTest extends UniTest:
-  private def sql(wv: String, dbType: DBType = DBType.Trino): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    GenSQL
-      .generateSQL(unit)(using result.context)
-      .linesIterator
-      .filterNot(_.startsWith("--"))
-      .map(_.trim)
-      .mkString(" ")
+class TrinoPivotTest extends UniTest with SqlPrinting:
+  private def sql(wv: String, dbType: DBType = DBType.Trino): String = generateLine(wv, dbType)
 
   private val rows = "from [[1, 'a', 10], [1, 'b', 20]] as t(id, s, k)"
 

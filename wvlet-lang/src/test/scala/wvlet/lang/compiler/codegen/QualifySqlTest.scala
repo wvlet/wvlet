@@ -18,17 +18,14 @@ import wvlet.lang.compiler.*
 import wvlet.uni.test.UniTest
 
 /** The SQL of QUALIFY for targets with and without the clause */
-class QualifySqlTest extends UniTest:
+class QualifySqlTest extends UniTest with SqlPrinting:
 
   private val t = "(values (1, 'a'), (2, 'b')) t(id, k)"
 
-  private def sqlFor(db: DBType, sql: String): String =
-    val unit   = CompilationUnit.fromSqlString(sql)
-    val result = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = db))
-      .compileSingleUnit(unit)
-    result.failureReport.headOption.foreach((_, e) => throw e)
-    val ctx = result.context.withCompilationUnit(unit).newContext(Symbol.NoSymbol)
-    GenSQL.generateSQL(unit)(using ctx).replaceAll("\\s+", " ")
+  private def sqlFor(db: DBType, sql: String): String = generateSQL(
+    CompilationUnit.fromSqlString(sql),
+    db
+  ).replaceAll("\\s+", " ")
 
   private val first = "qualify row_number() over (partition by k order by id) = 1"
 

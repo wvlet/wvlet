@@ -16,28 +16,19 @@ package wvlet.lang.compiler.codegen
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 
 /**
   * A stdlib function called with ORDER BY or DISTINCT in its arguments keeps them: DuckDB gets the
   * plain call, and engines that name the function otherwise get an error
   */
-class MethodCallArgOrderSqlTest extends UniTest:
-  private def sql(q: String, dbType: DBType): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromSqlString(q)
-    val result   = compiler.compileSingleUnit(unit)
-    result.reportAllErrors
-    GenSQL
-      .generateSQL(unit)(using result.context)
-      .linesIterator
-      .filterNot(_.startsWith("--"))
-      .map(_.trim)
-      .mkString(" ")
+class MethodCallArgOrderSqlTest extends UniTest with SqlPrinting:
+  private def sql(q: String, dbType: DBType): String = generateLine(
+    CompilationUnit.fromSqlString(q),
+    dbType
+  )
 
   private val t = "from (values (1), (2), (3)) t(a)"
 
