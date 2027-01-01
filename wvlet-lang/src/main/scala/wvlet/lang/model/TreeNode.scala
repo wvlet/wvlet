@@ -13,7 +13,6 @@
  */
 package wvlet.lang.model
 
-import wvlet.lang.api.LinePosition
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
@@ -55,11 +54,6 @@ trait SyntaxTreeNode extends TreeNode with Product with LogSupport:
   def withSqlTextMarkOf(n: SyntaxTreeNode): this.type =
     _inSqlText ||= n._inSqlText
     this
-
-  def linePosition(using ctx: Context): LinePosition = ctx.sourceLocationAt(span).position
-
-  def endLinePosition(using ctx: Context): LinePosition =
-    ctx.compilationUnit.sourceFile.sourceLocationAt(span.end).position
 
   def childNodes: List[SyntaxTreeNode] =
     val l                  = List.newBuilder[SyntaxTreeNode]
