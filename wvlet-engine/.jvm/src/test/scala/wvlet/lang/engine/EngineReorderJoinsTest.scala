@@ -190,6 +190,25 @@ class EngineReorderJoinsTest extends UniTest:
     ) shouldBe false
   }
 
+  test("order many left joins with conditions, whose tree adds rows, in a moment") {
+    // Each of them would double the join searches, which then don't end
+    val n      = 16
+    val inputs = (1 to n).map(i =>
+      s"(nation a${i} left join region b${i} on a${i}.n_nationkey = b${i}.r_regionkey)"
+    )
+    val conds = (1 to n).map(i => s"b${i}.r_name is null") ++
+      (2 to n).map(i => s"a1.n_regionkey = a${i}.n_regionkey")
+    val p = plan(
+      s"select count(*) as n from ${inputs.mkString(", ")} where ${conds.mkString(" and ")}"
+    )
+    nodes(p).count {
+      case j: RuntimePlan.Join =>
+        j.kind == JoinKind.Left
+      case _ =>
+        false
+    } shouldBe n
+  }
+
   test("push a later condition below the filter of a moved left join") {
     // The aggregation's joins are ordered before the condition on its key arrives
     val query =

@@ -185,4 +185,32 @@ class DependentGroupKeysTest extends UniTest:
     grouping(pruned) shouldBe (Seq(ref(0)), Seq("count_star"))
   }
 
+  test("should tell whether a deep star join is unique without asking each input again") {
+    def star(fact: MemTable): RuntimePlan = (1 to 30).foldLeft[RuntimePlan](
+      Scan(fact, columns(fact, 0))
+    ) { (p, i) =>
+      val d = table(s"d${i}", Seq("key", "name"), Seq(Seq("key")))
+      Join(
+        p,
+        Scan(d, columns(d, i * 10)),
+        JoinKind.Inner,
+        IndexedSeq(ref(1)),
+        IndexedSeq(ref(i * 10)),
+        None,
+        buildLeft = false
+      )
+    }
+    // Each level would double the questions
+    DependentGroupKeys.uniqueOn(
+      star(table("fact", Seq("id", "d"), Nil)),
+      Seq(ColumnId(0)),
+      nullsMatchNothing = true
+    ) shouldBe false
+    DependentGroupKeys.uniqueOn(
+      star(table("fact", Seq("id", "d"), Seq(Seq("id")))),
+      Seq(ColumnId(0)),
+      nullsMatchNothing = true
+    ) shouldBe true
+  }
+
 end DependentGroupKeysTest

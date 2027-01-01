@@ -156,7 +156,9 @@ private[runtime] object WindowPartitions:
         origin(child, e)
       case Project(child, exprs, columns) =>
         val byId = columns.indices.map(i => columns(i).id.value -> exprs(i).expr).toMap
-        if BExpr(e).refs.forall(id => byId.contains(id.value)) then
+        if BExpr(e).refs.forall(id => byId.contains(id.value)) &&
+          !PushDownFilters.repeatsTooMuch(e, r => byId(r.index))
+        then
           origin(child, VExprs.mapRefs(e, r => byId(r.index)))
         else
           e

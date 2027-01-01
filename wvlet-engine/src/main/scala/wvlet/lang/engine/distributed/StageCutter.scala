@@ -1461,14 +1461,20 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
       case other =>
         close(Scan(ExchangeInput(id, ExchangeMode.Gather, types), cols), Dist.Task0, other).id
 
-  private def maxColumnId(p: RuntimePlan): Int =
-    val inBodies =
+  private def maxColumnId(plan: RuntimePlan): Int =
+    // Each body once, however often it is read
+    val seen                       = java.util.IdentityHashMap[SharedCTE, Unit]()
+    var max                        = 0
+    def walk(p: RuntimePlan): Unit =
+      p.output.foreach(c => max = math.max(max, c.id.value))
       p match
-        case CTERef(cte, _) =>
-          Seq(maxColumnId(cte.body))
+        case CTERef(cte, _) if !seen.containsKey(cte) =>
+          seen.put(cte, ())
+          walk(cte.body)
         case _ =>
-          Seq.empty
-    (p.output.map(_.id.value) ++ p.children.map(maxColumnId) ++ inBodies).maxOption.getOrElse(0)
+          p.children.foreach(walk)
+    walk(plan)
+    max
 
 end StageCutter
 

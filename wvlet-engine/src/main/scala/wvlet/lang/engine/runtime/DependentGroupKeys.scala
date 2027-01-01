@@ -294,58 +294,84 @@ object DependentGroupKeys extends Pass:
       p: RuntimePlan,
       cols: Seq[ColumnId],
       nullsMatchNothing: Boolean = false
-  ): Boolean =
-    p match
-      case s: Scan =>
-        val names = s.source.schema.fields.map(_.name.toLowerCase)
-        val pos   =
-          cols
-            .flatMap { c =>
-              val i = s.columns.indexWhere(_.id == c)
-              Option.when(i >= 0)(s.sourcePosition(i))
-            }
-            .toSet
-        s.source
-          .uniqueKeys
-          .exists { k =>
-            val kp = k.map(c => names.indexOf(c.toLowerCase))
-            k.nonEmpty && kp.forall(_ >= 0) && kp.toSet.subsetOf(pos) &&
-            kp.forall(i => EqualKeys.isExact(s.source.schema(i).ptype)) &&
-            (nullsMatchNothing || kp.forall(i => s.source.noNulls(s.source.schema(i).name)))
-          }
-      case Filter(child, _, _) =>
-        uniqueOn(child, cols, nullsMatchNothing)
-      case Sample(child, _) =>
-        uniqueOn(child, cols, nullsMatchNothing)
-      case Project(child, exprs, columns) =>
-        val copies = cols.flatMap { c =>
-          val i = columns.indexWhere(_.id == c)
-          if i < 0 then
-            None
-          else
-            exprs(i).expr match
-              case r: ColRef =>
-                Some(ColumnId(r.index))
-              case _ =>
-                None
-        }
-        uniqueOn(child, copies, nullsMatchNothing)
-      case Join(left, right, JoinKind.Inner, lk, rk, _, _) if lk.nonEmpty =>
-        def on(side: RuntimePlan): Seq[ColumnId] =
-          val ids = side.output.map(_.id).toSet
-          cols.filter(ids.contains)
-        (looksUp(right, rk) && uniqueOn(left, on(left), nullsMatchNothing)) ||
-        (looksUp(left, lk) && uniqueOn(right, on(right), nullsMatchNothing))
-      case _ =>
-        false
+  ): Boolean = UniqueColumns().uniqueOn(p, cols, nullsMatchNothing)
 
   /**
     * Whether a join by `keys` finds at most one row of `side`: the keys are plain columns, and
     * `side` is unique on them ([[uniqueOn]])
     */
-  private[runtime] def looksUp(side: RuntimePlan, keys: Seq[BExpr]): Boolean =
-    keys.forall(_.expr.isInstanceOf[ColRef]) &&
-      uniqueOn(side, keys.flatMap(_.refs), nullsMatchNothing = true)
+  private[runtime] def looksUp(side: RuntimePlan, keys: Seq[BExpr]): Boolean = UniqueColumns()
+    .looksUp(side, keys)
+
+  /**
+    * The answers of [[uniqueOn]] for the joins below one plan, as both inputs of a join are asked
+    * again with other columns
+    */
+  private class UniqueColumns:
+    private val answers = java
+      .util
+      .IdentityHashMap[Join, mutable.Map[(Set[ColumnId], Boolean), Boolean]]()
+
+    def uniqueOn(p: RuntimePlan, cols: Seq[ColumnId], nullsMatchNothing: Boolean): Boolean =
+      p match
+        case s: Scan =>
+          val names = s.source.schema.fields.map(_.name.toLowerCase)
+          val pos   =
+            cols
+              .flatMap { c =>
+                val i = s.columns.indexWhere(_.id == c)
+                Option.when(i >= 0)(s.sourcePosition(i))
+              }
+              .toSet
+          s.source
+            .uniqueKeys
+            .exists { k =>
+              val kp = k.map(c => names.indexOf(c.toLowerCase))
+              k.nonEmpty && kp.forall(_ >= 0) && kp.toSet.subsetOf(pos) &&
+              kp.forall(i => EqualKeys.isExact(s.source.schema(i).ptype)) &&
+              (nullsMatchNothing || kp.forall(i => s.source.noNulls(s.source.schema(i).name)))
+            }
+        case Filter(child, _, _) =>
+          uniqueOn(child, cols, nullsMatchNothing)
+        case Sample(child, _) =>
+          uniqueOn(child, cols, nullsMatchNothing)
+        case Project(child, exprs, columns) =>
+          val copies = cols.flatMap { c =>
+            val i = columns.indexWhere(_.id == c)
+            if i < 0 then
+              None
+            else
+              exprs(i).expr match
+                case r: ColRef =>
+                  Some(ColumnId(r.index))
+                case _ =>
+                  None
+          }
+          uniqueOn(child, copies, nullsMatchNothing)
+        case j @ Join(left, right, JoinKind.Inner, lk, rk, _, _) if lk.nonEmpty =>
+          def on(side: RuntimePlan): Seq[ColumnId] =
+            val ids = side.output.map(_.id).toSet
+            cols.filter(ids.contains)
+          val known = answers.computeIfAbsent(j, _ => mutable.Map.empty)
+          // Not getOrElseUpdate, as the answers below are added meanwhile
+          val asked = (cols.toSet, nullsMatchNothing)
+          known.getOrElse(
+            asked, {
+              val isUnique =
+                (looksUp(right, rk) && uniqueOn(left, on(left), nullsMatchNothing)) ||
+                  (looksUp(left, lk) && uniqueOn(right, on(right), nullsMatchNothing))
+              known(asked) = isUnique
+              isUnique
+            }
+          )
+        case _ =>
+          false
+
+    def looksUp(side: RuntimePlan, keys: Seq[BExpr]): Boolean =
+      keys.forall(_.expr.isInstanceOf[ColRef]) &&
+        uniqueOn(side, keys.flatMap(_.refs), nullsMatchNothing = true)
+
+  end UniqueColumns
 
   /** The aggregation grouped by the keys that determine the others, if any key is determined */
   private def reduce(a: Aggregate): Option[RuntimePlan] =
