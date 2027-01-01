@@ -13,6 +13,7 @@
  */
 package wvlet.lang.server.job
 
+import wvlet.lang.test.Eventually
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.CountDownLatch
@@ -20,7 +21,7 @@ import java.util.concurrent.TimeUnit
 import scala.collection.mutable
 
 /** What [[JobAdmission]] adds to the queues: starting jobs, and the runs of limited flows */
-class JobAdmissionTest extends UniTest:
+class JobAdmissionTest extends UniTest with Eventually:
 
   private val batch = QueuePath.parse("batch")
 
@@ -45,10 +46,10 @@ class JobAdmissionTest extends UniTest:
       queue: QueuePath,
       expected: Option[(Int, Int)]
   ): Unit =
-    val deadline = System.currentTimeMillis() + 10000
-    while admission.stageUsage.get(queue) != expected && System.currentTimeMillis() < deadline do
-      Thread.sleep(5)
-    admission.stageUsage.get(queue) shouldBe expected
+    def usage = admission.stageUsage.get(queue)
+    eventually(s"${expected} stages of ${queue}", seconds = 10, details = s"Now ${usage}") {
+      usage == expected
+    }
 
   test("should run only as many runs of a flow as it allows, beside the queue's other jobs") {
     val e = Env()

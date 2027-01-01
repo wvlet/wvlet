@@ -24,6 +24,7 @@ import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.server.job.MachineConfig
 import wvlet.lang.test.DocBlock
+import wvlet.lang.test.Eventually
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.test.UniTest
 
@@ -36,7 +37,7 @@ import java.nio.file.Files
   *
   * The roles of locations are left out: `TwoOrgsServerTest` has a store that checks them.
   */
-class DocServerPagesTest extends UniTest:
+class DocServerPagesTest extends UniTest with Eventually:
   import DocServerPagesTest.*
 
   private val s3           = FakeS3Server()
@@ -83,13 +84,10 @@ class DocServerPagesTest extends UniTest:
         service
           .enqueue(QueryRequest(query = query, querySelection = QuerySelection.All), as)
           .queryId
-      val deadline = System.currentTimeMillis() + 60000
-      var d        = service.detail(id)
-      while !d.summary.status.isFinished do
-        if System.currentTimeMillis() > deadline then
-          fail(s"Timed out: ${query}")
-        Thread.sleep(5)
-        d = service.detail(id)
+      val d =
+        eventuallyFound(s"the end of ${query}") {
+          Some(service.detail(id)).filter(_.summary.status.isFinished)
+        }
       d.errors.headOption match
         case Some(e) =>
           Left(e.statusCode -> e.message)

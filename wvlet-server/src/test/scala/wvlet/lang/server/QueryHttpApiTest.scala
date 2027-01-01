@@ -27,6 +27,7 @@ import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.server.auth.Authenticator
 import wvlet.uni.http.Request
 import wvlet.lang.api.v1.query.QueryListRequest
+import wvlet.lang.test.Eventually
 import wvlet.uni.http.Response
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
@@ -40,7 +41,7 @@ import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 
 /** The HTTP query API over its handler, with small batches so that results span many of them */
-class QueryHttpApiTest extends UniTest:
+class QueryHttpApiTest extends UniTest with Eventually:
 
   private val workDir = "target/query-http-api-test"
   FileSystem.createDirectoryIfNotExists(IOPath.parse(workDir))
@@ -516,9 +517,7 @@ class QueryHttpApiTest extends UniTest:
         a.service.nativeResult(q, t.takeWhile(_ != '.'), alice).get
       )
       // Both the time without a reader and the sweep's period
-      val deadline = System.nanoTime() + 20.seconds.toNanos
-      while !results.forall(_.isDropped) && System.nanoTime() < deadline do
-        Thread.sleep(50)
+      eventually("the results to be dropped", seconds = 20)(results.forall(_.isDropped))
       a.service.statusOf(big) shouldBe QueryStatus.CANCELED
       codeOf(a.page(id, token, status = 410)) shouldBe "RESULT_EXPIRED"
       text(a.json(s"/v1/queries/${id}/status", ""), "status") shouldBe "FINISHED"
@@ -540,10 +539,9 @@ class QueryHttpApiTest extends UniTest:
       val (waiting, _) = a.submit("from [[1]] as t(a) save to unread_saved")
       val (native, _)  = a.service.enqueueNative(QueryRequest(query = "from [[1]] as t(a)"), alice)
       // The control: a reader of the native protocol has to come
-      val deadline = System.nanoTime() + 30.seconds.toNanos
-      while a.service.statusOf(native) != QueryStatus.CANCELED && System.nanoTime() < deadline do
-        Thread.sleep(20)
-      a.service.statusOf(native) shouldBe QueryStatus.CANCELED
+      eventually("the cancel of the native query", seconds = 30) {
+        a.service.statusOf(native) == QueryStatus.CANCELED
+      }
       a.service.statusOf(waiting) shouldBe QueryStatus.QUEUED
       a.service.statusOf(blocker) shouldBe QueryStatus.RUNNING
       a.service.cancel(blocker, bob)

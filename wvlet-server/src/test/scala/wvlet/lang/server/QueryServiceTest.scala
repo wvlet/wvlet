@@ -28,13 +28,14 @@ import wvlet.lang.runner.WvletScriptRunnerConfig
 import wvlet.lang.runner.activity.InMemoryItemStore
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.test.Eventually
 import wvlet.uni.test.UniTest
 
 /**
   * Query lifecycle over [[QueryService]]: structured results with row limits, and best-effort
   * cancellation with its status guard (#1963 phase 4)
   */
-class QueryServiceTest extends UniTest:
+class QueryServiceTest extends UniTest with Eventually:
 
   private val workDir = new java.io.File("target/query-service-test")
   workDir.mkdirs()
@@ -74,14 +75,13 @@ class QueryServiceTest extends UniTest:
     threadManager.close()
     provider.close()
 
-  private def awaitCompletion(queryId: String, timeoutMillis: Long = 30000): QueryInfo =
-    val deadline = System.currentTimeMillis() + timeoutMillis
-    var info     = service.fetchNext(QueryInfoRequest(queryId, pageToken = "0"))
-    while !info.status.isFinished && System.currentTimeMillis() < deadline do
-      Thread.sleep(50)
-      info = service.fetchNext(QueryInfoRequest(queryId, pageToken = info.pageToken))
-    info.status.isFinished shouldBe true
-    info
+  private def awaitCompletion(queryId: String): QueryInfo =
+    var pageToken = "0"
+    eventuallyFound(s"the end of query ${queryId}", seconds = 30) {
+      val info = service.fetchNext(QueryInfoRequest(queryId, pageToken))
+      pageToken = info.pageToken
+      Option.when(info.status.isFinished)(info)
+    }
 
   test("return structured rows along with the preview") {
     val response = service.enqueue(QueryRequest(query = "select 1 as x, 'hello' as s"))

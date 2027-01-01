@@ -20,6 +20,7 @@ import wvlet.lang.api.v1.frontend.FrontendApi.{QueryCancelRequest, QueryInfoRequ
 import wvlet.lang.api.v1.frontend.FrontendRPC
 import wvlet.lang.api.v1.task.TaskApi.PollRequest
 import wvlet.lang.api.v1.query.{QueryDetailRequest, QueryListRequest, QueryRequest, QueryStatus}
+import wvlet.lang.test.Eventually
 import wvlet.lang.test.WvletDITest
 import wvlet.uni.http.HttpServer
 import wvlet.uni.io.{FileSystem, IOPath}

@@ -13,6 +13,7 @@
  */
 package wvlet.lang.server
 
+import wvlet.lang.test.Eventually
 import wvlet.lang.test.WvletDITest
 import wvlet.uni.http.HttpServer
 import wvlet.uni.io.FileSystem

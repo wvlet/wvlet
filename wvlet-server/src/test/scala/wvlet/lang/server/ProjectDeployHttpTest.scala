@@ -6,6 +6,7 @@ import wvlet.uni.http.RequestAttributes
 import wvlet.lang.compiler.WvletProject
 import wvlet.lang.runner.connector.DeployOptions
 import wvlet.lang.runner.connector.ProjectClient
+import wvlet.lang.test.Eventually
 import wvlet.lang.test.WvletDITest
 import wvlet.uni.http.HttpServer
 import wvlet.uni.io.FileSystem
@@ -17,7 +18,7 @@ import java.nio.file.Files
   * `wvlet deploy` end to end: the client reads a project folder and uploads it over the server's
   * RPC API, behind the bearer token, in chunks under the request size limit
   */
-class ProjectDeployHttpTest extends WvletDITest:
+class ProjectDeployHttpTest extends WvletDITest with Eventually:
   private val token       = "deploy-test-token"
   private val projectsDir = Files.createTempDirectory("wvlet-projects").toString
 
@@ -90,17 +91,15 @@ class ProjectDeployHttpTest extends WvletDITest:
       started.accepted shouldBe true
       started.message shouldContain "run_etl revision 1: daily run"
       // The in-process engine runs it, with the project's own L-Store
-      val api      = dep[wvlet.lang.api.v1.flow.FlowApi]
-      val deadline = System.currentTimeMillis() + 60000
-      def state    = api
+      val api   = dep[wvlet.lang.api.v1.flow.FlowApi]
+      def state = api
         .listRuns(
           wvlet.lang.api.v1.flow.FlowApi.FlowRunListRequest(project = Some("run_etl")),
           RequestAttributes.empty.updated(Authenticator.identity, Principal.admin)
         )
         .find(_.runId == started.runId)
         .map(_.state)
-      while !state.exists(_ != "running") && System.currentTimeMillis() < deadline do
-        Thread.sleep(50)
+      eventually("the end of the run")(state.exists(_ != "running"))
       state shouldBe Some("success")
       intercept[Exception](client.startRun("run_etl", "nightly")).getMessage shouldContain "nightly"
     }

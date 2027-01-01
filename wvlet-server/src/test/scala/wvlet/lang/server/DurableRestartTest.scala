@@ -19,6 +19,7 @@ import wvlet.lang.engine.distributed.LaunchedWorker
 import wvlet.lang.engine.distributed.QueryJournal
 import wvlet.lang.engine.distributed.WorkerLauncher
 import wvlet.lang.runner.connector.WvletStatementClient
+import wvlet.lang.test.Eventually
 import wvlet.uni.cli.launcher.Launcher
 import wvlet.uni.cli.launcher.command
 import wvlet.uni.cloud.storage.ObjectUri

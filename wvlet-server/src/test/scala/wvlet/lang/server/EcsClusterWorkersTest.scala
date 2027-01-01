@@ -29,6 +29,7 @@ import wvlet.lang.server.job.EcsLauncherConfig
 import wvlet.lang.server.job.EcsWorkerConfig
 import wvlet.lang.server.job.EcsWorkerStarter
 import wvlet.lang.server.job.FakeEcs
+import wvlet.lang.test.Eventually
 import wvlet.uni.cloud.AwsCredentials
 import wvlet.uni.cloud.AwsCredentialsProvider
 import wvlet.uni.test.UniTest

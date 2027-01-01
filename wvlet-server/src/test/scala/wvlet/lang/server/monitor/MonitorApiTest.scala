@@ -28,13 +28,14 @@ import wvlet.lang.catalog.Profile
 import wvlet.lang.server.ServerTestUsers
 import wvlet.lang.server.WvletServer
 import wvlet.lang.server.WvletServerConfig
+import wvlet.lang.test.Eventually
 import wvlet.lang.test.WvletDITest
 import wvlet.uni.http.HttpServer
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 
 /** The monitor's page over HTTP, on the tables that scripts/monitor/schema.sql declares */
-class MonitorApiTest extends WvletDITest:
+class MonitorApiTest extends WvletDITest with Eventually:
   import MonitorApiTest.*
 
   initDesign:
@@ -56,11 +57,10 @@ class MonitorApiTest extends WvletDITest:
           QueryRequest(statement, querySelection = QuerySelection.All, isDebugRun = false)
         )
         .queryId
-    var info     = rpc.FrontendApi.getQueryInfo(QueryInfoRequest(id, "0"))
-    val deadline = System.currentTimeMillis() + 60_000
-    while !info.status.isFinished && System.currentTimeMillis() < deadline do
-      Thread.sleep(20)
-      info = rpc.FrontendApi.getQueryInfo(QueryInfoRequest(id, "0"))
+    val info =
+      eventuallyFound(s"the end of ${statement}") {
+        Some(rpc.FrontendApi.getQueryInfo(QueryInfoRequest(id, "0"))).filter(_.status.isFinished)
+      }
     if info.status != QueryStatus.FINISHED then
       throw IllegalStateException(s"${info.errors.map(_.message).mkString(", ")}: ${statement}")
 

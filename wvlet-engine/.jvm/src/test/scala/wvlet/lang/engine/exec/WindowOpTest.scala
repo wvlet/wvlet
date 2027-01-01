@@ -17,13 +17,14 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.vector.*
+import wvlet.lang.test.Eventually
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
-class WindowOpTest extends UniTest:
+class WindowOpTest extends UniTest with Eventually:
   private val runner = ThreadPoolRunner(4)
 
   override def afterAll: Unit = runner.shutdown()
@@ -895,10 +896,7 @@ class WindowOpTest extends UniTest:
     try
       reader.start()
       inputEnded.await(20, TimeUnit.SECONDS) shouldBe true
-      val deadline = System.nanoTime() + 20_000_000_000L
-      while reader.getState != Thread.State.WAITING && System.nanoTime() < deadline do
-        Thread.sleep(1)
-      reader.getState shouldBe Thread.State.WAITING
+      eventually("the reader to wait", seconds = 20)(reader.getState == Thread.State.WAITING)
       reader.interrupt()
       reader.join(100)
       finish.countDown()

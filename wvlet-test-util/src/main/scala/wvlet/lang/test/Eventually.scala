@@ -1,8 +1,8 @@
-package wvlet.lang.server
+package wvlet.lang.test
 
 import wvlet.uni.test.UniTest
 
-/** Waits for what a server does on its own time */
+/** Waits for what another thread or process does on its own time */
 trait Eventually extends UniTest:
 
   /**

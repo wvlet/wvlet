@@ -30,6 +30,7 @@ import wvlet.lang.runner.WvletScriptRunnerConfig
 import wvlet.lang.runner.activity.InMemoryItemStore
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.test.Eventually
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files

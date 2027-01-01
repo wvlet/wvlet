@@ -15,9 +15,9 @@ package wvlet.lang.server.job
 
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.distributed.StartedWorker
-import wvlet.lang.server.Eventually
 import wvlet.lang.server.job.AwsJsonApi.*
 import wvlet.lang.server.job.FakeEcs.*
+import wvlet.lang.test.Eventually
 import wvlet.uni.cloud.AwsCredentials
 import wvlet.uni.cloud.AwsCredentialsProvider
 import wvlet.uni.json.JSON.*

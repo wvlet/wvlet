@@ -19,6 +19,7 @@ import wvlet.lang.runner.connector.ProjectClient
 import wvlet.lang.server.job.JobStore
 import wvlet.lang.server.job.JobStoreConfig
 import wvlet.lang.server.job.JobWrite
+import wvlet.lang.test.Eventually
 import wvlet.uni.http.Http
 import wvlet.uni.http.JVMHttpChannelFactory
 import wvlet.uni.test.UniTest

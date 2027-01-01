@@ -31,6 +31,7 @@ import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.catalog.IcebergWarehouse
+import wvlet.lang.test.Eventually
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
@@ -48,7 +49,7 @@ import scala.collection.mutable.ListBuffer
   * must return DuckDB's rows, and a worker process that dies in the middle of a query must not
   * change them.
   */
-class MultiProcessClusterTest extends UniTest:
+class MultiProcessClusterTest extends UniTest with Eventually:
   private val token  = "multi-process-token"
   private val logDir = File("target/multi-process-cluster")
 
@@ -266,13 +267,10 @@ class MultiProcessClusterTest extends UniTest:
               token,
               logDir
             )
-          def status   = cluster.coordinator.members.get(config.id.get).map(_._1)
-          val deadline = System.currentTimeMillis() + 60_000
-          while !status.contains(ClusterWorkerStatus.ACTIVE) &&
-            System.currentTimeMillis() < deadline
-          do
-            Thread.sleep(10)
-          status shouldBe Some(ClusterWorkerStatus.ACTIVE)
+          def status = cluster.coordinator.members.get(config.id.get).map(_._1)
+          eventually("the new worker to be active", details = s"Now ${status}") {
+            status.contains(ClusterWorkerStatus.ACTIVE)
+          }
           // SIGTERM alone: Process.destroy closes stdin too, which stops the worker at once
           w.process.toHandle.destroy()
           w.process.waitFor(60, TimeUnit.SECONDS) shouldBe true

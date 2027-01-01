@@ -31,6 +31,7 @@ import wvlet.lang.runner.WvletScriptRunnerConfig
 import wvlet.lang.runner.activity.InMemoryItemStore
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.test.Eventually
 import wvlet.uni.test.UniTest
 
 import java.net.InetSocketAddress
@@ -39,7 +40,7 @@ import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
 
 /** What a server's queries may open through DuckDB (`wvlet server --duckdb-external-access`) */
-class ServerDuckDBFilesTest extends UniTest:
+class ServerDuckDBFilesTest extends UniTest with Eventually:
   private val dir           = Files.createTempDirectory("server-duckdb-files").toRealPath()
   private val allowedBefore = DuckDBFileAccess.isAllowed
   private val policyBefore  = RemoteAccess.policy
@@ -105,11 +106,9 @@ class ServerDuckDBFilesTest extends UniTest:
     )
     try
       body { q =>
-        val id       = service.enqueue(QueryRequest(query = q)).queryId
-        def info     = service.fetchNext(QueryInfoRequest(id, "0"))
-        val deadline = System.currentTimeMillis() + 30000
-        while !info.status.isFinished && System.currentTimeMillis() < deadline do
-          Thread.sleep(20)
+        val id   = service.enqueue(QueryRequest(query = q)).queryId
+        def info = service.fetchNext(QueryInfoRequest(id, "0"))
+        eventually(s"the end of ${q}", seconds = 30)(info.status.isFinished)
         info
       }
     finally

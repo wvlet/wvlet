@@ -8,10 +8,10 @@ import wvlet.lang.api.v1.frontend.FrontendRPC
 import wvlet.lang.api.v1.job.JobApi
 import wvlet.lang.api.v1.job.JobRetryRequest
 import wvlet.lang.api.v1.query.QueryDetailRequest
-import wvlet.lang.api.v1.query.QueryInfo
 import wvlet.lang.api.v1.query.QueryListRequest
 import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.api.v1.query.QueryRequest
+import wvlet.lang.test.Eventually
 import wvlet.lang.test.WvletDITest
 import wvlet.uni.http.HttpServer
 import wvlet.uni.http.rpc.RPCRouter
@@ -30,7 +30,7 @@ import java.time.Instant
   * Lives in a dedicated spec because `QueryService` is `AutoCloseable`; sharing a spec with
   * `WvletServerTest` would shut its thread pool down between tests under per-test session scoping.
   */
-class QueryIdRpcRoundTripTest extends WvletDITest:
+class QueryIdRpcRoundTripTest extends WvletDITest with Eventually:
 
   initDesign:
     _.add(WvletServer.testDesign)
@@ -50,15 +50,13 @@ class QueryIdRpcRoundTripTest extends WvletDITest:
       .FrontendApi
       .submitQuery(QueryRequest(query = "select 42 as answer, 'rpc' as via"))
 
-    val deadline        = System.currentTimeMillis() + 30000
-    var info: QueryInfo = client
-      .FrontendApi
-      .getQueryInfo(QueryInfoRequest(response.queryId, pageToken = "0"))
-    while !info.status.isFinished && System.currentTimeMillis() < deadline do
-      Thread.sleep(50)
-      info = client
-        .FrontendApi
-        .getQueryInfo(QueryInfoRequest(response.queryId, pageToken = info.pageToken))
+    var pageToken = "0"
+    val info      =
+      eventuallyFound("the end of the query", seconds = 30) {
+        val i = client.FrontendApi.getQueryInfo(QueryInfoRequest(response.queryId, pageToken))
+        pageToken = i.pageToken
+        Option.when(i.status.isFinished)(i)
+      }
     info.status.isFailed shouldBe false
 
     // The Seq[Seq[Any]] rows must survive the Weaver round-trip over the wire
@@ -143,14 +141,13 @@ class QueryIdRpcRoundTripTest extends WvletDITest:
   test("listQueries, getQueryDetail, and getClusterInfo round-trip over RPC") {
     val client   = dep[FrontendRPC.RPCSyncClient]
     val response = client.FrontendApi.submitQuery(QueryRequest(query = "select 7 as rpc_list"))
-    val deadline = System.currentTimeMillis() + 30000
-    while !client
+    eventually("the end of the query", seconds = 30) {
+      client
         .FrontendApi
         .getQueryInfo(QueryInfoRequest(response.queryId, pageToken = "0"))
         .status
-        .isFinished && System.currentTimeMillis() < deadline
-    do
-      Thread.sleep(50)
+        .isFinished
+    }
 
     // Instants, enums in a Seq, and options must survive the Weaver round-trip
     val list = client

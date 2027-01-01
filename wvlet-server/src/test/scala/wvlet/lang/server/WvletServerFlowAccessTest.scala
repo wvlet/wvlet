@@ -17,6 +17,7 @@ import wvlet.lang.api.v1.flow.FlowApi.*
 import wvlet.lang.api.v1.frontend.FrontendRPC
 import wvlet.lang.compiler.WvletProject
 import wvlet.lang.runner.connector.ProjectClient
+import wvlet.lang.test.Eventually
 import wvlet.lang.test.WvletDITest
 import wvlet.uni.http.HttpServer
 import wvlet.uni.io.{FileSystem, IOPath}

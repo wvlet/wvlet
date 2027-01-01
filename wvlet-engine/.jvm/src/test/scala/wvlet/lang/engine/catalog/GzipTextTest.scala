@@ -19,6 +19,7 @@ import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.SpillCompat
 import wvlet.lang.engine.exec.SpilledInflatedFiles
 import wvlet.lang.engine.vector.Batch
+import wvlet.lang.test.Eventually
 import wvlet.uni.io.Gzip
 import wvlet.uni.test.UniTest
 
@@ -30,7 +31,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import scala.jdk.CollectionConverters.*
 
 /** Large gzipped text files, read in parts from an inflated copy */
-class GzipTextTest extends UniTest:
+class GzipTextTest extends UniTest with Eventually:
   private val dir = Files.createTempDirectory("wvlet-gzip-text")
 
   private def write(name: String, bytes: Array[Byte]): String =
@@ -122,15 +123,10 @@ class GzipTextTest extends UniTest:
       e.getMessage shouldContain s"${name}.csv.gz can't be unzipped"
   }
 
-  private def newFolder(): Path                  = Files.createTempDirectory(dir, "inflated")
-  private def filesIn(folder: Path): Seq[Path]   = Files.walk(folder).toList.asScala.toSeq.tail
-  private def unchecked(inflate: => Unit): Unit  = inflate
-  private def textOf(file: String): Array[Byte]  = Files.readAllBytes(Path.of(file))
-  private def eventually(cond: => Boolean): Unit =
-    val until = System.nanoTime() + 20L * 1000000000L
-    while !cond && System.nanoTime() < until do
-      Thread.sleep(10)
-    cond shouldBe true
+  private def newFolder(): Path                 = Files.createTempDirectory(dir, "inflated")
+  private def filesIn(folder: Path): Seq[Path]  = Files.walk(folder).toList.asScala.toSeq.tail
+  private def unchecked(inflate: => Unit): Unit = inflate
+  private def textOf(file: String): Array[Byte] = Files.readAllBytes(Path.of(file))
 
   test("should inflate a file once for its readers, and delete it when nothing reads it") {
     val path     = write("c.csv.gz", Gzip.compress(csv))
@@ -159,7 +155,7 @@ class GzipTextTest extends UniTest:
     threads.foreach(_.start())
     threads.foreach(_.join())
     inflated.get shouldBe 401
-    eventually {
+    eventually("the inflated files to be deleted", seconds = 20) {
       // The files may be deleted while they are listed
       try
         files.size == 0 && filesIn(folder).isEmpty

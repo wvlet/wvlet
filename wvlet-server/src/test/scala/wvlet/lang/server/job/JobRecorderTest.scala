@@ -20,7 +20,6 @@ import wvlet.lang.runner.WvletScriptRunnerConfig
 import wvlet.lang.runner.activity.InMemoryItemStore
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.connector.ConnectorProvider
-import wvlet.lang.server.Eventually
 import wvlet.lang.server.QueryIdGenerator
 import wvlet.lang.server.QueryManagerConfig
 import wvlet.lang.server.QueryService
@@ -32,6 +31,7 @@ import wvlet.lang.oltp.OltpConfig
 import wvlet.lang.oltp.OltpStore
 import wvlet.lang.oltp.SegmentCommitLog
 import wvlet.lang.oltp.TxnRecord
+import wvlet.lang.test.Eventually
 import wvlet.uni.http.Request
 import wvlet.uni.http.Response
 import wvlet.uni.io.FileSystem

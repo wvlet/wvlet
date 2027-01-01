@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.exec
 
+import wvlet.lang.test.Eventually
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -21,7 +22,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /** [[ThreadPoolRunner]]'s tasks of [[TaskGroup]]s, on the fair pool */
-class ThreadPoolRunnerFairTest extends UniTest:
+class ThreadPoolRunnerFairTest extends UniTest with Eventually:
 
   test("should run tasks in the submitter's group, and their own tasks too") {
     val runner = ThreadPoolRunner(2)
@@ -170,9 +171,9 @@ class ThreadPoolRunnerFairTest extends UniTest:
       inCoordinator shouldBeTheSameInstanceAs g
       inTask shouldBeTheSameInstanceAs g
       // A worker accounts a task after completing its future: wait for it
-      val deadline = System.nanoTime() + 10000000000L
-      while (g.finishedCoordinators < 1 || g.finishedTasks < 1) && System.nanoTime() < deadline do
-        Thread.sleep(1)
+      eventually("the worker to count its tasks", seconds = 10) {
+        g.finishedCoordinators >= 1 && g.finishedTasks >= 1
+      }
       g.finishedCoordinators shouldBe 1L
       g.coordinatorNanos >= 2000000L shouldBe true
       // Only the pool task counts as run time

@@ -16,6 +16,7 @@ package wvlet.lang.server
 import wvlet.lang.api.v1.query.QueryListRequest
 import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.jdbc.WvletConnection
+import wvlet.lang.test.Eventually
 import wvlet.lang.test.WvletDITest
 import wvlet.uni.http.HttpServer
 
@@ -28,7 +29,7 @@ import java.util.Properties
 import scala.util.Using
 
 /** The JDBC driver's remote mode, `jdbc:wvlet://host`, against a live server */
-class RemoteJdbcTest extends WvletDITest:
+class RemoteJdbcTest extends WvletDITest with Eventually:
   // DriverManager scans the classpath for drivers once per JVM, and sbt shares the test JVM
   Class.forName("wvlet.lang.jdbc.WvletDriver")
 
@@ -199,9 +200,7 @@ class RemoteJdbcTest extends WvletDITest:
     c.close()
     intercept[SQLException](rs.next())
     // Well before the idle timeout of the result
-    val deadline = System.nanoTime() + 30_000_000_000L
-    while status.contains(QueryStatus.RUNNING) && System.nanoTime() < deadline do
-      Thread.sleep(50)
+    eventually("the cancel", seconds = 30)(!status.contains(QueryStatus.RUNNING))
     status shouldBe Some(QueryStatus.CANCELED)
   }
 

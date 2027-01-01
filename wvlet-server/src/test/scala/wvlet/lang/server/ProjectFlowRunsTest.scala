@@ -36,6 +36,7 @@ import wvlet.lang.server.job.MachineTasks
 import wvlet.lang.server.job.QueueConfig
 import wvlet.lang.server.job.QueueLimits
 import wvlet.lang.server.job.QueuePath
+import wvlet.lang.test.Eventually
 import wvlet.uni.http.ServiceStatus
 import wvlet.uni.test.UniTest
 

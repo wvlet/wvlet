@@ -22,12 +22,13 @@ import wvlet.lang.runner.WvletScriptRunnerConfig
 import wvlet.lang.runner.activity.InMemoryItemStore
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.test.Eventually
 import wvlet.uni.test.UniTest
 
 import java.time.Instant
 
 /** The query list, query detail, and cluster info the web UI reads */
-class QueryMonitorTest extends UniTest:
+class QueryMonitorTest extends UniTest with Eventually:
 
   private val workDir = new java.io.File("target/query-monitor-test")
   workDir.mkdirs()
@@ -90,12 +91,9 @@ class QueryMonitorTest extends UniTest:
     provider.close()
 
   private def awaitFinished(s: QueryService, queryId: String): Unit =
-    val deadline = System.currentTimeMillis() + 30000
-    while !s.fetchNext(QueryInfoRequest(queryId, "0")).status.isFinished &&
-      System.currentTimeMillis() < deadline
-    do
-      Thread.sleep(20)
-    s.fetchNext(QueryInfoRequest(queryId, "0")).status.isFinished shouldBe true
+    eventually(s"the end of query ${queryId}", seconds = 30) {
+      s.fetchNext(QueryInfoRequest(queryId, "0")).status.isFinished
+    }
 
   private def run(query: String, sessionId: Option[String] = None): String =
     val id = service.enqueue(QueryRequest(query = query, sessionId = sessionId)).queryId

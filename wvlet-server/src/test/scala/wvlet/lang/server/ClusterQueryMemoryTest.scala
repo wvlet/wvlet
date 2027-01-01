@@ -22,6 +22,7 @@ import wvlet.lang.engine.distributed.ClusterToken
 import wvlet.lang.engine.distributed.ClusterWorkerConfig
 import wvlet.lang.engine.distributed.ExecutionMode
 import wvlet.lang.engine.distributed.WorkerLauncher
+import wvlet.lang.test.Eventually
 import wvlet.uni.test.UniTest
 
 import java.io.File

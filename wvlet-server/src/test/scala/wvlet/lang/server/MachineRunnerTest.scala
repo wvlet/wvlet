@@ -15,6 +15,7 @@ package wvlet.lang.server
 
 import wvlet.lang.api.v1.frontend.FrontendRPC
 import wvlet.lang.api.v1.job.*
+import wvlet.lang.test.Eventually
 import wvlet.uni.http.HttpServer
 import wvlet.uni.test.UniTest
 
