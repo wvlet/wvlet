@@ -157,7 +157,7 @@ object QueryUsage:
       QueryUsage(
         ran.flatMap(_.engines).distinct,
         last.outcome,
-        last.queuedMillis,
+        runs.flatMap(_.queuedMillis).reduceOption(_ + _),
         Option.when(runs.forall(_.wallMillis.isDefined))(runs.flatMap(_.wallMillis).sum),
         ran.map(_.resources).reduceOption(_ + _).getOrElse(ResourceUsage.unknown),
         ran.flatMap(_.exchangedBytes).reduceOption(_ + _)
