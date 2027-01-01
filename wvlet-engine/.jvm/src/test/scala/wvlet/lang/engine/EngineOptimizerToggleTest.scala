@@ -823,6 +823,9 @@ class EngineOptimizerToggleTest extends UniTest:
       "Only remote globs and Iceberg tables read by row groups; no golden plan has one",
     // SmallReadsTest checks the rows and what is read with and without it
     Optimization.LimitFirstParts -> "Changes how many parts a limit reads at once, not the plan",
+    // EngineParallelRowInputsTest checks the plans and the rows with and without it
+    Optimization.ParallelRowInputs ->
+      "No golden TPC-H or TPC-DS plan has an unnest, an ASOF join, or a table function",
     // SmallReadsTest checks the rows and what is read with and without it
     Optimization.RowCountScans ->
       "No golden TPC-H or TPC-DS plan has a scan that nothing reads a column of",

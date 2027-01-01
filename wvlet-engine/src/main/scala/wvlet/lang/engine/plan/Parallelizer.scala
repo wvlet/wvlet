@@ -73,6 +73,8 @@ private[plan] class ParallelOptions(
   // A sort with a small limit, or each part below it, reads only the rows that can be among the
   // first ones ([[TopRowsOp]])
   val topRowsBeforeSort = options.isEnabled(Optimization.TopRowsBeforeSort)
+  // The inputs of an unnest, an ASOF join, and a table function run in parallel
+  val rowInputs = options.isEnabled(Optimization.ParallelRowInputs)
 
   /** The settings of a partial aggregation of `a`, which it makes per part */
   def configurePartial(partial: HashAggOp, a: HashAggOp): HashAggOp = partial
@@ -1020,7 +1022,7 @@ object Parallelizer:
     else
       None
 
-  private def rewriteOp(op: Operator, runner: TaskRunner)(using ParallelOptions): Operator =
+  private def rewriteOp(op: Operator, runner: TaskRunner)(using o: ParallelOptions): Operator =
     def r(x: Operator): Operator = rewrite(x, runner)
     // A union with nothing above it worth running as one pipeline keeps its inputs' own ones
     val parts =
@@ -1113,13 +1115,13 @@ object Parallelizer:
             SetOpOp(r(s.left), r(s.right), s.isIntersect, s.all, s.schema)
           case w: WindowOp =>
             window(w, runner)
-          // Read sequentially otherwise, where a sample would not draw per part as it does for the
-          // other readers of its relation
-          case u: UnnestOp if holdsSample(u) =>
+          // A sample draws per part also with the toggle off, as for the other readers of its
+          // relation
+          case u: UnnestOp if o.rowInputs || holdsSample(u) =>
             u.withChild(r(u.child))
-          case u: UserTableFunctionOp if holdsSample(u) =>
+          case u: UserTableFunctionOp if o.rowInputs || holdsSample(u) =>
             u.withChild(r(u.child))
-          case j: AsOfJoinOp if holdsSample(j) =>
+          case j: AsOfJoinOp if o.rowInputs || holdsSample(j) =>
             j.withInputs(r(j.left), r(j.right))
           case j: MergeJoinOp =>
             // The inputs keep their order: parallel scans emit their parts in order

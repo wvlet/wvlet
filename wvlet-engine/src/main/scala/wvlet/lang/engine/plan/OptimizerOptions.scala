@@ -368,6 +368,12 @@ enum Optimization(val name: String):
   case TopRowsBeforeSort extends Optimization("top_rows_before_sort")
 
   /**
+    * The inputs of an unnest, an ASOF join, and a user-defined table function run in parallel, and
+    * their aggregations can spill. Off, one thread reads them, except below a sample
+    */
+  case ParallelRowInputs extends Optimization("parallel_row_inputs")
+
+  /**
     * `nearest` over an L-Store table with a vector index of the column and metric searches the
     * index of the files that have one, which may miss some of the nearest rows. Off, or with
     * `exact = true`, it compares all rows ([[wvlet.lang.engine.exec.NearestIndexOp]])
@@ -1260,9 +1266,10 @@ enum Optimization(val name: String):
   case RemoteFileScans extends Optimization("remote_file_scans")
 
   /**
-    * With `parallelize`, a LIMIT directly over a scan pipeline reads the first parts (row groups)
-    * that hold as many rows, then twice as many at a time until it has its rows, instead of as many
-    * as fit in the window: `limit 10` of a remote file reads one row group
+    * With `parallelize`, a LIMIT over a scan pipeline, also with an unnest, an ASOF join, or a
+    * table function between them, reads the first parts (row groups) that hold as many rows, then
+    * twice as many at a time until it has its rows, instead of as many as fit in the window:
+    * `limit 10` of a remote file reads one row group
     */
   case LimitFirstParts extends Optimization("limit_first_parts")
 

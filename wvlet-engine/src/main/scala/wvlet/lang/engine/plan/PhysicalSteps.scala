@@ -17,6 +17,7 @@ import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.runtime.Lowering
 import wvlet.lang.engine.runtime.RuntimePlan
+import wvlet.lang.engine.udf.UserTableFunctionOp
 import wvlet.lang.engine.vector.*
 
 /**
@@ -276,10 +277,20 @@ trait PhysicalWalkers:
       f(o)
     }
 
-  /** Tell the scan pipelines directly under a LIMIT how many rows it reads (`limit_first_parts`) */
+  /**
+    * Tell the scan pipeline that gives a LIMIT its rows how many it reads (`limit_first_parts`):
+    * directly below it, or below operators that read their input row by row
+    */
   private[engine] def setRowGoals(op: Operator): Unit =
     foreachOperator(op) { case l: LimitOp =>
-      l.child match
+      def pipeline(op: Operator): Operator =
+        op match
+          case _: ProjectOp | _: FilterOp | _: UnnestOp | _: UserTableFunctionOp | _: AsOfJoinOp =>
+            // The left input of an ASOF join; its right one is read first, as a whole
+            pipeline(op.children.head)
+          case other =>
+            other
+      pipeline(l.child) match
         case m: MorselOp if l.limit <= Long.MaxValue - l.offset =>
           m.withRowGoal(l.limit + l.offset)
         case _ =>
