@@ -1,11 +1,11 @@
 -- The type of a column comes from all rows, not only from the first one
-val t(id, v, x) = [[1, null, 1], [2, 'Abc', 2.5]]
-from t
+val typed_by_rows(id, v, x) = [[1, null, 1], [2, 'Abc', 2.5]]
+from typed_by_rows
 select id, v.lower as v, x.to_int as x
 test _.rows should be [[1, null, 1], [2, 'abc', 2]]
 ;
 
-from [[1, null, 1], [2, 'Abc', 2.5]] as t(id, v, x)
+from [[1, null, 1], [2, 'Abc', 2.5]] as r(id, v, x)
 select id, v.lower as v, x.to_int as x
 test _.rows should be [[1, null, 1], [2, 'abc', 2]]
 ;
