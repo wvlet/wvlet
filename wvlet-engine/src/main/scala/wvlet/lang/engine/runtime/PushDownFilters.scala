@@ -642,14 +642,8 @@ object PushDownFilters extends Pass:
       case _ =>
         false
 
-  /** Whether a join key of type t can carry conjuncts: equal keys are equal values under `=` */
-  private def carriesKey(t: PType): Boolean =
-    t match
-      case PType.Float64 | PType.AnyT | PType.Null | _: PType.ListT | _: PType.StructT |
-          _: PType.MapT =>
-        false
-      case _ =>
-        true
+  /** Whether a join key of type t can carry conjuncts: equal keys are the same value */
+  private def carriesKey(t: PType): Boolean = t != PType.Null && EqualKeys.isExact(t)
 
   private def castTo(e: VExpr, t: PType): VExpr =
     if e.ptype == t then

@@ -55,7 +55,8 @@ class EngineEagerAggregationTest extends UniTest:
       conformance: EngineConformance = conformance
   ): (String, String) =
     val on = conformance.compareQuery(query)
-    on.matched shouldBe true
+    if !on.matched then
+      fail(on.message)
     on.message.startsWith("skipped") shouldBe false
     val unit      = CompilationUnit.fromWvletString(query)
     val r         = compiler.compileSingleUnit(unit)
@@ -136,6 +137,30 @@ class EngineEagerAggregationTest extends UniTest:
         |order by c_name
         |""".stripMargin)
     aggregations(on) shouldBe aggregations(off)
+    // A BIGINT product could pass 64 bits there
+    Seq("o_orderkey * o_custkey", "o_orderkey + 1").foreach { e =>
+      val (on, off) = check(s"""from orders, customer
+          |where o_custkey = c_custkey
+          |group by c_name
+          |select c_name, sum(${e}) as s
+          |order by c_name
+          |""".stripMargin)
+      aggregations(on) shouldBe aggregations(off)
+    }
+    // Nor is the smallest BIGINT divided by -1
+    def quotient(by: Int) =
+      s"from sql\"select c_name, sum(o_orderkey // ${by}) as s from orders, customer where o_custkey = c_custkey group by c_name\""
+    val (byMinusOne, _) = check(quotient(-1))
+    aggregations(byMinusOne) shouldBe aggregations(off)
+    val (byTwo, _) = check(quotient(2))
+    aggregations(byTwo) shouldBe aggregations(off) + 1
+    val (bare, _) = check("""from orders, customer
+        |where o_custkey = c_custkey
+        |group by c_name
+        |select c_name, sum(o_orderkey) as s
+        |order by c_name
+        |""".stripMargin)
+    aggregations(bare) shouldBe aggregations(off) + 1
   }
 
   test("not aggregate before a join with a selective side") {

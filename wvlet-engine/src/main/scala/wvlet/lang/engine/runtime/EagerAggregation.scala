@@ -218,7 +218,7 @@ object EagerAggregation extends Pass:
     */
   private def mayOverflow(t: PType): Boolean =
     t match
-      case PType.Int32 =>
+      case PType.Int32 | PType.Int64 =>
         true
       case PType.Decimal(p, _) =>
         p >= 38
@@ -231,11 +231,13 @@ object EagerAggregation extends Pass:
         true
       case Negate(child) if child.ptype != PType.Int32 && child.ptype != PType.Int64 =>
         safe(child)
-      // INTEGER arithmetic fails past 32 bits, and decimals past 38 digits
+      // INTEGER and BIGINT arithmetic fails past 32 and 64 bits, and decimals past 38 digits
       case Arith(ArithOp.Add | ArithOp.Sub | ArithOp.Mul, l, r, t) if !mayOverflow(t) =>
         safe(l) && safe(r)
-      case Arith(ArithOp.Div | ArithOp.IntDiv | ArithOp.Mod, l, Const(v: Number, _), _) =>
-        v.doubleValue != 0 && safe(l)
+      case Arith(op @ (ArithOp.Div | ArithOp.IntDiv | ArithOp.Mod), l, Const(v: Number, _), t) =>
+        // The smallest integer // -1 is past the largest one
+        val overflows = op == ArithOp.IntDiv && v.doubleValue == -1 && mayOverflow(t)
+        v.doubleValue != 0 && !overflows && safe(l)
       case CastExpr(child, to, tryCast, _, _) =>
         val widens =
           (child.ptype, to) match

@@ -122,6 +122,35 @@ class EngineEqualKeysTest extends UniTest:
     }
   }
 
+  test("filters over group keys that are intervals") {
+    // 1 month and 30 days are one group, with the text of its first row
+    def query(cond: String) =
+      s"""select * from (
+         |  select i, count(*) as n
+         |  from (values (interval '1 month'), (interval '30 days'), (interval '2 days')) t(i)
+         |  group by i
+         |) t where ${cond}""".stripMargin
+    def counts(cond: String) = withQuery(query(cond))(q => engine.execute(q).rows.map(_.last).toSeq)
+    counts("cast(i as varchar) = '1 month'") shouldBe Seq(2L)
+    counts("cast(i as varchar) = '30 days'") shouldBe Nil
+    counts("i = interval '30 days'") shouldBe Seq(2L)
+    counts("i in (interval '30 days', interval '9 days')") shouldBe Seq(2L)
+    counts("i not in (interval '30 days', interval '9 days')") shouldBe Seq(1L)
+    // A comparison of the key still moves below
+    movedBelow("Agg", query("i < interval '12345 days'")) shouldBe true
+    movedBelow("Agg", query("cast(i as varchar) <> '12345'")) shouldBe false
+  }
+
+  test("filters over join keys that are intervals") {
+    // The condition holds for the left key only, whose text differs from that of the right key
+    withQuery("""select count(*) as n
+        |from (values (interval '1 month'), (interval '2 days')) a(i)
+        |join (values (interval '30 days'), (interval '2 days')) b(j) on a.i = b.j
+        |where cast(a.i as varchar) = '1 month'""".stripMargin)(q =>
+      engine.execute(q).rows.map(_.last).toSeq
+    ) shouldBe Seq(1L)
+  }
+
   test("filters over distinct rows") {
     movesUnlessArithmetic("Agg") { (c, cond) =>
       s"select * from (select distinct ${c} from dim) t where ${cond}"
