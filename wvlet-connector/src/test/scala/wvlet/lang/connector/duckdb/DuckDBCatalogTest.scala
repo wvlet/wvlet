@@ -38,4 +38,19 @@ class DuckDBCatalogTest extends UniTest:
       b.close()
   }
 
+  test("should find a table whatever the case of its name") {
+    val c = DuckDBConnector(WorkEnv()).withName("catalog_test_case")
+    try
+      c.execute("create table Orders as select 1 as id")
+      val catalog = c.getCatalog("memory", "main")
+      for (schema, table) <- Seq("main" -> "Orders", "main" -> "orders", "MAIN" -> "ORDERS") do
+        catalog.findTable(schema, table).map(_.name) shouldBe Some("Orders")
+        c.getTableDef("MEMORY", schema, table).map(_.name) shouldBe Some("Orders")
+      catalog.schemaExists("MAIN") shouldBe true
+      catalog.listCurrentTableNames("MAIN") shouldContain "Orders"
+      catalog.findTable("main", "order") shouldBe None
+    finally
+      c.close()
+  }
+
 end DuckDBCatalogTest
