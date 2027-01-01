@@ -96,6 +96,7 @@ class AsciiByteReadersTest extends UniTest:
     do
       val plain = InList(col, vs, hasNull, negate)
       val ascii = plain.copy(asciiBytes = true)
+      AsciiByteReaders.StringSet.of(vs).eval(bytes, longs.length, hasNull, negate) shouldNotBe null
       eval(ascii, bytes) shouldBe eval(plain, strings)
       eval(ascii, strings) shouldBe eval(plain, strings)
       ascii.display shouldBe plain.display

@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.expr
 
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
@@ -81,7 +82,7 @@ class SubstringKernelTest extends UniTest:
     // Compared as one instance: two lookups may hold different closures, which are never equal
     val negative = substring(1, -1)
     SubstringKernel.rewrite(negative) shouldBeTheSameInstanceAs negative
-    intercept[Exception] {
+    intercept[WvletLangException] {
       results(SubstringKernel.rewrite(negative))
     }
     val dynamic =

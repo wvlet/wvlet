@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.expr
 
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
@@ -195,7 +196,7 @@ class OptionalArgumentsTest extends UniTest:
         value(name, args)
         true
       catch
-        case _: Exception =>
+        case _: WvletLangException =>
           false
     }
     accepted shouldBe Nil

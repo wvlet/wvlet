@@ -832,7 +832,7 @@ class CompiledExprTest extends UniTest with ExprOutcomes:
               if vs == null then
                 p.fallbackAll(b).toSeq
               else
-                if size > 0 then
+                if size >= 1023 then
                   direct += 1
                 vs.toSeq
             }
@@ -925,12 +925,19 @@ class CompiledExprTest extends UniTest with ExprOutcomes:
       case _ =>
         a == b
 
-  // The failures over `count` random layers of `seed`, and the layers that compiled programs compute
-  private def shareAudit(seed: Int, count: Int): (Seq[String], Int) =
+  // What `shareAudit` found: the failures, the layers that compiled programs compute, and how many of
+  // the compared layers and filters gave rows rather than an error
+  private case class ShareAudit(failures: Seq[String], programs: Int, layers: Int, filters: Int)
+
+  // Compares `count` random layers of `seed` with the kernels. One failing root fails a whole layer, so
+  // a layer that fails is compared again with the roots that give rows
+  private def shareAudit(seed: Int, count: Int): ShareAudit =
     val types    = numeric ++ Seq(PType.Bool, PType.Str)
     val rnd      = Random(seed)
     val failures = mutable.ArrayBuffer.empty[String]
+    var programs = 0
     var layers   = 0
+    var filters  = 0
     (0 until count).foreach { k =>
       val roots   = sharingRoots(rnd, types)
       val batches = Seq(1025, 3, 1024, 1)
@@ -945,49 +952,56 @@ class CompiledExprTest extends UniTest with ExprOutcomes:
         es,
         Schema(es.indices.map(i => Field(s"r${i}", es(i).ptype)))
       )
-      def label = s"seed ${seed}, layer ${k}: ${roots.map(_.display).mkString(", ")}"
-      // A projection's expressions, as Lowering shares them with the compiler on
-      val oracle   = drained(project(input, roots))
-      val compiled = drained {
-        val (in, es) = CommonSubexpressions.share(
-          input,
-          roots,
-          finish = CompiledExpr.rewrite,
-          programs = true,
-          rootsInPrograms = true
-        )
-        if es.exists(_.isInstanceOf[CompiledOutput]) then
-          layers += 1
-        project(in, es)
-      }
-      if !sameRows(compiled, oracle) then
-        val plain = drained {
-          val (in, es) = CommonSubexpressions.share(input, roots)
+
+      def compareLayer(roots: IndexedSeq[VExpr]): Unit =
+        def label = s"seed ${seed}, layer ${k}: ${roots.map(_.display).mkString(", ")}"
+        // A projection's expressions, as Lowering shares them with the compiler on
+        val oracle    = drained(project(input, roots))
+        var byProgram = false
+        val compiled  = drained {
+          val (in, es) = CommonSubexpressions.share(
+            input,
+            roots,
+            finish = CompiledExpr.rewrite,
+            programs = true,
+            rootsInPrograms = true
+          )
+          byProgram = es.exists(_.isInstanceOf[CompiledOutput])
           project(in, es)
         }
-        failures +=
-          s"projection, ${label}: share without programs ${
-              if sameRows(plain, oracle) then
-                "agrees"
-              else
-                "also differs"
-            }; ${firstDifference(compiled, oracle)}"
-      // Aggregate inputs: shared by programs, each root then compiled whole
-      val agg = drained {
-        val (in, es) = CommonSubexpressions.share(
-          input,
-          roots,
-          finish = CompiledExpr.rewrite,
-          finishRoot = Some(identity),
-          programs = true
-        )
-        project(in, es.map(CompiledExpr.rewrite))
-      }
-      if !sameRows(agg, oracle) then
-        failures += s"aggregate inputs, ${label}: ${firstDifference(agg, oracle)}"
-      // A filter over the conditions among the roots, ANDed and ORed
-      val conds = roots.filter(_.ptype == PType.Bool)
-      if conds.nonEmpty then
+        if byProgram then
+          programs += 1
+          if oracle.isRight then
+            layers += 1
+        if !sameRows(compiled, oracle) then
+          val plain = drained {
+            val (in, es) = CommonSubexpressions.share(input, roots)
+            project(in, es)
+          }
+          failures +=
+            s"projection, ${label}: share without programs ${
+                if sameRows(plain, oracle) then
+                  "agrees"
+                else
+                  "also differs"
+              }; ${firstDifference(compiled, oracle)}"
+        // Aggregate inputs: shared by programs, each root then compiled whole
+        val agg = drained {
+          val (in, es) = CommonSubexpressions.share(
+            input,
+            roots,
+            finish = CompiledExpr.rewrite,
+            finishRoot = Some(identity),
+            programs = true
+          )
+          project(in, es.map(CompiledExpr.rewrite))
+        }
+        if !sameRows(agg, oracle) then
+          failures += s"aggregate inputs, ${label}: ${firstDifference(agg, oracle)}"
+      end compareLayer
+
+      // A filter over the conditions among the roots, ANDed and ORed. Returns whether it gave rows
+      def compareFilter(conds: IndexedSeq[VExpr]): Boolean =
         val cond = conds.reduce((a, b) =>
           if rnd.nextBoolean() then
             AndExpr(a, b)
@@ -1019,9 +1033,22 @@ class CompiledExprTest extends UniTest with ExprOutcomes:
                 else
                   "also differs"
               }; ${firstDifference(actual, expected)}"
-      end if
+        if expected.exists(_.nonEmpty) then
+          filters += 1
+        expected.isRight
+      end compareFilter
+
+      compareLayer(roots)
+      val fine = roots.filter(r => drained(project(input, IndexedSeq(r))).isRight)
+      if fine.size >= 2 && fine.size < roots.size then
+        compareLayer(fine)
+      val conds = roots.filter(_.ptype == PType.Bool)
+      if conds.nonEmpty && !compareFilter(conds) then
+        val fineConds = fine.filter(_.ptype == PType.Bool)
+        if fineConds.nonEmpty then
+          compareFilter(fineConds)
     }
-    (failures.toSeq, layers)
+    ShareAudit(failures.toSeq, programs, layers, filters)
 
   end shareAudit
 
@@ -1051,10 +1078,16 @@ class CompiledExprTest extends UniTest with ExprOutcomes:
         case None =>
           Seq(5)
     val results  = seeds.map(shareAudit(_, 120))
-    val failures = results.flatMap(_._1)
+    val failures = results.flatMap(_.failures)
+    debug(
+      s"programs ${results.map(_.programs).sum}, with rows ${results.map(_.layers).sum}, " +
+        s"filters with rows ${results.map(_.filters).sum}"
+    )
     failures.take(20).foreach(f => warn(f))
     failures shouldBe Nil
-    (results.map(_._2).sum >= seeds.size * 40) shouldBe true
+    (results.map(_.programs).sum >= seeds.size * 40) shouldBe true
+    (results.map(_.layers).sum >= seeds.size * 30) shouldBe true
+    (results.map(_.filters).sum >= seeds.size * 20) shouldBe true
   }
 
   // The positions of the TRUE rows, or the error
@@ -1088,7 +1121,7 @@ class CompiledExprTest extends UniTest with ExprOutcomes:
               fail(
                 s"${e.display} over ${size} rows: ${actual} compiled, ${expected} by the kernels"
               )
-            if expected.isRight && size > 0 && CompiledExpr.compile(c.tree).positions(b) != null
+            if expected.isRight && size >= 1023 && CompiledExpr.compile(c.tree).positions(b) != null
             then
               direct += 1
           }
@@ -1428,7 +1461,15 @@ class CompiledExprTest extends UniTest with ExprOutcomes:
           PType.Int64
         )
         v.isNull(0) shouldBe true
-        v.isNull(1) shouldBe false
+        v.get(1) shouldBe (
+          op match
+            case ArithOp.Sub =>
+              0L
+            case ArithOp.Mul =>
+              1L
+            case _ =>
+              2L
+        )
       }
   }
 

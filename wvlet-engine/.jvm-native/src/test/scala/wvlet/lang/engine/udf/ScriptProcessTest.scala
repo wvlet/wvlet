@@ -16,20 +16,28 @@ package wvlet.lang.engine.udf
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.udf.UdfPolicy
+import wvlet.lang.engine.exec.QueryToken
+import wvlet.lang.model.expr.UdfScript
 import wvlet.uni.test.UniTest
 
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.nio.file.Path
 
 class ScriptProcessTest extends UniTest:
+  /** A shell script with this body */
+  private def scriptOf(body: String): Path =
+    val script = Files.createTempDirectory("wvlet-script-process").resolve("f.sh")
+    Files.write(script, s"#!/bin/sh\n${body}\n".getBytes(StandardCharsets.UTF_8))
+    script.toFile.setExecutable(true)
+    script
+
   /** Runs `f` with a process of a shell script with this body */
   private def withScript[A](body: String, policy: UdfPolicy = UdfPolicy.default)(
       f: ScriptProcess => A
   ): A =
-    val script = Files.createTempDirectory("wvlet-script-process").resolve("f.sh")
-    Files.write(script, s"#!/bin/sh\n${body}\n".getBytes(StandardCharsets.UTF_8))
-    script.toFile.setExecutable(true)
-    val p = ScriptProcess.start(ScriptProcess.Launch("f", script.toString, script), policy)
+    val script = scriptOf(body)
+    val p      = ScriptProcess.start(ScriptProcess.Launch("f", script.toString, script), policy)
     try f(p)
     finally p.kill()
 
@@ -81,6 +89,74 @@ class ScriptProcessTest extends UniTest:
       e.getMessage shouldContain "exited with code 3"
     finally
       p.kill()
+  }
+
+  test("should limit the bytes that a script writes for one batch") {
+    val policy = UdfPolicy.default.withMaxOutputBytes(1000)
+    withScript(s"while read l; do echo ${"x" * 200}; done", policy) { p =>
+      // Within the limit
+      p.call(IndexedSeq("1", "2", "3", "4")).size shouldBe 4
+      val e = intercept[WvletLangException](p.call((1 to 10).map(_.toString)))
+      e.statusCode shouldBe StatusCode.UDF_ERROR
+      e.getMessage shouldContain "wrote more than 1000 bytes for one batch"
+    }
+    withScript(s"while read l; do echo ${"x" * 2000}; done", policy) { p =>
+      intercept[WvletLangException](p.call(IndexedSeq("1"))).getMessage shouldContain
+        "wrote a line longer than 1000 bytes"
+    }
+  }
+
+  // Waits for the process to end, which a kill does a moment later
+  private def awaitEnd(pid: String): Unit =
+    def isAlive: Boolean = ProcessBuilder("kill", "-0", pid).start().waitFor() == 0
+    val deadline         = System.nanoTime() + 20000000000L
+    while isAlive do
+      if System.nanoTime() > deadline then
+        fail(s"Process ${pid} still runs")
+      Thread.sleep(20)
+
+  test("should stop waiting for a script when the query is cancelled") {
+    // Answers its process id, then never again
+    withScript("read l; echo $$; read l; exec sleep 60") { p =>
+      p.call(IndexedSeq("1"))
+      val start = System.nanoTime()
+      val e     = intercept[WvletLangException] {
+        QueryToken.asQuery { t =>
+          t.cancel()
+          p.call(IndexedSeq("2"))
+        }
+      }
+      e.statusCode shouldBe StatusCode.QUERY_CANCELLED
+      // Not at the end of the script or at its time limit, which are 60 seconds
+      System.nanoTime() - start < 30000000000L shouldBe true
+    }
+  }
+
+  test("should stop an idle process to stay within the limit of processes") {
+    val scripts = Seq.fill(2)(scriptOf("while read l; do echo $$; done"))
+    val policy  = UdfPolicy
+      .default
+      .withEnabled(true)
+      .withAllowedDirs(scripts.map(_.getParent.toString))
+      .withMaxProcesses(1)
+    val pool = ScriptProcessPool()
+    UdfPolicy.resetProcessPolicyForTest(policy)
+    try
+      val pids = scripts
+        .zipWithIndex
+        .map { (s, i) =>
+          pool.function(s"f${i}", UdfScript(s.toString, Nil), "long", Nil) match
+            case f: UserScalarFunction =>
+              f.eval(IndexedSeq.empty, 1).get(0).toString
+            case other =>
+              fail(s"Not a scalar function: ${other}")
+        }
+      pids.distinct.size shouldBe 2
+      // Before the pool closes, which stops all
+      awaitEnd(pids.head)
+    finally
+      pool.close()
+      UdfPolicy.resetProcessPolicyForTest()
   }
 
 end ScriptProcessTest

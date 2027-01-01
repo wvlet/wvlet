@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.expr
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.uni.test.UniTest
 
@@ -86,6 +87,13 @@ class TextFunctionsTest extends UniTest:
 
   test("should normalize to NFC") {
     TextFunctions.nfcNormalize("abc") shouldBe "abc"
+    val decomposed = "e\u0301"
+    if isScalaNative then
+      intercept[WvletLangException] {
+        TextFunctions.nfcNormalize(decomposed)
+      }.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+    else
+      TextFunctions.nfcNormalize(decomposed) shouldBe "\u00e9"
   }
 
 end TextFunctionsTest

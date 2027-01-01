@@ -82,7 +82,7 @@ class RegexOptionsTest extends UniTest:
         value(lookup(name, args.map(const)))
         true
       catch
-        case _: Exception =>
+        case _: WvletLangException =>
           false
     }
     accepted shouldBe Nil

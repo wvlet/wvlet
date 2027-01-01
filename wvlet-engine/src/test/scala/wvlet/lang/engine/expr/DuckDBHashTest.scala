@@ -35,6 +35,18 @@ class DuckDBHashTest extends UniTest:
     unsigned(DuckDBHash.hash(-2L)) shouldBe "391848476256295582"
   }
 
+  test("should hash texts of any length as DuckDB does") {
+    Seq(
+      ""                 -> "5104928228550385088",
+      "abcdefgh"         -> "10586210142991718607",
+      "abcdefghi"        -> "1262670456059653342",
+      "abcdefghijklmnop" -> "282108676135603331",
+      "日本語テキスト"          -> "17499578874870902973"
+    ).foreach { (s, expected) =>
+      (s -> unsigned(DuckDBHash.hash(s))) shouldBe (s -> expected)
+    }
+  }
+
   private def hashAll(vs: Any*): Long = DuckDBHash.hashAll(
     vs.toArray,
     vs.map(_ => PType.AnyT).toIndexedSeq

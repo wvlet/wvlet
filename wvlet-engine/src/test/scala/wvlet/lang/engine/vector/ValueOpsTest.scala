@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.vector
 
+import wvlet.lang.api.WvletLangException
 import wvlet.uni.test.UniTest
 
 class ValueOpsTest extends UniTest:
@@ -40,7 +41,7 @@ class ValueOpsTest extends UniTest:
     ValueOps.toLong(-2.5) shouldBe -2L
     ValueOps.toLong(-9.223372036854775808e18) shouldBe Long.MinValue
     for d <- Seq(9.223372036854775808e18, -9.3e18, Double.NaN, Double.PositiveInfinity) do
-      intercept[Exception] {
+      intercept[WvletLangException] {
         ValueOps.toLong(d)
       }
   }

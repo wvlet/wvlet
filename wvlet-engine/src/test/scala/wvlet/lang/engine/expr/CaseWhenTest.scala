@@ -278,6 +278,7 @@ class CaseWhenTest extends UniTest:
       Compare(CmpOp.Eq, d, Const("0", PType.Str)) -> Const(-1, PType.Int32),
       Compare(CmpOp.Eq, d, Const("f", PType.Str)) -> Const(15, PType.Int32)
     )
+    CaseWhen.Lookup.of(whens.map(_._1)) shouldNotBe null
     lookedUp(CaseWhen(whens, Some(Const(-9, PType.Int32)), PType.Int32), digits) shouldBe
       Seq(0, 15, -9, 9, -9)
   }

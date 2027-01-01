@@ -221,7 +221,8 @@ class SelectionTest extends UniTest:
 
   test("should select dictionary-coded rows per entry as the whole-batch evaluation does") {
     for _ <- 0 until 300 do
-      val cond  = DictionaryPredicates.wrap(randomDictCond(4), whole = rnd.nextBoolean())
+      val plain = randomDictCond(4)
+      val cond  = DictionaryPredicates.wrap(plain, whole = rnd.nextBoolean())
       val batch = dictBatch(uncoded = rnd.nextInt(4) == 0)
       val node  = Selection.compile(cond, reorder = true, dictionaryPositions = true)
       val idx   = Selection.select(node, batch)
@@ -230,12 +231,13 @@ class SelectionTest extends UniTest:
           0 until batch.size
         else
           idx.toSeq
-      got shouldBe expected(cond, batch)
+      got shouldBe expected(plain, batch)
   }
 
   test("should select per entry over a subset of the rows") {
     val batch = dictBatch()
-    val cond  = DictionaryPredicates.wrap(Compare(CmpOp.Ne, d0, Const("v1", PType.Str)))
+    val plain = Compare(CmpOp.Ne, d0, Const("v1", PType.Str))
+    val cond  = DictionaryPredicates.wrap(plain)
     val sel   = (0 until n by 3).toArray
     val got   =
       cond match
@@ -243,7 +245,7 @@ class SelectionTest extends UniTest:
           p.selectPositions(batch, sel).toSeq
         case other =>
           fail(s"Unexpected ${other}")
-    got shouldBe sel.toSeq.filter(expected(cond, batch).toSet)
+    got shouldBe sel.toSeq.filter(expected(plain, batch).toSet)
   }
 
   test("should select when an AND has two per-entry parts") {
