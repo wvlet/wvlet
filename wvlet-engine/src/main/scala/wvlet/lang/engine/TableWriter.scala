@@ -18,6 +18,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.SourceIO
+import wvlet.lang.compiler.query.QueryResources
 import wvlet.lang.compiler.query.ResumedWrite
 import wvlet.lang.catalog.LayeredMap
 import wvlet.lang.compiler.remote.RemoteAccess
@@ -50,6 +51,7 @@ import wvlet.lang.engine.distributed.WriteFolderMissing
 import wvlet.lang.engine.distributed.WriteSink
 import wvlet.lang.engine.distributed.WriteTarget
 import wvlet.lang.engine.distributed.WritingOperator
+import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.incremental.KeyedDeletes
 import wvlet.lang.engine.incremental.RowDeletes
@@ -128,13 +130,6 @@ class TableWriter private (
     .get(SpecProperty)
     .filter(_.nonEmpty)
     .map(specFromJson(_, m.schema))
-
-  // The rows to check an append against: unique keys need the existing ones, NOT NULL doesn't
-  private def existingForKeys(spec: Option[TableSpec], table: TableSource): Seq[Batch] =
-    if spec.exists(_.uniqueKeys.nonEmpty) then
-      batchesOf(table)
-    else
-      Nil
 
   private def hasUniqueKeys(name: String): Boolean = specOf(name).exists(_.uniqueKeys.nonEmpty)
 
@@ -607,22 +602,14 @@ class TableWriter private (
       val spec = declaredSpec(table)
       // Before the scan, as it is the version whose rows are checked
       val checked = Option.when(spec.exists(_.uniqueKeys.nonEmpty))(table.read).flatten.toSeq
-      checkConstraints(path, schema, existingForKeys(spec, table) ++ added, added, spec)
+      checkConstraints(path, schema, added, Seq(table), spec)
       IcebergWriter.append(path, schema, written(added), checked)
     else if !SourceIO.existsFile(path) then
       DataFileWriter.write(path, unqualified(result.schema), written(result.batches))
     else
       DataFileFormat.of(path) match
         case DataFileFormat.Parquet =>
-          val existing = ParquetSource(path, path)
-          val schema   = unqualified(existing.schema)
-          val sourceOf = positionalSources(path, schema, result.schema, Nil)
-          // Read the whole file before replacing it
-          val oldBatches = batchesOf(existing).toIndexedSeq
-          val newBatches = result
-            .batches
-            .map(b => castBatch(b, result.schema, schema, sourceOf, nulls(schema)))
-          DataFileWriter.write(path, schema, oldBatches ++ written(newBatches))
+          counted(appendToParquetFile(path, result))
         case format =>
           // The file's column names (JSON keys, CSV header); values keep their query types
           val fileSchema =
@@ -640,6 +627,17 @@ class TableWriter private (
     end if
 
   end appendToDataFile
+
+  private def appendToParquetFile(path: String, result: EngineResult): Unit =
+    val existing = ParquetSource(path, path)
+    val schema   = unqualified(existing.schema)
+    val sourceOf = positionalSources(path, schema, result.schema, Nil)
+    // Read the whole file before replacing it
+    val oldBatches = batchesOf(existing).toIndexedSeq
+    val newBatches = result
+      .batches
+      .map(b => castBatch(b, result.schema, schema, sourceOf, nulls(schema)))
+    DataFileWriter.write(path, schema, oldBatches ++ written(newBatches))
 
   /**
     * `save to <name>`: create or replace the table with the query result. With `ifNotExists` (`save
@@ -886,7 +884,7 @@ class TableWriter private (
       case Some(target) =>
         writable(target, "append to") match
           case m: WarehouseTable =>
-            appendToWarehouse(name, m, result, columns, keys, reads)
+            counted(appendToWarehouse(name, m, result, columns, keys, reads))
           case table =>
             appendToMemory(name, table, result, columns, keys)
 
@@ -931,16 +929,14 @@ class TableWriter private (
         result.schema,
         appendColumns(name, schema, result.schema, columns)
       )
-      val added   = result.batches.map(b => castBatch(b, result.schema, schema, sourceOf, defaults))
-      val batches = batchesOf(table) ++ added
-      // Existing rows were checked when they were written: NOT NULL needs only the new ones
-      checkConstraints(name, schema, batches, notNullOf = added)
-      register(MemTable(table.name, schema, batches))
+      val added = result.batches.map(b => castBatch(b, result.schema, schema, sourceOf, defaults))
+      checkConstraints(name, schema, added, Seq(table))
+      register(MemTable(table.name, schema, batchesOf(table) ++ added))
     else
       val batches = Seq(
         toBatch(schema, upsert(name, schema, table, result, columns, keys, defaults))
       )
-      checkConstraints(name, schema, batches, notNullOf = batches)
+      checkConstraints(name, schema, batches)
       register(MemTable(table.name, schema, batches))
 
   /**
@@ -959,7 +955,10 @@ class TableWriter private (
       case m: WarehouseTable if conds.isEmpty =>
         register(wh(name).removeRows(name, unqualified(m.schema)))
       case m: WarehouseTable =>
-        deleteFromWarehouse(name, m, scan, conds.reduce((a, b) => And(a, b, NoSpan)))
+        counted(
+          deleteFromWarehouse(name, m, scan, conds.reduce((a, b) => And(a, b, NoSpan))),
+          summon[Context].queryProgressMonitor.resources
+        )
       case _ =>
         val kept =
           conds match
@@ -1031,7 +1030,7 @@ class TableWriter private (
         }
         .toIndexedSeq
     val batches = Seq(toBatch(schema, rows))
-    checkConstraints(name, schema, batches, notNullOf = batches)
+    checkConstraints(name, schema, batches)
     register(MemTable(table.name, schema, batches))
 
   end update
@@ -1051,6 +1050,14 @@ class TableWriter private (
       inserts: Seq[Batch],
       deletes: Seq[(ZSet.Row, Long)],
       keys: Seq[String] = Nil
+  ): TableSource = counted(changed(name, from, inserts, deletes, keys))
+
+  private def changed(
+      name: String,
+      from: Schema,
+      inserts: Seq[Batch],
+      deletes: Seq[(ZSet.Row, Long)],
+      keys: Seq[String]
   ): TableSource =
     openTarget(name)
     val table =
@@ -1095,8 +1102,9 @@ class TableWriter private (
               .iterator
               .takeWhile(_ => !pending.isDone)
               .flatMap { part =>
-                val rows = ZSet.rowsOf(batchesOf(part)).toIndexedSeq
-                pending.deleteFrom(rows).map(kept => part.filePath -> kept.map(rows))
+                rewritten(part) { rows =>
+                  pending.deleteFrom(rows).map(kept => part.filePath -> kept.map(rows))
+                }
               }
               .toList
           if !pending.isDone then
@@ -1126,7 +1134,7 @@ class TableWriter private (
       end if
     end if
 
-  end applyChanges
+  end changed
 
   private def applyByKey(
       name: String,
@@ -1174,8 +1182,9 @@ class TableWriter private (
       val (parts, close) = wh(name).parts(name, schema, keyFilter, listed)
       try
         val touched = parts.flatMap { part =>
-          val rows = ZSet.rowsOf(batchesOf(part)).toIndexedSeq
-          apply.deleteFrom(rows).map(kept => part.filePath -> kept.map(rows))
+          rewritten(part) { rows =>
+            apply.deleteFrom(rows).map(kept => part.filePath -> kept.map(rows))
+          }
         }
         apply.failure.foreach(failed)
         val newKeys = InsertedKeys(keyIdx.map(schema(_).name), apply.newKeys)
@@ -1218,7 +1227,9 @@ class TableWriter private (
     * renaming, widening a type, dropping NOT NULL, defaults) commit metadata only; others (a new
     * column with a default or NOT NULL, a narrowing type change) rewrite the table in one snapshot
     */
-  def alterTable(name: String, ops: Seq[AlterOp]): TableSource =
+  def alterTable(name: String, ops: Seq[AlterOp]): TableSource = counted(alter(name, ops))
+
+  private def alter(name: String, ops: Seq[AlterOp]): TableSource =
     openTarget(name)
     val table = writable(catalog.get(name), "alter")
     ops.collectFirst { case AlterOp.RenameTable(to) =>
@@ -1355,7 +1366,10 @@ class TableWriter private (
             case _ =>
               Nil
         // The rows in the new shape, computed only when they are rewritten
-        def rows(): Seq[Batch] = batchesOf(table).map { b =>
+        def rows(memory: MemoryContext = MemoryContext.current): Seq[Batch] = batchesOf(
+          table,
+          memory
+        ).map { b =>
           val cols = columns.map { c =>
             c.from match
               case Some(i) if before(i).ptype == c.ptype =>
@@ -1386,15 +1400,16 @@ class TableWriter private (
             case m: WarehouseTable =>
               if rewrite then
                 val batches = rows()
-                checkConstraints(name, schema, batches, notNullOf = batches)
+                checkConstraints(name, schema, batches)
                 register(wh(name).rewrite(name, schema, batches, specProperties(spec), reads))
               else
                 if columns.exists(c =>
                     c.notNull && !c.from.exists(i => spec0.exists(_.columns(i).notNull))
                   )
                 then
-                  val batches = rows()
-                  checkConstraints(name, schema, batches, notNullOf = batches)
+                  val memory = MemoryContext.current.child()
+                  checkConstraints(name, schema, rows(memory))
+                  memory.release()
                 register(
                   wh(name).alter(
                     name,
@@ -1408,7 +1423,7 @@ class TableWriter private (
                 )
             case _ =>
               val batches = rows()
-              checkConstraints(name, schema, batches, notNullOf = batches)
+              checkConstraints(name, schema, batches)
               register(MemTable(table.name, schema, batches))
         catch
           case e: Throwable =>
@@ -1417,7 +1432,7 @@ class TableWriter private (
         end try
     end match
 
-  end alterTable
+  end alter
 
   private def renameTable(name: String, table: TableSource, to: String): TableSource =
     table match
@@ -1505,7 +1520,8 @@ class TableWriter private (
         if onPart.execute(probe).numRows == 0 then
           None
         else
-          Some(part.filePath -> onPart.execute(Filter(rows, keepRows(cond), NoSpan)).batches)
+          val kept = onPart.execute(Filter(rows, keepRows(cond), NoSpan)).batches
+          Some(part.filePath -> held(kept))
       finally part.close()
     }
     try
@@ -1648,9 +1664,8 @@ class TableWriter private (
       )
       val added = result.batches.map(b => castBatch(b, result.schema, schema, sourceOf, defaults))
       // Before the scan, as it is the version whose rows are checked
-      val checked  = Option.when(hasUniqueKeys(name))(table.read).flatten.toSeq
-      val existing = existingForKeys(specOf(name), table)
-      checkConstraints(name, schema, existing ++ added, notNullOf = added)
+      val checked = Option.when(hasUniqueKeys(name))(table.read).flatten.toSeq
+      checkConstraints(name, schema, added, Seq(table))
       declaredKeyFilters(name, schema, added) match
         case Nil =>
           register(wh(name).append(name, schema, written(added)))
@@ -1697,14 +1712,9 @@ class TableWriter private (
         val written  =
           touched.map(t => toBatch(schema, t._2.toIndexedSeq)) ++
             Option.when(inserted.nonEmpty)(toBatch(schema, inserted))
-        val newKeys   = InsertedKeys(keyNames, keyed(inserted.map(m.valuesOf)).values.toSet)
-        val untouched =
-          if specOf(name).exists(_.uniqueKeys.nonEmpty) then
-            val replaced = touched.map(_._1).toSet
-            parts.filterNot(p => replaced.contains(p.filePath)).flatMap(batchesOf)
-          else
-            Nil
-        checkConstraints(name, schema, untouched ++ written, notNullOf = written)
+        val newKeys  = InsertedKeys(keyNames, keyed(inserted.map(m.valuesOf)).values.toSet)
+        val replaced = touched.map(_._1).toSet
+        checkConstraints(name, schema, written, parts.filterNot(p => replaced.contains(p.filePath)))
         if touched.isEmpty && inserted.isEmpty then
           table
         else if touched.isEmpty then
@@ -1756,10 +1766,26 @@ class TableWriter private (
         ),
       "append to"
     )
-    val schema          = unqualified(table.schema)
     val (result, reads) = executeWithReads(query, engine)
-    val defaults        = defaultsOf(name, schema)
-    val keyIdx          = keys.map { k =>
+    counted(
+      merge(name, alias, table, result, reads, keys, clauses),
+      summon[Context].queryProgressMonitor.resources
+    )
+
+  end mergeInto
+
+  private def merge(
+      name: String,
+      alias: String,
+      table: TableSource,
+      result: EngineResult,
+      reads: Seq[TableRead],
+      keys: Seq[String],
+      clauses: Seq[MergeClause]
+  )(using Context): TableSource =
+    val schema   = unqualified(table.schema)
+    val defaults = defaultsOf(name, schema)
+    val keyIdx   = keys.map { k =>
       val i = indexOfColumn(schema.names, k)
       if i < 0 || indexOfColumn(result.schema.names, k) < 0 then
         throw StatusCode.SYNTAX_ERROR.newException(s"Key column(s) ${k} not found in table ${name}")
@@ -1852,13 +1878,13 @@ class TableWriter private (
             touched.map(g => toBatch(schema, changed(g))) ++
               Option.when(inserted.nonEmpty)(toBatch(schema, inserted))
           def check(all: Seq[WarehousePart]): Unit =
-            val untouched =
-              if hasUniqueKeys(name) then
-                val replaced = touched.map(candidates(_).filePath).toSet
-                all.filterNot(p => replaced.contains(p.filePath)).flatMap(batchesOf)
-              else
-                Nil
-            checkConstraints(name, schema, untouched ++ written, notNullOf = written)
+            val replaced = touched.map(candidates(_).filePath).toSet
+            checkConstraints(
+              name,
+              schema,
+              written,
+              all.filterNot(p => replaced.contains(p.filePath))
+            )
           // An insert may give a row another key than the incoming one, which `parts` may not hold
           val commitFilter = catalogFilter.filterNot(_ =>
             hasUniqueKeys(name) &&
@@ -1908,11 +1934,11 @@ class TableWriter private (
           clauses
         )
         val batches = Seq(toBatch(schema, changed.getOrElse(0, rows.toIndexedSeq) ++ inserted))
-        checkConstraints(name, schema, batches, notNullOf = batches)
+        checkConstraints(name, schema, batches)
         register(MemTable(table.name, schema, batches))
     end match
 
-  end mergeInto
+  end merge
 
   /**
     * Runs the merge of the table rows `groups` (a warehouse table's files) with the incoming rows
@@ -2104,7 +2130,63 @@ class TableWriter private (
                 .name}: tables backed by files or generated data are read-only on the wvlet engine"
           )
 
-  private def batchesOf(table: TableSource): Seq[Batch] = table.scan(ScanSpec()).toSeq
+  /**
+    * The rows of a table, held in memory. Those read from files count in `memory`, while an
+    * in-memory table shares its own
+    */
+  private def batchesOf(
+      table: TableSource,
+      memory: MemoryContext = MemoryContext.current
+  ): Seq[Batch] =
+    val batches = table.scan(ScanSpec())
+    table match
+      case _: MemTable =>
+        batches.toSeq
+      case _ =>
+        held(batches, memory)
+
+  private def held(
+      batches: IterableOnce[Batch],
+      memory: MemoryContext = MemoryContext.current
+  ): Seq[Batch] =
+    val dictionaries = MemoryContext.Dictionaries()
+    batches
+      .iterator
+      .map { b =>
+        // Gathered, as the writer does with the rows that a filter kept
+        b.compact()
+        memory.reserve(MemoryContext.estimatedBytes(b) + dictionaries.bytesOfNew(b))
+        b
+      }
+      .toSeq
+
+  /**
+    * Runs the part of a write that holds rows of the table, which count against the memory limit of
+    * a query, with the queries that it runs meanwhile. It starts after the query of the write,
+    * whose own context has returned its memory by then. What it held is added to `resources`
+    */
+  private def counted[A](write: => A, resources: Option[QueryResources] = None): A =
+    val memory = engine.newQueryMemory().forWrite
+    try
+      MemoryContext.withCurrent(memory)(write)
+    catch
+      case e: OutOfMemoryError =>
+        throw MemoryContext.outOfHeap(memory, e)
+    finally
+      resources.foreach(memory.addTo)
+      memory.close()
+
+  /**
+    * What `change` makes of the rows of a file, which count until the write ends unless it is None
+    */
+  private def rewritten[A](part: WarehousePart)(
+      change: IndexedSeq[ZSet.Row] => Option[A]
+  ): Option[A] =
+    val memory = MemoryContext.current.child()
+    val result = change(ZSet.rowsOf(batchesOf(part, memory)).toIndexedSeq)
+    if result.isEmpty then
+      memory.release()
+    result
 
   // The batches a writer takes: without `string_write_bytes`, string columns held as bytes build
   // their Strings first, so the writer encodes the Strings as before
@@ -2338,19 +2420,23 @@ class TableWriter private (
 
   end upsert
 
-  // NOT NULL and unique (primary key) constraints of a table made by `create table`
   private def checkConstraints(
       name: String,
       schema: Schema,
-      batches: Seq[Batch],
-      notNullOf: Seq[Batch]
-  ): Unit = checkConstraints(name, schema, batches, notNullOf, specOf(name))
+      written: Seq[Batch],
+      kept: Seq[TableSource] = Nil
+  ): Unit = checkConstraints(name, schema, written, kept, specOf(name))
 
+  /**
+    * Checks the NOT NULL and unique (primary key) constraints of a table made by `create table` for
+    * the rows of `written`, beside those that stay in `kept`. The kept rows were checked when they
+    * were written, so only their keys are read, a batch at a time, for the keys of the written ones
+    */
   private def checkConstraints(
       name: String,
       schema: Schema,
-      batches: Seq[Batch],
-      notNullOf: Seq[Batch],
+      written: Seq[Batch],
+      kept: Seq[TableSource],
       declared: Option[TableSpec]
   ): Unit = declared
     .filter(_.columns.size == schema.size)
@@ -2360,7 +2446,7 @@ class TableWriter private (
         .zipWithIndex
         .filter(_._1.notNull)
         .foreach { (c, i) =>
-          if notNullOf.exists(b => Iterator.range(0, b.size).exists(b.column(i).isNull)) then
+          if written.exists(b => Iterator.range(0, b.size).exists(b.column(i).isNull)) then
             throw StatusCode
               .INVALID_ARGUMENT
               .newException(
@@ -2370,27 +2456,49 @@ class TableWriter private (
       spec
         .uniqueKeys
         .foreach { key =>
-          val idx  = key.map(k => indexOfColumn(schema.names, k))
+          val idx  = key.map(indexOfColumn(schema.names, _))
           val seen = mutable.HashSet.empty[Seq[Any]]
-          batches.foreach { b =>
-            var r = 0
-            while r < b.size do
-              val k = idx.map(i => Doubles.boxedKey(b.column(i).get(r)))
-              // NULLs never collide in a unique constraint
-              if !k.contains(null) && !seen.add(k) then
-                throw StatusCode
-                  .INVALID_ARGUMENT
-                  .newException(
-                    s"Duplicate value (${k.mkString(
-                        ", "
-                      )}) in ${name} violates its unique constraint on (${key.mkString(", ")})"
-                  )
-              r += 1
+          keysOf(written, idx).foreach { k =>
+            if !seen.add(k) then
+              throw duplicateKey(name, key, k)
           }
+          if seen.nonEmpty && kept.nonEmpty then
+            val spec = ScanSpec(
+              columns = Some(idx.map(schema(_).name)),
+              filter = idx
+                .indices
+                .flatMap { i =>
+                  val f = schema(idx(i))
+                  ScanFilters.valuesFilter(f.name, f.ptype, seen.iterator.map(_(i)).toSeq)
+                }
+                .reduceOption(_ && _)
+            )
+            kept.foreach { t =>
+              // To the end of the scan, which closes its files there
+              keysOf(t.scan(spec), idx.indices)
+                .filter(seen.contains)
+                .reduceOption((first, _) => first)
+                .foreach(k => throw duplicateKey(name, key, k))
+            }
         }
     }
 
   end checkConstraints
+
+  // The keys of the rows, in the columns `key`. NULLs never collide in a unique constraint
+  private def keysOf(batches: IterableOnce[Batch], key: Seq[Int]): Iterator[Seq[Any]] = batches
+    .iterator
+    .flatMap(b => Iterator.range(0, b.size).map(r => key.map(i => b.column(i).get(r))))
+    .filterNot(_.contains(null))
+    .map(comparable)
+
+  private def duplicateKey(name: String, key: Seq[String], value: Seq[Any]): Exception = StatusCode
+    .INVALID_ARGUMENT
+    .newException(
+      s"Duplicate value (${value.mkString(
+          ", "
+        )}) in ${name} violates its unique constraint on (${key.mkString(", ")})"
+    )
 
   private def toBatch(schema: Schema, rows: IndexedSeq[Array[Any]]): Batch =
     val cols =

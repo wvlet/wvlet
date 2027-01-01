@@ -726,7 +726,7 @@ class WvletEngine(
         .queryProgressMonitor
         .engineProgressMillis
         .foreach(ms => token.progress = QueryProgress(ctx.queryProgressMonitor, ms))
-      val memory = newQueryMemory()
+      val memory = MemoryContext.current.queryOfWrite.getOrElse(newQueryMemory())
       try
         try
           MemoryContext.withCurrent(memory) {
