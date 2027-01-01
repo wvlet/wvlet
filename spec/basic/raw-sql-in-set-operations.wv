@@ -1,0 +1,11 @@
+-- The limit of raw SQL in a set operation applies to the raw SQL alone
+from [[1], [2], [3]] as a(x)
+concat { from sql"select 9 as x union all select 8 order by x limit 1" }
+order by x
+test _.rows should be [[1], [2], [3], [8]]
+;
+
+from [[1], [2], [3]] as a(x)
+except { from sql"select 1 as x union all select 2" }
+test _.rows should be [[3]]
+;

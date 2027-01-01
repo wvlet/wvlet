@@ -871,7 +871,12 @@ object SqlGenerator:
   @scala.annotation.tailrec
   private def exposed(x: Relation): Option[Relation] =
     x match
-      case _: SetOperation | _: WithQuery | _: Sort | _: Limit | _: Offset | _: PartitioningHint =>
+      case _: SetOperation | _: WithQuery | _: Sort | _: Limit | _: Offset | _: PartitioningHint |
+          _: RawSQL =>
+        // Raw SQL may end in any of these clauses
+        Some(x)
+      case s: Sample if s.size.isInstanceOf[SamplingSize.Rows] =>
+        // Trino has it as an ORDER BY with a LIMIT
         Some(x)
       case _: BracedRelation | _: AliasedRelation =>
         None
@@ -2173,7 +2178,14 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case s: SetOperation =>
         def setOperand(x: Relation, needsParens: Boolean): Doc =
           // Only the rule below puts an operand in parentheses, not the context of the operation
-          val d     = query(x, SQLBlock())(using InStatement)
+          val d        = query(x, SQLBlock())(using InStatement)
+          val isRaw    = x.isInstanceOf[RawSQL]
+          val inParens =
+            if isRaw then
+              // It may end in a comment, which would take a parenthesis on its line
+              indentedParen(d)
+            else
+              paren(d)
           val casts = SqlGenerator.textCasts(dbType, s, x)
           if casts.nonEmpty then
             // Trino doesn't cast set operation branches to a common text type as DuckDB does
@@ -2196,16 +2208,16 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                 wl(expr(c), "as", expr(out))
               }
             group(
-              wl("select", cl(items), "from", paren(d), "as", text("t") + paren(cl(cols.map(expr))))
+              wl("select", cl(items), "from", inParens, "as", text("t") + paren(cl(cols.map(expr))))
             )
           else if !needsParens then
             d
-          else if dbType == DBType.Hive || SqlGenerator.startsWithCTE(x) then
+          else if dbType == DBType.Hive || SqlGenerator.startsWithCTE(x) || isRaw then
             // Before Hive 4.0, an operand of a set operation can't be in parentheses (HIVE-27649),
-            // and Trino's can't be a WITH query
-            group(wl("select", "*", "from", paren(d), "as", "t"))
+            // and Trino's can't be a WITH query, which raw SQL may be
+            group(wl("select", "*", "from", inParens, "as", "t"))
           else
-            paren(d)
+            inParens
           end if
         end setOperand
         val rels: List[Doc] =

@@ -1,6 +1,7 @@
 package wvlet.lang.compiler.codegen
 
 import wvlet.uni.test.UniTest
+import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
@@ -11,8 +12,8 @@ import wvlet.lang.compiler.WorkEnv
   */
 class RawSqlRelationTest extends UniTest:
 
-  private def generateSQL(wv: String): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv(".")))
+  private def generateSQL(wv: String, dbType: DBType = DBType.DuckDB): String =
+    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
     val unit     = CompilationUnit.fromWvletString(wv)
     val result   = compiler.compileSingleUnit(unit)
     GenSQL.generateSQL(unit)(using result.context)
@@ -38,6 +39,23 @@ class RawSqlRelationTest extends UniTest:
     left shouldNotContain "from select"
     val unaliased = generateSQL("""from [[1]] as t(x) cross join sql"select 1 as y" select t.x""")
     unaliased shouldContain "cross join (\n"
+  }
+
+  private def flat(sql: String): String = sql.replaceAll("\\s+", " ")
+
+  test("should put raw SQL in parentheses as an input of a set operation") {
+    for t <- List(DBType.DuckDB, DBType.Trino, DBType.Hive) do
+      flat(generateSQL("""from a concat { from sql"select * from b limit 5" }""", t)) shouldContain
+        "union all select * from ( select * from b limit 5 ) as t"
+      flat(generateSQL("""from sql"select * from b limit 5" concat { from a }""", t)) shouldContain
+        "select * from ( select * from b limit 5 ) as t union all"
+    // The parenthesis isn't part of the comment
+    generateSQL("""from a except { from sql"select 1 as x -- one" }""") shouldContain "-- one\n"
+  }
+
+  test("should put rows that Trino samples in parentheses as an input of a set operation") {
+    flat(generateSQL("from a concat { from b sample 5 }", DBType.Trino)) shouldContain
+      "union all (select * from b order by random() limit 5)"
   }
 
 end RawSqlRelationTest
