@@ -375,6 +375,8 @@ rename table users to customers
 rename schema staging to archive
 ```
 
+These are statements of their own, so they can't be inside of the `{ }` of a model, a subquery, or a flow.
+
 On the Wvlet engine, `rename schema` works only in an [L-Store](../engines/wvlet-engine-lstore.md) database. DuckDB doesn't support it.
 
 ## Schemas

@@ -1014,3 +1014,96 @@ from t select sum(a) over (partition by order by b) as s
    |
  1 | from t select sum(a) over (partition by order by b) as s
    |                                         ^^^^^ in 'select'
+
+=== no comma between pivot keys
+from sales pivot on country product
+=>
+[SYNTAX_ERROR] Expected ',' before 'product'
+  --> query.wv:1:29
+   |
+ 1 | from sales pivot on country product
+   |                             ^^^^^^^
+   = hint: add a comma between two keys, or '|' before a query fragment
+
+=== case without a branch
+from t select case a else 1 as b
+=>
+[SYNTAX_ERROR] Expected 'when' after 'a', but found 'else'
+  --> query.wv:1:22
+   |
+ 1 | from t select case a else 1 as b
+   |                      ^^^^ in 'select'
+
+=== nulls without first or last
+from t order by a nulls
+=>
+[SYNTAX_ERROR] Expected 'first' or 'last' after 'nulls', but the query ends here
+  --> query.wv:1:24
+   |
+ 1 | from t order by a nulls
+   |                        ^ in 'order by'
+
+=== two equal signs
+from t where a = = b
+=>
+[SYNTAX_ERROR] '= =' is not an operator
+  --> query.wv:1:16
+   |
+ 1 | from t where a = = b
+   |                ^
+   = hint: write '='
+
+=== slice of an array
+from t select xs[1:2] as y
+=>
+[SYNTAX_ERROR] Expected the name of a type, but found '2'
+  --> query.wv:1:20
+   |
+ 1 | from t select xs[1:2] as y
+   |                    ^
+   = hint: call a function for a part of an array: list_slice(xs, 1, 2) instead of xs[1:2]
+
+=== no comma between contexts
+def f(x: int) in duckdb trino: int = x
+=>
+[SYNTAX_ERROR] Expected ',' before 'trino'
+  --> query.wv:1:25
+   |
+ 1 | def f(x: int) in duckdb trino: int = x
+   |                         ^^^^^
+
+=== statement inside of a model
+model m = {
+  from t
+  rename table a to b
+}
+=>
+[SYNTAX_ERROR] 'rename table' is a statement, and can't be inside of a query, a model, or a stage
+  --> query.wv:3:3
+   |
+ 3 |   rename table a to b
+   |   ^^^^^^
+   = hint: write it after the query
+
+=== save with a block inside of a model
+model m = {
+  from t
+  save to a { from b }
+}
+=>
+[SYNTAX_ERROR] 'save ... { }' is a statement, and can't be inside of a query, a model, or a stage
+  --> query.wv:3:3
+   |
+ 3 |   save to a { from b }
+   |   ^^^^
+   = hint: write 'save to <table>' without { } to write the rows of the query before it
+
+=== second name of a column
+from t select a = b as c
+=>
+[SYNTAX_ERROR] The column already has the name a
+  --> query.wv:1:21
+   |
+ 1 | from t select a = b as c
+   |                     ^^
+   = hint: write (a = b) as c to name a comparison

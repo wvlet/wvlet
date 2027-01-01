@@ -19,7 +19,7 @@ class StatementAfterQueryTest extends UniTest:
   test("keep each statement that follows a query") {
     statementsOf("from t\nrename table a to b\nsave to c { from y }") shouldBe
       List("Query", "AlterTable", "SaveTo")
-    statementsOf("from t\nsave to c { from y\nrename table a to b }") shouldBe
+    statementsOf("from t\nsave to c { from y }\nrename table a to b") shouldBe
       List("Query", "SaveTo", "AlterTable")
     // Without a block, save to writes the rows of the query
     statementsOf("from t\nrename table a to b\nsave to c") shouldBe List("SaveTo", "AlterTable")
