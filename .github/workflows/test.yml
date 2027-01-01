@@ -98,6 +98,7 @@ jobs:
               - '.github/workflows/test.yml'
               - 'highlightjs-wvlet/**'
               - 'prismjs-wvlet/**'
+              - 'vscode-wvlet/syntaxes/wvlet.tmLanguage.json'
               # Its keywords are compared with those of the highlighters
               - 'wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/WvletToken.scala'
   code_format:
