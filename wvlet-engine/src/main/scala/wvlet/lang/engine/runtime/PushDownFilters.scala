@@ -727,7 +727,7 @@ object PushDownFilters extends Pass:
       c.cond.expr match
         case o: OrExpr if isDeterministic(o) =>
           val refs     = c.cond.refs
-          val branches = FactorOr.disjuncts(o).map(conjuncts(_).map(e => e -> BExpr(e).refs))
+          val branches = Selection.disjuncts(o).map(conjuncts(_).map(e => e -> BExpr(e).refs))
           inputIds
             .filter(ids => !refs.subsetOf(ids) && refs.exists(ids.contains))
             .foreach { ids =>

@@ -14,7 +14,6 @@
 package wvlet.lang.engine.exec
 
 import wvlet.lang.engine.expr.*
-import wvlet.lang.engine.plan.ScanFilters
 import wvlet.lang.engine.plan.VExprs
 import wvlet.lang.engine.vector.*
 
@@ -236,7 +235,7 @@ private[engine] object RangeJoinIndex:
       cond: VExpr,
       leftWidth: Int,
       computed: Boolean = false
-  ): Seq[RangeBound] = chosen(ScanFilters.conjuncts(cond), leftWidth, computed).map(_._2)
+  ): Seq[RangeBound] = chosen(Selection.conjuncts(cond), leftWidth, computed).map(_._2)
 
   /**
     * The conjuncts whose bounds an index over them uses ([[boundsOf]]); with a bound that can

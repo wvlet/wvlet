@@ -21,6 +21,7 @@ import wvlet.lang.engine.exec.Aggregates
 import wvlet.lang.engine.expr.Compare
 import wvlet.lang.engine.expr.CmpOp
 import wvlet.lang.engine.expr.ColRef
+import wvlet.lang.engine.expr.Selection
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.runtime.BExpr
 import wvlet.lang.engine.runtime.ColumnId
@@ -229,7 +230,7 @@ private[engine] object FuseAggregates extends LogSupport:
     p match
       case RuntimePlan.Filter(child, cond, _) =>
         val (b, cs) = peel(child)
-        (b, cs ++ ScanFilters.conjuncts(cond.expr))
+        (b, cs ++ Selection.conjuncts(cond.expr))
       case other =>
         (other, Nil)
 

@@ -426,7 +426,8 @@ object ScanFilters:
       case _: OrExpr if refs(cond).size > 1 =>
         // Per branch, its single-position conjuncts by position
         val byPos = branches(cond).map { b =>
-          conjuncts(b)
+          Selection
+            .conjuncts(b)
             .flatMap { c =>
               refs(c).toList match
                 case List(i) =>
@@ -456,14 +457,6 @@ object ScanFilters:
         Some(c.ptype)
       case _ =>
         None
-
-  /** The top-level conjuncts of `cond` */
-  def conjuncts(cond: VExpr): List[VExpr] =
-    cond match
-      case AndExpr(a, b) =>
-        conjuncts(a) ++ conjuncts(b)
-      case other =>
-        List(other)
 
   /**
     * A filter implied by `column` holding one of `values` (of type `t`, non-null): their [min, max]

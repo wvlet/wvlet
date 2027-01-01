@@ -60,20 +60,24 @@ object Selection:
     */
   case class DictLeaf(expr: PerDictEntry, cost: Int) extends Node
 
+  /** The parts of the top-level ANDs of `cond`, in order, those of a `between` too */
+  def conjuncts(cond: VExpr): List[VExpr] =
+    cond match
+      case AndExpr(l, r) =>
+        conjuncts(l) ++ conjuncts(r)
+      case other =>
+        List(other)
+
+  /** The parts of the top-level ORs of `cond`, in order */
+  def disjuncts(cond: VExpr): List[VExpr] =
+    cond match
+      case OrExpr(l, r) =>
+        disjuncts(l) ++ disjuncts(r)
+      case other =>
+        List(other)
+
   /** The condition as nested ANDs and ORs over leaves, the parts reordered when `reorder` */
   def compile(cond: VExpr, reorder: Boolean, dictionaryPositions: Boolean = false): Node =
-    def conjuncts(e: VExpr): List[VExpr] =
-      e match
-        case AndExpr(l, r) =>
-          conjuncts(l) ++ conjuncts(r)
-        case other =>
-          List(other)
-    def disjuncts(e: VExpr): List[VExpr] =
-      e match
-        case OrExpr(l, r) =>
-          disjuncts(l) ++ disjuncts(r)
-        case other =>
-          List(other)
     def build(e: VExpr): Node =
       e match
         case _: AndExpr =>

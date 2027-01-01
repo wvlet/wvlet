@@ -87,13 +87,6 @@ object FactorOr extends Rule:
     else
       Some(BExpr(and(conds.zip(factored).flatMap((c, fc) => fc.getOrElse(List(c))))))
 
-  private[runtime] def disjuncts(e: VExpr): List[VExpr] =
-    e match
-      case OrExpr(l, r) =>
-        disjuncts(l) ++ disjuncts(r)
-      case other =>
-        List(other)
-
   private def and(es: List[VExpr]): VExpr = es.reduce((a, b) => AndExpr(a, b))
 
   /**
@@ -134,11 +127,12 @@ object FactorOr extends Rule:
   private def factor(e: VExpr): Option[List[VExpr]] =
     e match
       case o: OrExpr =>
-        takeOut(disjuncts(o).map(conjuncts))(ValueId.key, Selection.isSafe).map { (taken, rest) =>
-          if rest.exists(_.isEmpty) then
-            taken
-          else
-            taken :+ rest.map(and).reduce((a, b) => OrExpr(a, b))
+        takeOut(Selection.disjuncts(o).map(conjuncts))(ValueId.key, Selection.isSafe).map {
+          (taken, rest) =>
+            if rest.exists(_.isEmpty) then
+              taken
+            else
+              taken :+ rest.map(and).reduce((a, b) => OrExpr(a, b))
         }
       case _ =>
         None
