@@ -811,9 +811,13 @@ object ScalarFunctions:
     import ArgCount.*
 
     // ---- strings ----
-    reg("length", "char_length", "character_length", "len")(exactly(1)) { args =>
+    reg("length", "char_length", "character_length")(exactly(1)) { args =>
       args.head.ptype match
-        case PType.AnyT | _: PType.ListT | _: PType.StructT | _: PType.MapT =>
+        case t @ (_: PType.StructT | _: PType.MapT) =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"length takes a string or a list, not a value of type ${t.name}")
+        case PType.AnyT | _: PType.ListT =>
           fn("length", args, PType.Int64) { a =>
             a(0) match
               case s: Seq[?] =>
@@ -1035,10 +1039,18 @@ object ScalarFunctions:
                 null
             case s: Seq[?] =>
               s.exists(x => x != null && ValueOps.compare(x, a(1)) == 0)
-            case _ if a(1) == null =>
-              null
-            case other =>
-              ValueOps.toStr(other).contains(ValueOps.toStr(a(1)))
+            // The key of a map, as map_contains
+            case m: Map[?, ?] if !args.head.ptype.isInstanceOf[PType.StructT] =>
+              if a(1) != null then
+                CollectionArguments.entry(m.asInstanceOf[Map[Any, Any]], a(1)).isDefined
+              else if m.isEmpty then
+                false
+              else
+                null
+            case _ =>
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException("contains takes a list, a map, or a string")
         }
       else
         fn("contains", args.map(str), PType.Bool)(a =>
@@ -1850,7 +1862,7 @@ object ScalarFunctions:
           case m: Map[?, ?] =>
             m.size.toLong
           case s: String =>
-            s.length.toLong
+            s.codePointCount(0, s.length).toLong
           case other =>
             throw StatusCode.INVALID_ARGUMENT.newException(s"Not a list: ${other}")
       }
@@ -1867,7 +1879,15 @@ object ScalarFunctions:
           throw StatusCode
             .INVALID_ARGUMENT
             .newException(s"${name} takes a list or a map, not a value of type ${t.name}")
-    reg("len", "list_length")(exactly(1))(length)
+    reg("len", "list_length")(exactly(1)) { args =>
+      args.head.ptype match
+        case t @ (_: PType.StructT | _: PType.MapT) =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"len takes a string or a list, not a value of type ${t.name}")
+        case _ =>
+          length(args)
+    }
     reg("cardinality")(exactly(1))(listLength("cardinality"))
     reg("array_length")(exactly(1, 2)) { args =>
       if args.size == 1 then
@@ -1911,17 +1931,9 @@ object ScalarFunctions:
       fn("list_extract", Seq(args(0), toLong(args(1))), element) { a =>
         a(0) match
           case s: Seq[?] =>
-            val i = a(1).asInstanceOf[Long].toInt
-            if i >= 1 && i <= s.size then
-              s(i - 1)
-            else
-              null
+            CollectionArguments.at(s, a(1).asInstanceOf[Long])
           case s: String =>
-            val i = a(1).asInstanceOf[Long].toInt
-            if i >= 1 && i <= s.length then
-              s.substring(i - 1, i)
-            else
-              ""
+            CollectionArguments.charAt(s, a(1).asInstanceOf[Long])
           case _ =>
             null
       }
@@ -2033,7 +2045,8 @@ object ScalarFunctions:
     }
     reg("map_contains", "map_contains_key")(exactly(2)) { args =>
       // As list_contains: a NULL key is NULL, except in an empty map
-      nullSafeFn("map_contains", args, PType.Bool) { a =>
+      val (map, key) = CollectionArguments.mapKey(args(0), args(1))
+      nullSafeFn("map_contains", Seq(map, key), PType.Bool) { a =>
         if a(0) == null then
           null
         else
@@ -2044,7 +2057,7 @@ object ScalarFunctions:
             else
               null
           else
-            m.contains(a(1))
+            CollectionArguments.entry(m, a(1)).isDefined
       }
     }
     reg("map_extract_value", "element_at")(exactly(2)) { args =>
@@ -2056,16 +2069,13 @@ object ScalarFunctions:
             e
           case _ =>
             PType.AnyT
-      fn("map_extract_value", args, t) { a =>
+      val (map, key) = CollectionArguments.mapKey(args(0), args(1))
+      fn("map_extract_value", Seq(map, key), t) { a =>
         a(0) match
           case m: Map[?, ?] =>
-            m.asInstanceOf[Map[Any, Any]].getOrElse(a(1), null)
+            CollectionArguments.entry(m.asInstanceOf[Map[Any, Any]], a(1)).orNull
           case s: Seq[?] =>
-            val i = ValueOps.toLong(a(1)).toInt
-            if i >= 1 && i <= s.size then
-              s(i - 1)
-            else
-              null
+            CollectionArguments.at(s, ValueOps.toLong(a(1)))
           case _ =>
             null
       }

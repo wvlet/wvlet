@@ -3,6 +3,9 @@ package wvlet.lang.compiler.codegen
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.parser.WvletParser
 import wvlet.lang.compiler.transform.RewriteExpr
+import wvlet.lang.compiler.Compiler
+import wvlet.lang.compiler.CompilerOptions
+import wvlet.lang.compiler.WorkEnv
 import wvlet.uni.test.UniTest
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.api.StatusCode
@@ -1163,6 +1166,21 @@ class WvletGeneratorTest extends UniTest:
       val sql = s"(${first}) ${op} select * from t"
       fromSql(sql) shouldContain "from { with t as"
     fromSql(s"${query} union all select * from t") shouldNotContain "from { with"
+  }
+
+  test("should keep the body of a def apart from the operators around its call") {
+    def printed(call: String): String =
+      val unit = CompilationUnit.fromWvletString(s"""def f(x: int): boolean = x = 1 or x = 2
+           |def g(x: int): int = x + 1
+           |from [[1, 3]] as t(a, c)
+           |where ${call}""".stripMargin)
+      Compiler(CompilerOptions(workEnv = WorkEnv("."))).compileSingleUnit(unit)
+      WvletGenerator().print(unit.resolvedPlan)
+    printed("f(a) and c = 3") shouldContain "where (a = 1 or a = 2) and c = 3"
+    printed("not f(a)") shouldContain "where not (a = 1 or a = 2)"
+    printed("f(a) is null") shouldContain "where (a = 1 or a = 2) is null"
+    printed("g(a) * 2 > c") shouldContain "where (a + 1) * 2 > c"
+    printed("c * g(a) > 2") shouldContain "where c * (a + 1) > 2"
   }
 
 end WvletGeneratorTest

@@ -1770,8 +1770,21 @@ class WvletGenerator(
       // The escape character would go on with the next operator
       case l: LikeExpression if l.escape.isDefined =>
         paren(expr(l))
+      // The inlined body of a def
+      case t: TypedExpression if SqlPrecedence.of(t) < SqlPrecedence.Atom =>
+        paren(expr(t))
       case _ =>
         expr(e)
+
+  /**
+    * An operand of `and`, `or`, or `not`. A rewrite puts an `or` below an `and` without parentheses
+    */
+  private def condition(e: Expression, precedence: Int)(using sc: SyntaxContext): Doc =
+    e match
+      case c: LogicalConditionalExpression if SqlPrecedence.of(c) < precedence =>
+        paren(expr(c))
+      case _ =>
+        operand(e)
 
   /** An item of `in (...)`, which takes no condition */
   private def listItem(e: Expression)(using sc: SyntaxContext): Doc =
@@ -2317,10 +2330,14 @@ class WvletGenerator(
             case _: NotRLike =>
               text("not") + ws + text("regexp_matches") + paren(cl(expr(r.left), expr(r.right)))
         case c: LogicalConditionalExpression =>
-          operand(c.left) + wsOrNL + text(c.operatorName) + ws + operand(c.right)
-        case ArithmeticBinaryExpr(BinaryExprType.DivideInt, l, r, _)
+          val p = SqlPrecedence.of(c)
+          condition(c.left, p) + wsOrNL + text(c.operatorName) + ws + condition(c.right, p)
+        case ArithmeticBinaryExpr(BinaryExprType.DivideInt | BinaryExprType.DivideWhole, l, r, _)
             if WvletGenerator.isInteger(l) && WvletGenerator.isInteger(r) =>
           receiver(l) + text(".div") + paren(expr(r))
+        case a @ ArithmeticBinaryExpr(BinaryExprType.DivideWhole, _, _, _) =>
+          val (l, r) = a.wholeOperands
+          sqlTemplate("(", hole(l), " // ", hole(r), ")")
         case ArithmeticBinaryExpr(BinaryExprType.DivideInt, l, r, _) =>
           sqlTemplate("(", hole(l), " // ", hole(r), ")")
         case a @ ArithmeticBinaryExpr(_, l, r, _)
@@ -2337,7 +2354,15 @@ class WvletGenerator(
           // Trino drops the fraction if both are integers, and the / of Wvlet doesn't
           sqlTemplate("(", hole(l), " / ", hole(r), ")")
         case b: BinaryExpression =>
-          wl(operand(b.left), b.operatorName, operand(b.right))
+          val right =
+            if SqlPrecedence.of(b) == SqlPrecedence.Comparison &&
+              b.right.isInstanceOf[ConditionalExpression]
+            then
+              // Wvlet reads `a = b in (1)` from left to right, and SQL as `a = (b in (1))`
+              paren(expr(b.right))
+            else
+              operand(b.right)
+          wl(operand(b.left), b.operatorName, right)
         case s: StringPart =>
           text(s.stringValue)
         case i: IntervalLiteral =>
@@ -2468,7 +2493,7 @@ class WvletGenerator(
         case n @ Not(_: Not, _) =>
           wl("not", paren(expr(n.child)))
         case n: Not =>
-          wl("not", operand(n.child))
+          wl("not", condition(n.child, SqlPrecedence.Not))
         case l: ListExpr =>
           cl(l.exprs.map(x => expr(x)))
         case d @ DotRef(qual: Expression, name: NameExpr, _, _) =>
@@ -2631,7 +2656,16 @@ class WvletGenerator(
           text("this")
         case e: Extract =>
           // Convert EXTRACT(field FROM expr) to expr.extract(field)
-          receiver(e.expr) + text(".extract") + paren(text(s"'${e.interval.toString.toLowerCase}'"))
+          // The names that extract of the standard library takes for every engine
+          val field =
+            e.interval match
+              case IntervalField.DayOfWeek =>
+                "isodow"
+              case IntervalField.DayOfYear =>
+                "doy"
+              case f =>
+                f.name
+          receiver(e.expr) + text(".extract") + paren(text(s"'${field}'"))
         case r: Rollup =>
           // Print as a function-style grouping key; SQL generators emit it back as ROLLUP(...)
           text("rollup") + paren(cl(r.groupingKeys.map(x => expr(x))))
@@ -2954,7 +2988,7 @@ object WvletGenerator:
   /** Whether `e` is a `+` with a text, which adds numbers in SQL and joins texts in Wvlet */
   private[compiler] def isTextAddition(e: ArithmeticBinaryExpr): Boolean =
     e.exprType == BinaryExprType.Add &&
-      (e.left.dataType == DataType.StringType || e.right.dataType == DataType.StringType)
+      (e.left.dataType.isText || e.right.dataType.isText)
 
   /**
     * Whether `e` is an integer in Wvlet too, where `/` keeps the fraction. The type of other

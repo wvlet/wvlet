@@ -169,6 +169,11 @@ class DataTypeParserTest extends UniTest:
       DataType.VarcharType(Some(DataType.TypeVariable(Name.typeName("x"))))
   }
 
+  test("parse char and char(1)") {
+    parse("char") shouldBe DataType.CharType(None)
+    parse("char(1)") shouldBe DataType.CharType(Some(IntConstant(1)))
+  }
+
   test("parse varchar(1)") {
     parse("varchar(1)") shouldBe DataType.VarcharType(Some(IntConstant(1)))
   }

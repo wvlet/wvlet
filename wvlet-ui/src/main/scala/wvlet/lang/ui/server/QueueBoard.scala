@@ -233,7 +233,8 @@ object QueueBoard:
           "this server"
         else
           t
-      )
+      ),
+    q.pool.map(p => s"flow stages on ${p}")
   ).flatten.mkString(" · ")
 
   /** The settings typed into the limits form, as text */

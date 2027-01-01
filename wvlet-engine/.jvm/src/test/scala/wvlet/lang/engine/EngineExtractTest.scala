@@ -54,6 +54,19 @@ class EngineExtractTest extends UniTest:
       (field, x, e) shouldBe (field, x, d)
   }
 
+  test("should start the week at 0 for Sunday with dow, and at 1 for Monday by Trino's name") {
+    val week = "(select date '2024-03-10' + i::int as d from range(7) t(i))"
+    for
+      (field, name) <- Seq("dow" -> "dow", "isodow" -> "isodow", "day_of_week" -> "isodow")
+      x             <- Seq("d", "cast(d as timestamp)")
+    do
+      val (d, e) = results(
+        s"select extract(${field} from ${x}) as x from ${week} order by d",
+        s"select extract(${name} from ${x}) as x from ${week} order by d"
+      )
+      (field, x, e) shouldBe (field, x, d)
+  }
+
   test("should name a field that isn't supported") {
     val q = s"select extract(timezone_hour from cast(d as timestamp)) as x from ${dates}"
     results(q, q)._2 shouldContain "Unsupported extract field"

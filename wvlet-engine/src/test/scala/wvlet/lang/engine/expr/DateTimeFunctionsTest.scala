@@ -49,8 +49,7 @@ class DateTimeFunctionsTest extends UniTest:
     DateTimeFunctions.strptime("2024-02-05 extra", "%Y-%m-%d") shouldBe None
     DateTimeFunctions.strptime("2024-02-30", "%Y-%m-%d") shouldBe None
     DateTimeFunctions.strptime("2024 000", "%Y %j") shouldBe None
-    DateTimeFunctions.strptime("10:00:00. 5", "%H:%M:%S.%f") shouldBe
-      Some(ts("1900-01-01 10:00:00.5"))
+    DateTimeFunctions.strptime("10:00:00. 5", "%H:%M:%S.%f") shouldBe None
     DateTimeFunctions.strptime("2024-02-05 +09:00", "%Y-%m-%d %z") shouldBe
       Some(ts("2024-02-04 15:00:00"))
   }

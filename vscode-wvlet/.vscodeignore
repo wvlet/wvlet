@@ -16,7 +16,5 @@ lib/
 scalajs/
 scripts/
 
-test.wv
-test-syntax.wv
 BUILD.md
 DEVELOPMENT.md

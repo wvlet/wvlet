@@ -500,6 +500,9 @@ private class PlanShape:
       case FunctionApply(DotRef(e, name, _, _), List(arg), None, None, None, _)
           if name.leafName == "div" && arg.isPlainArg =>
         write(ArithmeticBinaryExpr(BinaryExprType.DivideInt, e, arg.value, NoSpan), out)
+      case a: ArithmeticBinaryExpr if a.exprType == BinaryExprType.DivideWhole =>
+        // Flow has one division of integers. The printer refuses DIV of fractions
+        write(a.copy(exprType = BinaryExprType.DivideInt), out)
       case GenericLiteral(DataType.DurationType, s, _) =>
         out ++= interval(s.unquotedValue)
       case MapEntry(k: DoubleQuotedIdentifier, v, _) =>

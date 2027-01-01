@@ -483,6 +483,9 @@ private[native] object WvcArrow:
             (length * 8L).toCSize
           )
         DoubleVec(values, nulls)
+      case _ if length == 0 =>
+        // Its buffers may be NULL
+        StrVec.ofBytes(Array.empty[Byte], new Array[Int](1), nulls, 0)
       case _ =>
         val large                   = format == "U"
         def offsetAt(i: Long): Long =

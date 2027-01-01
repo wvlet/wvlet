@@ -85,6 +85,19 @@ object SqlGenerator:
   )
 
   /**
+    * Whether a cast to the plain name of `t` keeps every value: the name of a decimal, timestamp,
+    * or list says too little
+    */
+  private def isNamedExactly(t: DataType): Boolean =
+    t match
+      case DataType.BooleanType | DataType.StringType | DataType.JsonType | DataType.DateType =>
+        true
+      case _: DataType.NumericType | _: DataType.VarcharType =>
+        true
+      case _ =>
+        false
+
+  /**
     * Whether `s` stays a type name in SQL: words, and a nested type as SqlParser keeps it, such as
     * `row(id bigint, name varchar)`, which can't close a parenthesis it didn't open
     */
@@ -344,6 +357,9 @@ object SqlGenerator:
         sqlWindow.matches(s.stringValue)
       case _ =>
         false
+
+  /** The types whose `v[k]` takes a key. Snowflake's JSON values take an index from 0 too */
+  private val keyedTypes = Set("map", "json", "variant", "object")
 
   /** Whether `e` has window functions, not counting those of its subqueries */
   private[compiler] def hasWindow(e: Expression): Boolean =
@@ -736,6 +752,77 @@ object SqlGenerator:
     }
     shadowed.isEmpty || referencedNames(columns).forall(n => !shadowed.contains(n))
 
+  /** Whether `table` names all that `from` reads */
+  private def isOnlyTable(from: Relation, table: Expression): Boolean =
+    (from, table) match
+      case (TableNamed(name), q: NameExpr) =>
+        name.equalsIgnoreCase(q.leafName)
+      case (_: Selection | _: SetOperation | _: WithQuery, _) =>
+        false
+      case (u: UnaryRelation, _) =>
+        isOnlyTable(u.child, table)
+      case _ =>
+        false
+
+  /** The name that qualifies the columns of an input in the FROM clause */
+  private object TableNamed:
+    def unapply(r: Relation): Option[String] =
+      r match
+        case a: AliasedRelation =>
+          Some(a.alias.leafName)
+        case t: TableRef =>
+          Some(t.name.leafName)
+        case t: HasTableName =>
+          Some(t.name.name)
+        case f: FileScan =>
+          Some(f.tableName)
+        case f: FileRef =>
+          Some(FileScan.tableNameOf(f.filePath))
+        case _ =>
+          None
+
+  /**
+    * The names of the columns of `from` that `e` reads: on the left those with the name of their
+    * table, on the right the others
+    */
+  private def columnsRead(e: Expression, from: Relation): List[Either[String, String]] =
+    e match
+      case d: DotRef =>
+        d.qualifier match
+          case q: QualifiedName if hasTable(from, q.leafName) =>
+            List(Left(d.leafName))
+          case q =>
+            // A field or a method of a column
+            columnsRead(q, from)
+      case f: FunctionApply if f.base.isInstanceOf[Identifier] =>
+        operands(f).filterNot(_ eq f.base).toList.flatMap(columnsRead(_, from))
+      case _: Wildcard | _: ContextInputRef =>
+        Nil
+      case i: Identifier =>
+        List(Right(i.leafName))
+      case _ =>
+        operands(e).toList.flatMap(columnsRead(_, from))
+
+  /** Whether `name` is a key that a USING or NATURAL join in `from` merges, or may be one */
+  private def isMergedKey(from: Relation, name: String): Boolean =
+    from match
+      case j: Join =>
+        val isKey =
+          j.cond match
+            case u: JoinOnTheSameColumns =>
+              u.columns.exists(_.leafName.equalsIgnoreCase(name))
+            case _: NaturalJoin =>
+              j.naturalKeys.forall(_.exists(_.equalsIgnoreCase(name)))
+            case _ =>
+              false
+        isKey || isMergedKey(j.left, name) || isMergedKey(j.right, name)
+      case _: AliasedRelation | _: Selection | _: SetOperation | _: WithQuery =>
+        false
+      case u: UnaryRelation =>
+        isMergedKey(u.child, name)
+      case _ =>
+        false
+
   /**
     * The select items below `s` when its `key`, an expression of SQL's ORDER BY, reads an input
     * column that one of them redefines. Otherwise empty: the key means the same over the output
@@ -781,10 +868,8 @@ object SqlGenerator:
   /** Whether `name.x` is a column of a table in the FROM clause, and not a field of a struct */
   private def hasTable(from: Relation, name: String): Boolean =
     from match
-      case a: AliasedRelation =>
-        a.alias.leafName.equalsIgnoreCase(name)
-      case t: TableRef =>
-        t.name.leafName.equalsIgnoreCase(name)
+      case TableNamed(table) =>
+        table.equalsIgnoreCase(name)
       case _: Project | _: SetOperation | _: WithQuery =>
         false
       case r =>
@@ -866,17 +951,22 @@ object SqlGenerator:
   /**
     * The set operation, WITH, or ORDER BY / LIMIT that the text of `x` may end with or expose to a
     * set operation around it. Looks below the operators that fold into the same SELECT, or print
-    * only their input
+    * only their input. As an `input` of a set operation, `x` may also be raw SQL, which may end in
+    * any of these clauses, or a sample of rows, which Trino has as an ORDER BY with a LIMIT
     */
   @scala.annotation.tailrec
-  private def exposed(x: Relation): Option[Relation] =
+  private def exposed(x: Relation, input: Boolean = false): Option[Relation] =
     x match
+      case _: RawSQL if input =>
+        Some(x)
+      case s: Sample if input && s.size.isInstanceOf[SamplingSize.Rows] =>
+        Some(x)
       case _: SetOperation | _: WithQuery | _: Sort | _: Limit | _: Offset | _: PartitioningHint =>
         Some(x)
       case _: BracedRelation | _: AliasedRelation =>
         None
       case u: UnaryRelation =>
-        exposed(u.child)
+        exposed(u.child, input)
       case _ =>
         None
 
@@ -1070,21 +1160,14 @@ object SqlGenerator:
           .zip(own.fields)
           .zipWithIndex
           .collect {
-            case ((m, o), i) if m.dataType == DataType.StringType && !isText(o.dataType) =>
+            case ((m, o), i) if m.dataType == DataType.StringType && !o.dataType.isText =>
               i
           }
           .toSet
 
-  private def isText(t: DataType): Boolean =
-    t match
-      case DataType.StringType | _: DataType.VarcharType | _: DataType.CharType =>
-        true
-      case _ =>
-        false
-
   /** True if `x` can be the left input of `s` without parentheses */
   private def bindsFirst(x: Relation, s: SetOperation): Boolean =
-    exposed(x) match
+    exposed(x, input = true) match
       case None =>
         true
       case Some(_: Intersect) =>
@@ -1096,7 +1179,7 @@ object SqlGenerator:
 
   /** True if `x` can be the right input of `s` without parentheses */
   private def bindsAfter(x: Relation, s: SetOperation): Boolean =
-    exposed(x) match
+    exposed(x, input = true) match
       case None =>
         true
       case Some(_: Intersect) =>
@@ -1568,7 +1651,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         expectArgs(1)
         args.head match
           case s: StringLiteral =>
-            IntervalField.unapply(s.unquotedValue) match
+            IntervalField.extractField(s.unquotedValue) match
               case Some(field) =>
                 Extract(field, qual, f.span)
               case None =>
@@ -1580,6 +1663,64 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     end match
 
   end lowerOperatorMethodCall
+
+  /**
+    * EXTRACT with the field names of the target, or its function for a field that it doesn't have
+    */
+  private def extract(e: Extract)(using sc: SyntaxContext): Doc =
+    import IntervalField.*
+    val x                       = expr(e.expr)
+    def field(name: String)     = wl("extract", paren(wl(name, "from", x)))
+    def call(name: String): Doc = text(name) + paren(x)
+    // The day of the week from a function or field that starts at 1 for Sunday
+    def iso(fromSunday: Doc)  = text("(mod(") + fromSunday + text(" + 5, 7) + 1)")
+    def minusOne(d: Doc): Doc = text("(") + d + text(" - 1)")
+    def mod7(iso: Doc): Doc   = text("mod(") + iso + text(", 7)")
+    (dbType, e.interval) match
+      case (DBType.DuckDB | DBType.InMemory | DBType.PostgreSQL, f) =>
+        f match
+          case DayOfWeek =>
+            field("ISODOW")
+          case DayOfYear =>
+            field("DOY")
+          case YearOfWeek =>
+            field("ISOYEAR")
+          case _ =>
+            field(f.name.toUpperCase)
+      case (DBType.Trino, Epoch) =>
+        call("to_unixtime")
+      case (DBType.Trino, DayOfWeekFromSunday) =>
+        mod7(call("day_of_week"))
+      case (DBType.Snowflake, DayOfWeek) =>
+        call("dayofweekiso")
+      case (DBType.Snowflake, DayOfWeekFromSunday) =>
+        mod7(call("dayofweekiso"))
+      case (DBType.Snowflake, DayOfYear) =>
+        call("dayofyear")
+      case (DBType.Snowflake, YearOfWeek) =>
+        call("yearofweekiso")
+      case (DBType.Hive, DayOfWeek) =>
+        iso(call("dayofweek"))
+      case (DBType.Hive, DayOfWeekFromSunday) =>
+        minusOne(call("dayofweek"))
+      case (DBType.BigQuery, DayOfWeek) =>
+        iso(field("DAYOFWEEK"))
+      case (DBType.BigQuery, DayOfWeekFromSunday) =>
+        minusOne(field("DAYOFWEEK"))
+      case (DBType.Trino | DBType.Wvlet | DBType.Generic, f) if f != DayOfWeekFromSunday =>
+        field(f.name.toUpperCase)
+      case (_, f @ (DayOfWeek | DayOfWeekFromSunday)) =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"EXTRACT(${f.name} FROM ...) has no translation to ${dbType}",
+            ctx.sourceLocationAt(e.span)
+          )
+      case (_, f) =>
+        field(f.name.toUpperCase)
+    end match
+
+  end extract
 
   /**
     * Print a query matching with SELECT statement in SQL
@@ -2022,9 +2163,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case d: Distinct =>
         val op =
           if d.child.selectItems.exists(hasWindow) then
-            FoldOp.DistinctWindow(whereOnPartitions(block, d.child.selectItems))
+            FoldOp.DistinctWindow(whereOnPartitions(block, d.child.selectItems, d.child.child))
           else
-            FoldOp.Distinct(whereScopeSafe(block, d.child.selectItems))
+            FoldOp.Distinct(whereScopeSafe(block, d.child.selectItems, d.child.child))
         if block.accepts(op) then
           relation(d.child.child, block.copy(isDistinct = true, selectItems = d.child.selectItems))
         else
@@ -2034,7 +2175,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           val scopeSafe =
             in match
               case g: GroupBy =>
-                inputOrderScopeSafe(block, groupItems(g, block)._1)
+                inputOrderScopeSafe(block, groupItems(g, block)._1, g.child)
               case _ =>
                 true
           if block.accepts(FoldOp.Having(scopeSafe)) then
@@ -2087,9 +2228,14 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         val items = selectItemsOf(s)
         val op    =
           if items.exists(hasWindow) then
-            FoldOp.Window(whereOnPartitions(block, items), inputOrderScopeSafe(block, items))
+            FoldOp.Window(
+              whereOnPartitions(block, items, s.child),
+              inputOrderScopeSafe(block, items, s.child)
+            )
           else
-            FoldOp.Project(whereScopeSafe(block, items) && inputOrderScopeSafe(block, items))
+            FoldOp.Project(
+              whereScopeSafe(block, items, s.child) && inputOrderScopeSafe(block, items, s.child)
+            )
         if block.accepts(op) then
           s.child match
             case g @ (_: GroupBy | Filter(_: GroupBy, _, _)) =>
@@ -2173,7 +2319,15 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case s: SetOperation =>
         def setOperand(x: Relation, needsParens: Boolean): Doc =
           // Only the rule below puts an operand in parentheses, not the context of the operation
-          val d     = query(x, SQLBlock())(using InStatement)
+          val d = query(x, SQLBlock())(using InStatement)
+          // Also below a test, which prints only its input
+          val isRaw    = SqlGenerator.exposed(x, input = true).exists(_.isInstanceOf[RawSQL])
+          val inParens =
+            if isRaw then
+              // It may end in a comment, which would take a parenthesis on its line
+              indentedParen(d)
+            else
+              paren(d)
           val casts = SqlGenerator.textCasts(dbType, s, x)
           if casts.nonEmpty then
             // Trino doesn't cast set operation branches to a common text type as DuckDB does
@@ -2196,16 +2350,16 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                 wl(expr(c), "as", expr(out))
               }
             group(
-              wl("select", cl(items), "from", paren(d), "as", text("t") + paren(cl(cols.map(expr))))
+              wl("select", cl(items), "from", inParens, "as", text("t") + paren(cl(cols.map(expr))))
             )
           else if !needsParens then
             d
-          else if dbType == DBType.Hive || SqlGenerator.startsWithCTE(x) then
+          else if dbType == DBType.Hive || SqlGenerator.startsWithCTE(x) || isRaw then
             // Before Hive 4.0, an operand of a set operation can't be in parentheses (HIVE-27649),
-            // and Trino's can't be a WITH query
-            group(wl("select", "*", "from", paren(d), "as", "t"))
+            // and Trino's can't be a WITH query, which raw SQL may be
+            group(wl("select", "*", "from", inParens, "as", "t"))
           else
-            paren(d)
+            inParens
           end if
         end setOperand
         val rels: List[Doc] =
@@ -2570,12 +2724,41 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             cond += Like(UnquotedIdentifier("column_name", NoSpan), p, None, NoSpan)
           }
 
-        val conds     = cond.result()
+        // The parts that the name leaves out are those of the connection, which the access check
+        // takes too: other schemas and databases may have a table of this name
+        def sameName(column: String, value: String): Doc = text(
+          s"lower(${column}) = lower(${value})"
+        )
+        val connectionSchema =
+          Option.when(
+            tableName.isDefined && schemaName.isEmpty && !(
+              ctx eq Context.NoContext
+            )
+          ) {
+            val schema =
+              if ctx.isConnectionSchemaKnown then
+                dbType.stringLiteral(ctx.connectionSchema)
+              else if dbType == DBType.Trino then
+                "current_schema"
+              else
+                "current_schema()"
+            sameName("table_schema", schema)
+          }
+        // In any case: DuckDB gives the name as `use` wrote it
+        val connectionDatabase =
+          Option.when(tableName.isDefined && catalogName.isEmpty && dbType == DBType.DuckDB)(
+            text("lower(table_catalog) in (lower(current_database()), 'temp')")
+          )
+
+        val conds = cond.result()
+        val all   =
+          Option.when(conds.nonEmpty)(expr(Expression.concatWithAnd(conds))).toList ++
+            connectionSchema ++ connectionDatabase
         val wherePart =
-          if conds.isEmpty then
+          if all.isEmpty then
             empty
           else
-            group(wl("where", expr(Expression.concatWithAnd(conds))))
+            group(wl("where", all.reduceLeft((a, b) => wl(a, "and", b))))
 
         val sql = lines(
           List(
@@ -3542,23 +3725,67 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         false
 
   /**
-    * Whether every WHERE conjunct of `block` can move below a projection with `items`
+    * Whether every WHERE conjunct of `block` can move below a projection of `input` with `items`
     */
-  private def whereScopeSafe(block: SQLBlock, items: List[Attribute]): Boolean = block
-    .whereFilter
-    .forall(f => scopeSafe(f.filterExpr, items))
+  private def whereScopeSafe(block: SQLBlock, items: List[Attribute], input: Relation): Boolean =
+    block.whereFilter.forall(f => scopeSafe(f.filterExpr, items)) && starScopeSafe(
+      block,
+      items,
+      input
+    )
+
+  /**
+    * Whether the names that `block` reads from the output of `items` over `input` mean the same
+    * over `input`, as far as a star such as `c.*` in `items` goes. Above the select, `id` is the
+    * column of `c`. In the input it may be a column of several tables, or the merged key of a USING
+    * join
+    */
+  private def starScopeSafe(block: SQLBlock, items: List[Attribute], input: Relation): Boolean =
+    val isStarOfOne = items.exists {
+      case SingleColumn(_, DotRef(q, _: Wildcard, _, _), _) =>
+        !isOnlyTable(input, q)
+      case _ =>
+        false
+    }
+    def inputType = input.relationType
+    // A subquery would lose the order of the input, and the engine reports a name of two tables
+    def mayNest = dbType.keepsSubqueryOrder || rowsBelow(input)(using InStatement).order.isEmpty
+    def isAmbiguous(name: String): Boolean =
+      isMergedKey(input, name) ||
+        (
+          !inputType.isResolved || inputType.hasUnknownColumns ||
+            inputType.fields.count(_.name.name.equalsIgnoreCase(name)) > 1
+        ) && mayNest
+    !isStarOfOne || {
+      val sortKeys          = block.orderBy.map(_.sortKey).filterNot(isColumnName)
+      val (qualified, bare) =
+        (
+          block.whereFilter.map(_.filterExpr) ++ sortKeys
+        ).flatMap(columnsRead(_, input)).partitionMap(identity)
+      // A subquery would hide the tables that the block names
+      qualified.nonEmpty || !bare.exists(isAmbiguous)
+    }
 
   /**
     * Whether a select list with `items` may join `block` under its flow `order by`: SQL reads the
     * names inside an expression or a window of a sort key from the input of the SELECT, while the
     * flow reads the output of the select list. SQL's own ORDER BY means the input
     */
-  private def inputOrderScopeSafe(block: SQLBlock, items: List[Attribute]): Boolean =
+  private def inputOrderScopeSafe(
+      block: SQLBlock,
+      items: List[Attribute],
+      input: Relation
+  ): Boolean =
     block.orderReadsInput || !block.inputOrder ||
-      block.orderBy.forall(k => isColumnName(k.sortKey) || scopeSafe(k.sortKey, items))
+      block
+        .orderBy
+        .forall(k =>
+          isColumnName(k.sortKey) ||
+            scopeSafe(k.sortKey, items)
+        ) && starScopeSafe(block, items, input)
 
   private def aggOp(block: SQLBlock, s: Selection)(using SyntaxContext): FoldOp = FoldOp.Agg(
-    inputOrderScopeSafe(block, aggregationItems(s)._1)
+    inputOrderScopeSafe(block, aggregationItems(s)._1, s.child)
   )
 
   /**
@@ -3597,8 +3824,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     * Whether every WHERE conjunct of `block` can move below a projection with `items`, because it
     * keeps or drops whole partitions of every window in them
     */
-  private def whereOnPartitions(block: SQLBlock, items: List[Attribute]): Boolean =
-    whereScopeSafe(block, items) &&
+  private def whereOnPartitions(block: SQLBlock, items: List[Attribute], input: Relation): Boolean =
+    whereScopeSafe(block, items, input) &&
       partitionColumns(items).exists { columns =>
         block.whereFilter.forall(f => readsOnly(f.filterExpr, columns))
       }
@@ -4121,27 +4348,50 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 
   end joinedInputs
 
-  /** The index in Hive, whose arrays start at 0 and take only an int. Its maps take a key */
-  private def hiveIndex(a: ArrayAccess)(using sc: SyntaxContext): Doc =
-    a.arrayExpr.dataType match
-      case _: DataType.ArrayType =>
-        a.index match
-          case l: LongLiteral =>
-            text(
-              (
-                l.value - 1
-              ).toString
-            )
-          case i if i.dataType == DataType.IntType =>
-            wl(operand(i, SqlPrecedence.Additive), "- 1")
-          case i =>
-            wl(text("cast") + paren(wl(expr(i), "as int")), "- 1")
-      case _: DataType.MapType =>
-        expr(a.index)
-      case _ if a.index.isInstanceOf[StringLiteral] =>
-        expr(a.index)
+  /**
+    * The index in Hive and Snowflake, whose arrays start at 0. Hive takes only an int. Maps,
+    * objects, and JSON values take a key as it is
+    */
+  private def zeroBasedIndex(a: ArrayAccess)(using sc: SyntaxContext): Doc =
+    if isArray(a.arrayExpr) then
+      a.index match
+        case l: LongLiteral =>
+          text(
+            (
+              l.value - 1
+            ).toString
+          )
+        case i if !isHive || i.dataType == DataType.IntType =>
+          wl(operand(i, SqlPrecedence.Additive), "- 1")
+        case i =>
+          wl(text("cast") + paren(wl(expr(i), "as int")), "- 1")
+    else if a.index.isInstanceOf[StringLiteral] || takesKey(a.arrayExpr) then
+      expr(a.index)
+    else
+      notSupported("[...] on a value of unknown type, which may be an array or a map,")
+
+  private def typeNameOf(e: Expression): String =
+    // The type of an array with elements of an unknown type counts as unresolved
+    e.tpe match
+      case t: DataType =>
+        t.typeName.name.toLowerCase
       case _ =>
-        notSupported("[...] on a value of unknown type, which may be an array or a map,")
+        e.dataType.typeName.name.toLowerCase
+
+  private def isArray(e: Expression): Boolean = typeNameOf(e) == "array"
+
+  /** Whether `e` is a map, an object, or a JSON value, or an element of a JSON value */
+  private def takesKey(e: Expression): Boolean =
+    SqlGenerator.keyedTypes.contains(typeNameOf(e)) || {
+      e match
+        case a: ArrayAccess =>
+          // An array without a type of its elements has JSON values in Snowflake
+          a.dataType == DataType.UnknownType && (isArray(a.arrayExpr) || takesKey(a.arrayExpr))
+        case p: ParenthesizedExpression =>
+          takesKey(p.child)
+        case _ =>
+          false
+    }
 
   /** The keys of an ORDER BY. Hive sorts by the last direction of a repeated key, not the first */
   private def sortKeys(items: List[SortItem])(using sc: SyntaxContext): Doc =
@@ -4197,10 +4447,13 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       block.qualify.foreach(cond => s += group(wl("qualify", indented(expr(cond)))))
       if block.orderBy.nonEmpty then
         s += group(wl("order by", indented(sortKeys(block.orderBy))))
-      if block.limit.nonEmpty then
-        s += group(wl("limit", indented(expr(block.limit.get))))
-      if block.offset.nonEmpty then
-        s += group(wl("offset", indented(expr(block.offset.get))))
+      val limit  = block.limit.map(x => group(wl("limit", indented(expr(x)))))
+      val offset = block.offset.map(x => group(wl("offset", indented(expr(x)))))
+      if dbType == DBType.Trino then
+        // Trino reads the two only in this order
+        s ++= offset ++ limit
+      else
+        s ++= limit ++ offset
 
       // Add Hive partition clauses
       if block.partitionOptions.nonEmpty then
@@ -4545,7 +4798,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   private def groupBy(g: GroupBy, block: SQLBlock)(using sc: SyntaxContext): Doc =
     // Translate GroupBy node without any projection (select) to Agg node
     val (items, input) = groupItems(g, block)
-    if block.accepts(FoldOp.Group(inputOrderScopeSafe(block, items))) then
+    if block.accepts(FoldOp.Group(inputOrderScopeSafe(block, items, g.child))) then
       val newBlock = block.copy(
         selectItems = items,
         orderBy = groupSortKeys(block.orderBy, g, items),
@@ -5083,7 +5336,13 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case a: ArithmeticBinaryExpr =>
         // Operators of the same level associate to the left
         val p = SqlPrecedence.of(a)
-        wl(operand(a.left, p), a.operatorName, operand(a.right, p + 1))
+        if a.exprType != BinaryExprType.DivideWhole then
+          wl(operand(a.left, p), a.operatorName, operand(a.right, p + 1))
+        else if dbType == DBType.Hive then
+          wl(operand(a.left, p), "DIV", operand(a.right, p + 1))
+        else
+          val (l, r) = a.wholeOperands
+          wl(operand(l, p), a.operatorName, operand(r, p + 1))
       case b: BinaryExpression =>
         wl(
           operand(b.left, SqlPrecedence.Other),
@@ -5147,8 +5406,11 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               expr(k)
         val nulls =
           s.nullOrdering match
-            case None if isHive && !ofSqlText && s.ordering.contains(SortOrdering.Descending) =>
-              // Hive alone puts NULLs first in a descending order. Its own SQL means that
+            case None
+                if dbType.sortsNullsHigh && !ofSqlText && s
+                  .ordering
+                  .contains(SortOrdering.Descending) =>
+              // A flow sorts NULLs last, while SQL text means what its engine does
               Some(NullOrdering.NullIsLast)
             case other =>
               other
@@ -5322,8 +5584,11 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             case e =>
               operand(e, SqlPrecedence.Atom)
         val index =
-          if isHive && !ofSqlText then
-            hiveIndex(a)
+          if (
+              isHive || dbType == DBType.Snowflake
+            ) && !ofSqlText
+          then
+            zeroBasedIndex(a)
           else
             expr(a.index)
         array + text("[") + index + text("]")
@@ -5351,6 +5616,16 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           args + ws + "->" + wsOrNL + expr(l.body)
         else
           paren(args) + ws + "->" + wsOrNL + expr(l.body)
+      case s: StructValue
+          if dbType == DBType.Trino &&
+            !s.fields.forall(f => SqlGenerator.isNamedExactly(f.value.dataType)) =>
+        // Quotes keep the case of a name. The cast below has none, so Trino reads it in lower case
+        def nameOf(f: StructField): String =
+          if NameExpr.isPlainName(f.name) then
+            f.name.toLowerCase
+          else
+            f.name
+        expr(structOf(s.fields.map(f => nameOf(f) -> f.value)))
       case s: StructValue if dbType.supportRowExpr =>
         // For Trino
         val fields = s
@@ -5416,10 +5691,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           "and",
           operand(b.b, SqlPrecedence.Other)
         )
-      case e: Extract if e.interval == IntervalField.Epoch && dbType == DBType.Trino =>
-        text("to_unixtime") + paren(expr(e.expr))
       case e: Extract =>
-        wl("extract", paren(wl(text(e.interval.name.toUpperCase), "from", expr(e.expr))))
+        extract(e)
       case c: Cast =>
         val castKeyword =
           if c.tryCast then

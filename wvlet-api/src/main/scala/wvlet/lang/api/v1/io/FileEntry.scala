@@ -15,7 +15,7 @@ case class FileEntry(
 ) extends Ordered[FileEntry]:
   def isFile: Boolean    = !isDirectory
   def parentPath: String =
-    if path.isEmpty || path == "." then
+    if path.isEmpty || path == "." || path == name then
       ""
     else
       path.stripSuffix(s"/${name}")
@@ -42,6 +42,8 @@ object FileEntry:
         true
       else if path.head == ".." then
         loop(pos - 1, path.tail)
+      else if path.head.isEmpty || path.head == "." then
+        loop(pos, path.tail)
       else
         loop(pos + 1, path.tail)
 

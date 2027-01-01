@@ -1932,8 +1932,32 @@ class Binder(
   end bindPlainCast
 
   private def bindArithmetic(a: ArithmeticBinaryExpr): VExpr =
-    val l = bind(a.left)
-    val r = bind(a.right)
+    val l                                   = bind(a.left)
+    val r                                   = bind(a.right)
+    def isFraction(e: Expression, t: PType) =
+      t match
+        case PType.Float64 =>
+          true
+        // The engine holds integers past BIGINT as decimals of these two types
+        case PType.Decimal(20, 0) =>
+          declaredDecimal(e)
+        case PType.Decimal(38, 0) =>
+          declaredDecimal(e) || isDecimalType(e.dataType)
+        case t =>
+          t.isDecimal
+    a.exprType match
+      case BinaryExprType.DivideInt
+          if isFraction(a.left, l.ptype) || isFraction(a.right, r.ptype) =>
+        // DuckDB divides fractions, where its // of integers truncates
+        return bindArith(a.exprType, castTo(l, PType.Float64), castTo(r, PType.Float64))
+      case BinaryExprType.DivideWhole if Seq(l.ptype, r.ptype).exists {
+            case d: PType.Decimal =>
+              d.scale > 0
+            case t =>
+              t == PType.Float64
+          } =>
+        throw ArithmeticBinaryExpr.divOfFraction
+      case _ =>
     narrowRange(a) match
       case Some(u) =>
         rangeChecked(bindArith(a.exprType, l, r), u)
@@ -1944,6 +1968,8 @@ class Binder(
         decimal38Checked(bindArith(a.exprType, l, r))
       case None =>
         bindArith(a.exprType, l, r)
+
+  end bindArithmetic
 
   /**
     * Whether `e` is a DECIMAL by its own type (a cast, or a literal with a fraction), not an
@@ -1961,6 +1987,17 @@ class Binder(
         declaredDecimal(a.left) || declaredDecimal(a.right)
       case u: ArithmeticUnaryExpr =>
         declaredDecimal(u.child)
+      case _ =>
+        false
+
+  /**
+    * Whether this type comes from a DECIMAL. Integers past BIGINT are also typed as decimals: a
+    * UBIGINT column of 20 digits, and a literal of 19 or more
+    */
+  private def isDecimalType(t: DataType): Boolean =
+    t match
+      case DataType.DecimalType(DataType.IntConstant(p), _) =>
+        p < 19 || p == 38
       case _ =>
         false
 
@@ -2015,10 +2052,31 @@ class Binder(
         parts.map(_.ptype)
       )
 
+  /** Whether `e` is JSON, which the engine holds as text; a subscript of JSON is JSON again */
+  private def isJson(e: Expression): Boolean =
+    e match
+      case a: ArrayAccess =>
+        a.dataType == DataType.JsonType || isJson(a.arrayExpr)
+      case p: ParenthesizedExpression =>
+        isJson(p.child)
+      case _ =>
+        e.dataType == DataType.JsonType
+
   private def bindArrayAccess(a: ArrayAccess): VExpr =
     val arr = bind(a.arrayExpr)
     val idx = bind(a.index)
-    if arr.ptype == PType.Str then
+    if arr.ptype == PType.Str && isJson(a.arrayExpr) then
+      // A literal names a key, also one that reads like a path
+      val key =
+        idx match
+          case Const(k: String, t) if k.startsWith("$") || k.startsWith("/") =>
+            Const(s"$$.\"${k}\"", t)
+          case _ if idx.ptype.isNumeric =>
+            castTo(idx, PType.Int64)
+          case _ =>
+            idx
+      ScalarFunctions.lookup("json_extract", Seq(arr, key)).get
+    else if arr.ptype == PType.Str then
       RowFns("string_at", Seq(arr, castTo(idx, PType.Int64)), PType.Str)("string_at")
     else
       val element =
@@ -2037,7 +2095,11 @@ class Binder(
         case (_: PType.StructT, Const(k: String, _)) =>
           structField(arr, k)
         case _ =>
-          RowFns("array_access", Seq(arr, idx), element)("element_at")
+          val (map, key) = CollectionArguments.mapKey(arr, idx)
+          RowFns("array_access", Seq(map, key), element)("element_at")
+    end if
+
+  end bindArrayAccess
 
   private def bindStruct(s: StructValue): VExpr =
     val names = s.fields.map(_.name)
@@ -2077,6 +2139,10 @@ class Binder(
         call("epoch")
       case IntervalField.DayOfYear =>
         call("dayofyear")
+      case IntervalField.DayOfWeek =>
+        call("isodow")
+      case IntervalField.DayOfWeekFromSunday =>
+        call("dayofweek")
       case IntervalField.YearOfWeek =>
         call("isoyear")
       case field @ (IntervalField.TimezoneHour | IntervalField.TimezoneMinute) =>
@@ -2089,6 +2155,8 @@ class Binder(
           child.ptype,
           field == IntervalField.Year
         )
+
+  end bindExtract
 
   /** A call of a user-defined scalar function, with its arguments cast to the parameter types */
   private def bindUserFunction(u: UserFunctionCall): VExpr =
@@ -2322,7 +2390,7 @@ class Binder(
           ArithOp.Mul
         case BinaryExprType.Divide =>
           ArithOp.Div
-        case BinaryExprType.DivideInt =>
+        case BinaryExprType.DivideInt | BinaryExprType.DivideWhole =>
           ArithOp.IntDiv
         case BinaryExprType.Modulus =>
           ArithOp.Mod

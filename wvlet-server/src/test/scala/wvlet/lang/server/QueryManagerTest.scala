@@ -359,6 +359,26 @@ class QueryManagerTest extends UniTest with Eventually:
     }
   }
 
+  test("name the pool that runs the flow stages of a queue") {
+    val pooled = QueueConfig.parse(
+      """{"queues": {"flows": {"target": "small", "queues": {"daily": {}}}, "etl": {"target": "local"}}}"""
+    )
+    withService(QueryManagerConfig(), queues = pooled) { (service, _) =>
+      val admin = RequestAttributes.empty.updated(Authenticator.identity, Principal.admin)
+      QueueApiImpl(service, limits = null, AccessControl.allowAll)
+        .listQueues(admin)
+        .queues
+        .map(q => (q.path, q.target, q.pool)) shouldBe
+        Seq(
+          ("", None, None),
+          ("default", None, None),
+          ("etl", Some("local"), None),
+          ("flows", None, Some("small")),
+          ("flows/daily", None, Some("small"))
+        )
+    }
+  }
+
   test("run a session's queries in order while other sessions use free slots") {
     withService(QueryManagerConfig().withMaxRunningQueries(2)) { (service, listener) =>
       val a1 = service.enqueue(QueryRequest(query = "select 1", sessionId = Some("a")))

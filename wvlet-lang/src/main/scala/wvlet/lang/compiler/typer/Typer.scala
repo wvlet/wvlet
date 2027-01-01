@@ -236,8 +236,7 @@ object Typer extends Phase("typer") with LogSupport:
         case _ =>
           false
     val (l, r) = (op.left.dataType, op.right.dataType)
-    op.exprType == BinaryExprType.Add &&
-    (isInstant(l) && r == DataType.StringType || l == DataType.StringType && isInstant(r))
+    op.exprType == BinaryExprType.Add && (isInstant(l) && r.isText || l.isText && isInstant(r))
 
   private def unknownMember(d: DotRef, grouped: Boolean)(using ctx: Context): Nothing =
     val name = d.name.leafName
@@ -783,7 +782,11 @@ object Typer extends Phase("typer") with LogSupport:
         )
         // The defs that the visited expression was inlined from in the earlier rounds
         var inlinePath: List[Symbol] = ctx.typerState.activeFunctions
-        val receivers                = FunctionInliner.Receivers()
+        // Whether the visited relation is one whose aggregations such as `x.avg` are resolved below
+        var hasAggregations = false
+        val receivers       = FunctionInliner.Receivers(e =>
+          hasAggregations && AggregationResolver.isAggregationShorthand(e)
+        )
         // The names that the lambdas around the visited expression bind
         var lambdaParams: Set[String]                      = Set.empty
         def inlineBare(id: Identifier): Option[Expression] =
@@ -938,6 +941,7 @@ object Typer extends Phase("typer") with LogSupport:
               t
             case r: Relation =>
               expandBareDefs = r.children.forall(_.relationType.isResolved)
+              hasAggregations = r.isInstanceOf[GeneralSelection]
               r.transformChildExpressions { case e: Expression =>
                 inlineExpr(e)
               }
@@ -1708,7 +1712,7 @@ object Typer extends Phase("typer") with LogSupport:
     r.traverse {
       case p if !needs =>
         p match
-          case a: AggSelect if a.selectItems.exists(_.nameExpr.isGroupingKeyIndex) =>
+          case a: AggSelect if a.selectItems.exists(AggregationResolver.isGroupingKeyIndex) =>
             needs = true
           case _ =>
             p.childExpressions.foreach(_.traverseExpressions(findCalls))

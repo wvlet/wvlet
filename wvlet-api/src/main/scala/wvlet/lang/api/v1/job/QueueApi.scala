@@ -49,6 +49,9 @@ import wvlet.uni.http.router.RxRouterProvider
   * @param target
   *   where the queue's jobs run their queries on the Wvlet engine: `local`, `cluster`, or None when
   *   the session, the server's options, and the size of each query decide
+  * @param pool
+  *   the pool that runs the query stages of the queue's flow runs, if there is one. Other queries
+  *   run as `target` says
   */
 case class QueueInfo(
     path: String,
@@ -63,7 +66,8 @@ case class QueueInfo(
     queuedStages: Int = 0,
     waitingReason: Option[String] = None,
     isChanged: Boolean = false,
-    target: Option[String] = None
+    target: Option[String] = None,
+    pool: Option[String] = None
 )
 
 /** Which queue [[QueueApi.getQueue]] reads */

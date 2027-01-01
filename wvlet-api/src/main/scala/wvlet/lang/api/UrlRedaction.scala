@@ -49,13 +49,14 @@ object UrlRedaction:
       while i >= 0 do
         val from     = i + Mark.length
         var tokenEnd = from
-        while tokenEnd < text.length && !endsToken(text.charAt(tokenEnd)) do
-          tokenEnd += 1
+        var inQuery  = false
         // Another URL right after this one (`s3://a,https://b`), unless it is in the query string
-        val next       = text.indexOf(Mark, from)
-        val queryStart = text.indexWhere(isQueryStart, from)
-        if next >= 0 && next < tokenEnd && (queryStart < 0 || next < queryStart) then
-          tokenEnd = schemeStart(text, next, from)
+        def atNext = !inQuery && text.startsWith(Mark, tokenEnd)
+        while tokenEnd < text.length && !endsToken(text.charAt(tokenEnd)) && !atNext do
+          inQuery ||= isQueryStart(text.charAt(tokenEnd))
+          tokenEnd += 1
+        if tokenEnd < text.length && atNext then
+          tokenEnd = schemeStart(text, tokenEnd, from)
         // Punctuation that a message puts after a URL, so that redacting twice changes nothing
         if tokenEnd > from && ":,;".indexOf(text.charAt(tokenEnd - 1)) >= 0 then
           tokenEnd -= 1
@@ -118,14 +119,16 @@ object UrlRedaction:
         text.length
       else
         schemeStart(text, next, from)
-    text.lastIndexOf('&', limit - 1) match
-      case amp if amp >= from =>
-        var end = amp
-        while end < limit && !endsToken(text.charAt(end)) do
-          end += 1
-        end
-      case _ =>
-        from
+    // Not with `lastIndexOf`, which reads on to the start of the text
+    var end = limit - 1
+    while end >= from && text.charAt(end) != '&' do
+      end -= 1
+    if end < from then
+      from
+    else
+      while end < limit && !endsToken(text.charAt(end)) do
+        end += 1
+      end
 
   // `rest` follows the `://` of a URL
   private def redactRest(rest: String, scheme: String): String =

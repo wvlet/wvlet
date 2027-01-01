@@ -15,6 +15,10 @@ package wvlet.lang.model
 
 import wvlet.uni.test.UniTest
 import wvlet.lang.api.Span
+import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.Compiler
+import wvlet.lang.compiler.CompilerOptions
+import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.model.expr.NameExpr
 import wvlet.lang.model.plan.EmptyRelation
@@ -67,6 +71,18 @@ class DefTreeLinkTest extends UniTest:
     copied.copyMetadataFrom(q)
     copied.symbol shouldBeTheSameInstanceAs Symbol.NoSymbol
     Symbol.NoSymbol.tree shouldBeTheSameInstanceAs wvlet.lang.model.plan.LogicalPlan.empty
+  }
+
+  test("keep NoSymbol untouched when compiling an alias without a symbol") {
+    for query <- List(
+        "flow f = { stage s = from no_symbol_probe select as x }",
+        "def f: int = { from no_symbol_probe select as x }"
+      )
+    do
+      Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."))).compileSingleUnit(
+        CompilationUnit.fromWvletString(query)
+      )
+      Symbol.NoSymbol.tree shouldBeTheSameInstanceAs wvlet.lang.model.plan.LogicalPlan.empty
   }
 
 end DefTreeLinkTest

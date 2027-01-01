@@ -192,6 +192,8 @@ select ['a', 'b', 'c'] as arr
 select arr[1] as first_element
 ```
 
+A negative index counts from the end, so `arr[-1]` is the last element. An index past the array gives null. *Not released yet: newer than 2026.12.3.*
+
 An array of arrays, `[[expr, ...], ...]`, represents table rows, as in `from [[1, 'a'], [2, 'b']] as t(id, name)`.
 
 Write a map with `map {k1: v1, k2: v2, ...}`. Unlike in a struct, all keys must have the same type, and all values must have the same type. Write string keys in double quotes:
@@ -217,6 +219,8 @@ Plain key names in a struct don't need quotes:
 select {k1:1, k2:'v1'} as obj
 select obj.k1, obj.k2
 ```
+
+On Trino, structs need version 479 or later, unless all their fields are booleans, integers, floating-point numbers, strings, dates, or JSON.
 
 To turn an array into rows, use [Unnest](./unnest.md).
 

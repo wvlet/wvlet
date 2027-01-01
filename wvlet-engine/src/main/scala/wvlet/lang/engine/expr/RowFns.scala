@@ -326,19 +326,7 @@ object RowFns:
     },
     // The i-th code point of a text, from the end when negative; '' at 0 or past the ends
     "string_at" -> { _ => x =>
-      val s = x(0).asInstanceOf[String]
-      val n = s.codePointCount(0, s.length)
-      val i = x(1).asInstanceOf[Long]
-      val k =
-        if i > 0 then
-          i - 1
-        else
-          n + i
-      if i == 0 || k < 0 || k >= n then
-        ""
-      else
-        val from = s.offsetByCodePoints(0, k.toInt)
-        s.substring(from, s.offsetByCodePoints(from, 1))
+      CollectionArguments.charAt(x(0).asInstanceOf[String], x(1).asInstanceOf[Long])
     },
     "list_cast" -> { p =>
       val levels  = seq[Long](p(0)).map(_.toInt).toList
@@ -361,13 +349,9 @@ object RowFns:
     "element_at" -> { _ => x =>
       x(0) match
         case s: Seq[?] =>
-          val i = ValueOps.toLong(x(1)).toInt
-          if i >= 1 && i <= s.size then
-            s(i - 1)
-          else
-            null
+          CollectionArguments.at(s, ValueOps.toLong(x(1)))
         case m: Map[?, ?] =>
-          m.asInstanceOf[Map[Any, Any]].getOrElse(x(1), null)
+          CollectionArguments.entry(m.asInstanceOf[Map[Any, Any]], x(1)).orNull
         case _ =>
           null
     },

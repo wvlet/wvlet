@@ -81,8 +81,8 @@ object ProjectApi extends RxRouterProvider:
     * @param gitCommit
     *   The Git commit the files come from, if known
     * @param deployer
-    *   Who deploys, as the client reports it (recorded as reported until the server authenticates
-    *   users)
+    *   Who deploys, as the client reports it. The server records the signed-in user instead, and
+    *   this only for the admin of its static token
     * @param message
     *   A note recorded with the revision
     */
@@ -129,7 +129,7 @@ object ProjectApi extends RxRouterProvider:
     * A stored revision of a project
     *
     * @param deployer
-    *   Who deployed it, as reported by the client
+    *   Who deployed it: the signed-in user, or what the client reported for the static token
     * @param fileCount
     *   The source files, excluding `wvlet.json`
     */

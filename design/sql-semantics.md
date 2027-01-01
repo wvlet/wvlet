@@ -45,6 +45,7 @@ Changes to oracles, floors, and known differences without a fix still need the m
 | A boolean compared with a number | 3 | The boolean is 0 or 1 |
 | Parquet UINT64 | 5 | `decimal(20,0)` |
 | `TIMESTAMP '...'` without an offset | 1 | TIMESTAMP, not TIMESTAMPTZ |
+| `extract(dow from d)` | 3 | 0 for Sunday to 6, as DuckDB and PostgreSQL, also in the SQL for Trino, whose own `dow` is `day_of_week`: 1 for Monday to 7 |
 | Flow `x.count` | 7 | Counts the non-NULL values of `x`, as `count(x)` |
 | An unqualified column that more than one input has | 1, 4, 7 | An error in SQL and in flow; in flow, join keys equated by ON or USING read as one column |
 | Columns of `NATURAL` and `USING` joins | 1 | The join columns come first, once, as the standard and Trino order them |
@@ -58,10 +59,13 @@ Changes to oracles, floors, and known differences without a fix still need the m
 | An error in a row that CASE, AND, OR, COALESCE, or if() excludes | 1 | Doesn't fail the query: a guarded part counts only the rows that reach it. AND / OR in a projection don't fail either, where DuckDB evaluates both sides |
 | `x // 0` and `x % 0` of integers and decimals, and `x // 0.0` of doubles | 1 | An error, as in DuckDB, PostgreSQL, and Trino; `/` of doubles gives an infinity or NaN |
 | INTEGER `+ - * // %` INTEGER | 1 | INTEGER, failing past 32 bits; with a BIGINT operand, BIGINT |
+| `x // y` with a fraction: a DOUBLE, FLOAT, or DECIMAL operand | 3 | The plain quotient, `7.5 // 2` is 3.75, as in DuckDB, the only reference engine with `//`. Integers truncate |
+| `x DIV y` of Hive and MySQL | 3, 4 | The quotient of whole numbers, truncated. With a fraction it fails and asks for `trunc(a / b)`, since `//` would keep the fraction; only SQL for Hive keeps `DIV` (user chose 2026-12-31) |
 | A DECIMAL value past its type: arithmetic or SUM past 38 digits, an explicit CAST to a narrower DECIMAL | 1 | An error, as in DuckDB; TRY_CAST gives NULL. DECIMAL(38, 0) arithmetic, which also holds integers past BIGINT, fails past 128 bits as HUGEINT |
 | A DECIMAL type wider than 38 digits, such as `DECIMAL(40)` | 2, 4 | An error, as in DuckDB and Trino (PostgreSQL's NUMERIC goes to 1000 digits); the engine used to read it as DECIMAL(38) |
 | FLOAT (REAL) values | 1 | 32-bit, as in DuckDB, PostgreSQL, and Trino: casts, FLOAT arithmetic, and FLOAT with a decimal or an integer (also in comparisons) round to 32 bits; FLOAT with DOUBLE is DOUBLE; FLOAT prints its shortest float digits |
 | A fraction in an interval literal, such as `INTERVAL '1.5' DAY` | 3 | Dropped toward zero above seconds, as in DuckDB: 1 day, and `'1.5' SECOND` stays 1.5 seconds; PostgreSQL keeps it as 1 day 12 hours. DuckDB keeps it in text with units, such as `'1.5 days'` |
+| Spaces, hours, and years in `strptime` and flow `to_timestamp(format)` | 3 | As in DuckDB: spaces around the text are skipped, a space of the format matches one or more, and no others are; `%I` takes 1 to 12, and `%Y` no sign |
 | Casts to MAP and STRUCT types, and lists of them | 2 | As in DuckDB: keys, values, and fields convert; STRUCT fields pair by name (Trino's ROW casts pair by position), a target field with no match is NULL, and no match at all is an error. TRY_CAST makes NULL the failing element, value, or field, the whole map when a key fails, and the whole value when the source is a VARIANT. A STRUCT casts to a MAP; a MAP to a STRUCT is an error (TRY_CAST: NULL) |
 | `=`, `<>`, and `list_contains` of VARIANT values | 2 | As in DuckDB, values of different kinds are unequal: a number and a string, a boolean and a number, a DOUBLE and an integer. Integers and decimals of any width compare by value, as do FLOAT and DOUBLE. The engine knows the kind only of a value cast to VARIANT in the query; a VARIANT column compares as before |
 | SQL `first(x)` and `last(x)`, aggregate and window | 3 | The first and last values, NULLs included, as DuckDB's `first`/`last` and the standard `first_value`/`last_value` |
@@ -77,6 +81,9 @@ Changes to oracles, floors, and known differences without a fix still need the m
 | `arg_min(x, y)` / `min_by` and `arg_max` / `max_by` when `x` is NULL, in SQL and flow | 3, 7 | Rows whose `x` or `y` is NULL are skipped, as in DuckDB (user chose 2026-12-14); Trino skips only a NULL `y`, so flow on Trino can still return NULL |
 | `approx_count_distinct` and other approximate functions | 3 | May return the exact value: DuckDB's HyperLogLog estimate is its own implementation choice, so `test_approximate_distinct_count.test:59` stays an accepted known difference (user chose 2026-12-14) |
 | `list_concat` with NULL arguments | 3 | NULL lists are skipped; only untyped NULLs alone give NULL (`list_concat(NULL)`), typed NULL lists give `[]`, as in DuckDB |
+| A negative list position, `xs[-1]` and `list_extract(xs, -1)` | 3 | Counts from the end, as in DuckDB; Trino rejects it in a subscript. Position 0 and positions past the list are NULL |
+| A subscript of JSON, `j[1]` and `j['a']` | 3 | The element, from 0 and from the end when negative, or the value of the key, as JSON, as in DuckDB. `list_extract` of JSON reads its text there and here |
+| A map looked up by a literal text, `m['2024-01-01']` with DATE keys | 3 | The text is cast to the type of the keys, as in DuckDB, and fails when it isn't one |
 | `map(a, b)` in SQL that is printed or converted, and `` `map`(a, b) `` in flow | 1, 4 | A list of keys and a list of values, as in DuckDB and Trino, when `a` is a list. A key and its value, as in Hive, when `a` is surely no list, or `b` is none and the type of `a` is unknown. When neither type says it, the call is printed as it is written: a database that reads it in the other way rejects the types, so it never gives other rows. Four or more arguments are pairs. A map of two lists that aren't written out is an error for Hive |
 | A number with an exponent, such as `2.5e1` | 1 | A DOUBLE, as in DuckDB and Trino (NUMERIC in PostgreSQL); `2.5` is a DECIMAL. Generated SQL keeps the exponent |
 | A DOUBLE cast to text, and `'inf'`, `'infinity'`, `'nan'` cast to DOUBLE | 3, 6 | DuckDB's text: the shortest digits, fixed from 1e-4 to below 1e16 (`123456789.125`, `100.0`), otherwise `1.5e+16` or `1e-07`; `inf`, `-inf`, `nan`. Those words read back in any case and with a sign |

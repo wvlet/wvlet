@@ -342,33 +342,21 @@ object DateTimeFunctions:
     var offsetSec: Option[Long] = None
     var zone: Option[String]    = None
     var ok                      = true
-    // Digits read by the last readInt (after any skipped spaces)
+    // Digits read by the last readInt
     var digitsRead = 0
 
-    def readInt(maxDigits: Int, signed: Boolean = false): Option[Int] =
-      // Spaces before a number are skipped, as in DuckDB
-      while pos < s.length && s.charAt(pos) == ' ' do
+    def digit(i: Int): Boolean = i < s.length && s.charAt(i) >= '0' && s.charAt(i) <= '9'
+
+    def skipSpaces(): Unit =
+      while pos < s.length && s.charAt(pos).isWhitespace do
         pos += 1
+
+    def readInt(maxDigits: Int): Option[Int] =
       val start = pos
-      var neg   = false
-      if signed && pos < s.length && (s.charAt(pos) == '-' || s.charAt(pos) == '+') then
-        neg = s.charAt(pos) == '-'
+      while pos - start < maxDigits && digit(pos) do
         pos += 1
-      val digitsStart = pos
-      while pos < s.length && pos - digitsStart < maxDigits && s.charAt(pos).isDigit do
-        pos += 1
-      digitsRead = pos - digitsStart
-      if pos == digitsStart then
-        pos = start
-        None
-      else
-        val v = s.substring(digitsStart, pos).toInt
-        Some(
-          if neg then
-            -v
-          else
-            v
-        )
+      digitsRead = pos - start
+      Option.when(digitsRead > 0)(s.substring(start, pos).toInt)
 
     def readName(names: IndexedSeq[String], abbreviated: Boolean): Option[Int] =
       val candidates = names
@@ -397,13 +385,15 @@ object DateTimeFunctions:
         case None =>
           ok = false
 
+    // DuckDB skips spaces around the text and where the format has one, and nowhere else
+    skipSpaces()
     var i = 0
     while ok && i < format.length do
       val c = format.charAt(i)
       if c == '%' && i + 1 < format.length then
         format.charAt(i + 1) match
           case 'Y' =>
-            set(readInt(4, signed = true))(year = _)
+            set(readInt(4))(year = _)
           case 'y' =>
             set(readInt(2)) { y =>
               year =
@@ -421,7 +411,10 @@ object DateTimeFunctions:
           case 'H' =>
             set(readInt(2))(hour = _)
           case 'I' =>
-            set(readInt(2))(hour = _)
+            set(readInt(2)) { h =>
+              hour = h
+              ok = h >= 1 && h <= 12
+            }
           case 'M' =>
             set(readInt(2))(minute = _)
           case 'S' =>
@@ -497,13 +490,20 @@ object DateTimeFunctions:
         end match
         i += 2
       else
-        if pos < s.length && s.charAt(pos) == c then
+        if c == ' ' then
+          // Spaces of the format match one or more of the text, also tabs and newlines
+          ok = pos < s.length && s.charAt(pos).isWhitespace
+          skipSpaces()
+          while i + 1 < format.length && format.charAt(i + 1) == ' ' do
+            i += 1
+        else if pos < s.length && s.charAt(pos) == c then
           pos += 1
         else
           ok = false
         i += 1
       end if
     end while
+    skipSpaces()
 
     if !ok || pos != s.length then
       None

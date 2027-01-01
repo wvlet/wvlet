@@ -128,7 +128,14 @@ class QueryRecorder(
     synchronized {
       val now    = System.nanoTime()
       val millis = (now - runsSince) / 1000000
-      earlier :+= usageOfRun(outcome, None, Some(millis), exchanged)
+      earlier :+=
+        usageOfRun(
+          outcome,
+          // Only the last run has the time in the queue, but this one may have waited for a worker
+          Option.when(awaitedMillis > 0)(0L),
+          Some(millis),
+          exchanged
+        )
       earlierMillis += millis
       earlierParts = clusterParts.size
       runsSince = now

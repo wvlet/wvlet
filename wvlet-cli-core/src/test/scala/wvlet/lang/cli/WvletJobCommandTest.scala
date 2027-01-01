@@ -195,6 +195,8 @@ class WvletJobCommandTest extends UniTest:
       QueueInfo("batch", maxRunning = Some(4), weight = 2, running = 3, queued = 7)
     ) shouldBe "batch\t3/4 running\t7 queued\tweight 2\tpriority 0"
     WvletQueueCommand.describe(QueueInfo("")) shouldContain "(all)"
+    WvletQueueCommand.describe(QueueInfo("flows", pool = Some("small"))) shouldContain
+      "priority 0\tstages on pool small"
     val waiting = "queue 'batch' is at 4/4 running"
     val line    = WvletQueueCommand.describe(
       QueueInfo(

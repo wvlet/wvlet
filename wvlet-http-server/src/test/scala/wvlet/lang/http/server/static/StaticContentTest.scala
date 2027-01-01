@@ -71,6 +71,7 @@ class StaticContentTest extends UniTest:
 
   test("403 on path traversal") {
     content("../../etc/passwd").status shouldBe HttpStatus.Forbidden_403
+    content("./../etc/passwd").status shouldBe HttpStatus.Forbidden_403
     content("/etc/passwd").status shouldBe HttpStatus.Forbidden_403
     content("foo//bar").status shouldBe HttpStatus.Forbidden_403
   }

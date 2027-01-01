@@ -57,7 +57,13 @@ class HiveBasicSpec extends ConnectorSpecRunner("spec/basic", _ != "concat-value
         "val-once"
       ),
     "Hive has no lambdas" ->
-      Seq("lambda", "lambda-chain", "stdlib_array_lambda", "struct-field-methods"),
+      Seq(
+        "lambda",
+        "lambda-chain",
+        "lambda-names-in-defs",
+        "stdlib_array_lambda",
+        "struct-field-methods"
+      ),
     "Hive has no unnest or range in FROM" ->
       Seq("for-loop", "range-table-function", "unnest", "unnest-select-star"),
     "Hive finds the key of `join using` ambiguous" ->
@@ -82,7 +88,13 @@ class HiveBasicSpec extends ConnectorSpecRunner("spec/basic", _ != "concat-value
     "Hive has no information_schema"     ->
       Seq("catalog/information_schema", "show-catalogs", "show-schemas", "show-tables"),
     "Needs a transactional table" ->
-      Seq("append-by-name", "ddl/update-and-upsert", "ddl/write-quoted-columns", "update/delete"),
+      Seq(
+        "append-by-name",
+        "ddl/update-and-upsert",
+        "ddl/write-quoted-columns",
+        "update/delete",
+        "update/filters-of-writes"
+      ),
     "Hive has other forms of constraints and ALTER TABLE" ->
       Seq("ddl/reshape", "ddl/reshape-constraints", "ddl/table-constraints", "ddl/table-defaults"),
     "Hive names no result column after its expression, and renames one of two with the same name" ->
