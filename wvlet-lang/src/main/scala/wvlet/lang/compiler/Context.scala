@@ -251,6 +251,9 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   // with the unit that defines each, recorded by SymbolLabeler
   val typeClassMappings = scala.collection.mutable.Map.empty[(String, String), TypeClassMapping]
 
+  // The files that are being typed because one before them reads the next, innermost first
+  private[compiler] var readingQueryFiles: List[CompilationUnit] = Nil
+
   // Schemas inferred for `from '<file>'` references, validated by file mtime, so interactive
   // recompiles (LSP, REPL) do not re-open DuckDB or re-parse JSON for unchanged files
   val fileSchemaCache = FileSchemaCache()
