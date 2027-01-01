@@ -4579,19 +4579,12 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         case _ =>
           None
 
-    def items(): List[SortItem] =
+    parseCommaSeparatedList { () =>
       val expr      = expression()
       val order     = sortOrder()
       val nullOrder = nullOrdering()
-      val item      = SortItem(expr, order, nullOrder, spanFrom(expr.span))
-      scanner.lookAhead().token match
-        case SqlToken.COMMA =>
-          consume(SqlToken.COMMA)
-          item :: items()
-        case _ =>
-          List(item)
-
-    items()
+      SortItem(expr, order, nullOrder, spanFrom(expr.span))
+    }
 
   end sortItems
 
@@ -5243,17 +5236,15 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       missingComma(closing, t)
 
   def namedTypes(): List[NamedType] =
-    val t = scanner.lookAhead()
-    t.token match
-      case SqlToken.EOF | SqlToken.END | SqlToken.R_PAREN =>
-        List.empty
-      case SqlToken.COMMA =>
-        consume(SqlToken.COMMA)
-        namedTypes()
-      case _ =>
-        val e = namedType()
+    val types = List.newBuilder[NamedType]
+    var t     = scanner.lookAhead().token
+    while !Set(SqlToken.EOF, SqlToken.END, SqlToken.R_PAREN).contains(t) do
+      // More than one comma between two items is read
+      if !consumeIfExist(SqlToken.COMMA) then
+        types += namedType()
         endOfItem(SqlToken.R_PAREN)
-        e :: namedTypes()
+      t = scanner.lookAhead().token
+    types.result()
 
   def namedType(): NamedType = NamedType(identifier().toTermName, DataType.UnknownType)
 
@@ -5574,19 +5565,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
   end typeParamsWithAngleBrackets
 
-  def identifierList(): List[QualifiedName] =
-    val t = scanner.lookAhead()
-
-    def next(): List[QualifiedName] =
-      val id = identifier()
-      scanner.lookAhead().token match
-        case SqlToken.COMMA =>
-          consume(SqlToken.COMMA)
-          id :: next()
-        case _ =>
-          List(id)
-
-    next()
+  def identifierList(): List[QualifiedName] = parseCommaSeparatedList(() => identifier())
 
   def identifier(): Identifier =
     val t = scanner.lookAhead()
