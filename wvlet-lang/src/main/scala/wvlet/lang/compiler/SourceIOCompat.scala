@@ -10,10 +10,10 @@ import wvlet.uni.io.WriteMode
 import java.nio.charset.StandardCharsets
 
 /**
-  * The file access of [[SourceIO]] through uni's `IO`. A platform's [[SourceIOCompat]] overrides
-  * what it has a faster way for
+  * The file access of [[SourceIO]] through uni's `IO`. A platform's [[SourceIOCompatImpl]]
+  * overrides what it has a faster way for
   */
-private[compiler] trait SourceFileAccess:
+private[compiler] trait SourceIOCompat:
   // Binds uni's file system of the platform once, when the class is loaded
   FileSystemInit.init()
 
@@ -69,4 +69,4 @@ private[compiler] trait SourceFileAccess:
 
   def deleteFile(path: String): Unit = IO.deleteIfExists(IOPath.parse(path))
 
-end SourceFileAccess
+end SourceIOCompat

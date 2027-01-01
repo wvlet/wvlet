@@ -8,7 +8,7 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
 
-trait SourceIOCompat extends SourceFileAccess:
+trait SourceIOCompatImpl extends SourceIOCompat:
   override def readGzipPrefix(filePath: String, bytes: Int): Array[Byte] = Gunzip.prefixOf(
     filePath,
     bytes
@@ -38,4 +38,4 @@ trait SourceIOCompat extends SourceFileAccess:
       case _: IOException =>
         None
 
-end SourceIOCompat
+end SourceIOCompatImpl

@@ -5,11 +5,11 @@ import wvlet.uni.log.LogSupport
 
 /**
   * Cross-platform file I/O for the wvlet compiler, through `wvlet.uni.io.IO` on every supported
-  * platform (JVM, Node.js, Native): see [[SourceFileAccess]]. Browser embedding is not a supported
+  * platform (JVM, Node.js, Native): see [[SourceIOCompat]]. Browser embedding is not a supported
   * target — `wvlet-lang.js` is built with `ModuleKind.CommonJSModule` so uni's Node module imports
   * (`os` / `fs` / `path` / `zlib`) resolve correctly.
   */
-object SourceIO extends SourceIOCompat with LogSupport:
+object SourceIO extends SourceIOCompatImpl with LogSupport:
   val ignoredFolders: Set[String] = Set("spec", "target")
 
   /** The folder that is searched for models even when its parent has no source file */
