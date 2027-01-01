@@ -10,6 +10,7 @@ import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.compiler.parser.SqlParser
 import wvlet.lang.compiler.parser.WvletParser
 
@@ -126,6 +127,39 @@ class HiveSqlGeneratorTest extends UniTest:
     trino("create or replace table t (like u, b int)") shouldContain "drop table if exists t"
     intercept[WvletLangException](trino("create or replace table t (like t, b int)"))
       .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+  }
+
+  test("should keep the meaning of SQL that is converted to Wvlet") {
+    def converted(sql: String, dbType: DBType): String = WvletGenerator(
+      CodeFormatterConfig(sqlDBType = dbType),
+      fromSQL = true
+    ).print(ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql)))
+    val zeroBased = List(DBType.Hive, DBType.Snowflake)
+    for db <- zeroBased do
+      val arrays = converted(
+        "select a[0] as x, a[i + 1] as y, m['k'] as z from (select array(1, 2) as a, 1 as i, " +
+          "map('k', 1) as m) s",
+        db
+      )
+      arrays shouldContain "m['k'] as z"
+      val sql = compiledSQL(arrays, db)
+      sql shouldContain "a[0] as x"
+      sql shouldContain "a[i + 1] as y"
+      compiledSQL(
+        converted("select a from t where s rlike 'x' and s not rlike 'y'", db),
+        db
+      ) shouldContain "(s rlike 'x') and (s not rlike 'y')"
+      val sorted = converted("select a from t order by a desc, b", db)
+      sorted shouldContain "a desc nulls first"
+      sorted shouldNotContain "b nulls"
+      compiledSQL(sorted, db).toLowerCase shouldContain "a desc nulls first"
+    val duckdb = converted(
+      "select a[1] as x from t where s rlike 'x' order by a desc",
+      DBType.DuckDB
+    )
+    duckdb shouldContain "a[1]"
+    duckdb shouldContain "regexp_matches(s, 'x')"
+    duckdb shouldNotContain "nulls"
   }
 
   test("should count the elements of an array from 1") {

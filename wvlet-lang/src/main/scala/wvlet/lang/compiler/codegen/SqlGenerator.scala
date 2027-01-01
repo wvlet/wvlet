@@ -5626,10 +5626,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             case e =>
               operand(e, SqlPrecedence.Atom)
         val index =
-          if (
-              isHive || dbType == DBType.Snowflake
-            ) && !ofSqlText
-          then
+          if dbType.countsArraysFromZero && !ofSqlText then
             zeroBasedIndex(a)
           else
             expr(a.index)

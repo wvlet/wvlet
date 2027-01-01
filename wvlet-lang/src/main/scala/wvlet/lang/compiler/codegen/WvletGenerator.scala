@@ -1775,6 +1775,9 @@ class WvletGenerator(
     */
   private def operand(e: Expression)(using sc: SyntaxContext): Doc =
     e match
+      // Has parentheses of its own
+      case r: RLikeExpression if config.sqlDBType.supportRLike =>
+        expr(r)
       // `not regexp_matches(...)` would negate the comparison it is an operand of
       case _: CaseExpr | _: IfExpr | _: NotRLike | _: NotBetween | _: ShouldExpr | _: LambdaExpr =>
         paren(expr(e))
@@ -2037,6 +2040,9 @@ class WvletGenerator(
         true
       case _ =>
         false
+
+  /** Whether the plan is from SQL text, which means what its database does */
+  private def ofSqlText: Boolean = fromSQL || ctx.compilationUnit.isSQL
 
   /** SQL that Wvlet has no form of. An operand is evaluated once, where its hole is */
   private def sqlTemplate(parts: (Doc | String)*): Doc =
@@ -2333,6 +2339,8 @@ class WvletGenerator(
               case e =>
                 operand(e)
           left + ws + text(l.operatorName) + ws + operand(l.right) + escapeClause
+        case r: RLikeExpression if config.sqlDBType.supportRLike =>
+          sqlTemplate("(", hole(r.left), s" ${r.operatorName} ", hole(r.right), ")")
         case r: RLikeExpression =>
           // Wvlet doesn't have native RLIKE, translate to regexp_matches
           r match
@@ -2352,15 +2360,11 @@ class WvletGenerator(
         case ArithmeticBinaryExpr(BinaryExprType.DivideInt, l, r, _) =>
           sqlTemplate("(", hole(l), " // ", hole(r), ")")
         case a @ ArithmeticBinaryExpr(_, l, r, _)
-            if (
-              fromSQL || ctx.compilationUnit.isSQL
-            ) && WvletGenerator.isTextAddition(a) =>
+            if ofSqlText && WvletGenerator.isTextAddition(a) =>
           // The + of Wvlet would join the text
           sqlTemplate("(", hole(l), " + ", hole(r), ")")
         case ArithmeticBinaryExpr(BinaryExprType.Divide, l, r, _)
-            if (
-              fromSQL || ctx.compilationUnit.isSQL
-            ) && config.sqlDBType == DBType.Trino &&
+            if ofSqlText && config.sqlDBType == DBType.Trino &&
               !WvletGenerator.isFraction(l) && !WvletGenerator.isFraction(r) =>
           // Trino drops the fraction if both are integers, and the / of Wvlet doesn't
           sqlTemplate("(", hole(l), " / ", hole(r), ")")
@@ -2420,11 +2424,16 @@ class WvletGenerator(
         case i: Identifier =>
           ownName(i)
         case s: SortItem =>
-          wl(
-            operand(s.sortKey),
-            s.ordering.map(x => text(x.expr)),
-            s.nullOrdering.map(x => text(x.expr))
-          )
+          val nulls = s
+            .nullOrdering
+            .orElse(
+              // Wvlet sorts NULLs last
+              Option.when(
+                ofSqlText && config.sqlDBType.sortsNullsHigh &&
+                  s.ordering.contains(SortOrdering.Descending)
+              )(NullOrdering.NullIsFirst)
+            )
+          wl(operand(s.sortKey), s.ordering.map(x => text(x.expr)), nulls.map(x => text(x.expr)))
         case a: Alias =>
           wl(expr(a.expr), "as", expr(a.nameExpr))
         case s: SingleColumn =>
@@ -2541,6 +2550,12 @@ class WvletGenerator(
           text("{") + cl(r.rows.map(x => expr(x))) + text("}")
         case r: RowConstructor =>
           paren(cl(r.values.map(x => expr(x))))
+        case a: ArrayAccess
+            if ofSqlText && config.sqlDBType.countsArraysFromZero && !a
+              .index
+              .isInstanceOf[StringLiteral] =>
+          // Wvlet counts from 1, and only the database knows an array from a map
+          sqlTemplate(hole(a.arrayExpr), "[", hole(a.index), "]")
         case a: ArrayAccess =>
           receiver(a.arrayExpr) + text("[") + expr(a.index) + text("]")
         case c: CaseExpr =>
@@ -2585,10 +2600,7 @@ class WvletGenerator(
         case Cast(child, t: DataType.TimestampType, false, _)
             if t.withTimeZone && t.precision.nonEmpty =>
           sqlTemplate("cast(", hole(child), s" as ${sqlTypeName(t)})")
-        case c: Cast
-            if c.tryCast && !(
-              fromSQL || ctx.compilationUnit.isSQL
-            ) =>
+        case c: Cast if c.tryCast && !ofSqlText =>
           text("try_cast") + paren(wl(expr(c.child), "as", typeAfterColon(c.castType)))
         case c: Cast if c.tryCast =>
           sqlTemplate("try_cast(", hole(c.child), s" as ${sqlTypeName(c.castType)})")
