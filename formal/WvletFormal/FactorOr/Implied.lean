@@ -27,27 +27,29 @@ open Wvlet.Rewrite (Value Tri)
 def isLocal (cols : List Col) (c : Cond) : Bool :=
   !c.reads.isEmpty && c.reads.all fun i => decide (i ∈ cols)
 
-/-- The conjuncts of a branch local to the input. -/
-def localConjuncts (cols : List Col) (b : List Cond) : List Cond := b.filter (isLocal cols)
+/-- The conjuncts of a branch local to the input that are `safe` (can't fail): the filter runs on
+rows that the branch's other conjuncts exclude (`implied_fails`). -/
+def localConjuncts (cols : List Col) (safe : Cond → Bool) (b : List Cond) : List Cond :=
+  b.filter fun c => isLocal cols c && safe c
 
 /-- The filter the `or` of the branches `bs` implies on the input with columns `cols`: none when a
 branch has no local conjunct, or when the `or` reads only the input's columns already (it moves
 there itself). -/
-def implied (cols : List Col) (bs : List (List Cond)) : Option Cond :=
-  if bs.isEmpty || bs.any (fun b => (localConjuncts cols b).isEmpty) then none
+def implied (cols : List Col) (safe : Cond → Bool) (bs : List (List Cond)) : Option Cond :=
+  if bs.isEmpty || bs.any (fun b => (localConjuncts cols safe b).isEmpty) then none
   else if (disj (bs.map conj)).reads.all (fun i => decide (i ∈ cols)) then none
-  else some (disj (bs.map fun b => conj (localConjuncts cols b)))
+  else some (disj (bs.map fun b => conj (localConjuncts cols safe b)))
 
 /-- The implied filter of a conjunct that is an `or`. -/
-def impliedCond (cols : List Col) : Cond → Option Cond
-  | .or p q => implied cols ((disjuncts (.or p q)).map conjuncts)
+def impliedCond (cols : List Col) (safe : Cond → Bool) : Cond → Option Cond
+  | .or p q => implied cols safe ((disjuncts (.or p q)).map conjuncts)
   | _ => none
 
 /-! ### Soundness -/
 
 /-- The implied filter is TRUE wherever the `or` is. -/
-theorem implied_true (cols : List Col) (bs : List (List Cond)) (i : Cond)
-    (h : implied cols bs = some i) (x : Row) (ho : (disj (bs.map conj)).eval x = .true) :
+theorem implied_true (cols : List Col) (safe : Cond → Bool) (bs : List (List Cond)) (i : Cond)
+    (h : implied cols safe bs = some i) (x : Row) (ho : (disj (bs.map conj)).eval x = .true) :
     i.eval x = .true := by
   simp only [implied] at h
   split at h
@@ -63,11 +65,12 @@ theorem implied_true (cols : List Col) (bs : List (List Cond)) (i : Cond)
   exact hbt c (List.mem_filter.mp hc).1
 
 /-- `impliedCond` gives a filter TRUE wherever the conjunct is. -/
-theorem impliedCond_true (cols : List Col) (e i : Cond) (h : impliedCond cols e = some i)
+theorem impliedCond_true (cols : List Col) (safe : Cond → Bool) (e i : Cond)
+    (h : impliedCond cols safe e = some i)
     (x : Row) (he : e.eval x = .true) : i.eval x = .true := by
   cases e with
   | or p q =>
-    refine implied_true cols _ i h x ?_
+    refine implied_true cols safe _ i h x ?_
     rw [List.map_map, ← he, ← disj_disjuncts x (.or p q), disj_eval, disj_eval, List.map_map]
     congr 1
     apply List.map_congr_left
@@ -77,7 +80,8 @@ theorem impliedCond_true (cols : List Col) (e i : Cond) (h : impliedCond cols e 
   | _ => simp [impliedCond] at h
 
 /-- A WHERE over a conjunct and the filter it implies keeps the conjunct's rows. -/
-theorem filter_implied (cols : List Col) (e i : Cond) (h : impliedCond cols e = some i)
+theorem filter_implied (cols : List Col) (safe : Cond → Bool) (e i : Cond)
+    (h : impliedCond cols safe e = some i)
     (r : Rel) : filter (.and e i) r = filter e r := by
   unfold filter
   apply List.filter_congr
@@ -86,7 +90,7 @@ theorem filter_implied (cols : List Col) (e i : Cond) (h : impliedCond cols e = 
   cases he : e.holds x
   · rfl
   · simp only [Cond.holds, beq_iff_eq] at he ⊢
-    simp [impliedCond_true cols e i h x he]
+    simp [impliedCond_true cols safe e i h x he]
 
 /-! ### Locality -/
 
@@ -133,8 +137,8 @@ theorem reads_disj (ps : List Cond) (hne : ps ≠ []) (c : Col) (hc : c ∈ (dis
     · exact ⟨q, List.mem_cons_of_mem _ hq, h⟩
 
 /-- The implied filter reads only the input's columns, so it can filter that input. -/
-theorem implied_reads (cols : List Col) (bs : List (List Cond)) (i : Cond)
-    (h : implied cols bs = some i) (c : Col) (hc : c ∈ i.reads) : c ∈ cols := by
+theorem implied_reads (cols : List Col) (safe : Cond → Bool) (bs : List (List Cond)) (i : Cond)
+    (h : implied cols safe bs = some i) (c : Col) (hc : c ∈ i.reads) : c ∈ cols := by
   simp only [implied] at h
   split at h
   · contradiction
@@ -146,13 +150,13 @@ theorem implied_reads (cols : List Col) (bs : List (List Cond)) (i : Cond)
     intro he; simp [he] at hb
   obtain ⟨q, hq, hcq⟩ := reads_disj _ (by simpa using hne) c hc
   obtain ⟨b, hb', rfl⟩ := List.mem_map.mp hq
-  have hl : localConjuncts cols b ≠ [] := by
+  have hl : localConjuncts cols safe b ≠ [] := by
     intro he
     apply hb
     simp only [Bool.or_eq_true, List.any_eq_true]
     exact Or.inr ⟨b, hb', by simp [he]⟩
   obtain ⟨d, hd, hcd⟩ := reads_conj _ hl c hcq
-  have := (List.mem_filter.mp hd).2
+  have := (Bool.and_eq_true_iff.mp (List.mem_filter.mp hd).2).1
   simp only [isLocal, Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff,
     List.all_eq_true, decide_eq_true_eq] at this
   exact this.2 c hcd

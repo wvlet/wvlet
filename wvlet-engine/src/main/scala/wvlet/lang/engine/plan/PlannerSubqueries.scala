@@ -17,7 +17,9 @@ import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.*
 import wvlet.lang.engine.exec.*
+import wvlet.lang.engine.expr.Selection
 import wvlet.lang.engine.expr.*
+import wvlet.lang.engine.runtime.FactorOr
 import wvlet.lang.engine.vector.*
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
@@ -36,9 +38,12 @@ trait PlannerSubqueries:
   private[engine] def conjuncts(e: Expression): List[Expression] = factorOrs(splitConjuncts(e))
 
   /** Factor the common conjuncts out of the `or`s among conjuncts, when FactorOr is enabled */
-  private[engine] def factorOrs(conds: List[Expression]): List[Expression] =
+  private[engine] def factorOrs(
+      conds: List[Expression],
+      isSafe: Expression => Boolean = cannotFail
+  ): List[Expression] =
     if enabled(Optimization.FactorOr) then
-      conds.flatMap(factorOr)
+      conds.flatMap(factorOr(_, isSafe))
     else
       conds
 
@@ -57,35 +62,65 @@ trait PlannerSubqueries:
         List(other)
 
   /** (a and b) or (a and c) => a and (b or c), so join keys inside OR branches become usable */
-  private[plan] def factorOr(e: Expression): List[Expression] =
+  private[plan] def factorOr(
+      e: Expression,
+      isSafe: Expression => Boolean = cannotFail
+  ): List[Expression] =
     e match
       case o: Or =>
-        val branches = splitOr(o).map(splitAnd)
-        val keyed    = branches.map(_.map(c => (SourceKey.of(c), c)))
-        val keySets  = keyed.map(_.map(_._1).toSet)
-        val common   = keySets.reduce(_ intersect _)
-        if common.isEmpty then
-          List(e)
-        else
-          val commonExprs = keyed
-            .head
-            .collect {
-              case (k, c) if common.contains(k) =>
-                c
-            }
-          val rest = keyed.map(
-            _.collect {
-              case (k, c) if !common.contains(k) =>
-                c
-            }
-          )
-          if rest.exists(_.isEmpty) then
-            commonExprs
-          else
-            commonExprs :+
+        FactorOr.takeOut(splitOr(o).map(splitAnd))(SourceKey.of, isSafe) match
+          case None =>
+            List(e)
+          case Some((taken, rest)) if rest.exists(_.isEmpty) =>
+            taken
+          case Some((taken, rest)) =>
+            taken :+
               rest.map(_.reduce((a, b) => And(a, b, NoSpan))).reduce((a, b) => Or(a, b, NoSpan))
       case other =>
         List(other)
+
+  /**
+    * Whether an unbound condition can't fail on any row: comparisons of columns and literals of one
+    * type, which need no cast, and AND, OR, and NOT of them. `Selection.isSafe` tells it for bound
+    * ones
+    */
+  private def cannotFail(e: Expression): Boolean =
+    def comparable(es: Expression*): Boolean =
+      val types = es.map(_.dataType)
+      es.forall {
+        case _: NameExpr | _: Literal =>
+          true
+        case _ =>
+          false
+      } && types.forall(_.isResolved) &&
+      (types.forall(_.isNumeric) || types.map(_.typeName).distinct.size == 1)
+    e match
+      case c @ (
+            _: Eq | _: NotEq | _: LessThan | _: LessThanOrEq | _: GreaterThan | _: GreaterThanOrEq |
+            _: Between | _: NotBetween | _: In | _: NotIn
+          ) =>
+        comparable(
+          c.children
+            .collect { case x: Expression =>
+              x
+            }*
+        )
+      case IsNull(c, _) =>
+        comparable(c)
+      case IsNotNull(c, _) =>
+        comparable(c)
+      case c @ (_: And | _: Or | _: Not | _: ParenthesizedExpression) =>
+        c.children
+          .forall {
+            case x: Expression =>
+              cannotFail(x);
+            case _ =>
+              false
+          }
+      case _ =>
+        false
+
+  end cannotFail
 
   private[plan] def splitAnd(e: Expression): List[Expression] =
     e match
@@ -394,6 +429,7 @@ trait PlannerSubqueries:
     */
   private[plan] def planCorrelated[P](
       sub: Relation,
+      outer: Schema,
       plan: Relation => P,
       filtered: Filter => P
   ): (P, List[Expression], Option[List[Attribute]]) =
@@ -408,9 +444,21 @@ trait PlannerSubqueries:
     body match
       case f: Filter =>
         // Planning is lazy, so planning the child only to learn its schema is cheap
-        val childSchema         = namedColumns(f.child)
-        val (local, correlated) = conjuncts(f.filterExpr).partition(c => bindsIn(c, childSchema))
-        val body                =
+        val childSchema = namedColumns(f.child)
+        // The subquery's expressions don't know the types of outer columns
+        def isSafe(c: Expression): Boolean =
+          cannotFail(c) ||
+            !hasSubquery(c) && (
+              try
+                Selection.isSafe(residualBinder(outer, childSchema).bind(c))
+              catch
+                case _: ColumnNotFound =>
+                  false
+            )
+        val (local, correlated) = factorOrs(splitConjuncts(f.filterExpr), isSafe).partition(c =>
+          bindsIn(c, childSchema)
+        )
+        val body =
           if local.isEmpty then
             plan(f.child)
           else
@@ -420,6 +468,8 @@ trait PlannerSubqueries:
         throw StatusCode
           .NOT_IMPLEMENTED
           .newException(s"Unsupported correlated subquery shape: ${other.nodeName}")
+
+  end planCorrelated
 
   private[engine] def bindsIn(e: Expression, schema: Schema): Boolean =
     try
@@ -504,7 +554,7 @@ trait PlannerSubqueries:
       filtered: Filter => P
   ): P =
     val outer                      = b.op(p).schema
-    val (inner, correlated, items) = planCorrelated(s.sub, plan, filtered)
+    val (inner, correlated, items) = planCorrelated(s.sub, outer, plan, filtered)
     val innerSchema                = b.op(inner).schema
     val (pairs, rest)              = correlationKeys(correlated, innerSchema, outer)
     val lb                         = Binder(this, BindScope(outer))
@@ -614,7 +664,7 @@ trait PlannerSubqueries:
       throw StatusCode
         .NOT_IMPLEMENTED
         .newException("Unsupported correlated scalar subquery with GROUP BY or HAVING")
-    val (inner, correlated, items) = planCorrelated(sub, plan, filtered)
+    val (inner, correlated, items) = planCorrelated(sub, outerSchema, plan, filtered)
     val innerSchema                = b.op(inner).schema
     val (pairs, rest)              = correlationKeys(correlated, innerSchema, outerSchema)
     if rest.nonEmpty || pairs.isEmpty then
@@ -941,7 +991,7 @@ trait PlannerSubqueries:
       filtered: Filter => P
   ): (P, String) =
     val outerSchema                = b.op(outer).schema
-    val (inner, correlated, items) = planCorrelated(sub, plan, filtered)
+    val (inner, correlated, items) = planCorrelated(sub, outerSchema, plan, filtered)
     val innerSchema                = b.op(inner).schema
     checkExistsItems(sub, items, outerSchema)
     if alwaysExists(sub, items, correlated, outerSchema, innerSchema) then

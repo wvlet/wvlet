@@ -5,8 +5,9 @@ Licensed under the Apache License, Version 2.0.
 under three-valued logic, so a WHERE keeps the same rows.
 
 The rule splits a conjunct `o` that is an `or` into its branches, and each branch into its
-conjuncts. A conjunct whose key appears in every branch is common; with `C` the common conjuncts of
-the first branch and `R i` the other conjuncts of branch `i`:
+conjuncts. A conjunct whose key appears in every branch is common. It is taken out when it can't
+fail, or when the first branch has only conjuncts taken out before it, so that no condition guards
+it (`Guards.lean`). With `C` the conjuncts taken out of the first branch and `R i` the other conjuncts of branch `i`:
 
 - `(C and R 1) or ... or (C and R n)` becomes `C and (R 1 or ... or R n)` (distributivity), and
 - when some `R i` is empty, `C` alone (absorption: `C or (C and R) = C`).
@@ -169,29 +170,42 @@ variable {K : Type} [DecidableEq K]
 def isCommon (key : Cond → K) (bs : List (List Cond)) (c : Cond) : Bool :=
   bs.all fun b => b.any fun c' => decide (key c' = key c)
 
-/-- `FactorOr.factor` over the branches' conjuncts: the factored conjuncts, or none when no
-conjunct is common to every branch. The common conjuncts are taken from the first branch. -/
-def factor (key : Cond → K) (bs : List (List Cond)) : Option (List Cond) :=
+/-- The conjuncts of the first branch to take out: the common ones that are `safe` (can't fail), or
+that have only taken ones before them (`lead`). -/
+def takeOut (common safe : Cond → Bool) : Bool → List Cond → List Cond
+  | _, [] => []
+  | lead, c :: cs =>
+    if common c && (safe c || lead) then c :: takeOut common safe lead cs
+    else takeOut common safe false cs
+
+/-- Whether a conjunct with the key of `c` is among the ones taken out. -/
+def isTaken (key : Cond → K) (C : List Cond) (c : Cond) : Bool :=
+  C.any fun c' => decide (key c' = key c)
+
+/-- `FactorOr.factor` over the branches' conjuncts: the factored conjuncts, or none when none can
+be taken out of the first branch. `safe` tells the conjuncts that can't fail. -/
+def factor (key : Cond → K) (safe : Cond → Bool) (bs : List (List Cond)) : Option (List Cond) :=
   match bs with
   | [] => none
   | h :: _ =>
-    let common := h.filter (isCommon key bs)
-    if common.isEmpty then none
+    let C := takeOut (isCommon key bs) safe true h
+    if C.isEmpty then none
     else
-      let rest := bs.map fun b => b.filter fun c => !isCommon key bs c
-      if rest.any List.isEmpty then some common
-      else some (common ++ [disj (rest.map conj)])
+      let rest := bs.map fun b => b.filter fun c => !isTaken key C c
+      if rest.any List.isEmpty then some C
+      else some (C ++ [disj (rest.map conj)])
 
 /-- The factored conjuncts of a conjunct that is an `or`. -/
-def factorCond (key : Cond → K) : Cond → Option (List Cond)
-  | .or p q => factor key ((disjuncts (.or p q)).map conjuncts)
+def factorCond (key : Cond → K) (safe : Cond → Bool) : Cond → Option (List Cond)
+  | .or p q => factor key safe ((disjuncts (.or p q)).map conjuncts)
   | _ => none
 
 /-- `FactorOr.factorConjuncts`: each conjunct of a filter condition replaced by its factored
 conjuncts, or none when no conjunct factors. -/
-def factorConjuncts (key : Cond → K) (e : Cond) : Option Cond :=
+def factorConjuncts (key : Cond → K) (e : Cond) (safe : Cond → Bool := fun _ => true) :
+    Option Cond :=
   let cs := conjuncts e
-  let fs := cs.map (factorCond key)
+  let fs := cs.map (factorCond key safe)
   if fs.all Option.isNone then none
   else some (conj ((cs.zip fs).flatMap fun (c, fc) => fc.getD [c]))
 
@@ -210,14 +224,33 @@ theorem faithful_id (x : Row) : FaithfulOn (K := Cond) id x := by
 section
 variable {key : Cond → K} {bs : List (List Cond)} {x : Row}
 
-/-- A common conjunct has a conjunct with its key, hence its value, in every branch. -/
+omit [DecidableEq K] in
+theorem takeOut_common {common safe : Cond → Bool} {lead : Bool} {b : List Cond} {c : Cond}
+    (h : c ∈ takeOut common safe lead b) : c ∈ b ∧ common c = true := by
+  induction b generalizing lead with
+  | nil => simp [takeOut] at h
+  | cons d ds ih =>
+    simp only [takeOut] at h
+    split at h
+    · rename_i hd
+      rcases List.mem_cons.mp h with rfl | h
+      · exact ⟨List.mem_cons_self, (Bool.and_eq_true_iff.mp hd).1⟩
+      · exact ⟨List.mem_cons_of_mem _ (ih h).1, (ih h).2⟩
+    · exact ⟨List.mem_cons_of_mem _ (ih h).1, (ih h).2⟩
+
+/-- A common conjunct has a conjunct with its value in every branch. -/
 theorem common_in_branch (hf : FaithfulOn key x) {c : Cond} (hc : isCommon key bs c = true)
-    {b : List Cond} (hb : b ∈ bs) : ∃ c' ∈ b, c'.eval x = c.eval x ∧ isCommon key bs c' = true := by
+    {b : List Cond} (hb : b ∈ bs) : ∃ c' ∈ b, c'.eval x = c.eval x := by
   simp only [isCommon, List.all_eq_true, List.any_eq_true, decide_eq_true_eq] at hc
   obtain ⟨c', hc', hk⟩ := hc b hb
-  refine ⟨c', hc', hf _ _ hk, ?_⟩
-  simp only [isCommon, List.all_eq_true, List.any_eq_true, decide_eq_true_eq, hk]
-  exact hc
+  exact ⟨c', hc', hf _ _ hk⟩
+
+/-- A conjunct whose key is taken out has its value among the ones taken out. -/
+theorem taken_value (hf : FaithfulOn key x) {C : List Cond} {c : Cond}
+    (hc : isTaken key C c = true) : ∃ c' ∈ C, c'.eval x = c.eval x := by
+  simp only [isTaken, List.any_eq_true, decide_eq_true_eq] at hc
+  obtain ⟨c', hc', hk⟩ := hc
+  exact ⟨c', hc', hf _ _ hk⟩
 
 end
 
@@ -328,22 +361,17 @@ end
 
 /-- Factoring keeps the value of the `or`, on every row whose conjuncts with the same key have the
 same value: the factored conjuncts' `and` is the `or` of the branches. -/
-theorem factor_sound (key : Cond → K) (bs : List (List Cond)) (cs : List Cond)
-    (h : factor key bs = some cs) (x : Row) (hf : FaithfulOn key x) :
+theorem factor_sound (key : Cond → K) (safe : Cond → Bool) (bs : List (List Cond))
+    (cs : List Cond) (h : factor key safe bs = some cs) (x : Row) (hf : FaithfulOn key x) :
     (conj cs).eval x = (disj (bs.map conj)).eval x := by
   rw [disj_eval, List.map_map, Function.comp_def]
   match bs, h with
   | hd :: tl, h =>
-    have toC : ∀ c, isCommon key (hd :: tl) c = true →
-        ∃ c' ∈ hd.filter (isCommon key (hd :: tl)), c'.eval x = c.eval x := by
-      intro c hc
-      obtain ⟨c', hc', he, hcc⟩ := common_in_branch hf hc List.mem_cons_self
-      exact ⟨c', List.mem_filter.mpr ⟨hc', hcc⟩, he⟩
-    have toB : ∀ c ∈ hd.filter (isCommon key (hd :: tl)), ∀ b ∈ hd :: tl,
-        ∃ c' ∈ b, c'.eval x = c.eval x := by
-      intro c hc b hb
-      obtain ⟨c', hc', he, -⟩ := common_in_branch hf (List.mem_filter.mp hc).2 hb
-      exact ⟨c', hc', he⟩
+    let C := takeOut (isCommon key (hd :: tl)) safe true hd
+    have toC : ∀ c, isTaken key C c = true → ∃ c' ∈ C, c'.eval x = c.eval x :=
+      fun c hc => taken_value hf hc
+    have toB : ∀ c ∈ C, ∀ b ∈ hd :: tl, ∃ c' ∈ b, c'.eval x = c.eval x :=
+      fun c hc b hb => common_in_branch hf (takeOut_common hc).2 hb
     simp only [factor] at h
     split at h
     · contradiction
@@ -352,22 +380,22 @@ theorem factor_sound (key : Cond → K) (bs : List (List Cond)) (cs : List Cond)
       rename_i hrest
       obtain ⟨r, hr, hre⟩ := List.any_eq_true.mp hrest
       obtain ⟨b0, hb0, rfl⟩ := List.mem_map.mp hr
-      refine absorb b0 hb0 (fun c hc => ?_) toC toB
-      cases hic : isCommon key (hd :: tl) c
-      · have : c ∈ b0.filter fun c => !isCommon key (hd :: tl) c :=
+      refine absorb (ic := isTaken key C) b0 hb0 (fun c hc => ?_) toC toB
+      cases hic : isTaken key C c
+      · have : c ∈ b0.filter fun c => !isTaken key C c :=
           List.mem_filter.mpr ⟨hc, by simp [hic]⟩
-        simp_all
+        simp_all [C]
       · rfl
     · cases h
-      simpa only [List.map_map, Function.comp_def] using distrib toC toB
+      simpa only [List.map_map, Function.comp_def] using distrib (ic := isTaken key C) toC toB
 
 /-- `factorCond` keeps the value of the conjunct. -/
-theorem factorCond_sound (key : Cond → K) (e : Cond) (cs : List Cond)
-    (h : factorCond key e = some cs) (x : Row) (hf : FaithfulOn key x) :
+theorem factorCond_sound (key : Cond → K) (safe : Cond → Bool) (e : Cond) (cs : List Cond)
+    (h : factorCond key safe e = some cs) (x : Row) (hf : FaithfulOn key x) :
     (conj cs).eval x = e.eval x := by
   cases e with
   | or p q =>
-    rw [factor_sound key _ cs h x hf, disj_eval, List.map_map, ← disj_disjuncts x (.or p q),
+    rw [factor_sound key safe _ cs h x hf, disj_eval, List.map_map, ← disj_disjuncts x (.or p q),
       disj_eval]
     rw [List.map_map]
     congr 1
@@ -378,8 +406,8 @@ theorem factorCond_sound (key : Cond → K) (e : Cond) (cs : List Cond)
   | _ => simp [factorCond] at h
 
 /-- `factorConjuncts` keeps the value of the condition. -/
-theorem factorConjuncts_sound (key : Cond → K) (e e' : Cond) (h : factorConjuncts key e = some e')
-    (x : Row) (hf : FaithfulOn key x) : e'.eval x = e.eval x := by
+theorem factorConjuncts_sound (key : Cond → K) (safe : Cond → Bool) (e e' : Cond)
+    (h : factorConjuncts key e safe = some e') (x : Row) (hf : FaithfulOn key x) : e'.eval x = e.eval x := by
   simp only [factorConjuncts] at h
   split at h
   · contradiction
@@ -387,7 +415,7 @@ theorem factorConjuncts_sound (key : Cond → K) (e e' : Cond) (h : factorConjun
   rw [← conj_conjuncts x e, conj_eval, conj_eval]
   -- conjunct by conjunct
   have : ∀ cs : List Cond,
-      andT (((cs.zip (cs.map (factorCond key))).flatMap fun (c, fc) => fc.getD [c]).map
+      andT (((cs.zip (cs.map (factorCond key safe))).flatMap fun (c, fc) => fc.getD [c]).map
         (·.eval x)) = andT (cs.map (·.eval x)) := by
     intro cs
     induction cs with
@@ -396,24 +424,24 @@ theorem factorConjuncts_sound (key : Cond → K) (e e' : Cond) (h : factorConjun
       simp only [List.map_cons, List.zip_cons_cons, List.flatMap_cons, List.map_append,
         andT_append, ih]
       congr 1
-      cases hc : factorCond key c with
+      cases hc : factorCond key safe c with
       | none => simp [andT, Tri.and_true]
       | some fc =>
         simp only [Option.getD_some]
-        rw [← conj_eval, factorCond_sound key c fc hc x hf]
+        rw [← conj_eval, factorCond_sound key safe c fc hc x hf]
   exact this _
 
 /-- A WHERE over the factored condition keeps the same rows. -/
-theorem filter_sound (key : Cond → K) (e e' : Cond) (h : factorConjuncts key e = some e')
-    (r : Rel) (hf : ∀ x ∈ r, FaithfulOn key x) : filter e' r = filter e r := by
+theorem filter_sound (key : Cond → K) (safe : Cond → Bool) (e e' : Cond)
+    (h : factorConjuncts key e safe = some e') (r : Rel) (hf : ∀ x ∈ r, FaithfulOn key x) : filter e' r = filter e r := by
   unfold filter
   apply List.filter_congr
   intro x hx
-  simp only [Cond.holds, factorConjuncts_sound key e e' h x (hf x hx)]
+  simp only [Cond.holds, factorConjuncts_sound key safe e e' h x (hf x hx)]
 
 /-- With the condition itself as the key, factoring always keeps the rows. -/
-theorem filter_sound_id (e e' : Cond) (h : factorConjuncts (K := Cond) id e = some e') (r : Rel) :
-    filter e' r = filter e r :=
-  filter_sound id e e' h r fun x _ => faithful_id x
+theorem filter_sound_id (safe : Cond → Bool) (e e' : Cond)
+    (h : factorConjuncts (K := Cond) id e safe = some e') (r : Rel) : filter e' r = filter e r :=
+  filter_sound id safe e e' h r fun x _ => faithful_id x
 
 end Wvlet.FactorOr
