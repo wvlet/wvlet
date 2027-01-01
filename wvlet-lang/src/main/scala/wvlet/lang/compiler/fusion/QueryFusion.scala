@@ -258,10 +258,13 @@ object QueryFusion:
               // An unnamed column keeps its name, and another item takes the model column's unique
               // name
               val name =
-                if ColumnRefs.refOf(item.expr, m.block.aliases).isDefined then
-                  item.outputName(i)
-                else
-                  item.name.getOrElse(target)
+                item.expr match
+                  case e: NameExpr
+                      if ColumnRefs.refOf(e, m.block.aliases).isDefined ||
+                        !QueryBlock.isAggregateCall(e) =>
+                    item.outputName(i)
+                  case _ =>
+                    item.name.getOrElse(target)
               SingleColumn(ident(name), ident(target), NoSpan): Attribute
             }
             restores += ((m, ExprKey.andAll(restore.result()).orNull, items))

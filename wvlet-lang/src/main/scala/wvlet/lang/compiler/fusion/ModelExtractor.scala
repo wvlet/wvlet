@@ -143,12 +143,13 @@ object ModelExtractor:
             v.name.name
           case f: TopLevelFunctionDef =>
             f.functionDef.name.name
+          case p: PartialQueryDef =>
+            p.name.name
         }
         .map(_.toLowerCase)
         .toSet
-    // `use schema`, `import`, or `type` changes what the names of the queries mean
     val unsupported = statements.collectFirst {
-      case s if !isQueryOrDefinition(s) =>
+      case s if !keepsNames(s) =>
         s"its file has a ${s.nodeName} statement"
     }
     if queries.size == 1 then
@@ -162,9 +163,11 @@ object ModelExtractor:
 
   end parse
 
-  private def isQueryOrDefinition(s: LogicalPlan): Boolean =
+  /** Whether the names of the queries mean the same without `s`, unlike after `use schema` */
+  private def keepsNames(s: LogicalPlan): Boolean =
     s match
-      case _: Query | _: ModelDef | _: ValDef | _: TopLevelFunctionDef =>
+      case _: Query | _: ModelDef | _: ValDef | _: TopLevelFunctionDef | _: PartialQueryDef |
+          _: FlowDef | _: ShowQuery | _: ExplainPlan | _: UseDevice =>
         true
       case _ =>
         false

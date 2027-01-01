@@ -237,8 +237,8 @@ object QueryBlock:
     tables
       .find(t => src.localNames.contains(t.name))
       .foreach(t => unsupported(s"reads ${t.name}, which its file defines"))
-    checkLocalNames(src)
-    val aliases    = tables.map(_.alias).toSet
+    val aliases = tables.map(_.alias).toSet
+    checkLocalNames(src, aliases)
     val aggregated =
       groupBy.isDefined || itemsNode.exists(_.isInstanceOf[Agg]) ||
         items.getOrElse(Nil).exists(i => hasAggregateCall(i.expr, aliases))
@@ -271,7 +271,7 @@ object QueryBlock:
                     .getOrElse(unsupported(s"group by ordinal ${o}"))
                 case None =>
                   if src.isSQL then
-                    checkKey(k.child, items.getOrElse(Nil))
+                    checkKey(k.child, items.getOrElse(Nil), aliases)
                   k.child
           }
         val keyNames = keys
@@ -293,37 +293,49 @@ object QueryBlock:
     * Refuse a SQL key that is the alias of another value in the select list: engines differ on
     * whether it names that value or a column of the tables
     */
-  private def checkKey(key: Expression, items: List[BlockItem]): Unit = ColumnRefs
-    .refOf(key, Set.empty)
-    .foreach { k =>
-      val isAlias = items.exists { i =>
-        i.name.contains(k.name) && !(
-          i.expr match
-            case c: Identifier =>
-              c.leafName.equalsIgnoreCase(k.name)
-            case DotRef(_: Identifier, c, _, _) =>
-              c.leafName.equalsIgnoreCase(k.name)
-            case _ =>
-              false
-        )
+  private def checkKey(key: Expression, items: List[BlockItem], aliases: Set[String]): Unit =
+    ColumnRefs
+      .refOf(key, Set.empty)
+      .foreach { k =>
+        val isAlias = items.exists { i =>
+          i.name.exists(_.equalsIgnoreCase(k.name)) && !(
+            i.expr match
+              case c: Identifier =>
+                c.leafName.equalsIgnoreCase(k.name)
+              case DotRef(q: Identifier, c, _, _) =>
+                // Of several tables, more than one may have the column
+                aliases == Set(q.unquotedValue.toLowerCase) && c.leafName.equalsIgnoreCase(k.name)
+              case _ =>
+                false
+          )
+        }
+        if isAlias then
+          unsupported(s"group by the alias ${k.name}")
       }
-      if isAlias then
-        unsupported(s"group by the alias ${k.name}")
-    }
 
-  /** Refuse a query with a value or function that its file defines */
-  private def checkLocalNames(src: QuerySource): Unit =
+  /** Refuse a query that reads a value or calls a function that its file defines */
+  private def checkLocalNames(src: QuerySource, aliases: Set[String]): Unit =
     if src.localNames.nonEmpty then
-      val nodes      = src.query.collectAllNodes
-      val tableNames =
-        nodes
-          .collect { case t: TableRef =>
-            t.name.collectAllNodes
-          }
-          .flatten
+      val nodes = src.query.collectAllNodes
+      // Names of tables, columns, and aliases
+      val others = nodes
+        .collect {
+          case t: TableRef =>
+            List(t.name)
+          case a: AliasedRelation =>
+            List(a.alias)
+          case c: SingleColumn =>
+            List(c.nameExpr)
+          case a: Alias =>
+            List(a.nameExpr)
+          case d: DotRef if ColumnRefs.refOf(d, aliases).isDefined =>
+            List(d.qualifier, d.name)
+        }
+        .flatten
+        .flatMap(_.collectAllNodes)
       nodes.foreach {
         case i: Identifier
-            if src.localNames.contains(i.unquotedValue.toLowerCase) && !tableNames.exists(_ eq i) =>
+            if src.localNames.contains(i.unquotedValue.toLowerCase) && !others.exists(_ eq i) =>
           unsupported(s"uses ${i.unquotedValue}, which its file defines")
         case _ =>
       }
