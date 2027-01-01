@@ -1481,22 +1481,16 @@ object SetOperation:
         SchemaType(None, head.typeName, merged)
 
   private def mergeColumn(types: List[DataType]): DataType =
-    def isText(t: DataType): Boolean =
-      t match
-        case StringType | _: VarcharType | _: CharType =>
-          true
-        case _ =>
-          false
     def isTextPeer(t: DataType): Boolean =
       t match
         case NullType | BooleanType | DateType | DurationType | _: TimestampType =>
           true
         case _ =>
-          isText(t) || t.isNumeric
+          t.isText || t.isNumeric
     val head = types.head
     // Text branches alone (or with NULLs) keep the head's type below
-    if types.exists(isText) && types.forall(isTextPeer) &&
-      !types.forall(t => isText(t) || t == NullType)
+    if types.exists(_.isText) && types.forall(isTextPeer) &&
+      !types.forall(t => t.isText || t == NullType)
     then
       StringType
     else if head == NullType then

@@ -31,6 +31,7 @@ import wvlet.lang.model.DataType.TimestampType
 import wvlet.lang.model.DataType.TypeParameter
 import wvlet.lang.model.DataType.TypeVariable
 import wvlet.lang.model.DataType.UnresolvedTypeParameter
+import wvlet.lang.model.DataType.CharType
 import wvlet.lang.model.DataType.VarcharType
 import wvlet.lang.model.expr.Identifier
 import wvlet.lang.model.expr.Literal
@@ -177,6 +178,8 @@ object DataTypeParser extends LogSupport:
           DataType.getPrimitiveType("varchar")
         else
           VarcharType(params.headOption)
+      case "char" if params.size <= 1 =>
+        CharType(params.headOption)
       case "time" if params.size <= 1 =>
         TimestampType(TimestampField.TIME, withTimeZone = false, params.headOption)
       case "array" if params.size == 1 =>

@@ -2954,7 +2954,7 @@ object WvletGenerator:
   /** Whether `e` is a `+` with a text, which adds numbers in SQL and joins texts in Wvlet */
   private[compiler] def isTextAddition(e: ArithmeticBinaryExpr): Boolean =
     e.exprType == BinaryExprType.Add &&
-      (e.left.dataType == DataType.StringType || e.right.dataType == DataType.StringType)
+      (e.left.dataType.isText || e.right.dataType.isText)
 
   /**
     * Whether `e` is an integer in Wvlet too, where `/` keeps the fraction. The type of other

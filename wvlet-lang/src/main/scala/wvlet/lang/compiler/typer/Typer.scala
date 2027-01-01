@@ -236,8 +236,7 @@ object Typer extends Phase("typer") with LogSupport:
         case _ =>
           false
     val (l, r) = (op.left.dataType, op.right.dataType)
-    op.exprType == BinaryExprType.Add &&
-    (isInstant(l) && r == DataType.StringType || l == DataType.StringType && isInstant(r))
+    op.exprType == BinaryExprType.Add && (isInstant(l) && r.isText || l.isText && isInstant(r))
 
   private def unknownMember(d: DotRef, grouped: Boolean)(using ctx: Context): Nothing =
     val name = d.name.leafName

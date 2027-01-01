@@ -1070,17 +1070,10 @@ object SqlGenerator:
           .zip(own.fields)
           .zipWithIndex
           .collect {
-            case ((m, o), i) if m.dataType == DataType.StringType && !isText(o.dataType) =>
+            case ((m, o), i) if m.dataType == DataType.StringType && !o.dataType.isText =>
               i
           }
           .toSet
-
-  private def isText(t: DataType): Boolean =
-    t match
-      case DataType.StringType | _: DataType.VarcharType | _: DataType.CharType =>
-        true
-      case _ =>
-        false
 
   /** True if `x` can be the left input of `s` without parentheses */
   private def bindsFirst(x: Relation, s: SetOperation): Boolean =

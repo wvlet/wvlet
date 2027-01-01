@@ -24,6 +24,9 @@ abstract class Type:
   def typeDescription: String
   def isFunctionType: Boolean = false
   def isResolved: Boolean
+
+  /** Whether this is a type of texts, with or without a declared length */
+  def isText: Boolean                                 = false
   def isNotResolved: Boolean                          = !isResolved
   def isBound: Boolean                                = true
   def bind(typeArgMap: Map[TypeName, DataType]): Type =
