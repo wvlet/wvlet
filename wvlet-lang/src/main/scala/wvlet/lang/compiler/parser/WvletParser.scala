@@ -3887,8 +3887,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     items
 
   /**
-    * Names separated by commas. A keyword that isn't reserved may also be the operator after the
-    * list, such as `count`, so it is a name only at the start or before another comma
+    * Names separated by commas. After the first one, a keyword that isn't reserved may start what
+    * follows the list, so it is a name only before another comma
     */
   private def nameList[A](item: () => A): List[A] =
     var isFirst = true
@@ -3900,6 +3900,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   private def isNameInList: Boolean =
     val t = scanner.lookAhead().token
     t.tokenType != TokenType.Keyword ||
+    // `exclude a, count, b` counts the rows and joins b
+    t != WvletToken.COUNT &&
     t.isNonReservedKeyword && scanner.peekAhead(2).lift(1).exists(_.token == WvletToken.COMMA)
 
   private def columnList(): List[Identifier] = nameList(() => identifierSingle())

@@ -34,7 +34,6 @@ class NonReservedNameTest extends UniTest:
           s"table t = {\n  a: int\n  ${w}: long\n}",
           s"select {${w}: 1, b: 2}",
           s"from t exclude ${w}",
-          s"from t exclude a, ${w}, b",
           s"from t shift ${w}",
           s"from t rename ${w} as n, ${w} as m",
           s"rename table ${w} to c"
@@ -50,8 +49,12 @@ class NonReservedNameTest extends UniTest:
   }
 
   test("tell a column from the operator after a list") {
-    bodyOf("from t exclude a, count, b") shouldMatch { case e: ExcludeColumnsFromRelation =>
-      e.columnNames.map(_.leafName) shouldBe List("a", "count", "b")
+    bodyOf("from t exclude a, stage, b") shouldMatch { case e: ExcludeColumnsFromRelation =>
+      e.columnNames.map(_.leafName) shouldBe List("a", "stage", "b")
+    }
+    bodyOf("from t exclude a, count, b") shouldMatch { case Join(_, _: Count, _, _, _, _) =>
+    }
+    bodyOf("from t pivot on a\ncount, b") shouldMatch { case Join(_, _: Count, _, _, _, _) =>
     }
     bodyOf("from t exclude a\ncount") shouldMatch { case _: Count =>
     }
