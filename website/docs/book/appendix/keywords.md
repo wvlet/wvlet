@@ -46,4 +46,8 @@ order by `order`
 
 These keywords are not reserved, so you can use them as names without backquotes: `activate`, `activity`, `call`, `concat`, `count`, `depends`, `each`, `end`, `flow`, `fork`, `merge`, `route`, `stage`, `wait`.
 
+After a comma, such a word is a name, too: `exclude user_id, count` leaves out two columns. If a list ends with a comma, start the next operator with `|`, and leave the comma out before the next `stage` of a flow.
+
+`to` and `from` need no backquotes as names of arguments before a colon, as in `call mail.send(to: 'a@example.com')`.
+
 Some words have a meaning only in certain places, such as `table`, `trait`, `apply`, and `unnest`. You can use them as names too.

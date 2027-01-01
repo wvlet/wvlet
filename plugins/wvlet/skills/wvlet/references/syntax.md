@@ -661,3 +661,6 @@ These words cannot be bare column or table names. Quote them with back quotes
 <!-- BEGIN GENERATED: reserved-keywords -->
 `add`, `agg`, `all`, `and`, `append`, `as`, `asc`, `asof`, `be`, `between`, `by`, `case`, `contain`, `create`, `cross`, `debug`, `dedup`, `def`, `delete`, `desc`, `describe`, `distinct`, `drop`, `else`, `escape`, `except`, `exclude`, `execute`, `exists`, `explain`, `export`, `extends`, `false`, `first`, `for`, `from`, `full`, `group`, `having`, `if`, `import`, `in`, `inline`, `inner`, `intersect`, `is`, `join`, `last`, `left`, `let`, `like`, `limit`, `map`, `model`, `native`, `not`, `null`, `nulls`, `of`, `on`, `or`, `order`, `over`, `package`, `partition`, `pivot`, `rename`, `right`, `rows`, `run`, `sample`, `save`, `select`, `shift`, `should`, `show`, `test`, `then`, `this`, `to`, `true`, `truncate`, `type`, `unpivot`, `update`, `use`, `val`, `when`, `where`, `with`
 <!-- END GENERATED: reserved-keywords -->
+
+Words such as `count`, `end`, and `stage` are names without quotes, also after a comma:
+`exclude user_id, count` drops two columns. After a trailing comma, start the next operator with `|`.
