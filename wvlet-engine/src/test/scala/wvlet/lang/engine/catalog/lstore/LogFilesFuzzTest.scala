@@ -26,6 +26,7 @@ import wvlet.uni.io.ListOptions
 import wvlet.uni.cloud.parquet.ParquetException
 
 import scala.collection.immutable.ArraySeq
+import scala.util.Using
 import scala.util.control.NonFatal
 
 /** The files of an L-Store database. The changed files are those of the golden databases */
@@ -41,6 +42,10 @@ class LogFilesFuzzTest extends ReaderFuzzTest:
   private lazy val files: Seq[(String, Array[Byte])] = filesUnder(database)
     .map(p => p.path.stripPrefix(s"${database.path}/") -> FileSystem.readBytes(p))
     .filter(_._2.length < 4000)
+
+  // On Scala Native, FileSystem.readBytes needs an array of 8 times the size of the file
+  private def readAll(p: IOPath): Array[Byte] =
+    Using.resource(FileSystem.readStream(p))(_.readAllBytes())
 
   /** Up to `n` files under `folder`, of different sizes */
   private def filesOf(folder: String, n: Int = 12): Seq[Array[Byte]] =
@@ -251,10 +256,9 @@ class LogFilesFuzzTest extends ReaderFuzzTest:
   // The parts of a real index, after a byte of their kind and one of their row groups
   private def footerParts: Seq[Array[Byte]] =
     val footers = filesUnder(IOPath.parse("spec/tpch/data"))
-      .filter(_.path.endsWith(".parquet"))
-      .map(FileSystem.readBytes)
-      .filter(_.length < 1000000)
+      .filter(p => p.path.endsWith(".parquet") && FileSystem.info(p).size < 1000000)
       .take(3)
+      .map(readAll)
       .flatMap { b =>
         val n   = b.length
         val len = (0 until 4).map(i => (b(n - 8 + i) & 0xff) << (8 * i)).reduce(_ | _)

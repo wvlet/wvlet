@@ -19,13 +19,15 @@ private[engine] object ProcessTree:
     * Runs `command` with a shell, and ends with its exit code once nothing holds its output open.
     * If the process ended earlier, Java could close the pipe before a child's later output is read
     */
-  def shell(command: String): ProcessBuilder = ProcessBuilder(
-    "sh",
-    "-c",
-    """exec 4>&1; s=$({ { sh -c "$1" 3>&- 4>&-; echo $? >&3; } | cat >&4 3>&-; } 3>&1); exit "$s"""",
-    "sh",
-    command
-  )
+  def shell(command: String): ShellProcess =
+    val p = ProcessBuilder(
+      "sh",
+      "-c",
+      """exec 4>&1; s=$({ { sh -c "$1" 3>&- 4>&-; echo $? >&3; } | cat >&4 3>&-; } 3>&1); exit "$s"""",
+      "sh",
+      command
+    ).start()
+    ShellProcess(p, p.getInputStream)
 
   def kill(p: Process): Unit =
     p.descendants().forEach(d => d.destroyForcibly())
