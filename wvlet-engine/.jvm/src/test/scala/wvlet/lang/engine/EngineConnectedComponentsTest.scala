@@ -33,7 +33,7 @@ class EngineConnectedComponentsTest extends UniTest:
       s"[${a.map(key).getOrElse("null")}, ${b.map(key).getOrElse("null")}]"
     )
     s"""from [${rows.mkString(", ")}] as e(src, dst)
-       || connected_components(src, dst)""".stripMargin
+       |apply connected_components(src, dst)""".stripMargin
 
   private def check(query: String): Unit =
     val r = conformance.compareQuery(query)
@@ -57,7 +57,7 @@ class EngineConnectedComponentsTest extends UniTest:
 
   test("should match DuckDB over a table and before other operators") {
     check("""from nation
-        || connected_components(n_regionkey, n_nationkey)
+        |apply connected_components(n_regionkey, n_nationkey)
         || where node != component
         || agg _.count""".stripMargin)
   }
@@ -69,11 +69,11 @@ class EngineConnectedComponentsTest extends UniTest:
         |  from region
         |  | select r_regionkey as src, r_regionkey as dst
         |}
-        || connected_components(src, dst)""".stripMargin)
+        |apply connected_components(src, dst)""".stripMargin)
     check("""from nation
         || order by n_nationkey
         || limit 10
-        || connected_components(n_regionkey, n_nationkey)""".stripMargin)
+        |apply connected_components(n_regionkey, n_nationkey)""".stripMargin)
   }
 
 end EngineConnectedComponentsTest

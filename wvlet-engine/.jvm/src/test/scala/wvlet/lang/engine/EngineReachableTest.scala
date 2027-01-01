@@ -66,7 +66,7 @@ class EngineReachableTest extends UniTest:
 
   test("should match DuckDB over a table and before other operators") {
     check("""from nation
-        || reachable(n_regionkey, n_nationkey)
+        |apply reachable(n_regionkey, n_nationkey)
         || agg _.count""".stripMargin)
   }
 

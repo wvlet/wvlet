@@ -187,14 +187,14 @@ case class TransactionBlock(body: List[LogicalPlan], rollback: Boolean, span: Sp
   override def children: List[LogicalPlan] = body
 
 /**
-  * A partial query definition that can be applied to relations via pipe. Unlike ModelDef which
+  * A partial query definition that can be applied to relations with `apply`. Unlike ModelDef which
   * defines a complete query starting with 'from', PartialQueryDef defines a query fragment starting
   * with an operator (where, select, etc.) that can be composed with any relation.
   *
   * Example: def is_active = where age > 18 def core_fields = select id, name def older_than(min:
   * int) = where age > min
   *
-  * Usage: from users | is_active | core_fields
+  * Usage: from users apply is_active apply core_fields
   */
 case class PartialQueryDef(
     name: TermName,

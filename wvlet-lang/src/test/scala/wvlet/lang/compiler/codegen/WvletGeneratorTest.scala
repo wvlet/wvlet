@@ -36,7 +36,7 @@ class WvletGeneratorTest extends UniTest:
   }
 
   test("should print partial query applications with apply") {
-    val printed = print("from t | in_segment('a') | is_adult")
+    val printed = print("from t apply in_segment('a') apply is_adult")
     printed shouldContain "apply in_segment('a')"
     printed shouldContain "apply is_adult"
     print(printed) shouldBe printed
@@ -138,7 +138,10 @@ class WvletGeneratorTest extends UniTest:
   }
 
   test("should print a comma only between the sources of a query") {
-    val printed = print("flow c = { stage e = from p e, e, r save to a }").replaceAll(" +", " ")
+    val printed = print("flow c = { stage e = from p apply e, e, r save to a }").replaceAll(
+      " +",
+      " "
+    )
     printed shouldContain "cross join e cross join r | save to a"
   }
 
@@ -357,8 +360,8 @@ class WvletGeneratorTest extends UniTest:
   }
 
   test("should keep a step after describe parseable") {
-    val printed = print("from t\ndescribe\n| is_adult")
-    printed shouldContain "| is_adult"
+    val printed = print("from t\ndescribe\n| apply is_adult")
+    printed shouldContain "| apply is_adult"
     print(printed) shouldBe printed
   }
 
@@ -877,13 +880,13 @@ class WvletGeneratorTest extends UniTest:
     print("select map {\"a\": 1, b: 2}") shouldContain "map {\"a\": 1, b: 2}"
     print("from t select a | -> f") shouldContain "a | -> f"
     print("from t | group by | count") shouldContain "| count"
-    print("from t | f(a => 1)") shouldContain "f(a => 1)"
+    print("from t apply f(a => 1)") shouldContain "f(a => 1)"
     // `x = y` would name the argument
-    print("from t | f(x is y)") shouldContain "f((x = y))"
+    print("from t apply f(x is y)") shouldContain "f((x = y))"
     print("flow f = {\n  stage a = from t | group by ;\n  stage b = from a\n}") shouldContain ";"
     print("flow f = {\n  stage a = b as c\n}") shouldContain "stage a = b as c"
     // `apply` would be a key
-    print("from t | group by | f | agg _.count as n") shouldContain "| f"
+    print("from t | group by | apply f | agg _.count as n") shouldContain "| apply f"
     print("flow f = {\n  stage a = b\n}") shouldContain "stage a = b"
     print("from t where (a like 'x' escape '!') like 'y'") shouldContain
       "(a like 'x' escape '!') like 'y'"

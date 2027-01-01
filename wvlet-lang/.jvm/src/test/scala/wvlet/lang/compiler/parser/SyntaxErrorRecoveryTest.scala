@@ -46,7 +46,7 @@ class SyntaxErrorRecoveryTest extends UniTest:
         |val = 2
         |def f(x: int): int = x
         |from a""".stripMargin)
-    linesOf(p) shouldBe List(4, 9, 12)
+    linesOf(p) shouldBe List(3, 9, 12)
     statementsOf(p.plan).map(_.nodeName) shouldBe
       List("ModelDef", "ValDef", "TopLevelFunctionDef", "Query")
   }

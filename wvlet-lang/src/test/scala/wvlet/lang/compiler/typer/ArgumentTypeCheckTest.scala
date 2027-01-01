@@ -30,11 +30,11 @@ class ArgumentTypeCheckTest extends UniTest:
       |def named(s: string) = where name = s
       |def since(d: date) = where day >= d
       |def in_range(lo: int, hi: int) = where id >= lo and id <= hi
-      |def outer_least(x: string) = where id > 0 | at_least(x)
+      |def outer_least(x: string) = where id > 0 apply at_least(x)
       |def below(x: double) = where id < x
       |def anything(v: any) = where id = v
       |def close_to(v: array[double]) = where id > v[1]
-      |def outer_close(x: string) = where id > 0 | close_to([x])
+      |def outer_close(x: string) = where id > 0 apply close_to([x])
       |def in_grid(g: array[array[int]]) = where id > g[1][1]
       |model v(q: array[double]) = { from [[q]] as t(q) }
       |model bare(q: array) = { from [[q]] as t(q) }
@@ -135,7 +135,7 @@ class ArgumentTypeCheckTest extends UniTest:
 
   test("keep the type of a column that a def adds before a nested apply") {
     val unit = CompilationUnit.fromWvletString(
-      s"${defs}def nested(k: int) = add id * 2 as twice | at_least(twice)\n${rows}apply nested(1)"
+      s"${defs}def nested(k: int) = add id * 2 as twice apply at_least(twice)\n${rows}apply nested(1)"
     )
     Compiler(CompilerOptions(workEnv = WorkEnv("spec/empty")))
       .compileSingleUnit(unit)
@@ -152,7 +152,7 @@ class ArgumentTypeCheckTest extends UniTest:
 
   test("mark nothing in the query's file for an argument in another file") {
     val lib = CompilationUnit.fromWvletString(
-      "-- a comment\ndef low(n: int) = where id >= n\ndef outer_low = where id > 0 | low('A')"
+      "-- a comment\ndef low(n: int) = where id >= n\ndef outer_low = where id > 0 apply low('A')"
     )
     val query = CompilationUnit.fromWvletString("from [[1]] as t(id)\napply outer_low")
     Compiler(CompilerOptions(workEnv = WorkEnv("spec/empty")))

@@ -59,8 +59,23 @@ class KnownMistakesTest extends UniTest:
       (s"${t} select a as x, order", "write `order`", s"${t} rename a as `order` select `order`"),
       (s"${t} where limit = 1", "write `limit`", s"${t} rename a as `limit` where `limit` = 1"),
       ("form [[1, 2]] as t(a, b)", "did you mean 'from'?", t),
-      (s"${t} selec a", "Did you mean 'select'?", s"${t} select a"),
-      (s"${t}\n| slect a, b", "Did you mean 'select'?", s"${t}\n| select a, b"),
+      (s"${t} selec a", "did you mean 'select'?", s"${t} select a"),
+      (s"${t}\n| slect a, b", "did you mean 'select'?", s"${t}\n| select a, b"),
+      (s"${t} sort a", "use 'order by'", s"${t} order by a"),
+      (s"${t} filter a = 1", "use 'where'", s"${t} where a = 1"),
+      (s"${t} union { ${t} }", "use 'concat { ... }'", s"${t} concat { ${t} }"),
+      (s"${t}\ndedpu", "did you mean 'dedup'?", s"${t}\ndedup"),
+      (s"${t}\nmodle m = { ${t} }", "did you mean 'model'?", s"${t}\nmodel m = { ${t} }"),
+      (
+        s"model m = { ${t} }\nfrom m x where x.a = 1",
+        "write 'as x' to name the table",
+        s"model m = { ${t} }\nfrom m as x where x.a = 1"
+      ),
+      (
+        s"model m = { ${t} }\nfrom m join m y on m.a = y.a",
+        "write 'as y' to name the table",
+        s"model m = { ${t} }\nfrom m join m as y on m.a = y.a"
+      ),
       (s"${t} limt 1", "did you mean 'limit'?", s"${t} limit 1")
     )
   }
@@ -166,8 +181,19 @@ class KnownMistakesTest extends UniTest:
     errorOf(s"${t} select if a > 1 then 'x' esle 'y'", sql = false) shouldContain "found 'esle'"
   }
 
-  test("explain column aliases next to a similar keyword") {
-    errorOf(s"${t} select count(*) counts", sql = false) shouldContain "To name a column"
+  test("explain column aliases, also next to a similar keyword") {
+    for q <- List(
+        "select count(*) counts",
+        "select a counts",
+        "select a + 1 counts",
+        "select distinct a counts",
+        "add a * 2 counts",
+        "add to left a * 2 counts",
+        "agg a.sum counts",
+        "group by a agg b.count counts where a = 1"
+      )
+    do
+      errorOf(s"${t} ${q}", sql = false) shouldContain "write 'as counts' to name the column"
   }
 
   test("don't take a keyword for a name where a value or 'by' is missing") {
@@ -182,8 +208,8 @@ class KnownMistakesTest extends UniTest:
   }
 
   test("don't blame a name for an error behind it") {
-    // `dedupe` could be a partial query, and `wher` an alias
-    errorOf(s"${t} dedupe where )", sql = false) shouldNotContain "dedup'"
+    // `dedupe` could be a fragment, and `wher` an alias
+    errorOf(s"${t} apply dedupe where )", sql = false) shouldNotContain "dedup'"
     errorOf("select a from t wher where )", sql = true) shouldNotContain "did you mean"
   }
 

@@ -3,7 +3,7 @@ def engine_tag_ce = add 'generic' as tag
 def engine_tag_ce in trino = add 'trino' as tag
 
 from [[1]] as tagged_ce(n)
-engine_tag_ce
+apply engine_tag_ce
 test _.rows should be [[1, 'generic']]
 ;
 

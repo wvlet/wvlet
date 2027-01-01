@@ -42,7 +42,7 @@ class ReachableSqlTest extends UniTest:
       .mkString(" ")
 
   test("should compile to a keyed recursion for DuckDB") {
-    val q = sql(s"${edges} | reachable(src, dst)", DBType.DuckDB)
+    val q = sql(s"${edges} apply reachable(src, dst)", DBType.DuckDB)
     debug(q)
     q shouldContain "with recursive"
     q shouldContain "__rc(origin, node, depth) using key (origin, node)"
@@ -51,37 +51,41 @@ class ReachableSqlTest extends UniTest:
     q.contains("w.depth <") shouldBe false
   }
 
-  test("should compile `apply reachable(...)` to the same SQL as `| reachable(...)`") {
+  test("should compile `apply reachable(...)` to the same SQL after `|`") {
     val applied = sql(s"${edges}\napply reachable(src, dst)\nwhere origin = 'a'", DBType.DuckDB)
-    applied shouldBe sql(s"${edges} | reachable(src, dst) | where origin = 'a'", DBType.DuckDB)
+    applied shouldBe
+      sql(s"${edges} | apply reachable(src, dst) | where origin = 'a'", DBType.DuckDB)
   }
 
   test("should stop the rounds at max_depth") {
-    val q = sql(s"${edges} | reachable(src, dst, max_depth = 3)", DBType.DuckDB)
+    val q = sql(s"${edges} apply reachable(src, dst, max_depth = 3)", DBType.DuckDB)
     q shouldContain "and w.depth < 3"
   }
 
   test("should fold a filter on origin into the seed rows") {
-    val q = sql(s"${edges} | reachable(src, dst) | where origin = 'a' and depth > 1", DBType.DuckDB)
+    val q = sql(
+      s"${edges} apply reachable(src, dst) | where origin = 'a' and depth > 1",
+      DBType.DuckDB
+    )
     debug(q)
     q shouldContain "from __rc_edge where origin = 'a'"
     q shouldContain "depth > 1"
   }
 
   test("should keep a filter that reads other columns above the walks") {
-    val q = sql(s"${edges} | reachable(src, dst) | where origin = node", DBType.DuckDB)
+    val q = sql(s"${edges} apply reachable(src, dst) | where origin = node", DBType.DuckDB)
     q.contains("from __rc_edge where") shouldBe false
     q shouldContain "where origin = node"
   }
 
   test("should keep a method call on another column above the walks") {
-    val q = sql(s"${edges} | reachable(src, dst) | where origin = node.lower()", DBType.DuckDB)
+    val q = sql(s"${edges} apply reachable(src, dst) | where origin = node.lower()", DBType.DuckDB)
     q.contains("from __rc_edge where") shouldBe false
   }
 
   test("should compile to a depth-bounded union all for Trino and Snowflake") {
     for dbType <- Seq(DBType.Trino, DBType.Snowflake) do
-      val q = sql(s"${edges} | reachable(src, dst, max_depth = 5)", dbType)
+      val q = sql(s"${edges} apply reachable(src, dst, max_depth = 5)", dbType)
       q shouldContain "union all"
       q shouldContain "where w.depth < 5"
       q shouldContain "min(depth) as depth from __rc group by origin, node"
@@ -91,7 +95,7 @@ class ReachableSqlTest extends UniTest:
   test("should require max_depth on Trino and Snowflake") {
     for dbType <- Seq(DBType.Trino, DBType.Snowflake) do
       val e = intercept[WvletLangException] {
-        sql(s"${edges} | reachable(src, dst)", dbType)
+        sql(s"${edges} apply reachable(src, dst)", dbType)
       }
       e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
       e.getMessage shouldContain "max_depth"
@@ -99,7 +103,7 @@ class ReachableSqlTest extends UniTest:
 
   test("should report engines without recursion") {
     val e = intercept[WvletLangException] {
-      sql(s"${edges} | reachable(src, dst, max_depth = 2)", DBType.Hive)
+      sql(s"${edges} apply reachable(src, dst, max_depth = 2)", DBType.Hive)
     }
     e.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
   }
@@ -107,14 +111,14 @@ class ReachableSqlTest extends UniTest:
   test("should reject a max_depth that is not a positive integer") {
     for arg <- Seq("max_depth = 0", "max_depth = 'x'", "depth => 2") do
       val e = intercept[WvletLangException] {
-        sql(s"${edges} | reachable(src, dst, ${arg})", DBType.DuckDB)
+        sql(s"${edges} apply reachable(src, dst, ${arg})", DBType.DuckDB)
       }
       e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
   }
 
   test("should reject endpoints of different types") {
     val e = intercept[WvletLangException] {
-      sql("from [[1, 'b']] as e(src, dst) | reachable(src, dst)", DBType.DuckDB)
+      sql("from [[1, 'b']] as e(src, dst) apply reachable(src, dst)", DBType.DuckDB)
     }
     e.statusCode shouldBe StatusCode.TYPE_ERROR
   }
@@ -124,7 +128,7 @@ class ReachableSqlTest extends UniTest:
       s"""extend e as edge[string] = { def edge_src = src
          |  def edge_dst = dst
          | }
-         |${edges} cast as e reachable(max_depth = 2)""".stripMargin,
+         |${edges} cast as e apply reachable(max_depth = 2)""".stripMargin,
       DBType.DuckDB
     )
     q shouldContain "select src, dst from"

@@ -177,7 +177,7 @@ class SqlOperatorParensTest extends DuckDBRows:
       val exp = firstColumn(s"select ${expected} as r from (values (5)) t(k)")
       for q <- List(
           s"model mm(m: int) = {\n  from [[5]] as t(k)\n  select ${body} as r\n}\nfrom mm(${arg})",
-          s"def pq(m: int) = select ${body} as r\nfrom [[5]] as t(k)\n| pq(${arg})",
+          s"def pq(m: int) = select ${body} as r\nfrom [[5]] as t(k)\napply pq(${arg})",
           s"val m = ${arg}\nfrom [[5]] as t(k)\nselect ${body} as r"
         )
       do

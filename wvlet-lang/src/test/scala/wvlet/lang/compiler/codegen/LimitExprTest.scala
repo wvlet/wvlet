@@ -33,7 +33,7 @@ class LimitExprTest extends UniTest with SqlPrinting:
   test("should generate a literal limit from a def parameter") {
     val sql = generateSQL("""def lim_top(n: int) = order by x desc | limit n
         |from [[1], [2]] as t(x)
-        || lim_top(3)
+        |apply lim_top(3)
         |""".stripMargin)
     sql shouldContain "limit 3"
   }
@@ -90,7 +90,7 @@ class LimitExprTest extends UniTest with SqlPrinting:
   test("should report a negative limit") {
     val e = limitError("""def lim_neg(n: int) = limit n
         |from [[1], [2]] as t(x)
-        || lim_neg(-1)
+        |apply lim_neg(-1)
         |""".stripMargin)
     e.getMessage shouldContain "-1"
   }

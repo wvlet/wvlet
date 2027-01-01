@@ -307,7 +307,7 @@ object CdpGraphBench:
         |  from nodes
         |  | select node as src, node as dst
         |}
-        || connected_components(src, dst)""".stripMargin
+        |apply connected_components(src, dst)""".stripMargin
 
     private val cc = compile(wv, componentsQuery)
 

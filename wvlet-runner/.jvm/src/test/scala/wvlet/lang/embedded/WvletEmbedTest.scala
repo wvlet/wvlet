@@ -134,7 +134,7 @@ class WvletEmbedTest extends UniTest:
   test("should keep defs that start with a query operator, and package names") {
     withEngine { engine =>
       engine.query("def big = where x > 1")
-      engine.query("from [[1], [2], [3]] as t(x) | big | agg _.count as n").rows shouldBe
+      engine.query("from [[1], [2], [3]] as t(x) apply big | agg _.count as n").rows shouldBe
         IndexedSeq(IndexedSeq(2L))
       engine.query("package p\nmodel pm = { select 1 as a }")
       // The model stays in package p, so the default package doesn't see it

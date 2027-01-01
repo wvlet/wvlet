@@ -248,7 +248,7 @@ class TablePinSyntaxTest extends UniTest, SqlPrinting:
   }
 
   test("should keep put, remove, files, and read_text usable as names") {
-    statements("from t\nput\nremove") shouldMatch { case List(_: Query) =>
+    statements("from t\napply put\napply remove") shouldMatch { case List(_: Query) =>
     }
     statements(
       "from t\nresolve docs/'a' using base\nmerge branch b\nabort merge\nfrom u"

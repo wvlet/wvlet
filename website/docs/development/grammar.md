@@ -218,7 +218,7 @@ defParam   : identifier ':' dataType '*'? ('=' expression)?   # '*' for variable
 
 // A top-level def whose body starts with a query operator
 // (where, select, group, order, limit, agg, add, exclude, shift, rename, pivot, unpivot, test)
-// defines a partial query, applied with `apply name` or `apply name(args)` (`apply` may be `|` or omitted)
+// defines a partial query, applied with `apply name` or `apply name(args)`
 // Only a top-level def has a script, run by `native '<path>'`, or returns rows, `: (name: type, ...)`
 defStatement: 'def' funName defParams? context? (':' (dataType | rowType))? ('=' defBody)?
             | 'def' funName defParams? context? '=' queryBlock+
@@ -342,7 +342,7 @@ queryBlock: '|' queryBlock  // pipe operator for explicit split
           | 'describe'
           | 'debug' '{' (queryBlock | update)* '}'                              # any update but 'update'
           | flowOp
-          | 'apply'? identifier ('(' (functionArg (',' functionArg)*)? ')')?   # partial query application
+          | 'apply' identifier ('(' (functionArg (',' functionArg)*)? ')')?   # partial query application
 
 selectExpr: 'select' 'distinct'? selectItems
           | 'select' 'as' identifier

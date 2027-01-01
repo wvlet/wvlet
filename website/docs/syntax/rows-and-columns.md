@@ -229,7 +229,7 @@ from nation
 select distinct n_regionkey
 ```
 
-Unlike SQL, Wvlet has no implicit aliases: `select n_name nation_name` is a compile error that suggests `as`. An identifier after a column list applies a query fragment (`def name = where ...`, see [Functions and query fragments](./data-models.md#functions-and-query-fragments)), and a missing comma would otherwise silently rename a column. The same applies to `add` and `agg`.
+Unlike SQL, Wvlet has no implicit aliases: `select n_name nation_name` is a compile error that suggests `as`. A missing comma would otherwise silently rename a column. The same applies to `add` and `agg`.
 
 You often don't need `select` at all. Use `add`, `exclude`, `rename`, and `shift` to change a few columns, and `select` at the end when you want to fix the output's columns.
 
@@ -257,7 +257,7 @@ limit 10
 Rows have no order unless a query sorts them, so put `order by` before `limit` when you want particular rows. The row count of `limit` can be a constant expression: a `val`, a model argument, a `def` parameter, or arithmetic over them. Wvlet folds it into an integer when it compiles the query, so the generated SQL always has `LIMIT <integer>`:
 
 ```wvlet run
-def top(n: int) = order by n_nationkey desc | limit n
+def top(n: int) = order by n_nationkey desc limit n
 
 from nation
 apply top(3)

@@ -613,7 +613,7 @@ end Project
   * Application of a partial query to an input relation. This is an intermediate representation that
   * gets resolved by the Typer to inline the partial query body.
   *
-  * Example: `from users | is_active` becomes PartialQueryApply(TableRef(users), is_active, ...)
+  * Example: `from users apply is_active` becomes PartialQueryApply(TableRef(users), is_active, ...)
   *
   * @param child
   *   The input relation

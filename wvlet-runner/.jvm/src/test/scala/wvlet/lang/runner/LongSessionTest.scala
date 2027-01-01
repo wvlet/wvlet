@@ -103,14 +103,14 @@ class LongSessionTest extends UniTest:
         (0 until 50).foreach(i => r.run(s"select ${i} as x"))
 
         val expected = Seq(
-          "from m1 select name order by name" -> Seq("a", "b"),
-          "from m2(2) select name"            -> Seq("b"),
-          "select twice(21) as x"             -> Seq("42"),
-          "from m1 | only_b | select name"    -> Seq("b"),
-          "from first_row select name"        -> Seq("a"),
-          "from account_900 select name"      -> Seq("x"),
-          "from account_901 select name"      -> Seq("y"),
-          "import p1\nfrom pm"                -> Seq("3")
+          "from m1 select name order by name"  -> Seq("a", "b"),
+          "from m2(2) select name"             -> Seq("b"),
+          "select twice(21) as x"              -> Seq("42"),
+          "from m1 apply only_b | select name" -> Seq("b"),
+          "from first_row select name"         -> Seq("a"),
+          "from account_900 select name"       -> Seq("x"),
+          "from account_901 select name"       -> Seq("y"),
+          "import p1\nfrom pm"                 -> Seq("3")
         )
         def outcome(q: String): Seq[String] =
           try

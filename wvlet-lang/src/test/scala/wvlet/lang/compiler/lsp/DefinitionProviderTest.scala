@@ -78,7 +78,7 @@ class DefinitionProviderTest extends UniTest:
         |}
         |from my_model
         |from [[1]] as t(x)
-        || no_such_fragment""".stripMargin
+        |apply no_such_fragment""".stripMargin
     intercept[WvletLangException](
       newCompiler.compileSingleUnit(CompilationUnit.fromWvletString(src))
     ).statusCode shouldBe StatusCode.PARTIAL_QUERY_NOT_FOUND

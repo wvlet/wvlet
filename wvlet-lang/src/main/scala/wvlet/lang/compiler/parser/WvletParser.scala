@@ -3638,6 +3638,88 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           Nil
     PartialQueryApply(input, name, args, spanFrom(t))
 
+  /**
+    * Fail at the name `t`, where only an operator fits. It may be a fragment without `apply`, an
+    * alias without `as`, or an operator that is misspelled or of another language
+    */
+  private def failAtBareName(input: Relation, t: TokenData[WvletToken]): Nothing =
+    val name                = quoted(t.span, quote = false)
+    def lineOf(offset: Int) = src.offsetToLine(offset)
+    val next                = scanner.peekAhead(2).lift(1)
+    val isCall              = next.exists(_.token == WvletToken.L_PAREN)
+    // Without an operand, as `x` in `from t x where a = 1`
+    val isAlone = next.forall { n =>
+      startsClause(n.token) || n.token == WvletToken.COMMA || n.token == WvletToken.ON ||
+      n.str == WvletParser.applyKeyword || lineOf(n.offset) != lineOf(t.offset)
+    }
+    val followsItem =
+      lastToken.token != WvletToken.PIPE && lineOf(lastToken.offset) == lineOf(t.offset)
+    val applyHint =
+      if isCall then
+        s"write '${WvletParser.applyKeyword} ${name}(...)' to apply a def"
+      else
+        s"write '${WvletParser.applyKeyword} ${name}' to apply a def"
+
+    def fail(hint: String): Nothing = syntaxError(
+      s"Expected an operator after ${quoted(lastToken.span)}, but found ${quoted(t.span)}",
+      t.span,
+      hint = hint
+    )
+
+    if t.str == WvletParser.applyKeyword && t.token == WvletToken.IDENTIFIER then
+      syntaxError("'apply' needs the name of a def after it", t.span)
+
+    KnownMistakes
+      .wvletStepHint(t.str, hasOperand = !isAlone && !isCall)
+      .foreach(hint => syntaxError(s"Wvlet has no '${name}'", t.span, hint = hint))
+
+    if isAlone && followsItem then
+      input match
+        case _: Project | _: Distinct | _: AddColumnsToRelation | _: PrependColumnsToRelation |
+            _: Agg =>
+          fail(
+            s"write 'as ${name}' to name the column, or '${WvletParser.applyKeyword} ${name}' " +
+              "to apply a def"
+          )
+        case _ =>
+
+    val similar =
+      if isCall then
+        None
+      else
+        keywordLike(t.str, startsStatement = false).orElse(
+          // A statement may start on the next line
+          Option.when(!followsItem)(keywordLike(t.str, startsStatement = true)).flatten
+        )
+    similar match
+      case Some(k) if isAlone =>
+        fail(s"did you mean '${k}'? Or ${applyHint}")
+      case Some(k) =>
+        syntaxError(s"Unexpected '${name}'", t.span, hint = s"did you mean '${k}'?")
+      case None if isAlone && followsItem && isTable(input) =>
+        fail(
+          s"write 'as ${name}' to name the table, or '${WvletParser.applyKeyword} ${name}' " +
+            "to apply a def"
+        )
+      case None if isAlone || isCall =>
+        fail(applyHint)
+      case None =>
+        fail("")
+
+  end failAtBareName
+
+  /** Whether the text of `r` ends with a table that `as` could name */
+  private def isTable(r: Relation): Boolean =
+    r match
+      case j: Join =>
+        j.cond == NoJoinCriteria && isTable(j.right)
+      case _: AliasedRelation =>
+        false
+      case _: UnaryRelation =>
+        r.isInstanceOf[BracedRelation]
+      case _ =>
+        true
+
   def queryBlock(input: Relation): Relation = node {
     @scala.annotation.tailrec
     def loop(r: Relation): Relation =
@@ -3773,8 +3855,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         consume(WvletToken.IDENTIFIER)
         partialQueryApply(input, t)
       case id if id.isIdentifier =>
-        // Potential partial query application: `relation | partial_query` or `relation | partial_query(args)`
-        partialQueryApply(input, t)
+        failAtBareName(input, t)
       case _ =>
         input
     end match
@@ -4117,7 +4198,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         if t.token.isIdentifier && t.str != WvletParser.applyKeyword &&
           lastToken.token != WvletToken.COMMA
         then
-          noNameWithoutComma(t, "add a comma between two keys, or '|' before a query fragment")
+          noNameWithoutComma(t, "add a comma between two keys, or 'apply' before a def")
 
       val t = consume(WvletToken.PIVOT)
       consume(WvletToken.ON)

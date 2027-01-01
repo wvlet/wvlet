@@ -67,7 +67,7 @@ The usual order is `from` → `where` → `add` → `group by` → `agg` → `wh
 | `cast(x as int)` | `x::int` (SQL `cast` also works) |
 | `a || b` | `a + b` or `s"${a}${b}"`; NULL counts as `''` |
 | `select *, x * 2 as y` | `add x * 2 as y` |
-| `select x y` (implicit alias) | `select x as y` or `select y = x`; a bare name after a column list applies a query fragment |
+| `select x y` (implicit alias) | `select x as y` or `select y = x` |
 
 ## Operators
 
@@ -82,7 +82,7 @@ The usual order is `from` → `where` → `add` → `group by` → `agg` → `wh
 | `count` | `from orders count` |
 | `order by`, `limit` | `order by total desc, id limit 10` |
 | `dedup`, `sample` | `dedup`, `sample 1000`, `sample 10%`, `sample rendezvous (10%) by user_id` |
-| `apply` a fragment, operator, or registered table function | `apply is_adult`, `apply in_segment('HOUSEHOLD')`, `apply reachable(manager, employee)` |
+| `apply` a fragment, operator, or registered table function (`apply` is required) | `apply is_adult`, `apply in_segment('HOUSEHOLD')`, `apply reachable(manager, employee)` |
 | `connected_components` (ID unification) | `from links apply connected_components(email, device)` gives `(node, component)` |
 | `reachable` (hierarchies, lineage) | `from org apply reachable(manager, employee) where origin = 'ann'` gives `(origin, node, depth)`; `max_depth = n` limits the steps |
 | `search` (full-text search, wvlet engine only) | `from docs apply search('columnar engine', title, body) order by score desc limit 10` gives the matching rows plus `score`; query syntax: `a OR b`, `a NOT b`, `"a phrase"`, `prefix*`, `title: word` |

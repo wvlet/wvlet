@@ -63,20 +63,20 @@ class ConnectedComponentsQueryTest extends UniTest:
   test("should label each node with the smallest node of its component") {
     rows(
       """from [[1, 2], [3, 2], [5, 4], [4, 6], [7, 7], [null, 8], [9, null], [3, 10]] as e(src, dst)
-        || connected_components(src, dst)""".stripMargin
+        |apply connected_components(src, dst)""".stripMargin
     ) shouldBe Seq("10|1", "1|1", "2|1", "3|1", "4|4", "5|4", "6|4", "7|7")
   }
 
   test("should label string nodes by string order") {
     rows("""from [['b', 'c'], ['d', 'c'], ['x', 'y'], ['solo', 'solo']] as e(src, dst)
-        || connected_components(src, dst)""".stripMargin) shouldBe
+        |apply connected_components(src, dst)""".stripMargin) shouldBe
       Seq("b|b", "c|b", "d|b", "solo|solo", "x|x", "y|x")
   }
 
   test("should compose with the operators before and after it") {
     rows("""from [[1, 2, 'keep'], [2, 3, 'drop'], [3, 4, 'keep']] as e(src, dst, kind)
         || where kind = 'keep'
-        || connected_components(src, dst)
+        |apply connected_components(src, dst)
         || where node != component
         || select node, component""".stripMargin) shouldBe Seq("2|1", "4|3")
   }
@@ -85,7 +85,7 @@ class ConnectedComponentsQueryTest extends UniTest:
     val e = intercept[WvletLangException] {
       run(
         """from [[1, 'a']] as e(src, dst)
-          || connected_components(src, dst)""".stripMargin,
+          |apply connected_components(src, dst)""".stripMargin,
         WvletEngine(optimizer = options)
       )
     }
@@ -94,7 +94,7 @@ class ConnectedComponentsQueryTest extends UniTest:
 
   test("should reject a call without two columns") {
     val e = intercept[WvletLangException] {
-      run("from [[1, 2]] as e(src, dst) | connected_components(src)", WvletEngine())
+      run("from [[1, 2]] as e(src, dst) apply connected_components(src)", WvletEngine())
     }
     e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
   }

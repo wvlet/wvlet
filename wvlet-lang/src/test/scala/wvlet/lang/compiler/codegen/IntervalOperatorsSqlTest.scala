@@ -44,7 +44,7 @@ class IntervalOperatorsSqlTest extends UniTest:
 
   test("should compile interval_depth to a running sum of boundary events") {
     for dbType <- dialects do
-      val q          = sql(s"${jobs} | interval_depth(started_at, ended_at)", dbType)
+      val q          = sql(s"${jobs} apply interval_depth(started_at, ended_at)", dbType)
       val boundaries =
         if dbType == DBType.Hive then
           "cross join table(values (1), (-1)) as"
@@ -59,7 +59,7 @@ class IntervalOperatorsSqlTest extends UniTest:
 
   test("should compile interval_merge to ranges from the max end of earlier intervals") {
     for dbType <- dialects do
-      val q = sql(s"${jobs} | interval_merge(started_at, ended_at)", dbType)
+      val q = sql(s"${jobs} apply interval_merge(started_at, ended_at)", dbType)
       q shouldContain
         "order by started_at, ended_at rows between unbounded preceding and 1 preceding"
       q shouldContain "as start_at"
@@ -68,21 +68,21 @@ class IntervalOperatorsSqlTest extends UniTest:
   }
 
   test("should substitute expressions for the bounds") {
-    val q = sql(s"${jobs} | interval_depth(started_at * 10, ended_at * 10)", DBType.DuckDB)
+    val q = sql(s"${jobs} apply interval_depth(started_at * 10, ended_at * 10)", DBType.DuckDB)
     q shouldContain "started_at * 10 < ended_at * 10"
   }
 
   test("should take the bounds as named arguments") {
     sql(
-      s"${jobs} | interval_depth(interval_end = ended_at, interval_start = started_at)",
+      s"${jobs} apply interval_depth(interval_end = ended_at, interval_start = started_at)",
       DBType.DuckDB
-    ) shouldBe sql(s"${jobs} | interval_depth(started_at, ended_at)", DBType.DuckDB)
+    ) shouldBe sql(s"${jobs} apply interval_depth(started_at, ended_at)", DBType.DuckDB)
   }
 
   test("should prefer a partial query of the same name") {
     val q = sql(
       s"""def interval_depth(a: any, b: any) = select a as mine
-         |${jobs} | interval_depth(started_at, ended_at)""".stripMargin,
+         |${jobs} apply interval_depth(started_at, ended_at)""".stripMargin,
       DBType.DuckDB
     )
     q shouldContain "started_at as mine"
@@ -90,7 +90,7 @@ class IntervalOperatorsSqlTest extends UniTest:
 
   test("should report a wrong number of arguments") {
     val e = intercept[WvletLangException] {
-      sql(s"${jobs} | interval_merge(started_at)", DBType.DuckDB)
+      sql(s"${jobs} apply interval_merge(started_at)", DBType.DuckDB)
     }
     e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
     e.getMessage shouldContain "interval_merge takes 2 arguments (interval_start, interval_end)"

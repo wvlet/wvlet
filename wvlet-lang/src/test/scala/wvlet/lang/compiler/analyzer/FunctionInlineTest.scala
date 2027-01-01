@@ -99,9 +99,9 @@ class FunctionInlineTest extends UniTest, SqlPrinting:
 
   test("pass parameters through nested partial queries") {
     val sql = generateSQL("""def pq_older_than(min_age: int) = where age > min_age
-        |def pq_names(bound: int) = where name is not null | pq_older_than(bound) | select name
+        |def pq_names(bound: int) = where name is not null apply pq_older_than(bound) | select name
         |
-        |from [[10, 'a'], [25, 'b'], [30, 'c']] as person(age, name) | pq_names(18)
+        |from [[10, 'a'], [25, 'b'], [30, 'c']] as person(age, name) apply pq_names(18)
         |""".stripMargin)
     sql shouldContain "age > 18"
     sql shouldNotContain "min_age"
@@ -110,9 +110,9 @@ class FunctionInlineTest extends UniTest, SqlPrinting:
 
   test("report a user error for a self-recursive partial query reference") {
     val e = intercept[WvletLangException] {
-      generateSQL("""def rec_pq = where age >= 18 | rec_pq
+      generateSQL("""def rec_pq = where age >= 18 apply rec_pq
           |
-          |from [[10], [25]] as person(age) | rec_pq
+          |from [[10], [25]] as person(age) apply rec_pq
           |""".stripMargin)
     }
     e.statusCode shouldBe StatusCode.RECURSIVE_PARTIAL_QUERY_REFERENCE
@@ -121,10 +121,10 @@ class FunctionInlineTest extends UniTest, SqlPrinting:
 
   test("report a user error with the cycle path for mutually recursive partial queries") {
     val e = intercept[WvletLangException] {
-      generateSQL("""def pq_a = where age >= 18 | pq_b
-          |def pq_b = where age <= 60 | pq_a
+      generateSQL("""def pq_a = where age >= 18 apply pq_b
+          |def pq_b = where age <= 60 apply pq_a
           |
-          |from [[10], [25]] as person(age) | pq_a
+          |from [[10], [25]] as person(age) apply pq_a
           |""".stripMargin)
     }
     e.statusCode shouldBe StatusCode.RECURSIVE_PARTIAL_QUERY_REFERENCE
@@ -133,63 +133,15 @@ class FunctionInlineTest extends UniTest, SqlPrinting:
 
   test("report a user error for an undefined partial query") {
     val e = intercept[WvletLangException] {
-      generateSQL("from [[10], [25]] as person(age) | no_such_pq")
+      generateSQL("from [[10], [25]] as person(age) apply no_such_pq")
     }
     e.statusCode shouldBe StatusCode.PARTIAL_QUERY_NOT_FOUND
     e.getMessage shouldContain "no_such_pq"
   }
 
-  test("suggest concat when union is used as a set operator") {
-    val e = intercept[WvletLangException] {
-      generateSQL("""val a(x) = [[1]]
-          |val b(x) = [[2]]
-          |from a union { from b }
-          |""".stripMargin)
-    }
-    e.statusCode shouldBe StatusCode.PARTIAL_QUERY_NOT_FOUND
-    e.getMessage shouldContain "concat"
-  }
-
-  test("suggest as when a select item has a SQL-style implicit alias") {
-    for q <- List(
-        "select c1 total",
-        "select c1 + 1 total",
-        "select distinct c1 total",
-        "add c1 * 2 total",
-        "add to left c1 * 2 total",
-        "agg c1.sum total",
-        "group by c1 agg c1.count total"
-      )
-    do
-      val e = intercept[WvletLangException] {
-        generateSQL(s"from [[1], [2]] as t(c1) | ${q}")
-      }
-      e.statusCode shouldBe StatusCode.PARTIAL_QUERY_NOT_FOUND
-      e.getMessage shouldContain "`<expr> as total`"
-      e.getMessage shouldContain "`total = <expr>`"
-  }
-
-  test("suggest as when an implicit alias matches an existing table name") {
-    val e = intercept[WvletLangException] {
-      generateSQL("""val region(r) = [[1]]
-          |from [[1], [2]] as t(c1) | select c1 region
-          |""".stripMargin)
-    }
-    e.statusCode shouldBe StatusCode.PARTIAL_QUERY_NOT_FOUND
-    e.getMessage shouldContain "`<expr> as region`"
-  }
-
-  test("not suggest as for an undefined partial query after a non-column-list operator") {
-    val e = intercept[WvletLangException] {
-      generateSQL("from [[1], [2]] as t(c1) | where c1 > 1 | no_such_pq")
-    }
-    e.statusCode shouldBe StatusCode.PARTIAL_QUERY_NOT_FOUND
-    e.getMessage.contains("as no_such_pq") shouldBe false
-  }
-
   test("still resolve a partial query applied after select") {
     val sql = generateSQL("""def pq_big = where c1 > 1
-        |from [[1], [2]] as t(c1) | select c1 pq_big
+        |from [[1], [2]] as t(c1) | select c1 apply pq_big
         |""".stripMargin)
     sql shouldContain "c1 > 1"
   }
@@ -237,7 +189,7 @@ class FunctionInlineTest extends UniTest, SqlPrinting:
         |from [[[1, 2]]] as t(this_1) select this_1.add_this([1]) as v
         |""".stripMargin) shouldContain "lambda this_1_1: this_1_1 + "
     generateSQL(s"""def f(n: int) = select ys.transform(x -> x + n) as v
-        |${lists} | f(x)
+        |${lists} apply f(x)
         |""".stripMargin) shouldContain "lambda x_1: x_1 + x"
     generateSQL(s"""def f(xs: any, n: int) = sql"list_transform($${xs}, lambda x: x + $${n})"
         |${lists} select f(ys, x) as v

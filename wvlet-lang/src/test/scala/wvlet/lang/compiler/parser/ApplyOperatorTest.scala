@@ -13,6 +13,8 @@
  */
 package wvlet.lang.compiler.parser
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.PartialQueryApply
@@ -46,17 +48,38 @@ class ApplyOperatorTest extends UniTest:
     applied("from org apply is_adult") shouldBe List(("is_adult", 0))
   }
 
-  test("should parse `apply` the same as `|` and a bare name") {
-    val forms = List(
-      "from org\napply in_segment('a')\napply is_adult",
-      "from org | in_segment('a') | is_adult",
-      "from org\nin_segment('a')\nis_adult"
-    )
-    forms.map(applied).distinct shouldBe List(List(("in_segment", 1), ("is_adult", 0)))
+  test("should accept `|` before `apply`") {
+    applied("from org | apply in_segment('a') | apply is_adult") shouldBe
+      List(("in_segment", 1), ("is_adult", 0))
+  }
+
+  test("should require `apply` before the name of a fragment") {
+    for
+      (call, hint) <- List(
+        "is_adult"        -> "write 'apply is_adult'",
+        "in_segment('a')" -> "write 'apply in_segment(...)'",
+        "`is_adult`"      -> "write 'apply `is_adult`'"
+      )
+      q <- List(
+        s"from org\n${call}",
+        s"from org | ${call}",
+        s"from org where id > 1 ${call}",
+        s"def f = where id > 1 | ${call}",
+        s"model m = {\n  from org\n  ${call}\n}"
+      )
+    do
+      val e = intercept[WvletLangException](parse(q))
+      e.statusCode shouldBe StatusCode.SYNTAX_ERROR
+      (q, e.getMessage.contains(hint)) shouldBe (q, true)
+  }
+
+  test("should keep `|` optional before other operators") {
+    parse("from org | where id > 1 | count")
+    parse("from org\nwhere id > 1\ncount")
   }
 
   test("should read a backquoted `apply` as a fragment name") {
-    applied("from org\n`apply`\nis_adult") shouldBe List(("apply", 0), ("is_adult", 0))
+    applied("from org\napply `apply`\napply is_adult") shouldBe List(("apply", 0), ("is_adult", 0))
   }
 
   test("should keep `apply` usable as a function name") {

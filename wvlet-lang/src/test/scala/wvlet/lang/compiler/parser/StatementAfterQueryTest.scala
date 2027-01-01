@@ -37,7 +37,7 @@ class StatementAfterQueryTest extends UniTest:
     statementsOf("from t\ntransaction { from a append to b }") shouldBe
       List("Query", "TransactionBlock")
     // A partial query of this name
-    statementsOf("from t | transaction\n{ from b }") shouldBe List("Query", "Query")
+    statementsOf("from t | apply transaction\n{ from b }") shouldBe List("Query", "Query")
   }
 
   test("read a table like another one with a location") {
