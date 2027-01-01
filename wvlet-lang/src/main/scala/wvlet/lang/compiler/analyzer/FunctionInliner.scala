@@ -1928,7 +1928,9 @@ object FunctionInliner extends ContextLogSupport:
                   .find(p => !taken.contains(p) && !named.contains(p))
                   .getOrElse(fail("Too many arguments", arg))
           if varArgs.contains(param) then
-            ((param -> rest.map(_.withoutName)) :: bound).reverse
+            // The list ends at the next named argument
+            val (more, others) = tail.span(_.name.isEmpty)
+            loop(others, (param -> (arg :: more).map(_.withoutName)) :: bound, true)
           else
             loop(tail, (param -> List(arg.withoutName)) :: bound, afterNamed || arg.name.isDefined)
 
