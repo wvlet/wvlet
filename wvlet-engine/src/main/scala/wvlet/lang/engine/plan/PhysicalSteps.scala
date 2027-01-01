@@ -46,64 +46,13 @@ trait PhysicalSteps:
   // side's join filter is set before the scan opens in some tasks only, so they do without it
   private def lowered(p: RuntimePlan, inSet: Boolean, inTask: Boolean = false): Operator = Lowering(
     p,
-    joinFilters = enabled(Optimization.RuntimeJoinFilters),
-    rowJoinFilters = enabled(Optimization.RowJoinFilters),
-    buildSideJoinFilters = enabled(Optimization.BuildSideJoinFilters) && !inTask,
-    remoteKeyFilters = enabled(Optimization.RemoteKeyFilters),
-    remoteStringKeyFilters = enabled(Optimization.RemoteStringKeyFilters),
-    keyedJoinFilters = enabled(Optimization.KeyedJoinFilters),
-    presizeAggs = enabled(Optimization.PresizeAggregates),
-    inSet = inSet,
-    accelerator = accelerator.filter(a =>
-      !inTask && enabled(Optimization.GpuOffload) && !cpuRoot && a.offers(p)
-    ),
-    estimates = Option.when(QueryProfile.current != null)(options),
-    footerCache = enabled(Optimization.ParquetFooterCache),
-    windowTopN = enabled(Optimization.WindowTopN),
-    windowKernels = enabled(Optimization.RunningWindowKernels),
-    commonSubexpressions = enabled(Optimization.CommonSubexpressions),
-    cseHashedKeys = enabled(Optimization.CseHashedKeys),
-    cseFunctionIds = enabled(Optimization.CseFunctionIds),
-    vectorSubstring = enabled(Optimization.VectorSubstring),
-    vectorUtf8 = enabled(Optimization.VectorUtf8),
-    integerTextBytes = enabled(Optimization.IntegerTextBytes),
-    asciiByteReaders = enabled(Optimization.AsciiByteReaders),
-    concatBytes = enabled(Optimization.ConcatBytes),
-    substringBytes = enabled(Optimization.SubstringBytes),
-    caseMapBytes = enabled(Optimization.CaseMapBytes),
-    foldConstants = enabled(Optimization.FoldConstants),
-    windowSortKernels = enabled(Optimization.WindowSortKernels),
-    scanRowFilters = enabled(Optimization.ScanRowFilters),
-    dictionaryCodes = enabled(Optimization.DictionaryGroupKeys),
-    dictionaryEntries = enabled(Optimization.DictionaryEntryScans),
-    lazyStrings = enabled(Optimization.LazyDictionaryStrings),
-    plainStringBytes = enabled(Optimization.PlainStringBytes),
-    flatFloatLists = enabled(Optimization.FlatFloatLists),
-    selectiveRowFilters = enabled(Optimization.SelectiveScanRowFilters),
-    listScanRowFilters = enabled(Optimization.ListScanRowFilters),
-    maskedCaseWhen = enabled(Optimization.MaskedCaseWhen),
-    windowSharePartitions = enabled(Optimization.WindowSharePartitions),
-    windowTopNStream = enabled(Optimization.WindowTopNStream),
-    windowTopNPrefix = enabled(Optimization.WindowTopNPrefix),
-    constCaseSelect = enabled(Optimization.ConstCaseSelect),
-    caseLookup = enabled(Optimization.CaseLookup),
-    caseAggFilters = enabled(Optimization.CaseAggFilters),
-    dictionaryAggFilters = enabled(Optimization.DictionaryAggFilters),
-    routedAggFilters = enabled(Optimization.RoutedAggFilters),
-    byteMinMax = enabled(Optimization.ByteMinMax),
-    substringInLists = enabled(Optimization.SubstringInLists),
-    valueSelectivity = enabled(Optimization.StringValueSelectivity),
-    columnImpliedRowFilters = enabled(Optimization.ColumnImpliedRowFilters),
-    deferredNullChecks = enabled(Optimization.DeferredNullChecks),
-    fusedDecimalArith = enabled(Optimization.FusedDecimalArith),
-    fusedArith = enabled(Optimization.FusedArith),
-    compiledExprs = enabled(Optimization.CompiledExprs),
-    semiAntiOneProbe = enabled(Optimization.SemiAntiOneProbe),
-    mergeJoin = enabled(Optimization.MergeJoin),
-    mergeAnyKey = enabled(Optimization.MergeJoinAnyKey),
-    mergeMinBuildRows = options.mergeJoinMinBuildRows,
-    rangeJoins = enabled(Optimization.RangeJoinIndex),
-    rangeJoinExpressions = enabled(Optimization.RangeJoinExpressions)
+    if inTask then
+      options.withDisabled(Optimization.BuildSideJoinFilters)
+    else
+      options
+    ,
+    inSet,
+    accelerator.filter(a => !inTask && enabled(Optimization.GpuOffload) && !cpuRoot && a.offers(p))
   )
 
   /** Whether a join builds on the other input, as this one has much more rows than that */
