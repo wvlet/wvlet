@@ -494,10 +494,6 @@ class MemoryAccountingTest extends UniTest:
   }
 
   test("should count the groups of a partitioned aggregation's partitions") {
-    // Runs tasks on the calling thread, but partitions as a parallel runner does
-    object PartitioningRunner extends TaskRunner:
-      def parallelism: Int                               = 4
-      def submit[A](task: () => A): TaskRunner.Handle[A] = TaskRunner.Sequential.submit(task)
     val n      = 10000
     val keys   = LongVec(PType.Int64, Array.tabulate(n)(_.toLong), null)
     val schema = Schema(IndexedSeq(Field("k", PType.Int64)))
@@ -510,7 +506,7 @@ class MemoryAccountingTest extends UniTest:
           IndexedSeq(ColRef(0, PType.Int64, "k")),
           IndexedSeq(AggCall("count_star", Nil, false, None, PType.Int64)),
           Schema(IndexedSeq(Field("k", PType.Int64), Field("n", PType.Int64))),
-          PartitioningRunner,
+          FourAtATime,
           minParallelRows = 1
         )
       }
