@@ -675,12 +675,14 @@ object GenSQL extends Phase("generate-sql"):
     val keys                         = a.keyColumns.map(_.leafName)
     val source                       = a.child.relationType.fields.map(_.name.name)
     def print(e: Expression): String = gen.print(
-      e.transformUpExpression {
-        case d @ DotRef(q: Identifier, n, t, sp) if q.leafName == MergePlan.SourceAlias =>
-          DotRef(UnquotedIdentifier(src, q.span), n, t, sp)
-        case d @ DotRef(q: Identifier, n, t, sp) if q.leafName.equalsIgnoreCase(a.mergeAlias) =>
-          DotRef(UnquotedIdentifier(alias, q.span), n, t, sp)
-      }
+      expandExpression(
+        e.transformUpExpression {
+          case d @ DotRef(q: Identifier, n, t, sp) if q.leafName == MergePlan.SourceAlias =>
+            DotRef(UnquotedIdentifier(src, q.span), n, t, sp)
+          case d @ DotRef(q: Identifier, n, t, sp) if q.leafName.equalsIgnoreCase(a.mergeAlias) =>
+            DotRef(UnquotedIdentifier(alias, q.span), n, t, sp)
+        }
+      )
     )
     def assignments(a: List[UpdateAssignment]): String = a
       .map(x => s"${writtenColumn(x.target)} = ${print(x.expr)}")
@@ -1116,7 +1118,7 @@ object GenSQL extends Phase("generate-sql"):
           .SYNTAX_ERROR
           .newException(s"Unsupported ${statement} input: ${other.nodeName}", other.sourceLocation)
       )
-      .map(c => s"\nwhere ${sqlGeneratorFor(context.dbType).print(c)}")
+      .map(c => s"\nwhere ${sqlGeneratorFor(context.dbType).print(expandExpression(c))}")
       .getOrElse("")
     checkTarget(save)
     save match
@@ -1359,7 +1361,7 @@ object GenSQL extends Phase("generate-sql"):
         val setClause = u
           .assignments
           .map { a =>
-            s"${writtenColumn(a.target)} = ${gen.print(a.expr)}"
+            s"${writtenColumn(a.target)} = ${gen.print(expandExpression(a.expr))}"
           }
           .mkString(", ")
         val sql =
@@ -1460,6 +1462,14 @@ object GenSQL extends Phase("generate-sql"):
     */
   def expand(relation: Relation, ctx: Context): Relation =
     QueryLimits.withinStack("expand models")(expandAndCheck(relation, ctx))
+
+  /** Bind the vals in an expression of a statement, and expand the models in its subqueries */
+  private def expandExpression(e: Expression)(using ctx: Context): Expression =
+    expand(Filter(EmptyRelation(e.span), e, e.span), ctx) match
+      case f: Filter =>
+        f.filterExpr
+      case _ =>
+        e
 
   private def expandAndCheck(relation: Relation, ctx: Context): Relation =
     val expanded = expandRelation(relation, QueryLimits.growthByDefinitions)(using ctx)

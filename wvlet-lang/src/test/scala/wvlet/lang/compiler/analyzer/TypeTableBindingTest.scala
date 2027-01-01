@@ -57,6 +57,26 @@ class TypeTableBindingTest extends UniTest:
     val result    = compiler.compileMultipleUnits(List(typeUnit), queryUnit)
     GenSQL.generateSQL(queryUnit)(using result.context)
 
+  test("bind vals and models in the clauses of deletes, updates, and merges") {
+    val table = ordersType.replace("type orders", "table orders")
+    val defs  =
+      """val cutoff = 10
+        |model old = {
+        |  from [[1], [2]] as t(id)
+        |}
+        |""".stripMargin
+    for (query, expected, left) <- List(
+        ("from sales.orders where order_id < cutoff delete", "order_id < 10", "cutoff"),
+        ("from sales.orders where order_id in (from old select id) delete", "values", "from old"),
+        ("from sales.orders where order_id = cutoff update status = 'x'", "= 10", "cutoff"),
+        ("from sales.orders update order_id = order_id + cutoff", "order_id + 10", "cutoff")
+      )
+    do
+      val sql = compileToSQL(table, s"${defs}${query}")
+      sql.toLowerCase shouldContain expected
+      sql shouldNotContain left
+  }
+
   test("write to the bound location of a table") {
     val table = ordersType.replace("type orders", "table orders")
     for (query, expected) <- List(
