@@ -277,9 +277,26 @@ class ParserFuzzTest extends UniTest:
       s"from t${"\njoin u on a = b" * levels}",
       s"${"with a as { from t }\n" * levels}from a",
       s"table t = {\n${"  a: int\n" * levels}}",
-      s"${"-- a\n" * levels}select 1"
+      s"${"-- a\n" * levels}select 1",
+      s"from t order by a${", a" * levels}",
+      s"from t group by a${", a" * levels}",
+      s"from t exclude a${", a" * levels}",
+      s"from t rename a as b${", a as b" * levels}",
+      s"from t unpivot v for m in (a${", a" * levels})",
+      s"from t select sum(a) over (partition by a${", a" * levels})",
+      s"from t as u(a${", a" * levels})",
+      s"def f(a: int${", a: int" * levels}): int = 1"
     )
     acceptsLong(CompilationUnit.fromSqlString(_))(
+      s"select a from t group by a${", a" * levels}",
+      s"select a from t group by rollup (a${", a" * levels})",
+      s"select a from t group by grouping sets (a${", (a)" * levels})",
+      s"select a from t order by a${", a" * levels}",
+      s"select a from t as u(a${", a" * levels})",
+      s"insert into t (a${", a" * levels}) select 1",
+      s"select * from t join u using (a${", a" * levels})",
+      s"update t set a = 1${", a = 1" * levels}",
+      s"create table t (a int${", a int" * levels})",
       s"select 1${", 1" * levels}",
       s"select a in (1${", 1" * levels})",
       s"-- comment\nselect 1${" + 1" * levels} -- comment",

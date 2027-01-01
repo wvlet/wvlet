@@ -1135,14 +1135,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   }
 
   /** Parse activate parameters: `name: value` (config style), `name = value`, or positional */
-  private def activateParams(): List[FunctionArg] =
-    val arg = activateParam()
-    scanner.lookAhead().token match
-      case WvletToken.COMMA =>
-        consume(WvletToken.COMMA)
-        arg :: activateParams()
-      case _ =>
-        List(arg)
+  private def activateParams(): List[FunctionArg] = oneOrMore(activateParam())
 
   private def activateParam(): FunctionArg = node {
     val t      = scanner.lookAhead()
@@ -1985,14 +1978,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           val tables =
             if scanner.lookAhead().token == WvletToken.ON then
               consume(WvletToken.ON)
-              def rest: List[QualifiedName] =
-                val q = qualifiedId()
-                if scanner.lookAhead().token == WvletToken.COMMA then
-                  consume(WvletToken.COMMA)
-                  q :: rest
-                else
-                  List(q)
-              rest
+              oneOrMore(qualifiedId())
             else
               Nil
           CreateSubscription(name, tables, saveOptions(), spanFrom(t))
@@ -2280,23 +2266,17 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     */
   def privilegeStatement(): PrivilegeCommand =
     node("the privileges") {
-      val t                             = consume(WvletToken.IDENTIFIER)
-      val isGrant                       = t.str == "grant"
-      def privileges(): List[Privilege] =
+      val t                      = consume(WvletToken.IDENTIFIER)
+      val isGrant                = t.str == "grant"
+      def privilege(): Privilege =
         val w = consumeToken()
-        val p =
-          if w.str.equalsIgnoreCase("all") then
-            if scanner.lookAhead().str.equalsIgnoreCase("privileges") then
-              consumeToken()
-            Privilege.ownership
-          else
-            PrivilegeSyntax.privilege(w.str, w.sourceLocation)
-        if scanner.lookAhead().token == WvletToken.COMMA then
-          consume(WvletToken.COMMA)
-          p :: privileges()
+        if w.str.equalsIgnoreCase("all") then
+          if scanner.lookAhead().str.equalsIgnoreCase("privileges") then
+            consumeToken()
+          Privilege.ownership
         else
-          List(p)
-      val privs = privileges()
+          PrivilegeSyntax.privilege(w.str, w.sourceLocation)
+      val privs = oneOrMore(privilege())
       consumeWord("on")
       val (kind, name) = securableName()
       consumeWord(
@@ -2762,17 +2742,20 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   }
 
   def namedTypes(): List[NamedType] =
-    val t = scanner.lookAhead()
-    t.token match
-      case WvletToken.EOF | WvletToken.R_PAREN =>
-        List.empty
-      case WvletToken.COMMA =>
+    itemsInParentheses(Set(WvletToken.EOF, WvletToken.R_PAREN))(namedType())
+
+  /** Items up to one of `ends`. More than one comma between them is read */
+  private def itemsInParentheses[A](ends: Set[WvletToken])(item: => A): List[A] =
+    val items = List.newBuilder[A]
+    var t     = scanner.lookAhead().token
+    while !ends.contains(t) do
+      if t == WvletToken.COMMA then
         consume(WvletToken.COMMA)
-        namedTypes()
-      case _ =>
-        val e = namedType()
+      else
+        items += item
         endOfItem(WvletToken.R_PAREN)
-        e :: namedTypes()
+      t = scanner.lookAhead().token
+    items.result()
 
   def namedType(): NamedType =
     val id   = identifierSingle()
@@ -2882,17 +2865,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     )
 
   def defArgs(): List[DefArg] =
-    val t = scanner.lookAhead()
-    t.token match
-      case WvletToken.R_PAREN | WvletToken.COLON | WvletToken.EQ =>
-        List.empty
-      case WvletToken.COMMA =>
-        consume(WvletToken.COMMA)
-        defArgs()
-      case _ =>
-        val e = defArg()
-        endOfItem(WvletToken.R_PAREN)
-        e :: defArgs()
+    itemsInParentheses(Set(WvletToken.R_PAREN, WvletToken.COLON, WvletToken.EQ))(defArg())
 
   def defArg(): DefArg = node {
     val name = identifier()
@@ -3138,16 +3111,12 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         case _ =>
           None
 
-    val e      = expression()
-    val order  = sortOrder()
-    val nOrder = nullOrder()
-    val si     = SortItem(e, order, nOrder, spanFrom(e.span))
-    scanner.lookAhead().token match
-      case WvletToken.COMMA =>
-        consume(WvletToken.COMMA)
-        si :: sortItems()
-      case _ =>
-        List(si)
+    oneOrMore {
+      val e      = expression()
+      val order  = sortOrder()
+      val nOrder = nullOrder()
+      SortItem(e, order, nOrder, spanFrom(e.span))
+    }
   end sortItems
 
   def query(): Relation = node {
@@ -3629,11 +3598,14 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     PartialQueryApply(input, name, args, spanFrom(t))
 
   def queryBlock(input: Relation): Relation = node {
-    queryBlockSingle(input) match
-      case r if r eq input =>
-        r
-      case r =>
-        queryBlock(r)
+    @scala.annotation.tailrec
+    def loop(r: Relation): Relation =
+      queryBlockSingle(r) match
+        case next if next eq r =>
+          r
+        case next =>
+          loop(next)
+    loop(input)
   }
 
   // A new operator also goes into CompletionPosition: queryOperators, and operatorTokens or, without
@@ -3883,6 +3855,20 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       val items = itemsOf(t)(columnList())
       ExcludeColumnsFromRelation(input, items, spanFrom(t))
     }
+
+  private def consumeComma(): Boolean =
+    val isComma = scanner.lookAhead().token == WvletToken.COMMA
+    if isComma then
+      consume(WvletToken.COMMA)
+    isComma
+
+  /** One or more items. Each comma needs an item after it */
+  private def oneOrMore[A](item: => A): List[A] =
+    val items = List.newBuilder[A]
+    items += item
+    while consumeComma() do
+      items += item
+    items.result()
 
   /**
     * Items separated by commas; a trailing comma is allowed. An item needs a comma before it, since
@@ -4149,16 +4135,6 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
   def unpivotExpr(input: Relation): Unpivot =
     node("'unpivot'") {
-      def identifiers(): List[Identifier] =
-        val id = identifierSingle()
-        val t  = scanner.lookAhead()
-        t.token match
-          case WvletToken.COMMA =>
-            consume(WvletToken.COMMA)
-            id :: identifiers()
-          case _ =>
-            List(id)
-
       def unpivotKey(): UnpivotKey =
         val startSpan = scanner.lookAhead().span
         // Check if FOR token appears first (optional value column syntax)
@@ -4175,7 +4151,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
         consume(WvletToken.IN)
         consume(WvletToken.L_PAREN)
-        val targetColumns = identifiers()
+        val targetColumns = oneOrMore(identifierSingle())
         consume(WvletToken.R_PAREN)
 //      val includeNulls =
 //        scanner.lookAhead().token match
@@ -4271,20 +4247,16 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
   def window(): Option[Window] =
     def partitionKeys(): List[Expression] =
-      val t = scanner.lookAhead()
-      t.token match
-        case WvletToken.R_PAREN | WvletToken.ORDER | WvletToken.ROWS =>
-          Nil
-        case _ =>
-          val e = expression()
-          scanner.lookAhead().token match
-            case WvletToken.COMMA =>
-              consume(WvletToken.COMMA)
-              e :: partitionKeys()
-            case _ =>
-              List(e)
-      end match
-    end partitionKeys
+      val keys = List.newBuilder[Expression]
+      var more = true
+      while more &&
+        !Set(WvletToken.R_PAREN, WvletToken.ORDER, WvletToken.ROWS).contains(
+          scanner.lookAhead().token
+        )
+      do
+        keys += expression()
+        more = consumeComma()
+      keys.result()
 
     def partitionBy(): List[Expression] =
       scanner.lookAhead().token match
