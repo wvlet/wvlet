@@ -19,8 +19,6 @@ import wvlet.uni.io.FileSystem
 import wvlet.uni.io.FileSystemBase
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.NoSuchFileException
-import wvlet.uni.io.WriteMode
-import wvlet.uni.io.WriteOptions
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.SecureRandom
 
@@ -364,10 +362,7 @@ class LogNode(
     }
 
   private def writeMeta(m: Meta): Unit =
-    val tmp = dir / (metaFile + ".tmp")
-    fs.writeBytes(tmp, encodeMeta(m), WriteOptions().withMode(WriteMode.Create).withSync(true))
-    fs.atomicReplace(tmp, dir / metaFile)
-    fs.syncDirectory(dir)
+    DurableFile.replace(fs, dir / metaFile, encodeMeta(m))
     meta = m
 
   private def closeLogs(): Unit =
