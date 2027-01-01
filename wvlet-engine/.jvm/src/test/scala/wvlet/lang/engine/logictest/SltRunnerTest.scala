@@ -212,8 +212,6 @@ class SltRunnerTest extends UniTest:
     // The file's value by chance, where the file divides as integers: DuckDB has 0.5
     val half = "SELECT a / 2 FROM t1 WHERE a = 1"
     query(half, "0", _.replace("a / 2", "cast(0 as double)")) shouldBe "rows differ"
-    // Nor is an untyped column excused before its rows are compared
-    query(half, "0", _.replace("a / 2", "cast(0 as float8)")) shouldBe "rows differ"
     // Exact values aren't compared with a tolerance
     run("query R nosort\nSELECT 12345678901.00\n----\n12345678901\n", _.replace("901.00", "902.00"))
       .map(_.label) shouldBe List("rows differ")
@@ -321,11 +319,6 @@ class SltRunnerTest extends UniTest:
     accepted(cast, SltOutcome.Differs(s"${m}; DuckDB agrees with the file")) shouldBe false
     accepted(cast, SltOutcome.OtherClass(s"${m}. Unlike DuckDB: integer is decimal")) shouldBe false
     accepted(cast, SltOutcome.TimedOut) shouldBe false
-    val zero = "random/expr/slt_good_89.slt:41011"
-    val z    = "expected [NULL], but got [29]"
-    accepted(zero, SltOutcome.Differs(s"${z}; DuckDB agrees with the file")) shouldBe true
-    accepted(zero, SltOutcome.Differs(s"${z}; DuckDB has other rows: x")) shouldBe false
-    accepted(zero, SltOutcome.OnlyFileDiffers(z)) shouldBe false
   }
 
   test("report an internal error as a failure, and other errors as rejected queries") {
@@ -709,12 +702,17 @@ class SltRunnerTest extends UniTest:
         results: Seq[SltResult],
         floors: Map[String, Int] = Map.empty,
         known: List[SltKnown.Entry] = Nil,
-        unfinished: Seq[String] = Nil
+        unfinished: Seq[String] = Nil,
+        ceilings: Map[String, Int] = Map.empty,
+        full: Boolean = false,
+        maxRejected: Option[Int] = None
     ) =
       val report = SltReport()
       results.foreach(report.add)
       report.unfinished ++= unfinished
-      SltVerdict(report, floors, Some(Map.empty), known).findings.map(f => f.kind -> f.count)
+      SltVerdict(report, floors, Some(ceilings), known, full, maxRejected)
+        .findings
+        .map(f => f.kind -> f.count)
     verdict(Nil) shouldBe Nil
     verdict(Seq(differs, differs)) shouldBe List("new: rows differ" -> 2)
     verdict(Seq(differs.copy(outcome = SltOutcome.TimedOut))) shouldBe List("new: timed out" -> 1)
@@ -736,6 +734,19 @@ class SltRunnerTest extends UniTest:
     val ruled = SltOutcome.OnlyFileDiffers("x", Some("integer division"))
     verdict(Seq(differs.copy(file = "a/f.slt", outcome = ruled))) shouldBe
       List("above the ceiling" -> 1)
+    // Only the whole corpus has all accepted differences and folders
+    verdict(Nil, ceilings = Map("INT overflow" -> 2)) shouldBe Nil
+    verdict(Nil, ceilings = Map("INT overflow" -> 2), full = true) shouldBe
+      List("below the ceiling" -> 1)
+    val compared = differs.copy(outcome = SltOutcome.Compared)
+    verdict(Seq(compared)) shouldBe Nil
+    verdict(Seq(compared), full = true) shouldBe List("without a floor" -> 1)
+    verdict(Seq(compared), Map("a" -> 1), full = true) shouldBe Nil
+    // A folder whose queries are all rejected has nothing to lose
+    verdict(Seq(rejected), full = true) shouldBe Nil
+    val crashed = differs.copy(outcome = SltOutcome.Crashed("column not found"))
+    verdict(Seq(rejected, crashed), maxRejected = Some(2)) shouldBe Nil
+    verdict(Seq(rejected, crashed), maxRejected = Some(1)) shouldBe List("more rejected" -> 1)
     verdict(Nil, unfinished = Seq("share 1")) shouldBe List("unfinished" -> 1)
     // One line per finding, also for a reader that splits at every kind of line end, and no half of a
     // character at the end

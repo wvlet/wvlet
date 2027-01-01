@@ -80,6 +80,9 @@ class SltReport:
 
   def total: Int = counts.values.sum
 
+  /** Queries that the engine rejects */
+  def rejected: Int = count(SltOutcome.Rejected("").label) + count(SltOutcome.Crashed("").label)
+
   /** Non-empty comparisons, which are the only evidence, per folder */
   def compared: Map[String, Int] =
     counts
