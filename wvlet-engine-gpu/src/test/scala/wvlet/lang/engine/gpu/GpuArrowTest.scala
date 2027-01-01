@@ -93,6 +93,42 @@ class GpuArrowTest extends UniTest:
     finally pf.close()
   }
 
+  test("should give NULL rows a code outside the dictionary, also counted from its end") {
+    val file = java.io.File.createTempFile("nulls", ".parquet")
+    try
+      val conn = java.sql.DriverManager.getConnection("jdbc:duckdb:")
+      try conn
+          .createStatement()
+          .execute(
+            s"""copy (select case when i % 3 > 0 then 'v' || (i % 3) end as s from range(3000) t(i))
+               |to '${file.getPath}' (format parquet)""".stripMargin
+          )
+      finally conn.close()
+      val pf = Parquet.open(file.getPath)
+      try
+        GpuArrow.dictionaryStrings(pf, "s", pf.rowGroups.indices) shouldBe true
+        val (stream, dict) = GpuArrow.codeStream(pf, "s", pf.rowGroups.indices)
+        val in             = Arrow.openStream(stream)
+        try
+          val codes =
+            in.readBatches()
+              .flatMap(b =>
+                (0 until b.numRows).map(b.columns(0).getValue.andThen(_.asInstanceOf[Int]))
+              )
+              .toSeq
+          dict.entries.size shouldBe 2
+          val size    = dict.entries.size
+          val outside = codes.filter(c => c >= size || c.toLong + size < 0)
+          outside.size shouldBe 1000
+        finally
+          in.close()
+      finally
+        pf.close()
+    finally
+      file.delete()
+    end try
+  }
+
   test("should parse the scan format names") {
     GpuScanFormat.parse("arrow") shouldBe GpuScanFormat.Arrow
     GpuScanFormat.parse(" Parquet ") shouldBe GpuScanFormat.Parquet
