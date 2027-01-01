@@ -7,7 +7,6 @@ Wvlet, pronounced as weave-let, is a flow-style query language with a columnar q
 - [Documentation](https://wvlet.org/wvlet/)
 - [Wvlet for AI Agents](https://wvlet.org/wvlet/docs/for-ai-agents): syntax cheat sheet, SQL-to-Wvlet mapping, and common mistakes
 - [Milestones](https://github.com/wvlet/wvlet/milestones)
-- [Project Roadmap](https://github.com/orgs/wvlet/projects/2)
 
 AI coding agents: the docs are available as plain text at [llms.txt](https://wvlet.org/wvlet/llms.txt) (index) and [llms-full.txt](https://wvlet.org/wvlet/llms-full.txt) (all pages).
 
