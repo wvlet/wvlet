@@ -1035,10 +1035,18 @@ object ScalarFunctions:
                 null
             case s: Seq[?] =>
               s.exists(x => x != null && ValueOps.compare(x, a(1)) == 0)
-            case _ if a(1) == null =>
-              null
-            case other =>
-              ValueOps.toStr(other).contains(ValueOps.toStr(a(1)))
+            // The key of a map, as map_contains
+            case m: Map[?, ?] if !args.head.ptype.isInstanceOf[PType.StructT] =>
+              if a(1) != null then
+                CollectionArguments.entry(m.asInstanceOf[Map[Any, Any]], a(1)).isDefined
+              else if m.isEmpty then
+                false
+              else
+                null
+            case _ =>
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException("contains takes a list, a map, or a string")
         }
       else
         fn("contains", args.map(str), PType.Bool)(a =>
@@ -2044,7 +2052,7 @@ object ScalarFunctions:
             else
               null
           else
-            m.contains(a(1))
+            CollectionArguments.entry(m, a(1)).isDefined
       }
     }
     reg("map_extract_value", "element_at")(exactly(2)) { args =>
@@ -2059,7 +2067,7 @@ object ScalarFunctions:
       fn("map_extract_value", args, t) { a =>
         a(0) match
           case m: Map[?, ?] =>
-            m.asInstanceOf[Map[Any, Any]].getOrElse(a(1), null)
+            CollectionArguments.entry(m.asInstanceOf[Map[Any, Any]], a(1)).orNull
           case s: Seq[?] =>
             val i = ValueOps.toLong(a(1)).toInt
             if i >= 1 && i <= s.size then

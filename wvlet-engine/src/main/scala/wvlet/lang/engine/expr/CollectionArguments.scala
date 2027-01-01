@@ -90,6 +90,37 @@ private[engine] object CollectionArguments:
         throw StatusCode.INVALID_ARGUMENT.newException("Map keys must be unique")
     }
 
+  /** The value of the key `k` in `m`. Numbers are equal across their types, as `=` compares them */
+  def entry(m: Map[Any, Any], k: Any): Option[Any] =
+    m.get(k) match
+      case None if isNumber(k) && m.nonEmpty && !(isInteger(k) && isInteger(m.head._1)) =>
+        m.collectFirst {
+          case (x, v) if isNumber(x) && sameNumber(x, k) =>
+            v
+        }
+      case found =>
+        found
+
+  private def isInteger(x: Any): Boolean =
+    x match
+      case _: Int | _: Long =>
+        true
+      case _ =>
+        false
+
+  private def isNumber(x: Any): Boolean =
+    x match
+      case _: Double | _: java.math.BigDecimal =>
+        true
+      case _ =>
+        isInteger(x)
+
+  private def sameNumber(x: Any, y: Any): Boolean =
+    if x.isInstanceOf[Double] || y.isInstanceOf[Double] then
+      Doubles.compare(ValueOps.toDouble(x), ValueOps.toDouble(y)) == 0
+    else
+      ValueOps.compare(x, y) == 0
+
   private def mismatch(name: String, expected: String, argType: PType, v: Any): Nothing =
     throw StatusCode
       .INVALID_ARGUMENT
