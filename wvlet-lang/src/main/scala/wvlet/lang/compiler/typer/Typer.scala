@@ -783,6 +783,7 @@ object Typer extends Phase("typer") with LogSupport:
         )
         // The defs that the visited expression was inlined from in the earlier rounds
         var inlinePath: List[Symbol] = ctx.typerState.activeFunctions
+        val receivers                = FunctionInliner.Receivers()
         // The names that the lambdas around the visited expression bind
         var lambdaParams: Set[String]                      = Set.empty
         def inlineBare(id: Identifier): Option[Expression] =
@@ -865,7 +866,8 @@ object Typer extends Phase("typer") with LogSupport:
                 FunctionInliner.resolveFunctionApply(
                   fa,
                   FunctionInliner.inlinePathOf(fa, inlinePath),
-                  lambdaParams
+                  lambdaParams,
+                  receivers
                 )
               )
             case d: DotRef =>
@@ -875,7 +877,7 @@ object Typer extends Phase("typer") with LogSupport:
                   d
                 else
                   d.copy(qualifier = q)
-              FunctionInliner.findInlinableDef(nd, lambdaParams, bareMember = true) match
+              FunctionInliner.findInlinableDef(nd, lambdaParams, receivers, bareMember = true) match
                 case Some(m) =>
                   checked(nd, FunctionInliner.inlineFunctionBody(nd, m, Nil, inlinePath))
                 case _ =>
