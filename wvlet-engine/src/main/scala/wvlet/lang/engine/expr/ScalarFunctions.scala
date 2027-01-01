@@ -2161,7 +2161,7 @@ object ScalarFunctions:
           case Some(s: wvlet.uni.json.JSON.JSONString) =>
             s.v
           case Some(v) =>
-            v.toJSON
+            JsonText.of(v)
       }
     }
     reg("json_extract_string", "json_extract_path_text")(exactly(2)) { args =>
@@ -2172,7 +2172,7 @@ object ScalarFunctions:
           case Some(_: wvlet.uni.json.JSON.JSONNull) | None =>
             null
           case Some(other) =>
-            other.toJSON
+            JsonText.of(other)
       }
     }
     reg("to_json")(exactly(1)) { args =>
@@ -2181,7 +2181,7 @@ object ScalarFunctions:
     }
     reg("json_extract", "json_extract_path")(exactly(2)) { args =>
       fn("json_extract", jsonPathArgs(args), PType.Str) { a =>
-        JsonPath.extract(a(0).asInstanceOf[String], JsonPath.pathOf(a(1))).map(_.toJSON).orNull
+        JsonPath.extract(a(0).asInstanceOf[String], JsonPath.pathOf(a(1))).map(JsonText.of).orNull
       }
     }
 
@@ -2325,13 +2325,16 @@ object JsonPath:
   // Words DuckDB's JSON reader takes as numbers
   private val nonFinite = Set("nan", "-nan", "inf", "-inf", "infinity", "-infinity")
 
+  private val longDigits = "([0-9])[0-9]{18,}".r
+
   /** `json` when it parses as JSON, else an error, or NULL for TRY_CAST */
   def validated(json: String, tryCast: Boolean): String =
     val ok =
       nonFinite.contains(json.trim.toLowerCase) || (
         json.trim.nonEmpty && (
           try
-            JSON.parseAny(json)
+            // The parser refuses an integer past 64 bits, which is valid JSON, so shorten it
+            JSON.parseAny(longDigits.replaceAllIn(json, m => s"${m.group(1)}000"))
             true
           catch
             case _: Exception =>
