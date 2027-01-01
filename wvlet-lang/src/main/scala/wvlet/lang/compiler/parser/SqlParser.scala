@@ -2352,12 +2352,17 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         UnresolvedGroupingKey(NameExpr.EmptyName, e, spanFrom(t))
 
   def groupByItemList(): List[GroupingKey] =
-    def moreGroupByItems(): List[GroupingKey] =
-      if consumeIfExist(SqlToken.COMMA) then
-        groupByItemList()
-      else
-        Nil
+    val items = List.newBuilder[GroupingKey]
+    var more  = true
+    while more do
+      // Nothing after a trailing comma
+      val item = groupByItem()
+      items ++= item
+      more = item.nonEmpty && consumeIfExist(SqlToken.COMMA)
+    items.result()
 
+  /** The keys of an item of GROUP BY, or nothing at the end of the clause */
+  private def groupByItem(): List[GroupingKey] =
     val t = scanner.lookAhead()
     t.token match
       case SqlToken.GROUPING =>
@@ -2366,94 +2371,80 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         consume(SqlToken.L_PAREN)
         val sets = parseGroupingSets()
         consume(SqlToken.R_PAREN)
-        GroupingSets(sets, spanFrom(t)) :: moreGroupByItems()
+        List(GroupingSets(sets, spanFrom(t)))
       case SqlToken.CUBE =>
         consume(SqlToken.CUBE)
-        consume(SqlToken.L_PAREN)
-        val keys =
-          if scanner.lookAhead().token != SqlToken.R_PAREN then
-            parseGroupingKeyList()
-          else
-            Nil
-        consume(SqlToken.R_PAREN)
-        Cube(keys, spanFrom(t)) :: moreGroupByItems()
+        val keys = groupingKeysInParentheses()
+        List(Cube(keys, spanFrom(t)))
       case SqlToken.ROLLUP =>
         consume(SqlToken.ROLLUP)
-        consume(SqlToken.L_PAREN)
-        val keys =
-          if scanner.lookAhead().token != SqlToken.R_PAREN then
-            parseGroupingKeyList()
-          else
-            Nil
-        consume(SqlToken.R_PAREN)
-        Rollup(keys, spanFrom(t)) :: moreGroupByItems()
+        val keys = groupingKeysInParentheses()
+        List(Rollup(keys, spanFrom(t)))
       case _ if startsClauseAfterRelation =>
         Nil
+      case SqlToken.L_PAREN if scanner.peekTokens(2).last == SqlToken.R_PAREN =>
+        // All rows are one group, also when there are none
+        List(GroupingSets(List(groupingKeysInParentheses()), spanFrom(t)))
       case SqlToken.L_PAREN
           if scanner.parenHasTopLevelComma() && !scanner.peekTokens(2).last.isQueryStart =>
         consume(SqlToken.L_PAREN)
         val keys = expressionList().map(e => UnresolvedGroupingKey(NameExpr.EmptyName, e, e.span))
         consume(SqlToken.R_PAREN)
-        keys ++ moreGroupByItems()
-      case id if id.isIdentifier =>
-        val key = groupingKey()
-        key :: moreGroupByItems()
-      case token if token.tokenType == TokenType.Keyword && !canStartExpression(token) =>
+        keys
+      case token
+          if !token.isIdentifier && token.tokenType == TokenType.Keyword &&
+            !canStartExpression(token) =>
         Nil
       case SqlToken.EOF =>
         Nil
       case e if e.isQueryDelimiter =>
         Nil
       case _ =>
-        // expression only
-        val e   = expression()
-        val key = UnresolvedGroupingKey(NameExpr.EmptyName, e, e.span)
-        key :: moreGroupByItems()
-
+        List(groupingKeyOrExpression())
     end match
 
-  end groupByItemList
+  end groupByItem
+
+  private def groupingKeyOrExpression(): GroupingKey =
+    if scanner.lookAhead().token.isIdentifier then
+      groupingKey()
+    else
+      val e = expression()
+      UnresolvedGroupingKey(NameExpr.EmptyName, e, e.span)
+
+  /** `(a, b)`, or `()` without a key */
+  private def groupingKeysInParentheses(): List[GroupingKey] =
+    consume(SqlToken.L_PAREN)
+    val keys =
+      if scanner.lookAhead().token == SqlToken.R_PAREN then
+        Nil
+      else
+        parseGroupingKeyList()
+    consume(SqlToken.R_PAREN)
+    keys
 
   def parseGroupingSets(): List[List[GroupingKey]] =
-    val t = scanner.lookAhead()
-    t.token match
-      case SqlToken.L_PAREN =>
-        consume(SqlToken.L_PAREN)
-        val keys =
-          if scanner.lookAhead().token == SqlToken.R_PAREN then
-            // Empty grouping set ()
-            List.empty[GroupingKey]
-          else
-            parseGroupingKeyList()
-        consume(SqlToken.R_PAREN)
-        val remaining =
-          if scanner.lookAhead().token == SqlToken.COMMA then
-            consume(SqlToken.COMMA)
-            parseGroupingSets()
-          else
-            Nil
-        keys :: remaining
-      case _ =>
-        Nil
+    val sets = List.newBuilder[List[GroupingKey]]
+    var more = true
+    while more && scanner.lookAhead().token != SqlToken.R_PAREN do
+      sets += (
+        if scanner.lookAhead().token == SqlToken.L_PAREN then
+          groupingKeysInParentheses()
+        else
+          val t = scanner.lookAhead()
+          if Set("rollup", "cube", "grouping").contains(t.str.toLowerCase) &&
+            (scanner.peekTokens(2).last == SqlToken.L_PAREN || t.token == SqlToken.GROUPING)
+          then
+            unexpected(t, s"${t.str} inside grouping sets isn't supported")
+          // A key without parentheses is a set of its own
+          List(groupingKeyOrExpression())
+      )
+      more = consumeIfExist(SqlToken.COMMA)
+    sets.result()
 
-  def parseGroupingKeyList(): List[GroupingKey] =
-    val t   = scanner.lookAhead()
-    val key =
-      t.token match
-        case id if id.isIdentifier =>
-          groupingKey()
-        case _ =>
-          // expression only
-          val e = expression()
-          UnresolvedGroupingKey(NameExpr.EmptyName, e, e.span)
-
-    val remaining =
-      if scanner.lookAhead().token == SqlToken.COMMA then
-        consume(SqlToken.COMMA)
-        parseGroupingKeyList()
-      else
-        Nil
-    key :: remaining
+  def parseGroupingKeyList(): List[GroupingKey] = parseCommaSeparatedList(() =>
+    groupingKeyOrExpression()
+  )
 
   def having(input: Relation): Relation =
     val t = scanner.lookAhead()
@@ -5023,6 +5014,9 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
                   queryRest(r) match
                     case u: SetOperation if !(u eq r) =>
                       queryTail(u)
+                    case b: BracedRelation =>
+                      // ((select ...) order by x limit 1)
+                      queryTail(b)
                     case other =>
                       other
               consume(SqlToken.R_PAREN)
@@ -5323,8 +5317,10 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           checkElementTypes(id, tpeParams)
           DataType.parseSqlType(name.name, tpeParams)
         case SqlToken.LT if hiveTypeNames.contains(name.name.toLowerCase) =>
-          // Hive's array<T> and map<K,V>. After other types, `<` compares: `a::int < b`
-          val tpeParams = typeParamsWithAngleBrackets()
+          // Hive's array<T>, map<K,V>, and struct<a:T>. After other types, `<` compares: `a::int < b`
+          val tpeParams = typeParamsWithAngleBrackets(
+            structTypeNames.contains(name.name.toLowerCase)
+          )
           checkElementTypes(id, tpeParams)
           DataType.parseSqlType(name.name, tpeParams)
         case _ =>
@@ -5509,9 +5505,33 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       case _ =>
         Nil
 
-  def typeParamsWithAngleBrackets(): List[TypeParameter] =
+  def typeParamsWithAngleBrackets(isStruct: Boolean): List[TypeParameter] =
     consume(SqlToken.LT)
     val params = List.newBuilder[TypeParameter]
+
+    // Unlike `sqlExpr`, it keeps time zones and the sizes of arrays
+    def textOf(t: DataType): String =
+      t match
+        case t: DataType.TimestampType =>
+          t.toString
+        case DataType.ArrayType(elem) =>
+          s"${textOf(elem)}[]"
+        case DataType.FixedSizeArrayType(elem, size) =>
+          s"${textOf(elem)}[${size}]"
+        case t =>
+          t.sqlExpr
+
+    // The type is kept as text, as in parentheses
+    def elementType(): String =
+      scanner.peekTokens(2).last match
+        case SqlToken.GT | SqlToken.COMMA =>
+          // A name alone is kept as it is written
+          val name = identifier()
+          if SqlParser.isReservedAlone(name) then
+            unexpected(name, s"${name.unquotedValue} is not the name of a type")
+          name.unquotedValue
+        case _ =>
+          textOf(nested(typeName()))
 
     def readOneParam(): TypeParameter =
       val t0 = scanner.lookAhead()
@@ -5519,27 +5539,22 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         case SqlToken.INTEGER_LITERAL =>
           val i = consume(SqlToken.INTEGER_LITERAL)
           IntConstant(intValue(i))
+        case _ if isStruct =>
+          val field = identifier()
+          consume(SqlToken.COLON)
+          val name =
+            field match
+              case u: UnquotedIdentifier =>
+                u.unquotedValue
+              case q =>
+                s"\"${q.unquotedValue.replace("\"", "\"\"")}\""
+          val param = s"${name} ${elementType()}"
+          checkTypeParameter(param, isStruct = true, t0)
+          UnresolvedTypeParameter(param, None)
         case _ =>
-          // Parse the type name, which might have angle brackets
-          val typeName = identifier()
-          val la       = scanner.lookAhead()
-          la.token match
-            case SqlToken.LT if hiveTypeNames.contains(typeName.unquotedValue.toLowerCase) =>
-              // This type has its own type parameters
-              val nestedParams = nested(typeParamsWithAngleBrackets())
-              checkElementTypes(typeName, nestedParams)
-              val fullType = DataType.parseSqlType(typeName.unquotedValue, nestedParams)
-              val param    = fullType.sqlExpr
-              checkTypeParameter(param, isStruct = false, t0)
-              UnresolvedTypeParameter(param, None)
-            case _ =>
-              // Simple type without parameters
-              if SqlParser.isReservedAlone(typeName) then
-                unexpected(typeName, s"${typeName.unquotedValue} is not the name of a type")
-              checkTypeParameter(typeName.unquotedValue, isStruct = false, t0)
-              UnresolvedTypeParameter(typeName.unquotedValue, None)
-      end match
-    end readOneParam
+          val param = elementType()
+          checkTypeParameter(param, isStruct = false, t0)
+          UnresolvedTypeParameter(param, None)
 
     // Read parameters until '>'
     while scanner.lookAhead().token != SqlToken.GT do

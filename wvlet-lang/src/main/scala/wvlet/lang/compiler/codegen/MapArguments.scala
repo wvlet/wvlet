@@ -69,11 +69,15 @@ object MapArguments:
 
   /** Whether the value is surely no list */
   private def isScalar(e: Expression): Boolean =
+    hasScalarType(e) &&
+      (e.isInstanceOf[Cast] || !(e :: e.collectSubExpressions).exists(returnsUntypedList))
+
+  private def hasScalarType(e: Expression): Boolean =
     e match
       case c: Cast =>
         isScalar(c.castType)
       case _ =>
-        isScalar(e.dataType) && !(e :: e.collectSubExpressions).exists(returnsUntypedList)
+        isScalar(e.dataType)
 
   /**
     * Whether a call can return a list that `BuiltinFunctions` gives the type of a single value:
@@ -91,7 +95,8 @@ object MapArguments:
         val operands = receiver ++ args.map(_.value)
         base.leafName.toLowerCase match
           case "concat" | "reverse" =>
-            !operands.forall(isScalar)
+            // `isScalar` looks at the calls inside the operands itself
+            !operands.forall(hasScalarType)
           case "max" | "min" =>
             operands.size > 1
           case _ =>

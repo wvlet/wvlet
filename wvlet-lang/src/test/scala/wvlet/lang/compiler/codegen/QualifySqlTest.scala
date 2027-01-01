@@ -60,6 +60,16 @@ class QualifySqlTest extends UniTest:
       "(id * 2) + 1 as __wv_sort1"
   }
 
+  test("sort distinct rows by the item that the key repeats, not by one that looks like it") {
+    def sorted(items: String, key: String): String = sqlFor(
+      DBType.Trino,
+      s"select distinct ${items} from ${t} ${first} order by ${key}"
+    )
+    sorted("id::int as a, id::varchar as b", "id::varchar") shouldContain "order by 2"
+    sorted("concat(k, 'x') as a, concat(k, 'X') as b", "concat(k, 'X')") shouldContain "order by 2"
+    sorted("id + 1 as a, \"ID\" + 2 as b", "id + 2") shouldContain "order by 2"
+  }
+
   test("ask for names where a subquery needs them") {
     def error(sql: String): String =
       intercept[WvletLangException](sqlFor(DBType.Trino, sql)).getMessage

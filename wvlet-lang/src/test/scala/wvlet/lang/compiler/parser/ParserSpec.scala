@@ -48,9 +48,7 @@ class ParserSpecSqlTrino extends ParserSpec("spec/sql/trino")
 class ParserSpecSqlHive
     extends ParserSpec(
       "spec/sql/hive",
-      Map(
-        "hive-data-types.sql" -> "Temporarily ignored - complex Hive data types not yet supported"
-      )
+      Map("stored-as-unsupported.sql" -> "STORED AS isn't parsed yet")
     )
 
 // Update SQL

@@ -26,6 +26,57 @@ class HiveSqlGeneratorTest extends UniTest:
     val plan = SqlParser(CompilationUnit.fromSqlString(sql)).parse()
     SqlGenerator(CodeFormatterConfig(sqlDBType = dbType)).print(plan).replaceAll("\\s+", " ")
 
+  test("should read and print types in angle brackets") {
+    for t <- Seq(
+        "struct<a:int>",
+        "array<decimal(10,2)>",
+        "map<string,struct<a:array<int>,b:struct<c:date>>>",
+        "array<array<varchar(10)>>",
+        "array<struct<`timestamp`:timestamp,kind:string,`properties`:map<string,string>>>",
+        "struct<`a b`:double>"
+      )
+    do
+      printSQL(s"select cast(x as ${t}) as y from t")
+        .replace("bigint", "int")
+        .replace("( ", "(")
+        .replace(" )", ")") shouldContain s"cast(x as ${t})"
+    // Words of Hive are names of fields too
+    printSQL("select cast(x as struct<timestamp:int>) as y from t") shouldContain
+      "struct<`timestamp`:"
+    printSQL("select cast(x as array<struct<a:int>>) as y from t", DBType.Trino) shouldContain
+      "array(row(a "
+    printSQL("select cast(x as struct<a:double precision>) as y from t") shouldContain
+      "struct<a:double>"
+    printSQL(
+      "select cast(x as struct<a:timestamp with time zone[], b:array<int[3]>>) as y from t",
+      DBType.DuckDB
+    ).toLowerCase shouldContain "struct(a timestamp with time zone[], b int[3][])"
+  }
+
+  test("should refuse rollup and cube inside grouping sets") {
+    for g <- Seq("rollup(a, b)", "cube (a, b)", "grouping sets (a)") do
+      val e = intercept[WvletLangException](
+        printSQL(s"select count(*) from t group by grouping sets (${g}, c)")
+      )
+      (g, e.statusCode) shouldBe (g, StatusCode.SYNTAX_ERROR)
+  }
+
+  test("should refuse a type in angle brackets that isn't one") {
+    for t <- Seq(
+        "array<a:int>",
+        "map<k:string,v:int>",
+        "struct<int>",
+        "struct<a:>",
+        "struct<a:1>",
+        "array<select>",
+        "struct<a:int b:int>",
+        "array<int"
+      )
+    do
+      val e = intercept[WvletLangException](printSQL(s"select cast(x as ${t}) as y from t"))
+      (t, e.statusCode) shouldBe (t, StatusCode.SYNTAX_ERROR)
+  }
+
   test("should print set operands that need grouping as derived tables") {
     val q = "select a from t except (select b from u union all select c from v)"
     printSQL(q) shouldContain

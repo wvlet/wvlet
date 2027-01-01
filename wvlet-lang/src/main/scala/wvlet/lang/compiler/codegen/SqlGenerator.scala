@@ -4276,6 +4276,13 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         s"map<${castTypeName(m.keyType)},${castTypeName(m.valueType)}>"
       case m: DataType.MapType if duckTypes || dbType == DBType.Trino =>
         s"map(${castTypeName(m.keyType)},${castTypeName(m.valueType)})"
+      case g: DataType.GenericType
+          if dbType == DBType.Hive && isStructType(g) &&
+            g.typeParams.nonEmpty && structFields(g).forall(_.isInstanceOf[DataType.NamedType]) =>
+        val fields = structFields(g).collect { case f: DataType.NamedType =>
+          s"${sqlName(NameExpr.fromString(f.name.name))}:${castTypeName(f.dataType)}"
+        }
+        s"struct<${fields.mkString(",")}>"
       case g: DataType.GenericType if isStructType(g) && g.typeParams.nonEmpty =>
         val fields = structFields(g).map {
           case f: DataType.NamedType =>

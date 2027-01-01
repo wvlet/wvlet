@@ -76,15 +76,33 @@ private[codegen] object OrderedAggregates:
   /** A position in the text of an inlined function: a part, and an offset in it */
   private case class Position(part: Int, offset: Int)
 
+  /** The texts of the parts, with a space for each character inside quotes, which may span parts */
+  private def unquotedTexts(parts: IndexedSeq[Expression]): IndexedSeq[String] =
+    var quote: Option[Char] = None
+    parts.map {
+      case s: StringPart =>
+        s.value
+          .map { c =>
+            if quote.contains(c) then
+              quote = None
+              ' '
+            else if quote.nonEmpty then
+              ' '
+            else if c == '\'' || c == '"' then
+              quote = Some(c)
+              ' '
+            else
+              c
+          }
+      case _ =>
+        ""
+    }
+
   /** Where the arguments of each such call in `sql"array_agg(${x})"` end */
   private def callsOf(i: InterpolatedString): List[Position] =
-    val parts                = i.parts.toIndexedSeq
-    def text(k: Int): String =
-      parts.lift(k) match
-        case Some(s: StringPart) =>
-          s.value
-        case _ =>
-          ""
+    val parts                                           = i.parts.toIndexedSeq
+    val texts                                           = unquotedTexts(parts)
+    def text(k: Int): String                            = texts(k)
     def endOf(part: Int, offset: Int): Option[Position] =
       var depth = 1
       parts
