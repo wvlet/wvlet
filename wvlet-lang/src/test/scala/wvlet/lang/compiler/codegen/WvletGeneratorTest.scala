@@ -906,7 +906,9 @@ class WvletGeneratorTest extends UniTest:
     fromSql("select a in (1, x and y)") shouldContain "(x and y)"
     fromSql("select * from (values (1), (f(2))) t") shouldContain "[[1], [f(2)]]"
     fromSql("select map(array[1 + 1], array[2])") shouldContain "`map`([1 + 1], [2])"
-    fromSql("select map {1: 'a'}") shouldContain "`map`([1], ['a'])"
+    fromSql("select map {1: 'a'}") shouldContain "map {1: 'a'}"
+    fromSql("select map {1.5: 'a'}") shouldContain "`map`([1.5], ['a'])"
+    fromSql("select map {-1: 'a'}") shouldContain "`map`([-1], ['a'])"
     fromSql("select map {'k': 1}") shouldContain "map {\"k\": 1}"
     // Can be a map of two lists
     fromSql("select map(ks, vs) from t") shouldContain "`map`(ks, vs)"

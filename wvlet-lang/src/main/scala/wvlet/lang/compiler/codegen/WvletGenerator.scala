@@ -64,13 +64,16 @@ class WvletGenerator(
       case _ =>
         e
 
-  /** Whether a key can be written before the colon of an entry, where a number would be a string */
+  /** Whether a key can be written before the colon of an entry */
   private def isMapKey(k: Expression): Boolean =
     k match
       case s: StringLiteral =>
         !s.unquotedValue.contains('"')
-      case _: Identifier =>
+      case _: (Identifier | LongLiteral | BooleanLiteral | NullLiteral) =>
         true
+      case d: DecimalLiteral =>
+        // A whole number past 64 bits
+        d.stringValue.forall(c => c.isDigit || c == '_')
       case _ =>
         false
 

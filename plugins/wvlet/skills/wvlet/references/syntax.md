@@ -400,7 +400,7 @@ Frames: `rows [,0]` (unbounded preceding to current), `rows [-1,1]`, `rows [0,]`
 | `` s`events_${d}` `` | Interpolated identifier, e.g. a table name |
 | `[1, 2, 3]`, `arr[1]` | Array, 1-origin index |
 | `{k: 1, s: 'v'}`, `obj.k` | Struct |
-| `map {"a": 1}` | Map |
+| `map {"a": 1}`, `map {1: 'x'}` | Map; a bare name as a key is a column |
 | `xs.transform(x -> x + 1)`, `xs.filter(x -> x > 0)`, `xs.reduce((a, b) -> a + b)`, `xs.reduce(0, (acc, x) -> acc + x)`, `xs.exists(x -> x > 0)`, `xs.forall(x -> x > 0)`, `xs.zip_with(ys, (x, y) -> x * y)` | Lambda over array elements; the parameter has the element type |
 | `_` | The input relation, e.g. `_.count`, `_.size` in tests |
 | `sql"..."` | Raw SQL expression; `${...}` interpolates |

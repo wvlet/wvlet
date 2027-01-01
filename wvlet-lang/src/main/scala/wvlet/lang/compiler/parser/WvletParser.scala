@@ -5105,6 +5105,26 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       StructValue(fields.result(), spanFrom(lBraceToken))
     }
 
+  /** A name in double quotes is a string, and a number, true, false, or null is that value */
+  private def mapKey(): Expression =
+    val t = scanner.lookAhead()
+    t.token match
+      // literal() would take the colon after the key for that of a type
+      case WvletToken.INTEGER_LITERAL =>
+        consumeToken()
+        Literal.ofInteger(removeUnderscore(t.str), t.str, spanFrom(t))
+      case WvletToken.TRUE =>
+        consumeToken()
+        TrueLiteral(spanFrom(t))
+      case WvletToken.FALSE =>
+        consumeToken()
+        FalseLiteral(spanFrom(t))
+      case WvletToken.NULL =>
+        consumeToken()
+        NullLiteral(spanFrom(t))
+      case _ =>
+        identifier()
+
   def map(): MapValue =
     node("the map value") {
       val entries = List.newBuilder[MapEntry]
@@ -5118,7 +5138,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           case WvletToken.R_BRACE =>
           // ok
           case _ =>
-            val key = identifier()
+            val key = mapKey()
             consume(WvletToken.COLON)
             val value = expression()
             entries += MapEntry(key, value, spanFrom(t))
