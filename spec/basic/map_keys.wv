@@ -1,0 +1,20 @@
+-- Keys that are numbers or truth values, not the names of columns
+select map {1: 'x', 2: 'y'} as m
+select m[2] as v, m.size as n
+test _.rows should be [['y', 2]]
+
+select map {true: 1, false: 2} as m
+select m[false] as v
+test _.rows should be [[2]]
+
+select map {1: 'x', 2: 'y'} as m
+test _.rows should be [[map {1: 'x', 2: 'y'}]]
+
+select map {true: 1} as m
+test _.rows should be [[map {true: 1}]]
+
+-- A bare name is a column
+from [['a', 1]] as t(k, v)
+select map {k: v} as m
+select m['a'] as v
+test _.rows should be [[1]]

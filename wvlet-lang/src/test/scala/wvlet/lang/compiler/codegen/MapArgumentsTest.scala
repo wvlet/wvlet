@@ -18,6 +18,7 @@ import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.uni.test.UniTest
 
 /** The types of a flow query say what the arguments of a map are */
@@ -41,6 +42,25 @@ class MapArgumentsTest extends UniTest:
     sql(q, DBType.DuckDB) shouldContain "MAP {k: v}"
     sql(q, DBType.Trino) shouldContain "MAP(ARRAY[k], ARRAY[v])"
     sql(q, DBType.Hive) shouldContain "map(k, v)"
+  }
+
+  test("should read numbers and truth values as the keys of a map, and names as columns") {
+    for (keys, duckdb, trino) <- Seq(
+        ("1: 'x', 1_000: 'y'", "MAP {1: 'x', 1000: 'y'}", "MAP(ARRAY[1, 1000], ARRAY['x', 'y'])"),
+        ("true: 1, false: 2", "MAP {true: 1, false: 2}", "MAP(ARRAY[true, false], ARRAY[1, 2])"),
+        ("k: 1", "MAP {k: 1}", "MAP(ARRAY[k], ARRAY[1])"),
+        ("`1`: 2", "MAP {\"1\": 2}", "MAP(ARRAY[\"1\"], ARRAY[2])")
+      )
+    do
+      val q = s"from [['a', 'b']] as t(k, `1`) select map {${keys}} as m"
+      sql(q, DBType.DuckDB) shouldContain duckdb
+      sql(q, DBType.Trino) shouldContain trino
+  }
+
+  test("should format the keys of a map as they were written") {
+    for keys <- Seq("1: 'x', 2: 'y'", "true: 1, null: 2", "99999999999999999999: 1", "k: 1") do
+      val unit = CompilationUnit.fromWvletString(s"select map {${keys}} as m")
+      WvletGenerator().print(ParserPhase.parseOnly(unit)) shouldContain s"map {${keys}}"
   }
 
   test("should keep a map of lists that a function or an operator makes") {

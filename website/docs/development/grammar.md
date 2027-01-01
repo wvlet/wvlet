@@ -438,7 +438,7 @@ primaryExpression : 'this'
 
 array             : '[' (expression (',' expression)* ','?)? ']'
 structField       : (stringLiteral | identifier) ':' expression
-mapEntry          : identifier ':' expression
+mapEntry          : (INTEGER_VALUE | 'true' | 'false' | 'null' | identifier) ':' expression
 functionArg       : 'distinct'? (identifier ('=>' | ':=') expression   # named argument
                                 | identifier ':' expression             # named argument of a table function or flow
                                 | 'since' ':' 'subscription' stringLiteral   # of changes(...)

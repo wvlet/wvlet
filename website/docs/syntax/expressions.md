@@ -198,7 +198,7 @@ A negative index counts from the end, so `arr[-1]` is the last element. An index
 
 An array of arrays, `[[expr, ...], ...]`, represents table rows, as in `from [[1, 'a'], [2, 'b']] as t(id, name)`.
 
-Write a map with `map {k1: v1, k2: v2, ...}`. Unlike in a struct, all keys must have the same type, and all values must have the same type. Write string keys in double quotes:
+Write a map with `map {k1: v1, k2: v2, ...}`. Unlike in a struct, all keys must have the same type, and all values must have the same type. Write string keys in double quotes. A key can also be a whole number, `true`, or `false`, and a bare name is a column:
 
 ```wvlet run
 select map {"a": 1, "b": 2} as m
