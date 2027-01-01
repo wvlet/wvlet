@@ -381,7 +381,7 @@ class EngineReorderJoinsTest extends UniTest:
 
   test("reject unordered joins in lowering") {
     val e = intercept[wvlet.lang.api.WvletLangException] {
-      Lowering(joins)
+      Lowering(joins, options)
     }
     e.getMessage shouldContain "ReorderJoins"
   }

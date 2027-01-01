@@ -199,6 +199,12 @@ class EnginePlanAcceleratorTest extends UniTest:
     failing.fallbacks.head.fallback.explain() shouldContain "Morsel"
   }
 
+  test("lower the CPU fallback of an accelerator with every toggle of the query") {
+    val failing = checkFallback("""select count(*) from orders join customer
+        |on o_orderkey between c_custkey and c_custkey + 3""".stripMargin)
+    failing.fallbacks.head.fallback.explain() shouldContain "range_index="
+  }
+
   test("stop a cancelled query instead of running it on the CPU") {
     withSQL("select count(l_orderkey) from lineitem") { r =>
       val failing = Failing(StatusCode.QUERY_CANCELLED.newException("The query was cancelled"))
