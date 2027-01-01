@@ -114,19 +114,38 @@ object StaticCatalogExporter extends LogSupport:
       if !isValidFolderName(schemaName) then
         // Skip only the offending schema so the rest of the catalog still imports
         warn(s"Skipping schema ${catalogName}.${schemaName}: unsupported schema name")
+      else if !isRenderable(schemaName) then
+        warn(s"Skipping schema ${catalogName}.${schemaName}: unsupported characters in its name")
       else
         val tables = tablesOf(schemaName)
         if tables.isEmpty then
           debug(s"Skipping schema ${catalogName}.${schemaName}: no tables")
         else
-          val path = s"${basePath}/${catalogName}/${schemaName}.wv"
-          SourceIO.writeString(path, generateSchemaSource(catalogName, schemaName, tables))
-          written += path
+          val folder = s"${basePath}/${catalogName}"
+          val path   = s"${folder}/${schemaName}.wv"
+          // On a file system that ignores case, `Sales` would replace the file of `sales`, and the
+          // folder has one of the two names
+          def isSameFile(other: String): Boolean =
+            other != path && other.equalsIgnoreCase(path) && SourceIO.existsFile(path) &&
+              SourceIO
+                .listFiles(folder)
+                .count(f => SourceIO.fileName(f).equalsIgnoreCase(s"${schemaName}.wv")) < 2
+          val replaced = written.result().find(isSameFile)
+          replaced match
+            case Some(other) =>
+              warn(
+                s"Skipping schema ${catalogName}.${schemaName}: it has the same file as ${other}"
+              )
+            case None =>
+              SourceIO.writeString(path, generateSchemaSource(catalogName, schemaName, tables))
+              written += path
     }
     val writtenPaths = written.result()
     if pruneStale then
       pruneStaleFiles(s"${basePath}/${catalogName}", writtenPaths ++ keepPaths)
     writtenPaths
+
+  end exportSchemas
 
   /**
     * Export the engine functions as native Wvlet function definitions under
@@ -317,8 +336,10 @@ object StaticCatalogExporter extends LogSupport:
   /** System schemas that are never exported */
   def isSystemSchema(name: String): Boolean = systemSchemas.contains(name.toLowerCase)
 
+  /** True when the name can be written between backquotes */
+  private def isRenderable(name: String): Boolean = !name.exists(c => c == '`' || c.isControl)
+
   private def isExportable(table: Catalog.TableDef): Boolean =
-    def isRenderable(name: String): Boolean = !name.exists(c => c == '`' || c.isControl)
     if table.columns.isEmpty then
       warn(s"Skipping table ${table.fullName}: no columns")
       false
@@ -376,7 +397,7 @@ object StaticCatalogExporter extends LogSupport:
       !name.startsWith(".") && !SourceIO.ignoredFolders.contains(name)
 
   private def validatePathName(name: String): Unit =
-    if !isValidFolderName(name) then
+    if !isValidFolderName(name) || !isRenderable(name) then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(s"Name '${name}' cannot be used as a catalog folder name")
