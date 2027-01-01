@@ -2113,32 +2113,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         else
           nestedSelect(d, block)
       case f: Filter =>
-        def addHaving(in: Relation): Doc =
-          val scopeSafe =
-            in match
-              case g: GroupBy =>
-                inputOrderScopeSafe(block, groupItems(g, block)._1, g.child)
-              case _ =>
-                true
-          if block.accepts(FoldOp.Having(scopeSafe)) then
-            val having =
-              in match
-                case g: GroupBy =>
-                  f.copy(filterExpr = havingOver(f.filterExpr, g, block.selectItems))
-                case _ =>
-                  f
-            relation(in, block.copy(having = having :: block.having))
-          else
-            nestedSelect(f, block)
-
-        f.child match
-          case g: GroupBy =>
-            // Filter(GroupBy(...)) => Having condition
-            addHaving(g)
-          case child =>
-            // A filter over an aggregation stays in WHERE, and the aggregation nests:
-            // `agg v.max as vmax where vmax > 10` -> select * from (select max(v) as vmax) where ...
-            relation(child, block.copy(whereFilter = f :: block.whereFilter))
+        filterOf(f, block)
       case a: Agg if a.child.isPivot =>
         // pivot + agg combination
         val p: Pivot  = a.child.asInstanceOf[Pivot]
@@ -3633,6 +3608,44 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     wl(conds.head :: conds.tail.flatMap(c => List(text("and"), c)))
 
   end rendezvousCondition
+
+  private def filterOf(f: Filter, block: SQLBlock)(using sc: SyntaxContext): Doc =
+    def addHaving(in: Relation): Doc =
+      val scopeSafe =
+        in match
+          case g: GroupBy =>
+            inputOrderScopeSafe(block, groupItems(g, block)._1, g.child)
+          case _ =>
+            true
+      if block.accepts(FoldOp.Having(scopeSafe)) then
+        val having =
+          in match
+            case g: GroupBy =>
+              f.copy(filterExpr = havingOver(f.filterExpr, g, block.selectItems))
+            case _ =>
+              f
+        relation(in, block.copy(having = having :: block.having))
+      else
+        nestedSelect(f, block)
+
+    f.child match
+      case g: GroupBy =>
+        // Filter(GroupBy(...)) => Having condition
+        addHaving(g)
+      case _ =>
+        // A filter over an aggregation stays in WHERE, and the aggregation nests:
+        // `agg v.max as vmax where vmax > 10` -> select * from (select max(v) as vmax) where ...
+        // As a loop, since a query may have more filters than the stack has room for
+        @scala.annotation.tailrec
+        def foldFilters(x: Relation, filters: List[Filter]): Doc =
+          x match
+            case next: Filter if !next.child.isInstanceOf[GroupBy] =>
+              foldFilters(next.child, next :: filters)
+            case input =>
+              relation(input, block.copy(whereFilter = filters))
+        foldFilters(f, block.whereFilter)
+
+  end filterOf
 
   /**
     * Render `r` as a nested SELECT that becomes the FROM source of `block`
@@ -5269,9 +5282,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             case _: NotRLike =>
               text("NOT") + ws + text("regexp_matches") + paren(cl(expr(r.left), expr(r.right)))
       case c: LogicalConditionalExpression =>
-        // For adding optional newlines for AND/OR
-        val p = SqlPrecedence.of(c)
-        operand(c.left, p) + wsOrNL + text(c.operatorName) + ws + operand(c.right, p)
+        logicalChain(c)
       case a: ArithmeticBinaryExpr if dropsFraction(a) =>
         val left = text("CAST") + paren(wl(expr(a.left), "AS", "double"))
         wl(left, a.operatorName, operand(a.right, SqlPrecedence.of(a) + 1))
@@ -5736,6 +5747,26 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         wl("when", expr(w.condition), "then", expr(w.result))
       case other =>
         unsupportedNode(s"Expression ${other.nodeName}", other.span)
+
+  private def logicalChain(c: LogicalConditionalExpression)(using sc: SyntaxContext): Doc =
+    // For adding optional newlines for AND/OR
+    val p = SqlPrecedence.of(c)
+    // As a loop over `a and b and c`, which can have more operands than the stack has room for
+    @scala.annotation.tailrec
+    def chain(
+        x: LogicalConditionalExpression,
+        rights: List[Expression]
+    ): (Expression, List[Expression]) =
+      x.left match
+        case l: LogicalConditionalExpression if l.operatorName == c.operatorName =>
+          chain(l, x.right :: rights)
+        case first =>
+          (first, x.right :: rights)
+    val (first, others) = chain(c, Nil)
+    concat(
+      operand(first, p) ::
+        others.map(right => wsOrNL + text(c.operatorName) + ws + operand(right, p))
+    )
 
   /** An operand of an operator, parenthesized if it binds more loosely than the operator needs */
   private def operand(e: Expression, precedence: Int)(using sc: SyntaxContext): Doc =
