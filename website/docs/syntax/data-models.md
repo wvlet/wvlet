@@ -238,7 +238,7 @@ select c_custkey, c_name, c_mktsegment
 limit 3
 ```
 
-`from customers_in(1)` passes the same argument by position. A parameter can't share its name with a column of the rows the model reads: `model m(status: string) = { from orders where status = status }` fails to compile, so rename the parameter (`status_arg`). Over rows of unknown columns, such as `from sql"..."`, the name is the parameter.
+`from customers_in(1)` passes the same argument by position. A parameter can have a default, as in `model customers_in(nation: long = 1) = { ... }`, which is used when the argument is left out. A parameter can't share its name with a column of the rows the model reads: `model m(status: string) = { from orders where status = status }` fails to compile, so rename the parameter (`status_arg`). Over rows of unknown columns, such as `from sql"..."`, the name is the parameter.
 
 A parameter's type can have type arguments, such as `array[double]`, `array[array[int]]`, or `decimal[10, 2]`. An argument that can't be of the declared type, such as `['a']` for `array[double]`, is reported as a warning, or as an error with `--strict`.
 

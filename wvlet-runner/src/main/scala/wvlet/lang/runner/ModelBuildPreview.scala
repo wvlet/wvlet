@@ -519,7 +519,10 @@ private class PreviewQuery(plan: ModelBuildPlan, profile: Profile):
       .asInstanceOf[Relation]
 
     replace(
-      ModelBuildPlanner.readPersisted(body, graph).mapSubqueries(replace).asInstanceOf[Relation]
+      ModelBuildPlanner
+        .readPersisted(body, graph)(using typed.context)
+        .mapSubqueries(replace)
+        .asInstanceOf[Relation]
     )
 
   end bodyOf

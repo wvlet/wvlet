@@ -1650,8 +1650,8 @@ object GenSQL extends Phase("generate-sql"):
         None
       case Some(sym) =>
         ctx
-          .global
-          .builtModelOf(m, sym, ctx.pinnedModels.target)
+          .persistedModelOf(m)
+          .orElse(ctx.global.builtModelOf(m, sym, ctx.pinnedModels.target))
           .orElse {
             if growth.isTooLargeWithCopyOf(sym, sym.tree) then
               throw StatusCode
@@ -1692,6 +1692,28 @@ object GenSQL extends Phase("generate-sql"):
       case None =>
         warn(s"unknown model: ${m.name}")
         None
+    end match
+
+  end inlineModel
+
+  /**
+    * The query of a model with the arguments of the scan, which reads the relations of `persisted`
+    * in place of the models that have one. None when the model can't be inlined. Models pinned to a
+    * connector are inlined too
+    */
+  def expandReading(scan: ModelScan, persisted: ModelScan => Option[Relation])(using
+      ctx: Context
+  ): Option[Relation] =
+    QueryLimits.withinStack("expand models") {
+      // The arguments may name vals
+      substituteContextBindings(scan) match
+        case s: ModelScan =>
+          inlineModel(s, QueryLimits.growthByDefinitions)(using
+            ctx.withPinnedModels(PinnedModels.Inlined).copy(persistedModelOf = persisted)
+          )
+        case _ =>
+          None
+    }
 
   /**
     * Evaluate the row count of a `limit` whose names are already bound: integer literals combined
@@ -2031,6 +2053,42 @@ object GenSQL extends Phase("generate-sql"):
     ctx.outersIterator.map(_.owner).filter(_.isModelDef).toList.reverse
 
   /**
+    * The value of each parameter of a model: the argument, or the default of the parameter. One
+    * without either isn't listed, and its name stays a val or a column in the body. The names in
+    * the arguments were bound where the model is read
+    */
+  private def argumentsOf(m: ModelScan, md: ModelDef)(using
+      ctx: Context
+  ): List[(TermName, Expression)] =
+    def fail(message: String): Nothing =
+      throw StatusCode.INVALID_ARGUMENT.newException(message, SourceLocator.locationOf(m))
+
+    val modelName = m.name.name
+    if m.modelArgs.size > md.params.size then
+      fail(
+        s"Model ${modelName} takes ${md.params.size} arguments, but ${m.modelArgs.size} were given"
+      )
+    val passed = m
+      .modelArgs
+      .zipWithIndex
+      .map((arg, index) => arg.name.getOrElse(md.params(index).name).name -> arg.value)
+    passed.foreach { (name, _) =>
+      if !md.params.exists(_.name.name == name) then
+        fail(s"Model ${modelName} has no parameter '${name}'")
+      if passed.count(_._1 == name) > 1 then
+        fail(s"The parameter '${name}' of model ${modelName} is given twice")
+    }
+    val arguments                            = passed.toMap
+    def defaultOf(e: Expression): Expression =
+      val (rename, bind) = bindingRules(Set.empty)(using contextOutsideModels)
+      e.transformUpExpression(rename).transformUpExpression(bind)
+    for
+      p     <- md.params
+      value <- arguments.get(p.name.name).orElse(p.defaultValue.map(defaultOf))
+    yield p.name -> value
+  end argumentsOf
+
+  /**
     * Inline the body of the model referenced by the given ModelScan, binding the model arguments in
     * a new child context
     */
@@ -2064,41 +2122,25 @@ object GenSQL extends Phase("generate-sql"):
     sym.symbolInfo
     sym.tree match
       case md: ModelDef =>
-        if m.modelArgs.size > md.params.size then
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(
-              s"Model ${modelName} takes ${md.params.size} arguments, but ${m
-                  .modelArgs
-                  .size} were given",
-              SourceLocator.locationOf(m)
-            )
         // The body reads its own parameters and what is bound around the models, but not the
         // parameters of the models that read it. The outer contexts stay, as the expansion stack
         val newCtx = bodyContextOf(sym)
           .newContext(sym)
           .copy(scope = contextOutsideModels.scope.newChildScope)
-        m.modelArgs
-          .zipWithIndex
-          .foreach { (arg, index) =>
-            val argName: TermName = arg.name.getOrElse(md.params(index).name)
-            // The argument value is already resolved in the caller's context
-            // by substituteContextBindings
-            val argValue = arg.value
-
-            // Register function arguments to the model's context scope
-            val argSym = Symbol(ctx.global.newSymbolId, arg.span)
-            argSym.symbolInfo = ValSymbolInfo(
-              newCtx.owner,
-              symbol = argSym,
-              name = argName,
-              tpe = argValue.dataType,
-              expr = argValue,
-              compilationUnit = ctx.compilationUnit,
-              isModelArgument = true
-            )
-            newCtx.scope.add(argName, argSym)
-          }
+        argumentsOf(m, md).foreach { (argName, argValue) =>
+          // Register function arguments to the model's context scope
+          val argSym = Symbol(ctx.global.newSymbolId, argValue.span)
+          argSym.symbolInfo = ValSymbolInfo(
+            newCtx.owner,
+            symbol = argSym,
+            name = argName,
+            tpe = argValue.dataType,
+            expr = argValue,
+            compilationUnit = ctx.compilationUnit,
+            isModelArgument = true
+          )
+          newCtx.scope.add(argName, argSym)
+        }
 
         // TODO: How to propagate comments in the model Query body?
         expandRelation(md.child.body, growth)(using newCtx)

@@ -57,17 +57,52 @@ class ModelBuildDataTestsTest extends UniTest:
       connectors = Seq(ConnectorConfig(kind, `type` = kind, properties = properties))
     )
 
-  private def build(kind: String, rows: String): (FlowExecutionResult, FlowRunRecord) =
+  private def build(kind: String, rows: String): (FlowExecutionResult, FlowRunRecord) = buildText(
+    kind,
+    models(rows)
+  )
+
+  private def buildText(kind: String, text: String): (FlowExecutionResult, FlowRunRecord) =
     val dir     = Files.createTempDirectory("wv-data-tests")
     val workEnv = WorkEnv(dir.toString)
     val profile = profileOf(kind, dir)
     val store   = FlowRunRegistry(Files.createTempDirectory("wv-data-tests-runs"))
-    Files.writeString(dir.resolve("models.wv"), models(rows))
+    Files.writeString(dir.resolve("models.wv"), text)
     val plan   = ModelBuildPlan.planOn(profile, dir.toString, workEnv, Nil)
     val result = ModelBuildLauncher.execute(plan, profile, workEnv, store)
     (result, store.get(result.runId).get)
 
   for kind <- List("wvlet", "duckdb") do
+    test(s"pass a val to a model with a parameter in a data test on ${kind}") {
+      val (result, _) = buildText(
+        kind,
+        s"""model jt_src with { materialized: 'table' } = {
+          |  from [[1, 'a'], [2, 'b']] as t(id, name)
+          |  add random() as r
+          |}
+          |
+          |model jt_top(n: int) = { from jt_src order by id limit n }
+          |
+          |model jt_pinned(n: int) in ${kind} = { from jt_src order by id desc limit n }
+          |
+          |val k = 1
+          |
+          |-- Both read the table that was built, as another run of its query gives other numbers
+          |from jt_top(k) as p
+          |join jt_src as s on p.r = s.r
+          |select p.id as id
+          |test _.rows should be [[1]]
+          |
+          |from jt_pinned(k) as p
+          |join jt_src as s on p.r = s.r
+          |select p.id as id
+          |test _.rows should be [[2]]
+          |""".stripMargin
+      )
+      result.getAllErrors shouldBe Nil
+      result.stageResults.count(_.isTest) shouldBe 2
+    }
+
     test(s"run the data tests as stages of the build on ${kind}") {
       val (result, record) = build(kind, "[1, 'a'], [2, 'b']")
       result.getAllErrors shouldBe Nil
@@ -89,6 +124,8 @@ class ModelBuildDataTestsTest extends UniTest:
       state("jt_down") shouldBe Some(StageState.Skipped)
       record.state shouldBe "failed"
     }
+
+  end for
 
   test("run a test on the engine that holds the tested models") {
     val dir                                    = Files.createTempDirectory("wv-data-tests")

@@ -1401,11 +1401,22 @@ object AccessCheck extends Phase("access-check"):
             .getOrElse(ctx)
           val checker = Checker(using bodyCtx).inherit(this, symbol, pinned)
           checker.visit(md.child)
+          // The defaults that the scan uses are read where the model is
+          md.params
+            .zipWithIndex
+            .foreach { (p, i) =>
+              val isGiven =
+                m.modelArgs.lift(i).exists(_.name.isEmpty) ||
+                  m.modelArgs.exists(_.name.exists(_.name == p.name.name))
+              if !isGiven then
+                visitChildren(p)
+            }
           needs = AccessNeeds(
             needs.privileges ++ checker.needs.privileges,
             needs.isAdmin || checker.needs.isAdmin
           )
         }
+      end if
 
     end checkModel
 
