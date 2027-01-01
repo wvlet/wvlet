@@ -19,6 +19,7 @@ import wvlet.uni.cloud.iceberg.IcebergCommitId
 import wvlet.uni.cloud.iceberg.IcebergCommitUncertain
 import wvlet.uni.cloud.iceberg.IcebergDataFile
 import wvlet.uni.cloud.iceberg.IcebergFileCommit
+import wvlet.uni.cloud.iceberg.IcebergSnapshotConflict
 import wvlet.uni.cloud.parquet.ParquetException
 
 /**
@@ -34,19 +35,29 @@ private[catalog] class IcebergWriteId(writeId: String, find: IcebergCommitId => 
   // Of the commit, once another coordinator may send it too
   private var isShared = false
   private var id       = Option.empty[IcebergCommitId]
+  // The commit that was sent and may be in the table
+  private var sending = Option.empty[IcebergFileCommit]
 
   def share(): Unit = isShared = true
 
   /**
-    * Publish with `send`, unless the commit is in the table `uuid` already, which had `sequence` as
-    * its last sequence number when publishing was decided. No uuid: the write creates the table
+    * Publish `files` with `first`, which calls [[send]], unless the commit is in the table `uuid`
+    * already, which had `sequence` as its last sequence number when publishing was decided. No
+    * uuid: the write creates the table. A commit that was sent before is sent again instead, which
+    * never commits twice
     */
-  def publish(uuid: Option[String], sequence: Long)(send: => Unit): PublishResult =
+  def publish(uuid: Option[String], sequence: Long, files: Seq[IcebergDataFile])(
+      first: => Unit
+  ): PublishResult =
     if isShared then
       id = Some(IcebergCommitId(Property, writeId, uuid, sequence))
     try
       if !id.exists(isThere) then
-        send
+        sending match
+          case Some(c) =>
+            commit(c, files)
+          case None =>
+            first
       PublishResult.Committed
     catch
       case e: IcebergCommitUncertain =>
@@ -60,21 +71,36 @@ private[catalog] class IcebergWriteId(writeId: String, find: IcebergCommitId => 
     else
       PublishResult.Refused(e)
 
-  def commit(c: IcebergFileCommit, files: Seq[IcebergDataFile]): Unit =
+  /** Send the commit `c`, and remember it unless it surely didn't land */
+  def send(c: IcebergFileCommit, files: Seq[IcebergDataFile]): Unit =
+    sending = Some(c)
+    try
+      commit(c, files)
+    catch
+      case e: IcebergSnapshotConflict =>
+        // It didn't land, so another commit may be sent
+        sending = None
+        c.close()
+        throw e
+
+  private def commit(c: IcebergFileCommit, files: Seq[IcebergDataFile]): Unit =
     id match
       case Some(i) =>
         c.commit(files, i)
       case None =>
         c.commit(files)
 
-  /** Whether the commit that `sending` sent, or one of another coordinator, is in the table */
-  def landed(sending: Option[IcebergFileCommit]): Boolean =
+  /** Whether the commit that was sent, or one of another coordinator, is in the table */
+  def landed(): Boolean =
     try
       sending.exists(_.landed().isDefined) ||
         isThere(id.getOrElse(IcebergCommitId(Property, writeId)))
     catch
       case _: IcebergCommitUncertain =>
         false
+
+  /** Close the commit that was sent */
+  def close(): Unit = sending.foreach(_.close())
 
   // A table made again under the name doesn't have it, and refuses the commit when it is sent
   private def isThere(i: IcebergCommitId): Boolean =

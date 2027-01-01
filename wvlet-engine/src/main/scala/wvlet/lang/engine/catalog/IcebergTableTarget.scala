@@ -73,7 +73,6 @@ class IcebergTableTarget(
 
   // The commit as the table was when the query started, which gives the files their field ids
   private var planned = Option.empty[(Schema, IcebergFileCommit)]
-  private var sending = Option.empty[IcebergFileCommit]
 
   private def pathOf(file: String): IOPath = IOPath.parse(s"${path}/${file}")
 
@@ -135,14 +134,7 @@ class IcebergTableTarget(
   def publish(base: Long, files: Seq[WrittenFile]): PublishResult =
     val added = files.flatMap(_.iceberg)
     try
-      id.publish(uuid, base) {
-        sending match
-          case Some(c) =>
-            // Sending again never commits twice
-            id.commit(c, added)
-          case None =>
-            commitNow(added)
-      }
+      id.publish(uuid, base, added)(commitNow(added))
     catch
       case e: ParquetException =>
         id.refused(
@@ -155,17 +147,6 @@ class IcebergTableTarget(
         )
       case e: WvletLangException =>
         id.refused(e)
-
-  private def send(c: IcebergFileCommit, added: Seq[IcebergDataFile]): Unit =
-    sending = Some(c)
-    try
-      id.commit(c, added)
-    catch
-      case e: IcebergSnapshotConflict =>
-        // It didn't land, so another commit may be sent
-        sending = None
-        c.close()
-        throw e
 
   // Commits to the table as it is now, which must take the files as they were written. A new
   // table keeps the first plan, whose commit fails if there is a table by now
@@ -189,7 +170,7 @@ class IcebergTableTarget(
       if now.schema != first.schema then
         now.close()
         throw conflict("was replaced or its columns changed")
-      send(now, added)
+      id.send(now, added)
     if !existed then
       // An earlier process may have created the table with these files, and a drop deleted them
       if !IcebergWriteId.hasAll(files(), added) then
@@ -197,7 +178,7 @@ class IcebergTableTarget(
       // The query read a table that is gone since
       if own.nonEmpty then
         warehouse.checkUnchanged(key, own)
-      send(first, added)
+      id.send(first, added)
     else if own.isEmpty then
       commitTo(None, None)
     else
@@ -216,7 +197,7 @@ class IcebergTableTarget(
       s"Cannot commit the change of table ${key}: the table ${what} while the query ran"
     )
 
-  def landed(): Boolean = id.landed(sending)
+  def landed(): Boolean = id.landed()
 
   def files(): Seq[String] =
     if FileSystem.isDirectory(pathOf(dataDir)) then
@@ -231,7 +212,8 @@ class IcebergTableTarget(
   def delete(paths: Seq[String]): Unit = paths.foreach(f => FileSystem.deleteIfExists(pathOf(f)))
 
   override def close(): Unit =
-    (planned.map(_._2) ++ sending).foreach(_.close())
+    planned.foreach(_._2.close())
+    id.close()
     // Another coordinator may have started the write before the table was there
     Seq(DataDir, newTableDir(writeId)).foreach(d =>
       FileSystem.deleteIfExists(pathOf(markerIn(d, writeId)))
