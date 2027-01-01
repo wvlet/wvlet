@@ -108,6 +108,16 @@ class JdbcDriverTest extends UniTest:
     }
   }
 
+  test("should tell how to install manually when the folder can't be written") {
+    val d = JdbcDriver.duckdb
+    withRepository(d) { (repo, drivers) =>
+      Files.writeString(drivers, "a file, not a folder")
+      val e = intercept[WvletLangException](JdbcDriver.install(d, drivers, repo, _ => ()))
+      e.statusCode shouldBe StatusCode.CONNECTOR_NOT_INSTALLED
+      e.message shouldContain s"Copy ${d.jarFileName}"
+    }
+  }
+
   test("should reject a jar whose checksum does not match") {
     val d = JdbcDriver.duckdb
     withRepository(d) { (repo, drivers) =>

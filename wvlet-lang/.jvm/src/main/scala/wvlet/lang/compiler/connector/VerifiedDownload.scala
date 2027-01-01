@@ -103,7 +103,11 @@ object VerifiedDownload:
         )
       case _: IOException =>
     finally
-      Files.deleteIfExists(tmp)
+      try
+        Files.deleteIfExists(tmp)
+      catch
+        // It would hide the error of a folder that can't be read
+        case _: IOException =>
     end try
 
   end download
