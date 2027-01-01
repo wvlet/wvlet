@@ -16,6 +16,7 @@ package wvlet.lang.compiler.dispatch
 import wvlet.lang.access.Privilege
 import wvlet.lang.access.SecurableObject
 import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.compiler.analyzer.ValTableTypes
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
@@ -2196,19 +2197,7 @@ object EngineEligibility:
   private def isDate(s: String): Boolean =
     s.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}") && {
       val Array(y, m, d) = s.split('-').map(_.toInt)
-      val isLeap         = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
-      val days           =
-        m match
-          case 2 =>
-            if isLeap then
-              29
-            else
-              28
-          case 4 | 6 | 9 | 11 =>
-            30
-          case _ =>
-            31
-      y >= 1583 && m >= 1 && m <= 12 && d >= 1 && d <= days
+      y >= 1583 && ValTableTypes.isDate(y, m, d)
     }
 
   /** The digits of a literal like 1.50, and too many of them for another form */

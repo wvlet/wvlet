@@ -5,7 +5,6 @@ import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.QueryCancel
 import wvlet.lang.compiler.connector.QueryResult
 import wvlet.lang.compiler.connector.QueryResultRow
-import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.EmptyRelationType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.RelationType
@@ -130,7 +129,7 @@ trait DuckDBCompat:
         val name    = api.duckdb_column_name.call(null, result, idx).toString
         val rawType = asInt(api.duckdb_column_type.call(null, result, idx))
         rawTypes(i) = rawType
-        columns(i) = NamedType(Name.termName(name), mapType(rawType))
+        columns(i) = NamedType(Name.termName(name), DuckDBType.dataTypeOf(rawType))
         i += 1
 
       val rows = List.newBuilder[QueryResultRow]
@@ -276,37 +275,6 @@ trait DuckDBCompat:
     val u8  = js.Dynamic.global.Uint8Array.from(bytes)
     val dec = js.Dynamic.newInstance(js.Dynamic.global.TextDecoder)("utf-8")
     dec.decode(u8).toString
-
-  /**
-    * Map DuckDB's C-API type enum to a wvlet `DataType` via the same string-parse path the JVM
-    * (JDBC) and Native backends use. Keeps all three backends consistent.
-    */
-  private def mapType(t: Int): DataType =
-    val name =
-      t match
-        case DuckDBType.BOOLEAN =>
-          "boolean"
-        case DuckDBType.TINYINT | DuckDBType.UTINYINT =>
-          "tinyint"
-        case DuckDBType.SMALLINT | DuckDBType.USMALLINT =>
-          "smallint"
-        case DuckDBType.INTEGER | DuckDBType.UINTEGER =>
-          "integer"
-        case DuckDBType.BIGINT | DuckDBType.UBIGINT =>
-          "bigint"
-        case DuckDBType.FLOAT =>
-          "real"
-        case DuckDBType.DOUBLE =>
-          "double"
-        case DuckDBType.VARCHAR =>
-          "varchar"
-        case DuckDBType.DATE =>
-          "date"
-        case DuckDBType.TIMESTAMP =>
-          "timestamp"
-        case _ =>
-          "any"
-    DataType.parse(name)
 
   // koffi returns `uint64_t` as a `BigInt`. Convert to Scala `Long` via the JS `Number()`
   // coercion (safe for column counts and indices well below 2^53).
