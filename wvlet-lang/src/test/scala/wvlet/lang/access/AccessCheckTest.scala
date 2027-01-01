@@ -13,6 +13,7 @@
  */
 package wvlet.lang.access
 
+import wvlet.lang.access.TestGrants.grantOf
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
@@ -66,11 +67,6 @@ class AccessCheckTest extends UniTest:
       "run_job on org acme to org acme"
     ).map(grantOf)
   )
-
-  private def grantOf(s: String): Grant =
-    val (priv, rest)  = s.span(_ != ' ')
-    val Array(on, to) = rest.trim.stripPrefix("on ").split(" to ")
-    Grant(Privilege.parse(priv), SecurableObject.parse(on), Grantee.parse(to))
 
   private val alice = Principal("alice", org = Some("acme"))
   private val bob   = Principal("bob", org = Some("acme"))

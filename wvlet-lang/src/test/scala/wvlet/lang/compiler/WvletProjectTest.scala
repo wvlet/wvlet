@@ -3,12 +3,11 @@ package wvlet.lang.compiler
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.uni.io.IO
-import wvlet.uni.test.UniTest
 
-class WvletProjectTest extends UniTest:
+class WvletProjectTest extends TestFolders:
 
   private def folderWithManifest(manifest: String): String =
-    val dir = IO.createTempDirectory(prefix = "wvlet-project-test")
+    val dir = newTempFolder("wvlet-project-test")
     IO.writeString(dir.resolve(WvletProject.ManifestFileName), manifest)
     dir.path
 
@@ -51,7 +50,7 @@ class WvletProjectTest extends UniTest:
   }
 
   test("an unnamed project is the work folder without wvlet.json") {
-    val dir = IO.createTempDirectory(prefix = "wvlet-project-test").path
+    val dir = newTempFolder("wvlet-project-test").path
     WvletProject.of(dir) shouldBe WvletProject(dir)
     WvletProject.discover(".", IO.path(dir)) shouldBe WvletProject(".")
   }

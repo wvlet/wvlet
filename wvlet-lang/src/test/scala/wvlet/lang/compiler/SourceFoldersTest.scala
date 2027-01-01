@@ -15,9 +15,8 @@ package wvlet.lang.compiler
 
 import wvlet.uni.io.IO
 import wvlet.uni.io.IOPath
-import wvlet.uni.test.UniTest
 
-class SourceFoldersTest extends UniTest:
+class SourceFoldersTest extends TestFolders:
   test("should list the files that an uncached scan lists") {
     val names   = (f: Seq[VirtualFile]) => f.map(_.path).sorted
     val folders = SourceFolders()
@@ -31,7 +30,7 @@ class SourceFoldersTest extends UniTest:
   }
 
   private def folderOf(files: String*): String =
-    val dir = IO.createTempDirectory(prefix = "source-folders-test")
+    val dir = newTempFolder("source-folders-test")
     files.foreach { f =>
       val path = IOPath.parse(s"${dir.path}/${f}")
       path.parent.foreach(IO.createDirectoryIfNotExists)
