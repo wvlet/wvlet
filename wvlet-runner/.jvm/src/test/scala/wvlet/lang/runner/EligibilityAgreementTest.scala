@@ -97,7 +97,7 @@ class EligibilityAgreementTest extends UniTest:
 
   /** Compares the rows of the queries that may move between the engines, in either direction */
   private def compare(a: ConnectorConfig, b: ConnectorConfig, queries: Int): Unit =
-    // Hive takes a second or more for most queries, so several connections share them
+    // Several connections share the queries. The test server of Hive still runs one at a time
     val sessions =
       List.fill(sessionCount)(
         List(a, b).map(c => c -> Engine(profileOf(c), path = "target/eligibility/work"))
@@ -115,24 +115,19 @@ class EligibilityAgreementTest extends UniTest:
           val List(x, y) = engines.map((_, e) => e.run(q.text, q.isSQL)): @unchecked
           (q, x, y)
         }
-      val wrong = results.filter {
-        case (_, Left(_), Left(_)) =>
-          false
-        case (q, x, y) =>
-          rowsOf(q, x) != rowsOf(q, y)
-      }
-      wrong
-        .take(40)
-        .foreach((q, x, y) =>
-          warn(s"${q.text}\n  ${a.name}: ${text(x).take(400)}\n  ${b.name}: ${text(y).take(400)}")
-        )
-      val failed = results.count((_, x, y) => x.isLeft && y.isLeft)
-      write(
-        s"target/eligibility/${name}.txt",
-        wrong.map((q, x, y) =>
+      val wrong = results
+        .filter {
+          case (_, Left(_), Left(_)) =>
+            false
+          case (q, x, y) =>
+            rowsOf(q, x) != rowsOf(q, y)
+        }
+        .map((q, x, y) =>
           s"${q.text}\n  ${a.name}: ${text(x).take(600)}\n  ${b.name}: ${text(y).take(600)}"
         )
-      )
+      wrong.take(40).foreach(warn(_))
+      val failed = results.count((_, x, y) => x.isLeft && y.isLeft)
+      write(s"target/eligibility/${name}.txt", wrong)
       write(
         s"target/eligibility/${name}-failed.txt",
         results.collect { case (q, Left(e), Left(_)) =>
@@ -143,14 +138,7 @@ class EligibilityAgreementTest extends UniTest:
         s"${name}, seed ${seed}: of ${all.size} queries ${allowed
             .size} may move. ${failed} fail on " + s"both engines, and ${wrong.size} differ"
       )
-      wrong.map { (q, x, y) =>
-        val reason = List(a.name -> x, b.name -> y)
-          .collectFirst { case (engine, Left(error)) =>
-            s"${engine} failed: ${error}"
-          }
-          .getOrElse("other rows")
-        s"${q.text}: ${reason}"
-      } shouldBe Nil
+      wrong shouldBe Nil
       // Otherwise the queries that run prove little
       (allowed.size - failed) * 20 > all.size shouldBe true
     finally
