@@ -87,7 +87,7 @@ trait ip_address in duckdb extends string = {
 }
 ```
 
-A trait with the name of a standard type adds its methods to those of the standard library, and replaces the ones of the same name:
+A trait with the name of a standard type adds its methods to those of the standard library. They come before the standard ones of the same name, for the engines and the numbers of arguments that they are defined for:
 
 ```wvlet
 trait double = {

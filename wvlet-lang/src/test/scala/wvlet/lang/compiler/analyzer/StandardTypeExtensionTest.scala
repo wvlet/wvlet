@@ -79,6 +79,40 @@ class StandardTypeExtensionTest extends UniTest:
       sqlOf(query, DBType.DuckDB, code, table)
   }
 
+  test("keep the aggregations of a column when array is defined again") {
+    val again = List(
+      "trait array = { def one: int = 1 }",
+      "trait string = { def shout: string = 'x' }"
+    )
+    val query =
+      """from [['a', 1.5]] as t(k, x)
+        |group by k
+        |select k, x.sum.round(1) as s, x.max as m, x.count_if(x > 1) as c,
+        |  k.max.concat('!') as e""".stripMargin
+    for db <- targets do
+      (db, sqlOf(query, db, again*)) shouldBe (db, sqlOf(query, db))
+
+    val own = "trait array = { def max: int = sql\"my_max(${this})\" }"
+    val sql = sqlOf(query, DBType.DuckDB, own)
+    sql shouldContain "my_max(x) as m"
+    sql shouldContain "round(sum(x),1) as s"
+  }
+
+  test("prefer an added method with defaults to the standard one without parameters") {
+    val trim =
+      "trait string = { def trim(c: string = ' '): string = sql\"my_trim(${this}, ${c})\" }"
+    def query(call: String) = s"from [['a']] as t(s) select s.${call} as u"
+    for call <- List("trim", "trim()", "trim('x')") do
+      sqlOf(query(call), DBType.DuckDB, trim) shouldContain "my_trim("
+  }
+
+  test("read the columns of a table that has the name of a standard type") {
+    val table = "table date = {\n  year: int\n  month: int\n}"
+    val sql   = sqlOf("from date select _.year as y", DBType.DuckDB, table)
+    sql shouldNotContain "extract"
+    sql shouldContain "year"
+  }
+
   test("list the added and the standard methods for completion") {
     val compiler = Compiler(CompilerOptions(workEnv = WorkEnv(".")))
     val unit     = CompilationUnit.fromWvletString(

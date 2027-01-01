@@ -67,12 +67,21 @@ object FunctionInliner extends ContextLogSupport:
 
   /**
     * The definitions whose methods a value of the type has: the one that the name means, then the
-    * standard library's, as another definition of a standard type adds to it
+    * standard library's, as another definition of a standard type adds to it. One with columns is a
+    * type of its own
     */
-  private def typeDefinitions(name: Name, context: Context): List[Symbol] =
+  private[analyzer] def typeDefinitions(name: Name, context: Context): List[Symbol] =
+    def hasColumns(sym: Symbol): Boolean =
+      sym.tree match
+        case t: TypeDef =>
+          t.isTableDef || t.elems.exists(_.isInstanceOf[FieldDef])
+        case _ =>
+          false
     lookupType(name, context) match
       case None =>
         Nil
+      case Some(sym) if hasColumns(sym) =>
+        List(sym)
       case Some(sym) =>
         val standard = context.visibleDefinitions(name).find(_.unit.isPreset).map(_.symbol)
         sym :: standard.filter(_ ne sym).toList
@@ -351,7 +360,9 @@ object FunctionInliner extends ContextLogSupport:
         m
       }
     val pool = dialectCompatible(candidates, context).filter(_.isCallableWithoutArgs)
-    pool.sortBy(m => (m.ft.args.nonEmpty, variantRank(m, context))).headOption
+    pool
+      .sortBy(m => (m.compilationUnit.isPreset, m.ft.args.nonEmpty, variantRank(m, context)))
+      .headOption
 
   /**
     * The maximum depth of nested function/partial-query inlining, used as a safety net against
