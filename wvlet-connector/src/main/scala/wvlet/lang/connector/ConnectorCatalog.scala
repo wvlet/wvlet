@@ -85,15 +85,12 @@ class ConnectorCatalog(
       end match
     }
 
-  private object otherTables:
-    private val cache = Caffeine
-      .newBuilder()
-      .expireAfterWrite(5, TimeUnit.MINUTES)
-      .maximumSize(10000)
-      .build[TableName, Catalog.TableDef]()
-
-    def get(name: TableName): Option[Catalog.TableDef]      = Option(cache.getIfPresent(name))
-    def put(name: TableName, table: Catalog.TableDef): Unit = cache.put(name, table)
+  // Kept only for the lookups of one query, as nothing tells when such a table changes
+  private val otherTables = Caffeine
+    .newBuilder()
+    .expireAfterWrite(10, TimeUnit.SECONDS)
+    .maximumSize(10000)
+    .build[TableName, Option[Catalog.TableDef]]()
 
   ThreadUtil.runBackgroundTask(() => init())
 
@@ -157,19 +154,18 @@ class ConnectorCatalog(
   override def findTable(tableName: TableName, defaultSchema: String): Option[Catalog.TableDef] =
     tableName match
       case TableName(Some(catalog), Some(schema), name) if isOther(catalog) =>
-        otherTables
-          .get(tableName)
-          .orElse {
+        Option(otherTables.getIfPresent(tableName)).getOrElse {
+          val found =
             try
-              val found = dbConnector.getTableDef(catalog, schema, name)
-              found.foreach(otherTables.put(tableName, _))
-              found
+              dbConnector.getTableDef(catalog, schema, name)
             catch
               // Its columns stay unknown, and the engine reports the name when the query runs
               case NonFatal(e) =>
                 debug(s"Can't look up ${tableName.fullName}: ${e.getMessage}")
                 None
-          }
+          otherTables.put(tableName, found)
+          found
+        }
       case _ =>
         super.findTable(tableName, defaultSchema)
 
