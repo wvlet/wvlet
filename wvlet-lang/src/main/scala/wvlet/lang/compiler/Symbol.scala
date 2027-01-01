@@ -94,8 +94,6 @@ class Symbol(val id: Int, val span: Span) extends LogSupport:
     else
       symbolInfo.dataType
 
-  private def isResolved: Boolean = dataType.isResolved
-
   def isTypeSymbol: Boolean =
     this match
       case t: TypeSymbol =>

@@ -19,7 +19,6 @@ import wvlet.lang.api.Span
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler
 import wvlet.lang.compiler.SourceFile.NoSourceFile
-import wvlet.lang.compiler.analyzer.DependencyDAG
 import wvlet.lang.model.SyntaxTreeNode
 import wvlet.lang.model.plan.Command
 import wvlet.lang.model.plan.DCL
@@ -253,9 +252,8 @@ case class CompilationUnit(
   var savedTableTypes: Map[String, wvlet.lang.model.DataType.SchemaType] = Map.empty
 
   // Fully-typed plan tree
-  var resolvedPlan: LogicalPlan        = LogicalPlan.empty
-  var modelDependencies: DependencyDAG = DependencyDAG.empty
-  var executionPlan: ExecutionPlan     = ExecutionPlan.empty
+  var resolvedPlan: LogicalPlan    = LogicalPlan.empty
+  var executionPlan: ExecutionPlan = ExecutionPlan.empty
 
   var knownSymbols: List[Symbol] = List.empty
 
@@ -293,7 +291,6 @@ case class CompilationUnit(
     unresolvedPlan = LogicalPlan.empty
     syntaxErrors = Nil
     resolvedPlan = LogicalPlan.empty
-    modelDependencies = DependencyDAG.empty
     executionPlan = ExecutionPlan.empty
     knownSymbols = List.empty
     firstSymbolId = None
