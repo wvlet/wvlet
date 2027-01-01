@@ -149,7 +149,6 @@ private[hosted] class IcebergRestTarget(
 
   // The commit as the table was when the query started, which gives the files their field ids
   private var planned = Option.empty[Plan]
-  private var sending = Option.empty[IcebergFileCommit]
   private var lost    = false
   // Whether [[landed]] found the commit
   private var isThere = false
@@ -279,31 +278,13 @@ private[hosted] class IcebergRestTarget(
         own.explaining {
           writing {
             val added = written.flatMap(_.iceberg)
-            commitId.publish(planned.flatMap(_.uuid), base) {
-              sending match
-                case Some(c) =>
-                  // Sending again never commits twice
-                  commitId.commit(c, added)
-                case None =>
-                  commitNow(added)
-            }
+            commitId.publish(planned.flatMap(_.uuid), base, added)(commitNow(added))
           }
         }
       }
     catch
       case e: WvletLangException =>
         commitId.refused(e)
-
-  private def send(c: IcebergFileCommit, added: Seq[IcebergDataFile]): Unit =
-    sending = Some(c)
-    try
-      commitId.commit(c, added)
-    catch
-      case e: IcebergSnapshotConflict =>
-        // It didn't land, so another commit may be sent
-        sending = None
-        c.close()
-        throw e
 
   // Commits to the table as it is now, which must take the files as they were written. A new
   // table keeps the first plan, whose commit fails if there is a table by now
@@ -315,7 +296,7 @@ private[hosted] class IcebergRestTarget(
         throw conflict("was dropped")
       // The query may have read the table before it was dropped
       own.check()
-      send(p.commit, added)
+      commitId.send(p.commit, added)
     else
       // A drop may have deleted the files of this write too, even if there is a new table by now
       val before = current()
@@ -335,7 +316,7 @@ private[hosted] class IcebergRestTarget(
         if now.schema != p.commit.schema || now.root != p.commit.root then
           now.close()
           throw conflict("was replaced or its columns changed")
-        send(now, added)
+        commitId.send(now, added)
       }
 
   end commitNow
@@ -349,7 +330,7 @@ private[hosted] class IcebergRestTarget(
   override def landed(): Boolean =
     val found =
       try
-        writing(commitId.landed(sending))
+        writing(commitId.landed())
       catch
         case e: WvletLangException =>
           debug(s"Can't tell whether write ${writeId} landed: ${e.getMessage}")
@@ -364,7 +345,8 @@ private[hosted] class IcebergRestTarget(
   override def delete(paths: Seq[String]): Unit = planned.foreach(_.storage.deleteAll(paths))
 
   override def close(): Unit =
-    (planned.map(_.commit) ++ sending).foreach(_.close())
+    planned.foreach(_.commit.close())
+    commitId.close()
     // Without a plan, the coordinator whose commit is in the table wrote the marker
     def landedIn = Option
       .when(isThere)(current())
