@@ -98,7 +98,7 @@ object BuiltinFunctions:
         .headOption
         .map(_.value.dataType)
         .collect {
-          case ArrayType(elem) if elem.isResolved =>
+          case DataType.AnyArrayType(elem) if elem.isResolved =>
             elem
         }
     else if longFunctions.contains(fn) then

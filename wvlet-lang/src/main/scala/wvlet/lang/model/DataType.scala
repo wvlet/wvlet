@@ -831,6 +831,17 @@ object DataType extends LogSupport:
       elemType.bind(typeArgMap)
     )
 
+  /** The element type of an array, with or without a fixed size as in `float[384]` */
+  object AnyArrayType:
+    def unapply(t: DataType): Option[DataType] =
+      t match
+        case ArrayType(elem) =>
+          Some(elem)
+        case FixedSizeArrayType(elem, _) =>
+          Some(elem)
+        case _ =>
+          None
+
   case class FixedSizeArrayType(elemType: DataType, size: Int)
       extends DataType(Name.typeName("array"), List(elemType)):
     override def isResolved: Boolean                                 = elemType.isResolved
