@@ -291,7 +291,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   override protected def resumeAt(t: TokenData[WvletToken]): Unit =
     skippedComments = scanner.getCommentTokens() ::: skippedComments
     scanner = newScanner(t.offset)
-    pendingStatement = None
+    pendingStatements = Vector.empty
     statementBlockDepth = 0
     stageCommands = None
     inTransactionBlock = false
@@ -404,9 +404,9 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     * statements := statement+
     * @return
     */
-  // A statement parsed while a query block was being read (e.g. `rename table ... to ...`
-  // directly following a query). statements() drains it right after the enclosing statement
-  private var pendingStatement: Option[LogicalPlan] = None
+  // Statements parsed while a query block was being read (e.g. `rename table ... to ...`
+  // directly following a query). statements() drains them right after the enclosing statement
+  private var pendingStatements: Vector[LogicalPlan] = Vector.empty
 
   // The nesting depth of statement blocks (e.g. `for` loop bodies). Inside a block, a closing
   // brace at statement head ends the statement list
@@ -431,8 +431,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         true
       case _ =>
         stmts += statement()
-        stmts ++= pendingStatement
-        pendingStatement = None
+        stmts ++= pendingStatements
+        pendingStatements = Vector.empty
         true
 
   /**
@@ -798,8 +798,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       case WvletToken.SAVE | WvletToken.APPEND =>
         val t       = scanner.lookAhead()
         val written = updateOpsIfExists(body)
-        if pendingStatement.nonEmpty then
-          pendingStatement = None
+        if pendingStatements.nonEmpty then
+          pendingStatements = Vector.empty
           throw StatusCode
             .SYNTAX_ERROR
             .newException(
@@ -963,7 +963,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     t.token match
       case WvletToken.L_PAREN =>
         consume(WvletToken.L_PAREN)
-        val inner = parseTriggerOr()
+        val inner = nested(parseTriggerOr())
         consume(WvletToken.R_PAREN)
         inner
       case _ =>
@@ -998,9 +998,9 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
   /**
     * Parse flow route expression: `route { case cond -> target; ... }` or `route by hash(key) {
-    * case 50% -> target; ... }`
+    * case 50 -> target; ... }`
     *
-    * Supports both conditional routing (case expr -> target) and percentage-based routing (case N%
+    * Supports both conditional routing (case expr -> target) and percentage-based routing (case N
     * -> target).
     */
   def flowRouteExpr(input: Relation): FlowRoute = node {
@@ -1335,9 +1335,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           if t.str == "advance" &&
             scanner.peekAhead(2).lift(1).exists(n => n.str == "subscription") =>
         advanceStatement()
-      case WvletToken.IDENTIFIER
-          if t.str == "transaction" &&
-            scanner.peekAhead(2).lift(1).exists(_.token == WvletToken.L_BRACE) =>
+      case WvletToken.IDENTIFIER if isTransactionHead =>
         transactionBlock()
       case _ =>
         if lastToken == null then
@@ -2937,7 +2935,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     scanner.lookAhead().token match
       case WvletToken.IN =>
         consume(WvletToken.IN)
-        val scopes          = List.newBuilder[DefContext]
+        val scopes       = List.newBuilder[DefContext]
+        def isAfterScope = lastToken.token != WvletToken.IN && lastToken.token != WvletToken.COMMA
         def nextScope: Unit =
           val t = scanner.lookAhead()
           t.token match
@@ -2946,6 +2945,11 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               nextScope
             case WvletToken.COLON | WvletToken.EQ | WvletToken.EXTENDS =>
             // ok
+            case WvletToken.EOF if isAfterScope =>
+            // A declaration without a body
+            case WvletToken.LIKE
+                if isAfterScope && scanner.peekAhead(2).lift(1).exists(_.token.isIdentifier) =>
+            // table t in c.s like other
             case _ =>
               // A context is either a dialect name (in duckdb) or a catalog.schema table
               // location for schema-bound table types (in mydb.sales)
@@ -2968,6 +2972,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
                     )
               scopes += DefContext(None, nameOrType, spanFrom(t))
               nextScope
+          end match
         end nextScope
         nextScope
         scopes.result()
@@ -3164,7 +3169,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     * line's statement (`put 'a' to docs`) is never read as one
     */
   private def commaOptions(): List[SaveOption] =
-    if scanner.lookAhead().token != WvletToken.WITH then
+    if scanner.lookAhead().token != WvletToken.WITH || isWithQuery then
       Nil
     else
       consume(WvletToken.WITH)
@@ -3180,28 +3185,48 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         options += option()
       options.result()
 
+  /**
+    * Whether the next `with` defines a query, as in `with a as { ... }`, and doesn't start options
+    */
+  private def isWithQuery: Boolean =
+    scanner.peekAhead(3).map(_.token) match
+      case Array(_, name, next) =>
+        (name.isIdentifier || name.isNonReservedKeyword) &&
+        (next == WvletToken.AS || next == WvletToken.L_PAREN)
+      case _ =>
+        false
+
+  private def isTransactionHead: Boolean =
+    scanner.lookAhead().str == "transaction" && isNextToken(WvletToken.L_BRACE)
+
+  /** Whether `token` comes after the next one */
+  private def isNextToken(token: WvletToken): Boolean = scanner
+    .peekAhead(2)
+    .lift(1)
+    .exists(_.token == token)
+
   private def saveOptions(): List[SaveOption] =
     val t = scanner.lookAhead()
     t.token match
-      case WvletToken.WITH =>
+      case WvletToken.WITH if !isWithQuery =>
         consume(WvletToken.WITH)
         val options = List.newBuilder[SaveOption]
 
-        def nextOption: Unit =
+        def nextOption(mayEnd: Boolean): Unit =
           val t = scanner.lookAhead()
           t.token match
             case WvletToken.COMMA =>
               consume(WvletToken.COMMA)
-              nextOption
-            case WvletToken.IDENTIFIER =>
+              nextOption(mayEnd = false)
+            case WvletToken.IDENTIFIER if !mayEnd || isNextToken(WvletToken.COLON) =>
               val key = identifierSingle()
               consume(WvletToken.COLON)
               val value = expression()
               options += SaveOption(key, value, key.span.extendTo(value.span))
-              nextOption
+              nextOption(mayEnd = true)
             case _ =>
         // finish
-        nextOption
+        nextOption(mayEnd = false)
         options.result()
       case _ =>
         List.empty
@@ -3244,10 +3269,13 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   def updateOpsIfExists(r: Relation): Relation = node {
     // A `{` after the save/append target means the block form: the statement carries its own
     // query, and the preceding query statement is already complete. The parsed block statement
-    // is handed to statements() through pendingStatement
+    // is handed to statements() through pendingStatements
     def flowOrBlock(makeStatement: Relation => Relation): Relation =
       if scanner.lookAhead().token == WvletToken.L_BRACE then
-        pendingStatement = Some(makeStatement(blockQuery()))
+        // The block may set aside statements too, which run after this one
+        val before    = pendingStatements
+        val statement = makeStatement(blockQuery())
+        pendingStatements = (before :+ statement) ++ pendingStatements.drop(before.size)
         r
       else
         makeStatement(r)
@@ -3364,7 +3392,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           case token if token.isIdentifier && at.str.equalsIgnoreCase("insert") =>
             identifier()
             val assignments =
-              if scanner.lookAhead().token.isIdentifier then
+              if scanner.lookAhead().token.isIdentifier && isNextToken(WvletToken.EQ) then
                 mergeAssignments()
               else
                 Nil
@@ -3720,6 +3748,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           if isPutHead || isRemoveHead || isResolveHead || isAbortHead || isPickHead ||
             isRebaseHead =>
         input
+      case WvletToken.IDENTIFIER if isTransactionHead && lastToken.token != WvletToken.PIPE =>
+        input
       case id if id.isIdentifier && WvletParser.statementHeadSoftKeywords.contains(t.str) =>
         // Soft statement heads (`table <name> = { ... }`, `reshape <name> { ... }`) terminate
         // the query: they start a new statement, never a partial query application
@@ -3922,7 +3952,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     * of the rename statements (`rename table t to u`, `rename schema s to u`). Disambiguate after
     * the first identifier: `as` continues the column operator; a further identifier after
     * `table`/`schema` is a rename statement. A query block cannot return a statement, so the parsed
-    * statement is handed to statements() through pendingStatement and the query ends here.
+    * statement is handed to statements() through pendingStatements and the query ends here.
     */
   def renameColumnOrStatement(input: Relation): Relation =
     val t     = consume(WvletToken.RENAME)
@@ -3937,7 +3967,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           val target = qualifiedId()
           consume(WvletToken.TO)
           val newName = qualifiedId()
-          pendingStatement = Some(
+          pendingStatements :+= (
             if name.leafName == "table" then
               AlterTable(target, false, List(RenameTableOp(newName, spanFrom(t))), spanFrom(t))
             else
@@ -4478,7 +4508,9 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
   end rendezvousSample
 
-  def debugExpr(input: Relation): Debug = node {
+  def debugExpr(input: Relation): Debug = nested(debugBlock(input))
+
+  private def debugBlock(input: Relation): Debug = node {
     def loop(r: Relation): Relation =
       scanner.lookAhead().token match
         case WvletToken.R_BRACE =>

@@ -24,7 +24,7 @@ identifier  : IDENTIFIER
             | '*'
             | keyword                  # keywords can be used as identifiers where an identifier is expected
 IDENTIFIER  : (LETTER | '_' | '$') (LETTER | DIGIT | '_')*
-BACKQUOTED_IDENTIFIER: '`' (~'`' | '``')+ '`'
+BACKQUOTED_IDENTIFIER: '`' (~'`')+ '`'
 // All keywords (TokenType.Keyword in WvletToken.scala). Non-reserved keywords
 // (count, concat, flow, stage, route, fork, merge, depends, wait, activate, activity,
 // each, end, call) can also start an expression

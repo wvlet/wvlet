@@ -239,6 +239,8 @@ class ParserFuzzTest extends UniTest:
       n => s"select ${"if a then 1 else " * n}1",
       n => s"select f(${"x -> " * n}1)",
       n => s"def f(x: ${nested("array[", "int", "]")(n)}): int = 1",
+      n => s"flow f = { stage a = from t stage b if ${nested("(", "a.done", ")")(n)} = from a }",
+      n => s"from t ${nested("debug { ", "count", " }")(n)}",
       nested("from {", "from t", "}"),
       nested("for x in t { ", "from t", " }")
     )
