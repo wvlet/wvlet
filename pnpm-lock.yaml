@@ -154,6 +154,9 @@ importers:
         specifier: ^1.0.16
         version: 1.0.16
     devDependencies:
+      '@types/node':
+        specifier: ^24.0.0
+        version: 24.19.5
       '@types/vscode':
         specifier: ^1.125.0
         version: 1.125.0
@@ -2963,6 +2966,9 @@ packages:
 
   '@types/node@20.19.43':
     resolution: {integrity: sha512-6oYBAi5ikg4Pl+kGsoYtawUMBT2zZMCvPNF7pVLnHZfd1zf38DRiWn/gT01RYCdUqkv7Fhr+C9ot4/tb+2sVvA==}
+
+  '@types/node@24.19.5':
+    resolution: {integrity: sha512-ec/rFZqAUZi/EC7ULlCz+5PA1LhVyJRuKosNWxIwxqmTBl2s3HrNfHePxJboPKzzjPl4POoSp1b0bSyrjz2sRQ==}
 
   '@types/node@25.9.13':
     resolution: {integrity: sha512-vzPPlEs2Veumo9M6+khDmALe3ToEonwvctSNFye/nwEFS3KhUzyxCKfZkbZLnDi03qF4PfUiB81X7thgjAbntg==}
@@ -11913,6 +11919,10 @@ snapshots:
   '@types/node@20.19.43':
     dependencies:
       undici-types: 6.21.0
+
+  '@types/node@24.19.5':
+    dependencies:
+      undici-types: 7.24.6
 
   '@types/node@25.9.13':
     dependencies:

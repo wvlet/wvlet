@@ -13,15 +13,17 @@ This directory contains the VS Code extension for Wvlet language support.
 
 1. Install dependencies from the repo root: `pnpm install`
 2. Make changes to language files
-3. Test: Press `F5` in VS Code to launch a new window with the extension
-4. Package: `pnpm --filter wvlet run package`
+3. Check the types: `pnpm --filter wvlet run lint`, after `./sbt "sdkJs/fastLinkJS; vscodeRunner/fastLinkJS"` has built the bundles that the sources import
+4. Test: Press `F5` in VS Code to launch a new window with the extension
+5. Package: `pnpm --filter wvlet run package`
 
 ## Files
 
 - `package.json` - Extension manifest and metadata
 - `language-configuration.json` - Language configuration (brackets, comments, etc.)
 - `syntaxes/wvlet.tmLanguage.json` - TextMate grammar for syntax highlighting
-- `test.wv` - Sample Wvlet file for testing
+
+The files of `spec/basic/` are valid queries to try the highlighting on.
 
 ## Keeping highlighting in sync
 

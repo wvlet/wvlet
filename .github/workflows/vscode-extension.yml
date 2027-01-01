@@ -102,6 +102,10 @@ jobs:
     - name: Install dependencies
       run: pnpm install --frozen-lockfile
 
+    # esbuild drops the types without checking them. Needs the bundles above
+    - name: Check types
+      run: pnpm --filter wvlet run lint
+
     # Release builds take their version from the tag or the dispatch input; package.json and the
     # CHANGELOG are rewritten in this checkout only, so a release needs no version-bump commit.
     - name: Set release version
