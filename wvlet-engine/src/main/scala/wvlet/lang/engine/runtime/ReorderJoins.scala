@@ -177,15 +177,17 @@ object ReorderJoins extends Pass:
     * the LEFT join in place, but filter its rows above the tree, unless the inner joins would add
     * rows to `A`. The tree then outputs the columns of `B` last
     */
-  def order(j: InnerJoins, ctx: OptimizerContext): RuntimePlan = orderWithRows(j, ctx)._1
+  def order(j: InnerJoins, ctx: OptimizerContext): RuntimePlan =
+    orderWithRows(j, ctx, SearchesAgain(MaxSearchesAgain))._1
 
   /**
     * [[order]], with the join search's estimate of the tree's rows. The LEFT joins at the positions
-    * `stay` are not moved
+    * `stay` are not moved, nor those with conditions once `again` has run out
     */
   private def orderWithRows(
       j: InnerJoins,
       ctx: OptimizerContext,
+      again: SearchesAgain,
       stay: Set[Int] = Set.empty
   ): (RuntimePlan, Double) =
     // With reorder_joins off, the inputs join in written order
@@ -198,6 +200,7 @@ object ReorderJoins extends Pass:
           .iterator
           .filterNot(stay.contains)
           .flatMap(i => movableLeftJoin(j, i, ctx))
+          .filter(m => m.filters.isEmpty || again.left > 0)
           .nextOption()
       else
         None
@@ -209,11 +212,13 @@ object ReorderJoins extends Pass:
         val (tree, rows) = orderWithRows(
           InnerJoins(j.inputs.updated(m.input, l.left), m.conds),
           ctx,
+          again,
           stay
         )
         if m.filters.nonEmpty && rows > leftRows(m, ctx) then
           // The other joins add rows, which the filters would drop only after them
-          orderWithRows(j, ctx, stay + m.input)
+          again.left -= 1
+          orderWithRows(j, ctx, again, stay + m.input)
         else
           ctx.fired(Optimization.CommuteLeftJoins.name)
           if m.filters.nonEmpty then
@@ -230,8 +235,17 @@ object ReorderJoins extends Pass:
               )
           // Every row of the tree is kept, with its matches, and then filtered
           (withConditions(l.copy(left = tree, buildLeft = buildLeft), m.filters.toList), rows)
+    end match
 
   end orderWithRows
+
+  /**
+    * How often the joins of one tree may still be ordered again with a LEFT join in place. Each
+    * LEFT join with conditions could otherwise double the searches
+    */
+  private class SearchesAgain(var left: Int)
+
+  private val MaxSearchesAgain = 16
 
   /** Estimated rows of the left input of `m`'s LEFT join, filtered by the conditions over it */
   private def leftRows(m: MovableLeftJoin, ctx: OptimizerContext): Double =

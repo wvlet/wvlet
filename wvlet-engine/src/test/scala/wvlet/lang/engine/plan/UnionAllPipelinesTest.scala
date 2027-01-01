@@ -196,4 +196,26 @@ class UnionAllPipelinesTest extends UniTest:
     rows(op) shouldBe rows(union)
   }
 
+  test("plan unions nested below aggregations in linear time") {
+    // count(distinct v) by key isn't split into two phases, so its input is rewritten on its own
+    def distinctCounts(in: Operator): HashAggOp = HashAggOp(
+      in,
+      IndexedSeq(ColRef(0, PType.Int64, "k")),
+      IndexedSeq(AggCall("count", Seq(ColRef(1, PType.Int64, "v")), true, None, PType.Int64)),
+      longSchema
+    )
+    def nested: Operator = (1 to 30).foldLeft[Operator](union)((u, _) =>
+      UnionAllOp(Seq(distinctCounts(u), scan(small)), longSchema)
+    )
+    // Twice the work per level would not end
+    rows(parallel(nested)).sortBy(_.toString) shouldBe rows(nested).sortBy(_.toString)
+  }
+
+  private def small: Parts = Parts(
+    "small",
+    longSchema,
+    Seq(Batch(Array(longs(7), longs(70)), 1)),
+    split = false
+  )
+
 end UnionAllPipelinesTest

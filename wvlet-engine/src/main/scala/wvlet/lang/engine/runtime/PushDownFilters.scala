@@ -88,6 +88,37 @@ object PushDownFilters extends Pass:
       val e = VExprs.mapRefs(expr, f)
       Conjunct(e, remapCounts(expr, e, counts))
 
+  /**
+    * The most nodes that an expression may gain by computing again what it read twice from a
+    * column. In `select if(x > 9, 9, x) as x | select if(x < 0, 0, x) as x | ...`, each step would
+    * multiply the size of a condition over `x`
+    */
+  private val MaxRepeatedNodes = 500
+
+  /** Whether replacing the columns of `e` by `f` repeats more than [[MaxRepeatedNodes]] nodes */
+  private[runtime] def repeatsTooMuch(e: VExpr, f: ColRef => VExpr): Boolean =
+    var left                  = MaxRepeatedNodes
+    val seen                  = scala.collection.mutable.Set.empty[Int]
+    def count(x: VExpr): Unit =
+      left -= 1
+      if left >= 0 then
+        x.children.foreach(count)
+    def visit(x: VExpr): Unit =
+      x match
+        case r: ColRef =>
+          if !seen.add(r.index) then
+            f(r).children.foreach(count)
+        case _ if left >= 0 =>
+          x.children.foreach(visit)
+        case _ =>
+    visit(e)
+    left < 0
+
+  /** Whether a conjunct may read what its columns compute instead of the columns */
+  private def canReplace(c: Conjunct, byId: Map[ColumnId, VExpr]): Boolean =
+    c.refs.forall(id => byId.get(id).exists(isDeterministic)) &&
+      !repeatsTooMuch(c.expr, r => byId(ColumnId(r.index)))
+
   override def run(p: RuntimePlan, ctx: OptimizerContext): RuntimePlan =
     val enabled = ctx.options.isEnabled(Optimization.PushDownFilters)
     Walk(ctx, enabled, outerToInner = enabled && ctx.options.isEnabled(Optimization.OuterToInner))
@@ -157,9 +188,7 @@ object PushDownFilters extends Pass:
             filter(f.copy(child = push(child, Nil)), conds)
         case pr @ Project(child, exprs, columns) =>
           val byId      = columns.indices.map(i => columns(i).id -> exprs(i).expr).toMap
-          val (in, out) = conds.partition(c =>
-            c.refs.forall(id => byId.get(id).exists(isDeterministic))
-          )
+          val (in, out) = conds.partition(c => canReplace(c, byId))
           moved(in)
           val pushed = in.map(_.substitute(r => byId(ColumnId(r.index))))
           filter(withChild(pr, push(child, pushed)), out)
@@ -169,9 +198,7 @@ object PushDownFilters extends Pass:
         case a @ Aggregate(child, keys, _, columns) if keys.nonEmpty =>
           // Group key columns come first. Every row of a group must give a conjunct the same value
           val byId      = keys.indices.map(i => columns(i).id -> keys(i).expr).toMap
-          val (in, out) = conds.partition(c =>
-            EqualKeys.sameValue(c.expr) && c.refs.forall(id => byId.get(id).exists(isDeterministic))
-          )
+          val (in, out) = conds.partition(c => EqualKeys.sameValue(c.expr) && canReplace(c, byId))
           moved(in)
           val pushed = in.map(_.substitute(r => byId(ColumnId(r.index))))
           filter(withChild(a, push(child, pushed)), out)

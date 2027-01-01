@@ -75,6 +75,8 @@ import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 
+import scala.collection.immutable.Queue
+import scala.collection.mutable
 import scala.util.control.NonFatal
 
 /**
@@ -814,7 +816,46 @@ class RuntimeBinder(planner: Planner):
       case Some(r) =>
         bindWithKeys(r)
       case None =>
-        filterInPlace(f)
+        val before = boundNow.fold(0)(_.size)
+        val p      = takeBound(f).getOrElse(filterInPlace(f))
+        boundNow.foreach { bound =>
+          // Those below are parts of p
+          bound.takeInPlace(before)
+          bound += f -> p
+        }
+        p
+
+  // The filters bound for the schema of a left join's input, until the input binds again under the
+  // join. Without them, each `where` over a left join doubles the bindings below it
+  private val boundForSchema = java.util.IdentityHashMap[Filter, Queue[RuntimePlan]]()
+  // Those of the binding for a schema that is going on
+  private var boundNow: Option[mutable.ArrayBuffer[(Filter, RuntimePlan)]] = None
+  private var schemasInUse                                                 = 0
+
+  /** A plan that only gave its schema so far. Each is used once, as its column ids are unique */
+  private def takeBound(f: Filter): Option[RuntimePlan] = Option(boundForSchema.get(f))
+    .flatMap(_.dequeueOption)
+    .map { (p, rest) =>
+      boundForSchema.put(f, rest)
+      p
+    }
+
+  /** The schema of `input`, which `body` binds again */
+  private def withSchemaOf[A](input: Relation)(body: Schema => A): A =
+    schemasInUse += 1
+    try
+      val outer = boundNow
+      val bound = mutable.ArrayBuffer.empty[(Filter, RuntimePlan)]
+      boundNow = Some(bound)
+      val schema =
+        try bindWithKeys(input).schema
+        finally boundNow = outer
+      bound.foreach((f, p) => boundForSchema.merge(f, Queue(p), (a, b) => a.enqueueAll(b)))
+      body(schema)
+    finally
+      schemasInUse -= 1
+      if schemasInUse == 0 then
+        boundForSchema.clear()
 
   private def filterInPlace(f: Filter): RuntimePlan =
     f.child match
@@ -847,18 +888,19 @@ class RuntimeBinder(planner: Planner):
         // does, the left input is bound once for its schema, then again under the filter. A
         // filter without subqueries over a join on an ON condition binds as a filter over the
         // join instead, and PushDownFilters moves those conditions
-        val conds          = planner.conjuncts(f.filterExpr)
-        val leftSchema     = bindWithKeys(j.left).schema
-        lazy val right     = bindWithKeys(j.right).schema
-        val (pushed, rest) = conds.partition(c =>
-          !planner.hasSubquery(c) && !Binder.callsVolatile(c) &&
-            planner.bindsBeside(c, leftSchema, right)
-        )
-        if pushed.isEmpty then
-          conjunctsOver(bindWithKeys(j), conds)
-        else
-          val left = Filter(j.left, pushed.reduce((a, b) => And(a, b, NoSpan)), f.span)
-          conjunctsOver(bindWithKeys(j.copy(left = left)), rest)
+        val conds = planner.conjuncts(f.filterExpr)
+        withSchemaOf(j.left) { leftSchema =>
+          lazy val right     = bindWithKeys(j.right).schema
+          val (pushed, rest) = conds.partition(c =>
+            !planner.hasSubquery(c) && !Binder.callsVolatile(c) &&
+              planner.bindsBeside(c, leftSchema, right)
+          )
+          if pushed.isEmpty then
+            conjunctsOver(bindWithKeys(j), conds)
+          else
+            val left = Filter(j.left, pushed.reduce((a, b) => And(a, b, NoSpan)), f.span)
+            conjunctsOver(bindWithKeys(j.copy(left = left)), rest)
+        }
       case child =>
         // Common conjuncts of `or`s are factored by the Normalize pass
         val conds = planner.splitConjuncts(f.filterExpr)

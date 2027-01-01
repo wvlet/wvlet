@@ -99,4 +99,41 @@ class ShareSubplansTest extends UniTest:
     ShareSubplans.key(RuntimePlan.Filter(scan, outer)) shouldBe None
   }
 
+  test("give nested inner joins a loose key in linear time, whatever the order of their inputs") {
+    def scan(id: Int, source: MemTable) = RuntimePlan.Scan(
+      source,
+      IndexedSeq(Column(ColumnId(id), "a", PType.Int64), Column(ColumnId(id + 1), "b", PType.Int64))
+    )
+    def nested(base: Int, flip: Boolean): RuntimePlan = (1 to 30).foldLeft[RuntimePlan](
+      scan(base, t)
+    ) { (p, i) =>
+      val id     = base + i * 4
+      val inputs = IndexedSeq(p, scan(id, u))
+      val cond   = BExpr(
+        Compare(
+          CmpOp.Eq,
+          ColRef(p.output.head.id.value, PType.Int64, "a"),
+          ColRef(id, PType.Int64, "a")
+        )
+      )
+      val join = RuntimePlan.InnerJoins(
+        if flip then
+          inputs.reverse
+        else
+          inputs
+        ,
+        IndexedSeq(JoinCondition(cond))
+      )
+      RuntimePlan.Project(
+        join,
+        p.output.map(BExpr.ref),
+        p.output.zipWithIndex.map((c, k) => c.copy(id = ColumnId(id + 2 + k)))
+      )
+    }
+    val k = ShareSubplans.looseKey(nested(0, flip = false))
+    k shouldNotBe None
+    // Each level would double the work
+    ShareSubplans.looseKey(nested(1000, flip = true)) shouldBe k
+  }
+
 end ShareSubplansTest

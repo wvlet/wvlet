@@ -347,15 +347,7 @@ object Parallelizer:
           _.map(
             pr.copies(x => ProjectOp(x, pr.exprs, pr.schema).withDenseSelected(pr.denseSelected)),
             // Selecting, renaming, or adding constant columns (grouping sets) is not worth a task
-            work =
-              !pr
-                .exprs
-                .forall {
-                  case _: ColRef | _: Const =>
-                    true
-                  case _ =>
-                    false
-                }
+            work = computes(pr)
           )
         )
       case j: HashJoinOp =>
@@ -547,6 +539,44 @@ object Parallelizer:
         }
       case _ =>
         None
+
+  private def computes(p: ProjectOp): Boolean =
+    !p.exprs
+      .forall {
+        case _: ColRef | _: Const =>
+          true
+        case _ =>
+          false
+      }
+
+  /**
+    * Whether `op` is a union of several inputs whose [[pipeline]] would have no work. Told before
+    * building the pipeline, which rewrites everything below the inputs, as they are rewritten on
+    * their own then
+    */
+  private def isPlainUnion(op: Operator): Boolean =
+    op match
+      case t: TopRowsOp =>
+        isPlainUnion(t.child)
+      case p: ProjectOp =>
+        !computes(p) && isPlainUnion(p.child)
+      case u: UnionAllOp =>
+        u.inputs.size > 1 && !u.inputs.exists(mayHaveWork)
+      case _ =>
+        false
+
+  private def mayHaveWork(op: Operator): Boolean =
+    op match
+      case _: ScanOp | _: HashAggOp | _: WindowOp =>
+        false
+      case t: TopRowsOp =>
+        mayHaveWork(t.child)
+      case p: ProjectOp =>
+        computes(p) || mayHaveWork(p.child)
+      case u: UnionAllOp =>
+        u.inputs.exists(mayHaveWork)
+      case _ =>
+        true
 
   /**
     * A UNION ALL of pipelines as one pipeline (`union_all_pipelines`): the segments of every input
@@ -1018,7 +1048,12 @@ object Parallelizer:
   private def rewriteOp(op: Operator, runner: TaskRunner)(using AboveBreakers): Operator =
     def r(x: Operator): Operator = rewrite(x, runner)
     // A union with nothing above it worth running as one pipeline keeps its inputs' own ones
-    pipeline(op, runner).filter(p => p.segments.size == 1 || p.hasWork) match
+    val parts =
+      if isPlainUnion(op) then
+        None
+      else
+        pipeline(op, runner)
+    parts match
       case Some(p) =>
         p.scan.source match
           case b: BreakerSource if !p.hasWork =>

@@ -575,4 +575,24 @@ class StageCutterTest extends UniTest:
       .sharedStages shouldBe false
   }
 
+  test("should cut a chain of CTEs that each read the one before twice") {
+    val ctes = (1 to 25).map(i =>
+      s"c${i} as (select a.k from c${i - 1} a join c${i - 1} b on a.k = b.k)"
+    )
+    val sql =
+      s"with c0 as (select n_nationkey as k from nation), ${ctes.mkString(", ")} " +
+        "select count(*) as n from c25"
+    val unit     = CompilationUnit.fromSqlString(sql)
+    val compiled = compiler.compileSingleUnit(unit)
+    compiled.failureReport.map(_._2).mkString shouldBe ""
+    given Context = compiled.context
+    val plan = engine.runtimePlan(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, summon[Context]))
+    val stages = StageCutter(CutOptions.of(OptimizerOptions()).withBroadcastRows(0)).cut(plan)
+    // Each level would double the plans compared and the stages visited
+    JoinFilters
+      .candidates(stages, maxBuildRows = 1e9)
+      .foreach(fs => fs.foreach(f => JoinFilters.boundRows(stages, f.build) >= 0 shouldBe true))
+    stages.stages.size < 200 shouldBe true
+  }
+
 end StageCutterTest

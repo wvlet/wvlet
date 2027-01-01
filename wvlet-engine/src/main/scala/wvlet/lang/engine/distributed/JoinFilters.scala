@@ -22,6 +22,8 @@ import wvlet.lang.engine.runtime.*
 import wvlet.lang.engine.runtime.RuntimePlan.*
 import wvlet.lang.engine.vector.*
 
+import scala.collection.mutable
+
 /**
   * The integer join keys a build task wrote to its output column: their range, and their distinct
   * values when at most [[JoinFilters.MaxKeys]] (None: more). `min > max` when it wrote no key. With
@@ -676,7 +678,10 @@ object JoinFilters:
 
   // Whether stage `s` reads stage `target`, directly or through other stages
   private def dependsOn(plan: StagePlan, s: Int, target: Int): Boolean =
-    s == target || plan.stages(s).inputs.exists(in => dependsOn(plan, in.stage, target))
+    val seen                    = mutable.Set.empty[Int]
+    def reads(at: Int): Boolean =
+      at == target || (seen.add(at) && plan.stages(at).inputs.exists(in => reads(in.stage)))
+    reads(s)
 
   // The id of the scan column whose value column `id` of `p` holds in every row: through filters,
   // projections of columns, and the input of a join that keeps that input's rows apart
@@ -805,10 +810,17 @@ object JoinFilters:
     * rows `known` gives (a committed one) is bounded by them
     */
   def boundRows(plan: StagePlan, stage: Int, known: Int => Option[Double] = _ => None): Double =
-    known(stage).getOrElse {
-      val s = plan.stages(stage)
-      s.inputs.map(i => boundRows(plan, i.stage, known)).foldLeft(scanRows(s.plan))(math.max)
-    }
+    // The most of the stages read, each visited once
+    val seen                     = mutable.Set.empty[Int]
+    def boundOf(at: Int): Double =
+      if !seen.add(at) then
+        0.0
+      else
+        known(at).getOrElse {
+          val s = plan.stages(at)
+          s.inputs.map(i => boundOf(i.stage)).foldLeft(scanRows(s.plan))(math.max)
+        }
+    boundOf(stage)
 
   // The most rows of a scan of a table (not of an exchange) in `p`
   private def scanRows(p: RuntimePlan): Double =

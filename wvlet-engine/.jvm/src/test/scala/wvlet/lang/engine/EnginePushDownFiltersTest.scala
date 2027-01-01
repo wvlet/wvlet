@@ -97,6 +97,21 @@ class EnginePushDownFiltersTest extends UniTest:
     sameRows(query)
   }
 
+  test("push a filter through a projection of a large expression, unless it reads that twice") {
+    def query(cond: String) =
+      val cases = (1 to 300).map(i => s"when ${i} then ${i + 1}").mkString(" ")
+      s"""from nation
+         |select n_name, (case n_nationkey ${cases} else 0) as c
+         |where ${cond}""".stripMargin
+    def isBelow(q: String): Boolean =
+      sameRows(q)
+      find(pushed(bound(q))._1) { case Project(Filter(_: Scan, _, _), _, _) =>
+        ()
+      }.isDefined
+    isBelow(query("c > 10")) shouldBe true
+    isBelow(query("c * c > 10")) shouldBe false
+  }
+
   test("keep two tuple IN conjuncts over different subqueries") {
     // Both are tuple_in(#a,#b) by signature; only their closures differ
     val query =
