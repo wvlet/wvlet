@@ -77,6 +77,7 @@ class SourceFoldersTest extends TestFolders:
   test("should list a file of the catalog folder once") {
     // The scans of a relative root and of its catalog folder must spell a path in the same way
     val name = s"target/source-folders-test-${System.nanoTime()}"
+    deleteAfterAll(IOPath.parse(name))
     IO.createDirectoryIfNotExists(IOPath.parse(s"${name}/catalog/db"))
     List("m.wv", "catalog/db/main.wv", "wvlet.json").foreach(f =>
       IO.writeString(IOPath.parse(s"${name}/${f}"), "")
