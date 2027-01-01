@@ -135,12 +135,20 @@ class HiveSqlGeneratorTest extends UniTest:
         |  tags: array
         |  info: variant
         |  doc: json
+        |  attrs: object
+        |  k: string
         |}
-        |from events select tags[1] as a, info[1] as b, info['k'] as c, doc[1] as d""".stripMargin)
+        |from events
+        |select tags[1] as a, info[1] as b, info['k'] as c, doc[1] as d, info['k'][1] as e,
+        |  tags[1][2] as f, attrs[k] as g, tags.reverse[1] as h""".stripMargin)
     events shouldContain "tags[0] as a"
     events shouldContain "info[1] as b"
     events shouldContain "info['k'] as c"
     events shouldContain "doc[1] as d"
+    events shouldContain "info['k'][1] as e"
+    events shouldContain "tags[0][2] as f"
+    events shouldContain "attrs[k] as g"
+    events shouldContain "[0] as h"
     intercept[WvletLangException](sql("from missing_t select a[1] as x")).getMessage shouldContain
       "unknown type"
     val unit   = CompilationUnit.fromSqlString("select a[1] as x from t")

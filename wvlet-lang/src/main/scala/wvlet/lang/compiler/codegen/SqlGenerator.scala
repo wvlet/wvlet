@@ -345,6 +345,9 @@ object SqlGenerator:
       case _ =>
         false
 
+  /** The types whose `v[k]` takes a key. Snowflake's JSON values take an index from 0 too */
+  private val keyedTypes = Set("map", "json", "variant", "object")
+
   /** Whether `e` has window functions, not counting those of its subqueries */
   private[compiler] def hasWindow(e: Expression): Boolean =
     isWindow(e) || operands(e).exists(hasWindow)
@@ -4126,37 +4129,45 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     * objects, and JSON values take a key as it is
     */
   private def zeroBasedIndex(a: ArrayAccess)(using sc: SyntaxContext): Doc =
-    a.arrayExpr.dataType match
-      case t if isArray(t) =>
-        a.index match
-          case l: LongLiteral =>
-            text(
-              (
-                l.value - 1
-              ).toString
-            )
-          case i if !isHive || i.dataType == DataType.IntType =>
-            wl(operand(i, SqlPrecedence.Additive), "- 1")
-          case i =>
-            wl(text("cast") + paren(wl(expr(i), "as int")), "- 1")
-      case _: DataType.MapType | DataType.JsonType =>
-        expr(a.index)
-      case t: DataType.GenericType if t.typeName.name.toLowerCase == "variant" =>
-        expr(a.index)
-      case _ if a.index.isInstanceOf[StringLiteral] =>
-        expr(a.index)
-      case _ =>
-        notSupported("[...] on a value of unknown type, which may be an array or a map,")
+    if isArray(a.arrayExpr) then
+      a.index match
+        case l: LongLiteral =>
+          text(
+            (
+              l.value - 1
+            ).toString
+          )
+        case i if !isHive || i.dataType == DataType.IntType =>
+          wl(operand(i, SqlPrecedence.Additive), "- 1")
+        case i =>
+          wl(text("cast") + paren(wl(expr(i), "as int")), "- 1")
+    else if a.index.isInstanceOf[StringLiteral] || takesKey(a.arrayExpr) then
+      expr(a.index)
+    else
+      notSupported("[...] on a value of unknown type, which may be an array or a map,")
 
-  private def isArray(t: DataType): Boolean =
-    t match
-      case _: DataType.ArrayType =>
-        true
-      case g: DataType.GenericType =>
-        // Snowflake's catalog gives no type of the elements
-        g.typeName.name.equalsIgnoreCase("array")
+  private def typeNameOf(e: Expression): String =
+    // The type of an array with elements of an unknown type counts as unresolved
+    e.tpe match
+      case t: DataType =>
+        t.typeName.name.toLowerCase
       case _ =>
-        false
+        e.dataType.typeName.name.toLowerCase
+
+  private def isArray(e: Expression): Boolean = typeNameOf(e) == "array"
+
+  /** Whether `e` is a map, an object, or a JSON value, or an element of a JSON value */
+  private def takesKey(e: Expression): Boolean =
+    SqlGenerator.keyedTypes.contains(typeNameOf(e)) || {
+      e match
+        case a: ArrayAccess =>
+          // An array without a type of its elements has JSON values in Snowflake
+          a.dataType == DataType.UnknownType && (isArray(a.arrayExpr) || takesKey(a.arrayExpr))
+        case p: ParenthesizedExpression =>
+          takesKey(p.child)
+        case _ =>
+          false
+    }
 
   /** The keys of an ORDER BY. Hive sorts by the last direction of a repeated key, not the first */
   private def sortKeys(items: List[SortItem])(using sc: SyntaxContext): Doc =
