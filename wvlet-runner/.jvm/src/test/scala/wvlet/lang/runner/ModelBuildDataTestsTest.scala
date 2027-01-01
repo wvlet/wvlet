@@ -103,6 +103,20 @@ class ModelBuildDataTestsTest extends UniTest:
       result.stageResults.count(_.isTest) shouldBe 2
     }
 
+    test(s"run a data test that reads only a model with a parameter on ${kind}") {
+      def states(expected: Int) = buildText(
+        kind,
+        s"""model jt_src with { materialized: 'table' } = { from [[1], [2]] as t(id) }
+           |model jt_over(n: int) = { from jt_src where id > n }
+           |
+           |from jt_over(1)
+           |test _.size should be ${expected}
+           |""".stripMargin
+      )._1.stageResults.filter(_.isTest).map(_.state)
+      states(1) shouldBe List(StageState.Success)
+      states(7) shouldBe List(StageState.Failed)
+    }
+
     test(s"run the data tests as stages of the build on ${kind}") {
       val (result, record) = build(kind, "[1, 'a'], [2, 'b']")
       result.getAllErrors shouldBe Nil

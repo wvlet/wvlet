@@ -601,7 +601,7 @@ object ModelBuildPlan extends LogSupport:
         }
       else
         Nil
-    val models = (read ++ unread).filter(_.params.isEmpty).distinctBy(_.name.name)
+    val models = read ++ unread
     val names  = models.map(_.name.name).toSet
     failedUnits
       .filter(ModelTests.modelsNamedIn(_, graph).exists(names.contains))
@@ -621,7 +621,11 @@ object ModelBuildPlan extends LogSupport:
           ModelColumnError(t.name, isTest = true, _)
         )
       )
-    val constraints     = models.flatMap(ModelTests.constraintsOf)
+    // A constraint needs the arguments of a model with parameters, which only a query gives
+    val constraints = models
+      .filter(_.params.isEmpty)
+      .distinctBy(_.name.name)
+      .flatMap(ModelTests.constraintsOf)
     val constraintTests =
       if constraints.isEmpty then
         Nil
