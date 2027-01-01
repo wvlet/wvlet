@@ -48,14 +48,9 @@ class BuildSourceTypesTest extends UniTest with IncrementalBuildSupport:
       |}
       |""".stripMargin
 
-  private def folder(files: (String, String)*): String =
-    val dir = IO.createTempDirectory(prefix = "build-source-types-test")
-    files.foreach((name, text) => IO.writeString(dir.resolve(name), text))
-    dir.path
-
   /** A project whose L-Store database holds the raw tables */
   private def withRawTables(files: (String, String)*): String =
-    val dir     = folder(files*)
+    val dir     = CliRuns.newFolder(files*)
     val profile = WvletBuildOption(workFolder = dir).resolveProfile
     val lstore  = profile.defaultEngine.properties("lstoreSchemas")
     IO.createDirectoryIfNotExists(IO.path(lstore.toString))
@@ -177,7 +172,7 @@ class BuildSourceTypesTest extends UniTest with IncrementalBuildSupport:
   }
 
   test("fail before building when a model misspells the column of a file") {
-    val dir = folder(
+    val dir = CliRuns.newFolder(
       "c.csv"     -> "id,email\n1,A@X.COM\n",
       "models.wv" ->
         "model m with { materialized: 'table' } = {\n  from 'c.csv' select id, emial\n}\n"
@@ -197,7 +192,7 @@ class BuildSourceTypesTest extends UniTest with IncrementalBuildSupport:
          |  select ${columns}
          |}
          |""".stripMargin
-    val dir = folder("models.wv" -> models("id"))
+    val dir = CliRuns.newFolder("models.wv" -> models("id"))
     build(dir)
     // The last build's table has no column `name`
     IO.writeString(IO.path(dir, "models.wv"), models("id, name"))
@@ -206,7 +201,7 @@ class BuildSourceTypesTest extends UniTest with IncrementalBuildSupport:
   }
 
   test("not create storage for a dry run") {
-    val dir = folder(
+    val dir = CliRuns.newFolder(
       "models.wv" -> "model m with { materialized: 'table' } = {\n  from [[1]] as t(id)\n}\n"
     )
     runCli("build", "--dry-run", "-w", dir)
@@ -225,7 +220,7 @@ class BuildSourceTypesTest extends UniTest with IncrementalBuildSupport:
   test("type the tables of a DuckDB file and the files that models read") {
     if !DuckDB.canExecute then
       ignore("DuckDB is not available")
-    val dir     = folder("staging.wv" -> stagingModels, "marts.wv" -> joinModel)
+    val dir     = CliRuns.newFolder("staging.wv" -> stagingModels, "marts.wv" -> joinModel)
     val profile = duckDBProfile(dir)
     onDuckDB(
       profile,
@@ -299,7 +294,7 @@ class BuildSourceTypesTest extends UniTest with IncrementalBuildSupport:
   test("fail before building on DuckDB when a model calls a method on a misspelled column") {
     if !DuckDB.canExecute then
       ignore("DuckDB is not available")
-    val dir     = folder()
+    val dir     = CliRuns.newFolder()
     val profile = duckDBProfile(dir)
     onDuckDB(
       profile,

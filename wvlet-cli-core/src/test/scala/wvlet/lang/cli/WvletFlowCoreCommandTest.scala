@@ -3,8 +3,6 @@ package wvlet.lang.cli
 import wvlet.uni.io.FileSystem
 import wvlet.uni.test.UniTest
 
-import java.io.ByteArrayOutputStream
-
 /** `wvlet flow` of the npm and Native CLIs */
 class WvletFlowCoreCommandTest extends UniTest:
 
@@ -16,12 +14,9 @@ class WvletFlowCoreCommandTest extends UniTest:
     finally
       FileSystem.deleteRecursively(dir)
 
-  private def flow(args: String*): String =
-    val out = ByteArrayOutputStream()
-    Console.withOut(out) {
-      WvletCli.execute(WvletCli.launcher, ("flow" +: args).toArray)
-    }
-    out.toString
+  private def flow(args: String*): String = CliRuns.printed(
+    WvletCli.execute(WvletCli.launcher, ("flow" +: args).toArray)
+  )
 
   private def errorOf(args: String*): Throwable =
     val e = intercept[Throwable](flow(args*))

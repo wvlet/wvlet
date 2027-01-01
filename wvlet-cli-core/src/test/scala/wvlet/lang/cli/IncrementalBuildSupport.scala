@@ -5,7 +5,6 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.FlowExecutionResult
 import wvlet.lang.runner.ModelBuildPlan
 import wvlet.lang.runner.ModelBuilder
-import wvlet.uni.io.IO
 import wvlet.uni.test.UniTest
 
 /**
@@ -14,10 +13,7 @@ import wvlet.uni.test.UniTest
 trait IncrementalBuildSupport:
   self: UniTest =>
 
-  protected def project(models: String): String =
-    val dir = IO.createTempDirectory(prefix = "incremental-build-test")
-    IO.writeString(dir.resolve("models.wv"), models)
-    dir.path
+  protected def project(models: String): String = CliRuns.newFolder("models.wv" -> models)
 
   protected def build(
       dir: String,
@@ -42,10 +38,7 @@ trait IncrementalBuildSupport:
       )
     result
 
-  protected def runCli(args: String*): String =
-    val out = java.io.ByteArrayOutputStream()
-    Console.withOut(out)(WvletCli.launcher.execute(args.toArray))
-    out.toString
+  protected def runCli(args: String*): String = CliRuns.runCli(args*)
 
   // Runs statements on the build's L-Store database of `schema`, imported as d
   protected def runOn(dir: String, statements: String, schema: String = "main"): String = runCli(

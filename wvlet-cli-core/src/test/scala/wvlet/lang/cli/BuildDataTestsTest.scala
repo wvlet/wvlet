@@ -24,11 +24,7 @@ import wvlet.uni.test.UniTest
 
 /** The data tests that `wvlet build` runs on the built rows */
 class BuildDataTestsTest extends UniTest:
-
-  private def project(files: (String, String)*): String =
-    val dir = IO.createTempDirectory(prefix = "build-data-tests").path
-    files.foreach((name, text) => IO.writeString(IO.path(s"${dir}/${name}"), text))
-    dir
+  import CliRuns.newFolder
 
   private def build(
       dir: String,
@@ -81,7 +77,7 @@ class BuildDataTestsTest extends UniTest:
       |""".stripMargin
 
   test("run constraints and test queries on the built rows") {
-    val dir = project("models.wv" -> orders(goodRows), "tests.wv" -> statusTest)
+    val dir = newFolder("models.wv" -> orders(goodRows), "tests.wv" -> statusTest)
     val r   = build(dir)
     statesOf(r) shouldBe
       Map(
@@ -100,7 +96,7 @@ class BuildDataTestsTest extends UniTest:
 
   test("a failed test skips the models built on the rows and publishes nothing") {
     val bad = "[1, 'a', 'new'], [1, 'a', null], [null, 'c', 'lost']"
-    val dir = project("models.wv" -> orders(bad), "tests.wv" -> statusTest)
+    val dir = newFolder("models.wv" -> orders(bad), "tests.wv" -> statusTest)
     val r   = build(dir)
     r.hasError shouldBe true
     val states = statesOf(r)
@@ -125,7 +121,7 @@ class BuildDataTestsTest extends UniTest:
   }
 
   test("only warn about the failed tests of a model with test_severity: 'warn'") {
-    val dir = project(
+    val dir = newFolder(
       "models.wv" -> orders("[1, 'a', 'lost'], [1, 'b', 'new']", ", test_severity: 'warn'"),
       "tests.wv"  -> statusTest
     )
@@ -166,7 +162,7 @@ class BuildDataTestsTest extends UniTest:
       |""".stripMargin
 
   test("a test of two models stops only the models that read both") {
-    val dir    = project("models.wv" -> parentAndChild, "tests.wv" -> relationship)
+    val dir    = newFolder("models.wv" -> parentAndChild, "tests.wv" -> relationship)
     val states = statesOf(build(dir))
     states("tests.wv:1") shouldContain "failed"
     states("dt_both") shouldBe "skipped"
@@ -174,14 +170,14 @@ class BuildDataTestsTest extends UniTest:
   }
 
   test("run the tests that name a selected model, and skip those with a model not built yet") {
-    val dir = project("models.wv" -> parentAndChild, "tests.wv" -> relationship)
+    val dir = newFolder("models.wv" -> parentAndChild, "tests.wv" -> relationship)
     statesOf(build(dir, List("dt_child"))) shouldBe Map("dt_child" -> "success")
     statesOf(build(dir, List("dt_parent"))).keySet shouldBe Set("dt_parent", "tests.wv:1")
     statesOf(build(dir, List("dt_top"))) shouldBe Map("dt_top" -> "success")
   }
 
   test("run the tests of a view that the wvlet engine inlines, and those in a model's body") {
-    val dir = project("models.wv" -> """type view_row = {
+    val dir = newFolder("models.wv" -> """type view_row = {
           |  id: int not null
           |}
           |
@@ -221,7 +217,7 @@ class BuildDataTestsTest extends UniTest:
   }
 
   test("a query with no test, and a test that names no model, are not data tests") {
-    val dir = project(
+    val dir = newFolder(
       "models.wv" -> parentAndChild,
       "adhoc.wv"  -> "from dt_child\n\nfrom [[1]] as t(id)\ntest _.size should be 5\n"
     )
@@ -229,7 +225,7 @@ class BuildDataTestsTest extends UniTest:
   }
 
   test("fail before building when a test misspells a column") {
-    val dir = project(
+    val dir = newFolder(
       "models.wv" -> parentAndChild,
       "tests.wv"  -> "from dt_child\nwhere parentid is null\ntest _.size should be 0\n"
     )
@@ -239,7 +235,7 @@ class BuildDataTestsTest extends UniTest:
   }
 
   test("a test file that doesn't compile matters only to the models it names") {
-    val dir = project(
+    val dir = newFolder(
       "models.wv" -> parentAndChild,
       "adhoc.wv"  -> "from [['a']] as t(s)\nselect no_such_fn(s) as x\ntest _.size should be 1\n",
       "tests.wv"  -> "from dt_parent\nselect no_such_fn(id) as x\ntest _.size should be 1\n"
@@ -250,7 +246,7 @@ class BuildDataTestsTest extends UniTest:
   }
 
   test("don't test a model with parameters") {
-    val dir = project("models.wv" -> """type p_row = {
+    val dir = newFolder("models.wv" -> """type p_row = {
           |  id: int not null
           |}
           |
@@ -278,7 +274,7 @@ class BuildDataTestsTest extends UniTest:
          |  test _.columns should contain 'valid_to'
          |}
          |""".stripMargin
-    val dir     = project("models.wv" -> models("[1, 'a', 10], [2, 'b', 20]"))
+    val dir     = newFolder("models.wv" -> models("[1, 'a', 10], [2, 'b', 20]"))
     val passing = List(
       "dt_history: code unique",
       "dt_history: id not null",
@@ -308,7 +304,7 @@ class BuildDataTestsTest extends UniTest:
          |  from [${row}] as t(id, code)
          |}
          |""".stripMargin
-    val dir = project("models.wv" -> models("string", "[1, null::string]"))
+    val dir = newFolder("models.wv" -> models("string", "[1, null::string]"))
     build(dir).hasError shouldBe false
     // The repaired row ends the version with the null, which stays in the history
     IO.writeString(IO.path(s"${dir}/models.wv"), models("string not null", "[1, 'a']"))

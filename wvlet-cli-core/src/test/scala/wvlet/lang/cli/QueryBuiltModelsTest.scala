@@ -23,17 +23,11 @@ class QueryBuiltModelsTest extends UniTest:
     def rows: List[String] = out.linesIterator.drop(1).toList
 
   private class Project(val dir: String, files: (String, String)*):
-    def this(files: (String, String)*) = this(
-      IO.createTempDirectory(prefix = "query-built-models").path,
-      files*
-    )
+    def this(files: (String, String)*) = this(CliRuns.newFolder(), files*)
 
     files.foreach(write)
 
-    def write(name: String, text: String): Unit =
-      val path = IO.path(s"${dir}/${name}")
-      path.parent.foreach(IO.createDirectoryIfNotExists)
-      IO.writeString(path, text)
+    def write(name: String, text: String): Unit = CliRuns.write(dir, name, text)
 
     /** Saves a file so that its time is later than that of the build before it */
     def edit(name: String, text: String): Unit =

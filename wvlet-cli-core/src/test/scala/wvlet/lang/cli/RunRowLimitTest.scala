@@ -13,17 +13,13 @@
  */
 package wvlet.lang.cli
 
-import wvlet.uni.io.IO
 import wvlet.uni.test.UniTest
 
 /** How many rows `wvlet run` prints on the npm and Native CLIs */
 class RunRowLimitTest extends UniTest:
 
   private def run(args: String*): List[String] =
-    val dir = IO.createTempDirectory(prefix = "run-row-limit").path
-    val out = java.io.ByteArrayOutputStream()
-    Console.withOut(out)(WvletCli.launcher.execute((("run" +: args) ++ Seq("-w", dir)).toArray))
-    out.toString.linesIterator.toList
+    CliRuns.runCli((("run" +: args) ++ Seq("-w", CliRuns.newFolder()))*).linesIterator.toList
 
   private val rows =
     s"from [${(1 to 100).map(i => s"[${i + 2000}]").mkString(", ")}] as t(a_wide_column)"
