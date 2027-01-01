@@ -1170,7 +1170,7 @@ from t select a total
    |
  1 | from t select a total
    |                 ^^^^^
-   = hint: write 'as total' to name the column, or 'apply total' to apply a def
+   = hint: write 'as total' to name the column, add a comma before another column, or write 'apply total' to apply a def
 
 === misspelled operator without an operand
 from t

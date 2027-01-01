@@ -283,7 +283,7 @@ class WvletEmbedTest extends UniTest:
   test("should keep the variants of a def for several engines") {
     withEngine { engine =>
       engine.query("def tag = add 'generic' as t\ndef tag in trino = add 'trino' as t")
-      def tagged = engine.query("from [[1]] as r(x) tag").rows.map(_(1))
+      def tagged = engine.query("from [[1]] as r(x) apply tag").rows.map(_(1))
       tagged shouldBe IndexedSeq("generic")
       // A later call replaces the variant of its engines only
       engine.query("def tag in trino = add 'trino2' as t")
@@ -291,7 +291,7 @@ class WvletEmbedTest extends UniTest:
       engine.query("def tag = add 'other' as t")
       tagged shouldBe IndexedSeq("other")
       // The other variants also apply within the call, and to the models that it types again
-      engine.query("model tagged_rows = { from [[1]] as r(x) tag }")
+      engine.query("model tagged_rows = { from [[1]] as r(x) apply tag }")
       engine.query("def tag in trino = add 'trino3' as t\nfrom tagged_rows").rows.map(_(1)) shouldBe
         IndexedSeq("other")
       engine.query("from tagged_rows").rows.map(_(1)) shouldBe IndexedSeq("other")

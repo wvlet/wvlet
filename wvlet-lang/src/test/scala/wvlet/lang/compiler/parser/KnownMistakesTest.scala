@@ -72,6 +72,23 @@ class KnownMistakesTest extends UniTest:
         s"model m = { ${t} }\nfrom m as x where x.a = 1"
       ),
       (
+        s"model m = { ${t} }\nfrom m addr where addr.a = 1",
+        "write 'as addr' to name the table",
+        s"model m = { ${t} }\nfrom m as addr where addr.a = 1"
+      ),
+      (
+        s"model m = { ${t} }\nfrom m x count",
+        "write 'as x' to name the table",
+        s"model m = { ${t} }\nfrom m as x count"
+      ),
+      (
+        s"model m = { ${t} }\nfrom m dedpu",
+        "Did you mean 'dedup'?",
+        s"model m = { ${t} }\nfrom m dedup"
+      ),
+      (s"${t} selct count(*)", "did you mean 'select'?", s"${t} select count(*)"),
+      (s"${t} select a as x b", "add a comma", s"${t} select a as x, b"),
+      (
         s"model m = { ${t} }\nfrom m join m y on m.a = y.a",
         "write 'as y' to name the table",
         s"model m = { ${t} }\nfrom m join m as y on m.a = y.a"
@@ -194,6 +211,11 @@ class KnownMistakesTest extends UniTest:
       )
     do
       errorOf(s"${t} ${q}", sql = false) shouldContain "write 'as counts' to name the column"
+  }
+
+  test("don't suggest a second name for a column") {
+    for q <- List("select a as x total", "select x = a total", "select * total") do
+      errorOf(s"${t} ${q}", sql = false) shouldNotContain "as total"
   }
 
   test("don't take a keyword for a name where a value or 'by' is missing") {

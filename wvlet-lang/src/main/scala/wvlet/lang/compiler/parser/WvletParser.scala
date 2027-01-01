@@ -47,7 +47,7 @@ object WvletParser:
   /**
     * Soft keywords that begin a statement (`table <name> = { ... }`, `reshape <name> { ... }`).
     * They are plain identifiers everywhere else, but a bare occurrence after a query terminates the
-    * query block instead of being read as a partial query application
+    * query block instead of being an error
     */
   val statementHeadSoftKeywords: Set[String] = Set(
     "table",
@@ -64,6 +64,26 @@ object WvletParser:
     * reachable(src, dst)`). It stays a plain identifier elsewhere, e.g., DuckDB's `apply` function
     */
   val applyKeyword: String = "apply"
+
+  // The query operators that `startsClause` doesn't know
+  private val otherOperators: Set[WvletToken] = Set(
+    WvletToken.COUNT,
+    WvletToken.DESCRIBE,
+    WvletToken.SAMPLE,
+    WvletToken.CONCAT,
+    WvletToken.INTERSECT,
+    WvletToken.EXCEPT,
+    WvletToken.DEDUP,
+    WvletToken.DEBUG,
+    WvletToken.ROUTE,
+    WvletToken.FORK,
+    WvletToken.WAIT,
+    WvletToken.ACTIVATE,
+    WvletToken.ACTIVITY,
+    WvletToken.R_ARROW
+  )
+
+  private val operatorsWithoutOperand: Set[String] = Set("count", "dedup", "describe")
 
   private val databaseFileExtensions = List(".duckdb", ".ddb", ".db", ".sqlite")
 
@@ -2867,7 +2887,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
   /**
     * Parse a partial query body: a chain of query operators without a from clause. Uses
-    * EmptyRelation as the implicit input that will be replaced when applied via pipe.
+    * EmptyRelation as the implicit input that will be replaced by the rows that `apply` gets.
     */
   private def partialQueryBody(): Relation = node {
     val t = scanner.lookAhead()
@@ -3645,12 +3665,17 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   private def failAtBareName(input: Relation, t: TokenData[WvletToken]): Nothing =
     val name                = quoted(t.span, quote = false)
     def lineOf(offset: Int) = src.offsetToLine(offset)
-    val next                = scanner.peekAhead(2).lift(1)
+    val tokensAhead         = scanner.peekAhead(3)
+    val next                = tokensAhead.lift(1)
     val isCall              = next.exists(_.token == WvletToken.L_PAREN)
     // Without an operand, as `x` in `from t x where a = 1`
     val isAlone = next.forall { n =>
       startsClause(n.token) || n.token == WvletToken.COMMA || n.token == WvletToken.ON ||
-      n.str == WvletParser.applyKeyword || lineOf(n.offset) != lineOf(t.offset)
+      // `count(` is a value, as in `selct count(*)`
+      (
+        WvletParser.otherOperators.contains(n.token) &&
+          !tokensAhead.lift(2).exists(_.token == WvletToken.L_PAREN)
+      ) || n.str == WvletParser.applyKeyword || lineOf(n.offset) != lineOf(t.offset)
     }
     val followsItem =
       lastToken.token != WvletToken.PIPE && lineOf(lastToken.offset) == lineOf(t.offset)
@@ -3674,14 +3699,22 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       .foreach(hint => syntaxError(s"Wvlet has no '${name}'", t.span, hint = hint))
 
     if isAlone && followsItem then
-      input match
-        case _: Project | _: Distinct | _: AddColumnsToRelation | _: PrependColumnsToRelation |
-            _: Agg =>
-          fail(
-            s"write 'as ${name}' to name the column, or '${WvletParser.applyKeyword} ${name}' " +
-              "to apply a def"
-          )
-        case _ =>
+      lastColumn(input).foreach { c =>
+        val asHint =
+          if isNamed(c) then
+            ""
+          else
+            s"write 'as ${name}' to name the column, "
+        fail(s"${asHint}add a comma before another column, or ${applyHint}")
+      }
+      if isTable(input) then
+        val similar = keywordLike(t.str, startsStatement = false)
+          .filter(WvletParser.operatorsWithoutOperand.contains)
+          .map(k => s". Did you mean '${k}'?")
+          .getOrElse("")
+        fail(
+          s"write 'as ${name}' to name the table, or ${applyHint.stripPrefix("write ")}${similar}"
+        )
 
     val similar =
       if isCall then
@@ -3696,17 +3729,36 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         fail(s"did you mean '${k}'? Or ${applyHint}")
       case Some(k) =>
         syntaxError(s"Unexpected '${name}'", t.span, hint = s"did you mean '${k}'?")
-      case None if isAlone && followsItem && isTable(input) =>
-        fail(
-          s"write 'as ${name}' to name the table, or '${WvletParser.applyKeyword} ${name}' " +
-            "to apply a def"
-        )
       case None if isAlone || isCall =>
         fail(applyHint)
       case None =>
         fail("")
 
   end failAtBareName
+
+  /** The column that the text of `r` ends with, if its last operator lists columns */
+  private def lastColumn(r: Relation): Option[Attribute] =
+    r match
+      case p: Project =>
+        p.selectItems.lastOption
+      case d: Distinct =>
+        d.selectItems.lastOption
+      case a: AddColumnsToRelation =>
+        a.newColumns.lastOption
+      case p: PrependColumnsToRelation =>
+        p.newColumns.lastOption
+      case a: Agg =>
+        a.selectItems.lastOption
+      case _ =>
+        None
+
+  /** Whether `as` can't name the column: it has a name already, or stands for all columns */
+  private def isNamed(c: Attribute): Boolean =
+    c match
+      case SingleColumn(name, expr, _) =>
+        expr.isInstanceOf[Wildcard] || (!name.isEmpty && name.ne(expr))
+      case _ =>
+        true
 
   /** Whether the text of `r` ends with a table that `as` could name */
   private def isTable(r: Relation): Boolean =
@@ -3847,7 +3899,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         input
       case id if id.isIdentifier && WvletParser.statementHeadSoftKeywords.contains(t.str) =>
         // Soft statement heads (`table <name> = { ... }`, `reshape <name> { ... }`) terminate
-        // the query: they start a new statement, never a partial query application
+        // the query: they start a new statement
         input
       case WvletToken.IDENTIFIER
           if t.str == WvletParser.applyKeyword &&

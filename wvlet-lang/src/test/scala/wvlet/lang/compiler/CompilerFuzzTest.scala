@@ -287,7 +287,7 @@ class CompilerFuzzTest extends UniTest:
         )}from c40",
       s"${vals}select ${"c16 as z, " * 100}1",
       s"def c1 = where a = 1\n${(2 to 40)
-          .map(i => s"def c${i} = where a = 1 | c${i - 1} | c${i - 1}\n")
+          .map(i => s"def c${i} = where a = 1 apply c${i - 1} apply c${i - 1}\n")
           .mkString}from t apply c40"
     ).foreach { text =>
       errorOf(text, isSql = false, DBType.DuckDB) match
