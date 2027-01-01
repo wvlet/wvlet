@@ -330,7 +330,6 @@ class LogFooterIndexTest extends UniTest:
 
   test("should compare the size of a file once after its reads failed") {
     val w            = newWideTable()
-    val table        = new LogWarehouse(w.root, LogWarehouse.open(w.root)).table("t")
     val spec         = ScanSpec(columns = Some(Seq("c0")), footerCache = true)
     def heads(): Int =
       // Another table object, as one keeps the files that it opened

@@ -14,7 +14,6 @@
 package wvlet.lang.cli
 
 import wvlet.lang.api.Span
-import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv

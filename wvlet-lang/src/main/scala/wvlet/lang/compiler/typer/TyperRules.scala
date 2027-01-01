@@ -680,7 +680,7 @@ object TyperRules:
               dotRef.tpe = field.dataType
             case None =>
               dotRef.tpe = methodReturnType.getOrElse(
-                ErrorType(s"Field $fieldName not found in schema")
+                ErrorType(s"Field ${fieldName} not found in schema")
               )
 
         case r: DataType.RecordType if r.fieldType(fieldName).isDefined =>

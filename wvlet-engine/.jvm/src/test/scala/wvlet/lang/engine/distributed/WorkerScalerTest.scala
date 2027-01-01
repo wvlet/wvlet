@@ -123,8 +123,7 @@ class WorkerScalerTest extends TpchClusterSuite:
 
   test("should go from 0 to 4 worker processes and back under load, and rerun nothing") {
     queries.size shouldBe 5
-    val dir     = File(s"target/worker-scaler/${System.nanoTime()}")
-    var starter = Option.empty[LocalWorkerStarter]
+    val dir = File(s"target/worker-scaler/${System.nanoTime()}")
     withScaler(ScalingPolicy(maxWorkers = 4, idleMillis = 1_500)) { cluster =>
       val s = LocalWorkerStarter(
         ClusterWorkerConfig(s"http://127.0.0.1:${cluster.boundPort}")
@@ -135,7 +134,6 @@ class WorkerScalerTest extends TpchClusterSuite:
         maxWorkers = 4,
         heapBytes = Some(512L << 20)
       )
-      starter = Some(s)
       s
     } { (cluster, scaler) =>
       def live = cluster.coordinator.liveWorkers

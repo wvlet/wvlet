@@ -1,8 +1,5 @@
 package wvlet.lang.oltp.table
 
-import wvlet.lang.oltp.Isolation
-import wvlet.uni.io.FileSystem
-import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 class TableDdlTest extends UniTest:

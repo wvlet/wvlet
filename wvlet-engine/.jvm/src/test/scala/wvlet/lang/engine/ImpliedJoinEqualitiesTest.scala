@@ -14,7 +14,6 @@
 package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.model.plan.Relation

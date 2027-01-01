@@ -141,7 +141,6 @@ class WvletBuildCommandTest extends UniTest:
   }
 
   test("skip incremental models whose sources are unchanged on the flow executor") {
-    import wvlet.lang.compiler.DBType
     import wvlet.lang.compiler.WorkEnv
     import wvlet.lang.runner.FlowRunStore
     import wvlet.lang.runner.ModelBuildLauncher

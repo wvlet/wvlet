@@ -14,8 +14,6 @@
 package wvlet.lang.model.expr
 
 import wvlet.lang.api.Span.NoSpan
-import wvlet.lang.api.Span
-import wvlet.lang.api.StatusCode
 import wvlet.lang.model.*
 import wvlet.lang.model.DataType.*
 import wvlet.lang.model.plan.LogicalPlan

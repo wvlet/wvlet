@@ -50,14 +50,14 @@ object Type:
     * Represents a type error with an error message
     */
   case class ErrorType(msg: String) extends Type:
-    override def typeDescription: String = s"ErrorType($msg)"
+    override def typeDescription: String = s"ErrorType(${msg})"
     override def isResolved: Boolean     = false
 
   /**
     * Type variable for type inference (future use)
     */
   case class TypeVar(id: Int) extends Type:
-    override def typeDescription: String = s"?T$id"
+    override def typeDescription: String = s"?T${id}"
     override def isResolved: Boolean     = false
 
   case class ImportType(i: Import) extends Type:

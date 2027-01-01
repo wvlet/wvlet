@@ -10,8 +10,6 @@ import java.time.ZonedDateTime
 
 class CronScheduleTest extends UniTest:
 
-  private val utc = ZoneId.of("UTC")
-
   private def at(s: String): ZonedDateTime = ZonedDateTime.parse(s)
 
   test("fire a daily schedule at the configured time") {

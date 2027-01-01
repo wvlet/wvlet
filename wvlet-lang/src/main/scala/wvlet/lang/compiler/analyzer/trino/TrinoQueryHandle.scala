@@ -26,7 +26,6 @@ import wvlet.lang.model.DataType.NamedType
 import wvlet.uni.http.Http
 import wvlet.uni.http.HttpMethod
 import wvlet.uni.http.HttpSyncClient
-import wvlet.uni.http.Request
 import wvlet.uni.json.JSON.JSONArray
 import wvlet.uni.json.JSON.JSONLong
 import wvlet.uni.json.JSON.JSONObject

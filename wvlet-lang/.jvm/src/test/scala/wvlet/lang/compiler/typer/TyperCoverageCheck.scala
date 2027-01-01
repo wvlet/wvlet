@@ -17,7 +17,6 @@ import wvlet.uni.test.UniTest
 
 import scala.util.control.NonFatal
 import wvlet.lang.compiler.{CompilationUnit, Compiler, CompilerOptions, WorkEnv}
-import wvlet.lang.model.DataType
 import wvlet.lang.model.plan.{LogicalPlan, Relation}
 import wvlet.lang.model.expr.{Expression, Identifier}
 

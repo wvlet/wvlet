@@ -3,8 +3,6 @@ package wvlet.lang.cli
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.fusion.ExtractionReport
-import wvlet.lang.compiler.fusion.FusedModel
-import wvlet.lang.compiler.fusion.FusedQuery
 import wvlet.lang.compiler.fusion.ModelExtractor
 import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.command

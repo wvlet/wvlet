@@ -907,8 +907,6 @@ private[dispatch] class NormalForm:
         s"${loop(w.base)}${loop(w.window)}${w.nullTreatment.getOrElse("")}@${levelOf(in)}"
       case other: Product =>
         s"${other.productPrefix}(${other.productIterator.map(field(_, in, env)).mkString(";")})"
-      case other =>
-        s"${other.getClass.getName}(${all(other.children)})"
     end match
 
   end expr

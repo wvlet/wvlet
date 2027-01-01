@@ -25,8 +25,6 @@ import wvlet.uni.test.UniTest
 
 /** Printed and converted queries return the same rows. See also TrinoPrintedQueryTest */
 class DuckDBPrintedQueryTest extends UniTest:
-  private given QueryProgressMonitor = QueryProgressMonitor.noOp
-
   private val db = DuckDBConnector(WorkEnv())
 
   override def afterAll: Unit = db.close()

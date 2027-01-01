@@ -13,8 +13,6 @@
  */
 package wvlet.lang.engine.distributed
 
-import wvlet.lang.api.StatusCode
-
 import wvlet.lang.engine.catalog.BucketedSource
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.Aggregates

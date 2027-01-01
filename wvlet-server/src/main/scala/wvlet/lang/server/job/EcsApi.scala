@@ -34,7 +34,6 @@ class EcsStartException(message: String, val isUnsure: Boolean)
   */
 class EcsApi(config: EcsLauncherConfig, credentials: AwsCredentialsProvider, pauseMillis: Long)
     extends AutoCloseable:
-  import EcsApi.*
 
   private val api = AwsJsonApi(
     "ecs",

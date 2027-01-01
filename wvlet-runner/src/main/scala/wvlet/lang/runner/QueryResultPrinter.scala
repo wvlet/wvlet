@@ -49,7 +49,7 @@ object QueryResultFormat:
 
     def truncate(s: String, colSize: Int): String =
       var len       = 0
-      val result    = new StringBuilder()
+      val result    = StringBuilder()
       var i         = 0
       var truncated = false
       val matcher   = ansiEscapePattern.matcher(s)

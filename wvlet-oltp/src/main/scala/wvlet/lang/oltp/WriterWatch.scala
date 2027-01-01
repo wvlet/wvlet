@@ -37,13 +37,12 @@ class WriterWatch(nodes: IndexedSeq[LogNodeClient], takeoverMillis: Long, askMil
   private var closed  = false
 
   // A node that doesn't answer must not hold up the others
-  private val threads = nodes
+  nodes
     .indices
-    .map { i =>
+    .foreach { i =>
       val t = Thread(() => ask(i), s"oltp-writer-watch-${nodes(i).id}")
       t.setDaemon(true)
       t.start()
-      t
     }
 
   private def ask(i: Int): Unit =

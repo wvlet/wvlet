@@ -37,8 +37,6 @@ import wvlet.uni.test.UniTest
   */
 class SampledStringDistinctTest extends UniTest:
 
-  private def strs(xs: String*): Vec = StrVec(xs.toArray, null)
-
   test("count the values of a saturated sample") {
     // 5 values over 250K rows, none seen once
     val vc = ValueCounts(Array("M", "S", "W", "D", "U"), Array.fill(5)(50000L), 0, 250000)

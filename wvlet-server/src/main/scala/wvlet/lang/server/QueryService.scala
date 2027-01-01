@@ -20,7 +20,6 @@ import wvlet.lang.embedded.QueryLanguage
 import wvlet.lang.embedded.QueryParameters
 import wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest
 import wvlet.lang.api.v1.frontend.FrontendApi.QueryResponse
-import wvlet.lang.api.v1.query.QueryTemplate
 import wvlet.lang.api.v1.query.Column
 import wvlet.lang.api.v1.query.FacetCount
 import wvlet.lang.api.v1.query.QueryDetail

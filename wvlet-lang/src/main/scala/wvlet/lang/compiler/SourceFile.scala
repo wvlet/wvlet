@@ -15,12 +15,9 @@ package wvlet.lang.compiler
 
 import wvlet.lang.api.LinePosition
 import wvlet.lang.api.SourceLocation
-import wvlet.lang.api.Span
 import wvlet.lang.api.StatementSecrets
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.UrlRedaction
-import wvlet.lang.compiler.parser.WvletScanner
-import wvlet.lang.compiler.parser.WvletToken
 import wvlet.lang.compiler.parser.Tokens.*
 import wvlet.uni.util.ULID
 

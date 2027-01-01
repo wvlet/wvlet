@@ -20,7 +20,6 @@ import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.exec.MergeJoinOp
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.model.plan.Relation
 import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
 import wvlet.uni.test.UniTest

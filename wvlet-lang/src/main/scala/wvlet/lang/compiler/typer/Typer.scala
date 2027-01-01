@@ -15,7 +15,6 @@ package wvlet.lang.compiler.typer
 
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
-import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.pipeline.ModelBuildSpec
 import wvlet.lang.compiler.pipeline.ModelKeys
@@ -78,12 +77,10 @@ import wvlet.lang.model.RelationType
 import wvlet.lang.model.DataType.AggregationType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.SchemaType
-import wvlet.lang.model.expr.ColumnDef
 import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.expr.QualifiedName
 import wvlet.lang.model.expr.UnquotedIdentifier
 import wvlet.lang.model.expr.UnresolvedGroupingKey
-import wvlet.lang.compiler.parser.DataTypeParser
 import wvlet.lang.model.plan.*
 import wvlet.lang.model.Type
 import wvlet.lang.model.Type.FunctionType
@@ -208,8 +205,8 @@ object Typer extends Phase("typer") with LogSupport:
       case _ =>
         false
 
-  /** A function of this name that could take a value of type `t` as its first argument */
-  private def hasFunctionFor(name: String, t: Type)(using ctx: Context): Boolean =
+  /** A function of this name whose first argument could be a value without members */
+  private def hasFunctionFor(name: String)(using ctx: Context): Boolean =
     def accepts(param: DataType): Boolean =
       !param.isInstanceOf[DataType.PrimitiveType] && !param.isInstanceOf[DataType.SchemaType] ||
         param == DataType.AnyType || param == DataType.UnknownType
@@ -297,8 +294,7 @@ object Typer extends Phase("typer") with LogSupport:
       case d: DotRef
           if d.tpe.isInstanceOf[Type.ErrorType] && hasNoMembers(d.qualifier.tpe) &&
             !calls.containsKey(d) && !isAlias(d.qualifier) &&
-            !(grouped && isGroupOfStructs(d.qualifier.tpe)) &&
-            !hasFunctionFor(d.name.leafName, d.qualifier.tpe) =>
+            !(grouped && isGroupOfStructs(d.qualifier.tpe)) && !hasFunctionFor(d.name.leafName) =>
         unknownMember(d, grouped)
       case op: ArithmeticBinaryExpr
           if op.tpe.isInstanceOf[Type.ErrorType] && !op.children.exists(hasError) &&

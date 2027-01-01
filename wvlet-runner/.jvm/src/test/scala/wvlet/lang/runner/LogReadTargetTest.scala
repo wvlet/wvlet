@@ -30,15 +30,6 @@ import java.nio.file.Files
 class LogReadTargetTest extends UniTest:
   private given QueryProgressMonitor = QueryProgressMonitor.noOp
 
-  private val schema = Schema(IndexedSeq(Field("k", PType.Int64), Field("v", PType.Int64)))
-
-  private def rows(xs: (Long, Long)*): Seq[Batch] = Seq(
-    Batch(
-      Array(Vec.fromValues(PType.Int64, xs.map(_._1)), Vec.fromValues(PType.Int64, xs.map(_._2))),
-      xs.size
-    )
-  )
-
   private def withRunner[A](f: (PlanScriptRunner, LogWarehouse) => A): A =
     val dir     = Files.createTempDirectory("wvlet-read-target").toRealPath()
     val profile = Profile(

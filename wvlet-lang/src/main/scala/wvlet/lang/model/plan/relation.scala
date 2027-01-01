@@ -17,14 +17,11 @@ import wvlet.uni.util.ULID
 import wvlet.lang.access.Grantee
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.Span
-import wvlet.lang.api.StatusCode
 import wvlet.lang.api.search.TextAnalyzer
-import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.typer.MissingColumnCheck
 import wvlet.lang.compiler.typer.TypeInference
-import wvlet.lang.compiler.TermName
 import wvlet.lang.model.*
 import wvlet.lang.model.DataType.*
 import wvlet.lang.model.expr.*
@@ -1338,7 +1335,6 @@ object SetOperation:
           true
         case _ =>
           t.isText || t.isNumeric
-    val head = types.head
     // Text branches alone (or with NULLs) keep the head's type below
     if types.exists(_.isText) && types.forall(isTextPeer) &&
       !types.forall(t => t.isText || t == NullType)

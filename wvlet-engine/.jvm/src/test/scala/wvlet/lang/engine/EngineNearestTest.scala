@@ -15,7 +15,6 @@ package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.distributed.ClusterAccelerator
 import wvlet.lang.engine.distributed.ClusterOptions
 import wvlet.lang.engine.distributed.LocalCluster

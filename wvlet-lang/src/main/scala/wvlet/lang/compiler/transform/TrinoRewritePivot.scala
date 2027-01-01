@@ -20,7 +20,6 @@ import wvlet.lang.compiler.analyzer.AggregationFunctions
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.compiler.fusion.AggregateMask
-import wvlet.lang.api.LinePosition
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*

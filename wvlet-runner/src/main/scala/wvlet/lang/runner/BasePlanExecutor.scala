@@ -35,7 +35,6 @@ import wvlet.lang.compiler.parser.SqlParser
 import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.compiler.query.QuerySelector
 import wvlet.lang.compiler.typer.Typer
-import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.expr.LongLiteral
@@ -1105,7 +1104,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv, protected val defaultProfi
           debugInput
         case ExecuteTest(test) =>
           trace(ctx.hideSecrets(s"run test: ${test.testExpr}"))
-          report(TestEvaluator.evaluate(test, lastResult, workEnv, displayRowLimit))
+          report(TestEvaluator.evaluate(test, lastResult, displayRowLimit))
         case ExecuteTasks(tasks) =>
           val results = tasks.map { task =>
             process(task)

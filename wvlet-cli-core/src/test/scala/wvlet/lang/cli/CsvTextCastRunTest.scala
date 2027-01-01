@@ -20,8 +20,6 @@ import wvlet.uni.test.UniTest
 /** `zip::string` on a column of a CSV file in `wvlet run` and `wvlet build` */
 class CsvTextCastRunTest extends UniTest with IncrementalBuildSupport:
 
-  private val isScalaJS = sys.props.get("java.vm.name").contains("Scala.js")
-
   private def files(names: (String, String)*): String =
     val dir = IO.createTempDirectory(prefix = "csv-text-cast")
     names.foreach((name, text) => IO.writeString(dir.resolve(name), text))

@@ -14,7 +14,6 @@
 package wvlet.lang.engine.generated
 
 import wvlet.lang.engine.plan.Optimization
-import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.fuzz.Reduce
 import wvlet.uni.test.result.ResultCompare
 import wvlet.uni.test.result.ResultCompareConfig

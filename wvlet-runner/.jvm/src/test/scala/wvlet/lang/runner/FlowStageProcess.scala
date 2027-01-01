@@ -3,7 +3,6 @@ package wvlet.lang.runner
 import wvlet.lang.compiler.WvletHome
 import java.io.File
 import java.net.URLClassLoader
-import java.nio.file.Files
 import java.nio.file.Path
 
 /** A process that runs the stage task of its standard input in the folder `args(0)` */

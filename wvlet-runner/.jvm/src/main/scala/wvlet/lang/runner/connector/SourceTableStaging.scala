@@ -15,7 +15,6 @@ package wvlet.lang.runner.connector
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.DBType
-import wvlet.lang.connector.CatalogProvider
 import wvlet.lang.connector.Connector
 import wvlet.lang.connector.DBConnector
 import wvlet.lang.connector.KeyedTable

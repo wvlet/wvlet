@@ -15,7 +15,6 @@ package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.engine.exec.HashAggOp
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.exec.ProjectOp
 import wvlet.lang.engine.expr.CaseWhen

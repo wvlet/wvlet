@@ -1,6 +1,5 @@
 package wvlet.lang.compiler.codegen
 
-import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.DBType
 import wvlet.lang.access.Grantee
 import wvlet.lang.api.StatusCode
@@ -2926,8 +2925,6 @@ class WvletGenerator(
           false
         case u: UnaryRelation =>
           lacksFrom(u.child)
-        case q: Query =>
-          lacksFrom(q.body)
         case s: SetOperation =>
           lacksFrom(s.children.head)
         case j: Join =>

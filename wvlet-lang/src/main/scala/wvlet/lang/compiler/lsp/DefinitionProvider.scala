@@ -16,7 +16,6 @@ package wvlet.lang.compiler.lsp
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.LocalFile
-import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.model.SyntaxTreeNode
 import wvlet.lang.model.expr.NameExpr
 import wvlet.lang.model.plan.*

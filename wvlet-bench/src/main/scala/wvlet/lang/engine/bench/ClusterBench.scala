@@ -22,7 +22,6 @@ import wvlet.lang.engine.distributed.LocalCluster
 import wvlet.lang.engine.distributed.QueryCluster
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.Optimization
-import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.model.plan.Relation
 import wvlet.uni.log.LogSupport
 

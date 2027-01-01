@@ -2,7 +2,7 @@ package wvlet.lang.compiler
 
 object Printer:
   def print(v: Any*): String =
-    val buf                = new StringBuilder()
+    val buf                = StringBuilder()
     def iter(x: Any): Unit =
       x match
         case null      =>

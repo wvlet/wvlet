@@ -19,7 +19,6 @@ import wvlet.uni.log.LogSupport
 import java.nio.file.Path
 import java.sql.Connection
 import scala.util.Using
-import scala.util.control.NonFatal
 
 /**
   * A SQLite-backed item store for fan-out batch stages. Shares the same database file as

@@ -27,7 +27,6 @@ import wvlet.lang.compiler.RelationAliasSymbolInfo
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.ValSymbolInfo
 import wvlet.lang.compiler.analyzer.duckdb.DuckDB
-import wvlet.lang.compiler.ContextUtil.*
 import wvlet.lang.compiler.typer.ArgumentTypeCheck
 import wvlet.lang.compiler.typer.TableShapeDeclaredAsType
 import wvlet.lang.compiler.typer.TyperRules

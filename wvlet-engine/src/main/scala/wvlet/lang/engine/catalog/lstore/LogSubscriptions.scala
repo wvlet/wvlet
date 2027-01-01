@@ -17,13 +17,11 @@ import wvlet.lang.lstore.JsonRecord
 import wvlet.lang.compiler.pipeline.IncrementalState
 import wvlet.lang.api.StatusCode
 import wvlet.lang.lstore.LogStorage
-import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONArray
 import wvlet.uni.json.JSON.JSONDouble
 import wvlet.uni.json.JSON.JSONLong
 import wvlet.uni.json.JSON.JSONObject
 import wvlet.uni.json.JSON.JSONString
-import wvlet.uni.json.JSON.JSONValue
 
 import java.nio.charset.StandardCharsets
 

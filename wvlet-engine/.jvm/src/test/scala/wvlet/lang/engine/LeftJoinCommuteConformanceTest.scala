@@ -15,14 +15,9 @@ package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.JoinKind
-import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.engine.plan.Planner
-import wvlet.lang.engine.plan.SourceResolver
 import wvlet.lang.engine.runtime.*
-import wvlet.lang.model.plan.RawSQL
 import wvlet.lang.model.plan.Relation
 import wvlet.lang.test.LeanFixture
 import wvlet.lang.test.LeanFixture.*

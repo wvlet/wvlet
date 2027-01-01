@@ -16,9 +16,7 @@ package wvlet.lang.compiler.parser
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Phase
-import wvlet.lang.compiler.SourceFile
 import wvlet.lang.model.plan.LogicalPlan
-import wvlet.lang.model.plan.PackageDef
 import wvlet.uni.log.LogSupport
 
 /**

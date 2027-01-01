@@ -20,7 +20,6 @@ import wvlet.uni.log.LogSupport
 import java.lang.Character as JChar
 import java.lang.Character.UnicodeScript
 import java.text.Normalizer
-import java.util.Locale
 
 /**
   * Generates UnicodeTableData.scala from the JDK's Unicode data:

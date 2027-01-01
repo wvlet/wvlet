@@ -26,7 +26,6 @@ import wvlet.lang.compiler.analyzer.duckdb.DuckDB
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.EngineCatalog
-import wvlet.lang.model.DataType
 import wvlet.lang.model.plan.FileRef
 import wvlet.lang.model.plan.FileScan
 import wvlet.lang.runner.engine.WvletEngineSession

@@ -25,7 +25,6 @@ import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
-import java.nio.file.Path
 import scala.jdk.CollectionConverters.*
 
 /** Locations read through a role, on an S3 API that enforces the policy of each session */

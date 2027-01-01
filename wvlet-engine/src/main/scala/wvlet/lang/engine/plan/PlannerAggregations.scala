@@ -19,7 +19,6 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.analyzer.AggregationFunctions.followsOrder
 import wvlet.lang.compiler.analyzer.GroupedRows
 import wvlet.lang.compiler.codegen.SqlGenerator
-import wvlet.lang.engine.catalog.*
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.runtime.ShareSubplans

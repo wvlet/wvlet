@@ -1,14 +1,11 @@
 package wvlet.lang.model.plan
 
 import wvlet.lang.compiler.pipeline.SnapshotConfig
-import wvlet.lang.api.LinePosition
 import wvlet.lang.api.Span
 import wvlet.lang.model.DataType.EmptyRelationType
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
-
-import scala.collection.immutable.ListMap
 
 /**
   * A base trait for all update operations (e.g., add/delete the table contents).

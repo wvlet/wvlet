@@ -13,10 +13,7 @@
  */
 package wvlet.lang.model.plan
 
-import wvlet.lang.compiler.TermName
-import wvlet.lang.api.LinePosition
 import wvlet.lang.api.Span
-import wvlet.lang.api.StatusCode
 import wvlet.lang.model.DataType.EmptyRelationType
 import wvlet.lang.model.DataType
 import wvlet.lang.model.RelationType

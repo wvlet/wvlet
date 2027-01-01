@@ -23,7 +23,6 @@ import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
-import wvlet.lang.server.job.JobStore
 import wvlet.uni.test.UniTest
 
 import com.sun.net.httpserver.HttpExchange

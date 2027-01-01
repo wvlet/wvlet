@@ -21,7 +21,6 @@ import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.RuntimePlan
-import wvlet.lang.engine.vector.*
 
 /**
   * An in-process cluster (milestone D3 of `design/distributed.md`): a [[ClusterCoordinator]] and

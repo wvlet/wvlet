@@ -534,7 +534,7 @@ class RemoteStagesTest extends UniTest:
     resumed.tableRows("kept") shouldBe Seq(Seq(1))
 
     // A new run has a request of its own
-    val next = resumed.run("F", again)
+    resumed.run("F", again)
     again.requests.size shouldBe 1
     (again.requests.head == record.stages.head.request) shouldBe false
     resumed.tableRows("kept") shouldBe Seq(Seq(1), Seq(1))
@@ -930,7 +930,7 @@ class RemoteStagesTest extends UniTest:
         catch
           case e: WvletLangException =>
             s"${e.statusCode}: ${e.getMessage}"
-      answers += s"${changes.mkString(", ")}: ${answer.linesIterator.next}"
+      answers += s"${changes.mkString(", ")}: ${answer.linesIterator.next()}"
     val f          = taskOf("F")
     val use        = "add 1 as x"
     refused(f, use        -> """add sql"1" as x""")

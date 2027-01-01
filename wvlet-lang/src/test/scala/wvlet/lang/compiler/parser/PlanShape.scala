@@ -21,7 +21,6 @@ import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.transform.RewriteExpr
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*

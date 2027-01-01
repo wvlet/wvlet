@@ -189,7 +189,7 @@ object PrintedSql:
           case e if isUserError(e) =>
             Some(
               Problem(
-                s"read ${db} ${e.getMessage.linesIterator.nextOption.getOrElse("")}",
+                s"read ${db} ${e.getMessage.linesIterator.nextOption().getOrElse("")}",
                 s"${text}\n${e.getMessage}"
               )
             )

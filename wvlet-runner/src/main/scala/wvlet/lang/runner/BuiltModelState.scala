@@ -17,7 +17,6 @@ import wvlet.lang.compiler.pipeline.BuildModel
 import wvlet.lang.compiler.pipeline.BuiltDefinition
 import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.RelationType
-import wvlet.lang.runner.engine.WvletEngineSession
 
 /** What is known of a model's definition compared with the one that its last build used */
 enum BuiltModelState:

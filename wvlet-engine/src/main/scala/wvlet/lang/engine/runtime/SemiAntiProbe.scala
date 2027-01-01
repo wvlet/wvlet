@@ -17,7 +17,6 @@ import wvlet.lang.engine.exec.JoinKind
 import wvlet.lang.engine.expr.AndExpr
 import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.ValueId
-import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.VExprs
 import wvlet.uni.cloud.parquet.ParquetFilter
 
@@ -72,7 +71,7 @@ object SemiAntiProbe:
         for
           a <- side(inner.right)
           b <- side(outerProbe)
-          f <- fuse(inner, a, outerKind, b, outerLk, outerRk, outerResidual)
+          f <- fuse(inner, a, b, outerLk, outerRk, outerResidual)
         yield f
       case _ =>
         None
@@ -84,7 +83,6 @@ object SemiAntiProbe:
   private def fuse(
       inner: Join,
       innerSide: Side,
-      outerKind: JoinKind,
       outerSide: Side,
       outerLk: IndexedSeq[BExpr],
       outerRk: IndexedSeq[BExpr],

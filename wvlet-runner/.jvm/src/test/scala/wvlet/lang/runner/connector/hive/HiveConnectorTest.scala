@@ -34,7 +34,6 @@ import wvlet.lang.runner.WvletScriptRunner
 import wvlet.lang.runner.WvletScriptRunnerConfig
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.SqlTableRows
-import wvlet.uni.test.TestTag.Integration
 import wvlet.uni.test.UniTest
 
 import java.sql.SQLException

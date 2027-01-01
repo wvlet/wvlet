@@ -25,8 +25,8 @@ class InsertIntoCodegenTest extends UniTest:
 
     testCases.foreach { case (dbType, expectedValuesClause) =>
       val generatedSQL = generateSQL(sql, dbType)
-      debug(s"$dbType: $generatedSQL")
-      generatedSQL shouldBe s"insert into users \n$expectedValuesClause"
+      debug(s"${dbType}: ${generatedSQL}")
+      generatedSQL shouldBe s"insert into users \n${expectedValuesClause}"
     }
   }
 
@@ -35,7 +35,7 @@ class InsertIntoCodegenTest extends UniTest:
 
     Seq(DBType.Generic, DBType.Trino).foreach { dbType =>
       val generatedSQL = generateSQL(sql, dbType)
-      debug(s"$dbType: $generatedSQL")
+      debug(s"${dbType}: ${generatedSQL}")
       val expectedPrefix = "insert into users (id, name, age) \n"
       generatedSQL.startsWith(expectedPrefix) shouldBe true
 
@@ -60,7 +60,7 @@ class InsertIntoCodegenTest extends UniTest:
 
     Seq(DBType.Generic, DBType.Trino).foreach { dbType =>
       val generatedSQL = generateSQL(sql, dbType)
-      debug(s"$dbType SELECT: $generatedSQL")
+      debug(s"${dbType} SELECT: ${generatedSQL}")
 
       // Verify exact structure
       generatedSQL shouldBe "insert into users \nselect * from temp_users"

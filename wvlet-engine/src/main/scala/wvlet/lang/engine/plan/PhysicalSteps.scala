@@ -18,7 +18,6 @@ import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.runtime.Lowering
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.engine.udf.UserTableFunctionOp
-import wvlet.lang.engine.vector.*
 
 /**
   * The physical steps of [[Planner]]: lowering a runtime plan with the toggles' flags, then

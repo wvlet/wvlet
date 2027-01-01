@@ -15,7 +15,6 @@ package wvlet.lang.compiler.typer
 
 import wvlet.uni.test.UniTest
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.CompileResult
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv

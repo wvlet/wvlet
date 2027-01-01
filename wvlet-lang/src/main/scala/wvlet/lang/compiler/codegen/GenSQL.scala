@@ -50,7 +50,6 @@ import wvlet.lang.model.RelationType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 import wvlet.lang.compiler.transform.MergePlan
-import wvlet.lang.model.plan.JoinType.*
 
 import scala.util.control.NonFatal
 
@@ -181,9 +180,8 @@ object GenSQL extends Phase("generate-sql"):
     def headerComment: String =
       val header = Seq.newBuilder[String]
       header += s"version=${BuildInfo.version}"
-      val src =
-        if !ctx.compilationUnit.sourceFile.isEmpty then
-          header += s"src=${sourceLocation.lineLocationString}"
+      if !ctx.compilationUnit.sourceFile.isEmpty then
+        header += s"src=${sourceLocation.lineLocationString}"
       SqlComment.line(s"wvlet ${header.result().mkString(", ")}")
 
     s"${headerComment}\n${sql}"
@@ -786,7 +784,7 @@ object GenSQL extends Phase("generate-sql"):
         val note = s"The build compares these rows with the history in ${s.targetName}"
         List(s"${SqlComment.line(note)}\n${query}")
       case Some(columns) =>
-        SnapshotModel.checkColumns(s.model, columns, s.key, s.config).foreach(e => throw invalid(e))
+        SnapshotModel.checkColumns(columns, s.key, s.config).foreach(e => throw invalid(e))
         val stored = describe.flatMap { d =>
           // Reading a missing table fails
           try

@@ -486,8 +486,6 @@ private[lang] object MissingColumnCheck:
             Nil
         case s: Selection =>
           s.inputRelationType :: sortInputs(s.child, key)
-        case d: Distinct =>
-          sortInputs(d.child, key)
         case f: Filter =>
           sortInputs(f.child, key)
         case _ =>

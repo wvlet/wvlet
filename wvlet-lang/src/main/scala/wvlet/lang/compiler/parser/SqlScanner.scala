@@ -1,15 +1,10 @@
 package wvlet.lang.compiler.parser
 
-import wvlet.lang.api.LinePosition
-import wvlet.lang.api.SourceLocation
-import wvlet.lang.api.Span
-import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.SourceFile
 import wvlet.lang.compiler.parser.Tokens.*
 
 import scala.annotation.switch
 import java.nio.charset.StandardCharsets
-import wvlet.lang.api.StatusCode
 
 class SqlScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig())
     extends ScannerBase[SqlToken](sourceFile, config):

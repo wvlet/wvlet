@@ -14,7 +14,6 @@
 package wvlet.lang.engine.distributed
 
 import wvlet.lang.engine.expr.AndExpr
-import wvlet.lang.engine.expr.ExprId
 import wvlet.lang.engine.expr.OrExpr
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.vector.PType

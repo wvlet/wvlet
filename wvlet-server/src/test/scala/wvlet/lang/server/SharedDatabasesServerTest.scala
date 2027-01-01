@@ -13,7 +13,6 @@
  */
 package wvlet.lang.server
 
-import wvlet.lang.api.WvletLangException
 import wvlet.lang.server.auth.ApiKeyAuthenticator
 import wvlet.uni.http.HttpServer
 import wvlet.uni.test.UniTest

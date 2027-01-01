@@ -14,20 +14,11 @@
 package wvlet.lang.model.plan
 
 import wvlet.lang.compiler.Context
-import wvlet.lang.compiler.Name
-import wvlet.lang.compiler.SourceFile
 import wvlet.lang.model.DataType.EmptyRelationType
 import wvlet.lang.model.expr.NameExpr.EmptyName
 import wvlet.lang.model.expr.Expression
-import wvlet.lang.model.expr.NameExpr
 import wvlet.lang.model.RelationType
-import wvlet.lang.model.RelationTypeList
 import wvlet.lang.model.SyntaxTreeNode
-import wvlet.lang.model.TreeNode
-import wvlet.uni.util.ULID
-import wvlet.lang.api.StatusCode
-import wvlet.lang.api.LinePosition
-import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
 
 enum PlanProperty:

@@ -1258,7 +1258,6 @@ abstract class UseDatabaseAttackCases(storage: Option[String]) extends UniTest:
   }
 
   test("should check a grant on a name in the current database") {
-    val visitor                    = Principal("guest", org = Some("acme"))
     def onTable(db: String): Grant = Grant(
       Privilege.read,
       SecurableObject.table(db, "main", "t"),

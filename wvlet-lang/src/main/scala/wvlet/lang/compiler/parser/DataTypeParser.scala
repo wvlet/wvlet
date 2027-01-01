@@ -33,8 +33,6 @@ import wvlet.lang.model.DataType.TypeVariable
 import wvlet.lang.model.DataType.UnresolvedTypeParameter
 import wvlet.lang.model.DataType.CharType
 import wvlet.lang.model.DataType.VarcharType
-import wvlet.lang.model.expr.Identifier
-import wvlet.lang.model.expr.Literal
 import wvlet.uni.log.LogSupport
 
 /**

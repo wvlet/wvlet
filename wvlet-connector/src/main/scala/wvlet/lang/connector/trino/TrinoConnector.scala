@@ -19,7 +19,6 @@ import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.catalog.Catalog.TableSchema
 import wvlet.lang.catalog.SQLFunction
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.analyzer.trino.TrinoConfig as TrinoXPConfig
 import wvlet.lang.compiler.analyzer.trino.TrinoSqlConnector

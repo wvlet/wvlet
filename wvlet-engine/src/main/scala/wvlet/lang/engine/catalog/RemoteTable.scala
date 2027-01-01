@@ -29,7 +29,6 @@ import wvlet.uni.cloud.parquet.ParquetTableFormat
 import wvlet.uni.cloud.storage.AzureConfig
 import wvlet.uni.cloud.storage.GcsConfig
 import wvlet.uni.cloud.storage.ObjectInfo
-import wvlet.uni.cloud.storage.ObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
 
 import scala.collection.mutable

@@ -14,7 +14,6 @@
 package wvlet.lang.engine.plan
 
 import wvlet.lang.api.StatusCode
-import wvlet.lang.engine.catalog.*
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.vector.*
