@@ -367,7 +367,7 @@ case class FileScan(
   override def toString: String    = s"FileScan(${filePath})"
 
   /** The name that qualifies the columns: the file name without its extensions */
-  def tableName: String                   = filePath.split("[/\\\\]").last.takeWhile(_ != '.')
+  def tableName: String                   = FileScan.tableNameOf(filePath)
   override val relationType: RelationType =
     if columns.isEmpty then
       schema
@@ -377,6 +377,9 @@ case class FileScan(
 end FileScan
 
 object FileScan:
+  /** The name that qualifies the columns of a file: its name without its extensions */
+  def tableNameOf(path: String): String = path.split("[/\\\\]").last.takeWhile(_ != '.')
+
   /** The names of text columns, which `*` passes on but the rows of a group don't have */
   val TextPrefix: String = "__wvlet_text_"
 

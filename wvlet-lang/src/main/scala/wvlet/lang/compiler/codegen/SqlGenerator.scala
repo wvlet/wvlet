@@ -736,33 +736,11 @@ object SqlGenerator:
     }
     shadowed.isEmpty || referencedNames(columns).forall(n => !shadowed.contains(n))
 
-  /**
-    * Whether `e`, which reads the output of `items` over `input`, means the same over `input`, as
-    * far as a star such as `c.*` in `items` goes. Above the select, `id` is the column of `c`. In
-    * the input it may be a column of several tables, or the merged key of a USING join
-    */
-  private[codegen] def starScopeSafe(
-      e: Expression,
-      items: List[Attribute],
-      input: Relation
-  ): Boolean =
-    val isStarOfOne = items.exists {
-      case SingleColumn(_, DotRef(q, _: Wildcard, _, _), _) =>
-        !isOnlyTable(input, q)
-      case _ =>
-        false
-    }
-    !isStarOfOne || !readsBareName(e, input)
-
   /** Whether `table` names all that `from` reads */
   private def isOnlyTable(from: Relation, table: Expression): Boolean =
     (from, table) match
-      case (a: AliasedRelation, q: NameExpr) =>
-        a.alias.leafName.equalsIgnoreCase(q.leafName)
-      case (t: HasTableName, q: NameExpr) =>
-        t.name.name.equalsIgnoreCase(q.leafName)
-      case (t: TableRef, q: NameExpr) =>
-        t.name.leafName.equalsIgnoreCase(q.leafName)
+      case (TableNamed(name), q: NameExpr) =>
+        name.equalsIgnoreCase(q.leafName)
       case (_: Selection | _: SetOperation | _: WithQuery, _) =>
         false
       case (u: UnaryRelation, _) =>
@@ -770,26 +748,64 @@ object SqlGenerator:
       case _ =>
         false
 
-  /** Whether `e` reads a column of `input` without the name of its table, and none with it */
-  private def readsBareName(e: Expression, input: Relation): Boolean =
-    var bare                      = false
-    var qualified                 = false
-    def loop(x: Expression): Unit =
-      x match
-        case DotRef(q: Identifier, _, _, _) if hasTable(input, q.leafName) =>
-          qualified = true
-        case d: DotRef =>
-          // A field or a method of a column
-          loop(d.qualifier)
-        case f: FunctionApply if f.base.isInstanceOf[Identifier] =>
-          f.children.filterNot(_ eq f.base).foreach(loop)
-        case _: Wildcard | _: ContextInputRef =>
-        case _: Identifier                    =>
-          bare = true
+  /** The name that qualifies the columns of an input in the FROM clause */
+  private object TableNamed:
+    def unapply(r: Relation): Option[String] =
+      r match
+        case a: AliasedRelation =>
+          Some(a.alias.leafName)
+        case t: TableRef =>
+          Some(t.name.leafName)
+        case t: HasTableName =>
+          Some(t.name.name)
+        case f: FileScan =>
+          Some(f.tableName)
+        case f: FileRef =>
+          Some(FileScan.tableNameOf(f.filePath))
         case _ =>
-          x.children.foreach(loop)
-    loop(e)
-    bare && !qualified
+          None
+
+  /**
+    * The names of the columns of `from` that `e` reads: on the left those with the name of their
+    * table, on the right the others
+    */
+  private def columnsRead(e: Expression, from: Relation): List[Either[String, String]] =
+    e match
+      case d: DotRef =>
+        d.qualifier match
+          case q: QualifiedName if hasTable(from, q.leafName) =>
+            List(Left(d.leafName))
+          case q =>
+            // A field or a method of a column
+            columnsRead(q, from)
+      case f: FunctionApply if f.base.isInstanceOf[Identifier] =>
+        operands(f).filterNot(_ eq f.base).toList.flatMap(columnsRead(_, from))
+      case _: Wildcard | _: ContextInputRef =>
+        Nil
+      case i: Identifier =>
+        List(Right(i.leafName))
+      case _ =>
+        operands(e).toList.flatMap(columnsRead(_, from))
+
+  /** Whether `name` is a key that a USING or NATURAL join in `from` merges, or may be one */
+  private def isMergedKey(from: Relation, name: String): Boolean =
+    from match
+      case j: Join =>
+        val isKey =
+          j.cond match
+            case u: JoinOnTheSameColumns =>
+              u.columns.exists(_.leafName.equalsIgnoreCase(name))
+            case _: NaturalJoin =>
+              j.naturalKeys.forall(_.exists(_.equalsIgnoreCase(name)))
+            case _ =>
+              false
+        isKey || isMergedKey(j.left, name) || isMergedKey(j.right, name)
+      case _: AliasedRelation | _: Selection | _: SetOperation | _: WithQuery =>
+        false
+      case u: UnaryRelation =>
+        isMergedKey(u.child, name)
+      case _ =>
+        false
 
   /**
     * The select items below `s` when its `key`, an expression of SQL's ORDER BY, reads an input
@@ -836,12 +852,8 @@ object SqlGenerator:
   /** Whether `name.x` is a column of a table in the FROM clause, and not a field of a struct */
   private def hasTable(from: Relation, name: String): Boolean =
     from match
-      case a: AliasedRelation =>
-        a.alias.leafName.equalsIgnoreCase(name)
-      case t: TableRef =>
-        t.name.leafName.equalsIgnoreCase(name)
-      case t: HasTableName =>
-        t.name.name.equalsIgnoreCase(name)
+      case TableNamed(table) =>
+        table.equalsIgnoreCase(name)
       case _: Project | _: SetOperation | _: WithQuery =>
         false
       case r =>
@@ -3607,9 +3619,43 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     * Whether every WHERE conjunct of `block` can move below a projection of `input` with `items`
     */
   private def whereScopeSafe(block: SQLBlock, items: List[Attribute], input: Relation): Boolean =
-    block
-      .whereFilter
-      .forall(f => scopeSafe(f.filterExpr, items) && starScopeSafe(f.filterExpr, items, input))
+    block.whereFilter.forall(f => scopeSafe(f.filterExpr, items)) && starScopeSafe(
+      block,
+      items,
+      input
+    )
+
+  /**
+    * Whether the names that `block` reads from the output of `items` over `input` mean the same
+    * over `input`, as far as a star such as `c.*` in `items` goes. Above the select, `id` is the
+    * column of `c`. In the input it may be a column of several tables, or the merged key of a USING
+    * join
+    */
+  private def starScopeSafe(block: SQLBlock, items: List[Attribute], input: Relation): Boolean =
+    val isStarOfOne = items.exists {
+      case SingleColumn(_, DotRef(q, _: Wildcard, _, _), _) =>
+        !isOnlyTable(input, q)
+      case _ =>
+        false
+    }
+    def inputType = input.relationType
+    // A subquery would lose the order of the input, and the engine reports a name of two tables
+    def mayNest = dbType.keepsSubqueryOrder || rowsBelow(input)(using InStatement).order.isEmpty
+    def isAmbiguous(name: String): Boolean =
+      isMergedKey(input, name) ||
+        (
+          !inputType.isResolved || inputType.hasUnknownColumns ||
+            inputType.fields.count(_.name.name.equalsIgnoreCase(name)) > 1
+        ) && mayNest
+    !isStarOfOne || {
+      val sortKeys          = block.orderBy.map(_.sortKey).filterNot(isColumnName)
+      val (qualified, bare) =
+        (
+          block.whereFilter.map(_.filterExpr) ++ sortKeys
+        ).flatMap(columnsRead(_, input)).partitionMap(identity)
+      // A subquery would hide the tables that the block names
+      qualified.nonEmpty || !bare.exists(isAmbiguous)
+    }
 
   /**
     * Whether a select list with `items` may join `block` under its flow `order by`: SQL reads the
@@ -3626,8 +3672,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         .orderBy
         .forall(k =>
           isColumnName(k.sortKey) ||
-            scopeSafe(k.sortKey, items) && starScopeSafe(k.sortKey, items, input)
-        )
+            scopeSafe(k.sortKey, items)
+        ) && starScopeSafe(block, items, input)
 
   private def aggOp(block: SQLBlock, s: Selection)(using SyntaxContext): FoldOp = FoldOp.Agg(
     inputOrderScopeSafe(block, aggregationItems(s)._1, s.child)
