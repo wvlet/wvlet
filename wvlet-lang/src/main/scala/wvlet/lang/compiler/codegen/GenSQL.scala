@@ -15,6 +15,7 @@ package wvlet.lang.compiler.codegen
 
 import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.analyzer.StructFields
+import wvlet.lang.compiler.codegen.SqlTemplate.*
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.BuildInfo
 import wvlet.lang.api.SourceLocation
@@ -232,6 +233,10 @@ object GenSQL extends Phase("generate-sql"):
                 .fullName} (database attachment) is not supported on ${context.dbType}",
             a.sourceLocation
           )
+      case t: Truncate if t.isForTable && boundTargetName(t.targetName) != t.targetName =>
+        List(
+          withHeader(s"truncate table ${sqlName(boundTargetName(t.targetName))}", t.sourceLocation)
+        )
       // L-Store databases, versions, and snapshots exist only on the wvlet engine
       case d @ (
             _: CreateDatabase | _: CreateSnapshot | _: CreateBranch | _: UseBranch | _: DropBranch |
@@ -346,6 +351,71 @@ object GenSQL extends Phase("generate-sql"):
         )
 
   /**
+    * The name that a statement writes `targetName` by: the location of its `table ... in`
+    * declaration if it has one, where reads of the name resolve, and the written name otherwise
+    */
+  private def boundTargetName(targetName: String)(using context: Context): String = TableBindings
+    .declarationAtRun(targetName)
+    .flatMap(_.boundName)
+    .map(_.in(context.dbType).fullName)
+    .getOrElse(targetName)
+
+  /**
+    * Fails if `query` reads the table `targetName`, which is dropped before the query runs where
+    * the database can't replace a table in one step
+    */
+  private def checkNotReadByItsReplacement(targetName: String, query: Relation, at: Save)(using
+      context: Context
+  ): Unit =
+    // A name without a catalog is in the current one
+    def keyOf(name: String): List[String] =
+      val t       = writeTargetOf(name)._1
+      val catalog =
+        if context.dbType.supportCatalogNames then
+          t.catalog.orElse(Some(context.catalog.catalogName))
+        else
+          None
+      (catalog.toList ++ t.schema :+ t.name).map(_.toLowerCase)
+    val target                                         = keyOf(targetName)
+    def check(p: LogicalPlan, ctes: Set[String]): Unit = p.traverseOnce {
+      case w: WithQuery =>
+        val names = w.queryDefs.map(_.alias.leafName.toLowerCase)
+        // A CTE reads those before it, and WITH RECURSIVE also itself and later ones
+        val visible =
+          w.queryDefs
+            .zip(names)
+            .foldLeft(
+              if w.isRecursive then
+                ctes ++ names
+              else
+                ctes
+            ) { case (seen, (d, name)) =>
+              check(d, seen)
+              seen + name
+            }
+        check(w.queryBody, visible)
+      case r: Relation if WithQuery.nameReadBy(r).exists(ctes.contains) =>
+      case t: (TableRef | HasTableName)                                 =>
+        val name =
+          t match
+            case r: TableRef =>
+              r.name.fullName
+            case h: HasTableName =>
+              h.name.fullName
+        if keyOf(name) == target then
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(
+              s"${context.dbType} can't replace a table in one step, so ${targetName} would be " +
+                "dropped before the query reads it. Save to another table",
+              at.sourceLocation
+            )
+    }
+    check(query, Set.empty)
+
+  end checkNotReadByItsReplacement
+
+  /**
     * SQL for appending into a table that does not exist yet. When a `table` shape declaration is in
     * scope, the table is created from the declared columns (so declared types win over the query's
     * inferred ones) and the rows are inserted into it; otherwise the append reduces to CREATE TABLE
@@ -390,7 +460,7 @@ object GenSQL extends Phase("generate-sql"):
         s"insert into ${target}\n${query.sql}"
 
   // Unnamed columns have placeholder names such as <empty>
-  private def isUnnamed(column: String): Boolean =
+  private[codegen] def isUnnamed(column: String): Boolean =
     column.isEmpty || column == "*" || column.startsWith("<")
 
   /** Tells the column names of a SQL query by asking the database, without reading its rows */
@@ -399,7 +469,7 @@ object GenSQL extends Phase("generate-sql"):
   /**
     * The output column names, known also when the columns' types aren't. None if some are unknown
     */
-  private def columnNamesOf(t: RelationType): Option[List[String]] =
+  private[codegen] def columnNamesOf(t: RelationType): Option[List[String]] =
     val names = t.fields.map(_.name.name)
     t match
       case a: DataType.AliasedType =>
@@ -414,6 +484,23 @@ object GenSQL extends Phase("generate-sql"):
         None
       case _ =>
         Some(names)
+
+  /**
+    * Whether `r` may have more columns than its list of aliases, as its input's are unknown. Trino
+    * takes only a full list
+    */
+  private[codegen] def hasOpenAliases(r: Relation, dbType: DBType)(using Context): Boolean =
+    r match
+      case AliasedRelation(child, _, Some(_), _) =>
+        dbType != DBType.Trino && outputColumnNamesOf(child).isEmpty
+      case _ =>
+        r.children
+          .exists {
+            case c: Relation =>
+              hasOpenAliases(c, dbType)
+            case _ =>
+              false
+          }
 
   /** The output column names of a query, with the stars over known columns expanded */
   private[compiler] def outputColumnNamesOf(r: Relation)(using ctx: Context): Option[List[String]] =
@@ -453,6 +540,13 @@ object GenSQL extends Phase("generate-sql"):
           val (existing, added) = AddedColumns.names(p.child.relationType, names, p.newColumns)
           added ++ existing
         }
+      case s @ (_: ExcludeColumnsFromRelation | _: RenameColumnsFromRelation | _: ShiftColumns)
+          if s.relationType.hasUnknownColumns =>
+        val input = s.child.relationType.fields.map(_.name.name)
+        // The type has the names, unless it lacks some of the input's
+        Option.when(outputColumnNamesOf(s.child).contains(input))(
+          s.relationType.fields.map(_.name.name)
+        )
       // Operators that keep the columns, such as where and limit
       case u: UnaryRelation if u.relationType eq u.child.relationType =>
         outputColumnNamesOf(u.child)
@@ -588,12 +682,15 @@ object GenSQL extends Phase("generate-sql"):
     val keys                         = a.keyColumns.map(_.leafName)
     val source                       = a.child.relationType.fields.map(_.name.name)
     def print(e: Expression): String = gen.print(
-      e.transformUpExpression {
-        case d @ DotRef(q: Identifier, n, t, sp) if q.leafName == MergePlan.SourceAlias =>
-          DotRef(UnquotedIdentifier(src, q.span), n, t, sp)
-        case d @ DotRef(q: Identifier, n, t, sp) if q.leafName.equalsIgnoreCase(a.mergeAlias) =>
-          DotRef(UnquotedIdentifier(alias, q.span), n, t, sp)
-      }
+      expandExpression(
+        e.transformUpExpression {
+          case d @ DotRef(q: Identifier, n, t, sp) if q.leafName == MergePlan.SourceAlias =>
+            DotRef(UnquotedIdentifier(src, q.span), n, t, sp)
+          case d @ DotRef(q: Identifier, n, t, sp) if q.leafName.equalsIgnoreCase(a.mergeAlias) =>
+            DotRef(UnquotedIdentifier(alias, q.span), n, t, sp)
+        },
+        columns
+      )
     )
     def assignments(a: List[UpdateAssignment]): String = a
       .map(x => s"${writtenColumn(x.target)} = ${print(x.expr)}")
@@ -632,9 +729,9 @@ object GenSQL extends Phase("generate-sql"):
         }
         .mkString
     val on = keys.map(sqlColumn).map(k => s"${alias}.${k} = ${src}.${k}").mkString(" and ")
-    s"""merge into ${sqlName(fullTableName)} as ${alias} using (
+    sql"""merge into ${sqlName(fullTableName)} as ${alias} using (
        |${sourceSQL}
-       |) as ${src} on ${on}${clauses}""".stripMargin
+       |) as ${src} on ${on}${clauses}"""
 
   end mergeSQL
 
@@ -1022,6 +1119,8 @@ object GenSQL extends Phase("generate-sql"):
     val save       = bindSaveTarget(unboundSave)
     val statements = List.newBuilder[String]
 
+    def changedColumns: Seq[String] = save.inputRelation.relationType.fields.map(_.name.name)
+
     // The rows that an update or a delete changes
     def whereOf(statement: String): String = SqlGenerator
       .rowCondition(save.inputRelation)(other =>
@@ -1029,7 +1128,9 @@ object GenSQL extends Phase("generate-sql"):
           .SYNTAX_ERROR
           .newException(s"Unsupported ${statement} input: ${other.nodeName}", other.sourceLocation)
       )
-      .map(c => s"\nwhere ${sqlGeneratorFor(context.dbType).print(c)}")
+      .map(c =>
+        s"\nwhere ${sqlGeneratorFor(context.dbType).print(expandExpression(c, changedColumns))}"
+      )
       .getOrElse("")
     checkTarget(save)
     save match
@@ -1042,8 +1143,12 @@ object GenSQL extends Phase("generate-sql"):
                 "create or replace table"
               else
                 // For databases that don't support CREATE OR REPLACE, we need to drop first
+                checkNotReadByItsReplacement(c.targetName, baseSQL.plan, c)
                 statements +=
-                  withHeader(s"drop table if exists ${sqlName(c.targetName)}", c.sourceLocation)
+                  withHeader(
+                    s"drop table if exists ${sqlName(boundTargetName(c.targetName))}",
+                    c.sourceLocation
+                  )
                 "create table"
             case CreateMode.IfNotExists =>
               "create table if not exists"
@@ -1057,7 +1162,9 @@ object GenSQL extends Phase("generate-sql"):
           .getOrElse("")
         val properties = sqlGeneratorFor(context.dbType).printTableProperties(c.properties)
         val ctasSQL    = withHeader(
-          s"${ctasCmd} ${sqlName(c.targetName)}${comment}${properties} as\n${baseSQL.sql}",
+          s"${ctasCmd} ${sqlName(
+              boundTargetName(c.targetName)
+            )}${comment}${properties} as\n${baseSQL.sql}",
           c.sourceLocation
         )
         statements += ctasSQL
@@ -1066,7 +1173,11 @@ object GenSQL extends Phase("generate-sql"):
           .foreach { comment =>
             statements +=
               withHeader(
-                SqlGenerator.commentOnTableSQL(context.dbType, sqlName(c.targetName), comment),
+                SqlGenerator.commentOnTableSQL(
+                  context.dbType,
+                  sqlName(boundTargetName(c.targetName)),
+                  comment
+                ),
                 c.sourceLocation
               )
           }
@@ -1078,16 +1189,15 @@ object GenSQL extends Phase("generate-sql"):
           else
             "create view"
         statements +=
-          withHeader(s"${cmd} ${sqlName(c.targetName)} as\n${baseSQL.sql}", c.sourceLocation)
+          withHeader(
+            s"${cmd} ${sqlName(boundTargetName(c.targetName))} as\n${baseSQL.sql}",
+            c.sourceLocation
+          )
       case s: SaveTo if s.isForTable =>
         val baseSQL = generateSQLFromRelation(save.inputRelation, addHeader = false)
         // A binding-matched `table ... in <catalog>.<schema>` declaration redirects the save
         // target to its bound location; other names keep their written spelling
-        val targetName = TableBindings
-          .declarationAtRun(s.targetName)(using context)
-          .flatMap(_.boundName)
-          .map(_.in(context.dbType).fullName)
-          .getOrElse(s.targetName)
+        val targetName        = boundTargetName(s.targetName)
         var needsTableCleanup = false
         val ctasCmd           =
           if s.ifNotExists then
@@ -1117,6 +1227,7 @@ object GenSQL extends Phase("generate-sql"):
         )
 
         if needsTableCleanup then
+          checkNotReadByItsReplacement(s.targetName, baseSQL.plan, s)
           val dropSQL = s"drop table if exists ${sqlName(targetName)}"
           // TODO: May need to wrap drop-ctas in a transaction
           statements += withHeader(dropSQL, s.sourceLocation)
@@ -1168,16 +1279,74 @@ object GenSQL extends Phase("generate-sql"):
         val fullTableName               = targetTable.fullName
         context.catalog.getTable(targetTable) match
           case Some(t) =>
-            val keys    = a.keyColumns.map(_.leafName)
-            val badKeys = keys.filterNot(k => t.columns.exists(_.name == k))
-            if badKeys.nonEmpty then
+            val tableColumns              = t.columns.map(_.name).toList
+            def columnOf(name: String)    = tableColumns.find(_.equalsIgnoreCase(name))
+            val (keyColumns, unknownKeys) = a
+              .keyColumns
+              .map(_.leafName)
+              .partition(columnOf(_).isDefined)
+            val keys = keyColumns.flatMap(columnOf)
+            if unknownKeys.nonEmpty then
               throw StatusCode
                 .SYNTAX_ERROR
                 .newException(
-                  s"Key column(s) ${badKeys.mkString(", ")} not found in table ${fullTableName}",
+                  s"Key column(s) ${unknownKeys.mkString(
+                      ", "
+                    )} not found in table ${fullTableName}",
                   a.sourceLocation
                 )
-            val allColumns    = t.columns.map(_.name).toList
+            // Columns that the rows don't have keep their values, or get their defaults
+            val listed     = a.columns.map(_.leafName)
+            val rowColumns = outputColumnNamesOf(save.inputRelation).filterNot(_ =>
+              hasOpenAliases(save.inputRelation, context.dbType)
+            )
+            val allColumns =
+              if listed.nonEmpty then
+                listed.map(c => columnOf(c).getOrElse(c))
+              else
+                rowColumns
+                  // With a misspelled name, the database reports the column that is missing
+                  .filter(_.forall(columnOf(_).isDefined))
+                  .map(names => tableColumns.filter(c => names.exists(_.equalsIgnoreCase(c))))
+                  .filter(columns => keys.forall(columns.contains))
+                  .getOrElse(tableColumns)
+            if listed.nonEmpty then
+              val keysNotListed = keys.filterNot(allColumns.contains)
+              if keysNotListed.nonEmpty then
+                throw StatusCode
+                  .SYNTAX_ERROR
+                  .newException(
+                    s"Key column(s) ${keysNotListed.mkString(", ")} not found in the column list " +
+                      s"of append to ${a.targetName}",
+                    a.sourceLocation
+                  )
+              rowColumns
+                .filter(_.size != listed.size)
+                .foreach { names =>
+                  throw StatusCode
+                    .SYNTAX_ERROR
+                    .newException(
+                      s"${listed.size} target columns are given but the appended rows have " +
+                        s"${names.size}",
+                      a.sourceLocation
+                    )
+                }
+            // A column list names the columns of the rows by position
+            val source =
+              if listed.isEmpty || rowColumns.exists(_.corresponds(listed)(_.equalsIgnoreCase(_)))
+              then
+                "src"
+              else if context.dbType == DBType.Hive then
+                // A subquery's alias has no column names there
+                throw StatusCode
+                  .NOT_IMPLEMENTED
+                  .newException(
+                    "Hive can't rename the columns of appended rows. Give them the names of the " +
+                      "listed columns in the query",
+                    a.sourceLocation
+                  )
+              else
+                s"src(${allColumns.map(sqlColumn).mkString(", ")})"
             val updateColumns = allColumns.filterNot(keys.contains)
             val onCond        = keys.map(sqlColumn).map(k => s"t.${k} = src.${k}").mkString(" and ")
             val updateSet = updateColumns.map(sqlColumn).map(c => s"${c} = src.${c}").mkString(", ")
@@ -1189,10 +1358,10 @@ object GenSQL extends Phase("generate-sql"):
               else
                 s"\nwhen matched then update set ${updateSet}"
             val mergeSQL =
-              s"""merge into ${sqlName(fullTableName)} as t using (
+              sql"""merge into ${sqlName(fullTableName)} as t using (
                  |${baseSQL.sql}
-                 |) as src on ${onCond}${whenMatched}
-                 |when not matched then insert (${insertCols}) values (${insertVals})""".stripMargin
+                 |) as ${source} on ${onCond}${whenMatched}
+                 |when not matched then insert (${insertCols}) values (${insertVals})"""
             statements += withHeader(mergeSQL, a.sourceLocation)
           case None =>
             // No existing table: nothing to merge with, so the keyed append reduces to a create
@@ -1204,10 +1373,11 @@ object GenSQL extends Phase("generate-sql"):
         val setClause = u
           .assignments
           .map { a =>
-            s"${writtenColumn(a.target)} = ${gen.print(a.expr)}"
+            s"${writtenColumn(a.target)} = ${gen.print(expandExpression(a.expr, changedColumns))}"
           }
           .mkString(", ")
-        val sql = s"update ${sqlName(u.targetName)} set ${setClause}${whereOf("update")}"
+        val sql =
+          s"update ${sqlName(boundTargetName(u.targetName))} set ${setClause}${whereOf("update")}"
         statements += withHeader(sql, u.sourceLocation)
       case a: AppendTo if a.isForTable =>
         val baseSQL = GenSQL.generateSQLFromRelation(save.inputRelation, addHeader = false)
@@ -1240,13 +1410,13 @@ object GenSQL extends Phase("generate-sql"):
         RemoteAccess.checkWrite(targetPath)
         if SourceIO.existsFile(targetPath) then
           val sql =
-            s"""copy (
+            sql"""copy (
                |  (select * from ${context.dbType.stringLiteral(targetPath)})
                |  union all
                |  (${baseSQL.sql}
                |  )
                |)
-               |to ${context.dbType.stringLiteral(targetPath)} (USE_TMP_FILE true)""".stripMargin
+               |to ${context.dbType.stringLiteral(targetPath)} (USE_TMP_FILE true)"""
           statements += withHeader(sql, a.sourceLocation)
         else
           // The check above doesn't see remote files, and a copy would replace them
@@ -1260,7 +1430,7 @@ object GenSQL extends Phase("generate-sql"):
           val sql = s"copy (${baseSQL.sql}) to ${context.dbType.stringLiteral(targetPath)}"
           statements += withHeader(sql, a.sourceLocation)
       case d: Delete =>
-        val sql = s"delete from ${sqlName(d.targetName)}${whereOf("delete")}"
+        val sql = s"delete from ${sqlName(boundTargetName(d.targetName))}${whereOf("delete")}"
         statements += withHeader(sql, d.sourceLocation)
       case i: InsertInto =>
         val baseSQL = generateSQLFromRelation(i.inputRelation, addHeader = false)
@@ -1270,7 +1440,10 @@ object GenSQL extends Phase("generate-sql"):
           else
             i.columns.map(writtenColumn).mkString(" (", ", ", ")")
         statements +=
-          withHeader(insertSQL(s"${sqlName(i.targetName)}${columns}", baseSQL), i.sourceLocation)
+          withHeader(
+            insertSQL(s"${sqlName(boundTargetName(i.targetName))}${columns}", baseSQL),
+            i.sourceLocation
+          )
       case other =>
         throw StatusCode
           .NOT_IMPLEMENTED
@@ -1301,6 +1474,40 @@ object GenSQL extends Phase("generate-sql"):
     */
   def expand(relation: Relation, ctx: Context): Relation =
     QueryLimits.withinStack("expand models")(expandAndCheck(relation, ctx))
+
+  /**
+    * Bind the vals in an expression of a statement that changes a table with `columns`, and expand
+    * the models in its subqueries. A name that is both a val and a column is refused: with
+    * `val id = 5`, `where id = 5` would hold for every row
+    */
+  private def expandExpression(e: Expression, columns: Seq[String])(using
+      ctx: Context
+  ): Expression =
+    val nonReferences = StructFields.nonReferences(e)
+    e.traverseExpressions {
+      case i: Identifier
+          if !nonReferences.containsKey(i) && columns.exists(_.equalsIgnoreCase(i.leafName)) =>
+        ctx
+          .scope
+          .lookupSymbol(Name.termName(i.leafName))
+          .map(_.symbolInfo)
+          .foreach {
+            case _: ValSymbolInfo =>
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException(
+                  s"'${i.leafName}' is the name of a val and of a column of the table to change. " +
+                    "Rename the val",
+                  SourceLocator.locationOf(i)
+                )
+            case _ =>
+          }
+    }
+    expand(Filter(EmptyRelation(e.span), e, e.span), ctx) match
+      case f: Filter =>
+        f.filterExpr
+      case _ =>
+        e
 
   private def expandAndCheck(relation: Relation, ctx: Context): Relation =
     val expanded = expandRelation(relation, QueryLimits.growthByDefinitions)(using ctx)
@@ -1491,8 +1698,8 @@ object GenSQL extends Phase("generate-sql"):
         None
       case Some(sym) =>
         ctx
-          .global
-          .builtModelOf(m, sym, ctx.pinnedModels.target)
+          .persistedModelOf(m)
+          .orElse(ctx.global.builtModelOf(m, sym, ctx.pinnedModels.target))
           .orElse {
             if growth.isTooLargeWithCopyOf(sym, sym.tree) then
               throw StatusCode
@@ -1533,6 +1740,28 @@ object GenSQL extends Phase("generate-sql"):
       case None =>
         warn(s"unknown model: ${m.name}")
         None
+    end match
+
+  end inlineModel
+
+  /**
+    * The query of a model with the arguments of the scan, which reads the relations of `persisted`
+    * in place of the models that have one. None when the model can't be inlined. Models pinned to a
+    * connector are inlined too
+    */
+  def expandReading(scan: ModelScan, persisted: ModelScan => Option[Relation])(using
+      ctx: Context
+  ): Option[Relation] =
+    QueryLimits.withinStack("expand models") {
+      // The arguments may name vals
+      substituteContextBindings(scan) match
+        case s: ModelScan =>
+          inlineModel(s, QueryLimits.growthByDefinitions)(using
+            ctx.withPinnedModels(PinnedModels.Inlined).copy(persistedModelOf = persisted)
+          )
+        case _ =>
+          None
+    }
 
   /**
     * Evaluate the row count of a `limit` whose names are already bound: integer literals combined
@@ -1872,6 +2101,42 @@ object GenSQL extends Phase("generate-sql"):
     ctx.outersIterator.map(_.owner).filter(_.isModelDef).toList.reverse
 
   /**
+    * The value of each parameter of a model: the argument, or the default of the parameter. One
+    * without either isn't listed, and its name stays a val or a column in the body. The names in
+    * the arguments were bound where the model is read
+    */
+  private def argumentsOf(m: ModelScan, md: ModelDef)(using
+      ctx: Context
+  ): List[(TermName, Expression)] =
+    def fail(message: String): Nothing =
+      throw StatusCode.INVALID_ARGUMENT.newException(message, SourceLocator.locationOf(m))
+
+    val modelName = m.name.name
+    if m.modelArgs.size > md.params.size then
+      fail(
+        s"Model ${modelName} takes ${md.params.size} arguments, but ${m.modelArgs.size} were given"
+      )
+    val passed = m
+      .modelArgs
+      .zipWithIndex
+      .map((arg, index) => arg.name.getOrElse(md.params(index).name).name -> arg.value)
+    passed.foreach { (name, _) =>
+      if !md.params.exists(_.name.name == name) then
+        fail(s"Model ${modelName} has no parameter '${name}'")
+      if passed.count(_._1 == name) > 1 then
+        fail(s"The parameter '${name}' of model ${modelName} is given twice")
+    }
+    val arguments                            = passed.toMap
+    def defaultOf(e: Expression): Expression =
+      val (rename, bind) = bindingRules(Set.empty)(using contextOutsideModels)
+      e.transformUpExpression(rename).transformUpExpression(bind)
+    for
+      p     <- md.params
+      value <- arguments.get(p.name.name).orElse(p.defaultValue.map(defaultOf))
+    yield p.name -> value
+  end argumentsOf
+
+  /**
     * Inline the body of the model referenced by the given ModelScan, binding the model arguments in
     * a new child context
     */
@@ -1905,41 +2170,25 @@ object GenSQL extends Phase("generate-sql"):
     sym.symbolInfo
     sym.tree match
       case md: ModelDef =>
-        if m.modelArgs.size > md.params.size then
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(
-              s"Model ${modelName} takes ${md.params.size} arguments, but ${m
-                  .modelArgs
-                  .size} were given",
-              SourceLocator.locationOf(m)
-            )
         // The body reads its own parameters and what is bound around the models, but not the
         // parameters of the models that read it. The outer contexts stay, as the expansion stack
         val newCtx = bodyContextOf(sym)
           .newContext(sym)
           .copy(scope = contextOutsideModels.scope.newChildScope)
-        m.modelArgs
-          .zipWithIndex
-          .foreach { (arg, index) =>
-            val argName: TermName = arg.name.getOrElse(md.params(index).name)
-            // The argument value is already resolved in the caller's context
-            // by substituteContextBindings
-            val argValue = arg.value
-
-            // Register function arguments to the model's context scope
-            val argSym = Symbol(ctx.global.newSymbolId, arg.span)
-            argSym.symbolInfo = ValSymbolInfo(
-              newCtx.owner,
-              symbol = argSym,
-              name = argName,
-              tpe = argValue.dataType,
-              expr = argValue,
-              compilationUnit = ctx.compilationUnit,
-              isModelArgument = true
-            )
-            newCtx.scope.add(argName, argSym)
-          }
+        argumentsOf(m, md).foreach { (argName, argValue) =>
+          // Register function arguments to the model's context scope
+          val argSym = Symbol(ctx.global.newSymbolId, argValue.span)
+          argSym.symbolInfo = ValSymbolInfo(
+            newCtx.owner,
+            symbol = argSym,
+            name = argName,
+            tpe = argValue.dataType,
+            expr = argValue,
+            compilationUnit = ctx.compilationUnit,
+            isModelArgument = true
+          )
+          newCtx.scope.add(argName, argSym)
+        }
 
         // TODO: How to propagate comments in the model Query body?
         expandRelation(md.child.body, growth)(using newCtx)

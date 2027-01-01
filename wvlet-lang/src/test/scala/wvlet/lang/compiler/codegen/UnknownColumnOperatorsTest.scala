@@ -53,6 +53,32 @@ class UnknownColumnOperatorsTest extends UniTest:
       "select * exclude (l_orderkey), l_orderkey from lineitem"
   }
 
+  test("edit the named columns of a query whose columns are unknown") {
+    for input <- List("from sql\"select 1, 2\" as t(a, b)", "from lineitem as t(a, b)") do
+      sql(s"${input} exclude a") shouldContain "select * exclude (a) from"
+      sql(s"${input} rename a as x") shouldContain "select * rename (a as x) from"
+      sql(s"${input} rename t.a as x") shouldContain "select * rename (t.a as x) from"
+      sql(s"${input} shift b") shouldContain "select b, * exclude (b) from"
+      sql(s"${input} add a + 1 as c exclude a") shouldContain "* exclude (a)"
+      sql(s"${input} exclude a", DBType.Trino) shouldContain "select b from"
+      sql(s"${input} rename a as x", DBType.Trino) shouldContain "select a as x, b from"
+      sql(s"${input} shift b", DBType.Trino) shouldContain "select b, a from"
+    val abc = "from sql\"select 1, 2, 3\" as t(a, b, c)"
+    sql(s"${abc} exclude a rename b as x", DBType.Trino) shouldContain "select b as x, c from"
+    sql(s"${abc} shift c exclude a", DBType.Trino) shouldContain "select c, b from"
+    val join = "from lineitem as l(id, x) join orders as o(id, y) on l.id = o.id"
+    sql(s"${join} exclude x", DBType.Trino) shouldContain "select l.id, o.id, y from"
+    sql(s"${join} rename o.id as oid", DBType.Trino) shouldContain
+      "select l.id, x, o.id as oid, y from"
+    sql("from lineitem unpivot v for m in (a, b) exclude m") shouldContain "select * exclude (m)"
+  }
+
+  test("don't quote a star of unknown columns") {
+    sql("from lineitem select *, x as y rename y as z", DBType.Trino) shouldContain
+      "select *, y as z from"
+    sql("from lineitem select *, x as y shift y", DBType.Trino) shouldContain "select y, * from"
+  }
+
   test("use a star modifier for known columns that share a name") {
     val join = "from [[1, 10]] as a(id, k) join [[7, 20]] as b(id, v) on a.id < b.id"
     sql(s"${join} exclude k, nope") shouldContain "select * exclude (k) from"

@@ -107,6 +107,26 @@ class AccessCheckTest extends UniTest:
     sqlOf(newCompiler(alice), "from sales.analytics.weekly") shouldContain "weekly"
   }
 
+  test("should check the location that a declaration gives to a written table") {
+    val writer = AccessPolicy(
+      groups = Map.empty,
+      grants = Seq(
+        "usage on catalog sales to user alice",
+        "usage on catalog hr to user alice",
+        "usage on schema hr.analytics to user alice",
+        "write on schema sales.analytics to user alice",
+        "read on schema sales.analytics to user alice",
+        "run_job on org acme to org acme"
+      ).map(grantOf)
+    )
+    def run(wv: String): String = sqlOf(newCompiler(alice, InMemoryAccessControl(writer)), wv)
+    val table                   = "table daily in hr.analytics = {\n  id: long\n  v: string\n}\n"
+    val save                    = "from [[1, 'a']] as t(id, v) save to analytics.daily"
+    run(save) shouldContain "daily"
+    intercept[WvletLangException](run(s"${table}${save}")).statusCode shouldBe
+      StatusCode.PERMISSION_DENIED
+  }
+
   test("should report objects without usage as not found") {
     // alice sees catalog sales and its schema analytics, but not schema raw
     failure(newCompiler(alice), "from raw.events").statusCode shouldBe StatusCode.TABLE_NOT_FOUND
@@ -551,6 +571,15 @@ class AccessCheckTest extends UniTest:
     sinkCode(alice, "mirror_status") shouldBe None
     sinkCode(alice, "rebuild_mirror") shouldBe Some(StatusCode.PERMISSION_DENIED)
     sinkCode(Principal.admin, "rebuild_mirror") shouldBe None
+  }
+
+  test("should check the default of a model's parameter where the model uses it") {
+    val model = "model m(x: string = getenv('HOME')) = { from daily select x as y }"
+    failure(newCompiler(alice), s"${model}\nfrom m").statusCode shouldBe
+      StatusCode.PERMISSION_DENIED
+    // The default isn't used
+    planOf(newCompiler(alice), s"${model}\nfrom m('a')")
+    planOf(newCompiler(alice), s"${model}\nfrom m(x = 'a')")
   }
 
   test("should need usage on the connection for functions that take names as text") {

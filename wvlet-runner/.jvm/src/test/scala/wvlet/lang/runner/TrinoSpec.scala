@@ -78,6 +78,9 @@ trait ConnectorSpecRunner(specPath: String, specFilter: String => Boolean) exten
       dbConnectorProvider.getConnector(profile).getCatalog(catalog, schema)
     )
 
+    val copies = scala.collection.mutable.ListBuffer.empty[CompilationUnit]
+    queryExecutor.recompileWith(compiler)(copies += _)
+
     def pathOf(unit: CompilationUnit): String = unit
       .sourceFile
       .relativeFilePath
@@ -106,6 +109,9 @@ trait ConnectorSpecRunner(specPath: String, specFilter: String => Boolean) exten
         catch
           case NonFatal(e) =>
             handleError(e)
+        finally
+          compiler.releaseCopies(copies.toList)
+          copies.clear()
       val path = pathOf(unit)
       test(unit.sourceFile.relativeFilePath.replaceAll("/", ":"), tags*) {
         unsupported.get(path) match
@@ -117,6 +123,7 @@ trait ConnectorSpecRunner(specPath: String, specFilter: String => Boolean) exten
             else
               skip(reason)
       }
+    end for
 
   end runSpecs
 

@@ -239,6 +239,13 @@ object NameExpr:
     else
       BackQuotedIdentifier(s, DataType.UnknownType, span)
 
+  /** The name of a field of a relation, where `*` stands for columns that aren't known */
+  def ofField(s: String, span: Span): Identifier =
+    if s == "*" then
+      UnquotedIdentifier(s, span)
+    else
+      quotedName(s, span)
+
   def requiresQuotation(s: String): Boolean =
     !s.matches("^[\\*_a-zA-Z][_a-zA-Z0-9\\*\\.]*$") || sqlKeywords.contains(s) || s == "_" ||
       sqlUpperKeywords.contains(s)

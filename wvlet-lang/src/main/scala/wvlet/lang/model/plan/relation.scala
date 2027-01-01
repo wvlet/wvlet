@@ -119,6 +119,9 @@ case class AliasedRelation(
     columnNames match
       case None =>
         AliasedType(Name.typeName(alias.leafName), child.relationType)
+      case Some(columns) if child.relationType.hasUnknownColumns =>
+        // The known columns may be anywhere, so they don't tell the types of the given names
+        OpenProjectedType(Name.typeName(alias.leafName), columns, child.relationType)
       case Some(columns) =>
         // Assign the given field names to the input relation fields
         val typedColumns = columns
@@ -895,7 +898,7 @@ case class ExcludeColumnsFromRelation(child: Relation, columnNames: List[NameExp
       List(allColumnsWithModifiers("exclude", inputRelationType, columnNames, Nil, span))
     else
       outputColumns.map { c =>
-        val name = NameExpr.fromString(c.toSQLAttributeName, span)
+        val name = NameExpr.ofField(c.name.name, span)
         SingleColumn(NameExpr.EmptyName, name, span)
       }
 
@@ -931,14 +934,8 @@ case class RenameColumnsFromRelation(child: Relation, columnAliases: List[Alias]
     .fields
     .zipWithIndex
     .map { (f, i) =>
-      val alias = inputNewNames
-        .get(i)
-        .map(n => NameExpr.fromString(Name.termName(n.leafName).toSQLAttributeName, span))
-      SingleColumn(
-        alias.getOrElse(NameExpr.EmptyName),
-        NameExpr.fromString(f.toSQLAttributeName, span),
-        span
-      )
+      val alias = inputNewNames.get(i).map(n => NameExpr.quotedName(n.leafName, span))
+      SingleColumn(alias.getOrElse(NameExpr.EmptyName), NameExpr.ofField(f.name.name, span), span)
     }
 
   override lazy val relationType: RelationType = RelationType.projectColumns(
@@ -972,7 +969,7 @@ case class ShiftColumns(
         rest :: shifted
     else
       outputColumns.map { c =>
-        val name = NameExpr.fromString(c.toSQLAttributeName, span)
+        val name = NameExpr.ofField(c.name.name, span)
         SingleColumn(NameExpr.EmptyName, name, span)
       }
 
@@ -1136,8 +1133,7 @@ case class Unpivot(child: Relation, unpivotKey: UnpivotKey, span: Span) extends 
       .map(_.dataType)
       .getOrElse(DataType.UnknownType)
 
-    ProjectedType(
-      Name.typeName(RelationType.newRelationTypeName),
+    RelationType.projectColumns(
       nonPivotColumns ++
         List(
           NamedType(unpivotKey.unpivotColumnName.toTermName, StringType),

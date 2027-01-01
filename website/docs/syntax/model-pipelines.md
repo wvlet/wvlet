@@ -114,7 +114,7 @@ Use `table` for results that are expensive to compute or that other tools read, 
 
 A model reference keeps the model's static type wherever it appears. Wvlet never looks the persisted relation up in the live database to type-check it. A joined model's columns can be qualified by the model's name (`stg_orders.customer_id`), whatever its `materialized:`, `schema:`, or `alias:`. What a reference reads depends on the command:
 
-- During `wvlet build`, a model that reads a materialized model reads its persisted table or view. This also applies when the read goes through ephemeral models without parameters.
+- During `wvlet build`, a model that reads a materialized model reads its persisted table or view. This also applies when the read goes through ephemeral models, with or without parameters.
 - A model can also read another model's relation by its table name, such as `from main.orders` in a model with `schema: 'marts'`. The build still runs it after that model, and `-s +m` selects it.
 - `wvlet run` and the REPL read the tables that `wvlet build` wrote; see [Query what you built](#query-built-models).
 - Everywhere else (`wvlet compile`, flows, spec tests), models are inlined.

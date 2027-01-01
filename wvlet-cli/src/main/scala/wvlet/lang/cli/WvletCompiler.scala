@@ -183,6 +183,8 @@ class WvletCompiler(
         )
       ) { executor =>
         executor.setGroupPreview(!allRows).setReadsBuiltModels(readsBuiltModels)
+        // The compiler ends with the run, so its copies need no release
+        executor.recompileWith(compiler)(_ => ())
         // Evaluate `test` and `debug` statements, as the npm and Native `wvlet run` do
         val runContext = compileResult.context.withDebugRun(true)
         given Context  = runContext

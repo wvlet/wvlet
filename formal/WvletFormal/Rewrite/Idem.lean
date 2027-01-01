@@ -2,9 +2,8 @@
 Licensed under the Apache License, Version 2.0.
 
 The phase leaves no Wvlet-only form behind (no string `+`, no `s"..."`, no `if(...)` call), and it
-is idempotent. Idempotence matters because `RewriteExpr.rewriteOnly` runs the rules once for every
-enclosing `Query`: `transformUpExpressions` descends into child plans, so a subquery or CTE nested
-under k queries is rewritten k times.
+is idempotent. Idempotence matters because `RewriteExpr.rewriteOnly` rewrites the expressions of
+every relation, and an expression can hold a subquery, whose relations have been rewritten before.
 -/
 import WvletFormal.Rewrite.Sound
 

@@ -93,6 +93,9 @@ enum DBType(
     else
       identifierQuote(part)
 
+  /** Whether the first element of an array is `a[0]` in the SQL of the engine */
+  def countsArraysFromZero: Boolean = this == Hive || this == Snowflake
+
   /** Whether the engine puts NULLs first in a descending order that doesn't place them */
   def sortsNullsHigh: Boolean =
     this match

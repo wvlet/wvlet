@@ -42,9 +42,7 @@ object TrinoRewritePivot extends Phase("rewrite-pivot"):
       if context.dbType != Trino then
         resolvedPlan
       else
-        resolvedPlan.transformUp { case q: Query =>
-          RewriteRule.rewrite(q, rewriteRules, context)
-        }
+        RewriteRule.rewriteQueries(resolvedPlan)(RewriteRule.rewrite(_, rewriteRules, context))
 
     unit.resolvedPlan = newPlan
     unit

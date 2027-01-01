@@ -344,6 +344,21 @@ object SqlGenerator:
 
   end SQLBlock
 
+  /** Whether `r` is printed in FROM as a list of joined tables, without parentheses */
+  @scala.annotation.tailrec
+  private def printsAsJoin(r: Relation): Boolean =
+    r match
+      case _: Join =>
+        true
+      case q: Query =>
+        printsAsJoin(q.body)
+      case t: TestRelation =>
+        printsAsJoin(t.inputRelation)
+      case s: SelectAsAlias =>
+        printsAsJoin(s.child)
+      case _ =>
+        false
+
   /** A window in SQL text, such as `sql"row_number() over (order by x)"` */
   private val sqlWindow = "(?i)\\bover\\s*(\\(|[a-z_\"`]|$)".r.unanchored
 
@@ -822,6 +837,25 @@ object SqlGenerator:
         isMergedKey(u.child, name)
       case _ =>
         false
+
+  /**
+    * `items` with the columns of `b` in place of a `b.*` that has a merged key of the join `j`.
+    * Hive leaves the key out of the star of one input, and reads `b.id`
+    */
+  private def withListedStars(items: List[Attribute], j: Join): List[Attribute] = items.flatMap {
+    case s @ SingleColumn(_, star @ DotRef(q: NameExpr, _: Wildcard, _, _), _) =>
+      val names = RelationType
+        .findRelation(j.relationType, q.leafName)
+        .flatMap(GenSQL.columnNamesOf)
+        .filterNot(_.exists(GenSQL.isUnnamed))
+        .getOrElse(Nil)
+      if names.exists(isMergedKey(j, _)) then
+        names.map(n => s.copy(expr = star.copy(name = NameExpr.quotedName(n))))
+      else
+        List(s)
+    case other =>
+      List(other)
+  }
 
   /**
     * The select items below `s` when its `key`, an expression of SQL's ORDER BY, reads an input
@@ -2085,6 +2119,16 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       }
     wl("with", Option.when(q.isRecursive)("recursive"), concat(subQueries, text(",") + linebreak))
 
+  /** `d` in the block: nested, or below the clauses of the block */
+  private def selectFrom(d: Doc, block: SQLBlock)(using sc: SyntaxContext): Doc =
+    if block.isEmpty then
+      if sc.isNested && !sc.inFromClause then
+        indentedParen(d)
+      else
+        d
+    else
+      selectAll(derivedTable(indentedParen(d)), block)
+
   /**
     * Print Relation nodes while tracking the parent nodes (e.g., filter, sort) for merging them
     * later into a single SELECT statement.
@@ -2095,14 +2139,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     * @return
     */
   def relation(r: Relation, block: SQLBlock)(using sc: SyntaxContext): Doc =
-    def selectExpr(d: Doc): Doc =
-      if block.isEmpty then
-        if sc.isNested && !sc.inFromClause then
-          indentedParen(d)
-        else
-          d
-      else
-        selectAll(derivedTable(indentedParen(d)), block)
+    def selectExpr(d: Doc): Doc = selectFrom(d, block)
 
     r match
       case SelectOverGroupsAt(rewritten) =>
@@ -2171,32 +2208,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         else
           nestedSelect(d, block)
       case f: Filter =>
-        def addHaving(in: Relation): Doc =
-          val scopeSafe =
-            in match
-              case g: GroupBy =>
-                inputOrderScopeSafe(block, groupItems(g, block)._1, g.child)
-              case _ =>
-                true
-          if block.accepts(FoldOp.Having(scopeSafe)) then
-            val having =
-              in match
-                case g: GroupBy =>
-                  f.copy(filterExpr = havingOver(f.filterExpr, g, block.selectItems))
-                case _ =>
-                  f
-            relation(in, block.copy(having = having :: block.having))
-          else
-            nestedSelect(f, block)
-
-        f.child match
-          case g: GroupBy =>
-            // Filter(GroupBy(...)) => Having condition
-            addHaving(g)
-          case child =>
-            // A filter over an aggregation stays in WHERE, and the aggregation nests:
-            // `agg v.max as vmax where vmax > 10` -> select * from (select max(v) as vmax) where ...
-            relation(child, block.copy(whereFilter = f :: block.whereFilter))
+        filterOf(f, block)
       case a: Agg if a.child.isPivot =>
         // pivot + agg combination
         val p: Pivot  = a.child.asInstanceOf[Pivot]
@@ -2272,6 +2284,20 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             selectAll(tableValue(v, Some(alias), Some(s.columnTypes)), block)
           case _ =>
             selectAll(tableValue(v, None, None), block)
+      case other =>
+        combinedRelation(other, block)
+    end match
+
+  end relation
+
+  /**
+    * Aliases, braces, joins, set operations, and pivots, apart from `relation` for the size of its
+    * stack frame
+    */
+  private def combinedRelation(r: Relation, block: SQLBlock)(using sc: SyntaxContext): Doc =
+    def selectExpr(d: Doc): Doc = selectFrom(d, block)
+
+    r match
       case a: AliasedRelation =>
         val tableAlias: Doc = tableAliasOf(a)
 
@@ -2313,7 +2339,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         SqlGenerator.withoutFilteredJoins(j) match
           case same if same eq j =>
             // Append select * from (left) join (right) where ...
-            selectAll(joinedInputs(j, Set.empty), block)
+            val items =
+              if isHive then
+                withListedStars(block.selectItems, j)
+              else
+                block.selectItems
+            selectAll(joinedInputs(j, Set.empty), block.copy(selectItems = items))
           case moved =>
             relation(moved, block)
       case s: SetOperation =>
@@ -2416,6 +2447,20 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           relation(d.child, block.copy(isDistinct = true))
         else
           nestedSelect(d, block)
+      case other =>
+        appliedRelation(other, block)
+    end match
+
+  end combinedRelation
+
+  /**
+    * Samples, table functions, and descriptions, apart from `relation` for the size of its stack
+    * frame
+    */
+  private def appliedRelation(r: Relation, block: SQLBlock)(using sc: SyntaxContext): Doc =
+    def selectExpr(d: Doc): Doc = selectFrom(d, block)
+
+    r match
       case s: Sample if s.method.contains(SamplingMethod.rendezvous) =>
         // A filter on the key hash, which is a function of the key values only
         val child = relation(s.child, SQLBlock())(using InFromClause)
@@ -2472,6 +2517,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           s.child match
             case a: AliasedRelation =>
               Some(expr(a.alias))
+            case t: (TableRef | TableScan) if sc.inFromClause =>
+              JoinInput.visibleName(t).map(n => text(sqlName(NameExpr.quotedName(n))))
             case _ =>
               None
         if sc.inFromClause then
@@ -2481,14 +2528,22 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         else
           selectExpr(body)
       case s: Sample =>
+        // TABLESAMPLE would apply to the last table of the join
+        val samplesJoin   = SqlGenerator.printsAsJoin(s.child)
+        val samplesSelect =
+          dbType match
+            case DBType.DuckDB | DBType.InMemory | DBType.Wvlet =>
+              true
+            case _ =>
+              false
         val child =
           val c = relation(s.child, SQLBlock())(using InFromClause)
-          s.child match
-            case _: Join if dbType == DBType.Trino =>
-              // Otherwise TABLESAMPLE would apply to the last table of the join
-              paren(c)
-            case _ =>
-              c
+          if !samplesJoin || samplesSelect then
+            c
+          else if dbType == DBType.Trino then
+            paren(c)
+          else
+            derivedTable(indentedParen(wl("select", "*", "from", c)))
         val samplingMethod =
           s.method.getOrElse(reservoir) match
             case SamplingMethod.reservoir if dbType == DBType.Trino =>
@@ -2515,25 +2570,29 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               case PercentageExpr(e) =>
                 expr(e)
 
-          if sc.inFromClause then
-            group(wl(child, "tablesample", text(samplingMethod.toString), paren(percentage)))
+          val sample = wl(text(samplingMethod.toString), paren(percentage))
+          if samplesJoin && samplesSelect then
+            // Applies to the rows of FROM, before WHERE, and keeps the names of the joined tables
+            val size =
+              s.size match
+                case Rows(n) =>
+                  text(s"${n} rows")
+                case _ =>
+                  percentage
+            selectAll(
+              child,
+              block,
+              sample = Some(wl("using sample", text(samplingMethod.toString), paren(size)))
+            )
+          else if sc.inFromClause then
+            group(wl(child, "tablesample", sample))
           else
             // TODO: Use reservoir_sample in td-trino:
             //   group(wl("select", cl("*", s"reservoir_sample(${n}) over()"), "from", child))
-            group(
-              wl(
-                "select",
-                "*",
-                "from",
-                child,
-                "tablesample",
-                text(samplingMethod.toString),
-                paren(percentage)
-              )
-            )
+            group(wl("select", "*", "from", child, "tablesample", sample))
         end body
 
-        if sc.inFromClause then
+        if sc.inFromClause || samplesJoin && samplesSelect then
           body
         else
           selectExpr(body)
@@ -2577,6 +2636,17 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               "as table_schema(column_name, column_type)"
             )
         selectExpr(sql)
+      case other =>
+        catalogRelation(other, block)
+    end match
+
+  end appliedRelation
+
+  /** SHOW statements and what is left, apart from `relation` for the size of its stack frame */
+  private def catalogRelation(r: Relation, block: SQLBlock)(using sc: SyntaxContext): Doc =
+    def selectExpr(d: Doc): Doc = selectFrom(d, block)
+
+    r match
       case r: RelationInspector =>
         // Skip relation inspector
         // TODO Dump output to the file logger
@@ -3064,7 +3134,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 //        unsupportedNode(s"relation ${other.nodeName}", other.span)
     end match
 
-  end relation
+  end catalogRelation
 
   /**
     * Fold an aggregation into `merged` (the block with any DISTINCT of `node` applied) when
@@ -3399,22 +3469,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case _ =>
         None
 
-  /**
-    * Whether `r` may have more columns than its list of aliases, as its input's are unknown. Trino
-    * takes only a full list
-    */
-  private def hasOpenAliases(r: Relation): Boolean =
-    r match
-      case AliasedRelation(child, _, Some(_), _) =>
-        dbType != DBType.Trino && GenSQL.outputColumnNamesOf(child)(using ctx).isEmpty
-      case _ =>
-        r.children
-          .exists {
-            case c: Relation =>
-              hasOpenAliases(c)
-            case _ =>
-              false
-          }
+  private def hasOpenAliases(r: Relation): Boolean = GenSQL.hasOpenAliases(r, dbType)(using ctx)
 
   /** The columns that exclude, rename, or shift keeps of `columns`, in order, with new names */
   private def editedColumns(
@@ -3540,7 +3595,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   ): Option[List[Attribute]] =
     val items = kept.map { (c, to) =>
       val sameNames = columns.filter(_.hasName(c.name))
-      val name      = NameExpr.fromString(Name.termName(c.name).toSQLAttributeName, s.span)
+      val name      = NameExpr.ofField(c.name, s.span)
       val reference =
         // DuckDB reads a bare name as the key that a join merged. Others report that it's ambiguous
         if sameNames.size == 1 || (c.source.isEmpty && c.isMerged) then
@@ -3548,14 +3603,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         else
           c.source
             .filter(r => sameNames.count(_.isColumnOf(r)) == 1)
-            .map(r =>
-              DotRef(
-                NameExpr.fromString(Name.termName(r).toSQLAttributeName, s.span),
-                name,
-                DataType.UnknownType,
-                s.span
-              )
-            )
+            .map(r => DotRef(NameExpr.quotedName(r, s.span), name, DataType.UnknownType, s.span))
       reference.map(SingleColumn(to.getOrElse(NameExpr.EmptyName), _, s.span))
     }
     Option.when(items.forall(_.isDefined))(items.flatten)
@@ -3567,12 +3615,17 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       val group = groupColumns(child)
       val input = group.map(_.map(InputColumn(_))).getOrElse(InputColumn.of(child))
       InputColumn.checkAmbiguity(editedNames(s), input, ctx.sourceLocationAt(_))
-      if group.isEmpty && child.relationType.hasUnknownColumns then
+      // Without star modifiers, a list of aliases tells the names
+      def hasAllNames =
+        dbType.starExcludeKeyword.isEmpty && !hasOpenAliases(child) &&
+          GenSQL.outputColumnNamesOf(child)(using ctx).contains(input.map(_.name))
+      val isListed = group.isEmpty && child.relationType.hasUnknownColumns && hasAllNames
+      if group.isEmpty && child.relationType.hasUnknownColumns && !isListed then
         s.selectItems
       else
         val columns = editedColumns(s, input)
         starItems(s, child, input, columns, isGrouped = group.isDefined).getOrElse {
-          if group.isEmpty then
+          if group.isEmpty && !isListed then
             s.selectItems
           else
             columns.map((c, to) =>
@@ -3691,6 +3744,44 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     wl(conds.head :: conds.tail.flatMap(c => List(text("and"), c)))
 
   end rendezvousCondition
+
+  private def filterOf(f: Filter, block: SQLBlock)(using sc: SyntaxContext): Doc =
+    def addHaving(in: Relation): Doc =
+      val scopeSafe =
+        in match
+          case g: GroupBy =>
+            inputOrderScopeSafe(block, groupItems(g, block)._1, g.child)
+          case _ =>
+            true
+      if block.accepts(FoldOp.Having(scopeSafe)) then
+        val having =
+          in match
+            case g: GroupBy =>
+              f.copy(filterExpr = havingOver(f.filterExpr, g, block.selectItems))
+            case _ =>
+              f
+        relation(in, block.copy(having = having :: block.having))
+      else
+        nestedSelect(f, block)
+
+    f.child match
+      case g: GroupBy =>
+        // Filter(GroupBy(...)) => Having condition
+        addHaving(g)
+      case _ =>
+        // A filter over an aggregation stays in WHERE, and the aggregation nests:
+        // `agg v.max as vmax where vmax > 10` -> select * from (select max(v) as vmax) where ...
+        // As a loop, since a query may have more filters than the stack has room for
+        @scala.annotation.tailrec
+        def foldFilters(x: Relation, filters: List[Filter]): Doc =
+          x match
+            case next: Filter if !next.child.isInstanceOf[GroupBy] =>
+              foldFilters(next.child, next :: filters)
+            case input =>
+              relation(input, block.copy(whereFilter = filters))
+        foldFilters(f, block.whereFilter)
+
+  end filterOf
 
   /**
     * Render `r` as a nested SELECT that becomes the FROM source of `block`
@@ -4402,7 +4493,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         items
     cl(keys.map(x => expr(x)))
 
-  private def selectAll(fromStmt: Doc, block: SQLBlock)(using sc: SyntaxContext): Doc =
+  /** @param sample a clause that samples the rows of `fromStmt` */
+  private def selectAll(fromStmt: Doc, block: SQLBlock, sample: Option[Doc] = None)(using
+      sc: SyntaxContext
+  ): Doc =
     def renderSelect(input: Doc): Doc =
       val selectItems =
         if block.selectItems.isEmpty then
@@ -4445,6 +4539,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         val cond = Expression.concatWithAnd(block.having.map(_.filterExpr))
         s += group(wl("having", indented(expr(cond))))
       block.qualify.foreach(cond => s += group(wl("qualify", indented(expr(cond)))))
+      s ++= sample
       if block.orderBy.nonEmpty then
         s += group(wl("order by", indented(sortKeys(block.orderBy))))
       val limit  = block.limit.map(x => group(wl("limit", indented(expr(x)))))
@@ -4473,7 +4568,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         sql
     end renderSelect
 
-    if block.isEmpty && sc.inFromClause then
+    if block.isEmpty && sample.isEmpty && sc.inFromClause then
       fromStmt
     else if sc == InNamedFromClause then
       indentedParen(renderSelect(fromStmt))
@@ -5240,6 +5335,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           case None =>
             wl(base, window)
         end match
+      case other =>
+        operatorExpr(other)
+
+  /** Operators, literals, and names, apart from `expr` for the size of its stack frame */
+  private def operatorExpr(expression: Expression)(using sc: SyntaxContext): Doc =
+    expression match
       case f: FunctionArg =>
         val parts = List.newBuilder[Doc]
 
@@ -5327,9 +5428,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             case _: NotRLike =>
               text("NOT") + ws + text("regexp_matches") + paren(cl(expr(r.left), expr(r.right)))
       case c: LogicalConditionalExpression =>
-        // For adding optional newlines for AND/OR
-        val p = SqlPrecedence.of(c)
-        operand(c.left, p) + wsOrNL + text(c.operatorName) + ws + operand(c.right, p)
+        logicalChain(c)
       case a: ArithmeticBinaryExpr if dropsFraction(a) =>
         val left = text("CAST") + paren(wl(expr(a.left), "AS", "double"))
         wl(left, a.operatorName, operand(a.right, SqlPrecedence.of(a) + 1))
@@ -5433,6 +5532,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         expr(t.child)
       case p: ParenthesizedExpression =>
         paren(expr(p.child))
+      case other =>
+        compoundExpr(other)
+
+  /** Subqueries, lists, conditions, and JSON, apart from `expr` for the size of its stack frame */
+  private def compoundExpr(expression: Expression)(using sc: SyntaxContext): Doc =
+    expression match
       case i: InterpolatedString =>
         def textAt(k: Int): String =
           i.parts.lift(k) match
@@ -5584,10 +5689,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             case e =>
               operand(e, SqlPrecedence.Atom)
         val index =
-          if (
-              isHive || dbType == DBType.Snowflake
-            ) && !ofSqlText
-          then
+          if dbType.countsArraysFromZero && !ofSqlText then
             zeroBasedIndex(a)
           else
             expr(a.index)
@@ -5616,6 +5718,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           args + ws + "->" + wsOrNL + expr(l.body)
         else
           paren(args) + ws + "->" + wsOrNL + expr(l.body)
+      case other =>
+        valueExpr(other)
+
+  /** Structs, maps, casts, and what is left, apart from `expr` for the size of its stack frame */
+  private def valueExpr(expression: Expression)(using sc: SyntaxContext): Doc =
+    expression match
       case s: StructValue
           if dbType == DBType.Trino &&
             !s.fields.forall(f => SqlGenerator.isNamedExactly(f.value.dataType)) =>
@@ -5798,6 +5906,26 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         wl("when", expr(w.condition), "then", expr(w.result))
       case other =>
         unsupportedNode(s"Expression ${other.nodeName}", other.span)
+
+  private def logicalChain(c: LogicalConditionalExpression)(using sc: SyntaxContext): Doc =
+    // For adding optional newlines for AND/OR
+    val p = SqlPrecedence.of(c)
+    // As a loop over `a and b and c`, which can have more operands than the stack has room for
+    @scala.annotation.tailrec
+    def chain(
+        x: LogicalConditionalExpression,
+        rights: List[Expression]
+    ): (Expression, List[Expression]) =
+      x.left match
+        case l: LogicalConditionalExpression if l.operatorName == c.operatorName =>
+          chain(l, x.right :: rights)
+        case first =>
+          (first, x.right :: rights)
+    val (first, others) = chain(c, Nil)
+    concat(
+      operand(first, p) ::
+        others.map(right => wsOrNL + text(c.operatorName) + ws + operand(right, p))
+    )
 
   /** An operand of an operator, parenthesized if it binds more loosely than the operator needs */
   private def operand(e: Expression, precedence: Int)(using sc: SyntaxContext): Doc =

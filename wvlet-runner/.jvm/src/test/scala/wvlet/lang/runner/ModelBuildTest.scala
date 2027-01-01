@@ -110,6 +110,24 @@ class ModelBuildTest extends UniTest:
     rows("select x from memory.main.mb_bound_down") shouldBe List(List("1"))
   }
 
+  test("use the default of a parameter of an ephemeral model") {
+    val dir = project("models.wv" -> """model dp_src with { materialized: 'table' } = {
+          |  from [[1], [2], [3]] as t(id)
+          |}
+          |
+          |model dp_from(min_id: int = 2) = {
+          |  from dp_src
+          |  where id >= min_id
+          |}
+          |
+          |model dp_out with { materialized: 'table' } = {
+          |  from dp_from
+          |}
+          |""".stripMargin)
+    build(dir).hasError shouldBe false
+    rows("select id from dp_out order by id") shouldBe List(List("2"), List("3"))
+  }
+
   test("derive the graph through ephemeral models") {
     val plan = ModelBuildLauncher.plan(project(shop*), workEnv, Nil, DBType.DuckDB)
     plan.selected.map(_.name) shouldBe List("stg_orders", "customer_totals")

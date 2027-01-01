@@ -1,0 +1,13 @@
+-- A sample after a join takes rows of the join, and the joined tables keep their names
+from [[1], [2], [3], [4]] as a(x)
+join [[1], [2], [3], [4]] as b(y) on a.x = b.y
+sample 2
+where a.x = b.y
+agg _.count as cnt
+test _.rows should be [[2]]
+
+from [[1], [2], [3], [4]] as a(x)
+cross join [[1], [2], [3], [4]] as b(y)
+sample 3
+agg _.count as cnt
+test _.rows should be [[3]]

@@ -118,6 +118,19 @@ case class MergeClause(
 ) extends Expression:
   override def children: Seq[Expression] = condition.toSeq ++ action.assignments
 
+  // The assignments are in the action, which isn't an expression
+  override protected def mapElements(f: Any => AnyRef): IndexedSeq[AnyRef] =
+    def mapped(sets: List[UpdateAssignment]) = f(sets).asInstanceOf[List[UpdateAssignment]]
+    val newAction                            =
+      action match
+        case MergeAction.Update(sets) =>
+          MergeAction.Update(mapped(sets))
+        case MergeAction.Insert(sets) =>
+          MergeAction.Insert(mapped(sets))
+        case MergeAction.Delete =>
+          action
+    IndexedSeq(kind, f(condition), newAction, f(span))
+
 object MergeClause:
   /** Fails on an action its kind of row can't take: only an incoming row with a new key inserts */
   def validate(c: MergeClause)(using wvlet.lang.compiler.CompilationUnit): Unit =

@@ -10,6 +10,7 @@ import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.compiler.parser.SqlParser
 import wvlet.lang.compiler.parser.WvletParser
 
@@ -126,6 +127,39 @@ class HiveSqlGeneratorTest extends UniTest:
     trino("create or replace table t (like u, b int)") shouldContain "drop table if exists t"
     intercept[WvletLangException](trino("create or replace table t (like t, b int)"))
       .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+  }
+
+  test("should keep the meaning of SQL that is converted to Wvlet") {
+    def converted(sql: String, dbType: DBType): String = WvletGenerator(
+      CodeFormatterConfig(sqlDBType = dbType),
+      fromSQL = true
+    ).print(ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql)))
+    val zeroBased = List(DBType.Hive, DBType.Snowflake)
+    for db <- zeroBased do
+      val arrays = converted(
+        "select a[0] as x, a[i + 1] as y, m['k'] as z from (select array(1, 2) as a, 1 as i, " +
+          "map('k', 1) as m) s",
+        db
+      )
+      arrays shouldContain "m['k'] as z"
+      val sql = compiledSQL(arrays, db)
+      sql shouldContain "a[0] as x"
+      sql shouldContain "a[i + 1] as y"
+      compiledSQL(
+        converted("select a from t where s rlike 'x' and s not rlike 'y'", db),
+        db
+      ) shouldContain "(s rlike 'x') and (s not rlike 'y')"
+      val sorted = converted("select a from t order by a desc, b", db)
+      sorted shouldContain "a desc nulls first"
+      sorted shouldNotContain "b nulls"
+      compiledSQL(sorted, db).toLowerCase shouldContain "a desc nulls first"
+    val duckdb = converted(
+      "select a[1] as x from t where s rlike 'x' order by a desc",
+      DBType.DuckDB
+    )
+    duckdb shouldContain "a[1]"
+    duckdb shouldContain "regexp_matches(s, 'x')"
+    duckdb shouldNotContain "nulls"
   }
 
   test("should count the elements of an array from 1") {
@@ -348,6 +382,30 @@ class HiveSqlGeneratorTest extends UniTest:
 
   test("should print a decimal with its leading zero") {
     printSQL("select a from t where a > .06") shouldContain "a > 0.06"
+  }
+
+  test("should list the columns of one input of a join that merges its key") {
+    val a = "[[1, 'x']] as a(id, v)"
+    val b = "{ from [['z', 1]] as b0(w, id) } as b"
+    def compiled(wv: String, dbType: DBType = DBType.Hive): String =
+      val unit   = CompilationUnit.fromWvletString(wv)
+      val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
+        .compileSingleUnit(unit)
+      GenSQL.generateSQL(unit)(using result.context).replaceAll("\\s+", " ")
+    // Hive leaves id out of b.*
+    compiled(s"from ${a} left join ${b} on id select b.*") shouldContain "select b.w, b.id from"
+    compiled(s"from ${a} left join ${b} on id select b.* where id is not null") shouldContain
+      "select b.w, b.id from"
+    compiled(s"from ${a} join ${b} on id select distinct a.v, b.*") shouldContain
+      "select distinct a.v, b.w, b.id from"
+    compiled(s"val b(w, id) = [['z', 1]]\nfrom ${a} join b on id select b.*") shouldContain
+      "select b.w, b.id from"
+    // A column without a name can't be listed
+    compiled(s"from ${a} join { from ${a} select id, 1 + 2 } as b on id select b.*") shouldContain
+      "select b.* from"
+    compiled(s"from ${a} join ${b} on a.id = b.id select b.*") shouldContain "select b.* from"
+    compiled(s"from ${a} join ${b} on id") shouldContain "select * from"
+    compiled(s"from ${a} join ${b} on id select b.*", DBType.DuckDB) shouldContain "select b.* from"
   }
 
 end HiveSqlGeneratorTest

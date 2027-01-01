@@ -74,6 +74,19 @@ abstract class EngineRunFlowCases(warehouseProperty: String) extends UniTest:
     run("show tables").flatten.filter(_.toString.startsWith("__wv_flow_run")) shouldBe Nil
   }
 
+  test("put texts together in an argument of a flow") {
+    run("""flow Texts(x: string) = {
+        |  stage s = from [[0]] as t(y)
+        |    | select x as v
+        |    append to flow_texts_seen
+        |}
+        |
+        |run flow Texts(x = 'a' + '_b')
+        |;
+        |run flow Texts(x = s"c-${1}")""".stripMargin)
+    run("from flow_texts_seen\nselect v\norder by v") shouldBe Seq(Seq("a_b"), Seq("c-1"))
+  }
+
   // A database `db` holding the table `orders`, and the path of its folder
   private def withDatabase[A](db: String)(body: String => A): A =
     val path = s"${warehouse}-${db}-${System.nanoTime()}"

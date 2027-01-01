@@ -79,6 +79,8 @@ class HiveBasicSpec extends ConnectorSpecRunner("spec/basic", _ != "concat-value
     "Hive has no recursion for graphs" ->
       Seq("connected-components", "reachable", "type-class-mappings"),
     "Hive has no rendezvous sampling"             -> Seq("sample-rendezvous"),
+    "Hive has no reservoir sampling"              -> Seq("sample-join"),
+    "Hive has no `* exclude`"                     -> Seq("operators-over-raw-sql"),
     "Hive can't return the rows of a group"       -> Seq("group-by-rows", "sql-block-folding"),
     "Hive takes one column in the subquery of IN" ->
       Seq("methods-in-subqueries", "tuple-in-subquery", "tuple-not-in-subquery"),
@@ -107,7 +109,6 @@ class HiveBasicSpec extends ConnectorSpecRunner("spec/basic", _ != "concat-value
         "model/model1",
         "nested-json",
         "query",
-        "unnest-cross-join",
         "update/append-to-file",
         "with-cte"
       ),
