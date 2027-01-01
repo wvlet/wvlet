@@ -27,7 +27,6 @@ abstract class Type:
 
   /** Whether this is a type of texts, with or without a declared length */
   def isText: Boolean                                 = false
-  def isNotResolved: Boolean                          = !isResolved
   def isBound: Boolean                                = true
   def bind(typeArgMap: Map[TypeName, DataType]): Type =
     this match

@@ -47,9 +47,6 @@ object RowFns:
       case None =>
         throw StatusCode.NOT_IMPLEMENTED.newException(s"Unknown row function entry: ${entry}")
 
-  /** The names of the entries */
-  def entryNames: Set[String] = entries.keySet
-
   private def str(p: Any): String        = p.asInstanceOf[String]
   private def bool(p: Any): Boolean      = p.asInstanceOf[Boolean]
   private def ptype(p: Any): PType       = p.asInstanceOf[PType]

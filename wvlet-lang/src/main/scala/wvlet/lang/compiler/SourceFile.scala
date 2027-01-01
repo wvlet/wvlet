@@ -49,10 +49,9 @@ class SourceFile(val file: VirtualFile):
     * Returns the leaf file name
     * @return
     */
-  def fileName: String               = file.name
-  def relativeFilePath: String       = file.path
-  def toCompileUnit: CompilationUnit = CompilationUnit(this)
-  def lastUpdatedAt: Long            = file.lastUpdatedAt
+  def fileName: String         = file.name
+  def relativeFilePath: String = file.path
+  def lastUpdatedAt: Long      = file.lastUpdatedAt
 
   /** Whether the text was given by a host, such as a REPL's statement, rather than by a file */
   def isInMemory: Boolean =

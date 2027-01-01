@@ -33,7 +33,6 @@ trait LogicalPlan extends SyntaxTreeNode:
     properties += key -> value
     this
 
-  def hasProperty(key: PlanProperty): Boolean      = properties.contains(key)
   def getProperty[A](key: PlanProperty): Option[A] = properties.get(key).map(_.asInstanceOf[A])
 
   def isEmpty: Boolean  = false

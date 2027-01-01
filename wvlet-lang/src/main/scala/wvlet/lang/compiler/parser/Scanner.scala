@@ -59,7 +59,6 @@ class ScanState[Token](var token: Token, startFrom: Int = 0):
     lastCharOffset - offset
   )
 
-  def isAfterLineEnd: Boolean = lineOffset >= 0
 end ScanState
 
 /**
@@ -190,12 +189,6 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
         current.str = ""
         tokenBuffer.clear()
         currentRegion = Indented(0, null)
-
-  /**
-    * Return the current token
-    * @return
-    */
-  def currentToken: TokenData[Token] = current.toTokenData(lastCharOffset)
 
   /**
     * Peek the next token without consuming it

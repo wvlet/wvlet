@@ -107,9 +107,8 @@ sealed trait NameExpr extends Expression:
   def leafName: String        = nameParts.last
   def fullName: String        = nameParts.mkString(".")
 
-  def nonLeafName: String = fullName.stripSuffix(s".${leafName}")
-  def nonEmpty: Boolean   = !isEmpty
-  def isEmpty: Boolean    =
+  def nonEmpty: Boolean = !isEmpty
+  def isEmpty: Boolean  =
     // TODO: This part is a bit ad-hoc as EmptyName can be copied during the tree transformation, so
     // we can't use the object equality like this eq EmptyName
     this.leafName == "<empty>"

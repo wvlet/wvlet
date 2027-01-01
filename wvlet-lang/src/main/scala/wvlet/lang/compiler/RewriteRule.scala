@@ -17,7 +17,6 @@ import wvlet.lang.compiler.RewriteRule.rewriteLogger
 import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.Query
-import wvlet.lang.model.plan.Relation
 import wvlet.lang.model.plan.StageDef
 import wvlet.uni.log.LogLevel
 import wvlet.uni.log.LogSupport
@@ -31,13 +30,6 @@ object RewriteRule extends LogSupport:
 
   // Prepare a stable logger for debugging purpose
   private[compiler] val rewriteLogger = Logger("wvlet.lang.compiler.RewriteRule")
-
-  def rewriteRelation(plan: Relation, rules: List[RewriteRule], context: Context): Relation =
-    rewrite(plan, rules, context) match
-      case r: Relation =>
-        r
-      case other =>
-        throw new IllegalStateException(s"Expected Relation but got ${other.nodeName}")
 
   def rewrite(plan: LogicalPlan, rules: List[RewriteRule], context: Context): LogicalPlan =
     val rewrittenPlan =
@@ -60,27 +52,6 @@ object RewriteRule extends LogSupport:
       case s: StageDef =>
         s.mapChildrenOutermost(f)
     }
-
-  def rewriteUnresolved(
-      plan: LogicalPlan,
-      rules: List[RewriteRule],
-      context: Context
-  ): LogicalPlan =
-    val rewrittenPlan =
-      rules.foldLeft(plan) { (p, rule) =>
-        try
-          val rewritten =
-            if !p.resolved then
-              rule.transform(p, context)
-            else
-              p
-          rewritten
-        catch
-          case NonFatal(e) =>
-            debug(s"Failed to rewrite with: ${rule.name}\n${context.hideSecrets(p.pp)}")
-            throw e
-      }
-    rewrittenPlan
 
   def rewriteExpr(
       plan: LogicalPlan,
