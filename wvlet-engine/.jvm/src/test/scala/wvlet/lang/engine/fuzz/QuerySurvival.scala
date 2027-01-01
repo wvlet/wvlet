@@ -237,6 +237,14 @@ object QuerySurvival:
         // Of a damaged page, whose class is private in uni
         e.getClass.getSimpleName == "CodecException"
 
+  /** An error of damaged metadata, such as a type that doesn't exist or a value of another type */
+  private def isUnreadableTable(e: Throwable): Boolean = causes(e).exists {
+    case w: WvletLangException =>
+      w.getMessage.contains("can't read the Iceberg table")
+    case _ =>
+      false
+  }
+
   /** Whether `e` is a bug of the engine or compiler, not an error for the author of a query */
   def isCrash(e: Throwable): Boolean = endingOf(e).isInstanceOf[Ending.Crashed]
 
@@ -247,14 +255,15 @@ object QuerySurvival:
         false
       case _: IllegalArgumentException =>
         // The reason why an argument is refused, or a bug when no error says so
+        !isUnreadableTable(e) &&
         !causes(e).exists {
           case w: WvletLangException =>
-            w.statusCode == StatusCode.INVALID_ARGUMENT ||
-            // Of damaged metadata, such as a type that doesn't exist
-            w.getMessage.contains("can't read the Iceberg table")
+            w.statusCode == StatusCode.INVALID_ARGUMENT
           case _ =>
             false
         }
+      case _: ClassCastException =>
+        !isUnreadableTable(e)
       case other =>
         !isExpectedCause(other)
     }
