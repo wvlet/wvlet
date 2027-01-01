@@ -56,7 +56,7 @@ class MirrorHistoryTest extends UniTest:
             if FileSystem.isDirectory(p) then
               copyAll(p, to / p.fileName)
             else
-              FileSystem.writeBytes(to / p.fileName, FileSystem.readBytes(p))
+              FileSystem.writeBytes(to / p.fileName, OltpTestDirs.readFile(p))
           }
       copyAll(dir, to)
       Folder(to)

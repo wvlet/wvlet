@@ -132,7 +132,7 @@ class LsmStoreTest extends UniTest:
     OldRunFiles.write(dir / "run-2.sst", 4, old2)
     OldRunFiles.write(dir / "run-1.sst", 2, old1)
     // The second conversion fails on a damaged file and leaves the first one done
-    val good = FileSystem.readBytes(dir / "run-1.sst")
+    val good = OltpTestDirs.readFile(dir / "run-1.sst")
     val bad  = good.clone()
     bad(30) = (bad(30) ^ 1).toByte
     FileSystem.writeBytes(dir / "run-1.sst", bad)
