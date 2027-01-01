@@ -44,6 +44,17 @@ class HoverProviderTest extends UniTest:
     content shouldContain "name: string"
     content shouldContain "age: int"
 
+  test("should show the parameters of a model when hovering a reference to it"):
+    val src =
+      """model older(min_age: int, prefix: string = 'a') = {
+        |  from [[1, 10]] as person(id, age)
+        |  where age > min_age
+        |}
+        |from older(5)""".stripMargin
+    for offset <- Seq(src.indexOf("older") + 1, src.lastIndexOf("older") + 1) do
+      hover(src, offset).map(_.content).getOrElse("") shouldContain
+        "model older(min_age: int, prefix: string)"
+
   test("should show name and type when hovering a column reference"):
     val src = "from [[1, \"alice\", 10]] as person(id, name, age)\nselect name"
     // Cursor on the `name` column in the select

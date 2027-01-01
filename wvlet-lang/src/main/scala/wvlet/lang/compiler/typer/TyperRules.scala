@@ -590,7 +590,7 @@ object TyperRules:
   def arrayAccessRules(using ctx: Context): PartialFunction[Expression, Expression] = {
     case a: ArrayAccess =>
       a.arrayExpr.dataType match
-        case DataType.ArrayType(elemType) if elemType.isResolved =>
+        case DataType.AnyArrayType(elemType) if elemType.isResolved =>
           a.tpe = elemType
         case DataType.MapType(_, valueType) if valueType.isResolved =>
           a.tpe = valueType

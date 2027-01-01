@@ -1167,16 +1167,15 @@ case class Unpivot(child: Relation, unpivotKey: UnpivotKey, span: Span) extends 
     val inputFields      = child.relationType.fields
     val unpivotedColumns = unpivotKey.targetColumns.map(_.fullName)
 
-    val nonPivotColumns = inputFields.filterNot(f => unpivotedColumns.contains(f.name.name))
-    val valueColumnName = unpivotKey.getValueColumnName
+    val nonPivotColumns = inputFields.filterNot(f =>
+      unpivotedColumns.exists(_.equalsIgnoreCase(f.name.name))
+    )
+    val valueColumnName             = unpivotKey.getValueColumnName
     val unpivotColumnType: DataType = SetOperation.commonNumber(
       unpivotKey
         .targetColumns
         .map { c =>
-          inputFields
-            .find(_.name.name == c.fullName)
-            .map(_.dataType)
-            .getOrElse(DataType.UnknownType)
+          NamedType.named(c.fullName, inputFields).map(_.dataType).getOrElse(DataType.UnknownType)
         }
     )
 

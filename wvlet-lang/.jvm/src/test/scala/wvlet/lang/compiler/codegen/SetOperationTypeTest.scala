@@ -84,6 +84,16 @@ class SetOperationTypeTest extends UniTest:
       (sql, rows(sql)) shouldBe (sql, expected)
   }
 
+  test("should unpivot the columns of the names in any case") {
+    val t   = "from [[1, 10, 20]] as t(id, Jan, Feb)"
+    val sql = fromWv(
+      s"${t} unpivot v for m in (jan, FEB) exclude id select v.to_double as v order by v"
+    )
+    (sql, rows(sql)) shouldBe (sql, List("10.0", "20.0"))
+    val all = fromWv(s"${t} unpivot v for m in (jan, feb) exclude id, m order by v")
+    (all, rows(all)) shouldBe (all, List("10", "20"))
+  }
+
   private def schema(types: DataType*): SchemaType = SchemaType(
     None,
     Name.typeName("t"),

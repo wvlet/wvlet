@@ -1606,7 +1606,7 @@ object Typer extends Phase("typer") with LogSupport:
       !t.isResolved || t == DataType.AnyType || t == DataType.NullType
     def check(dataType: DataType, what: String): Unit =
       dataType match
-        case DataType.ArrayType(t) if t.isNumeric || isOpen(t) =>
+        case DataType.AnyArrayType(t) if t.isNumeric || isOpen(t) =>
           ()
         case t if isOpen(t) =>
           ()
@@ -1951,7 +1951,7 @@ object Typer extends Phase("typer") with LogSupport:
           val other = valExpression(iterable)
           val typed = typeExpression(other)
           typed.dataType match
-            case t if t.isResolved && !t.isInstanceOf[DataType.ArrayType] =>
+            case t if t.isResolved && DataType.AnyArrayType.unapply(t).isEmpty =>
               // Reported as an invalid iterable below
               typed
             case _ =>
@@ -1995,7 +1995,7 @@ object Typer extends Phase("typer") with LogSupport:
           a.elementType
         case other =>
           other.dataType match
-            case DataType.ArrayType(elemType) =>
+            case DataType.AnyArrayType(elemType) =>
               elemType
             case t if t.isResolved =>
               throw StatusCode
@@ -2231,7 +2231,7 @@ object Typer extends Phase("typer") with LogSupport:
           None
     def elementTypeOf(list: Expression): DataType =
       list.dataType match
-        case DataType.ArrayType(e) =>
+        case DataType.AnyArrayType(e) =>
           e
         case _ =>
           DataType.UnknownType

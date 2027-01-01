@@ -21,6 +21,10 @@ import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.catalog.Catalog
+import wvlet.lang.catalog.Catalog.TableName
+import wvlet.lang.catalog.InMemoryCatalog
+import wvlet.lang.model.DataType
 import wvlet.uni.test.UniTest
 
 /** `nearest` has no SQL form, and is a partial query name that users may define themselves */
@@ -46,6 +50,34 @@ class NearestCodegenTest extends UniTest:
       e.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
       e.getMessage shouldContain "nearest runs only on the Wvlet engine"
       e.getMessage shouldContain ":2:"
+  }
+
+  test("should search a column of arrays of a fixed size") {
+    def compileFor(column: String): Unit =
+      val catalog = InMemoryCatalog("memory", Nil, DBType.DuckDB)
+      catalog.createSchema(
+        Catalog.TableSchema(Some("memory"), "main"),
+        Catalog.CreateMode.FAIL_IF_EXISTS
+      )
+      catalog.createTable(
+        Catalog.TableDef(
+          TableName(Some("memory"), Some("main"), "docs"),
+          Seq(
+            Catalog.TableColumn("embedding", DataType.FixedSizeArrayType(DataType.FloatType, 2)),
+            Catalog.TableColumn("tags", DataType.FixedSizeArrayType(DataType.StringType, 2))
+          )
+        ),
+        Catalog.CreateMode.FAIL_IF_EXISTS
+      )
+      val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.DuckDB))
+      compiler.setDefaultCatalog(catalog)
+      compiler.setDefaultSchema("main")
+      val unit = CompilationUnit.fromWvletString(
+        s"from docs apply nearest(${column}, [0.1, 0.2], 1)"
+      )
+      compiler.compileSingleUnit(unit).reportAllErrors
+    compileFor("embedding")
+    intercept[WvletLangException](compileFor("tags")).statusCode shouldBe StatusCode.TYPE_ERROR
   }
 
   test("should run a partial query of the same name instead") {
