@@ -431,6 +431,16 @@ object AggregationResolver extends ContextLogSupport:
       case _ =>
         false
 
+  /** Whether a select above the group by has a column of the name, such as `v.sum as _1` */
+  private def isSelected(r: Relation, name: String): Boolean =
+    r match
+      case p: Project =>
+        p.relationType.fields.exists(_.name.name == name) || isSelected(p.child, name)
+      case f: FilteringRelation =>
+        isSelected(f.child, name)
+      case _ =>
+        false
+
   /**
     * Replace grouping key indexes (_1, _2, ...) in select clauses with the referenced grouping keys
     */
@@ -443,7 +453,8 @@ object AggregationResolver extends ContextLogSupport:
           // Those of a rollup, a cube, or grouping sets are the expressions in it
           val groupingKeys = GroupedRows.keysOf(agg.groupingKeys)
           val resolved     = p.transformChildExpressions {
-            case attr: SingleColumn if isGroupingKeyIndex(attr) =>
+            case attr: SingleColumn
+                if isGroupingKeyIndex(attr) && !isSelected(p.child, attr.nameExpr.fullName) =>
               val index = attr.nameExpr.fullName.stripPrefix("_").toIntOption.getOrElse(0) - 1
               if !groupingKeys.isDefinedAt(index) then
                 throw StatusCode

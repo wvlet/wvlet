@@ -14,3 +14,21 @@ order by _1
 test _.columns should be ['k', '_1']
 test _.rows should be [['a', 3], ['b', 5]]
 ;
+
+-- The select before has the column _1
+from [['a', 1], ['a', 2], ['b', 5]] as t(k, v)
+group by k
+select k, v.sum as _1
+select _1
+order by _1
+test _.columns should be ['_1']
+test _.rows should be [[3], [5]]
+;
+
+from [['a', 1], ['a', 2], ['b', 5]] as t(k, v)
+group by k
+select _1, v.sum as s
+where s > 3
+select _1
+test _.rows should be [['b']]
+;
