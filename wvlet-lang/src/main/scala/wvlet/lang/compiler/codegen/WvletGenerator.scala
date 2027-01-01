@@ -1013,6 +1013,9 @@ class WvletGenerator(
               else
                 // In parentheses, the keys would be a condition
                 Some(wl("on", cl(expr(u.columns.head) :: u.columns.tail.map(listedName))))
+            case JoinOn(column: Identifier, _) =>
+              // `on ok` would join on the columns ok of both sides
+              Some(wl("on", paren(expr(column))))
             case u: JoinOn =>
               Some(wl("on", expr(u.expr)))
             case u: JoinOnEq =>
@@ -1974,6 +1977,8 @@ class WvletGenerator(
         // The columns of `on k` could be ambiguous with the left side
         val keepsKeys =
           j.cond match
+            case JoinOn(_: Identifier, _) =>
+              false
             case NoJoinCriteria | _: JoinOn | _: JoinOnEq =>
               true
             case _ =>

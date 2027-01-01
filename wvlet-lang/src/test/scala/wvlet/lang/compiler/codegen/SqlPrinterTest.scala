@@ -188,6 +188,46 @@ class SqlPrinterTest extends UniTest:
     print("select * from a, b semi join c on b.x = c.x") shouldContain "from a, b where exists"
   }
 
+  test("should refuse LATERAL without a comma or a join") {
+    val e = intercept[WvletLangException](print("select * from t lateral (select t.a + 1 as b)"))
+    e.statusCode shouldBe StatusCode.SYNTAX_ERROR
+    e.getMessage shouldContain "LATERAL needs a comma or a join before it"
+    for sep <- List(",", "cross join", "join") do
+      val on =
+        if sep == "join" then
+          " on true"
+        else
+          ""
+      ParserPhase.parseOnly(
+        CompilationUnit.fromSqlString(
+          s"select * from t ${sep} lateral (select t.a + 1 as b) as s${on}"
+        )
+      )
+  }
+
+  test("should keep a column as the condition of a join in Wvlet text") {
+    import wvlet.lang.model.expr.JoinOn
+    import wvlet.lang.model.plan.Join
+    def conditionOf(unit: CompilationUnit) =
+      var found = List.empty[Any]
+      ParserPhase
+        .parseOnly(unit)
+        .traverse { case j: Join =>
+          found :+= j.cond
+        }
+      found
+    val sql  = CompilationUnit.fromSqlString("select * from a join b on ok")
+    val text = WvletGenerator().print(ParserPhase.parseOnly(sql))
+    text shouldContain "on (ok)"
+    conditionOf(CompilationUnit.fromWvletString(text)) shouldMatch { case List(_: JoinOn) =>
+    }
+    // c may have a column ok, too, which the condition doesn't see
+    val joined = ParserPhase.parseOnly(
+      CompilationUnit.fromSqlString("select * from c, a join b on ok")
+    )
+    WvletGenerator().print(joined).replaceAll("\\s+", " ") shouldContain "{ from a join b"
+  }
+
   test("should print the words DEFAULT and ALL that aren't names") {
     print("insert into t values (DEFAULT, 1), (default, \"default\")") shouldBe
       "insert into t values (DEFAULT, 1), (default, \"default\")"
