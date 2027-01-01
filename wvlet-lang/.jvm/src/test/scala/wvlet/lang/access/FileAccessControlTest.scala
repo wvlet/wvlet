@@ -137,6 +137,19 @@ class FileAccessControlTest extends UniTest:
     }
   }
 
+  test("should apply an edit that follows a grant at once") {
+    withPolicyFile(policyText) { file =>
+      val ac =
+        new FileAccessControl(file.toString):
+          override private[access] def write(text: String): Unit =
+            super.write(text)
+            Files.writeString(file, "{}")
+      ac.grant(Grant(Privilege.write, sales, Grantee.parse("user alice")))
+      ac.refresh()
+      ac.listGrants(None) shouldBe Nil
+    }
+  }
+
   test("should write grants and revokes back to the file") {
     withPolicyFile(policyText) { file =>
       val ac    = FileAccessControl(file.toString)
