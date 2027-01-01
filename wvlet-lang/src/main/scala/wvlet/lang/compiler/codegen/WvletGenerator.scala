@@ -1337,7 +1337,7 @@ class WvletGenerator(
             if r.args.isEmpty then
               expr(r.flowName)
             else
-              expr(r.flowName) + paren(cl(r.args.map(a => expr(a))))
+              expr(r.flowName) + paren(cl(r.args.map(a => expr(itemArg(a)))))
           wl("run", "flow", call)
         }
       case c: CallTool =>
@@ -1352,7 +1352,7 @@ class WvletGenerator(
               case f: FunctionArg if f.name.isDefined =>
                 wl(fieldName(f.name.get.name) + ":", expr(f.value))
               case a =>
-                expr(a)
+                expr(itemArg(a))
             }
           wl("call", target + paren(cl(args)))
         }
@@ -1474,6 +1474,8 @@ class WvletGenerator(
               .map {
                 case f: FunctionArg if f.name.isDefined =>
                   wl(fieldName(f.name.get.name), "=", expr(f.value))
+                case f: FunctionArg =>
+                  expr(itemArg(f))
                 case p =>
                   expr(p)
               }
@@ -2155,12 +2157,36 @@ class WvletGenerator(
       case _ =>
         false
 
-  /** An item of a list where `x = v` would name v */
+  /** Whether the text of `e` starts with `x = `, which Wvlet reads as a name for the rest */
+  @scala.annotation.tailrec
+  private def startsWithAssignment(e: Expression): Boolean =
+    e match
+      case _ if isAssignment(e) =>
+        true
+      case b: BinaryExpression =>
+        startsWithAssignment(b.left)
+      case l: LikeExpression =>
+        startsWithAssignment(l.left)
+      case b: Between =>
+        startsWithAssignment(b.e)
+      case u @ (_: IsNull | _: IsNotNull | _: TypedExpression | _: In | _: NotIn) =>
+        startsWithAssignment(u.children.head)
+      case _ =>
+        false
+
+  /** An item of a list where `x = v` would name v, which takes the rest of the item */
   private def notAssignment(e: Expression)(using sc: SyntaxContext): Doc =
-    if isAssignment(e) then
+    if startsWithAssignment(e) then
       paren(expr(e))
     else
       expr(e)
+
+  /** An argument in a list where `x = v` always names v: of table functions, flows, and tools */
+  private def itemArg(a: FunctionArg): FunctionArg =
+    if a.name.isEmpty && a.paramName.isEmpty && startsWithAssignment(a.value) then
+      a.copy(value = ParenthesizedExpression(a.value, a.value.span))
+    else
+      a
 
   /**
     * An argument of a scalar or aggregate call, where `x = v` names an argument if the function has
@@ -2312,9 +2338,9 @@ class WvletGenerator(
             Option.when(f.isDistinct)(text("distinct")),
             f.name.map(n => fieldName(n.name) + ws + text("=")),
             f.value match
-              case v if f.name.isEmpty && f.paramName.isEmpty =>
-                notAssignment(v)
-              // `x = a = b` would compare `x = a` with b
+              case v if f.name.isEmpty && f.paramName.isEmpty && isAssignment(v) =>
+                paren(expr(v))
+              // `x = a = b` is hard to read
               case c: BinaryExpression
                   if f.name.nonEmpty && !c.isInstanceOf[ArithmeticBinaryExpr] =>
                 paren(expr(c))
@@ -2952,7 +2978,7 @@ class WvletGenerator(
         // Wvlet would read the files of a workspace with this name
         unsupportedNode(s"${t.name.fullName} of a column", t.span)
       case t: TableFunctionCall =>
-        sourceName(t.name) + paren(cl(t.args.map(callArg)))
+        sourceName(t.name) + paren(cl(t.args.map(a => callArg(itemArg(a)))))
       case r: RawSQL =>
         expr(r.sqlExpr) + r.connector.map(c => ws + text("in") + ws + fieldName(c)).getOrElse(empty)
       case other =>

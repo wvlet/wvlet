@@ -133,6 +133,8 @@ A declared return type casts an expression body: `def half(n: int): int = n / 2`
 
 In a call, `f(x = v)` names an argument only if `def f` declares a parameter `x`. Otherwise it is a comparison, as in SQL: `count_if(status = 'F')`. Parenthesize it to always compare: `f((x = v))`. `f(x => v)` (or `:=`) always names an argument, including those of the target database's functions and macros.
 
+In `select`, `add`, `agg`, and `group by`, `x = a > 1 and b` is a column `x` with the value `a > 1 and b`, and it is the same for arguments of models, flows, `call`, and `activate`. To compare instead, write `(x = a) as same`.
+
 `exclude`, `rename`, and `shift` on a table with no known schema (e.g. `wvlet compile` without a catalog) compile to `* exclude (...)` / `* rename (... as ...)` on DuckDB and Snowflake (BigQuery: `* except`, no rename); other SQL targets such as Trino fail at compile time, so give the table a schema or `select` the columns.
 
 Expressions:

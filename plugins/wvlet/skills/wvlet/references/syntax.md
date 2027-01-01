@@ -74,6 +74,9 @@ test _.columns should be ['full_name', 'key', 'id', 'given_name', 'family']
 
 If two columns after a join share a name, `rename id as x` and `shift id` are errors. Qualify the name: `rename b.id as item_id`, `shift b.id`.
 
+`add is_big = price > 100` is the same as `add price > 100 as is_big`: after `name =`, the rest of the item is the value.
+To compare instead, write `(a = b) as is_same`.
+
 `add` with the name of an existing column replaces that column in place: `add price * 2 as price`.
 
 `shift to right c` moves columns to the right end. Separate the columns of `exclude`, `shift`, and `group by` with commas: `exclude a, b`.

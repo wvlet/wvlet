@@ -1115,24 +1115,27 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   private def activateParams(): List[FunctionArg] = oneOrMore(activateParam())
 
   private def activateParam(): FunctionArg = node {
-    val t      = scanner.lookAhead()
-    val isTest = startsWithIs()
-    val e      =
-      t.token match
-        case WvletToken.FROM | WvletToken.TO if isNextToken(WvletToken.COLON) =>
-          reserved()
-        case _ =>
-          expression()
-    e match
-      case i: Identifier if scanner.lookAhead().token == WvletToken.COLON =>
-        consume(WvletToken.COLON)
-        val value = expression()
-        FunctionArg(Some(Name.termName(i.leafName)), value, false, Nil, spanFrom(t))
-      case Eq(i: Identifier, v: Expression, _) if !isTest =>
-        FunctionArg(Some(Name.termName(i.leafName)), v, false, Nil, spanFrom(t))
-      case other =>
-        FunctionArg(None, other, false, Nil, spanFrom(t))
+    val t = scanner.lookAhead()
+    t.token match
+      case name if name.isName && isNextToken(WvletToken.EQ) =>
+        val (n, value) = assignment()
+        FunctionArg(Some(Name.termName(n.leafName)), value, false, Nil, spanFrom(t))
+      case name
+          if (name == WvletToken.FROM || name == WvletToken.TO) && isNextToken(WvletToken.COLON) =>
+        configParam(t, reserved())
+      case _ =>
+        expression() match
+          case i: Identifier if scanner.lookAhead().token == WvletToken.COLON =>
+            configParam(t, i)
+          case other =>
+            FunctionArg(None, other, false, Nil, spanFrom(t))
   }
+
+  /** The rest of `name: value` */
+  private def configParam(t: TokenData[WvletToken], name: Identifier): FunctionArg =
+    consume(WvletToken.COLON)
+    val value = expression()
+    FunctionArg(Some(Name.termName(name.leafName)), value, false, Nil, spanFrom(t))
 
   /**
     * Parse flow end expression: `end()`
@@ -4176,11 +4179,12 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
   def selectItems(): List[Attribute] = commaSeparated(_.canStartSelectItem)(() => selectItem())
 
-  /**
-    * True if the next tokens are `x is`: `x is null` is also parsed as Eq, but it tests x and
-    * doesn't name a column or an argument as `x = ...` does
-    */
-  private def startsWithIs(): Boolean = isNextToken(WvletToken.IS)
+  /** `name = value`, where the value is the whole rest of the item: `is_long = a.length > 6` */
+  private def assignment(): (Identifier, Expression) =
+    val name = identifierSingle()
+    consume(WvletToken.EQ)
+    val value = expression()
+    (name, value)
 
   def selectItem(): SingleColumn = node {
     val t = scanner.lookAhead()
@@ -4200,17 +4204,18 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               SingleColumn(EmptyName, item, spanFrom(t))
 
     t.token match
-      case id if id.isName =>
-        val isTest          = startsWithIs()
-        val exprOrColumName = expression()
-        exprOrColumName match
-          case Eq(columnName: Identifier, expr: Expression, span) if !isTest =>
-            SingleColumn(columnName, expr, spanFrom(t))
-          case _ =>
-            selectItemWithAlias(exprOrColumName)
+      case id if id.isName && isNextToken(WvletToken.EQ) =>
+        val (name, value) = assignment()
+        val next          = scanner.lookAhead()
+        if next.token == WvletToken.AS then
+          syntaxError(
+            s"The column already has the name ${name.leafName}",
+            next.span,
+            hint = "write (a = b) as c to name a comparison"
+          )
+        SingleColumn(name, value, spanFrom(t))
       case _ =>
-        val expr = expression()
-        selectItemWithAlias(expr)
+        selectItemWithAlias(expression())
   }
 
   def window(): Option[Window] =
@@ -5544,6 +5549,9 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           else
             expression()
         FunctionArg(Some(Name.termName(name.str)), value, isDistinct, Nil, spanFrom(t))
+      case id if isNamed && id.isName && isNextToken(WvletToken.EQ) =>
+        val (name, value) = assignment()
+        FunctionArg(Some(Name.termName(name.leafName)), value, isDistinct, Nil, spanFrom(t))
       case id if id.isName =>
         // `x is null` is also parsed as Eq, but doesn't name an argument
         val hasName = isNextToken(WvletToken.EQ)
@@ -5554,8 +5562,6 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             // `x => v` and `x := v` always name an argument
             consumeToken()
             val v = expression()
-            FunctionArg(Some(Name.termName(i.leafName)), v, isDistinct, Nil, spanFrom(t))
-          case Eq(i: Identifier, v, _) if hasName && isNamed =>
             FunctionArg(Some(Name.termName(i.leafName)), v, isDistinct, Nil, spanFrom(t))
           case e @ Eq(i: Identifier, _, _) if hasName =>
             val paramName = Some(Name.termName(i.leafName))

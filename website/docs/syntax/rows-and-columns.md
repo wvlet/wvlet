@@ -220,6 +220,8 @@ from nation
 select n_name as nation_name, region = n_regionkey
 ```
 
+After `name =`, the whole rest of the item is the value: `is_long = n_name.length > 6` is a column named `is_long`. To compare instead, write parentheses: `(a = b) as is_same`.
+
 `select *` keeps every column, and `select distinct` keeps one row per distinct combination of the listed columns:
 
 ```wvlet run
