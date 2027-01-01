@@ -462,23 +462,8 @@ class WvletServerClusterTest extends UniTest with Eventually:
         ObjectUri("lake", "in/lineitem.parquet"),
         java.nio.file.Files.readAllBytes(java.nio.file.Path.of(lineitem))
       )
-    val default = Profile.defaultWvletProfile
-    val profile = default.copy(connectors =
-      default
-        .connectors
-        .map(c =>
-          c.copy(properties =
-            c.properties ++
-              Map(
-                "s3Endpoint"  -> s3.url,
-                "s3Region"    -> "us-east-1",
-                "s3PathStyle" -> true,
-                "s3Anonymous" -> true
-              )
-          )
-        )
-    )
-    val config = WvletServerConfig(
+    val profile = FakeS3Server.profile(s3.url)
+    val config  = WvletServerConfig(
       locations = fileOf(
         "locations.jsonc",
         """{"locations": {"in": {"path": "s3://lake/in/"}, "out": {"path": "s3://lake/out/"}}}"""

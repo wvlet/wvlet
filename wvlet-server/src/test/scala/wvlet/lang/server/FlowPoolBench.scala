@@ -17,7 +17,6 @@ import wvlet.lang.api.v1.flow.FlowApi.*
 import wvlet.lang.api.v1.frontend.FrontendRPC
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
-import wvlet.lang.runner.connector.WvletServerClient
 import wvlet.lang.server.job.MachineConfig
 import wvlet.lang.server.job.QuerierLaunchers
 import wvlet.uni.http.HttpServer
@@ -80,9 +79,9 @@ object FlowPoolBench:
     try
       session.start
       session.build[HttpServer]
-      val client = WvletServerClient.newRPCClient(s"http://localhost:${port}", Some(Token))
-      try args.drop(4).foreach(run(client, _))
-      finally client.close()
+      ServerTestUsers.withRpc(s"http://localhost:${port}", Some(Token)) { client =>
+        args.drop(4).foreach(run(client, _))
+      }
     finally
       session.shutdown
 

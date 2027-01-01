@@ -15,7 +15,6 @@ package wvlet.lang.server
 
 import wvlet.lang.api.v1.frontend.FrontendRPC
 import wvlet.lang.api.v1.job.*
-import wvlet.lang.runner.connector.WvletServerClient
 import wvlet.lang.server.job.FakeEcs
 import wvlet.lang.server.job.FakeLambda
 import wvlet.lang.server.job.MachineConfig
@@ -124,9 +123,7 @@ class WvletServerPoolTest extends UniTest with Eventually:
       stopServer = () => ()
 
     private def rpc[A](body: FrontendRPC.RPCSyncClient => A): A =
-      val client = WvletServerClient.newRPCClient(s"http://localhost:${port}", Some(Token))
-      try body(client)
-      finally client.close()
+      ServerTestUsers.withRpc(s"http://localhost:${port}", Some(Token))(body)
 
     def submit(command: String, timeLimitSeconds: Long = 600): String = rpc(
       _.JobApi

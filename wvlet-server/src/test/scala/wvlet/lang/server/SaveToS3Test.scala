@@ -40,12 +40,7 @@ class SaveToS3Test extends UniTest:
         default = true,
         properties =
           if engine == "wvlet" then
-            Map(
-              "s3Endpoint"  -> s3.url,
-              "s3Region"    -> "us-east-1",
-              "s3PathStyle" -> true,
-              "s3Anonymous" -> true
-            )
+            FakeS3Server.properties(s3.url)
           else
             Map.empty
       )
@@ -66,11 +61,10 @@ class SaveToS3Test extends UniTest:
       threadManager
     )
     try
-      val r = runner.runStatement(QueryRequest(query = query, querySelection = QuerySelection.All))
-      r.getAllErrors.headOption.foreach(e => throw e)
-      r.toTSV.linesIterator.drop(1).filter(_.nonEmpty).toSeq
-    finally
-      runner.close()
+      runner
+        .runStatement(QueryRequest(query = query, querySelection = QuerySelection.All))
+        .rowsOfLast
+    finally runner.close()
 
   private def withPolicy[A](p: RemoteAccessPolicy)(body: => A): A =
     val before = RemoteAccess.policy

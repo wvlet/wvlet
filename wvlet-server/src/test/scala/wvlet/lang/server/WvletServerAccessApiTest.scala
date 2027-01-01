@@ -20,8 +20,6 @@ import wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest
 import wvlet.lang.api.v1.frontend.FrontendRPC
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QueryStatus
-import wvlet.lang.runner.connector.WvletServerClient
-import wvlet.lang.server.auth.ApiKeyAuthenticator
 import wvlet.lang.test.WvletDITest
 import wvlet.lang.server.auth.Authenticator
 import wvlet.uni.http.Http
@@ -50,9 +48,7 @@ class WvletServerAccessApiTest extends WvletDITest with Eventually:
   private def baseUri: String = s"http://localhost:${dep[HttpServer].localPort}"
 
   private def withRpc[U](key: String)(body: FrontendRPC.RPCSyncClient => U): U =
-    val rpc = WvletServerClient.newRPCClient(baseUri, Some(key))
-    try body(rpc)
-    finally rpc.close()
+    ServerTestUsers.withRpc(baseUri, Some(key))(body)
 
   private def run(key: String, query: String): (String, QueryStatus) =
     withRpc(key) { rpc =>
@@ -197,6 +193,8 @@ class WvletServerAccessApiTest extends WvletDITest with Eventually:
 end WvletServerAccessApiTest
 
 object WvletServerAccessApiTest:
+  import ServerTestUsers.*
+
   /** GrantInfo as clients knew it before it had the parts of the name */
   private case class GrantInfoBefore(
       privilege: String,
@@ -220,21 +218,16 @@ object WvletServerAccessApiTest:
     FileSystem.writeString(path, content)
     path.toString
 
-  private def key(k: String, user: String, org: String, admin: Boolean = false): String =
-    s"""{"sha256": "${ApiKeyAuthenticator.sha256Hex(
-        k
-      )}", "user": "${user}", "org": "${org}", "admin": ${admin}}"""
-
   val apiKeyFile: String = write(
     "api-keys.json",
-    Seq(
-      key(aliceKey, "alice@example.com", "acme"),
-      key(bobKey, "bob@example.com", "acme"),
-      key(carolKey, "carol@example.com", "acme"),
-      key(daveKey, "dave@example.com", "globex"),
-      key(rootKey, "root", "acme", admin = true),
-      key(rootNamesakeKey, "root", "acme")
-    ).mkString("""{"keys": [""", ",\n", "]}")
+    apiKeys(
+      apiKey(aliceKey, "alice@example.com", "acme"),
+      apiKey(bobKey, "bob@example.com", "acme"),
+      apiKey(carolKey, "carol@example.com", "acme"),
+      apiKey(daveKey, "dave@example.com", "globex"),
+      apiKey(rootKey, "root", "acme", admin = true),
+      apiKey(rootNamesakeKey, "root", "acme")
+    )
   )
 
   val policyFile: String = write(

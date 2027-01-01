@@ -86,12 +86,7 @@ class ServerRemoteAccessTest extends UniTest:
 
   private val listener: QueryEventListener = (e: QueryEvent) => events.add(e)
 
-  private val s3 = Map[String, Any](
-    "s3Endpoint"  -> url,
-    "s3Region"    -> "us-east-1",
-    "s3PathStyle" -> true,
-    "s3Anonymous" -> true
-  )
+  private val s3 = FakeS3Server.properties(url)
 
   private val engineSessions = sessionsOf(
     ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true, properties = s3)

@@ -29,7 +29,6 @@ import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.runner.QueryResult
-import wvlet.lang.runner.QueryResultList
 import wvlet.lang.runner.ThreadManager
 import wvlet.lang.runner.WvletScriptRunnerConfig
 import wvlet.lang.runner.activity.InMemoryItemStore
@@ -106,15 +105,7 @@ class ServerUseStatementsTest extends UniTest:
 
     /** The rows of the last statement of `query`, as text */
     def run(client: String, query: String, principal: Principal = Principal.admin): Seq[String] =
-      val r = result(client, query, principal)
-      r.getError.foreach(e => throw e)
-      val last =
-        r match
-          case l: QueryResultList =>
-            l.list.last
-          case other =>
-            other
-      last.toTSV.linesIterator.drop(1).filter(_.nonEmpty).toSeq
+      result(client, query, principal).rowsOfLast
 
     override def close(): Unit =
       sessions.close()

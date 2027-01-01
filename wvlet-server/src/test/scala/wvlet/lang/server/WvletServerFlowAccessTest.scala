@@ -17,8 +17,6 @@ import wvlet.lang.api.v1.flow.FlowApi.*
 import wvlet.lang.api.v1.frontend.FrontendRPC
 import wvlet.lang.compiler.WvletProject
 import wvlet.lang.runner.connector.ProjectClient
-import wvlet.lang.runner.connector.WvletServerClient
-import wvlet.lang.server.auth.ApiKeyAuthenticator
 import wvlet.lang.test.WvletDITest
 import wvlet.uni.http.HttpServer
 import wvlet.uni.io.{FileSystem, IOPath}
@@ -45,9 +43,7 @@ class WvletServerFlowAccessTest extends WvletDITest with Eventually:
   private def url = s"http://localhost:${dep[HttpServer].localPort}"
 
   private def withRpc[U](key: String)(body: FrontendRPC.RPCSyncClient => U): U =
-    val rpc = WvletServerClient.newRPCClient(url, Some(key))
-    try body(rpc)
-    finally rpc.close()
+    ServerTestUsers.withRpc(url, Some(key))(body)
 
   private def runIds(key: String): Set[String] =
     withRpc(key)(_.FlowApi.listRuns(FlowRunListRequest()).map(_.runId).toSet)
@@ -147,6 +143,8 @@ class WvletServerFlowAccessTest extends WvletDITest with Eventually:
 end WvletServerFlowAccessTest
 
 object WvletServerFlowAccessTest:
+  import ServerTestUsers.*
+
   val aliceKey = "alice-key-0123456789"
   val bobKey   = "bob-key-0123456789"
   val carolKey = "carol-key-0123456789"
@@ -162,22 +160,17 @@ object WvletServerFlowAccessTest:
     FileSystem.writeString(path, content)
     path.toString
 
-  private def key(k: String, user: String, org: String, admin: Boolean = false): String =
-    s"""{"sha256": "${ApiKeyAuthenticator.sha256Hex(
-        k
-      )}", "user": "${user}", "org": "${org}", "admin": ${admin}}"""
-
   val apiKeyFile: String = write(
     "api-keys.json",
-    Seq(
-      key(aliceKey, "alice@example.com", "acme"),
-      key(bobKey, "bob@example.com", "acme"),
-      key(carolKey, "carol@example.com", "acme"),
-      key(daveKey, "dave@example.com", "globex"),
-      key(eveKey, "eve@example.com", "globex"),
-      key(frankKey, "frank@example.com", "acme"),
-      key(rootKey, "root", "acme", admin = true)
-    ).mkString("""{"keys": [""", ",\n", "]}")
+    apiKeys(
+      apiKey(aliceKey, "alice@example.com", "acme"),
+      apiKey(bobKey, "bob@example.com", "acme"),
+      apiKey(carolKey, "carol@example.com", "acme"),
+      apiKey(daveKey, "dave@example.com", "globex"),
+      apiKey(eveKey, "eve@example.com", "globex"),
+      apiKey(frankKey, "frank@example.com", "acme"),
+      apiKey(rootKey, "root", "acme", admin = true)
+    )
   )
 
   // Carol administers acme; Dave of another org may trigger the project; Frank may only see it

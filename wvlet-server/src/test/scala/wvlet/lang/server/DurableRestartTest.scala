@@ -19,8 +19,6 @@ import wvlet.lang.engine.distributed.LaunchedWorker
 import wvlet.lang.engine.distributed.QueryJournal
 import wvlet.lang.engine.distributed.WorkerLauncher
 import wvlet.lang.runner.connector.WvletStatementClient
-import wvlet.lang.runner.connector.WvletServerClient
-import wvlet.lang.server.auth.ApiKeyAuthenticator
 import wvlet.uni.cli.launcher.Launcher
 import wvlet.uni.cli.launcher.command
 import wvlet.uni.cloud.storage.ObjectUri
@@ -94,12 +92,11 @@ class DurableRestartTest extends UniTest with Eventually:
 
     write(
       "home/.wvlet/server/api-keys.json",
-      Seq((alice, "alice", false), (bob, "bob", false), (root, "root", true))
-        .map { (k, user, admin) =>
-          val sha = ApiKeyAuthenticator.sha256Hex(k)
-          s"""{"sha256": "${sha}", "user": "${user}", "org": "acme", "admin": ${admin}}"""
-        }
-        .mkString("""{"keys": [""", ",", "]}")
+      ServerTestUsers.apiKeys(
+        ServerTestUsers.apiKey(alice, "alice"),
+        ServerTestUsers.apiKey(bob, "bob"),
+        ServerTestUsers.apiKey(root, "root", admin = true)
+      )
     )
 
     /** Let alice read these tables, and nobody else any. She may create tables if `creates` */
@@ -198,9 +195,7 @@ class DurableRestartTest extends UniTest with Eventually:
         fail("The server didn't stop")
 
     def rpc[A](key: String)(f: FrontendRPC.RPCSyncClient => A): A =
-      val c = WvletServerClient.newRPCClient(s"http://localhost:${port}", Some(key))
-      try f(c)
-      finally c.close()
+      ServerTestUsers.withRpc(s"http://localhost:${port}", Some(key))(f)
 
     def client(key: String): WvletStatementClient = WvletStatementClient(
       s"http://localhost:${port}",

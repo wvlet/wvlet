@@ -17,7 +17,6 @@ import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.remote.LocationIdentity
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.engine.catalog.LocationCredentials
-import wvlet.lang.server.auth.ApiKeyAuthenticator
 import wvlet.uni.cloud.AwsCredentials
 import wvlet.uni.cloud.AwsCredentialsProvider
 import wvlet.uni.cloud.iceberg.IcebergNamespace
@@ -75,24 +74,7 @@ class IcebergCredentialsTest extends UniTest:
     RemoteAccess.setProcessPolicy(policyBefore)
     s3.close()
 
-  private val profile =
-    val p = Profile.defaultWvletProfile
-    p.copy(connectors =
-      p.connectors
-        .map(c =>
-          c.copy(properties =
-            c.properties ++
-              Map(
-                "s3Endpoint"  -> s3.url,
-                "s3Region"    -> "us-east-1",
-                "s3PathStyle" -> true,
-                "s3Anonymous" -> true
-              )
-          )
-        )
-    )
-
-  private def keyOf(user: String): String = s"${user}-key-0123456789"
+  private val profile = FakeS3Server.profile(s3.url)
 
   private val settings =
     val dir = Files.createTempDirectory("wv-iceberg-credentials").resolve("home/server")
@@ -101,10 +83,7 @@ class IcebergCredentialsTest extends UniTest:
   private val config =
     Files.writeString(
       settings.resolve("api-keys.json"),
-      Seq("eva", "root")
-        .map(u => s"""{"sha256": "${ApiKeyAuthenticator.sha256Hex(keyOf(u))}", "user": "${u}",
-             |"org": "acme", "admin": ${u == "root"}}""".stripMargin)
-        .mkString("""{"keys": [""", ",", "]}")
+      ServerTestUsers.apiKeysOf("eva" -> "acme", "root" -> "acme")
     )
     Files.writeString(
       settings.resolve("access.json"),
@@ -123,7 +102,9 @@ class IcebergCredentialsTest extends UniTest:
 
   private def sql(port: Int, statement: String): Unit =
     Control.withResource(
-      DriverManager.getConnection(s"jdbc:wvlet://localhost:${port}?token=${keyOf("root")}")
+      DriverManager.getConnection(
+        s"jdbc:wvlet://localhost:${port}?token=${ServerTestUsers.keyOf("root")}"
+      )
     )(_.createStatement().execute(statement))
 
   private def load(
@@ -137,7 +118,7 @@ class IcebergCredentialsTest extends UniTest:
       .newBuilder(
         URI.create(s"http://localhost:${port}/iceberg/v1/${db}/namespaces/main/tables/${table}")
       )
-      .header("Authorization", s"Bearer ${keyOf(user)}")
+      .header("Authorization", s"Bearer ${ServerTestUsers.keyOf(user)}")
     delegation.foreach(b.header("X-Iceberg-Access-Delegation", _))
     val r      = http.send(b.build(), HttpResponse.BodyHandlers.ofString())
     val config = JSON.parse(r.body()).asInstanceOf[JSONObject].get("config")
@@ -252,7 +233,7 @@ class IcebergCredentialsTest extends UniTest:
           IcebergRestConfig(s"http://localhost:${port}/iceberg")
             .withWarehouse("sales")
             .withVendedCredentials
-            .withBearerToken(keyOf("eva"))
+            .withBearerToken(ServerTestUsers.keyOf("eva"))
         )
         readWithSession(
           uni
@@ -269,7 +250,7 @@ class IcebergCredentialsTest extends UniTest:
           s.execute("load iceberg")
           s.execute(
             s"attach 'sales' as ice (type iceberg, endpoint 'http://localhost:${port}/iceberg', " +
-              s"token '${keyOf("eva")}')"
+              s"token '${ServerTestUsers.keyOf("eva")}')"
           )
           readWithSession(
             {
@@ -388,7 +369,7 @@ class IcebergCredentialsTest extends UniTest:
           IcebergRestConfig(s"http://localhost:${port}/iceberg")
             .withWarehouse("big")
             .withVendedCredentials
-            .withBearerToken(keyOf("eva"))
+            .withBearerToken(ServerTestUsers.keyOf("eva"))
         )
         readWithSession(
           uni
@@ -405,7 +386,7 @@ class IcebergCredentialsTest extends UniTest:
           s.execute("load iceberg")
           s.execute(
             s"attach 'big' as ice (type iceberg, endpoint 'http://localhost:${port}/iceberg', " +
-              s"token '${keyOf("eva")}')"
+              s"token '${ServerTestUsers.keyOf("eva")}')"
           )
           readWithSession(
             {

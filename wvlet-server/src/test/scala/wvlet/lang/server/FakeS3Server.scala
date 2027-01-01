@@ -15,6 +15,7 @@ package wvlet.lang.server
 
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import wvlet.lang.catalog.Profile
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.cloud.storage.StorageException
@@ -284,3 +285,16 @@ object FakeS3Server:
     "AWS_SECRET_ACCESS_KEY" -> "test-secret",
     "AWS_REGION"            -> "us-east-1"
   )
+
+  /** The settings of a connector that reads the server at `url` */
+  def properties(url: String): Map[String, Any] = Map(
+    "s3Endpoint"  -> url,
+    "s3Region"    -> "us-east-1",
+    "s3PathStyle" -> true,
+    "s3Anonymous" -> true
+  )
+
+  /** The default profile, with its connectors reading the server at `url` */
+  def profile(url: String): Profile =
+    val p = Profile.defaultWvletProfile
+    p.copy(connectors = p.connectors.map(c => c.copy(properties = c.properties ++ properties(url))))
