@@ -409,6 +409,13 @@ class SltRunnerTest extends UniTest:
     query("I", "SELECT d FROM t2 WHERE a = 4", "100000000000000000000.0") shouldBe "compared"
     query("I", "SELECT d FROM t2 WHERE a = 4", "200000000000000000000.0") shouldBe
       "only the file differs"
+    // One _ between digits, in a number only
+    query("I", "SELECT 1000000", "1_000_000") shouldBe "compared"
+    query("I", "SELECT 1000", "1_001") shouldBe "only the file differs"
+    Seq("_1000", "1000_", "1__000").foreach { s =>
+      query("I", "SELECT 1000", s) shouldBe "only the file differs"
+    }
+    query("T", "SELECT '1000'", "1_000") shouldBe "only the file differs"
     query("I", "SELECT f FROM t2 ORDER BY a", "1\n0") shouldBe "compared"
     query("I", "SELECT f FROM t2 ORDER BY a", "true\nfalse") shouldBe "compared"
     query("I", "SELECT f FROM t2 ORDER BY a", "0\n1") shouldBe "only the file differs"
