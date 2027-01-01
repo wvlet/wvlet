@@ -22,46 +22,20 @@ import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.test.UniTest
 
-import java.nio.file.Files
-import java.nio.file.Path
 import java.nio.file.Paths
-import java.sql.DriverManager
 
 /**
   * `dataset_file_scans`: an Iceberg table is read file by file through uni's dataset reader, split
   * into its data files and with its manifests' statistics, returning the rows uni's dataset reader
   * returns for the whole table
   */
-class IcebergFilesTest extends UniTest with QueryPlans:
+class IcebergFilesTest extends UniTest with IdFiles:
   private val options = OptimizerOptions().withValidatePlans(true)
   private val on      = WvletEngine(optimizer = options)
   private val off     = on.withOptimizer(options.withDisabled(Optimization.DatasetFileScans))
   private val perFile = on.withOptimizer(options.withDisabled(Optimization.IcebergRowGroups))
 
   private val root = Paths.get("target/engine-test/iceberg_files").toAbsolutePath
-
-  private def clean(p: Path): Unit =
-    if Files.isDirectory(p) then
-      Files.list(p).forEach(clean)
-    Files.deleteIfExists(p)
-
-  /** Write ids [from, from + rows) with a few more columns, in row groups of 2048 */
-  private def write(path: Path, from: Int, rows: Int): Unit =
-    Files.createDirectories(path.getParent)
-    Class.forName("org.duckdb.DuckDBDriver")
-    val conn = DriverManager.getConnection("jdbc:duckdb:")
-    try
-      val st = conn.createStatement()
-      try st.execute(s"""copy (
-             |  select
-             |    range::bigint as id,
-             |    (range % 7)::integer as k,
-             |    case when range % 11 = 0 then null else 'm' || (range % 5) end as mode
-             |  from range(${from}, ${from + rows})
-             |) to '${path}' (format parquet, row_group_size 2048)""".stripMargin)
-      finally st.close()
-    finally
-      conn.close()
 
   /** An Iceberg table of 4 snapshots, each appending a data file of 4096 ids */
   private lazy val table: String =
@@ -79,17 +53,6 @@ class IcebergFilesTest extends UniTest with QueryPlans:
         IcebergWriter.append(dir.toString, src.schema, batches)
     }
     dir.toString
-
-  private def rows(e: WvletEngine, query: String): Seq[String] =
-    withUnexpandedFlow(query) { q =>
-      e.execute(q).rows.map(_.mkString(",")).toSeq.sorted
-    }
-
-  private def ids(src: ParquetSource, spec: ScanSpec): Seq[Long] =
-    src
-      .scan(spec)
-      .flatMap(b => (0 until b.size).map(i => b.column(0).get(i).asInstanceOf[Long]))
-      .toSeq
 
   private def splitIds(src: ParquetSource, spec: ScanSpec): Seq[Seq[Long]] =
     val splits = src.scanSplits(spec).getOrElse(fail("no splits"))
