@@ -668,7 +668,8 @@ class WvletFlowCommandTest extends UniTest:
 
   test("report when no scheduled flows exist for the scheduler") {
     // The working folder has no flows with a schedule: config, so the daemon exits immediately
-    WvletMain.main(s"flow scheduler -w ${flowDir}")
+    captureStdout(WvletMain.main(s"flow scheduler -w ${flowDir}")) shouldContain
+      "No flows with a schedule: config were found"
   }
 
   test("evaluate schedules once and exit with scheduler --once") {
