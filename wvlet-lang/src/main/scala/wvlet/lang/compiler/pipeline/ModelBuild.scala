@@ -501,7 +501,12 @@ object ModelBuildPlanner:
           case Some(target) =>
             Some(persistedScan(target, s.span))
           case None if s.modelArgs.isEmpty && !inlining.contains(name) =>
-            graph.ephemeral.get(name).map(md => loop(md.child.body, inlining + name))
+            // A model with parameters stays, as GenSQL binds the defaults
+            graph
+              .ephemeral
+              .get(name)
+              .filter(_.params.isEmpty)
+              .map(md => loop(md.child.body, inlining + name))
           case None =>
             None
 

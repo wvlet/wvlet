@@ -1872,6 +1872,43 @@ object GenSQL extends Phase("generate-sql"):
     ctx.outersIterator.map(_.owner).filter(_.isModelDef).toList.reverse
 
   /**
+    * The value of each parameter of a model: the argument, or the default of the parameter. The
+    * names in the arguments were bound where the model is read
+    */
+  private def argumentsOf(m: ModelScan, md: ModelDef)(using
+      ctx: Context
+  ): List[(TermName, Expression)] =
+    def fail(message: String): Nothing =
+      throw StatusCode.INVALID_ARGUMENT.newException(message, SourceLocator.locationOf(m))
+
+    val modelName = m.name.name
+    if m.modelArgs.size > md.params.size then
+      fail(
+        s"Model ${modelName} takes ${md.params.size} arguments, but ${m.modelArgs.size} were given"
+      )
+    val passed = m
+      .modelArgs
+      .zipWithIndex
+      .map((arg, index) => arg.name.getOrElse(md.params(index).name).name -> arg.value)
+    passed.foreach { (name, _) =>
+      if !md.params.exists(_.name.name == name) then
+        fail(s"Model ${modelName} has no parameter '${name}'")
+      if passed.count(_._1 == name) > 1 then
+        fail(s"The parameter '${name}' of model ${modelName} is given twice")
+    }
+    val arguments       = passed.toMap
+    lazy val outerScope = contextBindingRule(Set.empty)(using contextOutsideModels)
+    md.params
+      .map { p =>
+        val value = arguments
+          .get(p.name.name)
+          .orElse(p.defaultValue.map(_.transformUpExpression(outerScope)))
+          .getOrElse(fail(s"The parameter '${p.name.name}' of model ${modelName} needs a value"))
+        p.name -> value
+      }
+  end argumentsOf
+
+  /**
     * Inline the body of the model referenced by the given ModelScan, binding the model arguments in
     * a new child context
     */
@@ -1905,41 +1942,25 @@ object GenSQL extends Phase("generate-sql"):
     sym.symbolInfo
     sym.tree match
       case md: ModelDef =>
-        if m.modelArgs.size > md.params.size then
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(
-              s"Model ${modelName} takes ${md.params.size} arguments, but ${m
-                  .modelArgs
-                  .size} were given",
-              SourceLocator.locationOf(m)
-            )
         // The body reads its own parameters and what is bound around the models, but not the
         // parameters of the models that read it. The outer contexts stay, as the expansion stack
         val newCtx = bodyContextOf(sym)
           .newContext(sym)
           .copy(scope = contextOutsideModels.scope.newChildScope)
-        m.modelArgs
-          .zipWithIndex
-          .foreach { (arg, index) =>
-            val argName: TermName = arg.name.getOrElse(md.params(index).name)
-            // The argument value is already resolved in the caller's context
-            // by substituteContextBindings
-            val argValue = arg.value
-
-            // Register function arguments to the model's context scope
-            val argSym = Symbol(ctx.global.newSymbolId, arg.span)
-            argSym.symbolInfo = ValSymbolInfo(
-              newCtx.owner,
-              symbol = argSym,
-              name = argName,
-              tpe = argValue.dataType,
-              expr = argValue,
-              compilationUnit = ctx.compilationUnit,
-              isModelArgument = true
-            )
-            newCtx.scope.add(argName, argSym)
-          }
+        argumentsOf(m, md).foreach { (argName, argValue) =>
+          // Register function arguments to the model's context scope
+          val argSym = Symbol(ctx.global.newSymbolId, argValue.span)
+          argSym.symbolInfo = ValSymbolInfo(
+            newCtx.owner,
+            symbol = argSym,
+            name = argName,
+            tpe = argValue.dataType,
+            expr = argValue,
+            compilationUnit = ctx.compilationUnit,
+            isModelArgument = true
+          )
+          newCtx.scope.add(argName, argSym)
+        }
 
         // TODO: How to propagate comments in the model Query body?
         expandRelation(md.child.body, growth)(using newCtx)

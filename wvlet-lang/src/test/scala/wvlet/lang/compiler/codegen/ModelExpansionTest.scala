@@ -25,6 +25,41 @@ class ModelExpansionTest extends UniTest:
     val result   = compiler.compileSingleUnit(unit)
     GenSQL.generateSQL(unit)(using result.context)
 
+  private val rows = "from [[1, 2]] as t(a, b)"
+
+  test("use the default of a parameter without an argument") {
+    val model = s"model m(x: int = 1, y: int = 2) = { ${rows} where a = x and b = y }"
+    generateSQL(s"${model}\nfrom m") shouldContain "a = 1 and b = 2"
+    generateSQL(s"${model}\nfrom m(5)") shouldContain "a = 5 and b = 2"
+    generateSQL(s"${model}\nfrom m(y = 5)") shouldContain "a = 1 and b = 5"
+    // A val in a default
+    generateSQL(s"val k = 7\nmodel m(x: int = k) = { ${rows} where a = x }\nfrom m") shouldContain
+      "a = 7"
+  }
+
+  test("report a missing, an unknown, and a repeated argument") {
+    val model = s"model m(x: int, y: int = 2) = { ${rows} where a = x and b = y }"
+    for (call, message) <- Seq(
+        "m"           -> "'x' of model m needs a value",
+        "m(y = 1)"    -> "'x' of model m needs a value",
+        "m(1, z = 1)" -> "has no parameter 'z'",
+        "m(1, x = 2)" -> "is given twice",
+        "m(1, 2, 3)"  -> "takes 2 arguments, but 3 were given"
+      )
+    do
+      val e = intercept[WvletLangException](generateSQL(s"${model}\nfrom ${call}"))
+      e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      e.getMessage shouldContain message
+  }
+
+  test("call a function that has the name of a val or a parameter") {
+    generateSQL(s"val abs = 2000\n${rows} select abs(a) as y, abs as z") shouldContain
+      "abs(a) as y, 2000 as z"
+    generateSQL(
+      s"model m(abs: int) = { ${rows} select abs(a) as y, abs as z }\nfrom m(3)"
+    ) shouldContain "abs(a) as y, 3 as z"
+  }
+
   test("report a user error for a self-recursive model reference") {
     val e = intercept[WvletLangException] {
       generateSQL("""model model_self = {
