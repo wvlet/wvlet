@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog
 import java.io.OutputStream
 import wvlet.lang.compiler.remote.RemoteLocation
 import wvlet.lang.engine.exec.RemoteCall
+import wvlet.lang.skill.SkillEnv
 import wvlet.uni.cloud.AwsCredentialsProvider
 import wvlet.uni.cloud.CloudException
 import wvlet.uni.log.LogSupport
@@ -42,9 +43,8 @@ private[engine] object RemoteS3 extends LogSupport:
   private val regions = scala.collection.mutable.HashMap.empty[String, String]
 
   /** The endpoint that the AWS environment names, which uni doesn't look for */
-  def environmentEndpoint: Option[String] = Seq("AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL")
-    .flatMap(sys.env.get)
-    .find(_.nonEmpty)
+  def environmentEndpoint: Option[String] =
+    Seq("AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL").flatMap(SkillEnv.get).headOption
 
   /**
     * The endpoint of `s`; once another process has resolved `s`, this one's environment is ignored
