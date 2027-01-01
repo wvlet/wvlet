@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.LockSupport
 
 /** A fixed pool of daemon threads, shared by every query */
-trait TaskRunnerCompatImpl extends TaskRunnerCompat:
+trait TaskRunnerCompatImpl extends TaskRunnerCompat with ThreadCpuTimeCompat:
   lazy val default: TaskRunner =
     val n = TaskRunner.configuredParallelism(Runtime.getRuntime.availableProcessors())
     if n <= 1 then
@@ -50,8 +50,6 @@ trait TaskRunnerCompatImpl extends TaskRunnerCompat:
   def takeInterrupt(): Boolean = Thread.interrupted()
 
   def restoreInterrupt(): Unit = Thread.currentThread().interrupt()
-
-  def threadCpuNanos(): Long = -1L
 
 /**
   * Runs tasks on a fixed thread pool. Coordinator tasks ([[TaskRunner.coordinate]]) run on a

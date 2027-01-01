@@ -149,8 +149,8 @@ class StartSharedOp(val child: Operator, shared: Seq[SharedBatches], runner: Tas
 
   override def close(): Unit =
     if handles.nonEmpty then
-      // Coordinators that haven't started computing never will; wait for those that have. A
-      // future's cancel also succeeds on a running task, so it only drops queued ones early
+      // Coordinators that haven't started computing never will; wait for those that have.
+      // Cancel drops only tasks that haven't started
       closed = true
       handles.foreach(_.cancel())
       shared.foreach(_.awaitIfStarted())

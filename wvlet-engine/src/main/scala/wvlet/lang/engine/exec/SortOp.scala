@@ -248,7 +248,7 @@ object SortOp:
   /**
     * Cuts of sorted runs at `ranges + 1` evenly spaced ranks 0 .. n of their merge: `cuts(t)(r)` is
     * how many rows of run r come before rank `n * t / ranges`. Rows are ordered by (key, run,
-    * position), so ties go to the earlier run as in [[merge]]
+    * position), so ties go to the earlier run as in [[mergeRange]]
     */
   def splitRanks(
       runs: Array[Array[Int]],
@@ -336,27 +336,15 @@ object SortOp:
     lo
 
   /**
-    * The first `limit` rows of sorted runs, merged with a binary heap of the runs' heads. Ties go
-    * to the earlier run, so merging stable sorts of consecutive chunks gives the stable sort of all
-    */
-  def merge(runs: Array[Array[Int]], cmp: SortOp.RowComparator, limit: Int): Array[Int] =
-    val to = new Array[Int](runs.length)
-    var r  = 0
-    while r < runs.length do
-      to(r) = runs(r).length
-      r += 1
-    mergeRange(runs, cmp, new Array[Int](runs.length), to, limit)
-
-  /**
-    * Merges the rows `from(r)` until `to(r)` of each sorted run r (up to `limit` rows), ties going
-    * to the earlier run
+    * Merges the rows `from(r)` until `to(r)` of each sorted run r with a binary heap of the runs'
+    * heads. Ties go to the earlier run, so merging stable sorts of consecutive chunks gives the
+    * stable sort of all
     */
   def mergeRange(
       runs: Array[Array[Int]],
       cmp: SortOp.RowComparator,
       from: Array[Int],
-      to: Array[Int],
-      limit: Int = Int.MaxValue
+      to: Array[Int]
   ): Array[Int] =
     // Not in the loops here or in IndexSort, where a check slows sorts by 10% or more
     QueryToken.check()
@@ -365,7 +353,7 @@ object SortOp:
     while r < runs.length do
       total += to(r) - from(r)
       r += 1
-    val out = new Array[Int](math.min(limit.toLong, total).toInt)
+    val out = new Array[Int](Math.toIntExact(total))
     val pos = from.clone()
     // Min-heap of run ids by their current head row
     val heap                          = new Array[Int](runs.length)
