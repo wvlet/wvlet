@@ -106,10 +106,7 @@ object RowChanges:
   )(run: String => Seq[IndexedSeq[Option[String]]]): Either[String, RowChanges] =
     def nameOf(c: NamedType) = c.name.name
     val shared               = beforeColumns.filter(b =>
-      afterColumns.exists(a =>
-        nameOf(a).equalsIgnoreCase(nameOf(b)) &&
-          a.dataType.typeDescription == b.dataType.typeDescription
-      )
+      afterColumns.exists(a => nameOf(a).equalsIgnoreCase(nameOf(b)) && a.dataType == b.dataType)
     )
     val keys = key.flatMap(k => shared.find(c => nameOf(c).equalsIgnoreCase(k)))
     if shared.isEmpty then

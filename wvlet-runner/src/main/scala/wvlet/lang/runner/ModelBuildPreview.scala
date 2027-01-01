@@ -73,12 +73,29 @@ object ColumnChanges:
     ColumnChanges(
       added = after.filterNot(c => old.contains(key(c))),
       removed = before.filterNot(c => now.contains(key(c))),
-      retyped = after.flatMap(c =>
-        old.get(key(c)).filter(_.dataType.typeDescription != c.dataType.typeDescription).map(_ -> c)
-      ),
+      retyped = after.flatMap(c => old.get(key(c)).filter(_.dataType != c.dataType).map(_ -> c)),
       reordered =
         ordered && before.map(key).filter(now.contains) != after.map(key).filter(old.contains)
     )
+
+  /**
+    * The text of a column's type. Unlike `typeDescription`, it tells any two types apart that a
+    * build does: it has the time zone of a timestamp and the size of an array, also in a struct
+    */
+  def typeTextOf(t: DataType): String =
+    t match
+      case NamedType(name, fieldType) =>
+        s"${name}:${typeTextOf(fieldType)}"
+      case t: DataType.TimestampType =>
+        t.toString
+      case DataType.FixedSizeArrayType(elem, size) =>
+        s"array(${typeTextOf(elem)},${size})"
+      case t if t.typeParams.nonEmpty =>
+        s"${t.typeName}(${t.typeParams.map(typeTextOf).mkString(",")})"
+      case other =>
+        other.typeDescription
+
+end ColumnChanges
 
 /**
   * What a build would do to a model
@@ -162,6 +179,7 @@ case class ModelBuildPreview(models: List[ModelPreview], testErrors: List[ModelC
 end ModelBuildPreview
 
 object ModelBuildPreview:
+  import ColumnChanges.typeTextOf
 
   private def isUndecided(m: ModelPreview): Boolean =
     m.state == BuiltModelState.Unknown && m.columns.exists(_.isEmpty)
@@ -194,7 +212,7 @@ object ModelBuildPreview:
       List(s"downstream of ${m.changedUpstreams.mkString(", ")}")
 
   private def detailsOf(m: ModelPreview): List[String] =
-    def column(c: NamedType) = s"${c.name.name}: ${c.dataType.typeDescription}"
+    def column(c: NamedType) = s"${c.name.name}: ${typeTextOf(c.dataType)}"
     val columns              = m
       .columns
       .toList
@@ -202,9 +220,7 @@ object ModelBuildPreview:
         c.added.map(a => s"+ ${column(a)}") ++ c.removed.map(r => s"- ${column(r)}") ++
           c.retyped
             .map((was, now) =>
-              s"~ ${now.name.name}: ${was.dataType.typeDescription} -> ${now
-                  .dataType
-                  .typeDescription}"
+              s"~ ${now.name.name}: ${typeTextOf(was.dataType)} -> ${typeTextOf(now.dataType)}"
             ) ++ Option.when(c.reordered)("~ the order of the columns")
       }
     val fails  = m.errors.nonEmpty || m.failedUpstreams.nonEmpty
@@ -272,11 +288,9 @@ object ModelBuildPreview:
         .retyped
         .headOption
         .map((was, now) =>
-          s"column ${now.name.name} is now ${now
-              .dataType
-              .typeDescription}, but the history has ${was
-              .dataType
-              .typeDescription}. Cast it in the model"
+          s"column ${now.name.name} is now ${typeTextOf(
+              now.dataType
+            )}, but the history has ${typeTextOf(was.dataType)}. Cast it in the model"
         )
     )
 
