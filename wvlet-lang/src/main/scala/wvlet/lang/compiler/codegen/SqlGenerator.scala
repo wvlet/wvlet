@@ -5763,11 +5763,16 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           if takesSingleUnits && !ofSqlText =>
         expr(GenericLiteral(DataType.DurationType, s, span))
       case c: Cast if c.castType == DataType.DurationType && takesSingleUnits && !ofSqlText =>
+        // Hive multiplies only numbers
+        val hint =
+          if isHive then
+            ""
+          else
+            ". Multiply a literal instead: n * '1 day':duration"
         throw StatusCode
           .NOT_IMPLEMENTED
           .newException(
-            s"${dbType} can't cast a value to a duration. Multiply a literal instead: " +
-              "n * '1 day':duration",
+            s"${dbType} can't cast a value to a duration${hint}",
             ctx.sourceLocationAt(c.span)
           )
       case c: Cast =>

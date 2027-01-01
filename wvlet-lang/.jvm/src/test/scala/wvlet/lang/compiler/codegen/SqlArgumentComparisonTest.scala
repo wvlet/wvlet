@@ -138,11 +138,15 @@ class SqlArgumentComparisonTest extends UniTest:
 
   test("name the aggregates of conditions as Hive does") {
     val sql = normalized(
-      fromWv("from t\nagg bool_and(x) as a, every(x = 1) as b, bool_or(x) as c", DBType.Hive)
+      fromWv(
+        "from t\nagg bool_and(x) as a, every(x = 1) as b, BOOL_OR(x) as c, mydb.every(x) as d",
+        DBType.Hive
+      )
     )
     sql shouldContain "min(x) as a"
     sql shouldContain "min(x = 1) as b"
     sql shouldContain "max(x) as c"
+    sql shouldContain "every(x) as d"
   }
 
   test("keep the comparison in window arguments") {
