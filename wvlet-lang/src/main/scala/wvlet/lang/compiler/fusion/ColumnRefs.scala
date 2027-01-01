@@ -136,12 +136,7 @@ object ColumnRefs:
     map(e, aliases) {
       case ColumnRef(Some(q), n) if aliasMap.get(q).exists(_ != q) =>
         Some(
-          DotRef(
-            UnquotedIdentifier(aliasMap(q), NoSpan),
-            UnquotedIdentifier(n, NoSpan),
-            DataType.UnknownType,
-            NoSpan
-          )
+          DotRef(UnquotedIdentifier(aliasMap(q), NoSpan), ident(n), DataType.UnknownType, NoSpan)
         )
       case _ =>
         None
