@@ -35,6 +35,7 @@ import java.nio.file.Files
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.sql.SQLException
 import java.util.concurrent.atomic.AtomicReference
 import scala.jdk.CollectionConverters.*
 
@@ -231,7 +232,9 @@ object QuerySurvival:
   private def isExpectedCause(e: Throwable): Boolean =
     e match
       case _: WvletLangException | _: ArithmeticException | _: IOException | _: ParquetException |
-          _: JSONParseException | _: InterruptedException | _: ColumnNotFound =>
+          _: JSONParseException | _: InterruptedException | _: ColumnNotFound |
+          // DuckDB reads what the engine hands over, and may refuse it
+          _: SQLException =>
         true
       case _ =>
         // Of a damaged page, whose class is private in uni
