@@ -15,6 +15,7 @@ package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.engine.exec.AggSpill
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
 
@@ -142,12 +143,21 @@ class EngineIntervalTest extends UniTest:
       "select g, avg(to_seconds(sec)) as a, avg(to_days(n) + to_seconds(sec)) as b from big group by g",
       "select avg(to_months(n) + to_hours(n)) as a, count(distinct to_seconds(sec)) as c from big",
       "select to_hours(n % 3 * 24) as v, count(*) as c from big group by to_hours(n % 3 * 24)",
-      // Equal intervals written differently group together, also when the aggregation spills
+      // Equal intervals written differently group together
       """select epoch(v) as e, count(*) as c from (
         |  select case when k % 2 = 0 then to_days(n % 3) else to_hours(n % 3 * 24) end as v from big
         |) group by v""".stripMargin,
       "select g, count(*) as c from big b join (select to_days(n) as v from big where k < 5) s on to_hours(b.n * 24) = s.v group by g"
     )
+  }
+
+  test("equal intervals written differently group together in spilled partitions") {
+    val files = AggSpill.filesWritten.get()
+    check("""select epoch(v) as e, count(*) as c from (
+        |  select case when k // 5000 % 2 = 0 then to_days(k % 5000) else to_hours(k % 5000 * 24) end as v
+        |  from big
+        |) group by v""".stripMargin)
+    (AggSpill.filesWritten.get() > files) shouldBe true
   }
 
   test("interval arithmetic") {

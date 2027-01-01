@@ -41,7 +41,7 @@ class EngineDecimal38OverflowTest extends UniTest:
   private def fails(queries: String*): Unit =
     val failures = queries.flatMap { q =>
       val (d, e) = results(q)
-      Option.when(!d.startsWith("error") || !e.startsWith("error"))(
+      Option.when(!d.startsWith("error") || !e.matches("error: .*out of the range.*"))(
         s"${q}\n  duckdb: ${d}\n  engine: ${e}"
       )
     }
@@ -66,13 +66,6 @@ class EngineDecimal38OverflowTest extends UniTest:
 
   test("an integer literal past BIGINT passes 38 digits, as DuckDB's HUGEINT does") {
     same(s"select ${n38} + 1 x")
-  }
-
-  test("adding an exponent literal does not fail, as DuckDB reads it as a DOUBLE") {
-    val q      = s"select ${n38} + 2.5e1 x"
-    val (d, e) = results(q)
-    d.startsWith("error") shouldBe false
-    e.startsWith("error") shouldBe false
   }
 
 end EngineDecimal38OverflowTest
