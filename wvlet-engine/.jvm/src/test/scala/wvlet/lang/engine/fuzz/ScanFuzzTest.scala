@@ -37,6 +37,7 @@ import wvlet.uni.io.Gzip
 import java.nio.file.Files
 import java.nio.file.Path
 import scala.jdk.CollectionConverters.*
+import scala.util.control.NonFatal
 
 /**
   * Queries that scan a damaged file must end in rows or in an error that names the file, within the
@@ -181,6 +182,20 @@ class ScanFuzzTest extends ReaderFuzzTest:
     val path = Files.write(folder.resolve("warm-up.parquet"), b).toString
     (engineOver(ParquetSource("f", path)).execute(q).toExternalRows().size > 0) shouldBe true
 
+  /**
+    * A process that has just started allocates more, so a target that runs alone starts with this
+    */
+  private def warmUp(source: TableSource): Unit =
+    for
+      _        <- 1 to 20
+      (q, ctx) <- queries
+    do
+      // Some queries don't fit the columns of some seeds
+      try
+        engineOver(source).execute(q)(using ctx).toExternalRows()
+      catch
+        case NonFatal(_) =>
+
   private def scanFile(b: Array[Byte]): Unit = scan(b, "parquet")(ParquetSource("f", _))
 
   test("should end a scan of any Parquet file in rows or an error") {
@@ -209,6 +224,7 @@ class ScanFuzzTest extends ReaderFuzzTest:
     metadata.size shouldBe 3
     val (all, ctx) = queries(1)
     engineOver(ParquetSource("f", table.toString)).execute(all)(using ctx).numRows shouldBe 40
+    warmUp(ParquetSource("f", table.toString))
     metadata.foreach { file =>
       val original = Files.readAllBytes(file)
       val kind     =
@@ -256,6 +272,10 @@ class ScanFuzzTest extends ReaderFuzzTest:
       sources: (String => TableSource)*
   ): Unit =
     val zipped = seeds.map(s => Gzip.compress(s.getBytes("UTF-8")))
+    zipped.foreach { b =>
+      val path = Files.write(folder.resolve(s"warm-up.${extension}"), b).toString
+      sources.foreach(source => warmUp(source(path)))
+    }
     fuzz(target).withSeedBytes(zipped*)(b => sources.foreach(scan(b, extension)(_)))
     // A change of zipped bytes seldom passes the checksum, so change the text too
     fuzz(s"${target}-text").withSeedBytes(seeds.map(_.getBytes("UTF-8"))*)(b =>
