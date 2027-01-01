@@ -320,7 +320,8 @@ final class ClusterStats:
     "join_filters"          -> joinFilters.get,
     "resumed_queries"       -> resumedQueries.get,
     "restored_tasks"        -> restoredTasks.get,
-    "swept_objects"         -> sweptObjects.get
+    "swept_objects"         -> sweptObjects.get,
+    "memory_kills"          -> memoryKills.get
   )
 
 end ClusterStats
@@ -3141,7 +3142,8 @@ class ClusterCoordinator(
           // A page released under `none` (a consumer attempt ran again)
           throw RetryQuery(e.getMessage, e)
       finally
-        reader.close()
+        // The reader isn't closed: that waits for producers, also of a query that was cancelled.
+        // The workers drop what it didn't read when the query ends
         if !kept && rows != null then
           rows.close()
       end try

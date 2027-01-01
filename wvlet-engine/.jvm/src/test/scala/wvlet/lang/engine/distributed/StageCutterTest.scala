@@ -530,6 +530,29 @@ class StageCutterTest extends UniTest:
     on.stages.count(s => s.broadcastCandidate && s.verifyBroadcast) shouldBe 1
   }
 
+  test("should check the size of a left build that reads a shared stage twice") {
+    // A RIGHT join that builds on its left input: only the left may broadcast
+    def buildLeft(p: RuntimePlan): RuntimePlan =
+      p match
+        case j: RuntimePlan.Join =>
+          j.copy(kind = JoinKind.Right, buildLeft = true)
+        case other =>
+          other.withChildren(other.children.map(buildLeft))
+    val plan = buildLeft(sqlPlan("""with t as (
+        |  select o_custkey as k, max(o_orderkey) as o from orders group by o_custkey
+        |)
+        |select x.c, l_quantity from (select a.o as o, b.o as c from t a join t b on a.k = b.k) x
+        |join lineitem on x.o = l_orderkey""".stripMargin))
+    val on = StageCutter(
+      CutOptions.of(OptimizerOptions()).withBroadcastRows(0).withBroadcastBytes(1L << 30)
+    ).cut(plan)
+    debug(on.explain)
+    val verified = on.stages.filter(s => s.broadcastCandidate && s.verifyBroadcast)
+    verified.size shouldBe 1
+    // The stage that the join builds on, not the copy of the shared one
+    Replanner.probeStage(on, verified.head.id).nonEmpty shouldBe true
+  }
+
   test("should broadcast a build of the first few rows of a large shared CTE") {
     val plan = sqlPlan(s"""${totals} select a.k, b.v from t a join (
         |  select k, v from f order by v desc limit 100
