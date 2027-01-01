@@ -130,10 +130,8 @@ DuckDB departs from standard SQL	join/inner/test_using_chain.test	68	rows differ
 DuckDB departs from standard SQL	join/natural/natural_join.test	46	rows differ	f29f1ef07df2	1
 DuckDB departs from standard SQL	join/pushdown/pushdown_generated_columns.test	16	rows differ	400f6a2f19fd	1
 NaN, -0.0 and infinity	window/test_boundary_expr.test	96	rows differ	a2b666325d54	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/timestamp_casts.test	154	rows differ	9904f3cf660b	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/test_timestamp_lower_bound.test	36	rows differ	76349dba8eb7	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	parser/reject_accidental_type_syntax.test	6	the engine accepts what must fail	66af023f6ab1	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	timezone/test_icu_parse_time_zone_per_row.test	18	rows differ	1953fb3de9b8	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/timestamp_ns_interval_add.test	12	rows differ	f39d397af736	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/timestamp_ns_interval_add.test	337	the engine accepts what must fail	2a4e2d95535a	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/timestamp_ns_interval_add.test	342	the engine accepts what must fail	7387d63bb106	1
