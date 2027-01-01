@@ -293,6 +293,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     scanner = newScanner(t.offset)
     pendingStatements = Vector.empty
     statementBlockDepth = 0
+    bracketDepth = 0
     stageCommands = None
     inTransactionBlock = false
     rowBagAllowed = false
@@ -310,6 +311,12 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       if expected == WvletToken.COMMA && lastToken != null && lastToken.token == WvletToken.COMMA
       then
         syntaxError("Nothing between two commas", t.span, hint = "remove one of them")
+      expected match
+        case WvletToken.L_BRACE | WvletToken.L_PAREN =>
+          bracketDepth += 1
+        case WvletToken.R_BRACE | WvletToken.R_PAREN =>
+          bracketDepth -= 1
+        case _ =>
       lastToken = t
       t
     else
@@ -412,6 +419,19 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   // brace at statement head ends the statement list
   private var statementBlockDepth: Int = 0
 
+  // The open braces and parentheses, and those around the statement being read
+  private var bracketDepth: Int   = 0
+  private var statementDepth: Int = 0
+
+  /** Fail at `t`, which starts the statement `name`, if a query is being read inside brackets */
+  private def noStatementInQuery(name: String, t: TokenData[WvletToken], hint: String): Unit =
+    if bracketDepth > statementDepth then
+      syntaxError(
+        s"${name} is a statement, and can't be inside of a query, a model, or a stage",
+        t.span,
+        hint = hint
+      )
+
   def statements(): List[LogicalPlan] =
     val stmts = List.newBuilder[LogicalPlan]
     while readStatement(stmts) do
@@ -430,6 +450,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         consume(WvletToken.SEMICOLON)
         true
       case _ =>
+        statementDepth = bracketDepth
         stmts += statement()
         stmts ++= pendingStatements
         pendingStatements = Vector.empty
@@ -773,17 +794,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   private def stageWrite(body: Relation): Relation =
     scanner.lookAhead().token match
       case WvletToken.SAVE | WvletToken.APPEND =>
-        val t       = scanner.lookAhead()
-        val written = updateOpsIfExists(body)
-        if pendingStatements.nonEmpty then
-          pendingStatements = Vector.empty
-          throw StatusCode
-            .SYNTAX_ERROR
-            .newException(
-              "A stage writes its own rows: use `from ... save to <table>` without a { } block",
-              t.sourceLocation
-            )
-        written
+        updateOpsIfExists(body)
       case _ =>
         body
 
@@ -2562,6 +2573,12 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     val name = identifier()
     if name.fullName.isEmpty then
       syntaxError("Expected the name of a type, but found an empty name", name.span)
+    if name.isInstanceOf[DigitIdentifier] then
+      syntaxError(
+        s"Expected the name of a type, but found ${quoted(name.span)}",
+        name.span,
+        hint = "call a function for a part of an array: list_slice(xs, 1, 2) instead of xs[1:2]"
+      )
     name
 
   private def emptyTypeArgs(typeName: String, bracket: TokenData[WvletToken]): Nothing =
@@ -2893,8 +2910,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     scanner.lookAhead().token match
       case WvletToken.IN =>
         consume(WvletToken.IN)
-        val scopes       = List.newBuilder[DefContext]
-        def isAfterScope = lastToken.token != WvletToken.IN && lastToken.token != WvletToken.COMMA
+        val scopes          = List.newBuilder[DefContext]
         def nextScope: Unit =
           val t = scanner.lookAhead()
           t.token match
@@ -2903,11 +2919,6 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               nextScope
             case WvletToken.COLON | WvletToken.EQ | WvletToken.EXTENDS =>
             // ok
-            case WvletToken.EOF if isAfterScope =>
-            // A declaration without a body
-            case WvletToken.LIKE
-                if isAfterScope && scanner.peekAhead(2).lift(1).exists(_.token.isIdentifier) =>
-            // table t in c.s like other
             case _ =>
               // A context is either a dialect name (in duckdb) or a catalog.schema table
               // location for schema-bound table types (in mydb.sales)
@@ -2929,7 +2940,12 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
                       t.sourceLocation
                     )
               scopes += DefContext(None, nameOrType, spanFrom(t))
-              nextScope
+              // Without a comma the list ends, as a declaration may have no body
+              val next = scanner.lookAhead()
+              if next.token == WvletToken.COMMA then
+                nextScope
+              else if next.token.isIdentifier then
+                noNameWithoutComma(next)
           end match
         end nextScope
         nextScope
@@ -3092,7 +3108,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               consume(WvletToken.LAST)
               Some(NullOrdering.NullIsLast)
             case _ =>
-              None
+              expected("'first' or 'last'", scanner.lookAhead())
         case _ =>
           None
 
@@ -3224,17 +3240,19 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     // A `{` after the save/append target means the block form: the statement carries its own
     // query, and the preceding query statement is already complete. The parsed block statement
     // is handed to statements() through pendingStatements
+    val t                                                          = scanner.lookAhead()
     def flowOrBlock(makeStatement: Relation => Relation): Relation =
       if scanner.lookAhead().token == WvletToken.L_BRACE then
-        // The block may set aside statements too, which run after this one
-        val before    = pendingStatements
-        val statement = makeStatement(blockQuery())
-        pendingStatements = (before :+ statement) ++ pendingStatements.drop(before.size)
+        noStatementInQuery(
+          s"'${t.str} ... { }'",
+          t,
+          s"write '${t.str} to <table>' without { } to write the rows of the query before it"
+        )
+        pendingStatements :+= makeStatement(blockQuery())
         r
       else
         makeStatement(r)
 
-    val t = scanner.lookAhead()
     t.token match
       case WvletToken.SAVE =>
         consume(WvletToken.SAVE)
@@ -3887,6 +3905,11 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       )
     items
 
+  /** Fail at the name `t` if it is on the line of the item before it */
+  private def noNameWithoutComma(t: TokenData[WvletToken], hint: String = ""): Unit =
+    if src.offsetToLine(t.offset) == src.offsetToLine(lastToken.offset) then
+      syntaxError(s"Expected ',' before ${quoted(t.span)}", t.span, hint = hint)
+
   /** Names separated by commas. A keyword that isn't reserved is a name after a comma, too */
   private def nameList[A](item: () => A): List[A] =
     commaSeparated(t => t.tokenType != TokenType.Keyword || t.isNonReservedKeyword)(item)
@@ -3921,6 +3944,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         val isRenameStatement =
           (name.leafName == "table" || name.leafName == "schema") && next.token.isName
         if isRenameStatement then
+          noStatementInQuery(s"'rename ${name.leafName}'", t, "write it after the query")
           val target = qualifiedId()
           consume(WvletToken.TO)
           val newName = qualifiedId()
@@ -4068,33 +4092,33 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         values.result()
       end pivotValues
 
-      // Without a comma, a keyword that isn't reserved starts the next operator
-      def canBeKey = lastToken.token == WvletToken.ON || lastToken.token == WvletToken.COMMA
+      def pivotKey(): PivotKey =
+        val t      = scanner.lookAhead()
+        val name   = identifierSingle()
+        val values =
+          scanner.lookAhead().token match
+            case WvletToken.IN =>
+              consume(WvletToken.IN)
+              consume(WvletToken.L_PAREN)
+              val values = pivotValues
+              consume(WvletToken.R_PAREN)
+              values
+            case _ =>
+              Nil
+        PivotKey(name, values, spanFrom(t))
 
-      def pivotKeys: List[PivotKey] =
+      // A name on the next line, or after `apply`, is a query fragment
+      def noNameAfterKeys(): Unit =
         val t = scanner.lookAhead()
-        t.token match
-          case id if id.isIdentifier || id.isNonReservedKeyword && canBeKey =>
-            val pivotKey = identifierSingle()
-            scanner.lookAhead().token match
-              case WvletToken.IN =>
-                consume(WvletToken.IN)
-                consume(WvletToken.L_PAREN)
-                val values = pivotValues
-                consume(WvletToken.R_PAREN)
-                PivotKey(pivotKey, values, spanFrom(t)) :: pivotKeys
-              case _ =>
-                PivotKey(pivotKey, Nil, spanFrom(t)) :: pivotKeys
-          case WvletToken.COMMA =>
-            consume(WvletToken.COMMA)
-            pivotKeys
-          case _ =>
-            Nil
-      end pivotKeys
+        if t.token.isIdentifier && t.str != WvletParser.applyKeyword &&
+          lastToken.token != WvletToken.COMMA
+        then
+          noNameWithoutComma(t, "add a comma between two keys, or '|' before a query fragment")
 
       val t = consume(WvletToken.PIVOT)
       consume(WvletToken.ON)
-      val keys = itemsOf(t)(pivotKeys)
+      val keys = itemsOf(t)(nameList(() => pivotKey()))
+      noNameAfterKeys()
 
       val groupByItems =
         scanner.lookAhead().token match
@@ -4182,9 +4206,14 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   /** `name = value`, where the value is the whole rest of the item: `is_long = a.length > 6` */
   private def assignment(): (Identifier, Expression) =
     val name = identifierSingle()
-    consume(WvletToken.EQ)
+    consumeEquals()
     val value = expression()
     (name, value)
+
+  private def consumeEquals(): Unit =
+    val t = consume(WvletToken.EQ)
+    if scanner.lookAhead().token == WvletToken.EQ then
+      syntaxError("'= =' is not an operator", t.span, hint = "write '='")
 
   def selectItem(): SingleColumn = node {
     val t = scanner.lookAhead()
@@ -4653,11 +4682,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     val t = scanner.lookAhead()
     t.token match
       case WvletToken.EQ =>
-        consume(WvletToken.EQ)
-        scanner.lookAhead().token match
-          case WvletToken.EQ =>
-            consume(WvletToken.EQ)
-          case _ =>
+        consumeEquals()
         val right = additiveExpression()
         valueExpressionRest(Eq(expr, right, spanFrom(t)))
       case WvletToken.NEQ =>
@@ -4820,6 +4845,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
                 None
               case other =>
                 Some(expression())
+          if scanner.lookAhead().token != WvletToken.WHEN then
+            expected("'when'", scanner.lookAhead())
           nextCase
           CaseExpr(target, cases.result(), elseClause, spanFrom(t))
         case WvletToken.EXISTS =>
