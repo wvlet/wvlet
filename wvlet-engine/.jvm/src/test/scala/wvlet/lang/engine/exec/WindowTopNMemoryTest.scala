@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.exec
 
+import wvlet.lang.engine.BenchmarkQueries
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
@@ -27,10 +28,6 @@ import wvlet.lang.engine.distributed.WorkerLauncher
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
-import wvlet.lang.model.plan.ExecuteQuery
-import wvlet.lang.model.plan.ExecuteTasks
-import wvlet.lang.model.plan.ExecutionPlan
-import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -117,16 +114,8 @@ object WindowTopNMemoryProbe:
       CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = DBType.Wvlet)
     ).compileSingleUnit(unit)
     r.reportAllErrors
-    given Context                                = r.context
-    def find(e: ExecutionPlan): Option[Relation] =
-      e match
-        case ExecuteQuery(q: Relation) =>
-          Some(q)
-        case ExecuteTasks(ts) =>
-          ts.iterator.flatMap(find).nextOption()
-        case _ =>
-          None
-    engine.execute(find(unit.executionPlan).get)
+    given Context = r.context
+    engine.execute(BenchmarkQueries.queryOf(unit).get)
 
   def main(args: Array[String]): Unit =
     val dir = Files.createTempDirectory("top-n-probe")

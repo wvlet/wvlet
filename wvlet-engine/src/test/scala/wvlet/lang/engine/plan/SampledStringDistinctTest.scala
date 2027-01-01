@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.plan
 
+import wvlet.lang.engine.BenchmarkQueries
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
@@ -27,10 +28,6 @@ import wvlet.lang.engine.runtime.ColumnId
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.engine.runtime.Stats
 import wvlet.lang.engine.vector.*
-import wvlet.lang.model.plan.ExecuteQuery
-import wvlet.lang.model.plan.ExecuteTasks
-import wvlet.lang.model.plan.ExecutionPlan
-import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 /**
@@ -118,16 +115,8 @@ class SampledStringDistinctTest extends UniTest:
         |select r_d1""".stripMargin)
     val r = compiler.compileSingleUnit(unit)
     r.reportAllErrors
-    given wvlet.lang.compiler.Context            = r.context
-    def find(p: ExecutionPlan): Option[Relation] =
-      p match
-        case ExecuteQuery(q: Relation) =>
-          Some(q)
-        case ExecuteTasks(ts) =>
-          ts.iterator.flatMap(find).nextOption()
-        case _ =>
-          None
-    e.explain(find(unit.executionPlan).get)
+    given wvlet.lang.compiler.Context = r.context
+    e.explain(BenchmarkQueries.queryOf(unit).get)
 
   /** The output columns of the first join the plan runs */
   private def firstJoin(plan: String): String = plan

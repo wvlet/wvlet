@@ -239,20 +239,11 @@ class ParquetFooterCacheTest extends UniTest:
 
   private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 
-  private def queryOf(e: ExecutionPlan): Option[Relation] =
-    e match
-      case ExecuteQuery(q: Relation) =>
-        Some(q)
-      case ExecuteTasks(ts) =>
-        ts.iterator.flatMap(queryOf).nextOption()
-      case _ =>
-        None
-
   private def count(engine: WvletEngine, path: String): Any =
     val unit           = CompilationUnit.fromWvletString(s"from '${path}'\nagg _.count")
     val r              = compiler.compileSingleUnit(unit)
     given ctx: Context = r.context
-    engine.execute(queryOf(unit.executionPlan).get).rows.next().head
+    engine.execute(BenchmarkQueries.queryOf(unit).get).rows.next().head
 
   test("should follow the engine's parquet_footer_cache toggle") {
     val on = copy(nation, "engine-on.parquet")

@@ -134,17 +134,8 @@ class EngineStringBytesTest extends UniTest:
   private def relation(query: String): (Relation, Context) =
     val unit = CompilationUnit.fromWvletString(query)
     val r    = compiler.compileSingleUnit(unit)
-    val q    = queryOf(unit.executionPlan).getOrElse(fail(s"No query in ${query}"))
+    val q    = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
     (q, r.context)
-
-  private def queryOf(e: ExecutionPlan): Option[Relation] =
-    e match
-      case ExecuteQuery(q: Relation) =>
-        Some(q)
-      case ExecuteTasks(ts) =>
-        ts.iterator.flatMap(queryOf).nextOption()
-      case _ =>
-        None
 
   private def rows(e: WvletEngine, query: String): Seq[String] =
     val (q, ctx)  = relation(query)

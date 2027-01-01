@@ -31,11 +31,6 @@ class ConnectedComponentsOpTest extends UniTest:
 
   import ConnectedComponentsOpTest.*
 
-  /** Runs each task when it is submitted, but partitions as if tasks ran four at a time */
-  private object FourAtATime extends TaskRunner:
-    def parallelism: Int                               = 4
-    def submit[A](task: () => A): TaskRunner.Handle[A] = TaskRunner.Sequential.submit(task)
-
   /** The smallest node reachable from each node, by a search from every node */
   private def closure[K](edges: Seq[(K, K)])(using ord: Ordering[K]): Map[K, K] =
     val adj = mutable.Map.empty[K, List[K]]

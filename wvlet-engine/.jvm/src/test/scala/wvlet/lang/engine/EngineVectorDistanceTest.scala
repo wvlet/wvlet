@@ -62,17 +62,9 @@ class EngineVectorDistanceTest extends UniTest:
     Iterator.continually(rs).takeWhile(_.next()).map(r => (1 to n).map(r.getObject(_))).toSeq
 
   private def run(e: WvletEngine, unit: CompilationUnit): Seq[Seq[Any]] =
-    val r                                           = compiler.compileSingleUnit(unit)
-    given ctx: Context                              = r.context
-    def queryOf(p: ExecutionPlan): Option[Relation] =
-      p match
-        case ExecuteQuery(q: Relation) =>
-          Some(q)
-        case ExecuteTasks(ts) =>
-          ts.iterator.flatMap(queryOf).nextOption()
-        case _ =>
-          None
-    e.execute(queryOf(unit.executionPlan).get).rows.map(_.toList).toSeq
+    val r              = compiler.compileSingleUnit(unit)
+    given ctx: Context = r.context
+    e.execute(BenchmarkQueries.queryOf(unit).get).rows.map(_.toList).toSeq
 
   private def sql(e: WvletEngine, q: String): Seq[Seq[Any]] = run(
     e,

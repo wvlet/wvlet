@@ -25,20 +25,6 @@ import wvlet.uni.test.UniTest
   */
 class UnmatchedLeftProbeTest extends UniTest:
 
-  /** Runs each task when it is submitted, but plans as if tasks ran four at a time */
-  private object FourAtATime extends TaskRunner:
-    def parallelism: Int                               = 4
-    def submit[A](task: () => A): TaskRunner.Handle[A] = TaskRunner.Sequential.submit(task)
-
-  /** A table whose batches are its parts */
-  private class Parts(val name: String, val schema: Schema, batches: Seq[Batch])
-      extends TableSource:
-    def scan(spec: ScanSpec): Iterator[Batch]                   = batches.iterator
-    override def canSplit: Boolean                              = true
-    override def scanSplits(spec: ScanSpec): Option[ScanSplits] = Some(
-      ScanSplits(batches.toIndexedSeq.map(b => () => Iterator.single(b)), () => ())
-    )
-
   private def longs(xs: Option[Long]*): Vec = LongVec(
     PType.Int64,
     xs.map(_.getOrElse(0L)).toArray,
@@ -64,7 +50,7 @@ class UnmatchedLeftProbeTest extends UniTest:
         rows.size
       )
     }
-    val t = Parts(name, schema, batches)
+    val t = PartsTable(name, schema, batches)
     ScanOp(t, t.schema, None, None)
 
   // Probe rows: matched (one build row, or two sharing the key), unmatched, and a NULL key

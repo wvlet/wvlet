@@ -55,27 +55,18 @@ class EngineParallelJoinTest extends UniTest:
 
   override def afterAll: Unit = conn.close()
 
-  private def queryOf(e: ExecutionPlan): Option[Relation] =
-    e match
-      case ExecuteQuery(q: Relation) =>
-        Some(q)
-      case ExecuteTasks(ts) =>
-        ts.iterator.flatMap(queryOf).nextOption()
-      case _ =>
-        None
-
   /** Sorted rows of a query on the engine and on DuckDB (through the generated SQL) */
   private def explainOf(query: String, on: WvletEngine = engine): String =
     val unit           = CompilationUnit.fromWvletString(query)
     val r              = compiler.compileSingleUnit(unit)
     given ctx: Context = r.context
-    on.explain(queryOf(unit.executionPlan).get)
+    on.explain(BenchmarkQueries.queryOf(unit).get)
 
   private def both(query: String): (Seq[String], Seq[String]) =
     val unit           = CompilationUnit.fromWvletString(query)
     val r              = compiler.compileSingleUnit(unit)
     given ctx: Context = r.context
-    val q              = queryOf(unit.executionPlan).getOrElse(fail(s"No query in ${query}"))
+    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
     val plan           = engine.explain(q)
     debug(plan)
     plan shouldContain "Morsel"

@@ -70,7 +70,7 @@ class EngineTimestampRowGroupPruningTest extends UniTest:
     val unit           = CompilationUnit.fromWvletString(s"from '${file}' where ${cond} select id")
     val r              = compiler.compileSingleUnit(unit)
     given ctx: Context = r.context
-    val q              = queryOf(unit.executionPlan).getOrElse(fail(s"No query in ${cond}"))
+    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${cond}"))
     f(q)
 
   private def engineIds(cond: String): Seq[Long] =
@@ -99,15 +99,6 @@ class EngineTimestampRowGroupPruningTest extends UniTest:
       finally
         op.close()
     }
-
-  private def queryOf(e: ExecutionPlan): Option[Relation] =
-    e match
-      case ExecuteQuery(q: Relation) =>
-        Some(q)
-      case ExecuteTasks(ts) =>
-        ts.iterator.flatMap(queryOf).nextOption()
-      case _ =>
-        None
 
   private def duckdbIds(cond: String): Seq[Long] = duckdb { st =>
     // DuckDB's ::timestamp rounds nanos to the nearest micro, so floor them explicitly

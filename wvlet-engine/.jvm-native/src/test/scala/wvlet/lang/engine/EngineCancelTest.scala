@@ -16,7 +16,6 @@ package wvlet.lang.engine
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.*
-import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.engine.exec.MemoryPool
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.TaskRunner
@@ -31,19 +30,10 @@ class EngineCancelTest extends UniTest:
   private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 
   private def execute(engine: WvletEngine, q: String): EngineResult =
-    val unit           = CompilationUnit.fromWvletString(q)
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    engine.execute(queryOf(ExecutionPlanner.plan(unit, ctx)).getOrElse(fail("No query")))
-
-  private def queryOf(e: ExecutionPlan): Option[Relation] =
-    e match
-      case ExecuteQuery(q: Relation) =>
-        Some(q)
-      case ExecuteTasks(ts) =>
-        ts.iterator.flatMap(queryOf).nextOption()
-      case _ =>
-        None
+    val unit      = CompilationUnit.fromWvletString(q)
+    val r         = compiler.compileSingleUnit(unit)
+    given Context = r.context
+    engine.execute(BenchmarkQueries.queryOf(unit).getOrElse(fail("No query")))
 
   /** Run q on a thread, interrupt it after delayMs, and return its error and the wait in ms */
   private def interrupted(

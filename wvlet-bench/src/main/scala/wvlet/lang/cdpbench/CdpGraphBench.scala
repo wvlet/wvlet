@@ -13,6 +13,7 @@
  */
 package wvlet.lang.cdpbench
 
+import wvlet.lang.engine.BenchmarkQueries
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
@@ -270,15 +271,7 @@ object CdpGraphBench:
       val r    = c.compileSingleUnit(unit)
       if r.hasFailures then
         throw r.failureException
-      def find(e: ExecutionPlan): Option[Relation] =
-        e match
-          case ExecuteQuery(q: Relation) =>
-            Some(q)
-          case ExecuteTasks(ts) =>
-            ts.iterator.flatMap(find).nextOption()
-          case _ =>
-            None
-      find(unit.executionPlan) match
+      BenchmarkQueries.queryOf(unit) match
         case Some(q) =>
           Compiled(q, r.context)
         case None =>
