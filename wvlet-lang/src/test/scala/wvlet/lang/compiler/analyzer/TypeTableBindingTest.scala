@@ -77,6 +77,20 @@ class TypeTableBindingTest extends UniTest:
       sql shouldNotContain left
   }
 
+  test("refuse a val with the name of a column in a delete or an update") {
+    val table = ordersType.replace("type orders", "table orders")
+    for query <- List(
+        "from sales.orders where order_id = 5 delete",
+        "from sales.orders update status = 'x', order_id = order_id + 1"
+      )
+    do
+      val e = intercept[WvletLangException](compileToSQL(table, s"val order_id = 5\n${query}"))
+      e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    // The column of an assignment isn't read
+    compileToSQL(table, "val status = 'x'\nfrom sales.orders update status = 'y'") shouldContain
+      "set status = 'y'"
+  }
+
   test("write to the bound location of a table") {
     val table = ordersType.replace("type orders", "table orders")
     for (query, expected) <- List(

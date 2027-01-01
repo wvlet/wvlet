@@ -681,7 +681,8 @@ object GenSQL extends Phase("generate-sql"):
             DotRef(UnquotedIdentifier(src, q.span), n, t, sp)
           case d @ DotRef(q: Identifier, n, t, sp) if q.leafName.equalsIgnoreCase(a.mergeAlias) =>
             DotRef(UnquotedIdentifier(alias, q.span), n, t, sp)
-        }
+        },
+        columns
       )
     )
     def assignments(a: List[UpdateAssignment]): String = a
@@ -1111,6 +1112,8 @@ object GenSQL extends Phase("generate-sql"):
     val save       = bindSaveTarget(unboundSave)
     val statements = List.newBuilder[String]
 
+    def changedColumns: Seq[String] = save.inputRelation.relationType.fields.map(_.name.name)
+
     // The rows that an update or a delete changes
     def whereOf(statement: String): String = SqlGenerator
       .rowCondition(save.inputRelation)(other =>
@@ -1118,7 +1121,9 @@ object GenSQL extends Phase("generate-sql"):
           .SYNTAX_ERROR
           .newException(s"Unsupported ${statement} input: ${other.nodeName}", other.sourceLocation)
       )
-      .map(c => s"\nwhere ${sqlGeneratorFor(context.dbType).print(expandExpression(c))}")
+      .map(c =>
+        s"\nwhere ${sqlGeneratorFor(context.dbType).print(expandExpression(c, changedColumns))}"
+      )
       .getOrElse("")
     checkTarget(save)
     save match
@@ -1361,7 +1366,7 @@ object GenSQL extends Phase("generate-sql"):
         val setClause = u
           .assignments
           .map { a =>
-            s"${writtenColumn(a.target)} = ${gen.print(expandExpression(a.expr))}"
+            s"${writtenColumn(a.target)} = ${gen.print(expandExpression(a.expr, changedColumns))}"
           }
           .mkString(", ")
         val sql =
@@ -1463,8 +1468,34 @@ object GenSQL extends Phase("generate-sql"):
   def expand(relation: Relation, ctx: Context): Relation =
     QueryLimits.withinStack("expand models")(expandAndCheck(relation, ctx))
 
-  /** Bind the vals in an expression of a statement, and expand the models in its subqueries */
-  private def expandExpression(e: Expression)(using ctx: Context): Expression =
+  /**
+    * Bind the vals in an expression of a statement that changes a table with `columns`, and expand
+    * the models in its subqueries. A name that is both a val and a column is refused: with
+    * `val id = 5`, `where id = 5` would hold for every row
+    */
+  private def expandExpression(e: Expression, columns: Seq[String])(using
+      ctx: Context
+  ): Expression =
+    val nonReferences = StructFields.nonReferences(e)
+    e.traverseExpressions {
+      case i: Identifier
+          if !nonReferences.containsKey(i) && columns.exists(_.equalsIgnoreCase(i.leafName)) =>
+        ctx
+          .scope
+          .lookupSymbol(Name.termName(i.leafName))
+          .map(_.symbolInfo)
+          .foreach {
+            case _: ValSymbolInfo =>
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException(
+                  s"'${i.leafName}' is the name of a val and of a column of the table to change. " +
+                    "Rename the val",
+                  SourceLocator.locationOf(i)
+                )
+            case _ =>
+          }
+    }
     expand(Filter(EmptyRelation(e.span), e, e.span), ctx) match
       case f: Filter =>
         f.filterExpr
