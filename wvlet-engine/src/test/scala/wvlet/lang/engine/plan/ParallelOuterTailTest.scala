@@ -88,7 +88,7 @@ class ParallelOuterTailTest extends UniTest:
   private def parallel(op: Operator, split: Boolean = true): Operator = Parallelizer(
     op,
     FourAtATime,
-    parallelOuterTail = split
+    withToggle(Optimization.ParallelOuterTail, split)
   )
 
   private def morsels(op: Operator): Seq[MorselOp] =
@@ -162,15 +162,19 @@ class ParallelOuterTailTest extends UniTest:
         Schema(IndexedSeq(Field("g", PType.Int64), Field("n", PType.Int64)))
       )
     def partialRows(keyAt: Int, adaptive: Boolean): Int =
-      val op = Parallelizer(plan(keyAt), FourAtATime, adaptivePartials = adaptive)
-      val m  = morsels(op).head
+      val op = Parallelizer(
+        plan(keyAt),
+        FourAtATime,
+        withToggle(Optimization.AdaptivePartialAggs, adaptive)
+      )
+      val m = morsels(op).head
       try m.drain().map(_.size).sum
       finally op.close()
-    rows(Parallelizer(plan(3), FourAtATime, adaptivePartials = true)) shouldBe rows(plan(3))
+    rows(Parallelizer(plan(3), FourAtATime)) shouldBe rows(plan(3))
     val grouped = partialRows(3, adaptive = false)
     (partialRows(3, adaptive = true) > grouped) shouldBe true
     // The probe's key is unique in the parts and NULL in the whole tail: one group per range
-    rows(Parallelizer(plan(0), FourAtATime, adaptivePartials = true)) shouldBe rows(plan(0))
+    rows(Parallelizer(plan(0), FourAtATime)) shouldBe rows(plan(0))
     (partialRows(0, adaptive = true) < BuildRows / 4) shouldBe true
   }
 

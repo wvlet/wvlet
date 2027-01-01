@@ -76,8 +76,11 @@ class UnionDistinctOnceTest extends UniTest:
   ): Operator = Parallelizer(
     op,
     FourAtATime,
-    unionDistinctOnce = once,
-    parallelOuterTail = parallelOuterTail
+    withToggle(
+      Optimization.UnionDistinctOnce,
+      once,
+      withToggle(Optimization.ParallelOuterTail, parallelOuterTail)
+    )
   )
 
   private def count(text: String, word: String): Int = text.split(word, -1).length - 1
