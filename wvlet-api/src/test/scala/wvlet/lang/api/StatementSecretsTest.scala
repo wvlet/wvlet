@@ -228,7 +228,7 @@ class StatementSecretsTest extends UniTest:
       "a://b?c ",
       "a://b&c "
     ).foreach { part =>
-      val text  = part * 100000
+      val text  = part * 200000
       val start = System.nanoTime()
       UrlRedaction.redact(text)
       val millis = (System.nanoTime() - start) / 1000000
