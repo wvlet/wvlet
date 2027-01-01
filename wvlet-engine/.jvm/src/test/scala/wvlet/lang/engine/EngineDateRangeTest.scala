@@ -2,7 +2,6 @@ package wvlet.lang.engine
 
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
-import wvlet.lang.engine.generated.DifferentialRunner
 import wvlet.lang.engine.generated.KnownDifferences
 import wvlet.lang.engine.plan.ScanFilters
 import wvlet.lang.engine.udf.UdfTimeCompatImpl
@@ -12,35 +11,23 @@ import wvlet.lang.engine.vector.ValueOps
 import wvlet.lang.engine.generated.DuckDB
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
-import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 
 /** Dates and timestamps that the calendar or their type doesn't have fail, as in DuckDB */
-class EngineDateRangeTest extends UniTest:
-  private val runner          = DifferentialRunner()
-  override def afterAll: Unit = runner.close()
+class EngineDateRangeTest extends DuckDBComparison:
+  // Over rows too, so that the functions don't run on constants only
+  private def overRows(x: String): String = s"select (${x})::varchar as x from range(1) t(i)"
 
-  private def results(x: String): (String, String) =
-    // Over rows too, so that the functions don't run on constants only
-    val q = s"select (${x})::varchar as x from range(1) t(i)"
-    runner.results(KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", ""))
+  private def resultsOverRows(x: String): (String, String) = results(overRows(x))
 
   private def same(xs: String*): Unit =
-    val wrong = xs.flatMap { x =>
-      val (d, e) = results(x)
-      Option.when(d != e || d.startsWith("error:"))(s"${x}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    wrong.mkString("\n") shouldBe ""
+    checkResults(xs.map(overRows))((d, e) => d == e && !d.startsWith("error:"))
 
   private def fails(xs: String*): Unit =
-    val wrong = xs.flatMap { x =>
-      val (d, e) = results(x)
-      Option.unless(
-        d.startsWith("error:") && (e.contains("out of range") || e.contains("not in timestamp"))
-      )(s"${x}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    wrong.mkString("\n") shouldBe ""
+    checkResults(xs.map(overRows))((d, e) =>
+      d.startsWith("error:") && (e.contains("out of range") || e.contains("not in timestamp"))
+    )
 
   test("should add days to a date only within the range of dates") {
     same("date '2024-01-01' + 100000", "date '2024-01-01' - 30", "date '2024-02-28' + (i::int + 2)")
@@ -70,8 +57,8 @@ class EngineDateRangeTest extends UniTest:
     same("last_day(date '2000-01-15' + (i::int + 1800000000))")
     // These go through the microseconds of a timestamp: DuckDB has a value for most of them
     for f <- Seq("date_diff('day', date '1970-01-01', x)", "strftime(x, '%Y')", "epoch(x)") do
-      results(f.replace("x", "(date '2000-01-15' + (i::int + 1800000000))"))._2 shouldContain
-        "not in timestamp range"
+      resultsOverRows(f.replace("x", "(date '2000-01-15' + (i::int + 1800000000))"))
+        ._2 shouldContain "not in timestamp range"
   }
 
   test("should make only dates that the calendar has") {
@@ -200,8 +187,8 @@ class EngineDateRangeTest extends UniTest:
   }
 
   test("should name the value of a DECIMAL that a BIGINT can't hold") {
-    results("cast((i + 1)::decimal(38,0) * 100000000000000000000 as bigint)")._2 shouldContain
-      "Could not convert '100000000000000000000'"
+    resultsOverRows("cast((i + 1)::decimal(38,0) * 100000000000000000000 as bigint)")
+      ._2 shouldContain "Could not convert '100000000000000000000'"
   }
 
   test("should fail for an interval past the range in Trino's date_add") {
@@ -354,8 +341,8 @@ class EngineDateRangeTest extends UniTest:
           q =
             (c: String) =>
               s"(select string_agg(i::varchar, ',' order by i) from ${file} where ${c} ${op} timestamp '${bound}')"
-          duckdb = results(q("ts"))._1
-          engine = results(q(c))._2
+          duckdb = resultsOverRows(q("ts"))._1
+          engine = resultsOverRows(q(c))._2
           if duckdb != engine
         yield s"${c} ${op} ${bound}: ${engine} instead of ${duckdb}"
       wrong.mkString("\n") shouldBe ""
@@ -541,7 +528,7 @@ class EngineDateRangeTest extends UniTest:
           "(select count(*) from range(timestamp '2020-01-01', timestamp 'infinity', interval 1 day))",
           "timestamp 'infinity'::time"
         )
-        (d, e) = results(x)
+        (d, e) = resultsOverRows(x)
         if !d.startsWith("error:") || !e.startsWith("error:")
       yield s"${x}: ${d}, ${e}"
     noValue.mkString("\n") shouldBe ""
@@ -580,7 +567,9 @@ class EngineDateRangeTest extends UniTest:
     Seq(
       s"${drawn} as a from range(500) t(n) group by n",
       s"${drawn} over (partition by n) as a from range(500) t(n)"
-    ).foreach(q => results(s"(select count(*) from (select ${q}) u)")._2 shouldContain "500")
+    ).foreach(q =>
+      resultsOverRows(s"(select count(*) from (select ${q}) u)")._2 shouldContain "500"
+    )
     // A time of day has no infinity
     same(
       "(select avg(d) from (values (time '01:00:00'), (time '03:00:00')) t(d))",

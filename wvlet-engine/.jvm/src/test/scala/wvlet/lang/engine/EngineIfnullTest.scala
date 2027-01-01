@@ -15,12 +15,10 @@ package wvlet.lang.engine
 
 /** ifnull compared with DuckDB */
 class EngineIfnullTest extends DuckDBComparison:
-  // The messages of errors differ
-  override protected def agrees(duckdb: String, engine: String): Boolean =
-    if duckdb.startsWith("error:") then
-      engine.startsWith("error:")
-    else
-      duckdb == engine
+  override protected def agrees(duckdb: String, engine: String): Boolean = sameOrBothFail(
+    duckdb,
+    engine
+  )
 
   test("should take exactly two arguments, in a call and in a method chain") {
     check(

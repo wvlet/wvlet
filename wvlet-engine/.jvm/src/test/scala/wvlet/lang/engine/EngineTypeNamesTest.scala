@@ -18,12 +18,10 @@ package wvlet.lang.engine
   * know, as DuckDB does
   */
 class EngineTypeNamesTest extends DuckDBComparison:
-  // The messages of errors differ
-  override protected def agrees(duckdb: String, engine: String): Boolean =
-    if duckdb.startsWith("error:") then
-      engine.startsWith("error:")
-    else
-      duckdb == engine
+  override protected def agrees(duckdb: String, engine: String): Boolean = sameOrBothFail(
+    duckdb,
+    engine
+  )
 
   test("other names of the same types") {
     check(
