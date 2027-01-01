@@ -13,7 +13,6 @@
  */
 package wvlet.lang.connector
 
-import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.WorkEnv
@@ -25,7 +24,6 @@ import wvlet.uni.log.LogSupport
 
 import java.util.ServiceConfigurationError
 import java.util.ServiceLoader
-import scala.jdk.CollectionConverters.*
 
 /**
   * Creates a [[Connector]] from a profile's [[ConnectorConfig]]. Each connector module lists its

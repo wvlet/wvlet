@@ -15,7 +15,6 @@ package wvlet.lang.runner.federation
 
 import wvlet.lang.api.Span
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.codegen.KeyFilterSQL
 import wvlet.lang.compiler.Name
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.IntConstant
@@ -121,7 +120,7 @@ object FederationShipping:
         rows.span
       )
 
-    def into(j: Join, site: String, small: Relation, replace: Relation => Join): Option[Join] =
+    def into(site: String, small: Relation, replace: Relation => Join): Option[Join] =
       val fields = small.relationType.fields.toList
       val names  = fields.map(_.name.name)
       FederationPushdown.sources(small) match
@@ -159,13 +158,13 @@ object FederationShipping:
       else
         val right =
           if shipsRight(j.joinType) then
-            remoteSite(j.left).flatMap(s => into(j, s, j.right, r => j.copy(right = r)))
+            remoteSite(j.left).flatMap(s => into(s, j.right, r => j.copy(right = r)))
           else
             None
         right
           .orElse {
             if shipsLeft(j.joinType) then
-              remoteSite(j.right).flatMap(s => into(j, s, j.left, l => j.copy(left = l)))
+              remoteSite(j.right).flatMap(s => into(s, j.left, l => j.copy(left = l)))
             else
               None
           }

@@ -21,7 +21,6 @@ import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.analyzer.FunctionInliner
 import wvlet.lang.model.DataType
-import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.SyntaxTreeNode
 import wvlet.lang.model.expr.NameExpr

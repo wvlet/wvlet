@@ -14,7 +14,6 @@
 package wvlet.lang.oltp.connector
 
 import wvlet.lang.api.StatusCode
-import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.Name

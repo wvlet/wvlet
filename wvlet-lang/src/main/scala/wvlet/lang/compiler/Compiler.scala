@@ -31,7 +31,6 @@ import wvlet.lang.compiler.analyzer.SQLValidator
 import wvlet.lang.compiler.analyzer.SymbolLabeler
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.compiler.typer.Typer
-import wvlet.lang.compiler.parser.WvletParser
 import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.compiler.transform.ResolveVariables
 import wvlet.lang.compiler.transform.HiveRewriteFunctions

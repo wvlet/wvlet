@@ -236,10 +236,9 @@ private[hosted] class IcebergRestTarget(
         throw rejected(e)
 
   // Errors of `body`, which writes to the table, as those of the query
-  private def writing[A](body: => A): A =
-    IcebergRestWriter.inSchema(id.namespace.toString)(
-      requests.explained(s"write table ${name}")(body)
-    )
+  private def writing[A](body: => A): A = IcebergRestWriter.inSchema(
+    requests.explained(s"write table ${name}")(body)
+  )
 
   // Remembers when `body` fails because another writer created the table
   private def creating[A](body: => A): A =

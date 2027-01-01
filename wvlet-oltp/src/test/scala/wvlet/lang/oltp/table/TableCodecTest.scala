@@ -1,6 +1,5 @@
 package wvlet.lang.oltp.table
 
-import wvlet.lang.oltp.Bytes
 import wvlet.lang.oltp.OltpStore
 import wvlet.lang.oltp.SecondaryIndex
 import wvlet.uni.test.UniTest

@@ -13,22 +13,13 @@
  */
 package wvlet.lang.compiler.parser
 
-import wvlet.lang.api.LinePosition
-import wvlet.lang.api.SourceLocation
-import wvlet.lang.api.Span
-import wvlet.lang.api.StatusCode
-import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.parser.Scanner.BeforeHole
 import wvlet.lang.compiler.parser.Scanner.InBackquoteString
 import wvlet.lang.compiler.parser.Scanner.InBraces
 import wvlet.lang.compiler.parser.Scanner.InString
-import wvlet.lang.compiler.parser.Scanner.Indented
 import wvlet.lang.compiler.parser.Scanner.Region
-import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.SourceFile
-import wvlet.lang.compiler.ContextUtil.*
 import wvlet.lang.model.plan.FlowShell
-import wvlet.uni.log.LogSupport
 
 import scala.annotation.switch
 import scala.annotation.tailrec
@@ -289,7 +280,7 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
 
   @tailrec
   private def getBackquotePart(): Unit =
-    (ch: @switch) match
+    ch match
       case '`' => // end of string
         // Last part of the interpolated string
         nextChar()

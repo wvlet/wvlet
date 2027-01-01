@@ -488,7 +488,7 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
 
   @tailrec
   final protected def getOperatorRest(): Unit =
-    (ch: @switch) match
+    ch match
       case '>' =>
         // Special handling for '>>' to emit two GT tokens instead of one identifier
         if tokenBuffer.last == '>' then

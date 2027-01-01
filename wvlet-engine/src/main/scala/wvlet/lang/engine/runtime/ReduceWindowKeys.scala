@@ -20,7 +20,6 @@ import wvlet.lang.engine.expr.Compare
 import wvlet.lang.engine.expr.Const
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.Optimization
-import wvlet.lang.engine.vector.PType
 
 import scala.collection.mutable
 

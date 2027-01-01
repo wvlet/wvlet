@@ -43,14 +43,9 @@ object TestEvaluator:
     * @param displayRowLimit
     *   the rows that `_.output` displays, when `lastResult` has more
     */
-  def evaluate(
-      test: TestRelation,
-      lastResult: QueryResult,
-      workEnv: WorkEnv,
-      displayRowLimit: Int = Int.MaxValue
-  )(using context: Context): QueryResult =
-
-    given unit: CompilationUnit = context.compilationUnit
+  def evaluate(test: TestRelation, lastResult: QueryResult, displayRowLimit: Int = Int.MaxValue)(
+      using context: Context
+  ): QueryResult =
 
     def isShortString(x: Any): Boolean =
       def fitToSingleLine(x: String): Boolean = x != null && x.length < 30 && !x.contains("\n")

@@ -13,7 +13,6 @@
  */
 package wvlet.lang.engine.exec
 
-import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.vector.*
 
 import scala.collection.mutable

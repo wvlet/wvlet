@@ -15,7 +15,6 @@ package wvlet.lang.engine.runtime
 
 import wvlet.lang.engine.exec.JoinKind
 import wvlet.lang.engine.expr.*
-import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.PType
 

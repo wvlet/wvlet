@@ -13,8 +13,6 @@
  */
 package wvlet.lang.engine.expr
 
-import wvlet.lang.engine.vector.*
-
 import CompiledExpr.*
 import CompiledBytes.*
 

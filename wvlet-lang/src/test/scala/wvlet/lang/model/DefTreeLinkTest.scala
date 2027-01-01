@@ -20,7 +20,6 @@ import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.Symbol
-import wvlet.lang.model.expr.NameExpr
 import wvlet.lang.model.plan.EmptyRelation
 import wvlet.lang.model.plan.Query
 

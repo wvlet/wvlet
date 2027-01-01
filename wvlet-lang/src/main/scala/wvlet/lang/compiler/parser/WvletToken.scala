@@ -24,8 +24,6 @@ enum TokenType:
 
 import TokenType.*
 
-import scala.annotation.switch
-
 enum WvletToken(val tokenType: TokenType, val str: String):
   def isIdentifier: Boolean      = tokenType == Identifier
   def isLiteral: Boolean         = tokenType == Literal

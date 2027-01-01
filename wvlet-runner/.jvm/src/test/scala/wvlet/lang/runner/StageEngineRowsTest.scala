@@ -19,7 +19,6 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.analyzer.duckdb.DuckDBSqlConnector
 import wvlet.lang.compiler.query.QueryProgressMonitor
-import wvlet.lang.connector.DBConnector
 import wvlet.lang.engine.catalog.StringRows
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.ValueOps

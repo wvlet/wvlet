@@ -1079,7 +1079,6 @@ class HashJoinOp(
   private var buildMatched: Array[Boolean]  = null
   private var buildExcluded: Array[Boolean] = null
   private var emittedUnmatched              = false
-  private val leftWidth                     = left.schema.size
 
   /** Whether the output columns are deferred instead of gathered (`late_gather`) */
   var lateGather: Boolean = true

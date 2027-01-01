@@ -165,7 +165,7 @@ case class ArgumentTypeMismatch(
   * Error for type mismatches
   */
 case class TypeMismatch(expected: Type, actual: Type, expr: Expression) extends TyperError:
-  def message: String = s"Type mismatch: expected $expected, got $actual"
+  def message: String = s"Type mismatch: expected ${expected}, got ${actual}"
   def span: Span      = expr.span
 
 /**

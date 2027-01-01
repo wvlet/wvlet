@@ -14,13 +14,6 @@
 package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.compiler.codegen.WvletGenerator
-import wvlet.lang.compiler.parser.ParserPhase
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.DuckDB
-import wvlet.lang.engine.generated.Ran
-import wvlet.lang.engine.generated.Rows
 import wvlet.uni.test.UniTest
 
 import scala.util.Random

@@ -346,7 +346,7 @@ object ModelTests:
     found
 
   /** The models that a query names, by model name or by the relation a build writes */
-  private def namedModels(q: Relation, graph: ModelGraph)(using Context): List[String] =
+  private def namedModels(q: Relation, graph: ModelGraph): List[String] =
     val found            = List.newBuilder[String]
     def at(t: TableName) = graph.modelAt(t).foreach(found += _)
     q.traverse {

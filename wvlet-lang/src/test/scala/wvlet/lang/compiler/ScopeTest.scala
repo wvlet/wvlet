@@ -14,8 +14,7 @@
 package wvlet.lang.compiler
 
 import wvlet.uni.test.UniTest
-import wvlet.uni.test.{defined, empty}
-import wvlet.lang.api.Span
+import wvlet.uni.test.empty
 import wvlet.lang.api.Span.NoSpan
 
 class ScopeTest extends UniTest:

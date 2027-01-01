@@ -18,7 +18,6 @@ import wvlet.uni.test.UniTest
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
-import scala.jdk.CollectionConverters.*
 
 /**
   * The probe stream: the exploratory queries of agents defining segments, generated from the

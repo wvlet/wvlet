@@ -24,8 +24,6 @@ import java.sql.SQLException
 
 /** `map(...)` returns the same rows after it is printed and converted. See also the Trino test */
 class DuckDBMapTest extends UniTest:
-  private given QueryProgressMonitor = QueryProgressMonitor.noOp
-
   private val db = DuckDBConnector(WorkEnv())
 
   override def afterAll: Unit = db.close()

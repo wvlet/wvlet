@@ -13,7 +13,6 @@
  */
 package wvlet.lang.engine.udf
 
-import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.vector.*

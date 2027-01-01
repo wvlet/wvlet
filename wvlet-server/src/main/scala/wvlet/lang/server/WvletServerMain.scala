@@ -1,9 +1,7 @@
 package wvlet.lang.server
 
-import wvlet.lang.compiler.WorkEnv
 import wvlet.uni.cli.launcher.Launcher
 import wvlet.uni.cli.launcher.command
-import wvlet.uni.log.LogLevel
 import wvlet.uni.log.LogSupport
 
 object WvletServerMain:

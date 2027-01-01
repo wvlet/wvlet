@@ -19,7 +19,6 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.exec.WireInput
 
-import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream

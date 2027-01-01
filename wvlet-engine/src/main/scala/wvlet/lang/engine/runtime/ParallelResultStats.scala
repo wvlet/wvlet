@@ -13,7 +13,6 @@
  */
 package wvlet.lang.engine.runtime
 
-import wvlet.lang.engine.exec.ComputeOnce
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.expr.Kernels
 import wvlet.lang.engine.expr.VExpr

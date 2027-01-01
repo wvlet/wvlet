@@ -19,7 +19,6 @@ import wvlet.lang.server.job.AwsJsonApi.*
 import wvlet.lang.server.job.FakeEcs.*
 import wvlet.uni.cloud.AwsCredentials
 import wvlet.uni.cloud.AwsCredentialsProvider
-import wvlet.uni.json.JSON.*
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.atomic.AtomicLong

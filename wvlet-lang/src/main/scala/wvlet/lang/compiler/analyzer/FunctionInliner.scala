@@ -14,7 +14,6 @@
 package wvlet.lang.compiler.analyzer
 
 import wvlet.lang.api.StatusCode
-import wvlet.lang.api.Span
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.search.SearchQuery
 import wvlet.lang.api.search.TextAnalyzer
@@ -32,7 +31,6 @@ import wvlet.lang.compiler.TermName
 import wvlet.lang.compiler.TypeName
 import wvlet.lang.compiler.TypeSymbolInfo
 import wvlet.lang.compiler.WvletEngineFunctionNames
-import wvlet.lang.compiler.ContextUtil.*
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.typer.ArgumentTypeCheck
 import wvlet.lang.compiler.typer.Typer
@@ -579,7 +577,7 @@ object FunctionInliner extends ContextLogSupport:
     * Check that a user-defined function may run here: on the Wvlet engine, in a process whose
     * [[UdfPolicy]] allows user code
     */
-  private def checkHostFunction(name: String, at: Expression)(using context: Context): Unit =
+  private def checkHostFunction(name: String): Unit =
     // A call compiled for another dialect stays a call: the runner places its statement on the
     // engine, and SqlGenerator refuses it for any other target
     UdfPolicy.checkEnabled(name)
@@ -631,7 +629,7 @@ object FunctionInliner extends ContextLogSupport:
       context: Context
   ): Expression =
     val name = m.name.name
-    checkHostFunction(name, f)
+    checkHostFunction(name)
     if tableColumns(m).isDefined then
       throw StatusCode
         .INVALID_ARGUMENT
@@ -1653,7 +1651,7 @@ object FunctionInliner extends ContextLogSupport:
                 s"script) can be applied: ${name}",
               SourceLocator.locationOf(p)
             )
-        checkHostFunction(name, p.partialQueryRef)
+        checkHostFunction(name)
         UserTableFunctionApply(
           p.child,
           name,

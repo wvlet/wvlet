@@ -20,7 +20,6 @@ import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.Compare
 import wvlet.lang.engine.expr.RowFn
 import wvlet.lang.engine.expr.Selection
-import wvlet.lang.engine.plan.CardinalityEstimator
 import wvlet.lang.engine.plan.JoinEdge
 import wvlet.lang.engine.plan.JoinEnumerator
 import wvlet.lang.engine.plan.JoinGraph

@@ -867,13 +867,6 @@ class Binder(
   /** The aggregation context when binding over aggregated rows */
   def aggContext: Option[AggContext] = agg
 
-  private def withSubst(m: Map[String, Expression]): Binder = Binder(
-    planner,
-    scope,
-    agg,
-    subst ++ m
-  )
-
   /** A binder over the aggregation input, for aggregate arguments and grouping keys */
   private def inputBinder: Binder =
     agg match

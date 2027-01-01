@@ -22,7 +22,6 @@ import wvlet.lang.model.expr.DotRef
 import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.expr.FunctionApply
 import wvlet.lang.model.expr.Identifier
-import wvlet.lang.model.expr.JoinOn
 import wvlet.lang.model.expr.NameExpr
 import wvlet.lang.model.expr.This
 import wvlet.lang.model.expr.Wildcard

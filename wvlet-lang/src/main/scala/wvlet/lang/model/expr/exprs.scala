@@ -931,7 +931,7 @@ case class ArithmeticBinaryExpr(
 
   override def operatorName: String = exprType.expr.toLowerCase
 
-  override def toString: String = s"${exprType}(left:$left, right:$right)"
+  override def toString: String = s"${exprType}(left:${left}, right:${right})"
 
 end ArithmeticBinaryExpr
 

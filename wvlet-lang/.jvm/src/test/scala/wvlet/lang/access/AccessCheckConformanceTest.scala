@@ -83,7 +83,7 @@ class AccessCheckConformanceTest extends UniTest:
     val (compared, skipped) = plain.partition((f, sql) =>
       !sql.startsWith("error:") && sql == sqlOf(f, None)
     )
-    debug(skipped.map((f, sql) => s"${f}: ${sql.linesIterator.next}").mkString("\n"))
+    debug(skipped.map((f, sql) => s"${f}: ${sql.linesIterator.next()}").mkString("\n"))
     skipped.map((f, _) => f.stripPrefix("spec/basic/")) shouldBe
       List(
         "ddl/update-and-upsert.wv",

@@ -16,7 +16,6 @@ package wvlet.lang.engine.plan
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.engine.catalog.*
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.expr.Selection
 import wvlet.lang.engine.expr.*
@@ -112,11 +111,8 @@ trait PlannerSubqueries:
         comparable(c)
       case c @ (_: And | _: Or | _: Not | _: ParenthesizedExpression) =>
         c.children
-          .forall {
-            case x: Expression =>
-              cannotFail(x);
-            case _ =>
-              false
+          .forall { case x: Expression =>
+            cannotFail(x)
           }
       case _ =>
         false

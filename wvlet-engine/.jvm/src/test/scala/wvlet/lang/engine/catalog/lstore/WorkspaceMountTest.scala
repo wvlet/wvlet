@@ -21,7 +21,6 @@ import wvlet.lang.engine.catalog.lstore.WorkingCopy.ConflictReason
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.json.JSON.JSONBoolean
-import wvlet.uni.json.JSON.JSONLong
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
 

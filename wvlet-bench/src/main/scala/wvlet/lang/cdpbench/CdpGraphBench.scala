@@ -29,7 +29,6 @@ import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.EngineCatalog
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.plan.Optimization
-import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
 import wvlet.lang.model.plan.*
 import wvlet.lang.runner.QueryExecutor

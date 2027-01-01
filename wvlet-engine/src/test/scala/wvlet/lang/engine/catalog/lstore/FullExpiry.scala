@@ -14,7 +14,6 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.engine.catalog.lstore.CatalogExpiry.Ref
-import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogStorage
 
 import scala.collection.mutable

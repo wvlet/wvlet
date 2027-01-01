@@ -41,7 +41,6 @@ import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 import wvlet.lang.compiler.dispatch.EngineEligibility
-import wvlet.lang.compiler.connector.QueryResult as XPQueryResult
 import wvlet.lang.connector.DBConnector
 import wvlet.lang.connector.Connector
 import wvlet.lang.runner.activity.CommandRunner
@@ -88,7 +87,6 @@ import wvlet.lang.runner.engine.SharedDatabases
 import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.json.JSON
-import wvlet.uni.weaver.codec.PrimitiveWeaver.given
 
 import java.nio.file.Path
 import java.sql.SQLException
@@ -1136,15 +1134,7 @@ class QueryExecutor(
             table.key
           )
         val (names, rows) = engineRowsOf(plan)
-        KeyedWrites.merge(
-          txn,
-          table,
-          names,
-          rows,
-          a.keyColumns.map(_.leafName),
-          a.mergeClauses,
-          sourceColumns
-        )
+        KeyedWrites.merge(txn, table, names, rows, a.keyColumns.map(_.leafName), a.mergeClauses)
       case a: AppendTo =>
         withEngineRowsOf(a.child) { (names, rows) =>
           KeyedWrites.append(

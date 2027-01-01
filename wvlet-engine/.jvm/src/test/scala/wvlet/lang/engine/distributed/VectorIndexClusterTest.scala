@@ -17,14 +17,12 @@ import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
-import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.lstore.*
 import wvlet.lang.engine.exec.NearestIndexOp
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.index.VectorMetric
 import wvlet.lang.model.plan.Relation

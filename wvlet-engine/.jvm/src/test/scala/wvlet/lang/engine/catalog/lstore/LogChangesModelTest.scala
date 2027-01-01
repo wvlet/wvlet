@@ -17,7 +17,6 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.DataFileWriter
 import wvlet.lang.engine.catalog.ScanSpec
-import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest

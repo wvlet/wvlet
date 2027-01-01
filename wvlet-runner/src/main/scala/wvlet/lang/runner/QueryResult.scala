@@ -27,7 +27,6 @@ import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.Schema
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.ValueOps
-import wvlet.uni.log.LogSupport
 
 import scala.collection.immutable.ListMap
 

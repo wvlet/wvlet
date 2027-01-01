@@ -363,7 +363,7 @@ class HiveSqlGeneratorTest extends UniTest:
     val unit = CompilationUnit.fromSqlString("insert into t values (1, 'a'), (2, 'b')")
     val plan = SqlParser(unit).parse()
     val sql  = SqlGenerator(CodeFormatterConfig(sqlDBType = DBType.Hive)).print(plan)
-    debug(s"Generated SQL: $sql")
+    debug(s"Generated SQL: ${sql}")
     // Hive doesn't require parentheses around VALUES
     sql shouldContain "values"
     sql shouldNotContain "(values"

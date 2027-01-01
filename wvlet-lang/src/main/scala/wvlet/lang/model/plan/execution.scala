@@ -13,11 +13,7 @@
  */
 package wvlet.lang.model.plan
 
-import wvlet.lang.api.LinePosition
 import wvlet.lang.compiler.Context
-import wvlet.lang.model.expr.Attribute
-import wvlet.lang.model.expr.NameExpr
-import wvlet.uni.util.ULID
 import wvlet.lang.model.TreeNode
 
 /**

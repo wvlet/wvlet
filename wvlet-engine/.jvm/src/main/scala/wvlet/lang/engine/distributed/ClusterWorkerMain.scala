@@ -23,7 +23,6 @@ import wvlet.uni.log.LogSupport
 import sun.misc.Signal
 
 import java.io.File
-import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicBoolean
 

@@ -19,7 +19,6 @@ import wvlet.lang.access.Grantee
 import wvlet.lang.access.Privilege
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
-import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.analyzer.GroupedRows
 import wvlet.lang.compiler.ContextUtil.*
@@ -34,11 +33,8 @@ import wvlet.lang.model.expr.NameExpr.EmptyName
 import wvlet.lang.model.plan.*
 import wvlet.lang.model.DataType
 import wvlet.lang.model.SyntaxTreeNode
-import wvlet.lang.model.TreeNode
 import wvlet.lang.model.plan
-import wvlet.uni.log.LogSupport
 
-import scala.collection.immutable.ListMap
 import scala.collection.mutable
 import scala.collection.mutable.ListBuffer
 import scala.util.Try
@@ -303,7 +299,6 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   private var skippedComments: List[TokenData[WvletToken]] = Nil
 
   private var lastToken: TokenData[WvletToken] = null
-  private var lastNode: SyntaxTreeNode         = null
 
   // private def sourceLocation: SourceLocation = SourceLocation(unit.sourceFile, nodeLocation())
   def consume(expected: WvletToken)(using code: SourceCode): TokenData[WvletToken] =
@@ -823,7 +818,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   private def parseConfigBlock(): List[ConfigItem] =
     scanner.lookAhead().token match
       case WvletToken.WITH =>
-        val t = consume(WvletToken.WITH)
+        consume(WvletToken.WITH)
         consume(WvletToken.L_BRACE)
         val items = ListBuffer.empty[ConfigItem]
 
@@ -3470,7 +3465,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     def readRest(input: Relation): Relation = node {
       scanner.lookAhead().token match
         case WvletToken.COMMA =>
-          val ct    = consume(WvletToken.COMMA)
+          consume(WvletToken.COMMA)
           val rNext = relation()
           val rel   = Join(
             JoinType.ImplicitJoin,
@@ -5618,7 +5613,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     val token = scanner.lookAhead()
     token.token match
       case WvletToken.DOT =>
-        val dt = consume(WvletToken.DOT)
+        consume(WvletToken.DOT)
         scanner.lookAhead().token match
           case WvletToken.STAR =>
             val t = consume(WvletToken.STAR)

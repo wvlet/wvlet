@@ -41,7 +41,7 @@ class TestEvaluatorTest extends UniTest:
       .traverse { case t: TestRelation =>
         found = Some(t)
       }
-    TestEvaluator.evaluate(found.get, result, workEnv)(using context.withCompilationUnit(unit))
+    TestEvaluator.evaluate(found.get, result)(using context.withCompilationUnit(unit))
 
   private def passes(test: String, result: QueryResult = table(1L)): Unit =
     evaluate(test, result) shouldMatch { case _: TestSuccess =>

@@ -1,10 +1,8 @@
 package wvlet.lang.compiler.transform
 
-import wvlet.lang.compiler.ValSymbolInfo
 import wvlet.lang.compiler.Context
 import wvlet.lang.ext.NativeFunction
 import wvlet.lang.model.expr.*
-import wvlet.lang.model.plan.ValDef
 
 object ExpressionEvaluator:
   def eval(expr: Expression)(using context: Context): Expression =

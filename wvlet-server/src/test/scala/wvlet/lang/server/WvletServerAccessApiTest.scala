@@ -16,7 +16,6 @@ package wvlet.lang.server
 import wvlet.lang.access.*
 import wvlet.lang.api.v1.access.AccessApi.AuditEventListRequest
 import wvlet.lang.api.v1.access.AccessApi.GrantInfo
-import wvlet.lang.api.v1.access.AccessApi.LoginConfig
 import wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest
 import wvlet.lang.api.v1.frontend.FrontendRPC
 import wvlet.lang.api.v1.query.QueryRequest

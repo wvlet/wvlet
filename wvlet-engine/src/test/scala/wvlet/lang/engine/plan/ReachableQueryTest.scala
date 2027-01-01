@@ -14,8 +14,6 @@
 package wvlet.lang.engine.plan
 
 import wvlet.lang.engine.BenchmarkQueries
-import wvlet.lang.api.StatusCode
-import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions

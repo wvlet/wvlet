@@ -29,7 +29,6 @@ import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.engine.catalog.DataFileWriter
 import wvlet.lang.engine.catalog.InsertedKeys
 import wvlet.lang.engine.catalog.MemTable
-import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.SourceDescriptor
@@ -52,7 +51,6 @@ import wvlet.lang.model.plan.TablePin
 import wvlet.uni.log.LogSupport
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.io.FileSystem
-import wvlet.uni.io.IOPath
 import wvlet.uni.json.JSON
 import wvlet.uni.util.ULID
 
@@ -2199,17 +2197,16 @@ class LogWarehouse(
 
   /** Whether table `key` has exactly the columns of `schema`: their names, order, and types */
   def hasColumns(key: String, schema: Schema): Boolean = lookup(current, key).exists((id, row) =>
-    schemaColumns(current, id, row, schema).isEmpty
+    schemaColumns(current, id, schema).isEmpty
   )
 
   /**
-    * The staged columns of a table at `row` becoming `schema`: a column of the same name keeps its
-    * id when its type widens, and the others are new
+    * The staged columns of table `id` becoming `schema`: a column of the same name keeps its id
+    * when its type widens, and the others are new
     */
   private def schemaColumns(
       view: CatalogReader,
       id: LogId,
-      row: TableRow,
       schema: Schema
   ): Option[Seq[SchemaColumn]] =
     val current = view.schema(id)
@@ -3851,7 +3848,7 @@ class LogWarehouse(
         case Some((id, row)) =>
           val t       = tx.ref(id)
           val version =
-            schemaColumns(view, id, row, schema) match
+            schemaColumns(view, id, schema) match
               case Some(kept) =>
                 val cols =
                   if newColumns then

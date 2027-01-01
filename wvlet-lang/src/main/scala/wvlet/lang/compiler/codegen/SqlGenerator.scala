@@ -13,7 +13,6 @@ import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.ModelSymbolInfo
-import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.QueryLimits
 import wvlet.lang.compiler.analyzer.FunctionInliner
 import wvlet.lang.compiler.SQLDialect
@@ -31,13 +30,10 @@ import wvlet.lang.model.plan.SamplingSize.PercentageExpr
 import wvlet.lang.model.plan.SamplingSize.Rows
 import wvlet.uni.log.LogSupport
 import SyntaxContext.*
-import wvlet.lang.compiler.DBType.Trino
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.codegen.CodeFormatter
-import wvlet.lang.compiler.codegen.CodeFormatter.*
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.parser.DataTypeParser
-import wvlet.lang.model.DataType.EmptyRelationType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.plan.SamplingMethod.reservoir
@@ -1444,12 +1440,6 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       linebreak + statement
     )
 
-  private def wrapWithParenIfNecessary(body: Doc)(using sc: SyntaxContext): Doc =
-    if sc.isNested then
-      indentedParen(body)
-    else
-      body
-
   /**
     * Connected components as DuckDB's min-label recursion: each node starts with the smallest of
     * itself and its neighbors, and each round gives a node the smallest label of its neighbors
@@ -1605,7 +1595,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   private def isHive: Boolean = dbType == DBType.Hive
 
   private def notSupported(feature: String): Nothing =
-    throw StatusCode.NOT_IMPLEMENTED.newException(s"$feature is not supported for ${dbType}")
+    throw StatusCode.NOT_IMPLEMENTED.newException(s"${feature} is not supported for ${dbType}")
 
   /** The `COMMENT '...'` clause of CREATE TABLE, for databases that write it inline */
   private def inlineTableComment(comment: Option[String]): Option[Doc] = comment.flatMap(c =>

@@ -1,14 +1,11 @@
 package wvlet.lang.connector.duckdb
 
-import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.SQLFunction
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.DBType.Generic
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.connector.DBConnection
 import wvlet.lang.connector.DBConnector
-
-import java.sql.Connection
 
 class GenericConnector(workEnv: WorkEnv) extends DBConnector(Generic, workEnv):
   // The catalog loads its tables in the background, so two threads may need it first

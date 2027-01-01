@@ -14,7 +14,6 @@
 package wvlet.lang.engine.runtime
 
 import wvlet.lang.engine.catalog.ColumnPartRange
-import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.ValueCounts
 import wvlet.lang.engine.exec.GroupTable
 import wvlet.lang.engine.exec.JoinKind

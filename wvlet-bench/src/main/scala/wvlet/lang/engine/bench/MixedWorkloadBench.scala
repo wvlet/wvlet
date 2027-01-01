@@ -17,7 +17,6 @@ package bench
 import wvlet.lang.compiler.*
 import wvlet.lang.engine.exec.TaskGroup
 import wvlet.lang.engine.plan.Optimization
-import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.model.plan.Relation
 import wvlet.uni.log.LogSupport
 

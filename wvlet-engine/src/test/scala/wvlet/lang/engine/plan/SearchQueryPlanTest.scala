@@ -25,7 +25,6 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.WvletEngine
-import wvlet.lang.engine.catalog.TpchGen
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest

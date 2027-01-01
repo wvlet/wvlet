@@ -199,8 +199,6 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands wit
         // System.exit is deferred until the resource blocks release the connector and run store
         var failed = false
         Control.withResource(ConnectorProvider(workEnv)) { dbConnectorProvider =>
-          val connector = dbConnectorProvider.getConnector(profile.defaultEngine)
-
           given ctx: Context = loaded
             .compileResult
             .context

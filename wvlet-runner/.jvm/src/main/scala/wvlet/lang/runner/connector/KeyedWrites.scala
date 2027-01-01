@@ -183,8 +183,7 @@ object KeyedWrites:
       names: Seq[String],
       rows: Seq[IndexedSeq[Any]],
       keys: Seq[String],
-      clauses: Seq[wvlet.lang.model.plan.MergeClause],
-      sourceColumns: Seq[String]
+      clauses: Seq[wvlet.lang.model.plan.MergeClause]
   ): Int =
     import wvlet.lang.compiler.transform.MergePlan
     import wvlet.lang.model.plan.MergeAction

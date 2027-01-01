@@ -19,7 +19,6 @@ import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.lsp.StdLibReference
 import wvlet.lang.compiler.pipeline.IncrementalSources

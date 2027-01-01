@@ -13,8 +13,6 @@
  */
 package wvlet.lang.engine.exec
 
-import wvlet.lang.engine.vector.*
-
 /**
   * A join's hash table over one Int64 key, by open addressing over entries that hold a key and its
   * first build row side by side, so a probe reads one cache line instead of a slot, then the stored

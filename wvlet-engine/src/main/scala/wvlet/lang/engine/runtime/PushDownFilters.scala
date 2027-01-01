@@ -27,7 +27,6 @@ import wvlet.lang.engine.expr.Kernels
 import wvlet.lang.engine.expr.NotExpr
 import wvlet.lang.engine.expr.OrExpr
 import wvlet.lang.engine.expr.RowFn
-import wvlet.lang.engine.expr.ScalarFunctions
 import wvlet.lang.engine.expr.Selection
 import wvlet.lang.engine.expr.ExprId
 import wvlet.lang.engine.expr.ValueId

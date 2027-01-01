@@ -19,7 +19,6 @@ import wvlet.lang.api.Span
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler
 import wvlet.lang.compiler.SourceFile.NoSourceFile
-import wvlet.lang.model.SyntaxTreeNode
 import wvlet.lang.model.plan.Command
 import wvlet.lang.model.plan.DCL
 import wvlet.lang.model.plan.DDL

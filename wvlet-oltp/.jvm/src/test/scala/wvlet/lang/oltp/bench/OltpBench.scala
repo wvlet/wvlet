@@ -15,8 +15,6 @@ package wvlet.lang.oltp.bench
 
 import wvlet.lang.oltp.Isolation
 import wvlet.lang.oltp.OltpConfig
-import wvlet.uni.io.FileSystem
-import wvlet.uni.io.IOPath
 import wvlet.uni.log.LogSupport
 
 import wvlet.uni.io.FileSystem

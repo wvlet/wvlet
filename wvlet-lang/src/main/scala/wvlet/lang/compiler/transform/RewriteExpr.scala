@@ -27,9 +27,7 @@ object RewriteExpr extends Phase("rewrite-expr"):
     RewriteStringInterpolation :: RewriteIfExpr :: Nil
 
   override def run(unit: CompilationUnit, context: Context): CompilationUnit =
-    val resolvedPlan = unit.resolvedPlan
-    val newPlan      = rewriteOnly(unit.resolvedPlan, context, unit.isSQL)
-    unit.resolvedPlan = newPlan
+    unit.resolvedPlan = rewriteOnly(unit.resolvedPlan, context, unit.isSQL)
     unit
 
   def rewriteOnly(

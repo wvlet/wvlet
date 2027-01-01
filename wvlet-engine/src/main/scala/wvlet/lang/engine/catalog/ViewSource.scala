@@ -14,7 +14,6 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.api.Span
-import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.Schema

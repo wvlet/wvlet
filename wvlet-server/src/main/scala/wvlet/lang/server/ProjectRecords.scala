@@ -19,7 +19,6 @@ import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.WriteMode
 import wvlet.uni.util.ULID
-import wvlet.uni.weaver.Weaver
 
 import java.nio.file.Path
 

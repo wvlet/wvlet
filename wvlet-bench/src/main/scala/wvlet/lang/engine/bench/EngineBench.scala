@@ -20,7 +20,6 @@ import wvlet.lang.compiler.query.QueryResources
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.catalog.BenchmarkKeys
-import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.Batch
 import wvlet.lang.model.plan.*

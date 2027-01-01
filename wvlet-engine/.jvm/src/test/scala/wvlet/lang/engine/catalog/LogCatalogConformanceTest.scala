@@ -1086,7 +1086,6 @@ class LogCatalogConformanceTest extends UniTest:
   test("should commit and read delete files as the delete-file model does") {
     import wvlet.lang.engine.catalog.lstore.CatalogCondition
     import wvlet.lang.engine.catalog.lstore.LogDeletes
-    import wvlet.lang.engine.catalog.lstore.PartitionRow
     val runs = section("deleteRuns")
     runs.size > 50 shouldBe true
     runs.foreach { run =>

@@ -14,7 +14,6 @@
 package wvlet.lang.engine
 
 import wvlet.lang.compiler.analyzer.duckdb.DuckDB
-import wvlet.lang.model.DataType
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files

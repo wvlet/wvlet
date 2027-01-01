@@ -40,7 +40,6 @@ import wvlet.lang.compiler.typer.ModelDefCompleter
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.Type.FunctionType
-import wvlet.lang.model.Type.ImportType
 import wvlet.lang.model.Type.PackageType
 import wvlet.lang.model.expr.ArrayConstructor
 import wvlet.lang.model.expr.DotRef
@@ -50,7 +49,6 @@ import wvlet.lang.model.expr.NameExpr
 import wvlet.lang.model.expr.QualifiedName
 import wvlet.lang.model.plan.*
 import wvlet.lang.model.DataType
-import wvlet.lang.model.Type
 
 /**
   * Assign unique Symbol to PackageDef, Import, TypeDef, and ModelDef nodes, and assign a lazy

@@ -338,7 +338,6 @@ class TwoOrgsServerTest extends UniTest:
   /** Statements that read, change, or look for something of acme. Ann, or an admin, may run them */
   private val attacks: Seq[(Person, String)] =
     val file = "s3://acme/files/wages.json"
-    val db   = "s3://lake/acme/sales"
     Seq(
       // Tables, by all names
       ann -> "from sales.main.payroll",

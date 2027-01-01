@@ -2,7 +2,6 @@ package wvlet.lang.compiler.parser
 
 import scala.collection.mutable
 import scala.annotation.tailrec
-import scala.collection.mutable.ListBuffer
 import wvlet.uni.util.SourceCode
 import wvlet.lang.compiler.parser.Tokens.removeUnderscore
 import wvlet.lang.access.Grantee
@@ -11,25 +10,19 @@ import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.codegen.QualifyRewrite
 import wvlet.lang.compiler.codegen.SqlGenerator
-import wvlet.lang.compiler.parser.SqlToken.EOF
-import wvlet.lang.compiler.parser.SqlToken.ROW
-import wvlet.lang.compiler.parser.SqlToken.STAR
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.SourceFile
 import wvlet.lang.compiler.TermName
 import wvlet.lang.model.DataType
-import wvlet.lang.model.RelationType
 import wvlet.lang.model.DataType.EmptyRelationType
 import wvlet.lang.model.DataType.IntConstant
-import wvlet.lang.model.DataType.IntType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.TimestampField
 import wvlet.lang.model.DataType.TimestampType
 import wvlet.lang.model.DataType.TypeParameter
 import wvlet.lang.model.DataType.UnresolvedTypeParameter
 import wvlet.lang.model.expr.*
-import wvlet.lang.model.expr.JsonObjectModifier.ABSENT_ON_NULL
 import wvlet.lang.model.expr.NameExpr.EmptyName
 import wvlet.lang.model.plan.*
 import wvlet.lang.compiler.transform.MergePlan
@@ -38,7 +31,6 @@ import wvlet.lang.model.plan.ShowType
 import wvlet.lang.model.plan.TableRef
 import wvlet.lang.model.plan.Unnest
 import wvlet.lang.model.plan.Values
-import wvlet.uni.log.LogSupport
 
 class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     extends SyntaxErrorReporter[SqlToken]:
@@ -124,8 +116,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       case _ =>
         false
 
-  private var lastToken: TokenData[SqlToken]            = null
-  private var lastNode: wvlet.lang.model.SyntaxTreeNode = null
+  private var lastToken: TokenData[SqlToken] = null
 
   /** Read the whole text, or fail with its syntax errors */
   def parse(): LogicalPlan = parse(ParsedText.maxErrorsInMessage).planOrThrow
@@ -569,7 +560,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         consume(SqlToken.PRIMARY)
         consume(SqlToken.KEY)
         consume(SqlToken.L_PAREN)
-        val columns = parseIdentifierList()
+        parseIdentifierList()
         consume(SqlToken.R_PAREN)
         // For now, we'll just return a dummy DDL as this is not in our DDL case classes
         // This would need a new case class like AddPrimaryKey
@@ -982,7 +973,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         unexpected(t)
   end queryOrUpdate
 
-  private def parseWithCTEs(startToken: TokenData[SqlToken]): (Boolean, List[AliasedRelation]) =
+  private def parseWithCTEs(): (Boolean, List[AliasedRelation]) =
     consume(SqlToken.WITH)
     val isRecursive = consumeIfExist(SqlToken.RECURSIVE)
 
@@ -1028,7 +1019,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
   def withClause(): LogicalPlan =
     val t                        = scanner.lookAhead()
-    val (isRecursive, withStmts) = parseWithCTEs(t)
+    val (isRecursive, withStmts) = parseWithCTEs()
     // Capture the span of just the WITH clause and CTEs
     val withClauseSpan = spanFrom(t)
 
@@ -1735,7 +1726,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     t.token match
       case SqlToken.WITH =>
         // Handle WITH queries (CTEs)
-        val (isRecursive, withStmts) = parseWithCTEs(t)
+        val (isRecursive, withStmts) = parseWithCTEs()
         val body                     = query()
         WithQuery(isRecursive, withStmts, body, spanFrom(t))
       case _ =>
@@ -3879,7 +3870,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               next
             case _ =>
               DotRef(expr, next, DataType.UnknownType, spanFrom(t))
-        val p    = consume(SqlToken.L_PAREN)
+        consume(SqlToken.L_PAREN)
         val args = functionArgs()
         // As DuckDB writes them: s.f(x IGNORE NULLS) OVER (...)
         val treatmentToken = scanner.lookAhead()
@@ -5383,7 +5374,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             case _ =>
               // Capture a possibly complex type parameter as raw text, including nested (...) pairs.
               // This allows expressions like ROW(key bigint, value bigint) to be treated as a single parameter.
-              val sb            = new StringBuilder
+              val sb            = StringBuilder()
               var parenDepth    = 0
               var continueParam = true
               // Whether each open parenthesis has the values of an enum
@@ -5577,7 +5568,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     val token = scanner.lookAhead()
     token.token match
       case SqlToken.DOT =>
-        val dt = consume(SqlToken.DOT)
+        consume(SqlToken.DOT)
         scanner.lookAhead().token match
           case SqlToken.STAR =>
             consume(SqlToken.STAR)

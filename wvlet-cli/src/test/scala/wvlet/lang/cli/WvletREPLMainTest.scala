@@ -173,7 +173,7 @@ class WvletREPLMainTest extends UniTest:
     }
 
     // Debug: print the full output to understand the format
-    debug(s"Full output:\n$output")
+    debug(s"Full output:\n${output}")
 
     // Split output into lines using platform-independent method
     val lines = output.linesIterator.toList

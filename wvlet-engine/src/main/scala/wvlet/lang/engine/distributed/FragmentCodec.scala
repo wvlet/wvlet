@@ -18,7 +18,6 @@ import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.engine.exec.WireInput
-import wvlet.lang.engine.vector.Schema
 
 /**
   * A [[RuntimePlan]] as bytes that another process of the same build decodes into a plan that runs

@@ -1062,9 +1062,9 @@ object CompiledExpr:
       if kind == Y then
         CompiledBytes.blend(f, acc, src, f.bools(mask), n, pending = false)
       else
-        blend(f, s, n)
+        blend(f, n)
 
-    private def blend(f: Frame, s: Int, n: Int): Unit =
+    private def blend(f: Frame, n: Int): Unit =
       val m  = f.bools(mask)
       val an = f.nulls(acc)
       val sn =
@@ -2149,7 +2149,7 @@ object CompiledExpr:
           steps += DateParts.PartStep(v.reg, d, DateParts.of(r), r.args.head.ptype == PType.Date)
           reg(d)
         case r: RowFn =>
-          byteFn(r, CompiledBytes.fnOf(r).get, k, act)
+          byteFn(r, CompiledBytes.fnOf(r).get, act)
         case Arith(op, l, r, t) =>
           val a = gen(l, k, act)
           val b =
@@ -2273,7 +2273,7 @@ object CompiledExpr:
       steps += ByteSteps.Equal(a.reg, b, c, d, negate)
       reg(d)
 
-    private def byteFn(r: RowFn, fn: CompiledBytes.Fn, k: Int, act: Int): Operand =
+    private def byteFn(r: RowFn, fn: CompiledBytes.Fn, act: Int): Operand =
       fn match
         case CompiledBytes.Fn.Substring(start, len, binary) =>
           val v = gen(r.args.head, Y, act)

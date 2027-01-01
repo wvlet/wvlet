@@ -21,7 +21,6 @@ import wvlet.lang.compiler.MethodSymbolInfo
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.TypeSymbolInfo
-import wvlet.lang.compiler.ContextUtil.*
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.VarArgType
 import wvlet.lang.model.RelationType

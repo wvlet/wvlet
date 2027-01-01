@@ -26,7 +26,6 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.dispatch.EngineEligibility
 import wvlet.lang.model.DataType
 import wvlet.lang.runner.connector.trino.TestTrinoServer
-import wvlet.uni.test.TestTag.Integration
 import wvlet.uni.test.UniTest
 
 /**

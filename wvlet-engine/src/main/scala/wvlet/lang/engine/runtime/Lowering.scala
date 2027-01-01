@@ -34,7 +34,6 @@ import wvlet.lang.engine.expr.IntegerTextBytes
 import wvlet.lang.engine.expr.AsciiByteReaders
 import wvlet.lang.engine.expr.Utf8Kernel
 import wvlet.lang.engine.expr.VExpr
-import wvlet.lang.engine.plan.Planner
 import wvlet.lang.engine.plan.ScanFilters
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.Schema

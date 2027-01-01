@@ -13,7 +13,6 @@
  */
 package wvlet.lang.compiler.parser
 
-import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.codegen.WvletGenerator
@@ -105,7 +104,7 @@ object PrintedWvlet:
       case e if isUserError(e) =>
         Some(
           Problem(
-            s"read ${e.getMessage.linesIterator.nextOption.getOrElse("")}",
+            s"read ${e.getMessage.linesIterator.nextOption().getOrElse("")}",
             s"${text}\n${e.getMessage}"
           )
         )

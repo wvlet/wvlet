@@ -18,7 +18,6 @@ import wvlet.lang.engine.SpooledResult
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.runtime.RuntimePlan
-import wvlet.lang.engine.vector.*
 
 import java.io.File
 

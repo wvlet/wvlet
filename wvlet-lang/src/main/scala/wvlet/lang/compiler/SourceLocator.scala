@@ -18,7 +18,6 @@ import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.TracedError
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.ContextUtil.*
 import wvlet.lang.model.SyntaxTreeNode
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*

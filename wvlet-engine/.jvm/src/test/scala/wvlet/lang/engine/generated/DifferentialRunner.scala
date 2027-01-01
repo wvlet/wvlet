@@ -28,7 +28,6 @@ import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.plan.UnsupportedCorrelation
 import wvlet.lang.engine.vector.PType
 import wvlet.uni.test.fuzz.Reduce
-import wvlet.uni.test.check.Shrink
 import wvlet.uni.test.result.ResultCompare
 import wvlet.uni.test.result.ResultCompareConfig
 

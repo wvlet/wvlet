@@ -112,7 +112,6 @@ class JoinBuildKeyStepsTest extends UniTest:
   test("should find the same rows in a flat table whose partitions take their own ranges") {
     val n     = 20000
     val key   = Array.tabulate(n)(i => (i % 9001).toLong * 1000003L - 77L)
-    val rows  = (0 until n).toArray
     val h     = Array.tabulate(n)(i => LongJoinTable.hash(key(i)))
     val parts = GroupTable.partitionRows(h, n, 8)
     def firstRows(parallelSteps: Boolean): Seq[Int] =

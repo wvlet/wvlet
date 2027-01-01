@@ -1,6 +1,5 @@
 package wvlet.lang.server
 
-import wvlet.lang.access.*
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.query.QueryRequest

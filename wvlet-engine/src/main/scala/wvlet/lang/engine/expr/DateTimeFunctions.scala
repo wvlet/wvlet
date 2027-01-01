@@ -181,10 +181,6 @@ object DateTimeFunctions:
         i += 1
     found
 
-  private def parseError(s: String, format: String) = StatusCode
-    .INVALID_ARGUMENT
-    .newException(s"Could not parse string \"${s}\" according to format specifier \"${format}\"")
-
   /**
     * A timestamp in the codes that DuckDB's `strftime` knows, failing for others. `zoned` says that
     * it is an instant, whose zone %Z names

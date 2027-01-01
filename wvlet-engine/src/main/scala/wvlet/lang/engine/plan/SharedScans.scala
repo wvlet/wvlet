@@ -20,7 +20,6 @@ import wvlet.lang.engine.expr.Selection
 import wvlet.lang.engine.expr.ValueId
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.runtime.PushDownFilters
-import wvlet.lang.engine.vector.Schema
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 import wvlet.uni.log.LogSupport

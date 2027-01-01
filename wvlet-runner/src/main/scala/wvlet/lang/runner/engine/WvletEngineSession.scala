@@ -29,7 +29,6 @@ import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.compiler.LocalFile
-import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.codegen.GenSQL
@@ -131,7 +130,6 @@ import wvlet.uni.json.JSON
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ULID
 
-import scala.collection.immutable.ListMap
 import scala.util.control.NonFatal
 
 /**
@@ -3643,7 +3641,7 @@ class WvletEngineSession private (
     val rows    = QueryClock.at(micros)(run(s.child))
     val schema  = rows.schema.mapFields(_.noQualifier)
     val columns = schema.names.toList
-    SnapshotModel.checkColumns(s.model, columns, s.key, s.config).foreach(e => throw invalid(e))
+    SnapshotModel.checkColumns(columns, s.key, s.config).foreach(e => throw invalid(e))
     val now = s"cast('${ValueOps.formatTimestamp(micros)}' as timestamp)"
     val sql = SnapshotSQL.engine(columns, s.key, s.config, now)
     // Rows of an SQL query, whose text doubles the quotes in a table's name as in a column's
