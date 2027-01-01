@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.oltp.*
 import wvlet.lang.engine.catalog.lstore.OltpMirror
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.*
 import wvlet.uni.test.UniTest
 
@@ -30,7 +31,7 @@ class MirrorSubscriberConformanceTest extends UniTest:
   import MirrorFixture.*
   import OltpConformance.*
 
-  private val cases = arr(fixture("mirror")).map(obj)
+  private val cases = fixture.objects("mirror")
 
   test("should have traces") {
     (cases.size > 50) shouldBe true
@@ -53,15 +54,15 @@ class MirrorSubscriberConformanceTest extends UniTest:
             val landed =
               a.get("batch") match
                 case Some(ft) =>
-                  val List(f, t) = arr(ft).map(num)
+                  val List(f, t) = arr(ft).map(long)
                   sub.applyBatch(f, t)
                 case None =>
-                  sub.reseed(num(a("reseed")))
+                  sub.reseed(long(a("reseed")))
             val at       = s"${name} #${i}"
-            val expected = arr(e("rows")).map(r => arr(r).map(num)).map(r => r(0) -> r(1))
+            val expected = arr(e("rows")).map(r => arr(r).map(long)).map(r => r(0) -> r(1))
             (at, landed) shouldBe (at, e("applied") == JSONBoolean(true))
             w.refresh()
-            (at, sub.version) shouldBe (at, Some(num(e("cursor"))))
+            (at, sub.version) shouldBe (at, Some(long(e("cursor"))))
             (at, rows(w)) shouldBe (at, expected)
           }
       finally
@@ -71,7 +72,7 @@ class MirrorSubscriberConformanceTest extends UniTest:
   }
 
   test("should follow or refuse the copies of a store as the model does") {
-    val marked = arr(fixture("mirrorMarks")).map(obj)
+    val marked = fixture.objects("mirrorMarks")
     (marked.size > 30) shouldBe true
     marked.foreach { c =>
       val name   = str(c("name"))
@@ -81,18 +82,18 @@ class MirrorSubscriberConformanceTest extends UniTest:
           arr(log)
             .map(arr)
             .foldLeft((IndexedSeq.empty[TxnRecord], 0L)) { case ((rs, last), entry) =>
-              val mark   = num(entry(0))
+              val mark   = long(entry(0))
               val writes =
                 arr(entry(1))
                   .map(arr)
                   .map(kv =>
                     Write(
-                      keyOf(num(kv(0))),
+                      keyOf(long(kv(0))),
                       kv(1) match
                         case _: JSONNull =>
                           None
                         case v =>
-                          Some(Bytes.ofLong(num(v)))
+                          Some(Bytes.ofLong(long(v)))
                     )
                   )
                   .toIndexedSeq
@@ -112,7 +113,7 @@ class MirrorSubscriberConformanceTest extends UniTest:
       try
         val attempts = arr(c("attempts")).map(obj).zip(arr(c("results")).map(obj)).zipWithIndex
         attempts.foreach { case ((a, e), i) =>
-          val sub    = MirrorSubscriber(stores(num(a("store")).toInt), w, config)
+          val sub    = MirrorSubscriber(stores(long(a("store")).toInt), w, config)
           val landed =
             try
               (a.get("batch"), a.get("base")) match
@@ -121,10 +122,10 @@ class MirrorSubscriberConformanceTest extends UniTest:
                 case (_, Some(_)) if e("applied") == JSONBoolean(false) =>
                   false
                 case (Some(ft), _) =>
-                  val List(f, t) = arr(ft).map(num)
+                  val List(f, t) = arr(ft).map(long)
                   sub.applyBatch(f, t)
                 case (None, _) =>
-                  sub.rebuildAt(num(a("rebuild")))
+                  sub.rebuildAt(long(a("rebuild")))
                   true
             catch
               case x: WvletLangException if x.statusCode == StatusCode.UNEXPECTED_STATE =>
@@ -135,10 +136,10 @@ class MirrorSubscriberConformanceTest extends UniTest:
             OltpMirror.markOf(w.catalog.latest.tableNamed(t).get._2.properties)
           )
           (at, landed) shouldBe (at, e("applied") == JSONBoolean(true))
-          (at, sub.version) shouldBe (at, Some(num(e("cursor"))))
-          (at, marks.distinct) shouldBe (at, Seq(num(e("mark"))))
+          (at, sub.version) shouldBe (at, Some(long(e("cursor"))))
+          (at, marks.distinct) shouldBe (at, Seq(long(e("mark"))))
           (at, rows(w)) shouldBe
-            (at, arr(e("rows")).map(r => arr(r).map(num)).map(r => r(0) -> r(1)))
+            (at, arr(e("rows")).map(r => arr(r).map(long)).map(r => r(0) -> r(1)))
         }
       finally
         stores.foreach(_.close())

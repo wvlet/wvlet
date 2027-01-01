@@ -22,16 +22,10 @@ import wvlet.lang.compiler.parser.SqlParser
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.EmptyRelation
 import wvlet.lang.model.plan.Filter
-import wvlet.uni.json.JSON
-import wvlet.uni.json.JSON.JSONArray
-import wvlet.uni.json.JSON.JSONBoolean
-import wvlet.uni.json.JSON.JSONObject
-import wvlet.uni.json.JSON.JSONString
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
-
-import scala.io.Source
-import scala.util.Using
 
 /**
   * Replays the traces of the Lean model of SELECT-block folding (formal/, exported by
@@ -44,44 +38,12 @@ import scala.util.Using
   */
 class SqlFoldConformanceTest extends UniTest with SqlPrinting:
 
-  private val fixture: Map[String, JSONValue] =
-    val text =
-      Using.resource(
-        Source.fromInputStream(
-          getClass.getResourceAsStream("/wvlet/lang/compiler/codegen/sql-fold-traces.json")
-        )
-      )(_.mkString)
-    obj(JSON.parse(text))
+  private val fixture: Map[String, JSONValue] = LeanFixture.load(
+    getClass,
+    "/wvlet/lang/compiler/codegen/sql-fold-traces.json"
+  )
 
-  private def obj(v: JSONValue): Map[String, JSONValue] =
-    v match
-      case JSONObject(entries) =>
-        entries.toMap
-      case other =>
-        fail(s"Expected a JSON object: ${other.toJSON}")
-
-  private def arr(v: JSONValue): List[JSONValue] =
-    v match
-      case JSONArray(elems) =>
-        elems.toList
-      case other =>
-        fail(s"Expected a JSON array: ${other.toJSON}")
-
-  private def str(v: JSONValue): String =
-    v match
-      case JSONString(s) =>
-        s
-      case other =>
-        fail(s"Expected a string: ${other.toJSON}")
-
-  private def bool(v: JSONValue): Boolean =
-    v match
-      case JSONBoolean(b) =>
-        b
-      case other =>
-        fail(s"Expected a boolean: ${other.toJSON}")
-
-  private def cases(name: String): List[Map[String, JSONValue]] = arr(fixture(name)).map(obj)
+  private def cases(name: String): List[Map[String, JSONValue]] = fixture.objects(name)
 
   private val kinds = List(
     "filter",

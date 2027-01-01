@@ -462,6 +462,7 @@ lazy val lang = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   )
   .nativeSettings(uniNativeCurlLinking, jvmNativeSharedSources)
   .dependsOn(api)
+  .jvmConfigure(_.dependsOn(testUtil % Test))
 
 val specRunnerSettings = Seq(
   // Fork JVM to enable JVM options for Trino
@@ -688,6 +689,7 @@ lazy val engine = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   )
   .nativeSettings(uniNativeCurlLinking, jvmNativeSharedSources)
   .dependsOn(lang, lstore)
+  .jvmConfigure(_.dependsOn(testUtil % Test))
 
 // GPU executor for the in-process engine: runs the plan subtrees it supports on an NVIDIA GPU
 // through cudf-java. JVM only. The CLI package ships its jar as a plugin (plugins/gpu, see

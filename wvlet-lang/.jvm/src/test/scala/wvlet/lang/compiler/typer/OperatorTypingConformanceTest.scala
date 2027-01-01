@@ -20,15 +20,10 @@ import wvlet.lang.model.Type.FunctionType
 import wvlet.lang.model.Type.NoType
 import wvlet.lang.model.expr.BinaryExprType
 import wvlet.lang.compiler.Name
-import wvlet.uni.json.JSON
-import wvlet.uni.json.JSON.JSONArray
-import wvlet.uni.json.JSON.JSONObject
-import wvlet.uni.json.JSON.JSONString
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
-
-import scala.io.Source
-import scala.util.Using
 
 /**
   * Replays the traces of the Lean model of the operator typing rules (formal/, exported by `lake
@@ -39,40 +34,12 @@ import scala.util.Using
   */
 class OperatorTypingConformanceTest extends UniTest:
 
-  private val fixture: Map[String, JSONValue] =
-    val text =
-      Using.resource(
-        Source.fromInputStream(
-          getClass.getResourceAsStream("/wvlet/lang/compiler/typer/operator-traces.json")
-        )
-      )(_.mkString)
-    obj(JSON.parse(text))
+  private val fixture: Map[String, JSONValue] = LeanFixture.load(
+    getClass,
+    "/wvlet/lang/compiler/typer/operator-traces.json"
+  )
 
-  private def obj(v: JSONValue): Map[String, JSONValue] =
-    v match
-      case JSONObject(entries) =>
-        entries.toMap
-      case other =>
-        fail(s"Expected a JSON object: ${other.toJSON}")
-
-  private def arr(v: JSONValue): List[JSONValue] =
-    v match
-      case JSONArray(elems) =>
-        elems.toList
-      case other =>
-        fail(s"Expected a JSON array: ${other.toJSON}")
-
-  private def strOf(v: JSONValue): String =
-    v match
-      case JSONString(s) =>
-        s
-      case other =>
-        fail(s"Expected a string: ${other.toJSON}")
-
-  private def cases(name: String): List[Map[String, JSONValue]] = arr(fixture(name)).map(obj)
-
-  extension (m: Map[String, JSONValue])
-    private def str(key: String): String = strOf(m(key))
+  private def cases(name: String): List[Map[String, JSONValue]] = fixture.objects(name)
 
   private val modelError: Type = ErrorType("model error")
 
@@ -137,7 +104,7 @@ class OperatorTypingConformanceTest extends UniTest:
     }
 
   test("the fixture covers every model type") {
-    arr(fixture("types")).map(strOf).toSet shouldBe types.keySet
+    arr(fixture("types")).map(str).toSet shouldBe types.keySet
   }
 
   test("sign prefixes follow the model") {

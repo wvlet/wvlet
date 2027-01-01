@@ -16,6 +16,7 @@ package wvlet.lang.oltp.mirror
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.oltp.OltpConformance
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.*
 import wvlet.uni.test.UniTest
 
@@ -87,16 +88,16 @@ class MirrorFeedConformanceTest extends UniTest:
           val landed =
             a.keys.head match
               case "mor" =>
-                val List(f, t) = arr(a("mor")).map(num)
+                val List(f, t) = arr(a("mor")).map(long)
                 sub.applyBatch(f, t)
               case "reseed" =>
-                sub.reseed(num(a("reseed")))
+                sub.reseed(long(a("reseed")))
               case "feed" =>
                 val fd           = obj(a("feed"))
-                val List(lo, hi) = arr(fd("archive")).map(num)
-                val f            = num(fd("from"))
-                val t            = num(fd("to"))
-                s.archiveThrough(num(fd("lo")))
+                val List(lo, hi) = arr(fd("archive")).map(long)
+                val f            = long(fd("from"))
+                val t            = long(fd("to"))
+                s.archiveThrough(long(fd("lo")))
                 s.keepArchived(v => v > lo && v <= hi)
                 val feed = feedOf(s.store.changes(f, t))
                 (at, feed) shouldBe (at, str(e("feed")))
@@ -107,10 +108,10 @@ class MirrorFeedConformanceTest extends UniTest:
                   false
               case other =>
                 fail(s"Unexpected attempt: ${other}")
-          val expected = arr(e("rows")).map(r => arr(r).map(num)).map(r => r(0) -> r(1))
+          val expected = arr(e("rows")).map(r => arr(r).map(long)).map(r => r(0) -> r(1))
           (at, landed) shouldBe (at, e("applied") == JSONBoolean(true))
           w.refresh()
-          (at, sub.version) shouldBe (at, Some(num(e("cursor"))))
+          (at, sub.version) shouldBe (at, Some(long(e("cursor"))))
           (at, rows(w)) shouldBe (at, expected)
         }
     finally

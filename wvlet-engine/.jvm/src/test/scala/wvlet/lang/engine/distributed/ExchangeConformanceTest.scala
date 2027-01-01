@@ -19,22 +19,17 @@ import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.exec.JoinKind
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.cloud.storage.ObjectUri
-import wvlet.uni.json.JSON
-import wvlet.uni.json.JSON.JSONArray
-import wvlet.uni.json.JSON.JSONBoolean
 import wvlet.uni.json.JSON.JSONLong
 import wvlet.uni.json.JSON.JSONNull
-import wvlet.uni.json.JSON.JSONObject
-import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
 
 import java.io.File
 import java.nio.file.Files
 import scala.collection.mutable.ArrayBuffer
-import scala.io.Source
-import scala.util.Using
 
 /**
   * Replays the traces of the Lean model of the exchange protocol (formal/WvletFormal/Exchange/,
@@ -48,57 +43,13 @@ import scala.util.Using
   */
 class ExchangeConformanceTest extends UniTest:
 
-  private val fixture: Map[String, JSONValue] =
-    val text =
-      Using.resource(
-        Source.fromInputStream(
-          getClass.getResourceAsStream("/wvlet/lang/engine/distributed/exchange-traces.json")
-        )
-      )(_.mkString)
-    obj(JSON.parse(text))
-
-  private def obj(v: JSONValue): Map[String, JSONValue] =
-    v match
-      case JSONObject(entries) =>
-        entries.toMap
-      case other =>
-        fail(s"Expected a JSON object: ${other.toJSON}")
-
-  private def arr(v: JSONValue): List[JSONValue] =
-    v match
-      case JSONArray(elems) =>
-        elems.toList
-      case other =>
-        fail(s"Expected a JSON array: ${other.toJSON}")
+  private val fixture: Map[String, JSONValue] = LeanFixture.load(
+    getClass,
+    "/wvlet/lang/engine/distributed/exchange-traces.json"
+  )
 
   extension (m: Map[String, JSONValue])
-    private def str(key: String): String =
-      m(key) match
-        case JSONString(s) =>
-          s
-        case other =>
-          fail(s"Expected a string at ${key}: ${other.toJSON}")
-
-    private def int(key: String): Int =
-      m(key) match
-        case JSONLong(n) =>
-          n.toInt
-        case other =>
-          fail(s"Expected a number at ${key}: ${other.toJSON}")
-
-    private def bool(key: String): Boolean =
-      m(key) match
-        case JSONBoolean(b) =>
-          b
-        case other =>
-          fail(s"Expected a boolean at ${key}: ${other.toJSON}")
-
-    private def ints(key: String): List[Int] = arr(m(key)).map {
-      case JSONLong(n) =>
-        n.toInt
-      case other =>
-        fail(s"Expected a number: ${other.toJSON}")
-    }
+    private def ints(key: String): List[Int] = m.list(key).map(int)
 
   private def responseOf(r: Map[String, JSONValue]): Response =
     r.str("kind") match
@@ -351,7 +302,7 @@ class ExchangeConformanceTest extends UniTest:
       rm(dir)
 
   test("exchange edges follow the model") {
-    val walks = arr(fixture("walks")).map(obj)
+    val walks = fixture.objects("walks")
     walks.size shouldBe 72
     val kinds =
       walks
@@ -416,15 +367,10 @@ class ExchangeConformanceTest extends UniTest:
       (clue, edge.marker) shouldBe (clue, marker)
     }
 
-  private def nats(v: JSONValue): List[Int] = arr(v).map {
-    case JSONLong(n) =>
-      n.toInt
-    case other =>
-      fail(s"Expected a number: ${other.toJSON}")
-  }
+  private def nats(v: JSONValue): List[Int] = arr(v).map(int)
 
   test("bucket re-planning follows the model") {
-    val traces = arr(fixture("replans")).map(obj)
+    val traces = fixture.objects("replans")
     traces.size shouldBe 40
     traces.foreach { t =>
       val stage = BucketAssignment(arr(t("init")).map(nats(_).toIndexedSeq).toIndexedSeq)
@@ -461,7 +407,7 @@ class ExchangeConformanceTest extends UniTest:
   }
 
   test("the join sides a hot bucket may split on follow the model") {
-    val sides = arr(fixture("joinSplits")).map(obj)
+    val sides = fixture.objects("joinSplits")
     sides.size shouldBe 18
     val kinds = Map(
       "inner"     -> JoinKind.Inner,

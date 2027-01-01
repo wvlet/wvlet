@@ -20,8 +20,8 @@ import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
-import wvlet.uni.json.JSON
-import wvlet.uni.json.JSON.JSONArray
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONBoolean
 import wvlet.uni.json.JSON.JSONLong
 import wvlet.uni.json.JSON.JSONNull
@@ -31,7 +31,6 @@ import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
 
 import java.sql.DriverManager
-import scala.io.Source
 import scala.util.Using
 
 /**
@@ -43,37 +42,12 @@ import scala.util.Using
   */
 class RewriteExprConformanceTest extends UniTest:
 
-  private val fixture: Map[String, JSONValue] =
-    val text =
-      Using.resource(
-        Source.fromInputStream(
-          getClass.getResourceAsStream("/wvlet/lang/compiler/transform/rewrite-expr-traces.json")
-        )
-      )(_.mkString)
-    obj(JSON.parse(text))
+  private val fixture: Map[String, JSONValue] = LeanFixture.load(
+    getClass,
+    "/wvlet/lang/compiler/transform/rewrite-expr-traces.json"
+  )
 
-  private def obj(v: JSONValue): Map[String, JSONValue] =
-    v match
-      case JSONObject(entries) =>
-        entries.toMap
-      case other =>
-        fail(s"Expected a JSON object: ${other.toJSON}")
-
-  private def arr(v: JSONValue): List[JSONValue] =
-    v match
-      case JSONArray(elems) =>
-        elems.toList
-      case other =>
-        fail(s"Expected a JSON array: ${other.toJSON}")
-
-  private def str(v: JSONValue): String =
-    v match
-      case JSONString(s) =>
-        s
-      case other =>
-        fail(s"Expected a JSON string: ${other.toJSON}")
-
-  private val cases: List[Map[String, JSONValue]] = arr(fixture("cases")).map(obj)
+  private val cases: List[Map[String, JSONValue]] = fixture.objects("cases")
 
   private def dataType(name: String): DataType =
     name match
@@ -229,7 +203,7 @@ class RewriteExprConformanceTest extends UniTest:
   }
 
   test("compute the model's values on DuckDB") {
-    val rows                                            = arr(fixture("rows")).map(obj)
+    val rows                                            = fixture.objects("rows")
     def sqlValue(v: JSONValue, sqlType: String): String =
       v match
         case _: JSONNull =>

@@ -15,10 +15,9 @@ package wvlet.lang.runner
 
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.runner.connector.trino.TestTrinoServer
-import wvlet.uni.json.JSON
-import wvlet.uni.json.JSON.JSONArray
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONNull
-import wvlet.uni.json.JSON.JSONObject
 import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
@@ -36,20 +35,6 @@ import java.nio.file.Paths
 class PivotAgreementTest extends UniTest:
   import EngineAgreement.*
 
-  private def obj(v: JSONValue): Map[String, JSONValue] =
-    v match
-      case JSONObject(entries) =>
-        entries.toMap
-      case other =>
-        fail(s"Expected a JSON object: ${other.toJSON}")
-
-  private def arr(v: JSONValue): List[JSONValue] =
-    v match
-      case JSONArray(elems) =>
-        elems.toList
-      case other =>
-        fail(s"Expected a JSON array: ${other.toJSON}")
-
   private def cell(v: JSONValue): Any =
     v match
       case _: JSONNull =>
@@ -63,8 +48,9 @@ class PivotAgreementTest extends UniTest:
 
   private val cases: List[Case] =
     val path = "wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/transform/pivot-traces.json"
-    arr(obj(JSON.parse(Files.readString(Paths.get(path))))("cases"))
-      .map(obj)
+    LeanFixture
+      .parse(Files.readString(Paths.get(path)))
+      .objects("cases")
       .map(c =>
         Case(
           cell(c("query")).toString,
