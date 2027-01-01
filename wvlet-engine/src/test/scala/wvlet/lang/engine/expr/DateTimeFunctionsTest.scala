@@ -98,6 +98,17 @@ class DateTimeFunctionsTest extends UniTest:
     }
   }
 
+  test("should read the names of time zones in any case") {
+    TimeZones.toLocal(0L, "utc") shouldBe 0L
+    withZones {
+      Seq("asia/tokyo", "ASIA/TOKYO", "Asia/tokyo").foreach { zone =>
+        TimeZones.toLocal(0L, zone) shouldBe ts("1970-01-01 09:00:00")
+      }
+      ValueOps.parseTimestampTz("2024-01-01 10:00:00 america/new_york") shouldBe
+        ts("2024-01-01 15:00:00")
+    }
+  }
+
   test("should reject unknown time zones") {
     withZones {
       intercept[WvletLangException] {
