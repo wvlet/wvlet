@@ -1232,7 +1232,8 @@ object GenSQL extends Phase("generate-sql"):
             s"""copy (
                |  (select * from ${context.dbType.stringLiteral(targetPath)})
                |  union all
-               |  (${baseSQL.sql})
+               |  (${baseSQL.sql}
+               |  )
                |)
                |to ${context.dbType.stringLiteral(targetPath)} (USE_TMP_FILE true)""".stripMargin
           statements += withHeader(sql, a.sourceLocation)
