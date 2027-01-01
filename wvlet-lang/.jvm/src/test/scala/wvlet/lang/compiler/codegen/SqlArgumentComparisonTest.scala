@@ -15,65 +15,18 @@ package wvlet.lang.compiler.codegen
 
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.*
-import wvlet.uni.test.UniTest
 
 import java.io.File
 import java.nio.file.Files
-import java.sql.DriverManager
-import scala.util.Using
 
 /**
   * `f(x = 1)` is a comparison unless x is a parameter. The engine's conformance tests run the
   * generated SQL as their oracle, so the results are compared with SQL that DuckDB reads as written
   */
-class SqlArgumentComparisonTest extends UniTest:
-  // The driver isn't registered by itself in sbt's JVM, where these tests run
-  Class.forName("org.duckdb.DuckDBDriver")
-  private val duckdb = DriverManager.getConnection("jdbc:duckdb:")
-
-  override def afterAll: Unit = duckdb.close()
-
-  private def rows(sql: String): List[List[Any]] =
-    Using.resource(duckdb.createStatement()) { st =>
-      Using.resource(st.executeQuery(sql)) { rs =>
-        val n = rs.getMetaData.getColumnCount
-        Iterator
-          .continually(rs.next())
-          .takeWhile(identity)
-          .map(_ => (1 to n).map(i => rs.getString(i)).toList)
-          .toList
-      }
-    }
-
-  private def compile(name: String, text: String, dbType: DBType): String =
-    val unit     = CompilationUnit(SourceFile.fromString(name, text))
-    val compiler = Compiler(
-      CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("target"), dbType = dbType)
-    )
-    val result = compiler.compileSingleUnit(unit)
-    result.reportAllErrors
-    GenSQL.generateSQL(unit)(using result.context)
-
-  private def fromSql(text: String, dbType: DBType = DBType.DuckDB): String = compile(
-    "q.sql",
-    text,
-    dbType
-  )
-
-  private def fromWv(text: String, dbType: DBType = DBType.DuckDB): String = compile(
-    "q.wv",
-    text,
-    dbType
-  )
+class SqlArgumentComparisonTest extends DuckDBRows:
 
   // (3, 1), (NULL, 2), ... tell x = v apart from v
   private val data = "(values (1, 'F', 10), (2, 'O', 20), (3, 'F', 30), (4, null, 40)) t"
-
-  private def normalized(sql: String): String = sql
-    .linesIterator
-    .filterNot(_.startsWith("--"))
-    .mkString(" ")
-    .replaceAll("\\s+", " ")
 
   private val calls = List(
     "count_if(x = 'F')",
@@ -384,10 +337,8 @@ class SqlArgumentComparisonTest extends UniTest:
   }
 
   test("pass arguments named with => and :=") {
-    val st = duckdb.createStatement()
-    st.execute("create or replace macro named_args(a, b := 1) as a + 10 * b")
-    st.execute("create or replace macro named_rows(n, m := 1) as table select n + m as r")
-    st.close()
+    execute("create or replace macro named_args(a, b := 1) as a + 10 * b")
+    execute("create or replace macro named_rows(n, m := 1) as table select n + m as r")
     for q <- List(
         "select named_args(1, b => 5) as r",
         "select named_args(1, b := 5) as r",

@@ -17,34 +17,9 @@ import wvlet.lang.compiler.*
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.*
 import wvlet.lang.model.plan.SetOperation
-import wvlet.uni.test.UniTest
-
-import java.sql.DriverManager
-import scala.util.Using
 
 /** Flow over a set operation with a text branch beside a number sees a text column on DuckDB */
-class SetOperationTypeTest extends UniTest:
-  // The driver isn't registered by itself in sbt's JVM, where these tests run
-  Class.forName("org.duckdb.DuckDBDriver")
-  private val duckdb = DriverManager.getConnection("jdbc:duckdb:")
-
-  override def afterAll: Unit = duckdb.close()
-
-  private def rows(sql: String): List[String] =
-    Using.resource(duckdb.createStatement()) { st =>
-      Using.resource(st.executeQuery(sql)) { rs =>
-        Iterator.continually(rs.next()).takeWhile(identity).map(_ => rs.getString(1)).toList
-      }
-    }
-
-  private def fromWv(text: String, dbType: DBType = DBType.DuckDB): String =
-    val unit     = CompilationUnit(SourceFile.fromString("q.wv", text))
-    val compiler = Compiler(
-      CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("target"), dbType = dbType)
-    )
-    val result = compiler.compileSingleUnit(unit)
-    result.reportAllErrors
-    GenSQL.generateSQL(unit)(using result.context)
+class SetOperationTypeTest extends DuckDBRows:
 
   test("should concatenate + over a column that a text branch makes text") {
     for (q, expected) <- List(
@@ -63,7 +38,7 @@ class SetOperationTypeTest extends UniTest:
       )
     do
       val sql = fromWv(q)
-      (sql, rows(sql)) shouldBe (sql, expected)
+      (sql, firstColumn(sql)) shouldBe (sql, expected)
   }
 
   test("should take the number type that holds the values of all inputs") {
@@ -81,7 +56,7 @@ class SetOperationTypeTest extends UniTest:
       )
     do
       val sql = fromWv(q)
-      (sql, rows(sql)) shouldBe (sql, expected)
+      (sql, firstColumn(sql)) shouldBe (sql, expected)
   }
 
   test("should unpivot the columns of the names in any case") {
@@ -89,9 +64,9 @@ class SetOperationTypeTest extends UniTest:
     val sql = fromWv(
       s"${t} unpivot v for m in (jan, FEB) exclude id select v.to_double as v order by v"
     )
-    (sql, rows(sql)) shouldBe (sql, List("10.0", "20.0"))
+    (sql, firstColumn(sql)) shouldBe (sql, List("10.0", "20.0"))
     val all = fromWv(s"${t} unpivot v for m in (jan, feb) exclude id, m order by v")
-    (all, rows(all)) shouldBe (all, List("10", "20"))
+    (all, firstColumn(all)) shouldBe (all, List("10", "20"))
   }
 
   private def schema(types: DataType*): SchemaType = SchemaType(

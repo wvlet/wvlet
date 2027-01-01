@@ -14,41 +14,12 @@
 package wvlet.lang.compiler.codegen
 
 import wvlet.lang.compiler.*
-import wvlet.uni.test.UniTest
-
-import java.sql.DriverManager
-import scala.util.Using
 
 /**
   * An expression substituted into another one keeps its own operands. The expected SQL is written
   * by hand and runs on DuckDB
   */
-class SqlOperatorParensTest extends UniTest:
-  // The driver isn't registered by itself in sbt's JVM, where these tests run
-  Class.forName("org.duckdb.DuckDBDriver")
-  private val duckdb = DriverManager.getConnection("jdbc:duckdb:")
-
-  override def afterAll: Unit = duckdb.close()
-
-  private def rows(sql: String): List[String] =
-    Using.resource(duckdb.createStatement()) { st =>
-      Using.resource(st.executeQuery(sql)) { rs =>
-        Iterator.continually(rs.next()).takeWhile(identity).map(_ => rs.getString(1)).toList
-      }
-    }
-
-  private def generate(name: String, text: String, dbType: DBType = DBType.DuckDB): String =
-    val unit   = CompilationUnit(SourceFile.fromString(name, text))
-    val result = Compiler(
-      CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("target"), dbType = dbType)
-    ).compileSingleUnit(unit)
-    result.reportAllErrors
-    GenSQL
-      .generateSQL(unit)(using result.context)
-      .linesIterator
-      .filterNot(_.startsWith("--"))
-      .mkString(" ")
-      .replaceAll("\\s+", " ")
+class SqlOperatorParensTest extends DuckDBRows:
 
   private val defs =
     """def t_add(x: long, y: long): long = x + y
@@ -190,9 +161,9 @@ class SqlOperatorParensTest extends UniTest:
     )
   do
     test(s"keep the operands of ${call}") {
-      val sql = generate("q.wv", s"${defs}${wv}\nselect ${call} as r")
-      val exp = rows(s"select ${expected} as r from ${values}")
-      (sql, rows(sql)) shouldBe (sql, exp)
+      val sql = normalized(fromWv(s"${defs}${wv}\nselect ${call} as r"))
+      val exp = firstColumn(s"select ${expected} as r from ${values}")
+      (sql, firstColumn(sql)) shouldBe (sql, exp)
     }
 
   end for
@@ -203,15 +174,15 @@ class SqlOperatorParensTest extends UniTest:
     )
   do
     test(s"keep the operands of ${body} with m = ${arg} in a model, a partial query, and a val") {
-      val exp = rows(s"select ${expected} as r from (values (5)) t(k)")
+      val exp = firstColumn(s"select ${expected} as r from (values (5)) t(k)")
       for q <- List(
           s"model mm(m: int) = {\n  from [[5]] as t(k)\n  select ${body} as r\n}\nfrom mm(${arg})",
           s"def pq(m: int) = select ${body} as r\nfrom [[5]] as t(k)\n| pq(${arg})",
           s"val m = ${arg}\nfrom [[5]] as t(k)\nselect ${body} as r"
         )
       do
-        val sql = generate("q.wv", q)
-        (sql, rows(sql)) shouldBe (sql, exp)
+        val sql = normalized(fromWv(q))
+        (sql, firstColumn(sql)) shouldBe (sql, exp)
     }
 
   test("leave the fragments of a template as they are") {
