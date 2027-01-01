@@ -2540,13 +2540,19 @@ object ParquetSource:
       case e: Exception =>
         throw RemoteFiles.datasetError(path, e)
 
-  private def unreadableTable(path: String, e: ParquetException) = StatusCode
-    .NOT_IMPLEMENTED
-    .newException(
-      s"The wvlet engine can't read the Iceberg table ${RemoteFiles.display(path)}: ${e
-          .getMessage}",
-      e
-    )
+  private def unreadableTable(path: String, e: Exception) =
+    val reason =
+      e match
+        case _: ClassCastException =>
+          "a value in its metadata isn't of the type that Iceberg defines"
+        case _ =>
+          e.getMessage
+    StatusCode
+      .NOT_IMPLEMENTED
+      .newException(
+        s"The wvlet engine can't read the Iceberg table ${RemoteFiles.display(path)}: ${reason}",
+        e
+      )
 
   private def openLocalDataset(path: String): ParquetDataset =
     cachedPartitionTypes(path) match
@@ -2556,7 +2562,7 @@ object ParquetSource:
         try
           typedPartitions(path, Parquet.dataset(path, partitionOptions(types)), types)
         catch
-          case _: ParquetException | _: IllegalArgumentException =>
+          case _: ParquetException | _: IllegalArgumentException | _: ClassCastException =>
             partitionTypeCache.synchronized(partitionTypeCache.remove(path))
             typedPartitions(path, openUntyped(path))
       case None =>
@@ -2624,7 +2630,10 @@ object ParquetSource:
     try
       FileErrors.naming(path)(open)
     catch
-      case e: ParquetException if isIcebergPath(path) =>
+      // Damaged metadata may also hold a type or a path that doesn't exist, or a value of another
+      // type than the reader casts it to
+      case e @ (_: ParquetException | _: IllegalArgumentException | _: ClassCastException)
+          if isIcebergPath(path) =>
         throw unreadableTable(path, e)
       case e: ParquetException
           if Option(e.getMessage).exists(_.startsWith("No Parquet files found")) =>

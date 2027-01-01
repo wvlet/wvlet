@@ -37,6 +37,7 @@ import wvlet.uni.io.Gzip
 import java.nio.file.Files
 import java.nio.file.Path
 import scala.jdk.CollectionConverters.*
+import scala.util.control.NonFatal
 
 /**
   * Queries that scan a damaged file must end in rows or in an error that names the file, within the
@@ -109,7 +110,12 @@ class ScanFuzzTest extends ReaderFuzzTest:
     try runOver(bytes, file.toString, source)
     finally Files.deleteIfExists(file)
 
-  private def runOver(bytes: Array[Byte], path: String, source: String => TableSource): Unit =
+  private def runOver(
+      bytes: Array[Byte],
+      path: String,
+      source: String => TableSource,
+      namesFile: Boolean = true
+  ): Unit =
     val name = Path.of(path).getFileName.toString
     queries.foreach { (q, ctx) =>
       given Context = ctx
@@ -122,7 +128,7 @@ class ScanFuzzTest extends ReaderFuzzTest:
               case Ending.Crashed(kind, _) =>
                 throw IllegalStateException(s"${kind}: ${e.getMessage}", e)
               case _: Ending =>
-                if isAboutFile(e) && !e.getMessage.contains(name) then
+                if namesFile && isAboutFile(e) && !e.getMessage.contains(name) then
                   throw IllegalStateException(s"The error doesn't name ${name}: ${e.getMessage}", e)
       }
     }
@@ -176,6 +182,20 @@ class ScanFuzzTest extends ReaderFuzzTest:
     val path = Files.write(folder.resolve("warm-up.parquet"), b).toString
     (engineOver(ParquetSource("f", path)).execute(q).toExternalRows().size > 0) shouldBe true
 
+  /**
+    * A process that has just started allocates more, so a target that runs alone starts with this
+    */
+  private def warmUp(source: TableSource): Unit =
+    for
+      _        <- 1 to 20
+      (q, ctx) <- queries
+    do
+      // Some queries don't fit the columns of some seeds
+      try
+        engineOver(source).execute(q)(using ctx).toExternalRows()
+      catch
+        case NonFatal(_) =>
+
   private def scanFile(b: Array[Byte]): Unit = scan(b, "parquet")(ParquetSource("f", _))
 
   test("should end a scan of any Parquet file in rows or an error") {
@@ -193,6 +213,28 @@ class ScanFuzzTest extends ReaderFuzzTest:
       engineOver(ParquetSource("f", source.toString)).execute(queries(1)._1)
     IcebergWriter.create(table.toString, result.schema, result.batches, Map("partition_by" -> "k"))
 
+  /** An Avro file whose schema says that its entries are numbers, not records */
+  private def entriesOfNumbers(avro: Array[Byte]): Option[Array[Byte]] =
+    val text  = String(avro, "ISO-8859-1")
+    val start = text.indexOf("{\"type\":\"record\"")
+    Option.when(start >= 0) {
+      // As long as the schema was, since its length comes before it
+      val depths =
+        text
+          .drop(start)
+          .scanLeft(0)((d, c) =>
+            if c == '{' then
+              d + 1
+            else if c == '}' then
+              d - 1
+            else
+              d
+          )
+      val length = depths.indexOf(0, 1)
+      val schema = "{\"type\":\"long\"".padTo(length - 1, ' ') + "}"
+      text.patch(start, schema, length).getBytes("ISO-8859-1")
+    }
+
   test("should end a scan of any Iceberg metadata in rows or an error") {
     val table = folder.resolve("damaged-iceberg")
     writeIceberg(table)
@@ -202,6 +244,9 @@ class ScanFuzzTest extends ReaderFuzzTest:
       finally all.close()
     val metadata = files.filter(f => f.toString.matches(".*(\\.metadata\\.json|\\.avro)"))
     metadata.size shouldBe 3
+    val (all, ctx) = queries(1)
+    engineOver(ParquetSource("f", table.toString)).execute(all)(using ctx).numRows shouldBe 40
+    warmUp(ParquetSource("f", table.toString))
     metadata.foreach { file =>
       val original = Files.readAllBytes(file)
       val kind     =
@@ -212,16 +257,23 @@ class ScanFuzzTest extends ReaderFuzzTest:
             "manifest-list"
           case _ =>
             "manifest"
+      var inputs = 0
+      var ran    = 0
       try
         fuzz(s"scan-iceberg-${kind}")
           .withMaxLength(16384)
-          .withSeedBytes(original) { b =>
-            // A damaged location must not open a connection
-            if !String(b, "ISO-8859-1").contains("://") then
+          .withSeedBytes((original +: entriesOfNumbers(original).toSeq)*) { b =>
+            inputs += 1
+            // A damaged location must not open a connection. The files name each other by file://
+            if !String(b, "ISO-8859-1").replace("file://", "").contains("://") then
+              ran += 1
               Files.write(file, b)
-              runOver(b, table.toString, ParquetSource("f", _))
+              // An error names the data file that the metadata lists, whose path may be damaged
+              runOver(b, table.toString, ParquetSource("f", _), namesFile = false)
           }
-      finally Files.write(file, original)
+        (kind, ran * 2 >= inputs) shouldBe (kind, true)
+      finally
+        Files.write(file, original)
     }
   }
 
@@ -242,6 +294,10 @@ class ScanFuzzTest extends ReaderFuzzTest:
       sources: (String => TableSource)*
   ): Unit =
     val zipped = seeds.map(s => Gzip.compress(s.getBytes("UTF-8")))
+    zipped.foreach { b =>
+      val path = Files.write(folder.resolve(s"warm-up.${extension}"), b).toString
+      sources.foreach(source => warmUp(source(path)))
+    }
     fuzz(target).withSeedBytes(zipped*)(b => sources.foreach(scan(b, extension)(_)))
     // A change of zipped bytes seldom passes the checksum, so change the text too
     fuzz(s"${target}-text").withSeedBytes(seeds.map(_.getBytes("UTF-8"))*)(b =>

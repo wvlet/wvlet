@@ -23,6 +23,7 @@ import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.FlowRows
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.fuzz.QuerySurvival
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.plan.UnsupportedCorrelation
 import wvlet.lang.engine.vector.PType
@@ -538,6 +539,8 @@ class DifferentialRunner(
     (duckdb(sql), runEngine(CompilationUnit.fromSqlString(onEngine))) match
       case (Ran.TimedOut, _) | (_, Ran.TimedOut) =>
         DamagedOutcome.TimedOut
+      case (_, Ran.Failed(m, e)) if QuerySurvival.isCrash(e) =>
+        DamagedOutcome.OtherRows(s"Wvlet crashes: ${m}")
       case (Ran.Failed(_, _), Ran.Failed(_, _)) =>
         DamagedOutcome.BothReject
       case (Ran.Failed(m, _), Ran.Ok(_)) =>
@@ -563,6 +566,7 @@ class DifferentialRunner(
           DamagedOutcome.OtherRows(s"expected ${e.rows.take(3)}, but got ${a.rows.take(3)}")
       case (e, a) =>
         DamagedOutcome.OtherRows(s"${e}, ${a}")
+    end match
 
   end compareDamaged
 
@@ -584,6 +588,8 @@ class DifferentialRunner(
       case Ran.Ok(Rows(types, rows)) =>
         val ts = types.map(_.getOrElse("untyped")).mkString(", ")
         s"${ts}: ${rows.map(_.map(showValue).mkString("(", ", ", ")")).sorted.mkString(" ")}"
+      case Ran.Failed(m, e) if !e.isInstanceOf[java.sql.SQLException] && QuerySurvival.isCrash(e) =>
+        s"crash: ${m.take(60)}"
       case Ran.Failed(m, _) =>
         // The JVM leaves the detail out once it has thrown many overflows
         val stable = m.stripSuffix(": long overflow")
