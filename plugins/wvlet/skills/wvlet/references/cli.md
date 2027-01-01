@@ -183,7 +183,7 @@ https://wvlet.org/wvlet/docs/engines/which-engine.
 
 ## Flows
 
-A `flow` groups `stage`s into a pipeline with retries, timeouts, triggers, and schedules:
+A `flow` groups `stage`s into a pipeline with retries, timeouts, triggers, and schedules. In `cron('...')`, a step needs `*` or a range (`*/15`, `5-59/15`, not `5/15`), and with a day field that starts with `*`, a day has to match both day fields:
 
 ```wvlet
 flow my_pipeline = {

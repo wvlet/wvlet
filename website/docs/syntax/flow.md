@@ -384,6 +384,13 @@ wvlet flow scheduler -w <dir>
 
 The daemon evaluates the five-field cron expression of every scheduled flow in the working folder (in the flow's `timezone:`, defaulting to the system zone) and triggers due flows through the regular flow executor. Each run binds its fire time as [`run_time` and `run_date`](#run-time-run_time-and-run_date).
 
+The two day fields work together as in cron:
+
+- If both name days, as in `cron('0 3 1 * 1')`, the flow runs on each day that matches one of them: on the 1st, and on every Monday.
+- If one of them starts with `*`, a day has to match both: `cron('0 3 */2 * 1')` runs on the Mondays that are odd days of the month. Up to version 2026.12.3, it ran on every odd day and on every Monday.
+
+A step needs `*` or a range: `*/15` in the minute field is every 15 minutes, and `5-59/15` is minutes 5, 20, 35, and 50. `5/15` is an error, because cron programs read it differently. Up to version 2026.12.3, it ran at minute 5 only.
+
 When daylight saving time changes the clocks of the `timezone:`, schedules work as in cron:
 
 - A schedule at fixed times, such as `cron('0 2 * * *')`, runs once for each time. If the clocks skip 02:00, it runs right after the change, at 03:00. If 02:00 comes twice, it runs the first time.
