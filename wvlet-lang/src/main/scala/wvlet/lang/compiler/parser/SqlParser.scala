@@ -934,8 +934,6 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         val name     = identifier()
         val tokenStr = token.str.toUpperCase
         name match
-          case _: Wildcard =>
-            unexpected(name, s"Statement name for DESCRIBE ${tokenStr} cannot be a wildcard (*).")
           case _: DigitIdentifier =>
             unexpected(
               name,
@@ -988,9 +986,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       // Use tail-recursive loop to avoid StackOverflowError with many CTEs
       @annotation.tailrec
       def loop(acc: List[AliasedRelation]): List[AliasedRelation] =
-        val t = scanner.lookAhead()
-        if t.token == SqlToken.STAR then
-          unexpected(t)
+        val t     = scanner.lookAhead()
         val alias = identifier()
         if acc.exists(_.alias.fullName.equalsIgnoreCase(alias.fullName)) then
           unexpected(t, s"Duplicate CTE name ${alias.fullName}")
@@ -1282,9 +1278,6 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               CreateMode.IfNotExists
             else
               CreateMode.NoOverwrite
-          val star = scanner.lookAhead()
-          if star.token == SqlToken.STAR then
-            unexpected(star, "Expected the name of a table")
           val tbl = qualifiedName()
 
           val next = scanner.lookAhead()
@@ -3772,7 +3765,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       case SqlToken.DOUBLE_QUOTE_STRING =>
         identifier()
       case SqlToken.STAR =>
-        identifier()
+        star()
       case SqlToken.UNDERSCORE =>
         identifier()
       case _ =>
@@ -3872,6 +3865,12 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   /** `expr.name` or `expr.name(...)` */
   private def methodCall(expr: Expression, t: TokenData[SqlToken]): Expression =
     consume(SqlToken.DOT)
+    if scanner.lookAhead().token == SqlToken.STAR then
+      DotRef(expr, star(), DataType.UnknownType, spanFrom(t))
+    else
+      namedCall(expr, t)
+
+  private def namedCall(expr: Expression, t: TokenData[SqlToken]): Expression =
     val next = identifier()
     scanner.lookAhead().token match
       case SqlToken.L_PAREN =>
@@ -3903,7 +3902,9 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         DotRef(expr, next, DataType.UnknownType, spanFrom(t))
     end match
 
-  end methodCall
+  end namedCall
+
+  private def star(): Wildcard = Wildcard(spanFrom(consume(SqlToken.STAR)))
 
   private def functionCall(functionName: NameExpr, t: TokenData[SqlToken]): Expression =
     consume(SqlToken.L_PAREN)
@@ -5054,8 +5055,6 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
   def tableAlias(input: Relation): AliasedRelation =
     val t = scanner.lookAhead()
-    if t.token == SqlToken.STAR then
-      unexpected(t)
     if reservedTableAliases.contains(t.token) then
       unexpected(t, s"${t.str} is a reserved word; quote it to use it as a table alias")
     val alias                            = identifier()
@@ -5582,9 +5581,6 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       case id if id.isIdentifier =>
         consume(id)
         UnquotedIdentifier(t.str, spanFrom(t))
-      case SqlToken.STAR =>
-        consume(SqlToken.STAR)
-        Wildcard(spanFrom(t))
       case SqlToken.UNDERSCORE =>
         consume(SqlToken.UNDERSCORE)
         UnquotedIdentifier(t.str, spanFrom(t))
