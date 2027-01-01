@@ -33,4 +33,13 @@ class WvcMainTest extends UniTest:
     out shouldContain "from 'spec/basic/person.json'"
   }
 
+  test("compile a file with the arguments of the C library") {
+    WvcMain.compileWvletQuery(Array("-w", "spec/basic", "-q", "from person")) shouldContain
+      "spec/basic/person.json"
+    Seq("-f", "--file").foreach { option =>
+      WvcMain.compileWvletQuery(Array("-w", "spec/basic", option, "add-to-left.wv")) shouldContain
+        "select"
+    }
+  }
+
 end WvcMainTest

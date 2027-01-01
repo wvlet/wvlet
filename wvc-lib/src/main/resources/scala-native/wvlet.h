@@ -36,6 +36,9 @@ extern "C" {
  *     object-store URI. It is created if missing. Without it, tables live in
  *     memory
  *   - profile: a profile of ~/.wvlet/profiles.json
+ *   - history: false keeps the engine's queries out of the query history in
+ *     ~/.wvlet, where they are recorded by default
+ *   - client: the name of the program in the query history
  * Returns a positive handle, or 0 when the engine can't open. */
 WVLET_API int64_t wvlet_engine_open(const char *config_json);
 
@@ -197,8 +200,13 @@ WVLET_API int wvlet_engine_close(int64_t engine);
 /* Release a string returned by this library. NULL is ignored. */
 WVLET_API void wvlet_free_string(char *str);
 
-/* Compile entry points. json is a JSON array of wvc command-line arguments. */
+/* Compile entry points. json is a JSON array of command-line arguments. */
+/* Runs a command of the wvlet CLI, such as ["compile","select 1"], which prints
+ * to the standard output. Returns its exit code: 0, or 1 if it failed. */
 WVLET_API int wvlet_compile_main(const char *json);
+/* Returns the SQL of a query, such as ["-q","select 1"], with the options -w
+ * (working folder), -f (file), and -t (target database). An error gives an empty
+ * string, as does a text without a query; wvlet_compile_query_json tells why. */
 WVLET_API char *wvlet_compile_query(const char *json);
 /* Returns {"success":true,"sql":"..."} or an error response. */
 WVLET_API char *wvlet_compile_query_json(const char *json);

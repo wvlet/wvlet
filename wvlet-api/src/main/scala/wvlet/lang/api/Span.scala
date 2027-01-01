@@ -106,9 +106,8 @@ class Span(val coordinate: Long) extends AnyVal:
 end Span
 
 object Span:
-  private inline val POSITION_BITS          = 26
-  private inline val POSITION_MASK          = (1L << POSITION_BITS) - 1
-  private inline val SYNTHETIC_POINT_OFFSET = 1 << (64 - POSITION_BITS * 2)
+  private inline val POSITION_BITS = 26
+  private inline val POSITION_MASK = (1L << POSITION_BITS) - 1
 
   /**
     * Non-existing span
@@ -118,7 +117,6 @@ object Span:
   def at(offset: Int): Span                              = within(offset, offset)
   def within(start: Int, end: Int): Span                 = apply(start, end, 0)
   def apply(start: Int, end: Int, pointDelta: Int): Span =
-    val p = (pointDelta.toLong & POSITION_MASK).toLong
     new Span(
       (start & POSITION_MASK).toLong |
         (end & POSITION_MASK).toLong << POSITION_BITS |

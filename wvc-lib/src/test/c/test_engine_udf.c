@@ -63,6 +63,9 @@ static void answers_nothing(void *user_data, const char *batch, wvlet_function_c
   (void)call;
 }
 
+// Arrays and schemas of the answers that the engine has not released yet
+static atomic_int unreleased;
+
 // Arrow answers: buffers and children are malloc'd and freed by these
 static void release_test_array(struct ArrowArray *a) {
   for (int64_t i = 0; i < a->n_children; i++) {
@@ -73,6 +76,7 @@ static void release_test_array(struct ArrowArray *a) {
   for (int64_t i = 0; i < a->n_buffers; i++) free((void *)a->buffers[i]);
   free(a->buffers);
   a->release = NULL;
+  atomic_fetch_sub(&unreleased, 1);
 }
 
 static void release_test_schema(struct ArrowSchema *s) {
@@ -82,6 +86,7 @@ static void release_test_schema(struct ArrowSchema *s) {
   }
   free(s->children);
   s->release = NULL;
+  atomic_fetch_sub(&unreleased, 1);
 }
 
 static void make_array(struct ArrowArray *a, int64_t length, int64_t n_buffers) {
@@ -90,6 +95,7 @@ static void make_array(struct ArrowArray *a, int64_t length, int64_t n_buffers) 
   a->n_buffers = n_buffers;
   a->buffers = calloc((size_t)n_buffers, sizeof(void *));
   a->release = release_test_array;
+  atomic_fetch_add(&unreleased, 1);
 }
 
 static void make_schema(struct ArrowSchema *s, const char *format) {
@@ -97,6 +103,7 @@ static void make_schema(struct ArrowSchema *s, const char *format) {
   s->format = format;
   s->name = "";
   s->release = release_test_schema;
+  atomic_fetch_add(&unreleased, 1);
 }
 
 static int valid(const struct ArrowArray *a, int64_t i) {
@@ -230,6 +237,36 @@ static void arrow_wrong_type(void *user_data, struct ArrowArray *batch, struct A
   make_schema(out_schema, "g");
 }
 
+// Answers a table without rows whose string column has no buffers
+static void arrow_no_rows(void *user_data, struct ArrowArray *batch, struct ArrowSchema *schema,
+                          struct ArrowArray *out, struct ArrowSchema *out_schema,
+                          wvlet_function_call *call) {
+  (void)user_data;
+  (void)batch;
+  (void)schema;
+  (void)call;
+  make_array(out, 0, 1);
+  make_schema(out_schema, "+s");
+  out->n_children = out_schema->n_children = 2;
+  out->children = calloc(2, sizeof(struct ArrowArray *));
+  out_schema->children = calloc(2, sizeof(struct ArrowSchema *));
+  const char *formats[] = {"i", "u"};
+  for (int c = 0; c < 2; c++) {
+    out->children[c] = malloc(sizeof(struct ArrowArray));
+    make_array(out->children[c], 0, c + 2);
+    out_schema->children[c] = malloc(sizeof(struct ArrowSchema));
+    make_schema(out_schema->children[c], formats[c]);
+  }
+}
+
+// Sets an error after it has answered
+static void arrow_answers_and_fails(void *user_data, struct ArrowArray *batch,
+                                    struct ArrowSchema *schema, struct ArrowArray *out,
+                                    struct ArrowSchema *out_schema, wvlet_function_call *call) {
+  arrow_plus_one(user_data, batch, schema, out, out_schema, call);
+  wvlet_function_set_error(call, "failed after the answer");
+}
+
 static void arrow_fails(void *user_data, struct ArrowArray *batch, struct ArrowSchema *schema,
                         struct ArrowArray *out, struct ArrowSchema *out_schema,
                         wvlet_function_call *call) {
@@ -309,6 +346,29 @@ static void test_arrow(int64_t engine) {
   expect(contains(r, "UDF_ERROR") && contains(r, "arrow went wrong"),
          "report an Arrow callback's error", r);
   wvlet_free_string(r);
+
+  r = wvlet_engine_create_arrow_function(
+      engine,
+      "{\"name\":\"late\",\"params\":[{\"name\":\"x\",\"type\":\"long\"}],\"returns\":\"long\"}",
+      arrow_answers_and_fails, NULL);
+  wvlet_free_string(r);
+  r = wvlet_engine_query_json(engine, "from [[1]] as t(x) | select late(x) as y");
+  expect(contains(r, "UDF_ERROR") && contains(r, "failed after the answer"),
+         "report an error that comes with an answer", r);
+  wvlet_free_string(r);
+
+  r = wvlet_engine_create_arrow_function(
+      engine,
+      "{\"name\":\"no_rows\",\"params\":[{\"name\":\"x\",\"type\":\"long\"}],"
+      "\"columns\":[{\"name\":\"s\",\"type\":\"string\"}]}",
+      arrow_no_rows, NULL);
+  wvlet_free_string(r);
+  r = wvlet_engine_query_json(engine, "from [[1], [2]] as t(x) | apply no_rows(x) | select x, s");
+  expect(contains(r, "\"success\":true") && contains(r, "\"rows\":[]"),
+         "read a string column without rows or buffers", r);
+  wvlet_free_string(r);
+
+  expect(atomic_load(&unreleased) == 0, "release every Arrow answer", NULL);
 }
 
 int main(void) {
