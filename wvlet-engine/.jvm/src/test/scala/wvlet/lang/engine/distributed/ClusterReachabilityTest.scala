@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.vector.*
 
 import java.net.ServerSocket
 import java.util.concurrent.ConcurrentHashMap
@@ -102,6 +103,35 @@ class ClusterReachabilityTest extends TpchClusterSuite:
       finally
         server.close()
     }
+  }
+
+  test("should answer a failed read of a worker in this process as one over HTTP") {
+    val spool =
+      new MemorySpool:
+        override def read(loc: SpoolLocation): ExchangePage =
+          throw java.io.IOException("unreadable")
+    val buf = ExchangeBuffer(
+      ProducerTask("q1", 1, 0),
+      1,
+      ExchangeDurability.Local,
+      spool,
+      Long.MaxValue,
+      0L
+    )
+    buf.setReaders(0, Set("a"))
+    buf.add(0, Batch(Array(LongVec(PType.Int64, Array(1L), null)), 1))
+    buf.fetch("a", 0, 1L, Long.MaxValue)
+    buf.memorySeqs(0) shouldBe Seq()
+    val f = PageTransport.direct(
+      _ => Right(AttemptOutput(buf)),
+      AttemptId("q1", 1, 0, 1),
+      "a",
+      waitMillis = 1,
+      idleMillis = 1
+    )
+    f.fetch(0, 0L, Long.MaxValue) shouldBe FetchResult.UnknownAttempt
+    // The stream's own fetch then asks for another attempt
+    f.fetchStarts(IndexedSeq(0), Long.MaxValue) shouldBe IndexedSeq.empty
   }
 
   // Runs q3 on two workers in this process. `drops` says which fetches by a worker, or by the
