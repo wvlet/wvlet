@@ -13,11 +13,33 @@
  */
 package wvlet.lang.engine.udf
 
+import java.io.FileInputStream
+import java.io.IOException
+import java.nio.file.Files
+import scala.scalanative.posix.sys.stat.mkfifo
+import scala.scalanative.unsafe.Zone
+import scala.scalanative.unsafe.toCString
+import scala.scalanative.unsigned.*
+
 /** Stops a process. Scala Native can't list a process's children, so only the script stops */
 private[engine] object ProcessTree:
   /**
-    * Runs `command` with a shell. No process may stand between them, since `kill` wouldn't reach it
+    * Runs `command` with a shell. No process may stand between them, since `kill` wouldn't reach
+    * it. The output goes through a named pipe, since Scala Native closes the pipe of a process that
+    * ended, and what its children write later would be lost
     */
-  def shell(command: String): ProcessBuilder = ProcessBuilder("sh", "-c", command)
+  def shell(command: String): ShellProcess =
+    val dir  = Files.createTempDirectory("wvlet-sh-")
+    val pipe = dir.resolve("out")
+    try
+      if Zone(mkfifo(toCString(pipe.toString), Integer.parseInt("600", 8).toUInt)) != 0 then
+        throw IOException(s"Failed to create a pipe: ${pipe}")
+      val p = ProcessBuilder("sh", "-c", """exec sh -c "$1" > "$2"""", "sh", command, pipe.toString)
+        .start()
+      // Waits until the shell opens the pipe. Its name isn't needed after that
+      ShellProcess(p, FileInputStream(pipe.toFile))
+    finally
+      Files.deleteIfExists(pipe)
+      Files.deleteIfExists(dir)
 
   def kill(p: Process): Unit = p.destroyForcibly()

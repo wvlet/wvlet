@@ -26,6 +26,16 @@ class MergeResolverCommandTest extends UniTest:
     MergeResolver.runCommand("cat", Seq("a", "b"), 60000) shouldBe Seq("a", "b")
   }
 
+  test("should return what a child writes after the command ended") {
+    MergeResolver.runCommand("(sleep 1; echo late) & echo x", Nil, 60000) shouldBe Seq("x", "late")
+  }
+
+  test("should return long lines and empty ones, but none at the end") {
+    val long  = "é" * 100001
+    val lines = Seq(long, "", s"${long}x", "b")
+    MergeResolver.runCommand("cat", lines ++ Seq("", ""), 60000) shouldBe lines
+  }
+
   test("should fail when a command runs over its time") {
     statusOf("sleep 30", 200) shouldBe StatusCode.OPERATION_TIMED_OUT
   }

@@ -16,34 +16,84 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.udf.ProcessTree
 
+import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
+import scala.collection.mutable
 
 /** Starts the resolver as `sh -c <command>` */
 trait MergeResolverCompatImpl extends MergeResolverCompat:
   /** The most standard output a resolver may write */
   private val MaxOutputBytes: Int = 64 * 1024 * 1024
 
-  // Reads a stream on a daemon thread, up to `max` bytes
+  private val ChunkBytes: Int = 64 * 1024
+
+  // Reads a stream on a daemon thread, up to `max` bytes. It keeps them in small arrays, since Scala
+  // Native may have no room for a large one even when most of its heap is free
   private final class Capture(in: InputStream, max: Int, name: String):
-    private val buf = java.io.ByteArrayOutputStream()
+    private val chunks = mutable.ArrayBuffer.empty[Array[Byte]]
+    private var size   = 0
     @volatile
     var overflowed = false
 
+    /** What ended the reading early, such as an OutOfMemoryError */
+    @volatile
+    var failure: Option[Throwable] = None
+
     val thread =
       daemon(name) {
-        val b = new Array[Byte](8192)
-        var n = in.read(b)
-        while n >= 0 && !overflowed do
-          if buf.size() + n > max then
-            overflowed = true
-          else
-            buf.write(b, 0, n)
-            n = in.read(b)
+        try
+          val b = new Array[Byte](8192)
+          var n = in.read(b)
+          while n >= 0 && !overflowed do
+            if size + n > max then
+              overflowed = true
+            else
+              append(b, n)
+              n = in.read(b)
+        catch
+          case e: java.io.IOException =>
+            throw e
+          case e: Throwable =>
+            failure = Some(e)
+        finally
+          in.close()
       }
 
-    def text: String = buf.toString("UTF-8")
+    private def append(b: Array[Byte], n: Int): Unit = synchronized {
+      var from = 0
+      while from < n do
+        val at = size % ChunkBytes
+        if at == 0 then
+          chunks += new Array[Byte](ChunkBytes)
+        val len = math.min(n - from, ChunkBytes - at)
+        System.arraycopy(b, from, chunks.last, at, len)
+        from += len
+        size += len
+    }
+
+    /** The lines, without the empty ones at the end */
+    def lines: Seq[String] = synchronized {
+      val out  = mutable.ArrayBuffer.empty[String]
+      val line = ByteArrayOutputStream()
+      for (c, i) <- chunks.iterator.zipWithIndex do
+        val end  = math.min(ChunkBytes, size - i * ChunkBytes)
+        var from = 0
+        while from < end do
+          var to = from
+          while to < end && c(to) != '\n' do
+            to += 1
+          line.write(c, from, to - from)
+          if to < end then
+            out += line.toString(StandardCharsets.UTF_8)
+            line.reset()
+          from = to + 1
+      out += line.toString(StandardCharsets.UTF_8)
+      out.take(out.lastIndexWhere(_.nonEmpty) + 1).toSeq
+    }
+
+  end Capture
 
   private def daemon(name: String)(body: => Unit): Thread =
     val t = Thread(() =>
@@ -59,13 +109,14 @@ trait MergeResolverCompatImpl extends MergeResolverCompat:
     t
 
   def runCommand(command: String, input: Seq[String], timeoutMillis: Long): Seq[String] =
-    val proc     = ProcessTree.shell(command).start()
+    val shell    = ProcessTree.shell(command)
+    val proc     = shell.process
     val deadline = System.currentTimeMillis() + timeoutMillis
     def timedOut = StatusCode
       .OPERATION_TIMED_OUT
       .newException(s"The merge resolver ran over ${timeoutMillis / 1000} seconds: ${command}")
     try
-      val out = Capture(proc.getInputStream, MaxOutputBytes, "wvlet-merge-resolver-out")
+      val out = Capture(shell.output, MaxOutputBytes, "wvlet-merge-resolver-out")
       val err = Capture(proc.getErrorStream, 64 * 1024, "wvlet-merge-resolver-err")
       // A resolver may read its input slowly, or not at all
       daemon("wvlet-merge-resolver-in") {
@@ -74,8 +125,11 @@ trait MergeResolverCompatImpl extends MergeResolverCompat:
         finally stdin.close()
       }
       def left = (deadline - System.currentTimeMillis()).max(1L)
-      while proc.isAlive && !out.overflowed && System.currentTimeMillis() < deadline do
+      while proc.isAlive && !out.overflowed && out.failure.isEmpty &&
+        System.currentTimeMillis() < deadline
+      do
         proc.waitFor(left.min(100L), TimeUnit.MILLISECONDS)
+      out.failure.foreach(throw _)
       if out.overflowed then
         throw StatusCode
           .INVALID_ARGUMENT
@@ -87,14 +141,17 @@ trait MergeResolverCompatImpl extends MergeResolverCompat:
       err.thread.join(left.min(1000L))
       if out.thread.isAlive then
         throw timedOut
+      out.failure.foreach(throw _)
       if proc.exitValue() != 0 then
         throw StatusCode
           .INVALID_ARGUMENT
           .newException(
             s"The merge resolver exited with ${proc.exitValue()}: ${command}" +
-              Option(err.text.trim).filter(_.nonEmpty).fold("")(e => s"\n${e.takeRight(2000)}")
+              Option(err.lines.mkString("\n").trim)
+                .filter(_.nonEmpty)
+                .fold("")(e => s"\n${e.takeRight(2000)}")
           )
-      out.text.split("\n").toSeq
+      out.lines
     finally
       ProcessTree.kill(proc)
     end try

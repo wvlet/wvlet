@@ -11,11 +11,9 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package wvlet.lang.engine.catalog.lstore
+package wvlet.lang.engine.udf
 
-import wvlet.uni.test.UniTest
+import java.io.InputStream
 
-class MergeResolverLateOutputTest extends UniTest:
-  test("should return what a child writes after the command ended") {
-    MergeResolver.runCommand("(sleep 1; echo late) & echo x", Nil, 60000) shouldBe Seq("x", "late")
-  }
+/** A running shell, and its standard output, which ends once nothing holds it open */
+private[engine] case class ShellProcess(process: Process, output: InputStream)
