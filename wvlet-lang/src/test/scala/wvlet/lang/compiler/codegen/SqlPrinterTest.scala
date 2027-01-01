@@ -79,6 +79,20 @@ class SqlPrinterTest extends UniTest:
       "from t\nwhere a = 1 or a = 2\nwhere b = 3\ndelete"
   }
 
+  test("should read what follows a parameter or a window") {
+    print("select $1::int as a, $1[1] as b from t where c =$2 and d=?") shouldBe
+      "select cast($1 as int) as a, $1[1] as b from t where c = $2 and d = ?"
+    print("select ?::int as a from t where ?=b and ?!=c") shouldBe
+      "select cast(? as int) as a from t where ? = b and ? != c"
+    // The cast is of the zone, as with `'UTC'::text`
+    print("select ts at time zone $1::text as a from t") shouldContain "AT TIME ZONE cast($1 as"
+    val call = "sum(x) filter (where c) over (partition by y)"
+    print(s"select ${call}::int as s from t") shouldContain
+      "over (partition by y) as int) as s from t"
+    val first = "first_value(x) ignore nulls over (order by i)"
+    print(s"select ${first}::int as s from t", Trino) shouldContain "as int) as s from t"
+  }
+
   test("should print recursive CTEs") {
     print("with recursive a as (select 1 as n) select * from a") shouldContain "with recursive a as"
   }
