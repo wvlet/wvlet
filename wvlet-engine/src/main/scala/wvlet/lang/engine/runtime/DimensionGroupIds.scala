@@ -288,10 +288,7 @@ object DimensionGroupIds extends Pass:
     */
   private def coarse(d: RuntimePlan, keys: Seq[ColumnId], options: OptimizerOptions): Boolean =
     val rows   = Stats.treeRows(d, options)
-    val groups =
-      keys.foldLeft(Option(1.0)) { (acc, k) =>
-        acc.flatMap(n => EagerAggregation.distinct(d, k).map(v => n * math.max(1.0, v)))
-      }
+    val groups = EagerAggregation.combinations(d, keys)
     rows <= SmallDimension || groups.exists(_ * MinCoarseness <= rows)
 
   /**

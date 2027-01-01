@@ -711,47 +711,53 @@ object CaseWhen:
 
   end Lookup
 
+  /**
+    * The operand and the constants of the conditions `x = c1`, `x = c2`, ... when all are equality
+    * tests of one operand `x`, which isn't volatile, with constants of its type other than NULL.
+    * Only literal constants: evaluating a constant expression here could fail a CASE that its
+    * comparisons would never reach
+    */
+  private[expr] def constantTests(conds: Seq[VExpr]): Option[(VExpr, IndexedSeq[Any])] =
+    val tests = conds.collect {
+      case Compare(CmpOp.Eq, l, Const(c, t)) if t == l.ptype && !l.isInstanceOf[Const] =>
+        (l, c)
+      case Compare(CmpOp.Eq, Const(c, t), r) if t == r.ptype && !r.isInstanceOf[Const] =>
+        (r, c)
+    }
+    tests
+      .headOption
+      .map(_._1)
+      .filter(operand =>
+        tests.size == conds.size && tests.forall((x, c) => x == operand && c != null) &&
+          !RowFn.callsVolatile(operand)
+      )
+      .map(_ -> tests.map(_._2).toIndexedSeq)
+
+  /** The first WHEN that tests each constant, sorted by the constant */
+  private[expr] def firstWhens(consts: IndexedSeq[Any]): Array[(Long, Int)] = consts
+    .zipWithIndex
+    .map((c, k) => (ValueOps.toLong(c), k))
+    .groupBy(_._1)
+    .map((c, ks) => (c, ks.map(_._2).min))
+    .toArray
+    .sortBy(_._1)
+
   object Lookup:
     /** The table of `conds`, or null when they are not all equality tests of one operand */
     def of(conds: Seq[VExpr]): Lookup =
       if conds.size < MinLookupWhens then
         return null
-      // Only literal constants: evaluating a constant expression here could fail a CASE that the
-      // comparison passes would never reach
-      val tests = conds.collect {
-        case Compare(CmpOp.Eq, l, Const(c, t)) if t == l.ptype && !l.isInstanceOf[Const] =>
-          (l, c)
-        case Compare(CmpOp.Eq, Const(c, t), r) if t == r.ptype && !r.isInstanceOf[Const] =>
-          (r, c)
-      }
-      if tests.size < conds.size then
-        return null
-      val operand = tests.head._1
-      val t       = operand.ptype
-      if !tests.forall((x, c) => x == operand && c != null) || RowFn.callsVolatile(operand) then
-        null
-      else if t == PType.Str then
-        val strs = java.util.HashMap[String, Integer]()
-        tests
-          .zipWithIndex
-          .foreach { case ((_, c), k) =>
-            strs.putIfAbsent(c.toString, k)
-          }
-        Lookup(operand, strs, null, null, conds.size)
-      else if t == PType.Int32 || t == PType.Int64 then
-        // The first WHEN of each constant, sorted by the constant
-        val firsts = tests
-          .zipWithIndex
-          .map { case ((_, c), k) =>
-            (ValueOps.toLong(c), k)
-          }
-          .groupBy(_._1)
-          .map((c, ks) => (c, ks.map(_._2).min))
-          .toArray
-          .sortBy(_._1)
-        Lookup(operand, null, firsts.map(_._1), firsts.map(_._2), conds.size)
-      else
-        null
+      constantTests(conds) match
+        case Some((operand, consts)) if operand.ptype == PType.Str =>
+          val strs = java.util.HashMap[String, Integer]()
+          consts.zipWithIndex.foreach((c, k) => strs.putIfAbsent(c.toString, k))
+          Lookup(operand, strs, null, null, conds.size)
+        case Some((operand, consts))
+            if operand.ptype == PType.Int32 || operand.ptype == PType.Int64 =>
+          val firsts = firstWhens(consts)
+          Lookup(operand, null, firsts.map(_._1), firsts.map(_._2), conds.size)
+        case _ =>
+          null
 
     end of
 

@@ -195,20 +195,7 @@ object CommonSubexpressions:
     end ownership
 
     // The projection that computes each definition: one after those of the definitions it reads
-    private val level =
-      val lv                       = Array.fill(n)(-1)
-      def refs(e: VExpr): Seq[Int] =
-        e match
-          case SharedRef(k, _) =>
-            Seq(k)
-          case other =>
-            other.children.flatMap(refs)
-      def levelOf(k: Int): Int =
-        if lv(k) < 0 then
-          lv(k) = refs(defs(k)).map(levelOf(_) + 1).maxOption.getOrElse(0)
-        lv(k)
-      defs.indices.foreach(levelOf)
-      lv
+    private val level = levelsOf(defs)
 
     private val order = defs.indices.sortBy(k => (level(k), k))
 
@@ -294,7 +281,9 @@ object CommonSubexpressions:
           )
           trees
             .zipWithIndex
-            .foreach((t, j) => outputs(t._2) = CompiledOutput(layer, j, resolve(t._1, position)))
+            .foreach((t, j) =>
+              outputs(t._2) = CompiledOutput(layer, j, resolve(t._1, position, width))
+            )
           ts.filter(level(_) == 0).foreach(anchors(_) = layer)
       }
       // The columns and their positions as [[project]] lays them out, so plans print the same: a
@@ -309,35 +298,21 @@ object CommonSubexpressions:
           val pass   = in.fields.indices.map(i => ColRef(i, in(i).ptype, in(i).name): VExpr)
           val values = ks.map { k =>
             if !columns(k) then
-              TempColumn(resolve(defs(k), position), anchors.getOrElse(k, null))
+              TempColumn(resolve(defs(k), position, width), anchors.getOrElse(k, null))
             else
-              outputs.getOrElse(k, finish(resolve(defs(k), position)))
+              outputs.getOrElse(k, finish(resolve(defs(k), position, width)))
           }
           val fields = ks.map(k => Field(s"__cse_${position(k) - width}", defs(k).ptype))
           op = ProjectOp(op, pass ++ values, Schema(in.fields ++ fields))
         }
       (
         op,
-        roots.indices.map(i => outputs.getOrElse(-1 - i, rootFinish(resolve(roots(i), position))))
+        roots
+          .indices
+          .map(i => outputs.getOrElse(-1 - i, rootFinish(resolve(roots(i), position, width))))
       )
 
     end build
-
-    private def column(k: Int, t: PType, position: Array[Int]): VExpr = ColRef(
-      position(k),
-      t,
-      s"__cse_${position(k) - input.schema.size}"
-    )
-
-    // A tree over the columns only
-    private def resolve(e: VExpr, position: Array[Int]): VExpr =
-      e match
-        case SharedRef(k, t) =>
-          column(k, t, position)
-        case _: ColRef | _: Const | _: Materialized =>
-          e
-        case _ =>
-          VExprs.mapChildren(e, resolve(_, position))
 
   end LayerPrograms
 
@@ -521,17 +496,8 @@ object CommonSubexpressions:
     else
       e
 
-  /**
-    * Projections appending the definitions to the input, one per level: a definition reading
-    * another is computed in a later projection than the one it reads
-    */
-  private def project(
-      input: Operator,
-      roots: IndexedSeq[VExpr],
-      defs: IndexedSeq[VExpr],
-      finish: VExpr => VExpr,
-      rootFinish: VExpr => VExpr
-  ): (Operator, IndexedSeq[VExpr]) =
+  /** The projection that computes each definition: one after those of the definitions it reads */
+  private def levelsOf(defs: IndexedSeq[VExpr]): Array[Int] =
     val level                    = Array.fill(defs.size)(-1)
     def refs(e: VExpr): Seq[Int] =
       e match
@@ -544,19 +510,37 @@ object CommonSubexpressions:
         level(k) = refs(defs(k)).map(levelOf(_) + 1).maxOption.getOrElse(0)
       level(k)
     defs.indices.foreach(levelOf)
+    level
+
+  /**
+    * `e` over the columns only: definition `k` is the one at `position(k)`, after the `width`
+    * columns of the input
+    */
+  private def resolve(e: VExpr, position: Array[Int], width: Int): VExpr =
+    e match
+      case SharedRef(k, t) =>
+        ColRef(position(k), t, s"__cse_${position(k) - width}")
+      case _: ColRef | _: Const | _: Materialized =>
+        e
+      case _ =>
+        VExprs.mapChildren(e, resolve(_, position, width))
+
+  /**
+    * Projections appending the definitions to the input, one per level: a definition reading
+    * another is computed in a later projection than the one it reads
+    */
+  private def project(
+      input: Operator,
+      roots: IndexedSeq[VExpr],
+      defs: IndexedSeq[VExpr],
+      finish: VExpr => VExpr,
+      rootFinish: VExpr => VExpr
+  ): (Operator, IndexedSeq[VExpr]) =
+    val level    = levelsOf(defs)
     val order    = defs.indices.sortBy(k => (level(k), k))
     val position = Array.fill(defs.size)(-1)
     val width    = input.schema.size
     order.zipWithIndex.foreach((k, i) => position(k) = width + i)
-
-    def resolve(e: VExpr): VExpr =
-      e match
-        case SharedRef(k, t) =>
-          ColRef(position(k), t, s"__cse_${position(k) - width}")
-        case _: ColRef | _: Const | _: Materialized =>
-          e
-        case _ =>
-          VExprs.mapChildren(e, resolve)
 
     var op = input
     order
@@ -566,11 +550,11 @@ object CommonSubexpressions:
       .foreach { (_, ks) =>
         val in       = op.schema
         val pass     = in.fields.indices.map(i => ColRef(i, in(i).ptype, in(i).name): VExpr)
-        val computed = ks.map(k => finish(resolve(defs(k))))
+        val computed = ks.map(k => finish(resolve(defs(k), position, width)))
         val fields   = ks.map(k => Field(s"__cse_${position(k) - width}", defs(k).ptype))
         op = ProjectOp(op, pass ++ computed, Schema(in.fields ++ fields))
       }
-    (op, roots.map(e => rootFinish(resolve(e))))
+    (op, roots.map(e => rootFinish(resolve(e, position, width))))
 
   end project
 

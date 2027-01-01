@@ -353,10 +353,7 @@ object EagerAggregation extends Pass:
   ): Option[(RuntimePlan, Map[ColumnId, Column], RuntimePlan => RuntimePlan)] =
     val read   = (a.keys ++ exprs).flatMap(_.refs).toSet
     val groups = in.output.filter(c => read.contains(c.id))
-    val est    =
-      groups.foldLeft(Option(1.0)) { (acc, c) =>
-        acc.flatMap(n => distinct(in, c.id).map(d => n * math.max(1.0, d)))
-      }
+    val est    = combinations(in, groups.map(_.id))
     // The outer groups, unbounded when a key's distinct values are unknown: few outer groups
     // (TPC-DS q36's 100 item classes) aggregate cheaply after the join, while finer partial
     // groups (its 102K items) cost a second aggregation that the join's savings don't repay
@@ -458,10 +455,7 @@ object EagerAggregation extends Pass:
         then
           None
         else
-          val est =
-            groups.foldLeft(Option(1.0)) { (acc, c) =>
-              acc.flatMap(n => distinct(x, c.id).map(d => n * math.max(1.0, d)))
-            }
+          val est           = combinations(x, groups.map(_.id))
           lazy val xRows    = Stats.treeRows(x, options)
           val partialGroups = est.map { e =>
             if options.isEnabled(Optimization.ClusteredGroupEstimates) then
@@ -619,17 +613,7 @@ object EagerAggregation extends Pass:
       .product >= MinRetention
 
   /** The estimated groups of `a`, unknown when a key's distinct values are */
-  private[runtime] def outerGroups(a: Aggregate): Option[Double] =
-    a.keys
-      .foldLeft(Option(1.0)) { (acc, k) =>
-        acc.flatMap(n =>
-          k.expr match
-            case c: ColRef =>
-              distinct(a.child, ColumnId(c.index)).map(d => n * math.max(1.0, d))
-            case _ =>
-              None
-        )
-      }
+  private[runtime] def outerGroups(a: Aggregate): Option[Double] = keyCombinations(a.child, a.keys)
 
   /** e with its references to the keys of `m` replaced by references to their columns */
   private[runtime] def remap(e: BExpr, m: Map[ColumnId, Column]): BExpr = BExpr(
@@ -716,6 +700,27 @@ object EagerAggregation extends Pass:
           distinct(right, id)
       case other =>
         Stats.distinct(other, id)
+
+  /**
+    * The product of the distinct values of columns `ids` of p, as [[distinct]] estimates them: None
+    * when those of one are unknown
+    */
+  private[runtime] def combinations(p: RuntimePlan, ids: Seq[ColumnId]): Option[Double] =
+    ids.foldLeft(Option(1.0)) { (acc, id) =>
+      acc.flatMap(n => distinct(p, id).map(d => n * math.max(1.0, d)))
+    }
+
+  /** The [[combinations]] of the keys `keys` over p: None when one is not a column */
+  private[runtime] def keyCombinations(p: RuntimePlan, keys: Seq[BExpr]): Option[Double] =
+    val ids = keys
+      .map(_.expr)
+      .collect { case c: ColRef =>
+        ColumnId(c.index)
+      }
+    if ids.size < keys.size then
+      None
+    else
+      combinations(p, ids)
 
   /** The number of constants condition `e` restricts column `id` to, if it does */
   private def constants(e: VExpr, id: ColumnId): Option[Int] =
