@@ -13,13 +13,12 @@
  */
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.codegen.SqlGenerator.FoldOp
 import wvlet.lang.compiler.codegen.SqlGenerator.SQLBlock
 import wvlet.lang.compiler.parser.SqlParser
-import wvlet.lang.compiler.parser.WvletParser
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.EmptyRelation
 import wvlet.lang.model.plan.Filter
@@ -43,7 +42,7 @@ import scala.util.Using
   *   - every Wvlet pipeline of up to three operators compiles into as many SELECT blocks as the
   *     model builds.
   */
-class SqlFoldConformanceTest extends UniTest:
+class SqlFoldConformanceTest extends UniTest with SqlPrinting:
 
   private val fixture: Map[String, JSONValue] =
     val text =
@@ -308,11 +307,6 @@ class SqlFoldConformanceTest extends UniTest:
 
   private val selectKeyword = "(?i)\\bselect\\b".r
 
-  private def generateSQL(wv: String): String =
-    val unit = CompilationUnit.fromWvletString(wv)
-    val plan = WvletParser(unit).parse()
-    SqlGenerator(CodeFormatterConfig(sqlDBType = DBType.DuckDB)).print(plan)
-
   test("compile every pipeline into as many SELECT blocks as the model builds") {
     val pipelines = cases("pipelines")
     pipelines.size shouldBe 7278
@@ -322,7 +316,7 @@ class SqlFoldConformanceTest extends UniTest:
       if expressible(ops) then
         val prevs    = None :: ops.map(Some(_))
         val wv       = ("from t" :: ops.zip(prevs).map((k, p) => wvletOf(k, p))).mkString(" ")
-        val sql      = generateSQL(wv)
+        val sql      = printSQL(wv)
         val expected = arr(c("blocks")).size
         val actual   = selectKeyword.findAllIn(sql).size
         if actual != expected then

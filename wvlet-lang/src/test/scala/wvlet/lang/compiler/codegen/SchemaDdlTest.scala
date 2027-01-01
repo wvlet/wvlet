@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
@@ -20,52 +21,49 @@ import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.parser.WvletParser
 
 /**
   * Schema DDL refinements (#1995): `create schema s in '<uri>'` locations and `with k: v` options
   * render as Trino schema properties (rejected loudly on engines without them), and
   * `drop schema s with cascade: true` renders as a CASCADE drop
   */
-class SchemaDdlTest extends UniTest:
+class SchemaDdlTest extends UniTest with SqlPrinting:
 
-  private def generateSQL(wvlet: String, dbType: DBType = DBType.Trino): String =
-    val unit = CompilationUnit.fromWvletString(wvlet)
-    val plan = WvletParser(unit).parse()
-    SqlGenerator(CodeFormatterConfig(sqlDBType = dbType)).print(plan)
+  override protected def printSQL(wv: String, dbType: DBType = DBType.Trino): String = super
+    .printSQL(wv, dbType)
 
   test("should render a schema location as a Trino location property") {
-    val sql = generateSQL("create schema sales in 's3://bucket/sales/' if not exists")
+    val sql = printSQL("create schema sales in 's3://bucket/sales/' if not exists")
     sql shouldContain "create schema if not exists sales"
     sql shouldContain "with (location = 's3://bucket/sales/')"
   }
 
   test("should render schema options as properties alongside the location") {
-    val sql = generateSQL("create schema sales in 's3://b/' with owner: 'etl'")
+    val sql = printSQL("create schema sales in 's3://b/' with owner: 'etl'")
     sql shouldContain "with (location = 's3://b/', owner = 'etl')"
   }
 
   test("should render drop schema cascade") {
-    val sql = generateSQL("drop schema staging if exists with cascade: true")
+    val sql = printSQL("drop schema staging if exists with cascade: true")
     sql shouldContain "drop schema if exists staging cascade"
   }
 
   test("should omit cascade when false") {
-    val sql = generateSQL("drop schema staging with cascade: false")
+    val sql = printSQL("drop schema staging with cascade: false")
     sql shouldContain "drop schema staging"
     sql.contains("cascade") shouldBe false
   }
 
   test("should reject unknown drop schema options") {
     val e = intercept[WvletLangException] {
-      generateSQL("drop schema s with force: true")
+      printSQL("drop schema s with force: true")
     }
     e.getMessage shouldContain "Unknown drop schema option 'force'"
   }
 
   test("should reject non-boolean cascade values") {
     val e = intercept[WvletLangException] {
-      generateSQL("drop schema s with cascade: 'yes'")
+      printSQL("drop schema s with cascade: 'yes'")
     }
     e.getMessage shouldContain "cascade expects a boolean value"
   }

@@ -13,15 +13,11 @@
  */
 package wvlet.lang.compiler.analyzer
 
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.codegen.GenSQL
 
 /**
   * Standard library functions can define multiple variants of the same function scoped to different
@@ -29,14 +25,7 @@ import wvlet.lang.compiler.codegen.GenSQL
   * verify that the variant matching the compile target is selected, with fallback to the
   * dialect-neutral definition, and that overloads with different arities resolve by argument count.
   */
-class DialectFunctionResolutionTest extends UniTest:
-
-  private def generateSQL(wv: String, dbType: DBType = DBType.DuckDB): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    result.reportAllErrors
-    GenSQL.generateSQL(unit)(using result.context)
+class DialectFunctionResolutionTest extends UniTest with SqlPrinting:
 
   private def compileError(wv: String, dbType: DBType = DBType.Wvlet): WvletLangException =
     intercept[WvletLangException] {

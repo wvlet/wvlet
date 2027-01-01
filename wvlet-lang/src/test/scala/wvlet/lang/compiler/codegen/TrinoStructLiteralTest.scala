@@ -13,20 +13,11 @@
  */
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
 
-class TrinoStructLiteralTest extends UniTest:
-  private def generateSQL(wv: String, dbType: DBType): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    GenSQL.generateSQL(unit)(using result.context)
-
+class TrinoStructLiteralTest extends UniTest with SqlPrinting:
   test("should print a struct literal as a row cast for Trino") {
     val q =
       """from [['a']] as t(s)

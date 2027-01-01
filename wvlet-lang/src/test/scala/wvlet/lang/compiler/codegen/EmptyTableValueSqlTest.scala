@@ -1,20 +1,15 @@
 package wvlet.lang.compiler.codegen
 
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
 import wvlet.uni.test.UniTest
 
 /** A table value without rows, which SQL's VALUES can't express */
-class EmptyTableValueSqlTest extends UniTest:
+class EmptyTableValueSqlTest extends UniTest with SqlPrinting:
 
-  private def generateSQL(wv: String, dbType: DBType): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    GenSQL.generateSQL(unit)(using result.context).replaceAll("\\s+", " ")
+  override protected def generateSQL(wv: String, dbType: DBType): String = super
+    .generateSQL(wv, dbType)
+    .replaceAll("\\s+", " ")
 
   test("select no rows with the declared columns") {
     for db <- Seq(DBType.DuckDB, DBType.Trino) do

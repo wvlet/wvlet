@@ -13,22 +13,16 @@
  */
 package wvlet.lang.compiler.analyzer
 
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.codegen.GenSQL
 
 /** Generated SQL of stdlib aggregates whose variants differ by engine */
-class StdlibAggregateDialectTest extends UniTest:
-  private def generateSQL(wv: String, dbType: DBType): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    GenSQL.generateSQL(unit)(using result.context)
-
+class StdlibAggregateDialectTest extends UniTest with SqlPrinting:
   private val mapAgg = "from [['a', 1]] as kv(k, v)\ngroup by 'all'\nagg k.map_agg(v) as m\n"
 
   test("build map_agg from key and value lists without NULL keys on DuckDB") {
