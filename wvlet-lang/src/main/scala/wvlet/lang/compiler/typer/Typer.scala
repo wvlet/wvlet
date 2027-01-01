@@ -1833,10 +1833,6 @@ object Typer extends Phase("typer") with LogSupport:
   end typeStatements
 
   /**
-    * Type a for-loop: the iterable is typed in the enclosing context, and the body once in a child
-    * context where the loop variable is bound at the iterable's element type
-    */
-  /**
     * True for an array literal, or a val (chain) bound to one, which a for-loop expands at compile
     * time. A val bound to an engine-computed array (e.g. `val r = range(1, 4)`) is not constant
     */
@@ -1868,6 +1864,10 @@ object Typer extends Phase("typer") with LogSupport:
       case _ =>
         e
 
+  /**
+    * Type a for-loop: the iterable is typed in the enclosing context, and the body once in a child
+    * context where the loop variable is bound at the iterable's element type
+    */
   private def typeForLoop(f: ForLoop)(using ctx: Context): ForLoop =
     val typedIterable =
       f.iterable match

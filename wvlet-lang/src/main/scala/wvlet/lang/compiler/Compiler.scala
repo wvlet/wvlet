@@ -26,7 +26,6 @@ import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.analyzer.QualifyTableNames
 import wvlet.lang.compiler.analyzer.EmptyTypeResolver
 import wvlet.lang.compiler.analyzer.EngineFunctionValidator
-import wvlet.lang.compiler.analyzer.ModelDependencyAnalyzer
 import wvlet.lang.compiler.analyzer.RemoveUnusedQueries
 import wvlet.lang.compiler.analyzer.SQLValidator
 import wvlet.lang.compiler.analyzer.SymbolLabeler
@@ -78,8 +77,7 @@ object Compiler extends LogSupport:
     QualifyTableNames,       // Write the schema that use schema chose into names without one
     AccessCheck,             // Check the principal's grants on what each statement touches
     EngineFunctionValidator, // Reject calls the target engine does not bind (wvlet engine only)
-    SQLValidator(),          // Validate SQL-specific patterns and emit warnings
-    ModelDependencyAnalyzer()
+    SQLValidator()           // Validate SQL-specific patterns and emit warnings
   )
 
   /**

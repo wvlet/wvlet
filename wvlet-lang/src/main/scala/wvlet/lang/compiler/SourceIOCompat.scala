@@ -9,36 +9,20 @@ import wvlet.uni.io.WriteMode
 
 import java.nio.charset.StandardCharsets
 
-trait SourceIOCompat:
-  // Bind uni's JS FileSystem impl (Node.js fs/path/os/zlib) once at class-load time. Same
-  // body lives in `.jvm` and `.native` — uni's `IO` API is identical across backends, but the
-  // crossProject layout doesn't natively share a single source folder. wvlet-lang.js targets
-  // Node only; browser embedding (e.g. the legacy playground) is out of scope.
+/**
+  * The file access of [[SourceIO]] through uni's `IO`. A platform's [[SourceIOCompatImpl]]
+  * overrides what it has a faster way for
+  */
+private[compiler] trait SourceIOCompat:
+  // Binds uni's file system of the platform once, when the class is loaded
   FileSystemInit.init()
-
-  def readAsString(filePath: String): String = IO.readString(IOPath.parse(filePath))
-
-  def readGzipAsString(filePath: String): String =
-    new String(readGzipAsBytes(filePath), StandardCharsets.UTF_8)
 
   def readAsBytes(filePath: String): Array[Byte] = IO.readBytes(IOPath.parse(filePath))
 
-  def readGzipAsBytes(filePath: String): Array[Byte] = Gzip.decompress(readAsBytes(filePath))
-
+  /** The first `bytes` bytes of the inflated text of a file, or all of them if it has fewer */
   def readGzipPrefix(filePath: String, bytes: Int): Array[Byte] = readGzipAsBytes(filePath).take(
     bytes
   )
-
-  def existsFile(path: String): Boolean = IO.exists(IOPath.parse(path))
-
-  def isDirectory(path: String): Boolean = IO.isDirectory(IOPath.parse(path))
-
-  def listFiles(path: String): List[String] =
-    val p = IOPath.parse(path)
-    if IO.isDirectory(p) then
-      IO.list(p, ListOptions.default).map(_.path).toList
-    else
-      Nil
 
   def lastUpdatedAt(path: String): Long =
     val p = IOPath.parse(path)
@@ -57,6 +41,24 @@ trait SourceIOCompat:
       None
     else
       info.lastModified.map(_.toEpochMilli)
+
+  def readAsString(filePath: String): String = IO.readString(IOPath.parse(filePath))
+
+  def readGzipAsString(filePath: String): String =
+    new String(readGzipAsBytes(filePath), StandardCharsets.UTF_8)
+
+  def readGzipAsBytes(filePath: String): Array[Byte] = Gzip.decompress(readAsBytes(filePath))
+
+  def existsFile(path: String): Boolean = IO.exists(IOPath.parse(path))
+
+  def isDirectory(path: String): Boolean = IO.isDirectory(IOPath.parse(path))
+
+  def listFiles(path: String): List[String] =
+    val p = IOPath.parse(path)
+    if IO.isDirectory(p) then
+      IO.list(p, ListOptions.default).map(_.path).toList
+    else
+      Nil
 
   def fileName(path: String): String = path.split("/").lastOption.getOrElse(path)
 

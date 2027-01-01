@@ -154,7 +154,7 @@ class SourceFile(val file: VirtualFile):
     lines(count) = size + 1
     java.util.Arrays.copyOf(lines, count + 1)
 
-  private def findLineIndex(offset: Int, hint: Int = -1): Int =
+  private def findLineIndex(offset: Int): Int =
     ensureLoaded
     val idx = java.util.Arrays.binarySearch(lineIndexes, offset)
     if idx >= 0 then

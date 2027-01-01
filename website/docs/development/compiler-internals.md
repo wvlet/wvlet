@@ -87,7 +87,6 @@ The compiler processes one source file per CompilationUnit and records all inter
   - `unresolvedPlan`: parsed tree before symbol/type resolution.
   - `resolvedPlan`: fully typed `LogicalPlan` after resolver passes.
   - `executionPlan`: tasks produced by `ExecutionPlanner`.
-  - `modelDependencies`: DAG of model‑to‑model references.
   - `knownSymbols`: symbols discovered/entered during analysis.
   - `lastError`, `finishedPhases`, `lastCompiledAt` (book‑keeping for incremental builds).
 - **Source**: `sourceFile` (tracks file path, content, timestamps) and helpers like `text(span)` and `toSourceLocation` for diagnostics.
