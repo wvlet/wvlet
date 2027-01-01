@@ -23,25 +23,12 @@ import wvlet.uni.test.UniTest
 import java.nio.charset.StandardCharsets
 import scala.collection.mutable.ArrayBuffer
 
-class WorkspacePackTest extends UniTest:
-  private val base = s"target/workspace-pack/${System.nanoTime()}"
-  private var n    = 0
+class WorkspacePackTest extends UniTest with WorkspaceFolders("workspace-pack"):
+  import WorkspaceFixture.*
 
-  private def database(): String =
-    n += 1
-    val root = s"${base}/db${n}"
-    FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
-    LogWarehouse(root).createWorkspace("docs", Map.empty, ifNotExists = false)
-    root
-
-  private def writer(root: String): LogWarehouse = new LogWarehouse(root, LogWarehouse.open(root))
+  private def database(): String = newDatabase()
 
   private def text(i: Int, v: Int = 0): String = s"file ${i} version ${v}\n"
-
-  private def upload(path: String, s: String): Upload = Upload(
-    path,
-    s.getBytes(StandardCharsets.UTF_8)
-  )
 
   // Every object under the database's workspaces/ folder
   private def objects(root: String): Seq[String] =
@@ -64,10 +51,6 @@ class WorkspacePackTest extends UniTest:
     val id = w.workspaceIdAt("docs", w.catalog.head).get
     w.catalog.latest.entries(id).toMap
 
-  private def headText(root: String, path: String): String =
-    val w = writer(root)
-    String(w.readFile("docs", path, w.catalog.head)._2, StandardCharsets.UTF_8)
-
   test("should pack the small files of one commit into one object") {
     val root  = database()
     val big   = Array.fill[Byte](300 * 1024)(7)
@@ -83,7 +66,7 @@ class WorkspacePackTest extends UniTest:
     writer(root).readFile("docs", "model.bin", writer(root).catalog.head)._2.toSeq shouldBe
       big.toSeq
     // A clone reads each object once and gets every file
-    val dir = IOPath.parse(s"${base}/clone${n}")
+    val dir = folder()
     WorkingCopy.clone(root, "docs", dir)
     FileSystem.readString(dir / "src/f0999.txt") shouldBe text(999)
     writer(root).checkNow().ok shouldBe true
@@ -145,7 +128,7 @@ class WorkspacePackTest extends UniTest:
     val root = database()
     val w    = writer(root)
     w.putFiles("docs", (0 until 10).map(i => upload(s"f${i}.txt", text(i))))
-    val dir = IOPath.parse(s"${base}/wc-repack${n}")
+    val dir = folder()
     val wc  = WorkingCopy.clone(root, "docs", dir)
     w.putFiles("docs", (0 until 8).map(i => upload(s"f${i}.txt", text(i, 1))))
     writer(root).repack("docs").entries shouldBe 2
@@ -161,7 +144,7 @@ class WorkspacePackTest extends UniTest:
   test("should not take its own commit that landed before a crash for a conflict") {
     val root = database()
     writer(root).putFiles("docs", Seq(upload("a.md", "a\n"), upload("b.md", "b\n")))
-    val dir   = IOPath.parse(s"${base}/wc-crash${n}")
+    val dir   = folder()
     val wc    = WorkingCopy.clone(root, "docs", dir)
     val index = FileSystem.readString(dir / ".wvlet/index.json")
     FileSystem.writeString(dir / "a.md", "a2\n")
@@ -178,7 +161,7 @@ class WorkspacePackTest extends UniTest:
   test("should not take its own landed delete for a conflict") {
     val root = database()
     writer(root).putFiles("docs", Seq(upload("a.md", "a\n"), upload("b.md", "b\n")))
-    val dir   = IOPath.parse(s"${base}/wc-del${n}")
+    val dir   = folder()
     val wc    = WorkingCopy.clone(root, "docs", dir)
     val index = FileSystem.readString(dir / ".wvlet/index.json")
     FileSystem.delete(dir / "a.md")
@@ -232,7 +215,7 @@ class WorkspacePackTest extends UniTest:
     val w    = writer(root)
     val big  = Array.fill[Byte](300 * 1024)(1)
     w.putFiles("docs", Seq(upload("a.md", "a\n"), Upload("model.bin", big)))
-    val dir = IOPath.parse(s"${base}/wc-lazy${n}")
+    val dir = folder()
     val wc  = WorkingCopy.clone(root, "docs", dir, lazyFiles = true)
     FileSystem.readString(dir / "a.md") shouldBe "a\n"
     FileSystem.exists(dir / "model.bin") shouldBe false
@@ -267,7 +250,7 @@ class WorkspacePackTest extends UniTest:
     val root = database()
     val big  = Array.fill[Byte](300 * 1024)(3)
     writer(root).putFiles("docs", Seq(Upload("m/a.bin", big), Upload("m/b.bin", big)))
-    val dir = IOPath.parse(s"${base}/wc-fetch${n}")
+    val dir = folder()
     val wc  = WorkingCopy.clone(root, "docs", dir, lazyFiles = true)
     wc.fetch(Seq("m/a.*")) shouldBe Seq("m/a.bin")
     FileSystem.isFile(dir / "m/a.bin") shouldBe true

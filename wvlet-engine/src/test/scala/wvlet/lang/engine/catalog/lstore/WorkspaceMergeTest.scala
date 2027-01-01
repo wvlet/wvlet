@@ -11,38 +11,24 @@ import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
 
-import java.nio.charset.StandardCharsets
-
 class WorkspaceMergeTest extends UniTest:
+  import WorkspaceFixture.*
+
   private val day = 24 * 3600 * 1000L
 
   private val expireAll = Some(RetentionPolicy().withDays(0).withVersions(1).withDroppedDays(0))
 
-  private def bytes(s: String): Array[Byte] = s.getBytes(StandardCharsets.UTF_8)
-
-  private def open(storage: LogStorage, branch: String = "main"): LogWarehouse =
-    val w = new LogWarehouse("memory", LogCatalog.open(storage))
-    if branch != "main" then
-      w.useBranch(branch)
-    w
-
   // Each call is a new session, as of the latest version
-  private class Db(val storage: LogStorage = MemoryLogStorage()):
+  private class Db(val storage: LogStorage = MemoryLogStorage()) extends WorkspaceBranches:
     LogCatalog.create(storage)
-    def on(branch: String): LogWarehouse = open(storage, branch)
-    def put(branch: String, path: String, s: String, workspace: String = "docs"): Unit = on(branch)
-      .putFiles(workspace, Seq(Upload(path, bytes(s))), Some(s"${branch}: ${path}"))
+    def put(branch: String, path: String, s: String): Unit = put(branch, path -> s)
+    def put(branch: String, path: String, s: String, workspace: String): Unit = on(branch).putFiles(
+      workspace,
+      Seq(Upload(path, bytes(s))),
+      Some(s"${branch}: ${path}")
+    )
 
     def remove(branch: String, path: String): Unit = on(branch).removeFiles("docs", Seq(path))
-    def files(branch: String, workspace: String = "docs"): Map[String, String] =
-      val w    = on(branch)
-      val head = w.catalog.head
-      w.catalog
-        .latest
-        .entries(w.workspaceIdAt(workspace, head).get)
-        .map((p, _) => p -> String(w.readFile(workspace, p, head)._2, StandardCharsets.UTF_8))
-        .toMap
-
     def merge(source: String, into: String = "main"): Outcome = on(into).mergeBranch(source)
     def resolve(path: String, using: ResolveUsing): Outcome   = on("main").resolveConflict(
       "docs",

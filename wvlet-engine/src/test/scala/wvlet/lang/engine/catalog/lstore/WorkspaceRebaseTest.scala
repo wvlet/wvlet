@@ -3,7 +3,6 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.LogWarehouse.ResolveUsing
-import wvlet.lang.engine.catalog.lstore.LogWorkspaces.Upload
 import wvlet.lang.engine.catalog.lstore.WorkspaceRebase.Outcome
 import wvlet.lang.engine.vector.Field
 import wvlet.lang.engine.vector.PType
@@ -13,45 +12,18 @@ import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
 
-import java.nio.charset.StandardCharsets
-
 /** Rebases of workspace branches onto another branch's head */
-class WorkspaceRebaseTest extends UniTest:
-  private def bytes(s: String): Array[Byte] = s.getBytes(StandardCharsets.UTF_8)
+class WorkspaceRebaseTest extends UniTest with WorkspaceBranches:
+  import WorkspaceFixture.bytes
 
-  private var storage = MemoryLogStorage()
+  var storage = MemoryLogStorage()
 
   // A new database with workspace docs holding `lines` at a.md, and branch dev of it
   private def fresh(in: MemoryLogStorage = MemoryLogStorage()): Unit =
     storage = in
-    LogCatalog.create(storage)
-    on("main").createWorkspace("docs", Map.empty, ifNotExists = false)
+    createDocs()
     put("main", "a.md" -> lines)
     on("main").catalog.createBranch("dev")
-
-  private def on(branch: String): LogWarehouse =
-    val w = new LogWarehouse("memory", LogCatalog.open(storage))
-    if branch != "main" then
-      w.useBranch(branch)
-    w
-
-  private def put(branch: String, files: (String, String)*): Long =
-    val w = on(branch)
-    w.putFiles(
-      "docs",
-      files.map((p, s) => Upload(p, bytes(s))),
-      Some(s"${branch}: ${files.map(_._1).mkString}")
-    )
-    w.catalog.head
-
-  private def files(branch: String): Map[String, String] =
-    val w    = on(branch)
-    val head = w.catalog.head
-    w.catalog
-      .latest
-      .entries(w.workspaceIdAt("docs", head).get)
-      .map((p, _) => p -> String(w.readFile("docs", p, head)._2, StandardCharsets.UTF_8))
-      .toMap
 
   private def messages(branch: String, n: Int): Seq[String] =
     val c = on(branch).catalog

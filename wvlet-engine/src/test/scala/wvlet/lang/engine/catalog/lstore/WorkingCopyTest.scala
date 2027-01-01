@@ -26,37 +26,15 @@ import wvlet.uni.util.ULID
 
 import java.nio.charset.StandardCharsets
 
-class WorkingCopyTest extends UniTest:
-  private val base = s"target/working-copy/${System.nanoTime()}"
-  private var n    = 0
+class WorkingCopyTest extends UniTest with WorkspaceFolders("working-copy"):
+  import WorkspaceFixture.*
 
   // A database with workspace docs holding a.md, notes/b.md, and img.png
-  private def database(): String =
-    n += 1
-    val root = s"${base}/db${n}"
-    FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
-    val w = LogWarehouse(root)
-    w.createWorkspace("docs", Map.empty, ifNotExists = false)
-    w.putFiles(
-      "docs",
-      Seq(
-        upload("a.md", "one\ntwo\nthree\nfour\nfive\n"),
-        upload("notes/b.md", "# B\n"),
-        Upload("img.png", Array[Byte](1, 2, 3))
-      ),
-      Some("first")
-    )
-    root
-
-  private def upload(path: String, s: String): Upload = Upload(
-    path,
-    s.getBytes(StandardCharsets.UTF_8)
+  private def database(): String = newDatabase(
+    upload("a.md", "one\ntwo\nthree\nfour\nfive\n"),
+    upload("notes/b.md", "# B\n"),
+    Upload("img.png", Array[Byte](1, 2, 3))
   )
-
-  // Another writer of the database
-  private def writer(root: String): LogWarehouse = new LogWarehouse(root, LogWarehouse.open(root))
-
-  private def folder(): IOPath = IOPath.parse(s"${base}/wc${n}-${System.nanoTime()}")
 
   private def read(dir: IOPath, path: String): String = FileSystem.readString(dir / path)
 
@@ -64,10 +42,6 @@ class WorkingCopyTest extends UniTest:
     dir / path,
     s
   )
-
-  private def headText(root: String, path: String): String =
-    val w = writer(root)
-    String(w.readFile("docs", path, w.catalog.head)._2, StandardCharsets.UTF_8)
 
   test("should clone a workspace's files and metadata") {
     val root = database()

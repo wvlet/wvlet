@@ -9,40 +9,22 @@ import wvlet.lang.engine.catalog.lstore.WorkspaceMerge.PickOp
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
 
-import java.nio.charset.StandardCharsets
-
 /** Reverts and cherry-picks of workspace changesets (`WvletFormal/LogCatalog/Merge.lean`) */
-class WorkspacePickTest extends UniTest with CommitResults:
-  private def bytes(s: String): Array[Byte] = s.getBytes(StandardCharsets.UTF_8)
+class WorkspacePickTest extends UniTest with CommitResults with WorkspaceBranches:
+  import WorkspaceFixture.bytes
 
-  private var storage = MemoryLogStorage()
+  var storage = MemoryLogStorage()
 
   // Each test starts from a new database with workspace docs
   private def fresh(): Unit =
     storage = MemoryLogStorage()
-    LogCatalog.create(storage)
-    on("main").createWorkspace("docs", Map.empty, ifNotExists = false)
+    createDocs()
 
-  private def on(branch: String): LogWarehouse =
-    val w = new LogWarehouse("memory", LogCatalog.open(storage))
-    if branch != "main" then
-      w.useBranch(branch)
-    w
-
-  // Puts the files on the branch as one commit, and returns its version
-  private def put(branch: String, files: (String, String)*): Long =
-    val w = on(branch)
-    w.putFiles("docs", files.map((p, s) => Upload(p, bytes(s))), Some(s"put ${files.map(_._1)}"))
-    w.catalog.head
-
-  private def files(branch: String): Map[String, String] =
-    val w    = on(branch)
-    val head = w.catalog.head
-    w.catalog
-      .latest
-      .entries(w.workspaceIdAt("docs", head).get)
-      .map((p, _) => p -> String(w.readFile("docs", p, head)._2, StandardCharsets.UTF_8))
-      .toMap
+  override def put(branch: String, files: (String, String)*): Long = putAs(
+    s"put ${files.map(_._1)}",
+    branch,
+    files
+  )
 
   private def revert(v: Long, ordinal: Option[Int] = None, into: String = "main"): Outcome = on(
     into
