@@ -122,14 +122,10 @@ object PrintedSql:
 
   def problemOf(sql: String): Result =
     try
-      val plan = planOf(sql)
-      (readable ++ written)
-        .iterator
-        .map(problemOf(plan, _))
-        .collectFirst { case Some(p) =>
-          p
-        }
-        .getOrElse(Fine)
+      val plan    = planOf(sql)
+      val results = (readable ++ written).flatMap(problemOf(plan, _))
+      // A form that DuckDB lacks may still print wrongly for the others
+      results.find(_.isInstanceOf[Problem]).orElse(results.headOption).getOrElse(Fine)
     catch
       case e if isUserError(e) =>
         NotParsed

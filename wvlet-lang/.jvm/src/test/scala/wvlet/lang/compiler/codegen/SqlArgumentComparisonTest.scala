@@ -209,6 +209,9 @@ class SqlArgumentComparisonTest extends UniTest:
     do
       val sql = fromSql(q)
       (sql, rows(sql)) shouldBe (sql, rows(q))
+    // DuckDB has no trim of a boolean
+    fromSql("select trim(a = 'b') as r from t") shouldContain "trim(a = 'b')"
+    fromSql("select trim(both 'x' from (a = 'b')) as r from t") shouldContain "a = 'b'"
   }
 
   test("keep the option names of a table function") {
