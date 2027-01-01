@@ -41,6 +41,9 @@ class SpilledGroupFilterTest extends UniTest:
       f.delete()
     rm(spillRoot)
     rm(dataRoot)
+    runner.shutdown()
+
+  private val runner = ThreadPoolRunner(4)
 
   private def spillFolders: Seq[String] = Option(spillRoot.list()).map(_.toSeq).getOrElse(Nil)
 
@@ -136,7 +139,6 @@ class SpilledGroupFilterTest extends UniTest:
           oneFile
         else
           batches
-      val runner      = ThreadPoolRunner(4)
       val bytes       = input.map(MemoryContext.estimatedBytes).sum
       def unspilled   = HashAggOp(BatchesOp(schema, input), keys, aggs, outSchema)
       val expected    = rowsOf(FilterOp(unspilled, cond))
@@ -198,7 +200,7 @@ class SpilledGroupFilterTest extends UniTest:
               keys,
               aggs,
               outSchema,
-              ThreadPoolRunner(4),
+              runner,
               minParallelRows = 0
             ).withGroupFilter(none)
           )
@@ -532,16 +534,17 @@ class SpilledGroupFilterTest extends UniTest:
       // The projection above the moved filter fails
       spilling.withMemoryPool(pool) ->
         s"select cast(concat('x', cast(n as varchar)) as bigint) from (${groups}) t where n > 6",
-      // A wave passes the query's limit
+      // The input passes the query's limit, before a file is written
       spilling.withMemoryPool(pool).withSpillThreshold(1).withQueryMemoryLimit(1L << 20) ->
         s"${groups} having count(*) > 6"
     )
-    failed.foreach { (e, q) =>
+    for ((e, q), writes) <- failed.zip(Seq(true, true, false)) do
+      val files = AggSpill.filesWritten.get()
       intercept[Exception](rows(e, q))
+      AggSpill.filesWritten.get() > files shouldBe writes
       pool.reservedBytes shouldBe 0L
       pool.openQueries shouldBe 0
       spillFolders shouldBe Nil
-    }
     val q = s"${groups} having count(*) > 6"
     rows(spilling.withMemoryPool(pool), q) shouldBe rows(unspilled, q)
     pool.reservedBytes shouldBe 0L

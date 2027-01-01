@@ -20,6 +20,7 @@ import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class WindowOpTest extends UniTest:
@@ -893,13 +894,16 @@ class WindowOpTest extends UniTest:
     }
     try
       reader.start()
-      inputEnded.await()
-      while reader.getState != Thread.State.WAITING do
+      inputEnded.await(20, TimeUnit.SECONDS) shouldBe true
+      val deadline = System.nanoTime() + 20_000_000_000L
+      while reader.getState != Thread.State.WAITING && System.nanoTime() < deadline do
         Thread.sleep(1)
+      reader.getState shouldBe Thread.State.WAITING
       reader.interrupt()
       reader.join(100)
       finish.countDown()
-      reader.join()
+      reader.join(20_000)
+      reader.isAlive shouldBe false
       runningAtClose shouldBe 0
     finally
       finish.countDown()

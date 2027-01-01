@@ -112,19 +112,22 @@ class LongGroupTableTest extends UniTest:
 
   test("should keep packed keys of sorted rows in runs across repacks") {
     val types = IndexedSeq(PType.Int32, PType.Int64)
-    // Sorted by (a, b); later batches widen b's range, so the groups repack
-    val bs = (0 until 4).map { s =>
+    // Sorted by (b, a), the order of the packed keys; later batches widen b's range, so the groups
+    // repack
+    val bs = Seq(0L, 10000L, 100000L).map { from =>
       Array[Vec](
-        IntVec(PType.Int32, Array.fill(2000)(s), null),
-        LongVec(PType.Int64, Array.tabulate(2000)(i => i / 2 * (s + 1L)), null)
+        IntVec(PType.Int32, Array.tabulate(2000)(_ % 2), null),
+        LongVec(PType.Int64, Array.tabulate(2000)(i => from + i / 2), null)
       )
     }
     def run(t: GroupIndex) =
       val ids = bs.map(b => t.groupIds(b, 2000).toSeq)
       val kv  = t.keyVectors()
       (ids, (0 until t.numGroups).map(i => kv.map(_.get(i)).toSeq))
-    run(PackedGroupTable(types, 0, longTables = true, sortedRuns = true)) shouldBe
-      run(GroupTable(types))
+    val t = PackedGroupTable(types, 0, longTables = true, sortedRuns = true)
+    run(t) shouldBe run(GroupTable(types))
+    t.repacks > 0 shouldBe true
+    t.isSorted shouldBe true
   }
 
 end LongGroupTableTest

@@ -245,13 +245,15 @@ class DenseSelectedRowsTest extends UniTest:
   }
 
   test("should not compute Int64 arithmetic over the rows a filter drops") {
-    // n doubled overflows on every row: the kept rows of a filter on n < 0 are none
-    val src = Batch(
-      Array[Vec](LongVec(PType.Int64, Array(Long.MaxValue, Long.MaxValue, 1L), null)),
-      3
-    ).take(Array(2), 1)
-    val m = ColRef(0, PType.Int64, "n")
-    val p = DenseSelectedRows.project(IndexedSeq(Arith(ArithOp.Add, m, m, PType.Int64)), src)
+    // n doubled overflows on the dropped row. Enough rows are kept to compute over all of them
+    val src = Batch(Array[Vec](LongVec(PType.Int64, Array(Long.MaxValue, 1L), null)), 2).take(
+      Array(1),
+      1
+    )
+    val m     = ColRef(0, PType.Int64, "n")
+    val twice = IndexedSeq(Arith(ArithOp.Add, m, m, PType.Int64))
+    (DenseSelectedRows.positions(twice.head, src) == null) shouldBe true
+    val p = DenseSelectedRows.project(twice, src)
     p.column(0).get(0) shouldBe 2L
   }
 

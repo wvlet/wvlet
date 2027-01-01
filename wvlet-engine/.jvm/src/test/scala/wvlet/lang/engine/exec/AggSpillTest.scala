@@ -385,11 +385,44 @@ class AggSpillTest extends UniTest:
     pool.reservedBytes shouldBe 0L
   }
 
-  test("should delete a query's spill files when it fails") {
-    // Spills past 1 byte, then fails at the 1 MB limit while routing or reading back
-    val engine = engineOf().withSpillThreshold(1).withQueryMemoryLimit(1L << 20)
-    val e      = intercept[WvletLangException](run(engine, queries.head))
-    e.statusCode shouldBe StatusCode.RESOURCE_EXHAUSTED
+  test("should return what a failed aggregation reserved, and delete its spill files") {
+    val in = Schema(IndexedSeq(Field("k", PType.Int64), Field("v", PType.Int64)))
+    val n  = 1 << 18
+    // Each batch is a chunk of 4 MB, and the third one waits for the first to be written
+    def batches = Iterator
+      .range(0, 3)
+      .map { b =>
+        val ks = Array.tabulate(n)(i => (b * n + i).toLong)
+        Batch(Array(LongVec(PType.Int64, ks, null), LongVec(PType.Int64, ks, null)), n)
+      }
+    val child = IteratorOp(
+      in,
+      () => batches ++ Iterator(0).map(_ => throw IllegalStateException("the input failed")),
+      "input"
+    )
+    val runner = ThreadPoolRunner(2)
+    val memory = MemoryPool().newQuery().withSpill(1, spillRoot.getPath)
+    val files  = AggSpill.filesWritten.get()
+    try
+      val op =
+        MemoryContext.withCurrent(memory)(
+          PartitionedAggOp(
+            child,
+            IndexedSeq(ColRef(0, PType.Int64, "k")),
+            IndexedSeq(AggCall("sum", Seq(ColRef(1, PType.Int64, "v")), false, None, PType.Int64)),
+            in,
+            runner
+          )
+        )
+      intercept[IllegalStateException](op.drain()).getMessage shouldBe "the input failed"
+      AggSpill.filesWritten.get() > files shouldBe true
+      spillFolders.size shouldBe 1
+      // Returned by the failure itself, before anything is closed
+      memory.reservedBytes shouldBe 0L
+      op.close()
+    finally
+      memory.close()
+      runner.shutdown()
     spillFolders shouldBe Nil
   }
 

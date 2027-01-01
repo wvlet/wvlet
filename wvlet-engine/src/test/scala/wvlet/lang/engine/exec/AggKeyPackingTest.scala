@@ -76,9 +76,7 @@ class AggKeyPackingTest extends UniTest:
       None
   }
 
-  test(
-    "should give the groups of an unpacked aggregation in a partitioned one with pack_agg_keys"
-  ) {
+  test("should give the groups of an unpacked aggregation, in the same order, with pack_agg_keys") {
     val n   = 5000
     val ks  = keys(n, 9)
     val rnd = scala.util.Random(4)
