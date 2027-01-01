@@ -50,6 +50,7 @@ import wvlet.lang.engine.distributed.WriteFolderMissing
 import wvlet.lang.engine.distributed.WriteSink
 import wvlet.lang.engine.distributed.WriteTarget
 import wvlet.lang.engine.distributed.WritingOperator
+import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.incremental.KeyedDeletes
 import wvlet.lang.engine.incremental.RowDeletes
@@ -607,15 +608,7 @@ class TableWriter private (
     else
       DataFileFormat.of(path) match
         case DataFileFormat.Parquet =>
-          val existing = ParquetSource(path, path)
-          val schema   = unqualified(existing.schema)
-          val sourceOf = positionalSources(path, schema, result.schema, Nil)
-          // Read the whole file before replacing it
-          val oldBatches = batchesOf(existing).toIndexedSeq
-          val newBatches = result
-            .batches
-            .map(b => castBatch(b, result.schema, schema, sourceOf, nulls(schema)))
-          DataFileWriter.write(path, schema, oldBatches ++ written(newBatches))
+          counted(appendToParquetFile(path, result))
         case format =>
           // The file's column names (JSON keys, CSV header); values keep their query types
           val fileSchema =
@@ -633,6 +626,17 @@ class TableWriter private (
     end if
 
   end appendToDataFile
+
+  private def appendToParquetFile(path: String, result: EngineResult): Unit =
+    val existing = ParquetSource(path, path)
+    val schema   = unqualified(existing.schema)
+    val sourceOf = positionalSources(path, schema, result.schema, Nil)
+    // Read the whole file before replacing it
+    val oldBatches = batchesOf(existing).toIndexedSeq
+    val newBatches = result
+      .batches
+      .map(b => castBatch(b, result.schema, schema, sourceOf, nulls(schema)))
+    DataFileWriter.write(path, schema, oldBatches ++ written(newBatches))
 
   /**
     * `save to <name>`: create or replace the table with the query result. With `ifNotExists` (`save
@@ -879,7 +883,7 @@ class TableWriter private (
       case Some(target) =>
         writable(target, "append to") match
           case m: WarehouseTable =>
-            appendToWarehouse(name, m, result, columns, keys, reads)
+            counted(appendToWarehouse(name, m, result, columns, keys, reads))
           case table =>
             appendToMemory(name, table, result, columns, keys)
 
@@ -950,7 +954,7 @@ class TableWriter private (
       case m: WarehouseTable if conds.isEmpty =>
         register(wh(name).removeRows(name, unqualified(m.schema)))
       case m: WarehouseTable =>
-        deleteFromWarehouse(name, m, scan, conds.reduce((a, b) => And(a, b, NoSpan)))
+        counted(deleteFromWarehouse(name, m, scan, conds.reduce((a, b) => And(a, b, NoSpan))))
       case _ =>
         val kept =
           conds match
@@ -1042,6 +1046,14 @@ class TableWriter private (
       inserts: Seq[Batch],
       deletes: Seq[(ZSet.Row, Long)],
       keys: Seq[String] = Nil
+  ): TableSource = counted(changed(name, from, inserts, deletes, keys))
+
+  private def changed(
+      name: String,
+      from: Schema,
+      inserts: Seq[Batch],
+      deletes: Seq[(ZSet.Row, Long)],
+      keys: Seq[String]
   ): TableSource =
     openTarget(name)
     val table =
@@ -1086,8 +1098,9 @@ class TableWriter private (
               .iterator
               .takeWhile(_ => !pending.isDone)
               .flatMap { part =>
-                val rows = ZSet.rowsOf(batchesOf(part)).toIndexedSeq
-                pending.deleteFrom(rows).map(kept => part.filePath -> kept.map(rows))
+                rewritten(part) { rows =>
+                  pending.deleteFrom(rows).map(kept => part.filePath -> kept.map(rows))
+                }
               }
               .toList
           if !pending.isDone then
@@ -1117,7 +1130,7 @@ class TableWriter private (
       end if
     end if
 
-  end applyChanges
+  end changed
 
   private def applyByKey(
       name: String,
@@ -1165,8 +1178,9 @@ class TableWriter private (
       val (parts, close) = wh(name).parts(name, schema, keyFilter, listed)
       try
         val touched = parts.flatMap { part =>
-          val rows = ZSet.rowsOf(batchesOf(part)).toIndexedSeq
-          apply.deleteFrom(rows).map(kept => part.filePath -> kept.map(rows))
+          rewritten(part) { rows =>
+            apply.deleteFrom(rows).map(kept => part.filePath -> kept.map(rows))
+          }
         }
         apply.failure.foreach(failed)
         val newKeys = InsertedKeys(keyIdx.map(schema(_).name), apply.newKeys)
@@ -1209,7 +1223,9 @@ class TableWriter private (
     * renaming, widening a type, dropping NOT NULL, defaults) commit metadata only; others (a new
     * column with a default or NOT NULL, a narrowing type change) rewrite the table in one snapshot
     */
-  def alterTable(name: String, ops: Seq[AlterOp]): TableSource =
+  def alterTable(name: String, ops: Seq[AlterOp]): TableSource = counted(alter(name, ops))
+
+  private def alter(name: String, ops: Seq[AlterOp]): TableSource =
     openTarget(name)
     val table = writable(catalog.get(name), "alter")
     ops.collectFirst { case AlterOp.RenameTable(to) =>
@@ -1408,7 +1424,7 @@ class TableWriter private (
         end try
     end match
 
-  end alterTable
+  end alter
 
   private def renameTable(name: String, table: TableSource, to: String): TableSource =
     table match
@@ -1496,7 +1512,8 @@ class TableWriter private (
         if onPart.execute(probe).numRows == 0 then
           None
         else
-          Some(part.filePath -> onPart.execute(Filter(rows, keepRows(cond), NoSpan)).batches)
+          val kept = onPart.execute(Filter(rows, keepRows(cond), NoSpan)).batches
+          Some(part.filePath -> held(kept))
       finally part.close()
     }
     try
@@ -1741,10 +1758,23 @@ class TableWriter private (
         ),
       "append to"
     )
-    val schema          = unqualified(table.schema)
     val (result, reads) = executeWithReads(query, engine)
-    val defaults        = defaultsOf(name, schema)
-    val keyIdx          = keys.map { k =>
+    counted(merge(name, alias, table, result, reads, keys, clauses))
+
+  end mergeInto
+
+  private def merge(
+      name: String,
+      alias: String,
+      table: TableSource,
+      result: EngineResult,
+      reads: Seq[TableRead],
+      keys: Seq[String],
+      clauses: Seq[MergeClause]
+  )(using Context): TableSource =
+    val schema   = unqualified(table.schema)
+    val defaults = defaultsOf(name, schema)
+    val keyIdx   = keys.map { k =>
       val i = indexOfColumn(schema.names, k)
       if i < 0 || indexOfColumn(result.schema.names, k) < 0 then
         throw StatusCode.SYNTAX_ERROR.newException(s"Key column(s) ${k} not found in table ${name}")
@@ -1897,7 +1927,7 @@ class TableWriter private (
         register(MemTable(table.name, schema, batches))
     end match
 
-  end mergeInto
+  end merge
 
   /**
     * Runs the merge of the table rows `groups` (a warehouse table's files) with the incoming rows
@@ -2089,7 +2119,61 @@ class TableWriter private (
                 .name}: tables backed by files or generated data are read-only on the wvlet engine"
           )
 
-  private def batchesOf(table: TableSource): Seq[Batch] = table.scan(ScanSpec()).toSeq
+  /**
+    * The rows of a table, held in memory. Those read from files count in `memory`, while an
+    * in-memory table shares its own
+    */
+  private def batchesOf(
+      table: TableSource,
+      memory: MemoryContext = MemoryContext.current
+  ): Seq[Batch] =
+    val batches = table.scan(ScanSpec())
+    table match
+      case _: MemTable =>
+        batches.toSeq
+      case _ =>
+        held(batches, memory)
+
+  private def held(
+      batches: IterableOnce[Batch],
+      memory: MemoryContext = MemoryContext.current
+  ): Seq[Batch] =
+    val dictionaries = MemoryContext.Dictionaries()
+    batches
+      .iterator
+      .map { b =>
+        // Gathered, as the writer does with the rows that a filter kept
+        b.compact()
+        memory.reserve(MemoryContext.estimatedBytes(b) + dictionaries.bytesOfNew(b))
+        b
+      }
+      .toSeq
+
+  /**
+    * Runs the part of a write that holds rows of the table, which count against the memory limit of
+    * a query. It starts after the write's query, whose own context has returned its memory by then
+    */
+  private def counted[A](write: => A): A =
+    val memory = engine.newQueryMemory()
+    try
+      MemoryContext.withCurrent(memory)(write)
+    catch
+      case e: OutOfMemoryError =>
+        throw MemoryContext.outOfHeap(memory, e)
+    finally
+      memory.close()
+
+  /**
+    * What `change` makes of the rows of a file, which count until the write ends unless it is None
+    */
+  private def rewritten[A](part: WarehousePart)(
+      change: IndexedSeq[ZSet.Row] => Option[A]
+  ): Option[A] =
+    val memory = MemoryContext.current.child()
+    val result = change(ZSet.rowsOf(batchesOf(part, memory)).toIndexedSeq)
+    if result.isEmpty then
+      memory.release()
+    result
 
   // The batches a writer takes: without `string_write_bytes`, string columns held as bytes build
   // their Strings first, so the writer encodes the Strings as before

@@ -828,6 +828,39 @@ object MemoryContext:
   end estimatedBytes
 
   /**
+    * The dictionaries that the string columns of some batches hold codes of. [[estimatedBytes]]
+    * leaves them out, as their scan holds them: a holder that keeps the batches after it counts
+    * them
+    */
+  final class Dictionaries:
+    private val seen = java
+      .util
+      .Collections
+      .newSetFromMap(java.util.IdentityHashMap[Array[String], java.lang.Boolean]())
+
+    /** The estimated bytes of those of `b` that no batch before it had */
+    def bytesOfNew(b: Batch): Long =
+      b.columns
+        .iterator
+        .collect { case s: StrVec =>
+          if s.holdsEntries then
+            s.entryStrings
+          else
+            s.dict
+        }
+        .filter(d => d != null && seen.add(d))
+        .map(d =>
+          8L * d.length +
+            sampledBytes(d.length)(i =>
+              if d(i) == null then
+                0L
+              else
+                StringOverhead + d(i).length
+            )
+        )
+        .sum
+
+  /**
     * The estimated bytes of a vector's values as objects of their own, as [[Vec.get]] returns them,
     * without the references to them: what a holder of single values keeps. Strings of a dictionary,
     * or that another holder counts, take nothing more
