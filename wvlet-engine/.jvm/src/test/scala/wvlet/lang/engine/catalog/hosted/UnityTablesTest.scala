@@ -14,17 +14,10 @@
 package wvlet.lang.engine.catalog.hosted
 
 import wvlet.lang.api.StatusCode
-import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
-import wvlet.lang.engine.catalog.RemoteFiles
-import wvlet.uni.test.UniTest
 
 /** The tables of a Unity Catalog, read through its Iceberg REST endpoint */
-class UnityTablesTest extends UniTest:
-  private val fake = FakeIcebergRest()
-
-  override def afterAll: Unit = fake.close()
-
+class UnityTablesTest extends RestCatalogSuite:
   private def connector(catalog: Option[String], properties: Seq[(String, Any)]): ConnectorConfig =
     ConnectorConfig(
       name = "uc",
@@ -39,20 +32,7 @@ class UnityTablesTest extends UniTest:
 
   private def withNamed[A](catalog: String, properties: (String, Any)*)(
       body: HostedCatalog => A
-  ): A =
-    val c = HostedCatalog.of(connector(Some(catalog), properties))
-    try body(c)
-    finally c.close()
-
-  private def fresh(): Unit =
-    fake.reset()
-    RemoteFiles.clear()
-
-  private def fails(code: StatusCode)(body: => Any): String =
-    val e = intercept[WvletLangException](body)
-    if e.statusCode != code then
-      fail(s"Expected ${code}, but got ${e.statusCode}: ${e.getMessage}")
-    e.getMessage
+  ): A = withCatalogOf(connector(Some(catalog), properties))(body)
 
   test("should list schemas and tables, and read a table that keeps Iceberg metadata") {
     fresh()

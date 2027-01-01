@@ -15,45 +15,20 @@ package wvlet.lang.engine
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.engine.catalog.CsvSource
 import wvlet.lang.engine.catalog.JsonSource
 import wvlet.lang.engine.catalog.RemoteFiles
 import wvlet.lang.engine.catalog.RemoteText
-import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.exec.MemoryPool
-import wvlet.uni.io.FileSystem
-import wvlet.uni.io.IOPath
-import wvlet.uni.test.UniTest
 
 import java.io.ByteArrayOutputStream
 import java.nio.file.Files
 import java.util.zip.GZIPOutputStream
 
-class EngineRemoteTextTest extends UniTest with QueryPlans:
-  private val dir    = Files.createTempDirectory("wvlet-remote-text")
-  private val server = RangeServer()
-  private val s3     = S3Settings
-    .default
-    .withEndpoint(server.url)
-    .withRegion("us-east-1")
-    .withPathStyle(true)
-    .withAnonymous(true)
-
-  override protected lazy val compiler: Compiler = Compiler(
-    CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(dir.toString))
-  )
-
-  private def newEngine = WvletEngine(baseDir = dir.toString, s3 = s3)
-
-  override def afterAll: Unit =
-    server.close()
-    FileSystem.deleteRecursively(IOPath.parse(dir.toString))
-
+class EngineRemoteTextTest extends RemoteFilesSuite:
   private def gzip(b: Array[Byte]): Array[Byte] =
     val out = ByteArrayOutputStream()
     val gz  = GZIPOutputStream(out)
@@ -91,21 +66,10 @@ class EngineRemoteTextTest extends UniTest with QueryPlans:
       server.put(s"/bucket/d/${n}", b, Some("\"v1\""))
     }
 
-  private def run(q: String, engine: WvletEngine = newEngine): Seq[Seq[Any]] =
-    val unit           = CompilationUnit.fromWvletString(q)
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    val query          = EngineTPCHBench
-      .queryOf(unit)
-      .getOrElse(throw r.failureReport.values.headOption.getOrElse(Exception("No query")))
-    engine.execute(query).rows.map(_.toSeq).toSeq
-
-  private def fails(code: StatusCode)(body: => Any): String =
-    val e = intercept[WvletLangException](body)
-    if e.statusCode != code then
-      fail(s"Expected ${code}, but got ${e.statusCode}: ${e.getMessage}")
-    Seq("secret", "Signature").foreach(s => e.getMessage.contains(s) shouldBe false)
-    e.getMessage
+  override protected def fails(code: StatusCode)(body: => Any): String =
+    val message = super.fails(code)(body)
+    Seq("secret", "Signature").foreach(s => message.contains(s) shouldBe false)
+    message
 
   // The rows of the local file, read as a table: a file reference to JSON is found by the compiler
   private def local(name: String): Seq[Seq[Any]] =
@@ -458,9 +422,7 @@ class EngineRemoteTextTest extends UniTest with QueryPlans:
     server.redirects.put("/open/r.csv", "/d/a.csv?X-Amz-Signature=secret")
     run(s"from '${server.url}/open/r.csv' agg _.count as c") shouldBe Seq(Seq(3L))
     server.requests.clear()
-    val prev = RemoteAccess.policy
-    RemoteAccess.setProcessPolicy(RemoteAccessPolicy.allowPrefixes(Seq(s"${server.url}/open/")))
-    try
+    withPolicy(s"${server.url}/open/") {
       fails(StatusCode.PERMISSION_DENIED)(run(s"from '${server.url}/open/r.csv'"))
       server.requests.size shouldBe 1
       fails(StatusCode.PERMISSION_DENIED)(run(s"from '${url("a.csv")}'"))
@@ -469,29 +431,26 @@ class EngineRemoteTextTest extends UniTest with QueryPlans:
       e.catalog.register(RemoteText.source("t", url("a.csv"), s3))
       fails(StatusCode.PERMISSION_DENIED)(run("from t", e))
       server.requests.size shouldBe 1
-    finally
-      RemoteAccess.setProcessPolicy(prev)
+    }
   }
 
   test("should follow no redirect out of a location") {
     fresh()
     for ext <- Seq("csv", "json") do
       server.redirects.put(s"/open/r.${ext}", s"/d/a.${ext}")
-    val prev = RemoteAccess.policy
     // Each path is allowed by itself
-    RemoteAccess.setProcessPolicy(
+    withPolicy(
       RemoteAccessPolicy.allowPrefixes(
         Seq(s"${server.url}/"),
         Map("open" -> s"${server.url}/open/", "data" -> s"${server.url}/d/")
       )
-    )
-    try
+    ) {
       for ext <- Seq("csv", "json") do
         run(s"from '${url(s"a.${ext}")}' agg _.count as c").size shouldBe 1
         server.requests.clear()
         fails(StatusCode.PERMISSION_DENIED)(run(s"from '${server.url}/open/r.${ext}'"))
         server.requests.size shouldBe 1
-    finally RemoteAccess.setProcessPolicy(prev)
+    }
   }
 
   for n <- Seq("a.csv", "a.json") do

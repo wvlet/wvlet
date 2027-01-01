@@ -14,29 +14,18 @@
 package wvlet.lang.engine.catalog.hosted
 
 import wvlet.lang.api.StatusCode
-import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.engine.catalog.ParquetSource
-import wvlet.lang.engine.catalog.RemoteFiles
 import wvlet.lang.engine.catalog.S3Settings
 import wvlet.uni.cloud.AwsCredentials
 import wvlet.uni.cloud.AwsCredentialsProvider
 import wvlet.uni.cloud.iceberg.IcebergRestCatalog
 import wvlet.uni.cloud.iceberg.IcebergRestConfig
-import wvlet.uni.test.UniTest
 
 import scala.jdk.CollectionConverters.*
 
 /** Requests to an Iceberg REST catalog, and the credentials that its tables are read with */
-class IcebergRestTablesTest extends UniTest:
-  private val fake = FakeIcebergRest()
-
-  override def afterAll: Unit = fake.close()
-
-  private def fresh(): Unit =
-    fake.reset()
-    RemoteFiles.clear()
-
+class IcebergRestTablesTest extends RestCatalogSuite:
   private def connector(properties: (String, Any)*): ConnectorConfig = ConnectorConfig(
     name = "lake",
     `type` = "iceberg_rest",
@@ -45,17 +34,9 @@ class IcebergRestTablesTest extends UniTest:
   )
 
   private def withCatalog[A](properties: (String, Any)*)(body: HostedCatalog => A): A =
-    val c = HostedCatalog.of(connector(properties*))
-    try body(c)
-    finally c.close()
+    withCatalogOf(connector(properties*))(body)
 
   private def orders(c: HostedCatalog): ParquetSource = c.find("sales", "orders", "orders").get
-
-  private def fails(code: StatusCode)(body: => Any): String =
-    val e = intercept[WvletLangException](body)
-    if e.statusCode != code then
-      fail(s"Expected ${code}, but got ${e.statusCode}: ${e.getMessage}")
-    e.getMessage
 
   test("should send no request until a table is asked for") {
     fresh()
