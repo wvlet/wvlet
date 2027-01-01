@@ -3341,6 +3341,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case _ =>
         None
 
+  private def hasOpenAliases(r: Relation): Boolean = GenSQL.hasOpenAliases(r, dbType)(using ctx)
+
   /** The columns that exclude, rename, or shift keeps of `columns`, in order, with new names */
   private def editedColumns(
       s: Relation,
@@ -3508,9 +3510,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       child,
       newColumns,
       columnNames = groupColumns(child).orElse(
-        GenSQL
-          .outputColumnNamesOf(child)(using ctx)
-          .filterNot(_ => GenSQL.hasOpenAliases(child, dbType)(using ctx))
+        GenSQL.outputColumnNamesOf(child)(using ctx).filterNot(_ => hasOpenAliases(child))
       ),
       // `* replace` can't lose a column that the compiler doesn't know
       listsNames = !dbType.supportStarReplace,
