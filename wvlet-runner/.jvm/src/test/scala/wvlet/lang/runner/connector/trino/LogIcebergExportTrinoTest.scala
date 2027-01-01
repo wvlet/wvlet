@@ -15,7 +15,6 @@ package wvlet.lang.runner.connector.trino
 
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.query.QueryProgressMonitor
-import wvlet.lang.connector.trino.TrinoConfig
 import wvlet.lang.connector.trino.TrinoConnector
 import wvlet.lang.embedded.WvletEmbed
 import wvlet.uni.control.Control
@@ -41,14 +40,7 @@ class LogIcebergExportTrinoTest extends UniTest:
   private given QueryProgressMonitor = QueryProgressMonitor.noOp
 
   private val connector = TrinoConnector(
-    TrinoConfig(
-      catalog = "iceberg",
-      schema = "lstore",
-      hostAndPort = server.address,
-      useSSL = false,
-      user = Some("test"),
-      password = Some("")
-    ),
+    server.config(catalog = "iceberg", schema = "lstore"),
     WorkEnv(".")
   )
 

@@ -13,7 +13,6 @@
  */
 package wvlet.lang.runner.connector.trino
 
-import wvlet.lang.connector.trino.TrinoConfig
 import wvlet.lang.connector.trino.TrinoConnector
 
 import wvlet.lang.compiler.query.QueryProgressMonitor
@@ -24,14 +23,7 @@ class TrinoConnectorTest extends WvletDITest:
   initDesign { d =>
     d.bindInstance[TestTrinoServer](new TestTrinoServer().withMemoryPlugin)
       .bindProvider { (server: TestTrinoServer) =>
-        TrinoConfig(
-          catalog = "memory",
-          schema = "main",
-          hostAndPort = server.address,
-          useSSL = false,
-          user = Some("test"),
-          password = Some("")
-        )
+        server.config()
       }
   }
 

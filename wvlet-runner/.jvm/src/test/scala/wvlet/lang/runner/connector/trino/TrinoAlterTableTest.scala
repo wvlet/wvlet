@@ -16,7 +16,6 @@ package wvlet.lang.runner.connector.trino
 import wvlet.lang.compiler.DBType.Trino
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.query.QueryProgressMonitor
-import wvlet.lang.connector.trino.TrinoConfig
 import wvlet.lang.connector.trino.TrinoConnector
 import wvlet.lang.runner.connector.MapQueries
 import wvlet.uni.control.Control
@@ -36,14 +35,7 @@ class TrinoAlterTableTest extends UniTest:
 
   private val server    = TestTrinoServer().withIcebergPlugin(base.resolve("metastore"))
   private val connector = TrinoConnector(
-    TrinoConfig(
-      catalog = "iceberg",
-      schema = "s",
-      hostAndPort = server.address,
-      useSSL = false,
-      user = Some("test"),
-      password = Some("")
-    ),
+    server.config(catalog = "iceberg", schema = "s"),
     WorkEnv(".")
   )
 

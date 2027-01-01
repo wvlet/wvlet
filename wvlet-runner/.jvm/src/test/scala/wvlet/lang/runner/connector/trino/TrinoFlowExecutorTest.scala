@@ -1,7 +1,5 @@
 package wvlet.lang.runner.connector.trino
 
-import wvlet.lang.catalog.ConnectorConfig
-import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
@@ -31,21 +29,7 @@ import scala.collection.mutable.ListBuffer
 class TrinoFlowExecutorTest extends UniTest:
   private val server  = TestTrinoServer().withMemoryPlugin
   private val workEnv = WorkEnv(".")
-  private val profile = Profile(
-    name = s"local-trino@${server.address}",
-    connectors = Seq(
-      ConnectorConfig(
-        name = "trino",
-        `type` = "trino",
-        user = Some("test"),
-        password = Some(""),
-        host = Some(server.address),
-        catalog = Some("memory"),
-        schema = Some("main"),
-        properties = Map("useSSL" -> false)
-      )
-    )
-  )
+  private val profile = server.profile
 
   private val dbConnectorProvider = ConnectorProvider(workEnv)
   private val connector           = dbConnectorProvider.getConnector(profile)

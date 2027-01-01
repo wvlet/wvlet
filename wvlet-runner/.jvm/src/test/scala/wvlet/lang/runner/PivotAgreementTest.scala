@@ -66,19 +66,7 @@ class PivotAgreementTest extends UniTest:
 
   private def withTrino(f: Engine => Unit): Unit =
     val server = TestTrinoServer().withMemoryPlugin
-    try
-      withEngine(
-        ConnectorConfig(
-          name = "trino",
-          `type` = "trino",
-          user = Some("test"),
-          password = Some(""),
-          host = Some(server.address),
-          catalog = Some("memory"),
-          schema = Some("main"),
-          properties = Map("useSSL" -> false)
-        )
-      )(f)
+    try withEngine(server.connectorConfig())(f)
     finally server.close()
 
   private val wvlet  = ConnectorConfig(name = "wvlet", `type` = "wvlet")

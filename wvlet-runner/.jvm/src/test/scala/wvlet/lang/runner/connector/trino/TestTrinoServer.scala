@@ -15,6 +15,9 @@ package wvlet.lang.runner.connector.trino
 
 import io.trino.plugin.memory.MemoryPlugin
 import io.trino.server.testing.TestingTrinoServer
+import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.catalog.Profile
+import wvlet.lang.connector.trino.TrinoConfig
 import wvlet.uni.log.LogSupport
 import wvlet.uni.log.Logger
 
@@ -69,6 +72,39 @@ class TestTrinoServer(properties: Map[String, String] = Map.empty)
     this
 
   def address: String = trino.getAddress.toString
+
+  /** The settings of a connector to this server in a profile */
+  def connectorConfig(
+      name: String = "trino",
+      catalog: String = "memory",
+      schema: String = "main",
+      properties: Map[String, Any] = Map.empty
+  ): ConnectorConfig = ConnectorConfig(
+    name = name,
+    `type` = "trino",
+    user = Some("test"),
+    password = Some(""),
+    host = Some(address),
+    catalog = Some(catalog),
+    schema = Some(schema),
+    properties = Map("useSSL" -> false) ++ properties
+  )
+
+  /** A profile whose only connector is this server */
+  def profile: Profile = Profile(
+    name = s"local-trino@${address}",
+    connectors = Seq(connectorConfig())
+  )
+
+  /** The settings of a [[wvlet.lang.connector.trino.TrinoConnector]] to this server */
+  def config(catalog: String = "memory", schema: String = "main"): TrinoConfig = TrinoConfig(
+    catalog = catalog,
+    schema = schema,
+    hostAndPort = address,
+    useSSL = false,
+    user = Some("test"),
+    password = Some("")
+  )
 
   override def close(): Unit =
     for q <- trino.getQueryManager.getQueries.asScala do

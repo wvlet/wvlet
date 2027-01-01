@@ -16,7 +16,6 @@ package wvlet.lang.runner
 import wvlet.lang.catalog.StaticCatalogExporter
 import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.connector.trino.TrinoConfig
 import wvlet.lang.connector.trino.TrinoConnector
 import wvlet.lang.runner.connector.trino.TestTrinoServer
 import wvlet.uni.control.Control
@@ -42,14 +41,7 @@ object StdLibTrinoFunctionCatalogGenerator extends LogSupport:
 
   /** Connect to the given embedded Trino server for reading its function catalog */
   def newTrinoConnector(server: TestTrinoServer): TrinoConnector = TrinoConnector(
-    TrinoConfig(
-      catalog = "memory",
-      schema = "main",
-      hostAndPort = server.address,
-      useSSL = false,
-      user = Some("test"),
-      password = Some("")
-    ),
+    server.config(),
     WorkEnv(".")
   )
 

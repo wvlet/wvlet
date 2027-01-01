@@ -15,7 +15,6 @@ package wvlet.lang.runner
 
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.uni.test.TestTag
-import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.uni.control.Control
 import wvlet.lang.compiler.CompilationUnit
@@ -134,26 +133,7 @@ abstract class TrinoSpecRunner(specPath: String, specFilter: String => Boolean =
 
   // Launch embedded Trino with an in-memory catalog
   private val server = TestTrinoServer().withMemoryPlugin
-  runSpecs(
-    Profile(
-      name = s"local-trino@${server.address}",
-      connectors = Seq(
-        ConnectorConfig(
-          name = "trino",
-          `type` = "trino",
-          user = Some("test"),
-          password = Some(""),
-          host = Some(server.address),
-          catalog = Some("memory"),
-          schema = Some("main"),
-          properties = Map("useSSL" -> false)
-        )
-      )
-    ),
-    catalog = "memory",
-    schema = "main",
-    server
-  )
+  runSpecs(server.profile, catalog = "memory", schema = "main", server)
 
 end TrinoSpecRunner
 
