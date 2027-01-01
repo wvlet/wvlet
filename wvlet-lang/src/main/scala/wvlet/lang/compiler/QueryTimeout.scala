@@ -14,6 +14,7 @@
 package wvlet.lang.compiler
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.model.expr.DurationUnit
 
 /** The time a query may take, as the CLI and the REPL read it */
 object QueryTimeout:
@@ -27,17 +28,7 @@ object QueryTimeout:
     val millis =
       text.trim.toLowerCase match
         case Format(n, unit) =>
-          BigInt(n) * (
-            unit match
-              case "ms" =>
-                1
-              case "m" =>
-                60 * 1000
-              case "h" =>
-                60 * 60 * 1000
-              case _ =>
-                1000
-          )
+          BigInt(n) * DurationUnit.fromSuffix(Option(unit).getOrElse("s")).fold(0L)(_.millis)
         case _ =>
           BigInt(0)
     if millis <= 0 || millis > MaxMillis then

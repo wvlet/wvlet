@@ -1089,7 +1089,7 @@ case class IntervalLiteral(
 /**
   * Duration unit for task-oriented flow syntax (e.g., 5m, 30s, 2h, 1d, 100ms)
   */
-enum DurationUnit(val suffix: String, millis: Long):
+enum DurationUnit(val suffix: String, val millis: Long):
   case Milliseconds extends DurationUnit("ms", 1L)
   case Seconds      extends DurationUnit("s", 1000L)
   case Minutes      extends DurationUnit("m", 60000L)
