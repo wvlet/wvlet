@@ -4239,10 +4239,13 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       block.qualify.foreach(cond => s += group(wl("qualify", indented(expr(cond)))))
       if block.orderBy.nonEmpty then
         s += group(wl("order by", indented(sortKeys(block.orderBy))))
-      if block.limit.nonEmpty then
-        s += group(wl("limit", indented(expr(block.limit.get))))
-      if block.offset.nonEmpty then
-        s += group(wl("offset", indented(expr(block.offset.get))))
+      val limit  = block.limit.map(x => group(wl("limit", indented(expr(x)))))
+      val offset = block.offset.map(x => group(wl("offset", indented(expr(x)))))
+      if dbType == DBType.Trino then
+        // Trino reads the two only in this order
+        s ++= offset ++ limit
+      else
+        s ++= limit ++ offset
 
       // Add Hive partition clauses
       if block.partitionOptions.nonEmpty then
@@ -5189,8 +5192,11 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               expr(k)
         val nulls =
           s.nullOrdering match
-            case None if isHive && !ofSqlText && s.ordering.contains(SortOrdering.Descending) =>
-              // Hive alone puts NULLs first in a descending order. Its own SQL means that
+            case None
+                if dbType.sortsNullsHigh && !ofSqlText && s
+                  .ordering
+                  .contains(SortOrdering.Descending) =>
+              // A flow sorts NULLs last, while SQL text means what its engine does
               Some(NullOrdering.NullIsLast)
             case other =>
               other
