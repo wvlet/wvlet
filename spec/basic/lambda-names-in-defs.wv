@@ -1,0 +1,8 @@
+-- Each call of zip_with has its own elements, and a lambda's parameter isn't the def's of that name
+def next_of(xs: array[int], x: int) = xs.transform(x -> x + 1)
+
+select
+  [[1, 2]].zip_with([[10, 20]], (a, b) -> a.zip_with(b, (c, d) -> c + d).mk_string(',')).mk_string(';') as nested,
+  next_of([1, 2], 5).mk_string(',') as next
+test _.rows should be [['11,22', '2,3']]
+;
