@@ -22,6 +22,8 @@ import wvlet.lang.engine.generated.Ran
 import wvlet.lang.engine.generated.Rows
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -34,7 +36,10 @@ class BooleanNumberTest extends UniTest:
       |(3, null, 2, 0::bigint, 1.0, 0.0::double), (4, true, 1, null, null, null),
       |(5, false, 0, 1::bigint, 1.0, 2.0::double)) t(id, p, i, l, d, f)""".stripMargin
 
-  private val file = Files.createTempDirectory("boolean-number").resolve("t.parquet").toString
+  private val dir  = Files.createTempDirectory("boolean-number")
+  private val file = dir.resolve("t.parquet").toString
+
+  override def afterAll: Unit = FileSystem.deleteRecursively(IOPath.parse(dir.toString))
 
   private def duckdb(sql: String): Either[String, Rows] =
     val conn = DuckDB.connect()

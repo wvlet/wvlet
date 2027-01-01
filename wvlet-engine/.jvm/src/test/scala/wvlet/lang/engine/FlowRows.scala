@@ -44,22 +44,26 @@ object FlowRows:
           throw IllegalStateException(s"${other}\n${sql}")
     finally conn.close()
 
-  private[engine] def compiled[A](unit: CompilationUnit, db: DBType)(
+  private[engine] def compiled[A](unit: CompilationUnit, db: DBType, library: String = "")(
       body: (CompilationUnit, Context) => A
   ): A =
+    val libraries = Option.when(library.nonEmpty)(CompilationUnit.fromWvletString(library)).toList
     val r = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = db))
-      .compileSingleUnit(unit)
+      .compileMultipleUnits(libraries, unit)
     r.failureReport.headOption.foreach((_, e) => throw e)
     body(unit, r.context)
 
-  /** The rows of a flow query on the engine */
-  def engine(flow: String): List[String] = rows(CompilationUnit.fromWvletString(flow))
+  /** The rows of a flow query on the engine. `library` is a file of models and functions */
+  def engine(flow: String, library: String = ""): List[String] = rows(
+    CompilationUnit.fromWvletString(flow),
+    library
+  )
 
   /** The rows of a SQL query on the engine */
   def engineSql(sql: String): List[String] = rows(CompilationUnit.fromSqlString(sql))
 
-  private def rows(query: CompilationUnit): List[String] =
-    compiled(query, DBType.Wvlet) { (unit, context) =>
+  private def rows(query: CompilationUnit, library: String = ""): List[String] =
+    compiled(query, DBType.Wvlet, library) { (unit, context) =>
       given Context = context
       defineVals(ExecutionPlanner.plan(unit, context))
       val q = EngineTPCHBench.queryOf(unit).get
@@ -72,10 +76,14 @@ object FlowRows:
     }
 
   /** The rows of the SQL that a flow query compiles to */
-  def generated(flow: String): List[String] = duckdb(sql(flow))
+  def generated(flow: String, library: String = ""): List[String] = duckdb(sql(flow, library))
 
-  /** The DuckDB SQL that a flow query compiles to */
-  def sql(flow: String): String = sqlOf(CompilationUnit.fromWvletString(flow), DBType.DuckDB)
+  /** The SQL of a target that a flow query compiles to */
+  def sql(flow: String, library: String = "", db: DBType = DBType.DuckDB): String = sqlOf(
+    CompilationUnit.fromWvletString(flow),
+    db,
+    library
+  )
 
   /** The SQL of a target that a SQL query compiles to */
   def sqlFromSql(sql: String, db: DBType = DBType.DuckDB): String = sqlOf(
@@ -83,7 +91,7 @@ object FlowRows:
     db
   )
 
-  private def sqlOf(unit: CompilationUnit, db: DBType): String =
-    compiled(unit, db)((u, c) => GenSQL.generateSQL(u)(using c))
+  private def sqlOf(unit: CompilationUnit, db: DBType, library: String = ""): String =
+    compiled(unit, db, library)((u, c) => GenSQL.generateSQL(u)(using c))
 
 end FlowRows

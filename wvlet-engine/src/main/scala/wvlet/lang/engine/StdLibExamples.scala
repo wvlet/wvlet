@@ -22,7 +22,6 @@ import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.ValueOps
-import wvlet.lang.model.plan.*
 import wvlet.uni.log.LogLevel
 
 import java.math.BigDecimal as JBigDecimal
@@ -54,7 +53,7 @@ class StdLibExamples(
           .withCompilationUnit(unit)
           .withDebugRun(false)
           .newContext(Symbol.NoSymbol)
-        StdLibExamples.relationOf(unit.executionPlan) match
+        BenchmarkQueries.queryOf(unit) match
           case None =>
             Left("The example has no query")
           case Some(rel) =>
@@ -95,17 +94,6 @@ object StdLibExamples:
       t
     else
       s"select ${t}"
-
-  private def relationOf(p: ExecutionPlan): Option[Relation] =
-    p match
-      case ExecuteQuery(q: Relation) =>
-        Some(q)
-      case ExecuteTasks(ts) =>
-        ts.iterator.flatMap(relationOf).nextOption()
-      case ExecuteSave(_, q) =>
-        relationOf(q)
-      case _ =>
-        None
 
   /** The rows of a result as one line of text */
   def format(res: EngineResult): String =

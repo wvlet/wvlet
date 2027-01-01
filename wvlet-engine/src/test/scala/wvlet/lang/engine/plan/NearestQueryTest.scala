@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.plan
 
+import wvlet.lang.engine.BenchmarkQueries
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
@@ -22,9 +23,6 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.WvletEngine
-import wvlet.lang.model.plan.ExecuteQuery
-import wvlet.lang.model.plan.ExecuteTasks
-import wvlet.lang.model.plan.ExecutionPlan
 import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
@@ -40,15 +38,7 @@ class NearestQueryTest extends UniTest:
     val unit = CompilationUnit.fromWvletString(query)
     val r    = compiler.compileSingleUnit(unit)
     r.reportAllErrors
-    def find(e: ExecutionPlan): Option[Relation] =
-      e match
-        case ExecuteQuery(q: Relation) =>
-          Some(q)
-        case ExecuteTasks(ts) =>
-          ts.flatMap(find).headOption
-        case _ =>
-          None
-    val q = find(unit.executionPlan).getOrElse(fail(s"No query: ${unit.executionPlan}"))
+    val q = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query: ${unit.executionPlan}"))
     (GenSQL.expand(q, r.context), r.context)
 
   private def rows(query: String): Seq[Seq[Any]] =

@@ -18,13 +18,14 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
-import wvlet.lang.engine.catalog.EngineCatalog
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.RemoteFiles
 import wvlet.lang.engine.catalog.RemoteS3TestConfig
 import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.VersionClock
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -78,7 +79,9 @@ class EngineRemoteFilesTest extends UniTest:
   private val compiler  = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
   private def newEngine = WvletEngine(s3 = s3)
 
-  override def afterAll: Unit = server.close()
+  override def afterAll: Unit =
+    server.close()
+    FileSystem.deleteRecursively(IOPath.parse(dir.toString))
 
   private def run(q: String, engine: WvletEngine = newEngine): Seq[Seq[Any]] =
     val unit           = CompilationUnit.fromWvletString(q)

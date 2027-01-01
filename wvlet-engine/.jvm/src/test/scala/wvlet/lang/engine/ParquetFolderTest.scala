@@ -24,7 +24,6 @@ import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.LongVec
 import wvlet.lang.engine.vector.PType
-import wvlet.lang.model.plan.*
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.test.UniTest
 
@@ -82,17 +81,8 @@ class ParquetFolderTest extends UniTest:
     val unit           = CompilationUnit.fromWvletString(query)
     val r              = compiler.compileSingleUnit(unit)
     given ctx: Context = r.context
-    val q              = queryOf(unit.executionPlan).getOrElse(fail(s"No query in ${query}"))
+    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
     e.execute(q).rows.map(_.mkString(",")).toSeq.sorted
-
-  private def queryOf(e: ExecutionPlan): Option[Relation] =
-    e match
-      case ExecuteQuery(q: Relation) =>
-        Some(q)
-      case ExecuteTasks(ts) =>
-        ts.iterator.flatMap(queryOf).nextOption()
-      case _ =>
-        None
 
   private def ids(src: ParquetSource, spec: ScanSpec): Seq[Long] =
     src

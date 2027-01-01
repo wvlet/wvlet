@@ -25,20 +25,6 @@ import wvlet.uni.test.UniTest
   */
 class ParallelOuterTailTest extends UniTest:
 
-  /** Runs each task when it is submitted, but plans as if tasks ran four at a time */
-  private object FourAtATime extends TaskRunner:
-    def parallelism: Int                               = 4
-    def submit[A](task: () => A): TaskRunner.Handle[A] = TaskRunner.Sequential.submit(task)
-
-  /** A table whose batches are its parts */
-  private class Parts(val name: String, val schema: Schema, batches: Seq[Batch])
-      extends TableSource:
-    def scan(spec: ScanSpec): Iterator[Batch]                   = batches.iterator
-    override def canSplit: Boolean                              = true
-    override def scanSplits(spec: ScanSpec): Option[ScanSplits] = Some(
-      ScanSplits(batches.toIndexedSeq.map(b => () => Iterator.single(b)), () => ())
-    )
-
   private def longs(xs: Array[Long]): Vec = LongVec(PType.Int64, xs, null)
 
   private def schema(p: String) = Schema(
@@ -53,7 +39,7 @@ class ParallelOuterTailTest extends UniTest:
   private def probe(step: Int): ScanOp =
     def batch(keys: Array[Long]) = Batch(Array(longs(keys), longs(keys.map(_ * 10))), keys.length)
     val all                      = (0L until BuildRows.toLong + 100 by step).toArray
-    val t                        = Parts(
+    val t                        = PartsTable(
       "p",
       schema("p_"),
       Seq(batch(all.take(all.length / 2)), batch(all.drop(all.length / 2)))

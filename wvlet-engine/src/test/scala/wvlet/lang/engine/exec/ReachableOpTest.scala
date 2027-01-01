@@ -31,11 +31,6 @@ class ReachableOpTest extends UniTest:
 
   import ReachableOpTest.*
 
-  /** Runs each task when it is submitted, but splits work as if tasks ran four at a time */
-  private object FourAtATime extends TaskRunner:
-    def parallelism: Int                               = 4
-    def submit[A](task: () => A): TaskRunner.Handle[A] = TaskRunner.Sequential.submit(task)
-
   /** (origin, node, depth) of every pair, by a search from every node */
   private def expected[K](edges: Seq[(K, K)], limit: Int): Set[(K, K, Long)] =
     val adj = mutable.Map.empty[K, List[K]]

@@ -22,7 +22,6 @@ import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.Batch
-import wvlet.lang.model.plan.*
 import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.test.UniTest
@@ -154,20 +153,11 @@ class EngineParallelColumnDecodeTest extends UniTest:
     val unit           = CompilationUnit.fromWvletString(query.replace("$d", s"'${single}'"))
     val r              = compiler.compileSingleUnit(unit)
     given ctx: Context = r.context
-    val q              = queryOf(unit.executionPlan).getOrElse(fail(s"No query in ${query}"))
+    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
     val op             = e.physicalPlan(q)
     val rows           = values(op.drain().iterator).map(_.mkString(",")).sorted
     op.close()
     (rows, scans(op))
-
-  private def queryOf(e: ExecutionPlan): Option[Relation] =
-    e match
-      case ExecuteQuery(q: Relation) =>
-        Some(q)
-      case ExecuteTasks(ts) =>
-        ts.iterator.flatMap(queryOf).nextOption()
-      case _ =>
-        None
 
   test("decode the single row group of a query's scan as tasks, and not with the toggle off") {
     if TaskRunner.default.parallelism <= 1 then

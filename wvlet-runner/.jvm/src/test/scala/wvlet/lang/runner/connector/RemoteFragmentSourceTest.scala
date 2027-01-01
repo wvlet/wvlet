@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner.connector
 
+import wvlet.lang.engine.BenchmarkQueries
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
@@ -30,10 +31,6 @@ import wvlet.lang.engine.vector.Blob
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
-import wvlet.lang.model.plan.ExecuteQuery
-import wvlet.lang.model.plan.ExecuteTasks
-import wvlet.lang.model.plan.ExecutionPlan
-import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 import scala.util.control.NonFatal
@@ -155,16 +152,8 @@ class RemoteFragmentSourceTest extends UniTest:
     val unit = CompilationUnit.fromWvletString(query)
     val r    = compiler.compileSingleUnit(unit)
     r.reportAllErrors
-    given Context                                = r.context
-    def find(e: ExecutionPlan): Option[Relation] =
-      e match
-        case ExecuteQuery(q: Relation) =>
-          Some(q)
-        case ExecuteTasks(ts) =>
-          ts.iterator.flatMap(find).nextOption()
-        case _ =>
-          None
-    engine.execute(find(unit.executionPlan).get)
+    given Context = r.context
+    engine.execute(BenchmarkQueries.queryOf(unit).get)
 
   test("should sum a decimal(38,10) column exactly on the engine") {
     val rows = runOn(amounts, "from amounts_t | agg amount.sum as total").rows.toSeq

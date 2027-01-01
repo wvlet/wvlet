@@ -18,6 +18,8 @@ import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.catalog.EngineCatalog
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -25,6 +27,8 @@ import java.nio.file.Files
 /** `zip::string` on a column of a CSV file reads the text in the file, on the wvlet engine */
 class CsvTextCastTest extends UniTest:
   private val dir = Files.createTempDirectory("wvlet-csv-text")
+
+  override def afterAll: Unit = FileSystem.deleteRecursively(IOPath.parse(dir.toString))
 
   Files.writeString(
     dir.resolve("v.csv"),

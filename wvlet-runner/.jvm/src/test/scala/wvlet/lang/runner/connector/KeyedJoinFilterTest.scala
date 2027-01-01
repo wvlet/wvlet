@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner.connector
 
+import wvlet.lang.engine.BenchmarkQueries
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
@@ -31,10 +32,6 @@ import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.StringKeyFilter
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.model.plan.ExecuteQuery
-import wvlet.lang.model.plan.ExecuteTasks
-import wvlet.lang.model.plan.ExecutionPlan
-import wvlet.lang.model.plan.Relation
 import wvlet.lang.oltp.connector.OltpConnectorFactory
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.json.JSON
@@ -154,16 +151,8 @@ class KeyedJoinFilterTest extends UniTest:
       val unit = CompilationUnit.fromWvletString(query)
       val r    = compiler.compileSingleUnit(unit)
       r.reportAllErrors
-      given Context                                = r.context
-      def find(e: ExecutionPlan): Option[Relation] =
-        e match
-          case ExecuteQuery(q: Relation) =>
-            Some(q)
-          case ExecuteTasks(ts) =>
-            ts.iterator.flatMap(find).nextOption()
-          case _ =>
-            None
-      val rows = engine.execute(find(unit.executionPlan).get).rows.map(_.mkString("|")).toSeq
+      given Context = r.context
+      val rows = engine.execute(BenchmarkQueries.queryOf(unit).get).rows.map(_.mkString("|")).toSeq
       (rows.sorted, counting.rows)
     finally
       sources.foreach(_.close())

@@ -10,6 +10,8 @@ import wvlet.lang.engine.catalog.S3Settings
 import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
 import wvlet.uni.cloud.parquet.ParquetTableFormat
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -31,7 +33,9 @@ class EngineRemoteTypesTest extends UniTest:
     .withPathStyle(true)
     .withAnonymous(true)
 
-  override def afterAll: Unit = server.close()
+  override def afterAll: Unit =
+    server.close()
+    FileSystem.deleteRecursively(IOPath.parse(dir.toString))
 
   private val engine = WvletEngine(baseDir = dir.toString, s3 = s3)
 

@@ -525,7 +525,7 @@ class GroupedRowsTest extends UniTest:
 
   test("reject a column that has the name of a join input, unless the rows are not read") {
     val flow = s"${defs}from t as a\njoin u as b on a.k = b.k\nadd 1 as b\ngroup by s"
-    for run <- List(FlowRows.engine, FlowRows.generated) do
+    for run <- List[String => List[String]](FlowRows.engine(_), FlowRows.generated(_)) do
       intercept[Exception](run(flow)).getMessage shouldContain "two fields named b"
       run(s"${flow}\nagg n.sum as total").size shouldBe 3
   }

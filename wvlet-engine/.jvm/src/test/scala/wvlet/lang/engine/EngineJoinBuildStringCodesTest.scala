@@ -82,17 +82,8 @@ class EngineJoinBuildStringCodesTest extends UniTest:
     val unit           = CompilationUnit.fromWvletString(q0)
     val r              = compiler.compileSingleUnit(unit)
     given ctx: Context = r.context
-    val q              = queryOf(unit.executionPlan).getOrElse(fail(s"No query in ${query}"))
+    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
     body(q)
-
-  private def queryOf(e: ExecutionPlan): Option[Relation] =
-    e match
-      case ExecuteQuery(q: Relation) =>
-        Some(q)
-      case ExecuteTasks(ts) =>
-        ts.iterator.flatMap(queryOf).nextOption()
-      case _ =>
-        None
 
   private def rows(e: WvletEngine, query: String): Seq[String] =
     run(query)(q => e.execute(q).rows.map(_.mkString(",")).toSeq.sorted)

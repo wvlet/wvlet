@@ -72,7 +72,7 @@ class EngineLazyDictionaryStringsTest extends UniTest:
     val unit           = CompilationUnit.fromWvletString(query.replace("$t", s"'${file}'"))
     val r              = compiler.compileSingleUnit(unit)
     given ctx: Context = r.context
-    val q              = queryOf(unit.executionPlan).getOrElse(fail(s"No query in ${query}"))
+    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
     body(q)
 
   private def rows(e: WvletEngine, query: String): Seq[String] =
@@ -89,15 +89,6 @@ class EngineLazyDictionaryStringsTest extends UniTest:
             Nil
       ) ++ op.children.flatMap(collect)
     run(query)(q => collect(e.physicalPlan(GenSQL.expand(q, summon[Context]))))
-
-  private def queryOf(e: ExecutionPlan): Option[Relation] =
-    e match
-      case ExecuteQuery(q: Relation) =>
-        Some(q)
-      case ExecuteTasks(ts) =>
-        ts.iterator.flatMap(queryOf).nextOption()
-      case _ =>
-        None
 
   private def sameRows(query: String): Seq[String] =
     val r = rows(on, query)

@@ -25,42 +25,31 @@ import wvlet.uni.test.UniTest
   */
 class UnionAllPipelinesTest extends UniTest:
 
-  /** Runs each task when it is submitted, but plans as if tasks ran four at a time */
-  private object FourAtATime extends TaskRunner:
-    def parallelism: Int                               = 4
-    def submit[A](task: () => A): TaskRunner.Handle[A] = TaskRunner.Sequential.submit(task)
-
-  /** A table whose batches are its parts, or one part when `split` is false */
-  private class Parts(val name: String, val schema: Schema, batches: Seq[Batch], split: Boolean)
-      extends TableSource:
-    def scan(spec: ScanSpec): Iterator[Batch]                   = batches.iterator
-    override def canSplit: Boolean                              = true
-    override def scanSplits(spec: ScanSpec): Option[ScanSplits] =
-      if split && batches.size > 1 then
-        Some(ScanSplits(batches.toIndexedSeq.map(b => () => Iterator.single(b)), () => ()))
-      else
-        None
-
   private def longs(xs: Long*): Vec = LongVec(PType.Int64, xs.toArray, null)
   private def ints(xs: Int*): Vec   = IntVec(PType.Int32, xs.toArray, null)
 
   private val longSchema = Schema(IndexedSeq(Field("k", PType.Int64), Field("v", PType.Int64)))
   private val intSchema  = Schema(IndexedSeq(Field("k", PType.Int32), Field("v", PType.Int32)))
 
-  private def scan(t: Parts): ScanOp = ScanOp(t, t.schema, None, None)
+  private def scan(t: PartsTable): ScanOp = ScanOp(t, t.schema, None, None)
 
   // Keys 1-3 on the probe side; the build has keys 1, 2, and 4
   private def union: UnionAllOp =
-    val a = Parts(
+    val a = PartsTable(
       "a",
       longSchema,
       Seq(Batch(Array(longs(1, 2), longs(10, 20)), 2), Batch(Array(longs(3, 1), longs(30, 11)), 2)),
       split = true
     )
     // A single part, run on the calling thread
-    val b = Parts("b", longSchema, Seq(Batch(Array(longs(2, 3), longs(21, 31)), 2)), split = false)
+    val b = PartsTable(
+      "b",
+      longSchema,
+      Seq(Batch(Array(longs(2, 3), longs(21, 31)), 2)),
+      split = false
+    )
     // Int32 columns, cast to the union's Int64 ones
-    val c = Parts(
+    val c = PartsTable(
       "c",
       intSchema,
       Seq(Batch(Array(ints(1), ints(12)), 1), Batch(Array(ints(2), ints(22)), 1)),
@@ -214,7 +203,7 @@ class UnionAllPipelinesTest extends UniTest:
     rows(parallel(nested)).sortBy(_.toString) shouldBe rows(nested).sortBy(_.toString)
   }
 
-  private def small: Parts = Parts(
+  private def small: PartsTable = PartsTable(
     "small",
     longSchema,
     Seq(Batch(Array(longs(7), longs(70)), 1)),

@@ -27,11 +27,6 @@ import wvlet.uni.test.UniTest
   */
 class SliceRangeJoinProbesTest extends UniTest:
 
-  /** Runs each task when it is submitted, but plans as if tasks ran four at a time */
-  private object FourAtATime extends TaskRunner:
-    def parallelism: Int                               = 4
-    def submit[A](task: () => A): TaskRunner.Handle[A] = TaskRunner.Sequential.submit(task)
-
   private def col(i: Int): VExpr = ColRef(i, PType.Int64, s"c${i}")
 
   /** A source of one part per group, as a Parquet file has one per row group, in two batches */
