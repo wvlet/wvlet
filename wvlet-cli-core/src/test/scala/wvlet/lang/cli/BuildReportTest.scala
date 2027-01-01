@@ -1,6 +1,5 @@
 package wvlet.lang.cli
 
-import wvlet.uni.io.IO
 import wvlet.uni.test.UniTest
 
 /** What `wvlet build` prints when it ends, on the JVM, Node.js, and Native */
@@ -29,13 +28,9 @@ class BuildReportTest extends UniTest:
         .toList
 
   private class Project(files: (String, String)*):
-    val dir: String = IO.createTempDirectory(prefix = "build-report").path
-    files.foreach(write)
+    val dir: String = CliRuns.newFolder(files*)
 
-    def write(name: String, text: String): Unit =
-      val path = IO.path(s"${dir}/${name}")
-      path.parent.foreach(IO.createDirectoryIfNotExists)
-      IO.writeString(path, text)
+    def write(name: String, text: String): Unit = CliRuns.write(dir, name, text)
 
     def build(args: String*): Output = cli(("build" +: args) ++ Seq("-w", dir)*)
 

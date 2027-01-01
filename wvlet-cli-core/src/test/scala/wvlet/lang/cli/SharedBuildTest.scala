@@ -21,10 +21,7 @@ class SharedBuildTest extends UniTest:
 
   private def cli = WvletCli(WvletCliGlobalOption())
 
-  private def project(models: String): String =
-    val dir = IO.createTempDirectory(prefix = "shared-build-test")
-    IO.writeString(dir.resolve("models.wv"), models)
-    dir.path
+  private def project(models: String): String = CliRuns.newFolder("models.wv" -> models)
 
   private val twoTables =
     """model shared_src with { materialized: 'table' } = {
@@ -72,29 +69,21 @@ class SharedBuildTest extends UniTest:
   }
 
   test("build the models of nested folders into the project's target folder") {
-    def nested(files: (String, String)*): String =
-      val dir = IO.createTempDirectory(prefix = "shared-build-test").path
-      files.foreach { (name, text) =>
-        val path = IO.path(s"${dir}/${name}")
-        path.parent.foreach(IO.createDirectoryIfNotExists)
-        IO.writeString(path, text)
-      }
-      dir
     val staging = "model n_src with { materialized: 'table' } = {\n  from [[1]] as t(id)\n}\n"
     val marts   = "model n_mart with { materialized: 'table' } = {\n  from n_src\n}\n"
     val layout  = Seq("models/staging/s.wv" -> staging, "models/marts/m.wv" -> marts)
-    val dir     = nested((layout :+ ("wvlet.json" -> "{}"))*)
+    val dir     = CliRuns.newFolder((layout :+ ("wvlet.json" -> "{}"))*)
     cli.build(WvletBuildOption(workFolder = dir))
     val profile = WvletBuildOption(workFolder = dir).resolveProfile
     profile.defaultEngine.properties("lstoreSchemas") shouldBe s"${dir}/target/lstore"
     sessionOf(profile.defaultEngine, dir).rowCount("n_mart") shouldBe Some(1L)
 
     // Without wvlet.json, models/ alone is searched, and the error tells how to find the others
-    val flat = nested("models/n.wv" -> staging)
+    val flat = CliRuns.newFolder("models/n.wv" -> staging)
     cli.build(WvletBuildOption(workFolder = flat))
     IO.exists(IO.path(s"${flat}/target/lstore")) shouldBe true
     intercept[WvletLangException] {
-      cli.build(WvletBuildOption(workFolder = nested(layout*)))
+      cli.build(WvletBuildOption(workFolder = CliRuns.newFolder(layout*)))
     }.getMessage shouldContain "wvlet.json"
   }
 

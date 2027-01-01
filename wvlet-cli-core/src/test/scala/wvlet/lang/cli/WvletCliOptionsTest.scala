@@ -19,12 +19,9 @@ import wvlet.uni.util.ULID
 /** The option set shared by the npm, Native, and JVM `wvlet` commands */
 class WvletCliOptionsTest extends UniTest:
 
-  private def runCli(args: String*): String =
-    val out = java.io.ByteArrayOutputStream()
-    Console.withOut(out) {
-      Launcher.of[WvletCli].execute(args.toArray)
-    }
-    out.toString
+  private def runCli(args: String*): String = CliRuns.printed(
+    Launcher.of[WvletCli].execute(args.toArray)
+  )
 
   test("use the default profile without -t or -p") {
     WvletCliCompileOption()
@@ -155,10 +152,9 @@ class WvletCliOptionsTest extends UniTest:
   }
 
   test("run a query that starts with a comment") {
-    def run(args: String*): String =
-      val out = java.io.ByteArrayOutputStream()
-      Console.withOut(out)(WvletCli.execute(WvletCli.launcher, args.toArray))
-      out.toString
+    def run(args: String*): String = CliRuns.printed(
+      WvletCli.execute(WvletCli.launcher, args.toArray)
+    )
     run("run", "-- top customers\nfrom [[1]] as t(id)") shouldContain "id"
     run("compile", "--\nfrom [[1]] as t(id)") shouldContain "id"
     intercept[WvletLangException](run("run", "--formt", "csv", "from [[1]] as t(id)"))

@@ -17,13 +17,7 @@ import wvlet.uni.test.UniTest
   * the JVM, Node.js, and Native
   */
 class WvletCatalogCompactTest extends UniTest:
-
-  private def runCli(args: String*): String =
-    val out = java.io.ByteArrayOutputStream()
-    Console.withOut(out) {
-      WvletCli.launcher.execute(args.toArray)
-    }
-    out.toString
+  import CliRuns.runCli
 
   private val tmpDir = IO.createTempDirectory(prefix = "cli-compact")
 

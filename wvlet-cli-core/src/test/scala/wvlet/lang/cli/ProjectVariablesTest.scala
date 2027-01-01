@@ -31,6 +31,7 @@ import wvlet.uni.test.UniTest
 
 /** The variables of `wvlet.json`, read as `var.<name>` and set with `--var` */
 class ProjectVariablesTest extends UniTest:
+  import CliRuns.newFolder
 
   private val manifest =
     """{
@@ -44,11 +45,6 @@ class ProjectVariablesTest extends UniTest:
       |    "suffix": "eu"
       |  }
       |}""".stripMargin
-
-  private def project(files: (String, String)*): String =
-    val dir = IO.createTempDirectory(prefix = "project-variables").path
-    files.foreach((name, text) => IO.writeString(IO.path(s"${dir}/${name}"), text))
-    dir
 
   private def option(dir: String, query: String, variables: String*) = WvletCliCompileOption(
     workFolder = dir,
@@ -83,7 +79,7 @@ class ProjectVariablesTest extends UniTest:
   }
 
   test("read variables in queries, models, and functions") {
-    val dir = project(
+    val dir = newFolder(
       "wvlet.json" -> manifest,
       "m.wv"       -> """model big = {
           |  from [[5, 'a'], [20, 'b']] as t(amount, name)
@@ -110,7 +106,7 @@ class ProjectVariablesTest extends UniTest:
   }
 
   test("name a table with a variable") {
-    val dir = project("wvlet.json" -> manifest)
+    val dir = newFolder("wvlet.json" -> manifest)
     val sql = WvletCliCompiler(option(dir, "from s`orders_${var.suffix}`", "suffix=us")).generateSQL
     sql shouldContain "orders_us"
     // A schema can still be called var
@@ -121,7 +117,7 @@ class ProjectVariablesTest extends UniTest:
   }
 
   test("reject unknown variables and values of another type") {
-    val dir                               = project("wvlet.json" -> manifest)
+    val dir                               = newFolder("wvlet.json" -> manifest)
     def errorOf(q: String, vars: String*) =
       val e = intercept[WvletLangException](rows(dir, q, vars*))
       e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
@@ -142,7 +138,7 @@ class ProjectVariablesTest extends UniTest:
   }
 
   test("sort and group by the value of a variable, not by a position") {
-    val dir = project("wvlet.json" -> """{"vars": {"n": 2, "rate": 0.5}}""")
+    val dir = newFolder("wvlet.json" -> """{"vars": {"n": 2, "rate": 0.5}}""")
     val t   = "from [[1, 9], [2, 8]] as t(a, b)"
     WvletCliCompiler(option(dir, s"${t} order by var.n")).generateSQL shouldContain
       "order by cast((2) as"
@@ -151,7 +147,7 @@ class ProjectVariablesTest extends UniTest:
   }
 
   test("read the edited defaults in statements and models of a running compiler") {
-    val dir = project(
+    val dir = newFolder(
       "wvlet.json" -> """{"vars": {"n": 1}}""",
       "m.wv"       -> "model small = {\n  from [[1], [2], [3]] as t(id)\n  where id <= var.n\n}\n"
     )
@@ -182,14 +178,14 @@ class ProjectVariablesTest extends UniTest:
   }
 
   test("var is a plain name in a project without variables") {
-    val dir = project("wvlet.json" -> "{}")
+    val dir = newFolder("wvlet.json" -> "{}")
     rows(dir, "from [[1]] as var(id) select var.id") shouldBe List(List(1))
     intercept[WvletLangException](rows(dir, "from [[1]] as t(id)", "a=1")).getMessage shouldContain
       "No variable is declared"
   }
 
   test("build with a variable, and rebuild an incremental model when it changes") {
-    val dir = project(
+    val dir = newFolder(
       "wvlet.json" -> manifest,
       "m.wv"       -> """model pv_src with { materialized: 'table' } = {
           |  from [[5], [20]] as t(amount)
