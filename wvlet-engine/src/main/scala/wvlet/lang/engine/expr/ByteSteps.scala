@@ -584,12 +584,8 @@ private[expr] object ByteSteps:
           if ascii || asciiRow(b, sst(i), sln(i)) then
             total += sln(i)
           else
-            val t = String(b, sst(i), sln(i), java.nio.charset.StandardCharsets.UTF_8)
-            val m =
-              if upper then
-                t.toUpperCase
-              else
-                t.toLowerCase
+            val t     = String(b, sst(i), sln(i), java.nio.charset.StandardCharsets.UTF_8)
+            val m     = TextFunctions.mapCase(t, upper)
             val bytes = m.getBytes(java.nio.charset.StandardCharsets.UTF_8)
             if bytes.length > MaxRow then
               throw Bail

@@ -206,6 +206,8 @@ trait string in trino = {
   def trim: string = sql"regexp_replace(${this},concat(chr(92),'A',chr(92),'p{Zs}+|',chr(92),'p{Zs}+',chr(92),'z'),'')"
   def ltrim: string = sql"regexp_replace(${this},concat(chr(92),'A',chr(92),'p{Zs}+'),'')"
   def rtrim: string = sql"regexp_replace(${this},concat(chr(92),'p{Zs}+',chr(92),'z'),'')"
+  -- Trino's replace inserts the replacement between all characters for an empty search text
+  def replace(search:string, replacement:string): string = sql"case when ${search} = '' and ${replacement} is not null then ${this} else replace(${this},${search},${replacement}) end"
   def regexp_like(pattern:string): boolean = sql"regexp_like(${this},${pattern})"
   -- Replace every substring matching the regular expression with the replacement
   -- This engine writes a group with a dollar sign, so a backslash before a digit is translated, and
@@ -267,6 +269,8 @@ trait string in hive = {
   def trim: string = sql"regexp_replace(${this},concat(chr(92),'A',chr(92),'p{Zs}+|',chr(92),'p{Zs}+',chr(92),'z'),'')"
   def ltrim: string = sql"regexp_replace(${this},concat(chr(92),'A',chr(92),'p{Zs}+'),'')"
   def rtrim: string = sql"regexp_replace(${this},concat(chr(92),'p{Zs}+',chr(92),'z'),'')"
+  -- Hive's replace inserts the replacement between all characters for an empty search text
+  def replace(search:string, replacement:string): string = sql"case when ${search} = '' and ${replacement} is not null then ${this} else replace(${this},${search},${replacement}) end"
   def regexp_like(pattern:string): boolean = sql"${this} rlike ${pattern}"
   -- Replace every substring matching the regular expression with the replacement
   -- This engine writes a group with a dollar sign, so a backslash before a digit is translated, and

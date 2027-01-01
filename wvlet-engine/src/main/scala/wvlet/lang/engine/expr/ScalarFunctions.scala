@@ -835,10 +835,14 @@ object ScalarFunctions:
           )
     }
     reg("upper", "ucase")(exactly(1)) { args =>
-      fn("upper", Seq(str(args.head)), PType.Str)(a => a(0).asInstanceOf[String].toUpperCase)
+      fn("upper", Seq(str(args.head)), PType.Str)(a =>
+        TextFunctions.mapCase(a(0).asInstanceOf[String], upper = true)
+      )
     }
     reg("lower", "lcase")(exactly(1)) { args =>
-      fn("lower", Seq(str(args.head)), PType.Str)(a => a(0).asInstanceOf[String].toLowerCase)
+      fn("lower", Seq(str(args.head)), PType.Str)(a =>
+        TextFunctions.mapCase(a(0).asInstanceOf[String], upper = false)
+      )
     }
     reg("trim")(exactly(1, 2)) { args =>
       if args.size == 1 then
@@ -979,7 +983,12 @@ object ScalarFunctions:
     }
     reg("replace")(exactly(3)) { args =>
       fn("replace", args.map(str), PType.Str)(a =>
-        a(0).asInstanceOf[String].replace(a(1).asInstanceOf[String], a(2).asInstanceOf[String])
+        val search = a(1).asInstanceOf[String]
+        // Java's replace would insert the replacement between all characters
+        if search.isEmpty then
+          a(0)
+        else
+          a(0).asInstanceOf[String].replace(search, a(2).asInstanceOf[String])
       )
     }
     reg("lpad")(exactly(3)) { args =>
@@ -1367,7 +1376,8 @@ object ScalarFunctions:
     dbl("exp")(math.exp)
     dbl("ln")(math.log)
     dbl("log10")(math.log10)
-    dbl("log2")(d => math.log(d) / math.log(2))
+    // Quotients of log10, as DuckDB's: of ln, log(10, 1000) is below 3
+    dbl("log2")(d => math.log10(d) / math.log10(2))
     dbl("sin")(math.sin)
     dbl("cos")(math.cos)
     dbl("tan")(math.tan)
@@ -1424,7 +1434,7 @@ object ScalarFunctions:
         )
       else
         fn("log", args.map(toDouble), PType.Float64)(a =>
-          math.log(a(1).asInstanceOf[Double]) / math.log(a(0).asInstanceOf[Double])
+          math.log10(a(1).asInstanceOf[Double]) / math.log10(a(0).asInstanceOf[Double])
         )
     }
     reg("power", "pow")(exactly(2)) { args =>

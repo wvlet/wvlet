@@ -41,6 +41,26 @@ trait TextCompat:
   */
 object TextFunctions extends TextCompatImpl:
 
+  /**
+    * `upper` or `lower`, one code point at a time as in DuckDB and in every locale: `ß` is `ẞ`, not
+    * `SS`, and a sigma at the end of a word is `σ`
+    */
+  def mapCase(s: String, upper: Boolean): String =
+    val out = java.lang.StringBuilder(s.length)
+    var i   = 0
+    while i < s.length do
+      val cp = s.codePointAt(i)
+      out.appendCodePoint(
+        if !upper then
+          Character.toLowerCase(cp)
+        else if cp == 'ß' then
+          'ẞ'
+        else
+          Character.toUpperCase(cp)
+      )
+      i += Character.charCount(cp)
+    out.toString
+
   private def codePoints(s: String): Array[Int] =
     val out = Array.newBuilder[Int]
     var i   = 0
