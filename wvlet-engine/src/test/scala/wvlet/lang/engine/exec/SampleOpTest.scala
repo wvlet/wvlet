@@ -121,7 +121,8 @@ class SampleOpTest extends UniTest:
   }
 
   test("should count the positions of the sampled rows") {
-    val memory = MemoryPool().newQuery(limitBytes = 1000000L)
+    // The rows take at most 1.6 MB, their positions as much, and the slots of the sample 3.4 MB
+    val memory = MemoryPool().newQuery(limitBytes = 6000000L)
     try
       val op = MemoryContext.withCurrent(memory)(SampleOp(input(200000, 1000), 190000, 1))
       intercept[wvlet.lang.api.WvletLangException](op.drain()).getMessage shouldContain "memory"

@@ -323,14 +323,10 @@ class BloomFillTest extends UniTest:
 
   /** Runs each task on its own thread, and lets a test hold the tasks back */
   private class Gated(gate: CountDownLatch) extends TaskRunner:
-    val started                                        = AtomicInteger(0)
-    val ended                                          = AtomicInteger(0)
     def parallelism: Int                               = 4
     def submit[A](task: () => A): TaskRunner.Handle[A] = runner.submit { () =>
-      started.incrementAndGet()
       gate.await(20, TimeUnit.SECONDS)
-      try task()
-      finally ended.incrementAndGet()
+      task()
     }
 
   /** Key vectors whose null flags are too short, so that the task reading them fails */
@@ -383,7 +379,7 @@ class BloomFillTest extends UniTest:
     JoinSpill.bloomsDropped.get() - dropped shouldBe 2L
   }
 
-  test("should fail the build when a task fails, leaving no task running and nothing reserved") {
+  test("should fail the build when a task fails, leaving nothing reserved") {
     val gate = CountDownLatch(1)
     val g    = Gated(gate)
     val m    = memoryOf(1L << 30)
@@ -394,6 +390,53 @@ class BloomFillTest extends UniTest:
     intercept[ArrayIndexOutOfBoundsException](f.drain())
     f.abort()
     m.reservedBytes shouldBe 0L
+    m.close()
+  }
+
+  // A key whose hashing by the task waits. Only the second key of a row is hashed there
+  private def slowKey(entered: CountDownLatch, release: CountDownLatch): AnyRef =
+    new Object:
+      override def hashCode: Int =
+        entered.countDown()
+        release.await(20, TimeUnit.SECONDS)
+        1
+
+  private def twoKeys(x: AnyRef) = Array[Vec](
+    LongVec(PType.Int64, Array(1L), null),
+    ObjVec(PType.AnyT, Array[AnyRef](x), null)
+  )
+
+  test("should wait for a running task before the filter is read") {
+    val entered = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val slow    = slowKey(entered, release)
+    val m       = memoryOf(1L << 30)
+    val bits    = new Array[Long](words)
+    val f       = BloomFill(
+      bits,
+      shift,
+      IndexedSeq(PType.Int64, PType.AnyT),
+      runner,
+      m,
+      BloomFill.MaxBytes,
+      minRows = 1
+    )
+    try
+      f.add(twoKeys(slow), 1, Array(1)) shouldBe true
+      entered.await(20, TimeUnit.SECONDS) shouldBe true
+      val drained = CountDownLatch(1)
+      Thread { () =>
+        f.drain()
+        drained.countDown()
+      }.start()
+      drained.await(50, TimeUnit.MILLISECONDS) shouldBe false
+      bits.forall(_ == 0L) shouldBe true
+      release.countDown()
+      drained.await(20, TimeUnit.SECONDS) shouldBe true
+      bits.exists(_ != 0L) shouldBe true
+      m.reservedBytes shouldBe 0L
+    finally
+      release.countDown()
     m.close()
   }
 
@@ -418,23 +461,13 @@ class BloomFillTest extends UniTest:
               ran.incrementAndGet()
               task()
             }
-    val m = memoryOf(1L << 30)
-    // Its hashing waits: the key's hashCode is called by the task
-    val slow =
-      new Object:
-        override def hashCode: Int =
-          entered.countDown()
-          release.await(20, TimeUnit.SECONDS)
-          1
-    val types          = IndexedSeq(PType.Int64, PType.AnyT)
-    val bits           = new Array[Long](words)
-    val f              = BloomFill(bits, shift, types, r, m, BloomFill.MaxBytes, minRows = 1)
-    def two(x: AnyRef) = Array[Vec](
-      LongVec(PType.Int64, Array(1L), null),
-      ObjVec(PType.AnyT, Array[AnyRef](x), null)
-    )
-    f.add(two(slow), 1, Array(1)) shouldBe true
-    (0 until 3).foreach(i => f.add(two(s"k${i}"), 1, Array(1)) shouldBe true)
+    val m     = memoryOf(1L << 30)
+    val slow  = slowKey(entered, release)
+    val types = IndexedSeq(PType.Int64, PType.AnyT)
+    val bits  = new Array[Long](words)
+    val f     = BloomFill(bits, shift, types, r, m, BloomFill.MaxBytes, minRows = 1)
+    f.add(twoKeys(slow), 1, Array(1)) shouldBe true
+    (0 until 3).foreach(i => f.add(twoKeys(s"k${i}"), 1, Array(1)) shouldBe true)
     entered.await(20, TimeUnit.SECONDS) shouldBe true
     @volatile
     var aborted = false

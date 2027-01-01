@@ -93,29 +93,43 @@ class RunAllTest extends UniTest:
   }
 
   test("should wait for a running task after cancel, and drop a queued one") {
-    val runner = ThreadPoolRunner(2)
+    val runner  = ThreadPoolRunner(2)
+    val release = CountDownLatch(1)
     try
-      val started = CountDownLatch(1)
+      val started = CountDownLatch(2)
       val done    = AtomicInteger(0)
       val running = runner.submit { () =>
         started.countDown()
-        Thread.sleep(200)
+        release.await(20, TimeUnit.SECONDS)
         done.incrementAndGet()
       }
       // Holds the second thread, so the next task stays queued
-      val blocker = runner.submit(() => Thread.sleep(200))
+      val blocker = runner.submit { () =>
+        started.countDown()
+        release.await(20, TimeUnit.SECONDS)
+      }
       started.await(10, TimeUnit.SECONDS) shouldBe true
       val queued = runner.submit(() => done.addAndGet(100))
       running.cancel()
       queued.cancel()
       // A closing operator cancels then waits: get() returns only once the running task ends
+      val ended = CountDownLatch(1)
+      Thread { () =>
+        running.get()
+        ended.countDown()
+      }.start()
+      ended.await(50, TimeUnit.MILLISECONDS) shouldBe false
+      release.countDown()
+      ended.await(20, TimeUnit.SECONDS) shouldBe true
       running.get() shouldBe 1
       done.get() shouldBe 1
       intercept[java.util.concurrent.CancellationException](queued.get())
       blocker.get()
       done.get() shouldBe 1
     finally
+      release.countDown()
       runner.shutdown()
+    end try
   }
 
 end RunAllTest

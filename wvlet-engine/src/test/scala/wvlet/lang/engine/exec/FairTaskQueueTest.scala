@@ -121,4 +121,14 @@ class FairTaskQueueTest extends UniTest:
     g.runNanos shouldBe 0L
   }
 
+  test("should order coordinators by coordinator time alone") {
+    val q      = FairTaskQueue[Int](coordinators = true)
+    val waited = group()
+    waited.addCoordinatorNanos(2 * second)
+    val computed = group(5 * second)
+    q.add(waited, 1, 0L)
+    q.add(computed, 2, 0L)
+    (q.poll(0L).group eq computed) shouldBe true
+  }
+
 end FairTaskQueueTest

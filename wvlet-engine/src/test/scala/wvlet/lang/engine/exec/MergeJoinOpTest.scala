@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.exec
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.ScanSplits
@@ -174,12 +175,34 @@ class MergeJoinOpTest extends UniTest:
       ),
       keys.length
     )
-    val l                    = BatchesOp(s, Seq(batch(Array(1L, 2L)), batch(Array(3L, 1L))))
-    val r                    = BatchesOp(schema("r_"), Seq(batch(Array(1L, 2L, 3L))))
-    val k: IndexedSeq[VExpr] = IndexedSeq(ColRef(0, PType.Int64, "k"))
-    intercept[WvletLangException] {
-      rows(MergeJoinOp(l, r, k, k, JoinKind.Inner, None, s ++ schema("r_")))
-    }
+    val k: IndexedSeq[VExpr]                          = IndexedSeq(ColRef(0, PType.Int64, "k"))
+    def failure(l: Seq[Batch], r: Seq[Batch]): String =
+      val e = intercept[WvletLangException] {
+        rows(
+          MergeJoinOp(
+            BatchesOp(s, l),
+            BatchesOp(schema("r_"), r),
+            k,
+            k,
+            JoinKind.Inner,
+            None,
+            s ++ schema("r_")
+          )
+        )
+      }
+      e.statusCode shouldBe StatusCode.UNEXPECTED_STATE
+      e.getMessage
+    failure(
+      Seq(batch(Array(1L, 2L)), batch(Array(3L, 1L))),
+      Seq(batch(Array(1L, 2L, 3L)))
+    ) shouldContain "not sorted on"
+    // Each batch is sorted, but not the two together
+    val apart = Seq(batch(Array(1L, 5L)), batch(Array(2L, 6L)))
+    val other = Seq(batch(Array(1L, 2L, 6L)))
+    failure(apart, other) shouldContain "The left input"
+    failure(apart, other) shouldContain "2 after 5"
+    failure(other, apart) shouldContain "The right input"
+    failure(other, apart) shouldContain "2 after 5"
   }
 
   private class PartsSource(p: String, parts: => ScanSplits) extends TableSource:

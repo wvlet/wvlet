@@ -404,16 +404,22 @@ class MemoryAccountingTest extends UniTest:
         MemoryContext.withCurrent(q)(
           JoinBuild(
             BatchesOp(schema, Seq(batch)),
-            IndexedSeq(ColRef(0, PType.Int64, "a"), ColRef(1, PType.Int64, "b")),
+            // A flat table takes one key
+            IndexedSeq(ColRef(0, PType.Int64, "a"), ColRef(1, PType.Int64, "b")).take(
+              if flat then
+                1
+              else
+                2
+            ),
             packKeys = false,
             flatTable = flat
           )
         )
       jb.directIndex = false
       jb.ensureBuilt()
-      jb.usesFlatTable shouldBe false
-      // Two-column keys use per-partition hash tables: slots, hashes, and key copies past the
-      // 12 bytes per row reserved before the build
+      jb.usesFlatTable shouldBe flat
+      // The slots of either table, and the hashes and key copies of the per-partition ones, are
+      // past the 12 bytes per row reserved before the build
       q.reservedBytes shouldMatch {
         case r: Long if r > MemoryContext.estimatedBytes(batch) + n * JoinBuild.IndexBytesPerRow =>
       }

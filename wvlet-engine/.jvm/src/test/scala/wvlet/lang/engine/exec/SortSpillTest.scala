@@ -157,8 +157,7 @@ class SortSpillTest extends UniTest:
     val expected             = rowsOf(run(engineOf(), q))
     val (actual, runs, _, _) = spills(rowsOf(run(engineOf().withSpillThreshold(256L * 1024), q)))
     runs > 1 shouldBe true
-    actual.map(_.takeWhile(_ != '|')) shouldBe expected.map(_.takeWhile(_ != '|'))
-    actual.sorted shouldBe expected.sorted
+    actual shouldBe expected
   }
 
   // 10 batches of 1000 rows: k has many ties and NULLs, id is the input position
