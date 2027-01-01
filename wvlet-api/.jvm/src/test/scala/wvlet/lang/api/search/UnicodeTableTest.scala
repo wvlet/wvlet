@@ -18,28 +18,32 @@ import wvlet.uni.test.UniTest
 import java.text.Normalizer
 
 class UnicodeTableTest extends UniTest:
-  test("should hold what the generator writes") {
+  private def requireJdkOfTable(): Unit =
     if Runtime.version().feature() != UnicodeTableGenerator.JdkVersion then
-      ignore(s"The table is of the Unicode version of JDK ${UnicodeTableGenerator.JdkVersion}")
+      val reason = s"The table is of the Unicode version of JDK ${UnicodeTableGenerator.JdkVersion}"
+      if sys.env.get("CI").contains("true") then
+        fail(
+          s"${reason}. Keep a CI job on that JDK, or write the table for the new one and raise TextAnalyzer.Version"
+        )
+      ignore(reason)
+
+  test("should hold what the generator writes") {
+    requireJdkOfTable()
     if UnicodeTableData.classes != UnicodeTableGenerator.classes ||
       UnicodeTableData.folds != UnicodeTableGenerator.folds
     then
       fail(
-        "UnicodeTableData is stale. Run: ./sbt \"apiJVM/Test/runMain wvlet.lang.api.search.UnicodeTableGenerator\""
+        "UnicodeTableData is stale. Run: ./sbt \"apiJVM/Test/runMain wvlet.lang.api.search.UnicodeTableGenerator\", and raise TextAnalyzer.Version"
       )
   }
 
   test("should decode the classes and foldings of all code points") {
-    if Runtime.version().feature() != UnicodeTableGenerator.JdkVersion then
-      ignore(s"The table is of the Unicode version of JDK ${UnicodeTableGenerator.JdkVersion}")
+    requireJdkOfTable()
     val wrong = (0 to Character.MAX_CODE_POINT).filter { cp =>
       UnicodeTable.classOf(cp) != UnicodeTableGenerator.classOf(cp) ||
       UnicodeTable.fold(cp) != UnicodeTableGenerator.fold(cp)
     }
     wrong shouldBe Nil
-    (0 to Character.MAX_CODE_POINT).filter { cp =>
-      UnicodeTable.fold(UnicodeTable.fold(cp)) != UnicodeTable.fold(cp)
-    } shouldBe Nil
   }
 
   test("should compose kana and Hangul as NFC does") {

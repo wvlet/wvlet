@@ -37,6 +37,58 @@ class TokenizerTest extends UniTest:
       .tokenize(text, (_, _, _, start, end) => found += text.substring(start, end))
     found.result()
 
+  test("should keep the terms of a version of the analyzers") {
+    // Indexes store the version, and are read with the terms of this build
+    val text =
+      """The engineers' connections were hopefully relational, running generalizations of conditional
+        |agreed ponies caresses. Café ÀÉÎ Straße ΣΊΣΥΦΟΣ ﬁne Ａｂｃ１２３ 3.14 v2.0-rc1 foo_bar a@b.com
+        |東京都港区にある、ガギグ ｶﾞｷﾞｸﾞ 한국어 각 ① ㈱ 👨‍👩‍👧 🇯🇵 naïve İstanbul हिन्दी ไทย עברית
+        |العربية 𠮷野家
+        |valency hesitancy digitizer conformably radically differently vilely analogously
+        |vietnamization predication operator feudalism decisiveness hopefulness callousness formality
+        |sensitivity sensibility triplicate formative formalize electricity electrical goodness revival
+        |allowance inference airliner gyroscopic adjustable defensible irritant replacement adjustment
+        |dependent adoption communism activate angularity homologous effective bowdlerize probate rate
+        |cease controlling analogy plastered motoring sized hissing fizzed failing
+        |conflated troubled snowing boxed""".stripMargin +
+        // Raw strings keep these escapes as they are
+        " か\u3099 cafe\u0301 x\u200by soft\u00adhyphen \u1112\u1161\u11ab"
+    val terms = TextAnalyzer
+      .all
+      .map { analyzer =>
+        val found  = StringBuilder()
+        val length = analyzer
+          .newTokenizer()
+          .tokenize(
+            text,
+            (chars, length, position, start, end) =>
+              found ++= s"${String(chars, 0, length)} ${position} ${start} ${end}\n"
+          )
+        analyzer.name -> (length, found.result().hashCode)
+      }
+    val table    = (UnicodeTableData.classes.hashCode, UnicodeTableData.folds.hashCode)
+    val found    = (TextAnalyzer.Version, table, terms)
+    val expected = (
+      1,
+      (1520893034, 1517378820),
+      List(
+        "words"        -> (120, 1292038814),
+        "words+porter" -> (120, 1160700433),
+        "trigrams"     -> (847, 351349154)
+      )
+    )
+    if found != expected then
+      fail(
+        s"Texts give other terms than before, so indexes built by released versions would miss rows. Raise TextAnalyzer.Version, and then write here: ${found}"
+      )
+  }
+
+  test("should fold a folded character to itself") {
+    (0 to Character.MAX_CODE_POINT).filter { cp =>
+      UnicodeTable.fold(UnicodeTable.fold(cp)) != UnicodeTable.fold(cp)
+    } shouldBe Nil
+  }
+
   test("should cut text into lowercase words without accents") {
     terms("The Quick, brown-fox's 2nd café! ÀÉÎ") shouldBe
       List("the", "quick", "brown", "fox", "s", "2nd", "cafe", "aei")
