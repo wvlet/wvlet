@@ -44,6 +44,19 @@ class SqlPrinterTest extends UniTest:
     print("with a as (select 1 as x) insert into t select *") shouldContain "insert into t"
   }
 
+  test("should print ALTER TABLE SET AUTHORIZATION and EXECUTE as Trino reads them") {
+    for (principal, form) <- List("alice" -> "alice", "user alice" -> "USER alice") do
+      for sql <- List(principal, s"(${principal})") do
+        print(s"alter table t set authorization ${sql}", Trino) shouldBe
+          s"alter table t set authorization ${form}"
+        print(s"alter table t set authorization ${sql}") shouldBe
+          s"alter table t set authorization (${form})"
+    for assign <- List("=", "=>") do
+      val sql = s"alter table t execute optimize(file_size_threshold ${assign} '10MB')"
+      print(sql, Trino) shouldContain "(file_size_threshold => '10MB')"
+      print(sql) shouldContain "(file_size_threshold = '10MB')"
+  }
+
   test("should print INSERT OVERWRITE for the databases that have it") {
     val sql = "insert overwrite table t select a from s distribute by a"
     print(sql, Hive) shouldBe "insert overwrite table t select a from s distribute by a"
