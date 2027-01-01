@@ -1708,7 +1708,7 @@ object Typer extends Phase("typer") with LogSupport:
     r.traverse {
       case p if !needs =>
         p match
-          case a: AggSelect if a.selectItems.exists(_.nameExpr.isGroupingKeyIndex) =>
+          case a: AggSelect if a.selectItems.exists(AggregationResolver.isGroupingKeyIndex) =>
             needs = true
           case _ =>
             p.childExpressions.foreach(_.traverseExpressions(findCalls))

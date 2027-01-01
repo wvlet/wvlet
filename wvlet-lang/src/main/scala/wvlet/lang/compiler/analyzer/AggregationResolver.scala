@@ -423,11 +423,19 @@ object AggregationResolver extends ContextLogSupport:
       )
     findAggregate(p.child).exists(g => g.groupingKeys.forall(isNamed(g.child.relationType)))
 
+  /** Whether the item is a grouping key index (`_1`), not another expression named `_1` */
+  def isGroupingKeyIndex(item: Attribute): Boolean =
+    item match
+      case SingleColumn(name, i: Identifier, _) =>
+        name.isGroupingKeyIndex && i.fullName == name.fullName
+      case _ =>
+        false
+
   /**
     * Replace grouping key indexes (_1, _2, ...) in select clauses with the referenced grouping keys
     */
   def resolveGroupingKeyIndexes(p: AggSelect)(using ctx: Context): Relation =
-    if !p.selectItems.exists(_.nameExpr.isGroupingKeyIndex) then
+    if !p.selectItems.exists(isGroupingKeyIndex) then
       p
     else
       findAggregate(p.child) match
@@ -435,13 +443,13 @@ object AggregationResolver extends ContextLogSupport:
           // Those of a rollup, a cube, or grouping sets are the expressions in it
           val groupingKeys = GroupedRows.keysOf(agg.groupingKeys)
           val resolved     = p.transformChildExpressions {
-            case attr: SingleColumn if attr.nameExpr.isGroupingKeyIndex =>
-              val index = attr.nameExpr.fullName.stripPrefix("_").toInt - 1
-              if index >= groupingKeys.length then
+            case attr: SingleColumn if isGroupingKeyIndex(attr) =>
+              val index = attr.nameExpr.fullName.stripPrefix("_").toIntOption.getOrElse(0) - 1
+              if !groupingKeys.isDefinedAt(index) then
                 throw StatusCode
                   .SYNTAX_ERROR
                   .newException(
-                    s"Invalid grouping key index: ${attr.nameExpr}",
+                    s"Invalid grouping key index: ${attr.nameExpr.fullName}",
                     SourceLocator.locationOf(attr)
                   )
 

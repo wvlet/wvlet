@@ -1,0 +1,16 @@
+-- _1 is the first grouping key, and an item named _1 is its expression
+from [['a', 1], ['a', 2], ['b', 5]] as t(k, v)
+group by k
+select _1, v.sum as _2
+order by k
+test _.columns should be ['k', '_2']
+test _.rows should be [['a', 3], ['b', 5]]
+;
+
+from [['a', 1], ['a', 2], ['b', 5]] as t(k, v)
+group by k
+agg v.sum as _1
+order by _1
+test _.columns should be ['k', '_1']
+test _.rows should be [['a', 3], ['b', 5]]
+;
