@@ -130,8 +130,6 @@ DuckDB departs from standard SQL	join/inner/test_using_chain.test	68	rows differ
 DuckDB departs from standard SQL	join/natural/natural_join.test	46	rows differ	f29f1ef07df2	1
 DuckDB departs from standard SQL	join/pushdown/pushdown_generated_columns.test	16	rows differ	400f6a2f19fd	1
 NaN, -0.0 and infinity	window/test_boundary_expr.test	96	rows differ	a2b666325d54	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/test_string_cast.test	246	rows differ	c76611b16310	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/test_string_cast.test	251	rows differ	3801b83c2a32	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/timestamp_casts.test	154	rows differ	9904f3cf660b	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/test_timestamp_lower_bound.test	36	rows differ	76349dba8eb7	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	parser/reject_accidental_type_syntax.test	6	the engine accepts what must fail	66af023f6ab1	1
@@ -202,13 +200,9 @@ a cast to a narrow DECIMAL is not checked	types/decimal/decimal_promotion.test	5
 a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	32	the engine accepts what must fail	3c0fe8538bb0	2
 a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	36	the engine accepts what must fail	6ca7b109d18b	2
 an ambiguous column is accepted	binder/duplicate_alias.test	34	the engine accepts what must fail	adfcc48be755	1
-dates and timestamps: limits, infinity and BC	aggregate/aggregates/test_avg_timestamp_infinity.test	132	rows differ	6c76b1b4c65e	1
-dates and timestamps: limits, infinity and BC	aggregate/aggregates/test_avg_timestamp_infinity.test	73	rows differ	6c76b1b4c65e	1
 dates and timestamps: limits, infinity and BC	types/date/date_try_cast.test	120	rows differ	4ae6d4189892	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	130	rows differ	c5fa537ad963	1
 dates and timestamps: limits, infinity and BC	types/date/date_try_cast.test	56	rows differ	4df71258ccb3	1
 dates and timestamps: limits, infinity and BC	types/date/date_try_cast.test	84	rows differ	c0c04402420d	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	94	rows differ	c8807da567b1	1
 casts to narrow and unsigned integers are not checked	function/generic/test_barrier.test	48	the engine accepts what must fail	a92f06c71e93	1
 casts to narrow and unsigned integers are not checked	function/list/lambdas/reduce_initial.test	560	the engine accepts what must fail	4dbacfdf06e1	1
 casts to narrow and unsigned integers are not checked	function/numeric/test_round_integers.test	69	the engine accepts what must fail	b860fa3cf19e	1
@@ -232,7 +226,6 @@ dates and timestamps: limits, infinity and BC	types/date/test_bc_dates.test	31	r
 dates and timestamps: limits, infinity and BC	types/date/test_bc_dates.test	67	rows differ	b330e6c69b39	1
 dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	209	rows differ	28236758ac78	1
 dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	92	rows differ	475388600c2d	1
-dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	102	rows differ	dcf8f2f69328	1
 decimal types, rounding and precision	function/numeric/decimal_mod.test	27	same values, other class	fb51f38290e8	1
 decimal types, rounding and precision	types/decimal/test_decimal.test	54	rows differ	e8bf4dd91e6d	1
 distances of FLOAT[] are computed in doubles	function/list/list_cosine_similarity.test	17	rows differ	209bdce87995	1
@@ -258,8 +251,6 @@ integer arithmetic does not overflow	types/nested/list/test_list_extract.test	19
 lists: printing, contains, position, concat and order	function/array/array_value_size_mismatch.test	5	the engine accepts what must fail	a330e669e25a	1
 lists: printing, contains, position, concat and order	function/list/list_distinct.test	133	rows differ	39c1d0caaadb	1
 lists: printing, contains, position, concat and order	function/list/list_distinct.test	133	rows differ	cc6581a3317c	1
-other	cast/test_string_cast.test	246	rows differ	6f0ea44e93fe	1
-other	cast/test_string_cast.test	246	rows differ	c86c3bef6ef6	1
 other	parser/digit_separators.test	23	rows differ	2ee474564f7d	1
 s[i] of a string is NULL	binder/old_implicit_cast.test	13	the engine accepts what must fail	208bed87e293	1
 s[i] of a string is NULL	binder/old_implicit_cast.test	18	the engine accepts what must fail	9b8b36fbde45	1
