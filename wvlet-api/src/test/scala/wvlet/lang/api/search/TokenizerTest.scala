@@ -43,7 +43,13 @@ class TokenizerTest extends UniTest:
       """The engineers' connections were hopefully relational, running generalizations of conditional
         |agreed ponies caresses. Café ÀÉÎ Straße ΣΊΣΥΦΟΣ ﬁne Ａｂｃ１２３ 3.14 v2.0-rc1 foo_bar a@b.com
         |東京都港区にある、ガギグ ｶﾞｷﾞｸﾞ か\u3099 한국어 각 ① ㈱ 👨‍👩‍👧 🇯🇵 naïve cafe\u0301 İstanbul हिन्दी ไทย עברית
-        |العربية 𠮷野家 x\u200by soft\u00adhyphen""".stripMargin
+        |العربية 𠮷野家 x\u200by soft\u00adhyphen
+        |valency hesitancy digitizer conformably radically differently vilely analogously
+        |vietnamization predication operator feudalism decisiveness hopefulness callousness formality
+        |sensitivity sensibility triplicate formative formalize electricity electrical goodness revival
+        |allowance inference airliner gyroscopic adjustable defensible irritant replacement adjustment
+        |dependent adoption communism activate angularity homologous effective bowdlerize probate rate
+        |cease controlling analogy plastered motoring sized hissing fizzed failing""".stripMargin
     val terms = TextAnalyzer
       .all
       .map { analyzer =>
@@ -63,9 +69,9 @@ class TokenizerTest extends UniTest:
       1,
       (1520893034, 1517378820),
       List(
-        "words"        -> (65, 1565778983),
-        "words+porter" -> (65, 945670063),
-        "trigrams"     -> (304, 1128040741)
+        "words"        -> (118, -1746420807),
+        "words+porter" -> (118, 619492033),
+        "trigrams"     -> (835, 1995725244)
       )
     )
     if found != expected then
