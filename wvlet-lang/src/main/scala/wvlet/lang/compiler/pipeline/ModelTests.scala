@@ -80,7 +80,7 @@ object ModelTests:
     def notNull(columns: List[String]): ConstraintQuery = ConstraintQuery(
       m,
       s"${m.name.name}: ${columns.mkString(", ")} not null",
-      s"""${from}
+      s"""${from}${current}
          |where ${columns.map(c => s"${quoted(c)} is null").mkString(" or ")}
          |test _.size should be 0""".stripMargin
     )

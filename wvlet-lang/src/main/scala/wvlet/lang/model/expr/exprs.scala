@@ -1137,13 +1137,16 @@ case class DoubleLiteral(value: Double, override val stringValue: String, span: 
         .stripSuffix("f")
         .stripSuffix("F")
     else
-      val number = value.toString
-      // Hive's 3d and 3f. Scala.js writes 3.0 as 3
+      // Scala.js writes 3.0 as 3, which would be an integer
+      val number =
+        value.toString match
+          case s if s.forall(c => c.isDigit || c == '-') =>
+            s"${s}.0"
+          case s =>
+            s
+      // Hive's 3d and 3f
       if stringValue.lastOption.exists("dDfF".contains(_)) && !number.toLowerCase.contains("e") then
-        if number.contains(".") then
-          s"${number}e0"
-        else
-          s"${number}.0e0"
+        s"${number}e0"
       else
         number
 
@@ -1200,14 +1203,20 @@ case class IntervalLiteral(
 /**
   * Duration unit for task-oriented flow syntax (e.g., 5m, 30s, 2h, 1d, 100ms)
   */
-enum DurationUnit(val suffix: String, val toMillis: Long => Long):
-  case Milliseconds extends DurationUnit("ms", identity)
-  case Seconds      extends DurationUnit("s", _ * 1000L)
-  case Minutes      extends DurationUnit("m", _ * 60000L)
-  case Hours        extends DurationUnit("h", _ * 3600000L)
-  case Days         extends DurationUnit("d", _ * 86400000L)
+enum DurationUnit(val suffix: String, millis: Long):
+  case Milliseconds extends DurationUnit("ms", 1L)
+  case Seconds      extends DurationUnit("s", 1000L)
+  case Minutes      extends DurationUnit("m", 60000L)
+  case Hours        extends DurationUnit("h", 3600000L)
+  case Days         extends DurationUnit("d", 86400000L)
+
+  /** At most [[DurationUnit.MaxMillis]], so that a time plus the duration is never negative */
+  def toMillis(value: Long): Long = value.min(DurationUnit.MaxMillis / millis) * millis
 
 object DurationUnit:
+  /** About 10,000 years */
+  val MaxMillis: Long = 10000L * 366 * 86400000L
+
   def fromSuffix(s: String): Option[DurationUnit] =
     s match
       case "ms" =>

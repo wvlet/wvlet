@@ -172,13 +172,10 @@ object QuerySelector:
       case QuerySelection.AllBefore =>
         inputPlan.match
           case p: PackageDef =>
-            val stmts = List.newBuilder[TopLevelStatement]
-            p.traverseChildren {
-              case t: TopLevelStatement
-                  if t.span.end <= targetOffset || t.span.containsInclusive(targetOffset) =>
-                stmts += t
-            }
-            p.copy(statements = stmts.result())
+            p.copy(statements =
+              p.statements
+                .filter(t => t.span.end <= targetOffset || t.span.containsInclusive(targetOffset))
+            )
           case _ =>
             inputPlan
       case QuerySelection.All =>
