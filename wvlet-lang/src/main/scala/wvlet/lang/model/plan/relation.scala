@@ -23,6 +23,7 @@ import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.typer.MissingColumnCheck
+import wvlet.lang.compiler.typer.TypeInference
 import wvlet.lang.compiler.TermName
 import wvlet.lang.model.*
 import wvlet.lang.model.DataType.*
@@ -30,6 +31,7 @@ import wvlet.lang.model.expr.*
 import wvlet.uni.log.LogSupport
 
 import scala.collection.immutable.ListMap
+import scala.collection.mutable
 
 trait Relation extends LogicalPlan:
   // Input attributes (column names) of the relation
@@ -162,24 +164,23 @@ case class Values(rows: List[Expression], schema: RelationType = EmptyRelationTy
     with LeafPlan:
   override def toString: String = s"Values(${rows.mkString(", ")})"
 
-  // Not a val: the types of the values are known only once they are typed
+  // Kept once the values are typed, as it reads every row
+  private var typeOfRows: Option[RelationType] = None
+
   override def relationType: RelationType =
     if schema != EmptyRelationType then
       schema
-    else if rows.isEmpty then
-      EmptyRelationType
     else
-      val row = rows.head
-      row match
-        case arr: ArrayConstructor =>
-          val columns = arr
-            .values
-            .map { v =>
-              NamedType(Name.NoName, v.dataType)
-            }
-          SchemaType(None, Name.NoTypeName, columnTypes = columns)
-        case _ =>
+      typeOfRows.getOrElse {
+        val columns = Values.columnTypesOf(rows).map(NamedType(Name.NoName, _))
+        if columns.isEmpty then
           EmptyRelationType
+        else
+          val rowType = SchemaType(None, Name.NoTypeName, columnTypes = columns)
+          if rowType.isResolved then
+            typeOfRows = Some(rowType)
+          rowType
+      }
 
 //  override def outputAttributes: Seq[Attribute] =
 //    val values = rows.map { row =>
@@ -193,6 +194,44 @@ case class Values(rows: List[Expression], schema: RelationType = EmptyRelationTy
 //      MultiSourceColumn(EmptyName, values.map(_(i)), None)
 //    }
 //    columns
+
+object Values:
+  /**
+    * The types of the columns of `rows`: the common type of their numbers, or else the first type
+    * that isn't NULL. Empty if the first row isn't an array. A column with a value that isn't typed
+    * yet has the first type that isn't NULL
+    */
+  def columnTypesOf(rows: List[Expression]): List[DataType] =
+    rows.headOption match
+      case Some(first: ArrayConstructor) =>
+        val types = first.values.map(v => mutable.LinkedHashSet(v.dataType)).toIndexedSeq
+        rows
+          .tail
+          .foreach {
+            case row: ArrayConstructor =>
+              row.values.iterator.zip(types).foreach((v, seen) => seen += v.dataType)
+            case _ =>
+          }
+        types.map(seen => commonTypeOf(seen.toList)).toList
+      case _ =>
+        Nil
+
+  private def commonTypeOf(types: List[DataType]): DataType =
+    val known = types.filter(_ != NullType)
+    if known.isEmpty then
+      NullType
+    else if !known.forall(_.isResolved) then
+      known.head
+    else if known.forall(TypeInference.isNumeric) then
+      TypeInference.findCommonType(known) match
+        case t: DataType =>
+          t
+        case _ =>
+          known.head
+    else
+      known.head
+
+end Values
 
 trait TableInput extends Relation with LeafPlan:
   /**

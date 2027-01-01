@@ -116,7 +116,7 @@ object SymbolLabeler extends Phase("symbol-labeler"):
         case v: ValDef =>
           val sym = Symbol(ctx.global.newSymbolId, v.span)
           // For table value constants (val t(id, name) = [[...]]), the declared schema has no
-          // column types, so refine them from the first row's values
+          // column types, so refine them from the values of the rows
           val declaredType =
             (v.dataType, v.expr) match
               case (s: SchemaType, arr: ArrayConstructor) if !s.isResolved =>
