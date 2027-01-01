@@ -1145,7 +1145,7 @@ object SltRunner:
   private[logictest] def failure(f: Ran.Failed): SltOutcome =
     f.error match
       case e if QuerySurvival.isCrash(e) =>
-        SltOutcome.InternalError(s"${e.getClass.getSimpleName}: ${f.message}".take(300))
+        SltOutcome.InternalError(s"${e.getClass.getSimpleName}: ${f.message}")
       case _: WvletLangException =>
         SltOutcome.Rejected(normalized(f.message))
       case e =>
