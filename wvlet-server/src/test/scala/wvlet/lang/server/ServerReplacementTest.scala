@@ -7,8 +7,6 @@ import wvlet.lang.api.v1.frontend.FrontendRPC
 import wvlet.lang.api.v1.job.JobListRequest
 import wvlet.lang.compiler.WvletProject
 import wvlet.lang.runner.connector.ProjectClient
-import wvlet.lang.runner.connector.WvletServerClient
-import wvlet.lang.server.auth.ApiKeyAuthenticator
 import wvlet.lang.server.state.StateOwnership
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.json.JSON
@@ -48,12 +46,10 @@ class ServerReplacementTest extends UniTest with Eventually:
 
     write(
       "server/api-keys.json",
-      Seq((alice, "alice", false), (root, "root", true))
-        .map { (k, user, admin) =>
-          s"""{"sha256": "${ApiKeyAuthenticator.sha256Hex(k)}", "user": "${user}",
-             |  "org": "acme", "admin": ${admin}}""".stripMargin
-        }
-        .mkString("""{"keys": [""", ",", "]}")
+      ServerTestUsers.apiKeys(
+        ServerTestUsers.apiKey(alice, "alice"),
+        ServerTestUsers.apiKey(root, "root", admin = true)
+      )
     )
 
     write(
@@ -153,10 +149,7 @@ class ServerReplacementTest extends UniTest with Eventually:
 
     def revoke(id: String): Unit = send(s"/v1/tokens/${id}/revoke", root, Some(""))._1 shouldBe 200
 
-    def rpc[A](f: FrontendRPC.RPCSyncClient => A): A =
-      val c = WvletServerClient.newRPCClient(url, Some(root))
-      try f(c)
-      finally c.close()
+    def rpc[A](f: FrontendRPC.RPCSyncClient => A): A = ServerTestUsers.withRpc(url, Some(root))(f)
 
     def deploy(): Unit =
       val dir = Files.createDirectory(home.resolve("project"))

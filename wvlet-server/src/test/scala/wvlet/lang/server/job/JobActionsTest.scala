@@ -22,9 +22,9 @@ import wvlet.lang.api.v1.job.JobState
 import wvlet.lang.api.v1.job.QueueLimitsRequest
 import wvlet.lang.api.v1.job.QueueRequest
 import wvlet.lang.api.v1.query.QueryRequest
-import wvlet.lang.runner.connector.WvletServerClient
 import wvlet.lang.runner.connector.WvletStatementClient
 import wvlet.lang.server.Eventually
+import wvlet.lang.server.ServerTestUsers
 import wvlet.lang.server.WvletServer
 import wvlet.lang.server.WvletServerConfig
 import wvlet.lang.server.WvletServerIdentityTest.*
@@ -46,9 +46,7 @@ class JobActionsTest extends WvletDITest with Eventually:
   private def baseUri = s"http://localhost:${dep[HttpServer].localPort}"
 
   private def withRpc[U](key: String)(body: FrontendRPC.RPCSyncClient => U): U =
-    val rpc = WvletServerClient.newRPCClient(baseUri, Some(key))
-    try body(rpc)
-    finally rpc.close()
+    ServerTestUsers.withRpc(baseUri, Some(key))(body)
 
   /** Runs a statement to its end, and returns its job once the history has its end */
   private def jobOfStatement(

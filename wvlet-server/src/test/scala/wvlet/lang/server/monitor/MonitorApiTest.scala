@@ -25,10 +25,9 @@ import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
-import wvlet.lang.runner.connector.WvletServerClient
+import wvlet.lang.server.ServerTestUsers
 import wvlet.lang.server.WvletServer
 import wvlet.lang.server.WvletServerConfig
-import wvlet.lang.server.auth.ApiKeyAuthenticator
 import wvlet.lang.test.WvletDITest
 import wvlet.uni.http.HttpServer
 import wvlet.uni.io.FileSystem
@@ -47,12 +46,7 @@ class MonitorApiTest extends WvletDITest:
       .bindInstance[Profile](profile)
 
   private def withRpc[U](key: String)(body: FrontendRPC.RPCSyncClient => U): U =
-    val rpc = WvletServerClient.newRPCClient(
-      s"http://localhost:${dep[HttpServer].localPort}",
-      Some(key)
-    )
-    try body(rpc)
-    finally rpc.close()
+    ServerTestUsers.withRpc(s"http://localhost:${dep[HttpServer].localPort}", Some(key))(body)
 
   private def run(rpc: FrontendRPC.RPCSyncClient, statement: String): Unit =
     val id =
@@ -301,6 +295,8 @@ class MonitorApiTest extends WvletDITest:
 end MonitorApiTest
 
 object MonitorApiTest:
+  import ServerTestUsers.*
+
   private val rootKey  = "root-key-0123456789"
   private val aliceKey = "alice-key-0123456789"
   private val bobKey   = "bob-key-0123456789"
@@ -314,18 +310,13 @@ object MonitorApiTest:
     FileSystem.writeString(path, content)
     path.toString
 
-  private def key(k: String, user: String, admin: Boolean = false): String =
-    s"""{"sha256": "${ApiKeyAuthenticator.sha256Hex(
-        k
-      )}", "user": "${user}", "org": "acme", "admin": ${admin}}"""
-
   private val apiKeyFile = write(
     "api-keys.json",
-    Seq(
-      key(rootKey, "root", admin = true),
-      key(aliceKey, "alice@example.com"),
-      key(bobKey, "bob@example.com")
-    ).mkString("""{"keys": [""", ", ", "]}")
+    apiKeys(
+      apiKey(rootKey, "root", admin = true),
+      apiKey(aliceKey, "alice@example.com"),
+      apiKey(bobKey, "bob@example.com")
+    )
   )
 
   // Both may run queries. Alice may read a table of the monitor, Bob none

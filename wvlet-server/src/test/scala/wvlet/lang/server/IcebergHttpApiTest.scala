@@ -22,8 +22,6 @@ import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.CatalogOp
 import wvlet.lang.engine.catalog.lstore.SchemaColumn
-import wvlet.lang.runner.connector.WvletServerClient
-import wvlet.lang.server.auth.ApiKeyAuthenticator
 import wvlet.uni.cloud.iceberg.IcebergNamespace
 import wvlet.uni.cloud.iceberg.IcebergRestCatalog
 import wvlet.uni.cloud.iceberg.IcebergRestConfig
@@ -55,36 +53,19 @@ class IcebergHttpApiTest extends UniTest:
     RemoteAccess.setProcessPolicy(policyBefore)
     s3.close()
 
-  private val profile =
-    val p = Profile.defaultWvletProfile
-    p.copy(connectors =
-      p.connectors
-        .map(c =>
-          c.copy(properties =
-            c.properties ++
-              Map(
-                "s3Endpoint"  -> s3.url,
-                "s3Region"    -> "us-east-1",
-                "s3PathStyle" -> true,
-                "s3Anonymous" -> true
-              )
-          )
-        )
-    )
-
-  private def keyOf(user: String): String = s"${user}-key-0123456789"
+  private val profile = FakeS3Server.profile(s3.url)
 
   private val config =
     val dir      = Files.createTempDirectory("wv-iceberg-server")
     val settings = Files.createDirectories(dir.resolve("home/server"))
     Files.writeString(
       settings.resolve("api-keys.json"),
-      Seq("eva" -> "acme", "gus" -> "globex", "idle" -> "none", "root" -> "acme")
-        .map { (u, org) =>
-          s"""{"sha256": "${ApiKeyAuthenticator.sha256Hex(keyOf(u))}", "user": "${u}",
-             |"org": "${org}", "admin": ${u == "root"}}""".stripMargin
-        }
-        .mkString("""{"keys": [""", ",", "]}")
+      ServerTestUsers.apiKeysOf(
+        "eva"  -> "acme",
+        "gus"  -> "globex",
+        "idle" -> "none",
+        "root" -> "acme"
+      )
     )
     Files.writeString(
       settings.resolve("access.json"),
@@ -110,7 +91,9 @@ class IcebergHttpApiTest extends UniTest:
 
     def sql(user: String, statement: String): Seq[String] =
       Control.withResource(
-        DriverManager.getConnection(s"jdbc:wvlet://localhost:${port}?token=${keyOf(user)}")
+        DriverManager.getConnection(
+          s"jdbc:wvlet://localhost:${port}?token=${ServerTestUsers.keyOf(user)}"
+        )
       ) { c =>
         val s = c.createStatement()
         if s.execute(statement) then
@@ -128,14 +111,12 @@ class IcebergHttpApiTest extends UniTest:
       val b = HttpRequest
         .newBuilder(URI.create(s"${uri}/${path}"))
         .method(method, HttpRequest.BodyPublishers.noBody())
-      user.foreach(u => b.header("Authorization", s"Bearer ${keyOf(u)}"))
+      user.foreach(u => b.header("Authorization", s"Bearer ${ServerTestUsers.keyOf(u)}"))
       headers.foreach((k, v) => b.header(k, v))
       http.send(b.build(), HttpResponse.BodyHandlers.ofString())
 
     def rpc[A](user: String)(body: FrontendRPC.RPCSyncClient => A): A =
-      val client = WvletServerClient.newRPCClient(s"http://localhost:${port}", Some(keyOf(user)))
-      try body(client)
-      finally client.close()
+      ServerTestUsers.withRpc(s"http://localhost:${port}", Some(ServerTestUsers.keyOf(user)))(body)
 
     def get(path: String, user: String): JSONObject =
       val r = request(path, Some(user))
@@ -144,7 +125,7 @@ class IcebergHttpApiTest extends UniTest:
       JSON.parse(r.body()).asInstanceOf[JSONObject]
 
     def catalog(user: String, database: String = "sales"): IcebergRestCatalog = IcebergRestCatalog(
-      IcebergRestConfig(uri).withWarehouse(database).withBearerToken(keyOf(user))
+      IcebergRestConfig(uri).withWarehouse(database).withBearerToken(ServerTestUsers.keyOf(user))
     )
 
   end Client
@@ -294,7 +275,7 @@ class IcebergHttpApiTest extends UniTest:
           s"use_ssl false, endpoint '${s3.url.stripPrefix("http://")}')"
       )
       s.execute(
-        s"attach 'sales' as ice (type iceberg, endpoint '${c.uri}', token '${keyOf(
+        s"attach 'sales' as ice (type iceberg, endpoint '${c.uri}', token '${ServerTestUsers.keyOf(
             "eva"
           )}', access_delegation_mode 'none')"
       )

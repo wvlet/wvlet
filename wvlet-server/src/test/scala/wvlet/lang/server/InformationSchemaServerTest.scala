@@ -13,7 +13,6 @@
  */
 package wvlet.lang.server
 
-import wvlet.lang.server.auth.ApiKeyAuthenticator
 import wvlet.lang.test.WvletDITest
 import wvlet.uni.http.HttpServer
 
@@ -31,15 +30,9 @@ class InformationSchemaServerTest extends WvletDITest:
   private def write(name: String, json: String): String =
     Files.writeString(dir.resolve(name), json).toString
 
-  private def keyOf(user: String): String = s"${user}-key-0123456789"
-  private val users                       = Seq("alice" -> "acme", "dave" -> "globex")
+  private val users = Seq("alice" -> "acme", "dave" -> "globex")
 
-  private val keys = (users :+ ("root" -> "acme"))
-    .map { (u, org) =>
-      s"""{"sha256": "${ApiKeyAuthenticator.sha256Hex(keyOf(u))}", "user": "${u}",
-         |"org": "${org}", "admin": ${u == "root"}}""".stripMargin
-    }
-    .mkString("""{"keys": [""", ",", "]}")
+  private val keys = ServerTestUsers.apiKeysOf((users :+ ("root" -> "acme"))*)
 
   private val policy = users
     .flatMap { (u, org) =>
@@ -64,7 +57,7 @@ class InformationSchemaServerTest extends WvletDITest:
 
   private def as[U](user: String)(body: Connection => U): U =
     val c = DriverManager.getConnection(
-      s"jdbc:wvlet://localhost:${dep[HttpServer].localPort}?token=${keyOf(user)}"
+      s"jdbc:wvlet://localhost:${dep[HttpServer].localPort}?token=${ServerTestUsers.keyOf(user)}"
     )
     try body(c)
     finally c.close()

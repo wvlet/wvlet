@@ -13,7 +13,6 @@
  */
 package wvlet.lang.server
 
-import wvlet.lang.server.auth.ApiKeyAuthenticator
 import wvlet.uni.http.HttpServer
 import wvlet.uni.test.UniTest
 
@@ -30,17 +29,10 @@ class SharedDatabasesServerTest extends UniTest:
   private val dir  = Files.createTempDirectory("wv-shared-server")
   private val lake = Files.createTempDirectory("wv-shared-lake")
 
-  private def keyOf(user: String): String = s"${user}-key-0123456789"
-
   private val settings = Files.createDirectories(dir.resolve("home/server"))
   Files.writeString(
     settings.resolve("api-keys.json"),
-    Seq("eva" -> "acme", "gus" -> "globex", "root" -> "acme")
-      .map { (u, org) =>
-        s"""{"sha256": "${ApiKeyAuthenticator.sha256Hex(keyOf(u))}", "user": "${u}",
-           |"org": "${org}", "admin": ${u == "root"}}""".stripMargin
-      }
-      .mkString("""{"keys": [""", ",", "]}")
+    ServerTestUsers.apiKeysOf("eva" -> "acme", "gus" -> "globex", "root" -> "acme")
   )
 
   Files.writeString(
@@ -64,7 +56,7 @@ class SharedDatabasesServerTest extends UniTest:
     .build[HttpServer] { server =>
       body(user =>
         DriverManager.getConnection(
-          s"jdbc:wvlet://localhost:${server.localPort}?token=${keyOf(user)}"
+          s"jdbc:wvlet://localhost:${server.localPort}?token=${ServerTestUsers.keyOf(user)}"
         )
       )
     }

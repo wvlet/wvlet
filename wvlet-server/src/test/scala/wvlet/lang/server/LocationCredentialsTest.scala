@@ -18,7 +18,6 @@ import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.lang.runner.*
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.connector.WvletStatementClient
-import wvlet.lang.server.auth.ApiKeyAuthenticator
 import wvlet.uni.cloud.AwsCredentials
 import wvlet.uni.cloud.AwsCredentialsProvider
 import wvlet.uni.cloud.storage.ObjectUri
@@ -101,9 +100,9 @@ class LocationCredentialsTest extends UniTest:
       threadManager
     )
     try
-      val r = runner.runStatement(QueryRequest(query = query, querySelection = QuerySelection.All))
-      r.getAllErrors.headOption.foreach(e => throw e)
-      r.toTSV.linesIterator.drop(1).filter(_.nonEmpty).toSeq
+      runner
+        .runStatement(QueryRequest(query = query, querySelection = QuerySelection.All))
+        .rowsOfLast
     finally
       runner.close()
       connectors.close()
@@ -415,13 +414,9 @@ class LocationCredentialsTest extends UniTest:
     def keyOf(user: String): String             = s"key-${user.takeWhile(_ != '@')}"
     write(
       "api-keys.json",
-      Seq("eva@example.com", "uma")
-        .map(u =>
-          s"""{"sha256": "${ApiKeyAuthenticator.sha256Hex(
-              keyOf(u)
-            )}", "user": "${u}", "org": "acme"}"""
-        )
-        .mkString("""{"keys": [""", ",", "]}")
+      ServerTestUsers.apiKeys(
+        Seq("eva@example.com", "uma").map(u => ServerTestUsers.apiKey(keyOf(u), u))*
+      )
     )
     write(
       "access.json",

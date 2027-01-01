@@ -46,22 +46,7 @@ class DocServerPagesTest extends UniTest:
     RemoteAccess.setProcessPolicy(policyBefore)
     s3.close()
 
-  private val profile: Profile =
-    val p = Profile.defaultWvletProfile
-    p.copy(connectors =
-      p.connectors
-        .map(c =>
-          c.copy(properties =
-            c.properties ++
-              Map(
-                "s3Endpoint"  -> s3.url,
-                "s3Region"    -> "us-east-1",
-                "s3PathStyle" -> true,
-                "s3Anonymous" -> true
-              )
-          )
-        )
-    )
+  private val profile: Profile = FakeS3Server.profile(s3.url)
 
   /** The rows of the last statement, or the code and message of the error */
   private type Answer = Either[(StatusCode, String), Seq[Seq[String]]]

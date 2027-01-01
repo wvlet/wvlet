@@ -20,8 +20,6 @@ import wvlet.lang.api.v1.frontend.FrontendApi.{QueryCancelRequest, QueryInfoRequ
 import wvlet.lang.api.v1.frontend.FrontendRPC
 import wvlet.lang.api.v1.task.TaskApi.PollRequest
 import wvlet.lang.api.v1.query.{QueryDetailRequest, QueryListRequest, QueryRequest, QueryStatus}
-import wvlet.lang.runner.connector.WvletServerClient
-import wvlet.lang.server.auth.ApiKeyAuthenticator
 import wvlet.lang.test.WvletDITest
 import wvlet.uni.http.HttpServer
 import wvlet.uni.io.{FileSystem, IOPath}
@@ -42,9 +40,7 @@ class WvletServerIdentityTest extends WvletDITest with Eventually:
     )
 
   private def withRpc[U](key: Option[String])(body: FrontendRPC.RPCSyncClient => U): U =
-    val rpc = WvletServerClient.newRPCClient(s"http://localhost:${dep[HttpServer].localPort}", key)
-    try body(rpc)
-    finally rpc.close()
+    ServerTestUsers.withRpc(s"http://localhost:${dep[HttpServer].localPort}", key)(body)
 
   private def submit(key: String, query: String = "from [[1], [2]] as t(a) select a"): String =
     withRpc(Some(key))(_.FrontendApi.submitQuery(QueryRequest(query = query)).queryId)
@@ -225,6 +221,8 @@ class WvletServerIdentityTest extends WvletDITest with Eventually:
 end WvletServerIdentityTest
 
 object WvletServerIdentityTest:
+  import ServerTestUsers.*
+
   // Runs for minutes unless it is cancelled
   private val longQuery =
     """from unnest(range(0, 200000)) as a(i)
@@ -245,21 +243,16 @@ object WvletServerIdentityTest:
     FileSystem.writeString(path, content)
     path.toString
 
-  private def key(k: String, user: String, org: String, admin: Boolean = false): String =
-    s"""{"sha256": "${ApiKeyAuthenticator.sha256Hex(
-        k
-      )}", "user": "${user}", "org": "${org}", "admin": ${admin}}"""
-
   val apiKeyFile: String = write(
     "api-keys.json",
-    Seq(
-      key(aliceKey, "alice@example.com", "acme"),
-      key(bobKey, "bob@example.com", "acme"),
-      key(carolKey, "carol@example.com", "acme"),
-      key(daveKey, "dave@example.com", "globex"),
-      key(eveKey, "eve@example.com", "initech"),
-      key(rootKey, "root", "acme", admin = true)
-    ).mkString("""{"keys": [""", ",\n", "]}")
+    apiKeys(
+      apiKey(aliceKey, "alice@example.com", "acme"),
+      apiKey(bobKey, "bob@example.com", "acme"),
+      apiKey(carolKey, "carol@example.com", "acme"),
+      apiKey(daveKey, "dave@example.com", "globex"),
+      apiKey(eveKey, "eve@example.com", "initech"),
+      apiKey(rootKey, "root", "acme", admin = true)
+    )
   )
 
   val policyFile: String = write(

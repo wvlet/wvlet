@@ -24,7 +24,6 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
-import wvlet.lang.runner.QueryResultList
 import wvlet.lang.runner.ThreadManager
 import wvlet.lang.runner.WvletScriptRunnerConfig
 import wvlet.lang.runner.activity.InMemoryItemStore
@@ -72,12 +71,7 @@ class ServerLocationAccessTest extends UniTest:
             name = "wvlet",
             `type` = "wvlet",
             default = true,
-            properties = Map(
-              "s3Endpoint"  -> s3.url,
-              "s3Region"    -> "us-east-1",
-              "s3PathStyle" -> true,
-              "s3Anonymous" -> true
-            )
+            properties = FakeS3Server.properties(s3.url)
           )
         )
       ),
@@ -91,17 +85,10 @@ class ServerLocationAccessTest extends UniTest:
   )
 
   private def run(principal: Principal, query: String): Seq[String] =
-    val r = sessions
+    sessions
       .runnerFor(Some(principal.user), principal = principal)
       .runStatement(QueryRequest(query = query, querySelection = QuerySelection.All))
-    r.getAllErrors.headOption.foreach(e => throw e)
-    val last =
-      r match
-        case l: QueryResultList =>
-          l.list.last
-        case other =>
-          other
-    last.toTSV.linesIterator.drop(1).filter(_.nonEmpty).toSeq
+      .rowsOfLast
 
   private def codeOf(principal: Principal, query: String): Option[StatusCode] =
     try

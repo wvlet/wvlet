@@ -17,7 +17,6 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.frontend.FrontendRPC
 import wvlet.lang.api.v1.job.*
-import wvlet.lang.runner.connector.WvletServerClient
 import wvlet.lang.test.WvletDITest
 import wvlet.uni.http.HttpServer
 import wvlet.uni.test.UniTest
@@ -49,12 +48,7 @@ class WvletServerMachineTest extends WvletDITest:
     )
 
   private def withRpc[U](key: String)(body: FrontendRPC.RPCSyncClient => U): U =
-    val rpc = WvletServerClient.newRPCClient(
-      s"http://localhost:${dep[HttpServer].localPort}",
-      Some(key)
-    )
-    try body(rpc)
-    finally rpc.close()
+    ServerTestUsers.withRpc(s"http://localhost:${dep[HttpServer].localPort}", Some(key))(body)
 
   private def submit(key: String, command: String = "make"): String =
     withRpc(key)(_.JobApi.submitTask(TaskSubmitRequest(TaskSpec(command))).jobId)

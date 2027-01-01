@@ -24,7 +24,6 @@ import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.engine.distributed.WorkerLauncher
 import wvlet.lang.runner.FlowStageFile
 import wvlet.lang.runner.FlowStageTask
-import wvlet.lang.runner.connector.WvletServerClient
 import wvlet.lang.server.job.JobStore
 import wvlet.lang.server.job.MachineConfig
 import wvlet.lang.server.job.QuerierLaunchers
@@ -188,9 +187,7 @@ class S3CompatibleFlowPoolTest extends UniTest with Eventually:
           session.start
           session.build[HttpServer]
           def rpc[A](body: FrontendRPC.RPCSyncClient => A): A =
-            val client = WvletServerClient.newRPCClient(s"http://localhost:${port}", Some(Token))
-            try body(client)
-            finally client.close()
+            ServerTestUsers.withRpc(s"http://localhost:${port}", Some(Token))(body)
 
           def detail(id: String): FlowRunDetail = rpc(_.FlowApi.getRun(FlowRunRequest(id)))
           def start(flow: String): String = rpc(_.FlowApi.startRun(FlowStartRequest(flow))).runId

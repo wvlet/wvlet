@@ -28,7 +28,6 @@ import wvlet.lang.api.v1.query.QueryDetailRequest
 import wvlet.lang.api.v1.query.QueryListRequest
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
-import wvlet.lang.runner.connector.WvletServerClient
 import wvlet.lang.runner.connector.WvletStatementClient
 import wvlet.uni.http.HttpServer
 import wvlet.uni.test.UniTest
@@ -96,8 +95,7 @@ class StatementSecretsServerTest extends UniTest:
           .bindInstance[Profile](duckdb)
           .withSession { session =>
             val uri = s"http://localhost:${session.build[HttpServer].localPort}"
-            val rpc = WvletServerClient.newRPCClient(uri, None)
-            try
+            ServerTestUsers.withRpc(uri, None) { rpc =>
               val plain = run(rpc, uri, harmless, "sql")
               plain.spec.statement shouldBe Some(harmless)
               plain.spec.language shouldBe Some("sql")
@@ -117,9 +115,7 @@ class StatementSecretsServerTest extends UniTest:
               checkHidden("list of jobs", rpc.JobApi.listJobs(JobListRequest()))
               // Without a secret, the same retry is allowed
               rpc.JobApi.retryJob(JobRetryRequest(plain.jobId)).state shouldBe JobState.QUEUED
-            finally
-              rpc.close()
-            end try
+            }
           }
       }
     // What it logs isn't empty at these levels
@@ -147,14 +143,14 @@ class StatementSecretsServerTest extends UniTest:
           .bindInstance[Profile](engine)
           .withSession { session =>
             val uri = s"http://localhost:${session.build[HttpServer].localPort}"
-            val rpc = WvletServerClient.newRPCClient(uri, None)
-            try Seq(
+            ServerTestUsers.withRpc(uri, None) { rpc =>
+              Seq(
                 s"""from [["a"]] as t(token) where token = '${secret}' select 1 as one""",
                 s"""from [["a"]] as t(password) where password = '${secret}'
                    |select password, '${secret}'::int as n""".stripMargin,
                 """from [["a"]] as t(word) where word = 'harmless-word'"""
               ).foreach(run(rpc, uri, _, "wvlet"))
-            finally rpc.close()
+            }
           }
       }
     log shouldContain "[physical plan]"
@@ -187,8 +183,7 @@ class StatementSecretsServerTest extends UniTest:
           .bindInstance[Profile](duckdb)
           .withSession { session =>
             val uri = s"http://localhost:${session.build[HttpServer].localPort}"
-            val rpc = WvletServerClient.newRPCClient(uri, None)
-            try
+            ServerTestUsers.withRpc(uri, None) { rpc =>
               def runFlow(flow: String): String =
                 val id      = rpc.FlowApi.startRun(FlowStartRequest(flow)).runId
                 def ended() = Try(rpc.FlowApi.getRun(FlowRunRequest(id)))
@@ -209,8 +204,7 @@ class StatementSecretsServerTest extends UniTest:
               checkHidden("runs", rpc.FlowApi.listRuns(FlowRunListRequest(stageRunsPerFlow = 9)))
               checkHidden("graph", rpc.FlowApi.getFlowGraph(FlowGraphRequest()))
               checkHidden("jobs", rpc.JobApi.listJobs(JobListRequest()))
-            finally
-              rpc.close()
+            }
           }
       }
     log shouldContain harmless
@@ -267,8 +261,7 @@ class StatementSecretsServerTest extends UniTest:
             .bindInstance[Profile](profile)
             .withSession { session =>
               val uri = s"http://localhost:${session.build[HttpServer].localPort}"
-              val rpc = WvletServerClient.newRPCClient(uri, None)
-              try
+              ServerTestUsers.withRpc(uri, None) { rpc =>
                 def awaitFailed(runId: String, jobId: String): Unit =
                   val deadline     = System.currentTimeMillis() + 60000
                   def job: JobInfo = rpc.JobApi.getJob(JobRequest(jobId))
@@ -306,9 +299,7 @@ class StatementSecretsServerTest extends UniTest:
                 }
                 check("runs", rpc.FlowApi.listRuns(FlowRunListRequest(stageRunsPerFlow = 9)))
                 check("jobs", rpc.JobApi.listJobs(JobListRequest()))
-              finally
-                rpc.close()
-              end try
+              }
             }
         }
       log shouldContain harmless
