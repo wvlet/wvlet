@@ -278,9 +278,9 @@ enum TablePin:
       case AtVersion(v) =>
         s"at version ${v}"
       case AtSnapshot(n) =>
-        s"at snapshot ${n}"
+        s"at snapshot ${TablePin.nameInWvlet(n)}"
       case AtBranch(n) =>
-        s"at branch ${n}"
+        s"at branch ${TablePin.nameInWvlet(n)}"
       case c: Changes =>
         s"changes(${c.args})"
       case f: Files =>
@@ -299,6 +299,13 @@ object TablePin:
     "_time"       -> DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = true)
   )
 
+  /** The name of a snapshot, branch, or column as the parser reads it */
+  private def nameInWvlet(name: String): String =
+    if NameExpr.isPlainName(name) && !NameExpr.isWvletReserved(name) then
+      name
+    else
+      NameExpr.quotedInWvlet(name)
+
   extension (f: Files)
     /** The function that reads it: `files`, `read_text`, `read_bytes`, or `blame` */
     def function: String =
@@ -316,7 +323,7 @@ object TablePin:
     /** The arguments after the table, e.g. `from: 120, net: true` */
     def args: String =
       val key =
-        c.key match
+        c.key.map(nameInWvlet) match
           case Seq() =>
             Nil
           case Seq(k) =>
@@ -324,7 +331,7 @@ object TablePin:
           case ks =>
             Seq(s"key: [${ks.mkString(", ")}]")
       (
-        c.since.fold(s"from: ${c.from}")(s => s"since: subscription '${s}'") +:
+        c.since.fold(s"from: ${c.from}")(s => s"since: subscription '${s.replace("'", "''")}'") +:
           (c.to.map(t => s"to: ${t}").toSeq ++ Option.when(c.net)("net: true") ++ key)
       ).mkString(", ")
 
