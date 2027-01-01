@@ -32,12 +32,10 @@ class DuckDBTest extends UniTest:
     DuckDB.escapeSqlString("ファイル.parquet") shouldBe "ファイル.parquet"
   }
 
-  test("isAvailable reports a platform-dependent backend presence") {
-    // JVM (JDBC) reports true; Scala.js and Native report whether libduckdb could be loaded.
-    // Either is valid; the test just pins the contract so a future refactor that, e.g., drops
-    // the JVM backend doesn't silently change the API.
-    val available = DuckDB.isAvailable
-    (available == true || available == false) shouldBe true
+  test("is available on the JVM, whose driver has DuckDB in it") {
+    // Elsewhere it depends on libduckdb. Tests skip themselves without DuckDB
+    if isScalaJVM then
+      DuckDB.isAvailable shouldBe true
   }
 
   test("read the types of a file's columns as DuckDB names them") {

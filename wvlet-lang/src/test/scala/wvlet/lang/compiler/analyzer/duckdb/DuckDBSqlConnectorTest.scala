@@ -55,7 +55,7 @@ class DuckDBSqlConnectorTest extends UniTest:
     try
       val h     = conn.submit("select 42 as answer")
       val first = h.await()
-      h.await() shouldBe first
+      h.await() shouldBeTheSameInstanceAs first
     finally
       conn.close()
   }

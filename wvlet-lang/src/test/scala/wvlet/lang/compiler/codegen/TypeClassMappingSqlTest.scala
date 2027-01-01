@@ -88,7 +88,8 @@ class TypeClassMappingSqlTest extends UniTest:
         |  from [[1, 2], [2, 3]] as f(follower, followee)
         |}
         |""".stripMargin
-    sql(s"${follows}from follows connected_components") shouldContain "follower"
+    sql(s"${follows}from follows connected_components") shouldContain
+      "as ( select follower, followee from ("
   }
 
   test("should take the mapping of a named value") {

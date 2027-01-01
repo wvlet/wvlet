@@ -1,30 +1,11 @@
 package wvlet.lang.compiler.pipeline
 
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
-import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.model.plan.AliasedRelation
-import wvlet.lang.model.plan.Query
-import wvlet.lang.model.plan.Relation
 import wvlet.lang.model.plan.WithQuery
 import wvlet.uni.test.UniTest
 
 /** Inlining the CTEs of an incremental model, and the reasons that name them */
-class IncrementalQueryTest extends UniTest:
-
-  private def queryOf(wv: String): Relation =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv(".")))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    compiler.compileSingleUnit(unit)
-    var query: Option[Relation] = None
-    unit
-      .resolvedPlan
-      .traverse {
-        case q: Query if query.isEmpty =>
-          query = Some(q)
-      }
-    query.getOrElse(fail(s"No query in ${wv}"))
+class IncrementalQueryTest extends UniTest with QueryOfText:
 
   private def of(wv: String): IncrementalQuery = IncrementalQuery.of(queryOf(wv))
 

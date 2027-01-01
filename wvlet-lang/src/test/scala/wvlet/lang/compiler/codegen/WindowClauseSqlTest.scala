@@ -50,7 +50,7 @@ class WindowClauseSqlTest extends UniTest:
   }
 
   test("print unnest in a select list") {
-    sqlFor(DBType.DuckDB, "select 1 as id, UNNEST([1, 2]) as e") shouldContain "([1, 2]) as e"
+    sqlFor(DBType.DuckDB, "select 1 as id, UNNEST([1, 2]) as e") shouldContain "UNNEST([1, 2]) as e"
   }
 
 end WindowClauseSqlTest

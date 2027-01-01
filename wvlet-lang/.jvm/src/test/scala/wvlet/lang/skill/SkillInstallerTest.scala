@@ -14,6 +14,7 @@
 package wvlet.lang.skill
 
 import wvlet.lang.api.WvletLangException
+import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
@@ -21,10 +22,14 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 class SkillInstallerTest extends UniTest:
-  private def tempDir(prefix: String): Path = Files.createTempDirectory(
+  private lazy val root: Path = Files.createTempDirectory(
     Files.createDirectories(Path.of("target").toAbsolutePath),
-    prefix
+    "skill-installer"
   )
+
+  override def afterAll: Unit = FileSystem.deleteRecursively(IOPath.parse(root.toString))
+
+  private def tempDir(prefix: String): Path = Files.createTempDirectory(root, prefix)
 
   private def newInstaller(version: String = "1.0"): (SkillInstaller, Path, Path) =
     val project   = tempDir("skill-project")

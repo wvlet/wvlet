@@ -23,8 +23,8 @@ import wvlet.lang.compiler.codegen.GenSQL
 
 /**
   * Standard library functions define `in hive` variants where Hive SQL differs from the other
-  * engines. Hive has no execution backend in this repository, so these tests verify the generated
-  * SQL for the Hive compile target, and that the DuckDB output is unaffected by the Hive variants.
+  * engines. These tests check the SQL for Hive, and that the SQL for DuckDB doesn't change.
+  * `HiveBasicSpec` and `StdLibAgreementTest` run the variants on a Hive server.
   */
 class HiveDialectResolutionTest extends UniTest:
 
@@ -52,7 +52,7 @@ class HiveDialectResolutionTest extends UniTest:
     sql shouldContain "instr(s,'b') > 0"
     sql shouldContain "instr(s,'a') = 1"
     sql shouldContain "substr(s,-length('c')) = 'c'"
-    sql shouldContain "instr(s,'b')"
+    sql shouldContain "instr(s,'b') as sp"
     sql shouldContain "md5(s)"
     sql shouldContain "sha2(s,256)"
     sql shouldContain "get_json_object(s,'$.a')"

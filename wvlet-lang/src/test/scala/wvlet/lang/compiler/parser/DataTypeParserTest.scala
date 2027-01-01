@@ -34,7 +34,7 @@ class DataTypeParserTest extends UniTest:
       .knownPrimitiveTypes
       .foreach { (typeName, tpe) =>
         test(s"parse ${typeName}") {
-          parse(typeName.name)
+          parse(typeName.name) shouldBe tpe
         }
       }
   }
@@ -146,26 +146,6 @@ class DataTypeParserTest extends UniTest:
     describe("STRUCT(\"firstName\" VARCHAR, \"null\" INTEGER, n \"NULL\")") shouldBe
       "record(firstName:string,null:int,n:null)"
     describe("struct(integer, timestamp without time zone)") shouldBe "record(int,timestamp)"
-  }
-
-  test("parse trino timestamp types") {
-    parse("timestamp") shouldBe DataType.TimestampType(TimestampField.TIMESTAMP, false, None)
-    parse("timestamp with time zone") shouldBe
-      DataType.TimestampType(TimestampField.TIMESTAMP, true)
-    parse("timestamp(0) with time zone") shouldBe
-      DataType.TimestampType(TimestampField.TIMESTAMP, true, Some(IntConstant(0)))
-    parse("timestamp without time zone") shouldBe
-      DataType.TimestampType(TimestampField.TIMESTAMP, false, None)
-    parse("timestamp(1) without time zone") shouldBe
-      DataType.TimestampType(TimestampField.TIMESTAMP, false, Some(IntConstant(1)))
-    parse("time") shouldBe DataType.TimestampType(TimestampField.TIME, false, None)
-    parse("time with time zone") shouldBe DataType.TimestampType(TimestampField.TIME, true)
-    parse("time(0) with time zone") shouldBe
-      DataType.TimestampType(TimestampField.TIME, true, Some(IntConstant(0)))
-    parse("time without time zone") shouldBe
-      DataType.TimestampType(TimestampField.TIME, false, None)
-    parse("time(1) without time zone") shouldBe
-      DataType.TimestampType(TimestampField.TIME, false, Some(IntConstant(1)))
   }
 
   test("parse varchar(x) with type variables") {

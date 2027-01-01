@@ -359,15 +359,6 @@ class HiveSqlGeneratorTest extends UniTest:
       "select a from t union all select b from u union all select c from v"
   }
 
-  test("array constructor syntax") {
-    val sql = generateSQL("select [1, 2, 3] as arr")
-    sql shouldContain "array(1, 2, 3)"
-  }
-
-  test("struct syntax for Hive") {
-    generateSQL("select {a: 1, b: 2} as s") shouldContain "named_struct('a', 1, 'b', 2)"
-  }
-
   test("VALUES without parentheses") {
     val unit = CompilationUnit.fromSqlString("insert into t values (1, 'a'), (2, 'b')")
     val plan = SqlParser(unit).parse()

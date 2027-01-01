@@ -500,6 +500,8 @@ class AccessCheckTest extends UniTest:
     codeOf(ac, "rename table daily to raw.stolen") shouldBe Some(StatusCode.PERMISSION_DENIED)
     codeOf(ac, "alter table daily rename to raw.stolen", isSQL = true) shouldBe
       Some(StatusCode.PERMISSION_DENIED)
+    codeOf(ac, "restore table daily as raw.stolen") shouldBe Some(StatusCode.PERMISSION_DENIED)
+    codeOf(ac, "restore table daily as analytics.old") shouldBe None
     codeOf(ac, "rename table daily to monthly") shouldBe None
     codeOf(ac, "rename table daily to analytics.monthly") shouldBe None
   }
@@ -635,6 +637,25 @@ class AccessCheckTest extends UniTest:
       )
     sqlOf(compiler, "from pg_import") shouldContain "pg_import"
     sqlOf(compiler, "from PG_Import") shouldContain "PG_Import"
+  }
+
+  test("should need usage on the connection for the system views of other databases") {
+    for
+      (dbType, views) <- Seq(
+        DBType.SQLite     -> Seq("sqlite_master", "pragma_table_list"),
+        DBType.PostgreSQL -> Seq("pg_class"),
+        DBType.Redshift   -> Seq("pg_class", "stl_query", "svv_tables", "sys_query_history")
+      )
+      view <- views
+    do
+      def compiler(principal: Principal): Compiler =
+        val c = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
+        c.setDefaultCatalog(newCatalog("sales", dbType))
+        c.setDefaultSchema("analytics")
+        c.setAccessControl(principal, InMemoryAccessControl(policy))
+        c
+      failure(compiler(alice), s"from ${view}").statusCode shouldBe StatusCode.PERMISSION_DENIED
+      sqlOf(compiler(Principal.admin), s"from ${view}") shouldContain view
   }
 
   test("should refuse a table name that DuckDB reads as a file") {

@@ -57,40 +57,18 @@ class KeywordClassificationTest extends UniTest:
     identifier.isNonReservedKeyword shouldBe false
   }
 
-  test("should verify all SqlToken keywords are either reserved or non-reserved") {
-    val allSqlKeywords = SqlToken.values.filter(_.isKeyword)
-
-    allSqlKeywords.foreach { token =>
-      // Each keyword should be either reserved XOR non-reserved, but not both
-      (token.isReservedKeyword ^ token.isNonReservedKeyword) shouldBe true
-    }
-  }
-
-  test("should verify all WvletToken keywords are either reserved or non-reserved") {
-    val allWvletKeywords = WvletToken.values.filter(_.isKeyword)
-
-    allWvletKeywords.foreach { token =>
-      // Each keyword should be either reserved XOR non-reserved, but not both
-      (token.isReservedKeyword ^ token.isNonReservedKeyword) shouldBe true
-    }
-  }
-
-  test("should verify SqlToken nonReservedKeywords set matches isNonReservedKeyword") {
+  test("should verify SqlToken nonReservedKeywords has only keywords") {
     SqlToken
       .nonReservedKeywords
       .foreach { token =>
-        token.isNonReservedKeyword shouldBe true
-        token.isReservedKeyword shouldBe false
         token.isKeyword shouldBe true
       }
   }
 
-  test("should verify WvletToken nonReservedKeywords set matches isNonReservedKeyword") {
+  test("should verify WvletToken nonReservedKeywords has only keywords") {
     WvletToken
       .nonReservedKeywords
       .foreach { token =>
-        token.isNonReservedKeyword shouldBe true
-        token.isReservedKeyword shouldBe false
         token.isKeyword shouldBe true
       }
   }

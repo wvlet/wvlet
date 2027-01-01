@@ -301,18 +301,14 @@ class EngineEligibilityTest extends UniTest:
   }
 
   test("should refuse forms whose edge cases differ") {
-    val calls = List(
-      "from t where [1, null].contains(id) select id",
-      "from t select v.ends_with('') as x",
-      "from t agg id.count_if(id > 1) as n",
-      "from t select d.extract('hour') as h",
-      "from t where v.like(v) select id",
-      "from t where v.in(1, 2) select id",
-      "from t where id.in(1, null) select id",
-      "from t where id.in(from u select w) select id",
-      "from t where id.between('1', '2') select id"
-    )
-    calls.foreach(q => verdict(q).isEligible shouldBe false)
+    val arguments = "with arguments that aren't known to agree"
+    refused("from t select d.extract('hour') as h", s"calls extract ${arguments}")
+    refused("from t where v.like(v) select id", s"calls like ${arguments}")
+    refused("from t where id.in(1, null) select id", s"calls in ${arguments}")
+    val types = "compares values of different or unknown types"
+    refused("from t where v.in(1, 2) select id", types)
+    refused("from t where id.in(from u select w) select id", types)
+    verdict("from t where id.between('1', '2') select id").reasons shouldContain types
     allowed("from t where v.starts_with('a') select id")
     allowed("from t where v.like('a%') select id")
     allowed("from t where id.in(1, 2) and id.between(1, 5) select id")

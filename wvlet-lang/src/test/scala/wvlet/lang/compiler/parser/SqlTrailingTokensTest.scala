@@ -65,14 +65,20 @@ class SqlTrailingTokensTest extends UniTest:
   }
 
   test("should accept statement separators and comments at the end") {
-    Seq("select 1", "select 1;", "select 1; select 2", "select 1 -- end", "select 1; -- end")
-      .foreach { sql =>
-        parse(sql) match
-          case p: PackageDef =>
-            p.statements.nonEmpty shouldBe true
-          case other =>
-            fail(s"Unexpected plan: ${other}")
-      }
+    Seq(
+      "select 1"                -> 1,
+      "select 1;"               -> 1,
+      "select 1; select 2"      -> 2,
+      "select 1 -- end"         -> 1,
+      "select 1; -- end"        -> 1,
+      "select 1; select 2; -- " -> 2
+    ).foreach { (sql, statements) =>
+      parse(sql) match
+        case p: PackageDef =>
+          (sql, p.statements.size) shouldBe (sql, statements)
+        case other =>
+          fail(s"Unexpected plan: ${other}")
+    }
   }
 
   private def query(sql: String): Relation =

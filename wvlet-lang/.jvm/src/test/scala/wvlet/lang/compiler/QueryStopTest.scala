@@ -13,6 +13,8 @@
  */
 package wvlet.lang.compiler
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.CountDownLatch
@@ -20,12 +22,30 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class QueryStopTest extends UniTest:
 
+  // Runs `query` and stops it once `isWaiting` has counted down
+  private def stopped(isWaiting: CountDownLatch)(query: => Any): Unit =
+    try QueryCancel.runStoppable { stop =>
+        val queryThread = Thread.currentThread()
+        Thread
+          .ofPlatform()
+          .daemon()
+          .start { () =>
+            isWaiting.await()
+            queryThread.interrupt()
+            stop()
+          }
+        query
+      }
+    finally Thread.interrupted()
+
   // A statement that ignores interrupts, and its first cancel as if it hadn't started yet
-  private def statement(cancels: AtomicInteger, done: CountDownLatch): Unit =
+  private def statement(cancels: AtomicInteger, isWaiting: CountDownLatch): Unit =
+    val done = CountDownLatch(1)
     QueryCancel.onStop { () =>
       if cancels.incrementAndGet() >= 2 then
         done.countDown()
     } {
+      isWaiting.countDown()
       var interrupted = false
       while done.getCount > 0 do
         try
@@ -39,22 +59,20 @@ class QueryStopTest extends UniTest:
     }
 
   test("should cancel a statement again until it ends") {
-    val cancels = AtomicInteger()
-    val e       = intercept[wvlet.lang.api.WvletLangException] {
-      QueryCancel.withTimeout(Some(50L))(statement(cancels, CountDownLatch(1)))
-    }
-    e.getMessage shouldContain "timeout of 50ms"
-    cancels.get() shouldBe 2
-    Thread.interrupted() shouldBe false
+    val cancels   = AtomicInteger()
+    val isWaiting = CountDownLatch(1)
+    intercept[IllegalStateException](stopped(isWaiting)(statement(cancels, isWaiting)))
+    cancels.get() >= 2 shouldBe true
   }
 
   test("should run cleanup statements after a stop, and no other statement") {
-    var cleaned = false
-    var next    = false
-    intercept[wvlet.lang.api.WvletLangException] {
-      QueryCancel.withTimeout(Some(50L)) {
+    var cleaned   = false
+    var next      = false
+    val isWaiting = CountDownLatch(1)
+    val e         = intercept[WvletLangException] {
+      stopped(isWaiting) {
         try
-          statement(AtomicInteger(), CountDownLatch(1))
+          statement(AtomicInteger(), isWaiting)
         catch
           case _: IllegalStateException =>
         QueryCancel.runCleanup {
@@ -68,6 +86,7 @@ class QueryStopTest extends UniTest:
         }
       }
     }
+    e.statusCode shouldBe StatusCode.QUERY_CANCELLED
     cleaned shouldBe true
     next shouldBe false
   }

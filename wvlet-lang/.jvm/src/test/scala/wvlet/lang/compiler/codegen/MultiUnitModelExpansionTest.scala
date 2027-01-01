@@ -13,6 +13,8 @@
  */
 package wvlet.lang.compiler.codegen
 
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 import wvlet.lang.compiler.{CompilationUnit, Compiler, CompilerOptions, WorkEnv}
 
@@ -57,15 +59,18 @@ class MultiUnitModelExpansionTest extends UniTest:
       val result = compiler.compileSingleUnit(unit)
       result.failureReport.values.foreach(e => throw e)
       GenSQL.generateSQL(unit)(using result.context)
-    write("base.wv", "val base(x) = [[111]]")
-    write("counts.wv", "val counts(n) = [[(from base select x)]]")
-    sql shouldContain "111"
-    write("base.wv", "val base(x) = [[22222]]")
-    Files.setLastModifiedTime(
-      dir.resolve("base.wv"),
-      FileTime.fromMillis(System.currentTimeMillis() + 5000)
-    )
-    sql shouldContain "22222"
+    try
+      write("base.wv", "val base(x) = [[111]]")
+      write("counts.wv", "val counts(n) = [[(from base select x)]]")
+      sql shouldContain "111"
+      write("base.wv", "val base(x) = [[22222]]")
+      Files.setLastModifiedTime(
+        dir.resolve("base.wv"),
+        FileTime.fromMillis(System.currentTimeMillis() + 5000)
+      )
+      sql shouldContain "22222"
+    finally
+      FileSystem.deleteRecursively(IOPath.parse(dir.toString))
   }
 
 end MultiUnitModelExpansionTest

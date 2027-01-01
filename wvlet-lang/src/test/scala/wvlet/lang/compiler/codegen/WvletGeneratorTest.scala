@@ -363,7 +363,9 @@ class WvletGeneratorTest extends UniTest:
   }
 
   test("should keep columns named exactly") {
-    print("from t select exactly, x as exactly2 where exactly = 1") shouldContain "exactly"
+    val printed = print("from t select exactly, x as exactly2 where exactly = 1")
+    printed.replaceAll("\\s+", " ").trim shouldBe
+      "from t select exactly, x as exactly2 where exactly = 1"
   }
 
   private def fromSql(sql: String): String =
@@ -372,7 +374,7 @@ class WvletGeneratorTest extends UniTest:
 
   test("should keep the files that SQL reads") {
     fromSql("select a from 'x.parquet'") shouldContain "from 'x.parquet'"
-    fromSql("select a from 'it''s.json' as t where a > 1") shouldContain "it"
+    fromSql("select a from 'it''s.json' as t where a > 1") shouldContain "from 'it''s.json' as t"
     fromSql("select * from 'a.csv' a join 'b.csv' b on a.id = b.id") shouldContain "join 'b.csv'"
     fromSql("select * from t where id in (select id from 'x.json')") shouldContain "'x.json'"
   }
@@ -842,10 +844,17 @@ class WvletGeneratorTest extends UniTest:
     val flow = print("from t where a = { from { select 1 } concat { select 2 } }")
     flow shouldContain "{ from { select 1 } concat"
     print(flow) shouldContain "concat"
-    for op <- Seq("union", "union all", "except", "intersect") do
+    for (op, flowOp) <- Seq(
+        "union"     -> "dedup",
+        "union all" -> "concat",
+        "except"    -> "except",
+        "intersect" -> "intersect"
+      )
+    do
       val printed = fromSql(s"select * from t where a = (select 1 ${op} select 2)")
       printed shouldContain "{ from"
-      print(printed) shouldContain "{ from"
+      printed shouldContain flowOp
+      print(printed) shouldBe printed
   }
 
   test("should print nested queries with the braces that they have") {

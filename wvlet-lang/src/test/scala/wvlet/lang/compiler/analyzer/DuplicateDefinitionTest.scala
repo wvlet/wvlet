@@ -28,18 +28,18 @@ import wvlet.uni.test.UniTest
 
 /**
   * Tests for detecting top-level definitions with the same name in multiple compilation units,
-  * which resolve nondeterministically through the shared global namespace (issue #93)
+  * which share the global namespace (issue #93)
   */
 class DuplicateDefinitionTest extends UniTest:
 
   test("warn once when a model name is defined in multiple files") {
     val compiler = Compiler(CompilerOptions(workEnv = WorkEnv(".")))
-    val unit1    = CompilationUnit.fromWvletString("model dup_m = { from [[1]] as t1(id) }")
-    val unit2    = CompilationUnit.fromWvletString("model dup_m = { from [[2]] as t2(id) }")
+    val unit1    = unitOf("a.wv", "model dup_m = { from [[1]] as t1(id) }")
+    val unit2    = unitOf("b.wv", "model dup_m = { from [[2]] as t2(id) }")
     val ref      = CompilationUnit.fromWvletString("from dup_m")
     val result   = compiler.compileMultipleUnits(List(unit1, unit2), contextUnit = ref)
-    val dups     = result.context.global.duplicateDefinitions
-    dups.exists(_._1.name == "dup_m") shouldBe true
+    val dups     = result.context.global.duplicateDefinitions.filter(_._1.name == "dup_m")
+    dups.map(_._2.map(_.toString).sorted) shouldBe List(List("a.wv", "b.wv"))
   }
 
   test("not warn for a name defined in a single file") {
