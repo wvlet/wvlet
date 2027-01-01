@@ -15,19 +15,7 @@ package wvlet.lang.runner.engine
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.catalog.ConnectorConfig
-import wvlet.lang.catalog.Profile
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
-import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.Symbol
-import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.planner.ExecutionPlanner
-import wvlet.lang.runner.PlanExecutor
 import wvlet.lang.runner.QueryResult
-import wvlet.lang.runner.connector.SqlConnectorProvider
-import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -38,23 +26,7 @@ class WvletEngineFileWriteTest extends UniTest:
   private val workDir =
     Files.createTempDirectory(Files.createDirectories(Path.of("target")), "engine-write").toString
 
-  private def run(query: String): QueryResult =
-    val profile  = Profile("test", List(ConnectorConfig(name = "wvlet", `type` = "wvlet")))
-    val workEnv  = WorkEnv(workDir, logLevel = LogLevel.WARN)
-    val compiler = Compiler(
-      CompilerOptions(sourceFolders = List(workDir), workEnv = workEnv, dbType = DBType.Wvlet)
-    )
-    val unit   = CompilationUnit.fromWvletString(query)
-    val result = compiler.compileSingleUnit(unit)
-    result.reportAllErrors
-    val ctx = result
-      .context
-      .withCompilationUnit(unit)
-      .withDebugRun(true)
-      .newContext(Symbol.NoSymbol)
-    val provider = SqlConnectorProvider(profile)
-    try PlanExecutor(provider, profile, workEnv).execute(ExecutionPlanner.plan(unit, ctx), ctx)
-    finally provider.close()
+  private def run(query: String): QueryResult = EngineRuns.runOnEngine(query, workDir)
 
   private val rows =
     """from [
