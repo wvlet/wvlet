@@ -84,6 +84,32 @@ class EngineDecimalRangeTest extends UniTest:
     )
   }
 
+  test("a cast of a list, struct, or map checks the DECIMAL type of its values") {
+    fails(
+      "Conversion Error",
+      "Could not c",
+      "select cast([12345.67] as decimal(4,1)[]) as x",
+      "select cast([99.96] as decimal(3,1)[]) as x",
+      "select cast([12345] as decimal(4,1)[]) as x",
+      "select cast([[12345.67]] as decimal(4,1)[][]) as x",
+      "select cast(struct_pack(a := 12345.67) as struct(a decimal(4,1))) as x"
+    )
+    check(
+      "select cast([123.46, null] as decimal(4,1)[]) as x",
+      "select try_cast([12345.67, 1.5] as decimal(4,1)[]) as x",
+      "select try_cast(struct_pack(a := 12345.67, b := 1) as struct(a decimal(4,1), b int)) as x",
+      "select try_cast(map([1], [12345.67]) as map(int, decimal(4,1))) as x"
+    )
+  }
+
+  test("a cast of a struct keeps an INTERVAL, and doesn't make a TIME NULL") {
+    check(
+      "select s.t as x from (select cast(struct_pack(t := interval '1' day) as struct(t interval)) as s) q"
+    )
+    val q = "select try_cast(struct_pack(t := time '10:00') as struct(t time)) as x"
+    results(q)._2 shouldContain "unknown type to time"
+  }
+
   test("a DECIMAL type wider than 38 digits is an error") {
     fails(
       "width must be between 1 and 38",
