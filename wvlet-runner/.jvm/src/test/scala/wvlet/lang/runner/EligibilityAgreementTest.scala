@@ -143,7 +143,14 @@ class EligibilityAgreementTest extends UniTest:
         s"${name}, seed ${seed}: of ${all.size} queries ${allowed
             .size} may move. ${failed} fail on " + s"both engines, and ${wrong.size} differ"
       )
-      wrong.map(_._1.text) shouldBe Nil
+      wrong.map { (q, x, y) =>
+        val reason = List(a.name -> x, b.name -> y)
+          .collectFirst { case (engine, Left(error)) =>
+            s"${engine} failed: ${error}"
+          }
+          .getOrElse("other rows")
+        s"${q.text}: ${reason}"
+      } shouldBe Nil
       // Otherwise the queries that run prove little
       (allowed.size - failed) * 20 > all.size shouldBe true
     finally

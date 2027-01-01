@@ -57,6 +57,9 @@ jobs:
           SERVICE_NAME: hiveserver2
           # Shows functions that depend on the time zone of the session
           TZ: America/New_York
+          # All statements share this JVM and a thread pool there, which the end of any Tez task
+          # shuts down: map joins of other statements then fail. See "Hive" in design/testing.md
+          SERVICE_OPTS: -Dhive.server2.async.exec.threads=1
         ports:
           - 10000:10000
     steps:
