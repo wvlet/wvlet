@@ -372,7 +372,7 @@ class SqlParserDuckDBTest extends UniTest:
   test("read ISNULL and NOTNULL after a value") {
     val t = "from (values (1, 1), (null, 2)) as t(a, b)"
     sameAsDuckDB(s"select b, a isnull as n, a notnull as m ${t} order by b")
-    sameAsDuckDB(s"select b, a isnull ${t} order by b".replace("a isnull", "(a isnull) as x"))
+    sameAsDuckDB(s"select b, (a isnull) as x ${t} order by b")
     sameAsDuckDB(s"select b ${t} where a isnull and b notnull")
     sameAsDuckDB(s"select b, a = b isnull as n, a + 1 notnull as m ${t} order by b")
     // They stay names where no value comes before them

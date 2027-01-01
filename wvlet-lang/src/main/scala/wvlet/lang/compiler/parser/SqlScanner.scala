@@ -82,9 +82,14 @@ class SqlScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig()
           'f' | 'g' | 'h' | 'i' | 'j' | 'k' | 'l' | 'm' | 'n' | 'o' | 'p' | 'q' | 'r' | 's' | 't' |
           'u' | 'v' | 'w' | 'x' | 'y' | 'z' =>
         getIdentifier()
-      case '~' | '!' | '@' | '#' | '$' | '%' | '^' | '*' | '+' | '<' | '>' | '?' | ':' | '=' | '&' |
-          '|' | '\\' =>
+      case '~' | '!' | '@' | '#' | '$' | '%' | '^' | '*' | '+' | '<' | '>' | ':' | '=' | '&' | '|' |
+          '\\' =>
         getOperator()
+      case '?' =>
+        // A parameter, which no operator starts with: `?::int`
+        putChar(ch)
+        nextChar()
+        finishNamedToken()
       case '-' =>
         scanHyphen()
       case '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' =>
@@ -108,7 +113,7 @@ class SqlScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig()
   end fetchToken
 
   /** No operator of SQL has a sign or the start of a parameter after its first character */
-  override protected def endsOperator(c: Char): Boolean = true
+  override protected def signEndsOperator: Boolean = true
 
   /** SQL has no doc comments: `---` starts a line comment */
   override protected def getDocComment(): Unit = getLineComment()

@@ -483,8 +483,8 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
       case _ =>
         false
 
-  /** Whether an operator ends before `c`, a sign or parameter of the next value, as in `a=-1` */
-  protected def endsOperator(c: Char): Boolean = false
+  /** Whether an operator ends before a sign or parameter of the next value, as in `a=-1` */
+  protected def signEndsOperator: Boolean = false
 
   @tailrec
   final protected def getOperatorRest(): Unit =
@@ -499,7 +499,7 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
           putChar(ch)
           nextChar()
           getOperatorRest()
-      case '+' | '-' | '?' | '$' if endsOperator(ch) =>
+      case '+' | '-' | '?' | '$' if signEndsOperator =>
         finishNamedToken()
       case '~' | '!' | '@' | '#' | '$' | '%' | '^' | '+' | '-' | '<' | '?' | ':' | '=' | '&' | '|' |
           '\\' =>
