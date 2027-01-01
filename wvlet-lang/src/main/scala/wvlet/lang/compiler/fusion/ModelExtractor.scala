@@ -141,17 +141,36 @@ object ModelExtractor:
             m.name.name
           case v: ValDef =>
             v.name.name
+          case f: TopLevelFunctionDef =>
+            f.functionDef.name.name
+          case p: PartialQueryDef =>
+            p.name.name
         }
         .map(_.toLowerCase)
         .toSet
+    val unsupported = statements.collectFirst {
+      case s if !keepsNames(s) =>
+        s"its file has a ${s.nodeName} statement"
+    }
     if queries.size == 1 then
-      List(QuerySource(input.name, queries.head, Some(input.name), local, input.isSQL))
+      List(QuerySource(input.name, queries.head, Some(input.name), local, input.isSQL, unsupported))
     else
       queries
         .zipWithIndex
-        .map((q, i) => QuerySource(s"${input.name}#${i + 1}", q, None, local, input.isSQL))
+        .map((q, i) =>
+          QuerySource(s"${input.name}#${i + 1}", q, None, local, input.isSQL, unsupported)
+        )
 
   end parse
+
+  /** Whether the names of the queries mean the same without `s`, unlike after `use schema` */
+  private def keepsNames(s: LogicalPlan): Boolean =
+    s match
+      case _: Query | _: ModelDef | _: ValDef | _: TopLevelFunctionDef | _: PartialQueryDef |
+          _: FlowDef | _: ShowQuery | _: ExplainPlan | _: UseDevice =>
+        true
+      case _ =>
+        false
 
   /** The .wv and .sql files of the given files and folders, searched recursively */
   def readInputs(paths: Seq[String]): List[ExtractionInput] =

@@ -163,6 +163,72 @@ class QueryFusionTest extends UniTest:
     r.skipped.map(_._2).head shouldContain "which its file defines"
   }
 
+  test("don't fuse queries with functions or settings of their own file") {
+    def leftOut(q: String, other: String): String =
+      val r = extract(wv("a.wv", q), wv("b.wv", other))
+      r.models shouldBe Nil
+      r.skipped.toMap.apply("a.wv")
+    val net = "def net(x: double): double = x * 0.9\nfrom t group by a agg sum(net(b)) as s"
+    leftOut(net, net.replace("0.9", "0.8")) shouldContain "net, which its file defines"
+    val rate = "val rate = 2\nfrom t group by a agg sum(b * rate) as s"
+    leftOut(rate, rate.replace("= 2", "= 3")) shouldContain "rate, which its file defines"
+    val use = "use schema s1\nfrom t group by a agg b.sum as s"
+    leftOut(use, use.replace("s1", "s2")) shouldContain "UseSchema"
+    // Names of tables, aliases, and columns aren't the model or value of that name
+    List(
+      "model t = { from raw.t }\nfrom raw.t as t group by t.a agg sum(t.b) as s",
+      "model s = { from raw.t }\nfrom raw.t group by a agg b.sum as s",
+      "val b = 2\nfrom raw.t as p group by p.a agg sum(p.b) as s",
+      "flow f = { stage x = from u }\nfrom raw.t group by a agg b.sum as s"
+    ).foreach { q =>
+      extract(wv("a.wv", q), wv("b.wv", q)).models.size shouldBe 1
+    }
+  }
+
+  test("don't fuse SQL queries that group by an alias of another value") {
+    def byDay(unit: String) =
+      s"select date_trunc('${unit}', ts) as d, sum(x) as s from t group by d"
+    val r = extract(sql("q1.sql", byDay("day")), sql("q2.sql", byDay("month")))
+    r.models shouldBe Nil
+    r.skipped.head._2 shouldContain "group by the alias d"
+    def quoted(unit: String) = byDay(unit)
+      .replace("as d", "as \"Day\"")
+      .replace("by d", "by \"Day\"")
+    extract(sql("q1.sql", quoted("day")), sql("q2.sql", quoted("month"))).models shouldBe Nil
+    def byName(t: String) =
+      s"select ${t}.name as name, sum(p.x) as s from u join p on u.id = p.uid group by name"
+    extract(sql("q1.sql", byName("u")), sql("q2.sql", byName("p"))).models shouldBe Nil
+    extract(
+      sql("q1.sql", "select t.a as a, sum(b) as s from t group by a"),
+      sql("q2.sql", "select a, max(b) as m from t group by a")
+    ).models.size shouldBe 1
+  }
+
+  test("don't take a window call or a column for an aggregation") {
+    List("from t select a, b.sum() over (partition by a) as s", "from t as p select p.a, p.max")
+      .foreach { q =>
+        extract(wv("q1.wv", q), sql("q2.sql", "select count(*) as n from t")).models shouldBe Nil
+      }
+    // An aggregation inside the call still is one
+    extract(
+      sql("q1.sql", "select a, sum(sum(b)) over (order by a) as s from t group by a"),
+      sql("q2.sql", "select a, max(b) as m from t group by a")
+    ).models.size shouldBe 1
+  }
+
+  test("keep the name of a qualified column without an alias") {
+    val r = extract(
+      sql("q1.sql", "select x.a as k, sum(x.b) as s from t x group by x.a"),
+      sql("q2.sql", "select x.a, sum(x.b) as s2 from t x group by x.a order by a")
+    )
+    queryText(r.models.head, "q2.sql") shouldContain "k as a"
+    val fields = extract(
+      sql("q1.sql", "select addr.city as k, sum(b) as s from t group by addr.city"),
+      sql("q2.sql", "select addr.city, sum(b) as s2 from t group by addr.city order by city")
+    )
+    queryText(fields.models.head, "q2.sql") shouldContain "k as city"
+  }
+
   test("don't fuse different grouping keys or join conditions") {
     val r = extract(
       sql("q1.sql", "select a, sum(b) from t group by a"),
