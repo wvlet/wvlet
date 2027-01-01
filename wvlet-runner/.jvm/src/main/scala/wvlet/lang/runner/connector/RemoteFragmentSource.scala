@@ -149,7 +149,8 @@ object RemoteFragmentSource:
     * against `budget` when given. `estimate` gives the connector's estimate of the result, read
     * when the engine plans a scan of it. With `parquet`, DuckDB parts are read through temporary
     * Parquet files. `sendsKeys` lets scans write the build keys of joins above into the query, so
-    * only when the data boundary lets the rows behind them go to this connector
+    * only when the data boundary lets the rows behind them go to this connector. `storedNames` are
+    * the names of columns that the connector stores otherwise than `schemaFields` has them
     */
   def ofSQL(
       source: DBConnector,
@@ -159,7 +160,8 @@ object RemoteFragmentSource:
       budget: Option[RemoteRowBudget],
       estimate: () => RemoteEstimate = () => RemoteEstimate.unknown,
       parquet: Boolean = false,
-      sendsKeys: Boolean = false
+      sendsKeys: Boolean = false,
+      storedNames: Map[String, String] = Map.empty
   ): RemoteFragmentSource =
     val declared = declaredSchema(schemaFields)
     val strings  = stringColumns(schemaFields)
@@ -199,7 +201,8 @@ object RemoteFragmentSource:
           budget,
           estimate,
           strings,
-          sendsKeys = sendsKeys
+          sendsKeys = sendsKeys,
+          storedNames = storedNames
         )
     end match
 
@@ -275,14 +278,16 @@ case class OpenedFragment(batches: Iterator[Batch], handle: AutoCloseable, cance
   * condition of the scan's query ([[KeyFilterSQL]]), so the connector returns only rows that may
   * match. So do string build keys ([[ScanSpec.stringKeyFilters]]) over `stringColumns`, the columns
   * declared as strings. Keys are rows of the join's other inputs, so a scan takes them only with
-  * `sendsKeys`
+  * `sendsKeys`. `storedNames` are the names of columns that the connector stores otherwise than
+  * `declared` has them
   */
 abstract class SqlFragmentSource(
     declared: Option[Schema],
     budget: Option[RemoteRowBudget],
     estimate: () => RemoteEstimate,
     stringColumns: Set[String] = Set.empty,
-    sendsKeys: Boolean = false
+    sendsKeys: Boolean = false,
+    storedNames: Map[String, String] = Map.empty
 ) extends RemoteFragmentSource
     with LogSupport:
 
@@ -321,6 +326,8 @@ abstract class SqlFragmentSource(
           case _ =>
             None
 
+  private def storedName(column: String): String = storedNames.getOrElse(column, column)
+
   /** The query of a scan selecting `selected` from the fragment, with the scan's key filters */
   private[connector] def scanQuery(selected: String, spec: ScanSpec): String =
     val keys =
@@ -328,13 +335,13 @@ abstract class SqlFragmentSource(
         .keyFilters
         .flatMap { k =>
           keyTypeOf(k.column).flatMap(t =>
-            KeyFilterSQL.condition(k.column, t, k.min, k.max, k.keys, dialect)
+            KeyFilterSQL.condition(storedName(k.column), t, k.min, k.max, k.keys, dialect)
           )
         } ++
         spec
           .stringKeyFilters
           .filter(k => takesStringKeys(k.column))
-          .flatMap(k => KeyFilterSQL.stringCondition(k.column, k.keys, dialect))
+          .flatMap(k => KeyFilterSQL.stringCondition(storedName(k.column), k.keys, dialect))
     val where =
       if keys.isEmpty then
         ""
@@ -366,7 +373,7 @@ abstract class SqlFragmentSource(
       if columns.isEmpty then
         "1"
       else
-        columns.map(dialect.identifierQuote(_)).mkString(", ")
+        columns.map(c => dialect.identifierQuote(storedName(c))).mkString(", ")
     val query = scanQuery(selected, spec)
     new Iterator[Batch]:
       private var opened: Option[OpenedFragment]  = None
@@ -442,8 +449,9 @@ class JdbcFragmentSource(
     estimate: () => RemoteEstimate = () => RemoteEstimate.unknown,
     stringColumns: Set[String] = Set.empty,
     parquetColumns: Set[String] = Set.empty,
-    sendsKeys: Boolean = false
-) extends SqlFragmentSource(declared, budget, estimate, stringColumns, sendsKeys):
+    sendsKeys: Boolean = false,
+    storedNames: Map[String, String] = Map.empty
+) extends SqlFragmentSource(declared, budget, estimate, stringColumns, sendsKeys, storedNames):
 
   override protected def dialect: DBType = db.dbType
 

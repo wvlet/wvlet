@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner.connector
 
+import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
@@ -25,15 +26,29 @@ import wvlet.lang.connector.duckdb.DuckDBConnector
 import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.JsonRows
+import wvlet.lang.engine.catalog.KeyFilter
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.vector.Blob
+import wvlet.lang.engine.vector.Field
 import wvlet.lang.engine.vector.PType
+import wvlet.lang.engine.vector.Schema
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
+import wvlet.lang.model.DataType.SchemaType
+import wvlet.lang.api.Span
 import wvlet.lang.model.plan.ExecuteQuery
 import wvlet.lang.model.plan.ExecuteTasks
 import wvlet.lang.model.plan.ExecutionPlan
 import wvlet.lang.model.plan.Relation
+import wvlet.lang.model.plan.TableScan
+import wvlet.lang.model.plan.Limit
+import wvlet.lang.model.plan.Project
+import wvlet.lang.model.expr.BackQuotedIdentifier
+import wvlet.lang.model.expr.LongLiteral
+import wvlet.lang.model.expr.SingleColumn
+import wvlet.lang.model.expr.UnquotedIdentifier
+import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.runner.federation.FederationPart
 import wvlet.uni.test.UniTest
 
 import scala.util.control.NonFatal
@@ -169,6 +184,70 @@ class RemoteFragmentSourceTest extends UniTest:
   test("should sum a decimal(38,10) column exactly on the engine") {
     val rows = runOn(amounts, "from amounts_t | agg amount.sum as total").rows.toSeq
     amountText(rows.head(0)) shouldBe exact
+  }
+
+  // A part whose scans keep their query instead of running it
+  private class RecordedPart(val fragment: String, val dialect: DBType, part: FederationPart)
+      extends SqlFragmentSource(
+        declared = Some(Schema(part.fields.map(f => Field(f.name.name, PType.Int64)).toIndexedSeq)),
+        budget = None,
+        estimate = () => RemoteEstimate.unknown,
+        sendsKeys = true,
+        storedNames = part.storedNames(dialect)
+      ):
+    val name                                      = "recorded"
+    val site                                      = part.site
+    val queries                                   = List.newBuilder[String]
+    override protected def resultSchema(): Schema = schema
+    override protected def open(query: String, schema: Schema): OpenedFragment =
+      queries += query
+      OpenedFragment(Iterator.empty, () => (), () => ())
+
+  test("should ask Snowflake for the columns a part names by the names it stores") {
+    def column(name: String) = NamedType(Name.termName(name), DataType.LongType)
+    val orders               = TableScan(
+      TableName(Some("db"), Some("public"), "orders"),
+      SchemaType(None, Name.typeName("orders"), List("A", "lower").map(column)),
+      Nil,
+      Span.NoSpan,
+      connectorName = Some("sf")
+    )
+    val a        = UnquotedIdentifier("A", Span.NoSpan)
+    val selected = Project(
+      orders,
+      List(
+        a,
+        UnquotedIdentifier("b1", Span.NoSpan),
+        UnquotedIdentifier("lower", Span.NoSpan),
+        BackQuotedIdentifier("Date", DataType.LongType, Span.NoSpan),
+        BackQuotedIdentifier("a.b", DataType.LongType, Span.NoSpan),
+        UnquotedIdentifier("order", Span.NoSpan)
+      ).map(SingleColumn(_, a, Span.NoSpan)),
+      Span.NoSpan
+    )
+    def queryOf(body: Relation, dialect: DBType, key: String): String =
+      val part   = FederationPart("sf", body, body.relationType.fields)
+      val source = RecordedPart(
+        GenSQL.generateFragmentSQL(body, dialect)(using Context.NoContext),
+        dialect,
+        part
+      )
+      source.scan(ScanSpec(keyFilters = Seq(KeyFilter(key, 1, 9, None)))).hasNext shouldBe false
+      source.queries.result().head.replaceAll("\\s+", " ")
+
+    val sql = queryOf(
+      Limit(selected, LongLiteral(5, "5", Span.NoSpan), Span.NoSpan),
+      DBType.Snowflake,
+      "b1"
+    )
+    sql shouldContain """A as b1, A as lower, A as "Date", A as "a.b", A as "order" from"""
+    sql shouldContain """select "A", "B1", "LOWER", "Date", "a.b", "order" from ("""
+    sql shouldContain """where "B1" between 1 and 9"""
+    // The columns of a table keep the names of the catalog
+    queryOf(orders, DBType.Snowflake, "lower") shouldContain """select "A", "lower" from ("""
+    // Names match in any case there
+    queryOf(selected, DBType.DuckDB, "b1") shouldContain
+      """select "A", "b1", "lower", "Date", "a.b", "order" from ("""
   }
 
   test("should end a query whose limit stops the scan early") {

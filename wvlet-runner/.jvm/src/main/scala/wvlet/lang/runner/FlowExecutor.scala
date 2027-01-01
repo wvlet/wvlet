@@ -2192,7 +2192,8 @@ class FlowExecutor(
             part.fields,
             estimate,
             options.isEnabled(FederationOption.ParquetTransport),
-            sendsKeys = dataBoundary.permitsAll(body, part.site, r => List(ownerOf(r)))
+            sendsKeys = dataBoundary.permitsAll(body, part.site, r => List(ownerOf(r))),
+            storedNames = part.storedNames(db.dbType)
           )
           workEnv.info(
             s"Stage ${stageName} reads from ${part.site} as ${staging} when scanned:\n${summon[
