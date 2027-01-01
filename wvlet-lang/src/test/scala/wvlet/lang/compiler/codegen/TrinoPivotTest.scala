@@ -123,11 +123,10 @@ class TrinoPivotTest extends UniTest:
   }
 
   test("need a group by over an input whose columns are unknown") {
-    val e = intercept[WvletLangException](
-      sql(s"from sql\"select 1 as id, 'a' as s, 2 as k\"\n${on}\nagg k.sum")
-    )
-    e.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
-    e.getMessage shouldContain "needs a group by"
+    val input = "from sql\"select 1 as id, 'a' as s, 2 as k\""
+    Seq(input, s"${input}\nselect *", s"${input}\nselect *, 1 as x").foreach { q =>
+      failure(s"${q}\n${on}\nagg k.sum").getMessage shouldContain "needs a group by"
+    }
   }
 
   test("append the names of the aggregates") {

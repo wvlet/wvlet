@@ -65,8 +65,9 @@ object TrinoRewritePivot extends Phase("rewrite-pivot"):
 
   // Without a group by, the other columns of the input are the grouping keys
   private def canRewrite(p: Pivot): Boolean =
-    p.pivotKeys.forall(_.values.nonEmpty) &&
-      (p.groupingKeys.nonEmpty || !p.child.relationType.hasUnknownColumns)
+    val input           = p.child.relationType
+    def hasKnownColumns = !input.hasUnknownColumns && !input.fields.exists(_.name.name == "*")
+    p.pivotKeys.forall(_.values.nonEmpty) && (p.groupingKeys.nonEmpty || hasKnownColumns)
 
   /**
     * A group by with one filtered aggregate per combination of the keys' values and aggregate,
