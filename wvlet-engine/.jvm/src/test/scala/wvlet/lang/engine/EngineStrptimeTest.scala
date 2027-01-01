@@ -91,4 +91,69 @@ class EngineStrptimeTest extends UniTest:
     results("SELECT strptime('2020-01-01', ['%Y-%m-%d', NULL])")._2 shouldContain "non-NULL strings"
   }
 
+  test("should take spaces, hours, and years as DuckDB does") {
+    val texts = Seq(
+      "2020-01-05",
+      "2020-01-05 ",
+      " 2020-01-05",
+      "2020-01-05\t",
+      "2020-01-05\n",
+      "2020-01- 5",
+      "2020- 1-05",
+      "2020-1-5",
+      "+2024-01-05",
+      "-0044-03-15",
+      "２０２０-01-05",
+      "2020-01-05  10",
+      "2020-01-05 10",
+      "2020-01-05\t10",
+      "2020-01-0510",
+      " Mon 2024-01-01",
+      "Mon  2024-01-01",
+      "Mon2024-01-01",
+      "13:30",
+      "12:30",
+      "00:30",
+      "1:30",
+      " 1:30 ",
+      "1: 30",
+      "10:00:00. 5",
+      "10:00:00.5",
+      "10:30 PM",
+      "10:30  PM",
+      "10:30PM",
+      "13:30 PM",
+      ""
+    )
+    val formats = Seq(
+      "%Y-%m-%d",
+      " %Y-%m-%d",
+      "%Y-%m-%d ",
+      "%Y-%m-%d %H",
+      "%Y-%m-%d  %H",
+      "%a %Y-%m-%d",
+      "%I:%M",
+      "%H:%M",
+      "%H:%M:%S.%f",
+      "%I:%M %p",
+      "%I:%M%p"
+    )
+    val values   = texts.map(t => s"('${t}')").mkString(", ")
+    val failures = formats.flatMap { f =>
+      val (d, e) = results(s"SELECT s, try_strptime(s, '${f}') FROM (VALUES ${values}) t(s)")
+      Option.when(d.startsWith("error") || d != e)(s"${f}\n  duckdb: ${d}\n  engine: ${e}")
+    }
+    if failures.nonEmpty then
+      fail(failures.mkString("\n"))
+  }
+
+  test("should parse in a flow query as its SQL for DuckDB does") {
+    val flow =
+      """from [['2020-01-05 '], ['2020-01- 5']] as t(s)
+        |select s.try_to_timestamp('%Y-%m-%d') as t""".stripMargin
+    val rows = FlowRows.engine(flow)
+    rows.mkString shouldContain "2020-01-05"
+    rows shouldBe FlowRows.generated(flow)
+  }
+
 end EngineStrptimeTest
