@@ -417,12 +417,7 @@ object Typer extends Phase("typer") with LogSupport:
         resolveFlowDef(f)(using ctx.newContext(f.symbol))
       // Handle Relation - propagate input type through relational operators
       case r: Relation =>
-        val resolved =
-          resolveRelation(r) match
-            case a: AppendTo if a.isMerge =>
-              resolveMergeClauses(a)
-            case other =>
-              other
+        val resolved = resolveClauses(resolveRelation(r), Map.empty)
         MissingColumnCheck.report(resolved)
         resolved
       // Handle ForLoop - types the body once with the loop variable in scope
@@ -1137,88 +1132,103 @@ object Typer extends Phase("typer") with LogSupport:
           case o =>
             o
 
+  /** Resolve an expression over the rows of `input` as the condition of a `where` */
+  private def resolveCondition(e: Expression, input: Relation, scope: Map[String, RelationType])(
+      using ctx: Context
+  ): Expression =
+    resolveRelation(Filter(input, e, e.span), scope) match
+      case f: Filter =>
+        f.filterExpr
+      case _ =>
+        e
+
   /**
-    * Resolve the expressions of merge clauses as a `where` over a join does, in which the incoming
-    * rows have the name `new`, and those of the table its name
+    * Resolve the conditions of route cases and the expressions of merge clauses, which are neither
+    * expressions nor plans of their own, so [[resolveRelation]] doesn't reach them
     */
-  private def resolveMergeClauses(a: AppendTo)(using ctx: Context): AppendTo =
-    def typeOf(r: Relation): Option[RelationType] = Some(r.relationType).filter(_.isResolved)
-    val table                                     =
+  private def resolveClauses(body: Relation, scope: Map[String, RelationType])(using
+      ctx: Context
+  ): Relation =
+    var hasClauses = false
+    body.traverse {
+      case r: FlowRoute =>
+        hasClauses ||= r.cases.exists(_.condition.isDefined)
+      case a: AppendTo =>
+        hasClauses ||= a.isMerge
+    }
+    if !hasClauses then
+      body
+    else
+      body
+        .transformUp {
+          case r: FlowRoute =>
+            val input      = UnquotedIdentifier("__route_input", r.span)
+            val routeScope = scope + (input.fullName -> r.child.relationType)
+            val routed     = r.copy(cases =
+              r.cases
+                .map(c =>
+                  c.copy(condition =
+                    c.condition.map(resolveCondition(_, TableRef(input, r.span), routeScope))
+                  )
+                )
+            )
+            routed.copyMetadataFrom(r)
+            routed.tpe = r.tpe
+            routed
+          case a: AppendTo if a.isMerge =>
+            resolveMergeClauses(a, scope)
+        }
+        .asInstanceOf[Relation]
+
+  end resolveClauses
+
+  /**
+    * In the clauses of a merge, the incoming rows have the name `new`, and those of the table its
+    * name
+    */
+  private def resolveMergeClauses(a: AppendTo, scope: Map[String, RelationType])(using
+      ctx: Context
+  ): AppendTo =
+    val table =
       a.target match
-        case q: QualifiedName =>
-          RelationRefResolver.resolveTableRef(TableRef(q, q.span)) match
-            case t: TableScan =>
-              typeOf(t)
-            case _ =>
-              None
+        // GenSQL reads `new` as the incoming row, also when the table has that name
+        case q: QualifiedName if a.mergeAlias != MergePlan.SourceAlias =>
+          RelationRefResolver
+            .resolveStoredTable(TableRef(q, q.span))
+            .collect { case t: TableScan =>
+              a.mergeAlias -> t.relationType
+            }
         case _ =>
           None
-    val inputs = List(MergePlan.SourceAlias -> typeOf(a.child), a.mergeAlias -> table).collect {
-      case (name, Some(columns)) =>
+    val inputs = (List(MergePlan.SourceAlias -> a.child.relationType) ++ table).collect {
+      case (name, columns) if columns.isResolved =>
         name -> DataType.AliasedType(Name.typeName(name), columns)
     }
-    val scope: Map[String, RelationType] = inputs.toMap
-    val rows                             = inputs
+    val rows = inputs
       .map[Relation]((name, _) => TableRef(UnquotedIdentifier(name, a.span), a.span))
       .reduceOption(Join(JoinType.CrossJoin, _, _, NoJoinCriteria, asof = false, a.span))
-    def resolve(e: Expression): Expression =
-      rows.map(r => resolveRelation(Filter(r, e, e.span), scope)) match
-        case Some(f: Filter) =>
-          f.filterExpr
-        case _ =>
-          e
-    def resolved(sets: List[UpdateAssignment]) = sets.map(x => x.copy(expr = resolve(x.expr)))
-    val typed                                  = a.copy(mergeClauses =
+    def resolve(e: Expression): Expression = rows
+      .map(resolveCondition(e, _, scope ++ inputs))
+      .getOrElse(e)
+    def resolveAll(sets: List[UpdateAssignment]) = sets.map(x => x.copy(expr = resolve(x.expr)))
+    val merge                                    = a.copy(mergeClauses =
       a.mergeClauses
         .map { c =>
           val action =
             c.action match
               case MergeAction.Update(sets) =>
-                MergeAction.Update(resolved(sets))
+                MergeAction.Update(resolveAll(sets))
               case MergeAction.Insert(sets) =>
-                MergeAction.Insert(resolved(sets))
+                MergeAction.Insert(resolveAll(sets))
               case MergeAction.Delete =>
                 MergeAction.Delete
           c.copy(condition = c.condition.map(resolve), action = action)
         }
     )
-    typed.copyMetadataFrom(a)
-    typed
+    merge.copyMetadataFrom(a)
+    merge
 
   end resolveMergeClauses
-
-  /**
-    * Resolve the conditions of route cases as a `where` over the route's input does. A route case
-    * is neither an expression nor a plan, so [[resolveRelation]] doesn't reach them
-    */
-  private def resolveRouteCases(body: Relation, stageScope: Map[String, RelationType])(using
-      ctx: Context
-  ): Relation =
-    var hasCondition = false
-    body.traverse { case r: FlowRoute =>
-      hasCondition ||= r.cases.exists(_.condition.isDefined)
-    }
-    if !hasCondition then
-      body
-    else
-      body
-        .transformUp { case r: FlowRoute =>
-          val input = UnquotedIdentifier("__route_input", r.span)
-          val scope = stageScope + (input.fullName -> r.child.relationType)
-          def resolve(cond: Expression): Expression =
-            resolveRelation(Filter(TableRef(input, r.span), cond, cond.span), scope) match
-              case f: Filter =>
-                f.filterExpr
-              case _ =>
-                cond
-          val routed = r.copy(cases =
-            r.cases.map(c => c.copy(condition = c.condition.map(resolve)))
-          )
-          routed.copyMetadataFrom(r)
-          routed.tpe = r.tpe
-          routed
-        }
-        .asInstanceOf[Relation]
 
   /**
     * Resolve and type the body of each flow stage, making previously-defined stage names resolvable
@@ -1282,7 +1292,7 @@ object Typer extends Phase("typer") with LogSupport:
           }
         // Stage bodies go through the same full resolution path as top-level queries (function
         // inlining, aggregation shorthands like `agg _.count`), with prior stage names in scope
-        val newBody = s.body.map(b => resolveRouteCases(resolveRelation(b, stageScope), stageScope))
+        val newBody = s.body.map(b => resolveClauses(resolveRelation(b, stageScope), stageScope))
         newBody.foreach(MissingColumnCheck.report(_, f.params.map(_.name.name).toSet))
         (s.body, newBody) match
           case (Some(_: FlowShell), Some(command: FlowShell)) =>
