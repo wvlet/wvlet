@@ -303,4 +303,40 @@ class FunctionInlineTest extends UniTest:
         |""".stripMargin) shouldContain "lambda e: e + x"
   }
 
+  // The definition has a text column n, whose methods aren't those of the number
+  for definition <- List(
+      "model u = { from [['x']] as t(n) }",
+      "val u(n) = [['x']]",
+      "def u(n: int): string = 'x'"
+    )
+  do
+    test(s"find the methods of an alias's columns beside ${definition}") {
+      for (query, call) <- List(
+          "from [[1, -2]] as u(id, n) select u.n.abs as a" -> "abs(u.n)",
+          "from [[1, -2]] as u(id, n) where u.n.abs > 1"   -> "abs(u.n)",
+          """from [[1]] as t(id)
+            |join { from [[1, -2]] as r(id, n) } as u on t.id = u.id
+            |select u.n.abs as a""".stripMargin -> "abs(u.n)"
+        )
+      do
+        generateSQL(s"${definition}\n${query}") shouldContain call
+    }
+
+  test("find the methods of an alias's columns in the body of a model of that name") {
+    generateSQL("""model u = { from [[1, -2]] as u(id, n) select u.n.abs as a }
+        |from u""".stripMargin) shouldContain "abs(u.n)"
+  }
+
+  test("read a lambda's parameter, not the alias of its name") {
+    generateSQL("""from [[['a'], -2]] as u(xs, n)
+        |select xs.transform(u -> u.length) as a, u.n.abs as b""".stripMargin) shouldContain
+      "length(u)"
+  }
+
+  test("read the fields of a val beside a table of its name") {
+    generateSQL("""table t = { n: int }
+        |val t = {n: 'x'}
+        |from t select t.n.length as a""".stripMargin) shouldContain "length("
+  }
+
 end FunctionInlineTest

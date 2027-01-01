@@ -600,6 +600,34 @@ object TyperRules:
   }
 
   /**
+    * The type of `x` in `x.name`. A relation of the input named `x` hides the models, table values,
+    * and functions of that name, but not a column, a name that the query binds, or a `val` of a
+    * plain value, which GenSQL puts in place of its name
+    */
+  private[compiler] def identifierQualifierType(id: Identifier)(using ctx: Context): Type =
+    def isHidden(sym: Symbol): Boolean =
+      sym.isCompleting || (
+        sym.symbolInfo match
+          case v: ValSymbolInfo =>
+            sym.tree.isInstanceOf[ValDef] && v.dataType.isInstanceOf[RelationType]
+          case _ =>
+            true
+      )
+    val mayNameRelation =
+      id.tpe match
+        case _: (ErrorType | Type.FunctionType) =>
+          true
+        case _: RelationType | DataType.UnknownType =>
+          id.symbol != Symbol.NoSymbol && isHidden(id.symbol)
+        case _ =>
+          // A column, whose identifier may still have the symbol of an earlier pass
+          false
+    Option
+      .when(mayNameRelation)(id.unquotedValue)
+      .flatMap(RelationType.findRelation(ctx.inputType, _))
+      .getOrElse(id.tpe)
+
+  /**
     * Rules for typing DotRef expressions: field access on a schema-typed qualifier, or a method
     * reference (e.g. {{{x.to_double}}}) typed by the method's declared return type. Typing a method
     * reference lets an enclosing call resolve its qualifier type without inlining the reference
@@ -617,9 +645,8 @@ object TyperRules:
                   r
               }
               .getOrElse(row.tpe)
-          case (id: Identifier, _: (ErrorType | Type.FunctionType)) =>
-            // Not a column: the qualifier may name a relation in the input, which hides a function
-            RelationType.findRelation(ctx.inputType, id.unquotedValue).getOrElse(id.tpe)
+          case (id: Identifier, _) =>
+            identifierQualifierType(id)
           case (_, t) =>
             t
       val fieldName = dotRef.name.leafName

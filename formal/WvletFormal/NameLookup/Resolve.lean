@@ -9,6 +9,8 @@ Name resolution in the Typer:
   returns, except that an input column shadows a function definition that is not completing, and a
   model argument. GenSQL rejects a model parameter named like a column of the input it is read
   over, so an argument beside a column is a parameter of a model that reads this one.
+- `qualifier` is `TyperRules.identifierQualifierType`: what `x` in `x.name` denotes, where a relation
+  of the input hides the definitions of its name.
 - `resolveRelation` is `RelationRefResolver.resolveTableRef` behind the CTE and flow-stage names of
   `Typer.prepare`: what `from x` denotes.
 - `resolveQualified` is its table tier for a qualified name (`from a.b`, `a.b.c`, `a.b.c.d`): a
@@ -388,6 +390,55 @@ theorem relationSymbol_parameter (found : Option Info) (h : ∀ i, found = some 
   | some i =>
     have hi := h i rfl
     simp [relationSymbol, Option.filter, hi, resolveRelation]
+
+/-! ## Qualifiers of columns -/
+
+/--
+A name that stays what it is beside a relation: one that the query binds, such as a lambda's
+parameter, an argument of a model, or a `val` of a plain value, which GenSQL puts in place of its
+name.
+-/
+def Info.isBound (i : Info) : Bool :=
+  (i.kind == .value || i.kind == .argument || i.kind == .constant) && !i.completing
+
+/-- What `x` in `x.name` denotes in an expression. -/
+inductive QualifierResult (α : Type) where
+  | relation -- the relation of the input with that name
+  | column
+  | symbol (b : α)
+  | unresolved
+deriving Repr, DecidableEq
+
+/--
+`identifierQualifierType`: `related` says that a relation of the input has the name. It takes the
+place of a definition and of a name that isn't resolved.
+-/
+def qualifier {α : Type} (found : Option α) (info : α → Info) (column : Column) (related : Bool) :
+    QualifierResult α :=
+  match identify found info column with
+  | .column => .column
+  | .symbol b => if related && !(info b).isBound then .relation else .symbol b
+  | .unresolved => if related then .relation else .unresolved
+
+/-- Without a relation of that name, the qualifier is what the bare name is. -/
+theorem qualifier_unrelated {α : Type} (found : Option α) (info : α → Info) (column : Column) :
+    qualifier found info column false =
+      match identify found info column with
+      | .column => .column
+      | .symbol b => .symbol b
+      | .unresolved => .unresolved := by
+  unfold qualifier; cases identify found info column <;> simp
+
+/--
+A definition elsewhere never changes what the qualifier denotes: with a relation of that name and no
+column, adding a model, a table value, or a function of the name leaves it the relation.
+-/
+theorem qualifier_definition {α : Type} (found : Option α) (info : α → Info)
+    (h : ∀ b, found = some b → (info b).isBound = false) :
+    qualifier found info .none true = .relation := by
+  cases found with
+  | none => simp [qualifier, identify]
+  | some b => simp [qualifier, identify, Column.shadows, h b rfl]
 
 /-! ## Qualified table names
 

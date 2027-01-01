@@ -63,4 +63,11 @@ class MergeSqlTest extends UniTest:
     sql shouldContain "length(__wv_new.n)"
   }
 
+  test("call methods on the columns of a table with the name of a model in the query") {
+    sqlOf("""model t = { from [['x']] as r(n) }
+        |from [[1, 2]] as r(id, n)
+        |append to s.t on id
+        |  when matched then update n = t.n.abs""".stripMargin) shouldContain "abs(__wv_t.n)"
+  }
+
 end MergeSqlTest
