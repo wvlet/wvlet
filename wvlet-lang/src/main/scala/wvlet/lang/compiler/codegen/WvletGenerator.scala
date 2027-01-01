@@ -939,7 +939,18 @@ class WvletGenerator(
             relationWithFrom(j.right)(using InStatement)
           else
             // Its steps would apply to the join
-            codeBlock(relation(j.right)(using InStatement))
+            val block = codeBlock(relation(j.right)(using InStatement))
+            // The braces hide the name of a sampled table
+            j.right match
+              case s: Sample =>
+                group(
+                  wl(
+                    block,
+                    JoinInput.visibleName(s.child).map(n => wl("as", expr(NameExpr.fromString(n))))
+                  )
+                )
+              case _ =>
+                block
 
         val asof: Option[Doc] =
           if j.asof then
