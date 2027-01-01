@@ -699,6 +699,15 @@ class RemoteStagesTest extends UniTest:
             |flow G = {
             |  stage a = from hidden
             |}
+            |model seen = {
+            |  from visible
+            |}
+            |model seen_again = {
+            |  from seen
+            |}
+            |flow M = {
+            |  stage a = from seen_again
+            |}
             |flow H = {
             |  stage a = from [[1]] as t(id) | append to added
             |  stage b = from [[2]] as t(id) | append to added depends on a
@@ -718,6 +727,11 @@ class RemoteStagesTest extends UniTest:
     grants.head shouldContain s"read on table ${catalog}.main.visible"
     grants.flatten.exists(_.contains("other")) shouldBe false
     grants(1) shouldBe Set("run_job on org acme")
+
+    // The grants on the tables that its models read
+    val reading = OnlyThere()
+    check(p.run("M", reading))
+    grantsOf(reading.tasks.asScala.head) shouldContain s"read on table ${catalog}.main.visible"
 
     val adding = OnlyThere()
     check(p.run("H", adding))
