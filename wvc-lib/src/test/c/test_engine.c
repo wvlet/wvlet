@@ -1,6 +1,7 @@
 // Runs queries through libwvlet's engine API. Run from wvc-lib/ (make c-engine).
 #include <pthread.h>
 #include <spawn.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,19 +50,32 @@ static void *query_in_thread(void *arg) {
   return NULL;
 }
 
+static atomic_int slow_query_ended;
+
 static void *slow_query(void *arg) {
   // Runs for minutes unless cancelled
-  return wvlet_engine_query_json(
+  char *r = wvlet_engine_query_json(
       *(int64_t *)arg,
       "from tpch.sf1.lineitem as a join tpch.sf1.lineitem as b on a.l_orderkey < b.l_partkey "
       "and a.l_comment < b.l_comment agg _.count as c");
+  atomic_store(&slow_query_ended, 1);
+  return r;
 }
 
 static void test_cancel(int64_t engine) {
   pthread_t thread;
   pthread_create(&thread, NULL, slow_query, &engine);
-  sleep(2);
-  expect(wvlet_engine_cancel(engine) == 0, "cancel from another thread", NULL);
+  // A cancel before the query starts does nothing, so cancel until it ends
+  int cancelled = 0;
+  for (int i = 0; i < 600 && !atomic_load(&slow_query_ended); i++) {
+    usleep(100 * 1000);
+    cancelled = wvlet_engine_cancel(engine);
+  }
+  expect(cancelled == 0, "cancel from another thread", NULL);
+  if (!atomic_load(&slow_query_ended)) {
+    printf("FAILED: the cancelled query still runs after a minute\n");
+    exit(1);
+  }
   void *r = NULL;
   pthread_join(thread, &r);
   expect(contains(r, "QUERY_CANCELLED"), "fail the cancelled query", r);
@@ -194,6 +208,22 @@ static void test_database(const char *program) {
 }
 
 static void test_compile(void) {
+  char *sql = wvlet_compile_query("[\"-q\",\"select 1 as x\"]");
+  expect(contains(sql, "select 1 as x"), "compile to SQL text", sql);
+  wvlet_free_string(sql);
+  sql = wvlet_compile_query("[\"-w\",\"../spec/basic\",\"-q\",\"from person\"]");
+  expect(contains(sql, "person.json"), "compile with a working folder", sql);
+  wvlet_free_string(sql);
+  sql = wvlet_compile_query("[\"-q\",\"from [[1]] as t(a)\\nselect a a a\"]");
+  expect(sql != NULL && sql[0] == '\0', "answer an empty text for a wrong query", sql);
+  wvlet_free_string(sql);
+
+  expect(wvlet_compile_main("[\"compile\",\"select 1\"]") == 0, "run a command", NULL);
+  expect(wvlet_compile_main("[\"compile\",\"select a a a\"]") == 1,
+         "return 1 for a failed command, and go on", NULL);
+  expect(wvlet_compile_main("[\"native-check\",\"server\"]") == 1,
+         "return 1 for a command that only the JVM runs", NULL);
+
   char *r = wvlet_compile_query_json("[\"-q\",\"select 1 as x\"]");
   expect(contains(r, "\"success\":true") && contains(r, "1 as x"), "compile to SQL", r);
   wvlet_free_string(r);

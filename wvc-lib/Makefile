@@ -11,7 +11,7 @@ ARGS:="--help"
 export WVLET_HISTORY=off
 
 clean:
-	rm -rf $(TARGET)/test-* $(OUT_DIR)/*.so
+	rm -rf $(TARGET)/test-* $(LIB_SHARED)
 
 # check is Mac OS
 ifeq ($(shell uname),Darwin)
@@ -31,7 +31,10 @@ LIBS:=-l$(LIB_NAME) -lpthread -lcrypto
 INCLUDE_OPTS:=-Isrc/main/resources/scala-native
 
 test: $(LIB_SHARED)
-	$(MAKE) rust c c++ ARGS="compile 'select 1'"
+	$(MAKE) $(TARGET)/test-rust $(TARGET)/test-c $(TARGET)/test-c++
+	for host in rust c c++; do \
+	  $(RUN_OPTS) $(TARGET)/test-$$host compile 'select 1' | grep 'select 1' || exit 1; \
+	done
 	$(MAKE) c-engine c++-engine rust-engine c-udf
 
 # sbt 2 writes $(LIB_SHARED) to ../target/out/native0.5/scala-<ver>/wvc-lib/, so nothing

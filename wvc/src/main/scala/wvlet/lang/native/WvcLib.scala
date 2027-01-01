@@ -4,6 +4,7 @@ import wvlet.uni.log.LogSupport
 import wvlet.uni.weaver.Weaver
 import wvlet.uni.weaver.codec.PrimitiveWeaver.given
 import wvlet.lang.api.StatusCode
+import wvlet.lang.cli.WvletCliMain
 import wvlet.lang.api.v1.compile.CompileResponse
 import wvlet.lang.api.v1.compile.CompileError
 
@@ -53,14 +54,14 @@ object WvcLib extends LogSupport:
     * @param argJson
     *   json string representing command line arguments ["arg1", "arg2", ...]
     * @return
+    *   the exit code of the command, 0 or 1. The process of the host goes on
     */
   @exported("wvlet_internal_compile_main")
   def compile_main(argJson: CString): Int =
     try
       val json = fromCString(argJson)
       val args = summon[Weaver[Array[String]]].fromJson(json)
-      WvcMain.main(args)
-      0
+      WvletCliMain.run(args)
     catch
       case e: Throwable =>
         warnError(e)
@@ -76,10 +77,9 @@ object WvcLib extends LogSupport:
   @exported("wvlet_internal_compile_query")
   def compile_query(argJson: CString): CString =
     try
-      val json     = fromCString(argJson)
-      val args     = summon[Weaver[Array[String]]].fromJson(json)
-      val (sql, _) = WvcMain.compileWvletQuery(args)
-      toCString(sql)
+      val json = fromCString(argJson)
+      val args = summon[Weaver[Array[String]]].fromJson(json)
+      toCString(WvcMain.compileWvletQuery(args))
     catch
       case e: Throwable =>
         warnError(e)
@@ -104,7 +104,7 @@ object WvcLib extends LogSupport:
 
       val response =
         try
-          val (sql, _) = WvcMain.compileWvletQuery(args)
+          val sql = WvcMain.compileWvletQuery(args)
           CompileResponse(success = true, sql = Some(sql))
         catch
           case e: Throwable =>
