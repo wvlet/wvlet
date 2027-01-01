@@ -63,6 +63,35 @@ class GroupTableByteKeysTest extends UniTest:
       t.groupIds(Array(v), xs.size).toSeq
     }
 
+  test("should keep the keys that don't fit in the array of bytes as Strings") {
+    val xs = (0 until 40).map(i =>
+      if i == 7 then
+        null
+      else
+        "k" * (i % 5) + i
+    )
+    def storeOf(maxArena: Int): GroupTable.StrStore =
+      val s = GroupTable.StrStore(byteKeys = true, maxArena)
+      val v = bytes(xs*)
+      xs.indices.foreach(s.add(v, _))
+      s
+    val store = storeOf(50)
+    val v     = bytes(xs*)
+    // The store counts the bytes of the keys outside its array, which would all fit in 256 bytes
+    val total                         = xs.filter(_ != null).map(_.length).sum
+    def outsideArray(size: Int): Long = storeOf(size).bytes - size
+    (total <= 256) shouldBe true
+    (outsideArray(50) - outsideArray(256) >= total - 50) shouldBe true
+    val k = store.result(xs.size)
+    xs.indices.map(k.get) shouldBe xs
+    for
+      g <- xs.indices
+      i <- xs.indices
+    do
+      store.equalsAt(g, v, i) shouldBe (g == i)
+      store.equalsAt(g, strs(xs*), i) shouldBe (g == i)
+  }
+
   test("give the same groups and keys to byte rows and String rows") {
     val plain    = GroupTable(IndexedSeq(PType.Str))
     val expected = run(plain, _ => false)

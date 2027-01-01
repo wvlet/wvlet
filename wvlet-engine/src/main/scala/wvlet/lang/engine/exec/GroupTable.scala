@@ -999,9 +999,11 @@ object GroupTable:
     * `String.hashCode` does over their bytes, compare as bytes, and a new group keeps its key as
     * bytes in an arena: such rows never build Strings. Rows of other vectors keep String keys, and
     * a String key and a byte key compare char by char, so both kinds of rows can meet in one table
-    * (a join's sides, or a union of vectors)
+    * (a join's sides, or a union of vectors). Keys past the `maxArena` bytes that one array holds
+    * are kept as Strings
     */
-  final class StrStore(byteKeys: Boolean = false) extends KeyStore:
+  final class StrStore(byteKeys: Boolean = false, maxArena: Int = Int.MaxValue - 16)
+      extends KeyStore:
     override protected def unitBytes: Int =
       if starts == null then
         4
@@ -1013,6 +1015,8 @@ object GroupTable:
     // key is a String, or NULL, has values(g) != null or a NULL flag instead)
     private var arena: Array[Byte] = null
     private var used               = 0
+    // Bytes of the keys that didn't fit in the arena
+    private var overflowed         = 0L
     private var starts: Array[Int] = null
     private var ends: Array[Int]   = null
 
@@ -1024,7 +1028,7 @@ object GroupTable:
         ends = java.util.Arrays.copyOf(ends, cap)
 
     override def bytes: Long =
-      super.bytes + (
+      super.bytes + overflowed + (
         if arena == null then
           0L
         else
@@ -1096,17 +1100,20 @@ object GroupTable:
         if starts == null then
           starts = new Array[Int](values.length)
           ends = new Array[Int](values.length)
-          arena = new Array[Byte](math.max(256, len * 16))
+          arena = new Array[Byte](math.max(256L, len * 16L).min(maxArena).toInt)
         val need = used.toLong + len
-        if need > arena.length then
-          if need > Int.MaxValue - 16 then
-            throw IllegalStateException("string keys of one group table exceed 2 GiB")
-          val cap = math.max(need, arena.length.toLong * 2).min(Int.MaxValue - 16).toInt
-          arena = java.util.Arrays.copyOf(arena, cap)
-        System.arraycopy(hb.data, from, arena, used, len)
-        starts(g) = used
-        used += len
-        ends(g) = used
+        if need > maxArena then
+          // StrVec.str would decode all rows and drop their bytes
+          values(g) = String(hb.data, from, len, StandardCharsets.US_ASCII)
+          overflowed += len
+        else
+          if need > arena.length then
+            val cap = math.max(need, arena.length.toLong * 2).min(maxArena).toInt
+            arena = java.util.Arrays.copyOf(arena, cap)
+          System.arraycopy(hb.data, from, arena, used, len)
+          starts(g) = used
+          used += len
+          ends(g) = used
 
     def result(n: Int): Vec =
       val ns = resultNulls(n)
