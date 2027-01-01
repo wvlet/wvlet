@@ -938,7 +938,7 @@ object Aggregates:
             if !seen(g) then
               val x = v.get(i)
               if x != null then
-                objs(g) = x
+                objs(g) = FlatDoubles.detach(x)
                 seen(g) = true
             i += 1
         case _ =>
@@ -948,12 +948,12 @@ object Aggregates:
             if x != null then
               val g = groups(i)
               if !seen(g) then
-                objs(g) = x
+                objs(g) = FlatDoubles.detach(x)
                 seen(g) = true
               else
                 val c = ValueOps.compare(x, objs(g))
                 if (isMax && c > 0) || (!isMax && c < 0) then
-                  objs(g) = x
+                  objs(g) = FlatDoubles.detach(x)
             i += 1
       end match
 
@@ -1107,7 +1107,7 @@ object Aggregates:
                 ValueOps.compare(key, cur) < 0
             )
           then
-            keys(g) = key
+            keys(g) = FlatDoubles.detach(key)
             values(g) = FlatDoubles.detach(v.get(i))
         i += 1
 
@@ -1647,7 +1647,7 @@ object Aggregates:
       var kept = 0L
       var i    = 0
       while i < n do
-        val x = v.get(i)
+        val x = FlatDoubles.detach(v.get(i))
         if x != null then
           val g = groups(i)
           values(g) match

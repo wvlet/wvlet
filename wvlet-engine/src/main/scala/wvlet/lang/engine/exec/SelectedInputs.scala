@@ -135,8 +135,8 @@ private[exec] object SelectedInputs:
   /**
     * The value of `e`, an Add / Sub tree over columns, of which at least one is deferred, computed
     * from the columns' sources into one array; null when `e` has another form, a column isn't
-    * stored as the tree's values, or a decimal overflows a Long (then `e` is evaluated as usual).
-    * Int64 overflow throws as [[Kernels.arith]] does
+    * stored as the tree's values, or a value overflows a Long, which may be the unspecified one of
+    * a NULL row (then `e` is evaluated as usual, which fails or not)
     */
   def arith(e: Arith, b: Batch): Vec =
     val kind =
@@ -175,7 +175,7 @@ private[exec] object SelectedInputs:
     val n  = b.size
     kind match
       case Kind.Longs =>
-        val o = longs(e, ls.iterator, n, e.ptype.isDecimal)
+        val o = longs(e, ls.iterator, n)
         if o == null then
           null
         else
@@ -266,16 +266,16 @@ private[exec] object SelectedInputs:
 
   /**
     * The Long values of tree e over the leaves `it` (in e's order), computed into one array: a node
-    * reuses the array of a child it computed, and reads leaves in place. Null on a decimal overflow
+    * reuses the array of a child it computed, and reads leaves in place. Null on an overflow
     */
-  private def longs(e: VExpr, it: Iterator[Leaf], n: Int, decimal: Boolean): Array[Long] =
+  private def longs(e: VExpr, it: Iterator[Leaf], n: Int): Array[Long] =
     e match
       case a: Arith =>
         // Leaves are read in place; subtrees give an array this node may write into
         def side(x: VExpr): Either[Leaf, Array[Long]] =
           x match
             case _: Arith =>
-              Right(longs(x, it, n, decimal))
+              Right(longs(x, it, n))
             case _ =>
               Left(it.next())
         val l = side(a.left)
@@ -298,9 +298,9 @@ private[exec] object SelectedInputs:
         val (rv, rs) = sideValues(r)
         val ok       =
           if a.op == ArithOp.Add then
-            addLongs(lv, ls, rv, rs, out, n, decimal)
+            addLongs(lv, ls, rv, rs, out, n)
           else
-            subLongs(lv, ls, rv, rs, out, n, decimal)
+            subLongs(lv, ls, rv, rs, out, n)
         if ok then
           out
         else
@@ -332,27 +332,20 @@ private[exec] object SelectedInputs:
       b: Array[Long],
       bs: Array[Int],
       out: Array[Long],
-      n: Int,
-      decimal: Boolean
+      n: Int
   ): Boolean =
-    var i = 0
-    if decimal then
-      var ok = true
-      while ok && i < n do
-        val x = at(a, as, i)
-        val y = at(b, bs, i)
-        val z = x + y
-        // Overflow iff both operands have the same sign and the result's sign differs
-        if ((x ^ z) & (y ^ z)) < 0 then
-          ok = false
-        out(i) = z
-        i += 1
-      ok
-    else
-      while i < n do
-        out(i) = Math.addExact(at(a, as, i), at(b, bs, i))
-        i += 1
-      true
+    // The sign bit is set once an operation overflowed
+    var overflow = 0L
+    var i        = 0
+    while i < n do
+      val x = at(a, as, i)
+      val y = at(b, bs, i)
+      val z = x + y
+      // Overflow iff both operands have the same sign and the result's sign differs
+      overflow |= (x ^ z) & (y ^ z)
+      out(i) = z
+      i += 1
+    overflow >= 0
 
   private def subLongs(
       a: Array[Long],
@@ -360,26 +353,18 @@ private[exec] object SelectedInputs:
       b: Array[Long],
       bs: Array[Int],
       out: Array[Long],
-      n: Int,
-      decimal: Boolean
+      n: Int
   ): Boolean =
-    var i = 0
-    if decimal then
-      var ok = true
-      while ok && i < n do
-        val x = at(a, as, i)
-        val y = at(b, bs, i)
-        val z = x - y
-        if ((x ^ y) & (x ^ z)) < 0 then
-          ok = false
-        out(i) = z
-        i += 1
-      ok
-    else
-      while i < n do
-        out(i) = Math.subtractExact(at(a, as, i), at(b, bs, i))
-        i += 1
-      true
+    var overflow = 0L
+    var i        = 0
+    while i < n do
+      val x = at(a, as, i)
+      val y = at(b, bs, i)
+      val z = x - y
+      overflow |= (x ^ y) & (x ^ z)
+      out(i) = z
+      i += 1
+    overflow >= 0
 
   /** The Double values of tree e over the leaves `it`, as [[longs]] computes Long ones */
   private def doubles(e: VExpr, it: Iterator[Leaf], n: Int): Array[Double] =

@@ -117,7 +117,8 @@ class ParallelMergeJoinOp(
     private val shared: Array[ComputeOnce[Seq[Batch]]] =
       Array.tabulate(n)(p =>
         if readers(p).size > 1 then
-          ComputeOnce(() => read(p))
+          // The tasks that read the part must not gather its columns at the same time
+          ComputeOnce(() => read(p).map(_.compact()))
         else
           null
       )
@@ -200,8 +201,9 @@ class ParallelMergeJoinOp(
   private def start(): Unit =
     started = true
     val ls = left.scan.charge(left.scan.source.scanSplits(left.scan.spec))
+    opened ++= ls
     val rs = right.scan.charge(right.scan.source.scanSplits(right.scan.spec))
-    opened ++= ls ++= rs
+    opened ++= rs
     (ls, rs) match
       case (Some(l), Some(r)) =>
         left.scan.countAll(l)
