@@ -113,8 +113,11 @@ class UnionAllPipelinesTest extends UniTest:
   ): Operator = Parallelizer(
     op,
     FourAtATime,
-    unionPipelines = unionPipelines,
-    parallelOuterTail = parallelOuterTail
+    withToggle(
+      Optimization.UnionAllPipelines,
+      unionPipelines,
+      withToggle(Optimization.ParallelOuterTail, parallelOuterTail)
+    )
   )
 
   test("probe a hash join over a UNION ALL as one morsel pipeline, in input and part order") {

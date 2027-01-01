@@ -84,7 +84,11 @@ class SliceSingleBatchProbesTest extends UniTest:
 
   /** The rows of the plan parallelized with the toggle on or off, and the row ranges it ran as */
   private def run(buildRows: Int, slice: Boolean): (Seq[String], Int) =
-    val op  = Parallelizer(plan(buildRows), FourAtATime, sliceSingleBatches = slice)
+    val op = Parallelizer(
+      plan(buildRows),
+      FourAtATime,
+      withToggle(Optimization.SliceSingleBatchProbes, slice)
+    )
     val out = rows(op)
     (out, morsels(op).map(_.slicedParts).sum)
 

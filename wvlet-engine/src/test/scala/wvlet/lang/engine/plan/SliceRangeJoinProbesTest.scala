@@ -127,7 +127,7 @@ class SliceRangeJoinProbesTest extends UniTest:
 
   /** The rows of the parallelized plan, and the row ranges it ran as */
   private def run(p: Operator, slice: Boolean = true): (Seq[String], Int) =
-    val op  = Parallelizer(p, FourAtATime, sliceRangeProbes = slice)
+    val op  = Parallelizer(p, FourAtATime, withToggle(Optimization.SliceRangeJoinProbes, slice))
     val out = rows(op)
     (out, morsels(op).map(_.slicedParts).sum)
 
