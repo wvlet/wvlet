@@ -418,4 +418,49 @@ class SqlPrinterTest extends UniTest:
     print("select a at time zone 'UTC' from t") shouldContain "ZONE 'UTC'"
   }
 
+  test("should print the attributes of columns and the keys of CREATE TABLE") {
+    print("create or replace table t (a int)") shouldBe "create or replace table t(a int)"
+    val inOrder = print("create table t (a int not null default 0, b int)")
+    print("create table t (a int default 0 not null, b int)") shouldBe inOrder
+    print("create table t (a boolean default 1 = 1 not null)") shouldContain "1 = 1"
+    print("create table t (a int default case when 1 not in (2) then 1 end not null)") shouldContain
+      "not in"
+    val inColumn = print("create table t (id int primary key, a int unique)")
+    inColumn shouldContain "id int primary key"
+    inColumn shouldContain "a int unique"
+    for keys <- List(
+        "primary key (id), unique (a)",
+        "constraint pk primary key (id), constraint u unique (A)"
+      )
+    do
+      print(s"create table t (id int, a int, ${keys})") shouldBe inColumn
+    // These words are names before a type
+    print("create table t (\"primary\" int, constraint int, unique varchar)") shouldContain "unique"
+    failure("create table t (a int, b int, primary key (a, b))") shouldBe StatusCode.NOT_IMPLEMENTED
+    failure("create table t (a int, primary key (b))") shouldBe StatusCode.COLUMN_NOT_FOUND
+  }
+
+  test("should assign to quoted columns") {
+    print("update t set \"a\" = 1, b = 2, where c = 3") shouldBe
+      "update t set a = 1, b = 2 where c = 3"
+    print("update t set \"Total Sum\" = 1") shouldContain "\"Total Sum\" = 1"
+    val merge = ParserPhase.parseOnly(
+      CompilationUnit.fromSqlString("""merge into t as "T2" using s as "s2" on "T2".id = "s2".id
+          |when matched then update set "a" = "s2".a""".stripMargin)
+    )
+    merge.toString shouldContain "UpdateAssignment"
+    failure("update t set") shouldBe StatusCode.SYNTAX_ERROR
+    failure("update t set where a = 1") shouldBe StatusCode.SYNTAX_ERROR
+  }
+
+  test("should read json and decimal as names unless a value follows") {
+    print("select json, t.decimal from t where json is not null") shouldBe
+      """select "json", t."decimal" from t where "json" is not null"""
+    print("select decimal from t group by decimal") shouldBe
+      "select \"decimal\" from t group by \"decimal\""
+    print("select json + 1, json(a) from t") shouldContain "(a)"
+    print("select json '{}'") shouldContain "'{}'"
+    print("select decimal '1.5'") shouldContain "1.5"
+  }
+
 end SqlPrinterTest
