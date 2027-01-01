@@ -25,41 +25,17 @@ import wvlet.uni.test.UniTest
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
-import java.sql.DriverManager
 
 /**
   * A table of an explicit list of Parquet files ([[ParquetSource.ofFiles]]) reads as a folder of
   * them does: split into the files' row groups, with row filters and the files' statistics
   */
-class ParquetFileListTest extends UniTest with QueryPlans:
+class ParquetFileListTest extends UniTest with IdFiles:
   private val options = OptimizerOptions().withValidatePlans(true)
   private val on      = WvletEngine(optimizer = options)
   private val off     = on.withOptimizer(options.withDisabled(Optimization.FolderFileScans))
 
   private val root = Paths.get("target/engine-test/parquet_file_list").toAbsolutePath
-
-  private def clean(p: Path): Unit =
-    if Files.isDirectory(p) then
-      Files.list(p).forEach(clean)
-    Files.deleteIfExists(p)
-
-  /** Write ids [from, from + rows) with a few more columns, in row groups of 2048 */
-  private def write(path: Path, from: Int, rows: Int, extra: String = ""): Unit =
-    Files.createDirectories(path.getParent)
-    Class.forName("org.duckdb.DuckDBDriver")
-    val conn = DriverManager.getConnection("jdbc:duckdb:")
-    try
-      val st = conn.createStatement()
-      try st.execute(s"""copy (
-             |  select
-             |    range::bigint as id,
-             |    (range % 7)::integer as k,
-             |    case when range % 11 = 0 then null else 'm' || (range % 5) end as mode${extra}
-             |  from range(${from}, ${from + rows})
-             |) to '${path}' (format parquet, row_group_size 2048)""".stripMargin)
-      finally st.close()
-    finally
-      conn.close()
 
   /** A table folder of 3 files of 8192, 8192 and 4096 ids (4, 4 and 2 row groups) */
   private lazy val dir: Path =
@@ -71,17 +47,6 @@ class ParquetFileListTest extends UniTest with QueryPlans:
     d
 
   private def file(n: String): String = dir.resolve(n).toString
-
-  private def rows(e: WvletEngine, query: String): Seq[String] =
-    withUnexpandedFlow(query) { q =>
-      e.execute(q).rows.map(_.mkString(",")).toSeq.sorted
-    }
-
-  private def ids(src: ParquetSource, spec: ScanSpec): Seq[Long] =
-    src
-      .scan(spec)
-      .flatMap(b => (0 until b.size).map(i => b.column(0).get(i).asInstanceOf[Long]))
-      .toSeq
 
   test("read a file list as the folder of the same files is read") {
     val listed = ParquetSource.ofFiles(
