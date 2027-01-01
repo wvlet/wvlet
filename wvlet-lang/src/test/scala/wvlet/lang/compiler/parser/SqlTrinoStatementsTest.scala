@@ -363,10 +363,40 @@ class SqlTrinoStatementsTest extends UniTest:
   test("should read Trino's EXTRACT field abbreviations") {
     firstExpr("select extract(dow from d) from t") { case e: Extract =>
       e.interval
+    } shouldBe IntervalField.DayOfWeekFromSunday
+    firstExpr("select extract(day_of_week from d) from t") { case e: Extract =>
+      e.interval
     } shouldBe IntervalField.DayOfWeek
     firstExpr("select extract(day_of_month from d) from t") { case e: Extract =>
       e.interval
     } shouldBe IntervalField.Day
+  }
+
+  test("should count the days of a week from Sunday for dow and from Monday for day_of_week") {
+    def fields(db: DBType): Seq[String] = Seq("dow", "day_of_week").map(f =>
+      sql(db, s"select extract(${f} from d) as x from t").linesIterator.mkString(" ")
+    )
+    val expected = Seq(
+      DBType.DuckDB    -> Seq("extract (DOW from d)", "extract (ISODOW from d)"),
+      DBType.Trino     -> Seq("mod(day_of_week(d), 7)", "extract (DAY_OF_WEEK from d)"),
+      DBType.Snowflake -> Seq("mod(dayofweekiso(d), 7)", "dayofweekiso(d)"),
+      DBType.Hive      -> Seq("(dayofweek(d) - 1)", "(mod(dayofweek(d) + 5, 7) + 1)")
+    )
+    for (db, texts) <- expected do
+      fields(db).zip(texts).foreach((text, part) => text shouldContain part)
+    notImplemented(fields(DBType.MySQL))
+  }
+
+  test("should print the day of the week by the names of the standard library") {
+    val wv = WvletGenerator().print(
+      parse("select extract(dow from d) as a, extract(day_of_week from d) as b from t")
+    )
+    wv shouldContain "d.extract('dow')"
+    wv shouldContain "d.extract('isodow')"
+  }
+
+  test("should read dow after an interval as an alias") {
+    sql(DBType.DuckDB, "select interval '1 day' dow from t") shouldContain "as dow"
   }
 
 end SqlTrinoStatementsTest

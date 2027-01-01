@@ -1651,7 +1651,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         expectArgs(1)
         args.head match
           case s: StringLiteral =>
-            IntervalField.unapply(s.unquotedValue) match
+            IntervalField.extractField(s.unquotedValue) match
               case Some(field) =>
                 Extract(field, qual, f.span)
               case None =>
@@ -1663,6 +1663,64 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     end match
 
   end lowerOperatorMethodCall
+
+  /**
+    * EXTRACT with the field names of the target, or its function for a field that it doesn't have
+    */
+  private def extract(e: Extract)(using sc: SyntaxContext): Doc =
+    import IntervalField.*
+    val x                       = expr(e.expr)
+    def field(name: String)     = wl("extract", paren(wl(name, "from", x)))
+    def call(name: String): Doc = text(name) + paren(x)
+    // The day of the week from a function or field that starts at 1 for Sunday
+    def iso(fromSunday: Doc)  = text("(mod(") + fromSunday + text(" + 5, 7) + 1)")
+    def minusOne(d: Doc): Doc = text("(") + d + text(" - 1)")
+    def mod7(iso: Doc): Doc   = text("mod(") + iso + text(", 7)")
+    (dbType, e.interval) match
+      case (DBType.DuckDB | DBType.InMemory | DBType.PostgreSQL, f) =>
+        f match
+          case DayOfWeek =>
+            field("ISODOW")
+          case DayOfYear =>
+            field("DOY")
+          case YearOfWeek =>
+            field("ISOYEAR")
+          case _ =>
+            field(f.name.toUpperCase)
+      case (DBType.Trino, Epoch) =>
+        call("to_unixtime")
+      case (DBType.Trino, DayOfWeekFromSunday) =>
+        mod7(call("day_of_week"))
+      case (DBType.Snowflake, DayOfWeek) =>
+        call("dayofweekiso")
+      case (DBType.Snowflake, DayOfWeekFromSunday) =>
+        mod7(call("dayofweekiso"))
+      case (DBType.Snowflake, DayOfYear) =>
+        call("dayofyear")
+      case (DBType.Snowflake, YearOfWeek) =>
+        call("yearofweekiso")
+      case (DBType.Hive, DayOfWeek) =>
+        iso(call("dayofweek"))
+      case (DBType.Hive, DayOfWeekFromSunday) =>
+        minusOne(call("dayofweek"))
+      case (DBType.BigQuery, DayOfWeek) =>
+        iso(field("DAYOFWEEK"))
+      case (DBType.BigQuery, DayOfWeekFromSunday) =>
+        minusOne(field("DAYOFWEEK"))
+      case (DBType.Trino | DBType.Wvlet | DBType.Generic, f) if f != DayOfWeekFromSunday =>
+        field(f.name.toUpperCase)
+      case (_, f @ (DayOfWeek | DayOfWeekFromSunday)) =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"EXTRACT(${f.name} FROM ...) has no translation to ${dbType}",
+            ctx.sourceLocationAt(e.span)
+          )
+      case (_, f) =>
+        field(f.name.toUpperCase)
+    end match
+
+  end extract
 
   /**
     * Print a query matching with SELECT statement in SQL
@@ -5633,10 +5691,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           "and",
           operand(b.b, SqlPrecedence.Other)
         )
-      case e: Extract if e.interval == IntervalField.Epoch && dbType == DBType.Trino =>
-        text("to_unixtime") + paren(expr(e.expr))
       case e: Extract =>
-        wl("extract", paren(wl(text(e.interval.name.toUpperCase), "from", expr(e.expr))))
+        extract(e)
       case c: Cast =>
         val castKeyword =
           if c.tryCast then

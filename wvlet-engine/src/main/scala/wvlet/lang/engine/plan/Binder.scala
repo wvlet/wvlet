@@ -2139,6 +2139,10 @@ class Binder(
         call("epoch")
       case IntervalField.DayOfYear =>
         call("dayofyear")
+      case IntervalField.DayOfWeek =>
+        call("isodow")
+      case IntervalField.DayOfWeekFromSunday =>
+        call("dayofweek")
       case IntervalField.YearOfWeek =>
         call("isoyear")
       case field @ (IntervalField.TimezoneHour | IntervalField.TimezoneMinute) =>
@@ -2151,6 +2155,8 @@ class Binder(
           child.ptype,
           field == IntervalField.Year
         )
+
+  end bindExtract
 
   /** A call of a user-defined scalar function, with its arguments cast to the parameter types */
   private def bindUserFunction(u: UserFunctionCall): VExpr =
