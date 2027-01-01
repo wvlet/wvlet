@@ -21,7 +21,7 @@ This page owns the docs that teach AI agents to write Wvlet: the `for-ai-agents`
 
 ## Gates
 
-- `./sbt "runnerJVM/testOnly *SkillSnippetTest"` checks every `wvlet` fence in the skill and in `for-ai-agents.md`. The fence info string picks the check:
+- `./sbt "runnerJVM/testOnly *SkillSnippetTest"` checks every `wvlet` fence in the skill and in `for-ai-agents.md`. It runs with the tests of the runner, and in the docs job of `test.yml` when only docs change. The fence info string picks the check:
   - `` ```wvlet `` parses only (snippets that read tables that don't exist).
   - `` ```wvlet run `` compiles and runs on DuckDB, and its `test` lines must pass. Prefer this, with inline `val t(...) = [[...]]` tables.
     - Under `website/docs`, `run` also adds a Run button and is checked on the in-browser engine by `DocExamplesTest` (see [testing](testing.md#ratchets-and-gates)), so a `run` block in `for-ai-agents.md` must pass both.
