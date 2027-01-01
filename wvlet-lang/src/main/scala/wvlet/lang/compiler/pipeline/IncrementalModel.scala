@@ -351,7 +351,7 @@ object IncrementalSources:
       case m: ModelScan =>
         reasons += s"reads model ${m.name.fullName} with arguments"
     }
-    body.traverseExpressions {
+    body.traverseAllExpressions {
       // The build's time, bound to one value per build (ContextWindow)
       case c if ContextWindow.isContext(c) =>
       case e                               =>
