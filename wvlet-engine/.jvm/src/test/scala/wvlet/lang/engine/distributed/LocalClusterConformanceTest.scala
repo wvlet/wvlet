@@ -239,7 +239,7 @@ class LocalClusterConformanceTest extends UniTest:
     tpchCluster.stats.bucketJoins.get() shouldBe 0L
   }
 
-  test("should run every query as several stages") {
+  test("should run the queries as several stages") {
     debug(
       s"tpch: ${tpchCluster.stats.queries.get()} queries, ${tpchCluster
           .stats

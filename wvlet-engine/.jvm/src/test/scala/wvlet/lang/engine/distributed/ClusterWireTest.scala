@@ -19,15 +19,15 @@ import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.StoreAccess
 import wvlet.lang.engine.catalog.lstore.ColumnStats
+import wvlet.lang.engine.runtime.Column
+import wvlet.lang.engine.runtime.ColumnId
+import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.lstore.LogValue
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.iceberg.IcebergColumnMetrics
 import wvlet.uni.cloud.iceberg.IcebergDataFile
-import wvlet.lang.engine.catalog.ObjectDatabase
-import wvlet.lang.engine.catalog.S3Settings
-import wvlet.lang.engine.catalog.StoreAccess
 import wvlet.uni.test.UniTest
 
 /** [[ClusterWire]] messages read back as written */
@@ -36,6 +36,11 @@ class ClusterWireTest extends UniTest:
       write: (java.io.DataOutputStream, A) => Unit,
       read: WireInput.Message => A
   )(a: A): A = ClusterWire.read(ClusterWire.write(write(_, a)))(read)
+
+  private val leaf = RuntimePlan.Values(
+    IndexedSeq(Column(ColumnId(0), "k", PType.Int64)),
+    Batch(Array(LongVec(PType.Int64, Array(1L), null)), 1)
+  )
 
   test("should keep what a task used, and which numbers are unknown") {
     Seq(
@@ -235,6 +240,72 @@ class ClusterWireTest extends UniTest:
       )
     e.statusCode shouldBe StatusCode.SYNTAX_ERROR
     e.getMessage shouldContain "too big"
+  }
+
+  test("should keep each part of a journaled plan") {
+    // Each stage has another flag set, so that no two flags are alike
+    val stages = IndexedSeq(
+      QueryStage(0, leaf, ExchangePartitioning.Broadcast, 1, IndexedSeq.empty, replayable = true),
+      QueryStage(
+        1,
+        leaf,
+        ExchangePartitioning.Hash(IndexedSeq(0), 8),
+        3,
+        IndexedSeq(StageInput(0, ExchangeMode.Broadcast)),
+        replayable = false,
+        broadcastCandidate = true
+      ),
+      QueryStage(
+        2,
+        leaf,
+        ExchangePartitioning.Gather,
+        2,
+        IndexedSeq(StageInput(1, ExchangeMode.Hash), StageInput(0, ExchangeMode.Broadcast)),
+        replayable = false,
+        verifyBroadcast = true
+      )
+    )
+    val plan = ClusterPlan(
+      StagePlan(stages),
+      stages.map(s => FragmentCodec.encode(s.plan)),
+      LocalObjects.table(),
+      Map.empty
+    )
+    val read = roundTrip(ClusterWire.writePlan, ClusterWire.readPlan)(plan)
+    read.stages.stages.map(_.copy(plan = leaf)) shouldBe stages
+    read.stages.stages.map(s => FragmentCodec.encode(s.plan).toSeq) shouldBe
+      plan.fragments.map(_.toSeq)
+    read.fragments.map(_.toSeq) shouldBe plan.fragments.map(_.toSeq)
+  }
+
+  test("should send loads, releases, numbers, a task's files, and durable leases") {
+    val load = WorkerLoad(1, 2, 3, 4, Map("q1" -> 5L))
+    roundTrip(ClusterWire.writeLoad, ClusterWire.readLoad)(load) shouldBe load
+    val released = HeartbeatReply(Set.empty, released = true)
+    roundTrip(ClusterWire.writeHeartbeat, ClusterWire.readHeartbeat)(released) shouldBe released
+    val ints = IndexedSeq(3, -1, 0)
+    roundTrip[IndexedSeq[Int]](ClusterWire.writeInts, ClusterWire.readInts)(ints) shouldBe ints
+    val files = TaskFiles("w-3-7-", Seq(WrittenFile("/shared/w-3-7-0.parquet", 10L, 1L << 33)))
+    roundTrip(ClusterWire.writeTaskFiles, ClusterWire.readTaskFiles)(files) shouldBe files
+    roundTrip(ClusterWire.writeFetch, ClusterWire.readFetch)(FetchResult.UnknownAttempt) shouldBe
+      FetchResult.UnknownAttempt
+    ExchangeDurability
+      .values
+      .foreach { d =>
+        val lease = TaskLease(
+          AttemptId("q1", 0, 0, 1),
+          Array[Byte](1),
+          LocalObjects.none,
+          1,
+          ExchangePartitioning.Gather,
+          Map.empty,
+          None,
+          d,
+          256,
+          None
+        )
+        roundTrip(ClusterWire.writeLease, ClusterWire.readLease)(lease).durability shouldBe d
+      }
   }
 
   test("should send pages as checked bytes") {

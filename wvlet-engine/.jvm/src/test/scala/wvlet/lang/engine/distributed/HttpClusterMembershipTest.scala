@@ -19,6 +19,7 @@ import wvlet.lang.api.v1.frontend.ClusterWorkerStatus
 import wvlet.lang.api.v1.frontend.WorkerCluster
 import wvlet.lang.api.v1.query.ClusterQuery
 import wvlet.lang.api.v1.query.ClusterTaskStatus
+import wvlet.lang.api.v1.query.ResourceUsage
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineResult
@@ -160,15 +161,13 @@ class HttpClusterMembershipTest extends UniTest:
     }
   }
 
+  // Shared, as each client has a thread of its own
+  private lazy val http = java.net.http.HttpClient.newHttpClient()
+
   private def get(uri: String, header: (String, String)*): (Int, String) =
     val b = java.net.http.HttpRequest.newBuilder(java.net.URI(uri))
     header.foreach((k, v) => b.header(k, v))
-    val r = java
-      .net
-      .http
-      .HttpClient
-      .newHttpClient()
-      .send(b.build(), java.net.http.HttpResponse.BodyHandlers.ofString())
+    val r = http.send(b.build(), java.net.http.HttpResponse.BodyHandlers.ofString())
     (r.statusCode(), r.body())
 
   // Run `query` on one worker of one slot, look at it while its first task runs, then kill the
@@ -355,16 +354,17 @@ class HttpClusterMembershipTest extends UniTest:
           .coordinator
           .register(WorkerRegistration(WorkerInfo(id, s"http://${id}"), slots = 1, threads = 1))
       )
-      val started = (0 until queries).map { _ =>
-        val op     = clusterOp(cluster, "q6")
-        val cancel = ClusterCancel()
-        val result = CompletableFuture.supplyAsync(() => cluster.run(op.plan, cancel))
-        eventually(cancel.progress.current.isDefined)
-        (cancel, result)
-      }
+      val started = (0 until queries).map(_ => startQuery(cluster))
       try f(cluster, started.map((c, r) => c.progress.current.get.id -> r))
       finally started.foreach(_._1.cancel())
     }
+
+  private def startQuery(cluster: HttpCluster): (ClusterCancel, CompletableFuture[?]) =
+    val op     = clusterOp(cluster, "q6")
+    val cancel = ClusterCancel()
+    val result = CompletableFuture.supplyAsync(() => cluster.run(op.plan, cancel))
+    eventually(cancel.progress.current.isDefined)
+    (cancel, result)
 
   private def holds(cluster: HttpCluster, worker: String, bytes: (String, Long)*): Unit = cluster
     .coordinator
@@ -418,14 +418,51 @@ class HttpClusterMembershipTest extends UniTest:
   }
 
   test("should not fail a query for the last report of a worker that went silent") {
-    withIdleWorkers(options.withLowMemoryKillMillis(50), queries = 2) { (cluster, queries) =>
-      val Seq((a, aResult), (b, bResult)) = queries
-      holds(cluster, "w1", a -> 8 * gb)
-      Thread.sleep(150)
-      holds(cluster, "w2", b -> gb)
-      Seq(aResult, bResult).exists(_.isDone) shouldBe false
-      cluster.stats.memoryKills.get() shouldBe 0L
-    }
+    // Their ports answer the coordinator, so the silent one isn't lost
+    val sockets = Seq.fill(2)(java.net.ServerSocket(0))
+    try
+      withCluster(options.withLowMemoryKillMillis(50).withLeaseMillis(60_000)) { cluster =>
+        sockets
+          .zip(Seq("w1", "w2"))
+          .foreach((s, id) =>
+            cluster
+              .coordinator
+              .register(
+                WorkerRegistration(
+                  WorkerInfo(id, s"http://127.0.0.1:${s.getLocalPort}"),
+                  slots = 1,
+                  threads = 1
+                )
+              )
+          )
+        def idOf(c: ClusterCancel) = c.progress.current.get.id
+        val (aCancel, aResult)     = startQuery(cluster)
+        try
+          // Short for longer than the limit, but a query that runs alone isn't killed
+          holds(cluster, "w1", idOf(aCancel) -> 8 * gb)
+          Thread.sleep(100)
+          holds(cluster, "w1", idOf(aCancel) -> 8 * gb)
+          // More than 3 heartbeats
+          Thread.sleep(100)
+          val (bCancel, bResult) = startQuery(cluster)
+          try
+            holds(cluster, "w2", idOf(bCancel) -> gb)
+            Seq(aResult, bResult).exists(_.isDone) shouldBe false
+            cluster.stats.memoryKills.get() shouldBe 0L
+            cluster.stats.lostWorkers.get() shouldBe 0L
+            // It counts again once it reports
+            eventually {
+              holds(cluster, "w1", idOf(aCancel) -> 8 * gb)
+              cluster.stats.memoryKills.get() == 1L
+            }
+            failureOf(aResult).getMessage shouldContain "killed to free memory"
+          finally
+            bCancel.cancel()
+        finally
+          aCancel.cancel()
+      }
+    finally sockets.foreach(_.close())
+    end try
   }
 
   test("should count what a worker's tasks hold against the limit") {
@@ -633,6 +670,24 @@ class HttpClusterMembershipTest extends UniTest:
       }
       c.liveWorkers shouldBe 1
       eventually(c.liveWorkers == 0)
+    }
+    withCluster(options.withHeartbeatMillis(20_000)) { cluster =>
+      val c = cluster.coordinator
+      c.register(WorkerRegistration(WorkerInfo("w1", "local"), slots = 1, threads = 1))
+      def heard = c.status("auto").workers.head.lastHeartbeatAt
+      val ended = AttemptId("ended", 0, 0, 0)
+      Seq[(String, () => Any)](
+        "heartbeat" -> (() => c.heartbeat("w1", WorkerLoad(), draining = false)),
+        "lease"     -> (() => c.lease("w1", leafOnly = false, 0, LeaseCall(1, 0))),
+        "complete"  ->
+          (() => c.complete("w1", ended, IndexedSeq.empty, Map.empty, Nil, ResourceUsage.unknown)),
+        "fail" -> (() => c.fail("w1", ended, Exception("failed"), TaskFailure.Query))
+      ).foreach { (name, call) =>
+        val before = heard
+        Thread.sleep(5)
+        call()
+        (name, heard.isAfter(before)) shouldBe (name, true)
+      }
     }
   }
 

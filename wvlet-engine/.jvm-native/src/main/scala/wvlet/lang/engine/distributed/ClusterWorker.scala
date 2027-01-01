@@ -277,6 +277,9 @@ class ClusterWorker(
   /** Attempts running here or holding output, for tests that check a cancelled query left none */
   def liveAttempts: Int = running.size + outputs.size
 
+  /** Attempts whose threads may still write, also after [[kill]] (for tests) */
+  private[distributed] def runningTasks: Int = running.size
+
   @volatile
   private var registration = WorkerRegistration(
     info,

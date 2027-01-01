@@ -335,7 +335,7 @@ class ClusterRemoteIcebergTest extends UniTest:
   test("should return DuckDB's rows for TPC-H over tables with delete files on S3") {
     fresh()
     IcebergTpchTables
-      .files(IcebergTpchTables.write())
+      .files()
       .foreach((n, bytes) => server.put(s"/bucket/tpch/${n}", bytes, Some(s"\"${n.hashCode}\"")))
     val cluster = LocalCluster(
       WvletEngine(),

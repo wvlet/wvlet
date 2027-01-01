@@ -107,10 +107,12 @@ class HttpClusterTest extends UniTest:
     e.getMessage shouldContain "refused the cluster token"
   }
 
-  test("should have run every query as several stages on the workers") {
+  test("should have run the queries as several stages on the workers") {
     for c <- Seq(tpchCluster, tpcdsCluster) do
       val s = c.coordinator.stats
       s.queries.get() > 0 shouldBe true
+      // None was left to the local engine
+      s.processBound.get() shouldBe 0L
       s.tasks.get() > s.queries.get() shouldBe true
   }
 

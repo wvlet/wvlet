@@ -317,7 +317,7 @@ class LocalClusterDurableTest extends UniTest:
             first.crash()
         }
         intercept[Exception](rows(e.withAccelerator(ClusterAccelerator(first)), query))
-        eventuallyStable(store)
+        awaitStopped(first)
         QueryJournal(store, root, id.get).recorded(s"decision/filter-${f.probe}") shouldBe None
         ExchangeStore(store, root)
           .markers
@@ -778,7 +778,7 @@ class LocalClusterDurableTest extends UniTest:
         first.crash()
     }
     intercept[Exception](rows(e.withAccelerator(ClusterAccelerator(first)), "q3"))
-    eventuallyStable(store)
+    awaitStopped(first)
     objects(store).nonEmpty shouldBe true
     val second = LocalCluster(engine(), options(store))
     try
@@ -790,15 +790,14 @@ class LocalClusterDurableTest extends UniTest:
       second.close()
   }
 
-  // Tasks past their last check when the workers stopped may still commit
-  private def eventuallyStable(store: MemoryObjectStore): Unit =
-    var listed = objects(store).size
-    var stable = false
-    while !stable do
-      Thread.sleep(100)
-      val n = objects(store).size
-      stable = n == listed
-      listed = n
+  // Tasks past their last check when the workers stopped may still commit: wait until none is left.
+  // Closing the crashed cluster then deletes only its local files
+  private def awaitStopped(crashed: LocalCluster): Unit =
+    val deadline = System.nanoTime() + 30_000_000_000L
+    while crashed.runningTasks > 0 && System.nanoTime() < deadline do
+      Thread.sleep(1)
+    crashed.runningTasks shouldBe 0
+    crashed.close()
 
   // Crash the coordinator of `run`'s query at the start of its `crashAt`th attempt, and resume it on another, which reads back the
   // `decision` the first one recorded
@@ -823,7 +822,7 @@ class LocalClusterDurableTest extends UniTest:
     }
     if query.get == null then
       throw failed
-    eventuallyStable(store)
+    awaitStopped(first)
     val committed =
       objects(store)
         .map(_.key)
@@ -862,28 +861,27 @@ class LocalClusterDurableTest extends UniTest:
 
   end resumes
 
-  // Tasks that started before every task of a stage they read committed, with re-planning and
-  // join filters (which hold a probe stage for its build) off
-  private def earlyStarts(stageByStage: Boolean): (Seq[String], Seq[String]) =
-    val store = MemoryObjectStore()
-    val e     = WvletEngine(
-      baseDir = "spec/tpch",
-      optimizer = OptimizerOptions()
-        .withDisabled(Optimization.DistributedAdaptiveBroadcast)
-        .withDisabled(Optimization.DistributedAdaptiveBuckets)
-        .withDisabled(Optimization.DistributedBloomJoinFilters)
+  // Lets stages start while those they read still run: without re-planning and join filters, which
+  // hold a probe stage for its build
+  private val streaming = OptimizerOptions()
+    .withDisabled(Optimization.DistributedAdaptiveBroadcast)
+    .withDisabled(Optimization.DistributedAdaptiveBuckets)
+    .withDisabled(Optimization.DistributedBloomJoinFilters)
+
+  private def planOf(store: MemoryObjectStore, query: String): ClusterPlan =
+    ClusterWire.read(QueryJournal(store, root, query).recorded(ClusterCoordinator.PlanRecord).get)(
+      ClusterWire.readPlan
     )
-    EngineTPCHBench
-      .tables
-      .foreach(t => e.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
+
+  // Tasks that started before every task of a stage they read committed
+  private def earlyStarts(stageByStage: Boolean): (Seq[String], Seq[String]) =
+    val store   = MemoryObjectStore()
+    val e       = engine(streaming)
     val cluster = LocalCluster(e, options(store).withSlots(4).withStageByStage(stageByStage))
     try
       val early = java.util.concurrent.ConcurrentLinkedQueue[String]()
       cluster.setOnAttemptStart { (a, _) =>
-        val plan =
-          ClusterWire.read(
-            QueryJournal(store, root, a.query).recorded(ClusterCoordinator.PlanRecord).get
-          )(ClusterWire.readPlan)
+        val plan    = planOf(store, a.query)
         val markers = ExchangeStore(store, root).markers
         plan
           .stages
@@ -960,9 +958,10 @@ class LocalClusterDurableTest extends UniTest:
   private def runFailing(
       stageByStage: Boolean,
       workers: Int = 3,
-      store: MemoryObjectStore = MemoryObjectStore()
+      store: MemoryObjectStore = MemoryObjectStore(),
+      optimizer: OptimizerOptions = OptimizerOptions()
   )(fails: (AttemptId, Int) => Unit)(check: (LocalCluster, () => Seq[String]) => Unit): Unit =
-    val e       = engine()
+    val e       = engine(optimizer)
     val cluster = LocalCluster(
       e,
       options(store).withWorkers(workers).withStageByStage(stageByStage)
@@ -1029,13 +1028,21 @@ class LocalClusterDurableTest extends UniTest:
   }
 
   test("should move a scan whose readers have started") {
-    val local  = rows(engine(), "q3")
-    val failed = AtomicBoolean()
-    runFailing(stageByStage = false) { (_, _) =>
-      if failed.compareAndSet(false, true) then
+    val local   = rows(engine(), "q3")
+    val store   = MemoryObjectStore()
+    val held    = AtomicReference[AttemptId]()
+    val reading = CountDownLatch(1)
+    val started = AtomicBoolean()
+    runFailing(stageByStage = false, store = store, optimizer = streaming) { (a, _) =>
+      if held.compareAndSet(null, a) then
+        started.set(reading.await(30, TimeUnit.SECONDS))
         diskFull()
+      else if planOf(store, a.query).stages.stages(a.stage).inputs.exists(_.stage == held.get.stage)
+      then
+        reading.countDown()
     } { (cluster, run) =>
       run() shouldBe local
+      started.get() shouldBe true
       cluster.stats.queryRetries.get() shouldBe 0L
       cluster.stats.taskRetries.get() shouldBe 1L
     }

@@ -25,6 +25,8 @@ import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.cloud.parquet.ParquetTableFormat
 import wvlet.uni.cloud.parquet.ParquetWriteMode
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 
 import java.nio.file.Files
 import java.nio.file.Path
@@ -38,8 +40,8 @@ import scala.jdk.CollectionConverters.*
 object IcebergTpchTables:
   private val deleted = Set("lineitem", "orders")
 
-  /** Write the tables to a new folder */
-  def write(): Path =
+  // Write the tables to a new folder
+  private def write(): Path =
     val dir     = Files.createTempDirectory("wvlet-iceberg-tpch")
     val options = ParquetDatasetWriteOptions
       .default
@@ -84,6 +86,12 @@ object IcebergTpchTables:
     dir
 
   end write
+
+  /** The files of the tables, by their names under the folder of all tables */
+  def files(): Seq[(String, Array[Byte])] =
+    val dir = write()
+    try files(dir)
+    finally FileSystem.deleteRecursively(IOPath.parse(dir.toString))
 
   /** The files below `dir`, by their names under it */
   def files(dir: Path): Seq[(String, Array[Byte])] =
