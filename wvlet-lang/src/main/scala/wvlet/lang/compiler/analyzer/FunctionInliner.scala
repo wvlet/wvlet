@@ -428,7 +428,12 @@ object FunctionInliner extends ContextLogSupport:
                   .typeParams
                   .zipAll(baseType.typeParams, UnknownType, UnknownType)
                   .collect { case (t1: TypeParameter, t2) =>
-                    t1.typeName -> t2
+                    t1.typeName -> (
+                      if ownerType.name.name == "array" then
+                        AggregationFunctions.elementTypeFor(methodName.name, t2)
+                      else
+                        t2
+                    )
                   }
                   .toMap[TypeName, DataType]
                 if typeMap.isEmpty then
@@ -909,7 +914,7 @@ object FunctionInliner extends ContextLogSupport:
     // its base DotRef, which would inline the method's body without binding the arguments.
     // `lambdaParams` are the names that the enclosing lambdas bind
     val growth    = QueryLimits.growthByDefinitions
-    val receivers = Receivers()
+    val receivers = Receivers(AggregationResolver.isAggregationShorthand)
     def visit(e: Expression, lambdaParams: Set[String]): Expression =
       def visitChildren(x: Expression): Expression = x.mapChildExpressions(visit(_, lambdaParams))
 
@@ -1056,8 +1061,9 @@ object FunctionInliner extends ContextLogSupport:
     * `a.b.c` asks about all of the chain before it, so a pass that forgets the answers takes time
     * quadratic in the chain's length
     */
-  final class Receivers:
+  final class Receivers(isAggregation: Expression => Boolean):
     private val untypedLambdas = IdentityHashMap[Expression, Boolean]()
+    private val aggregations   = IdentityHashMap[Expression, Boolean]()
     private val typedNodes     = IdentityHashMap[Expression, Boolean]()
 
     private def remember(answers: IdentityHashMap[Expression, Boolean], e: Expression)(
@@ -1079,6 +1085,19 @@ object FunctionInliner extends ContextLogSupport:
             e.children.exists(hasUntypedLambda)
       }
 
+    private[FunctionInliner] def hasAggregation(e: Expression): Boolean =
+      remember(aggregations, e) {
+        e match
+          case _: LambdaExpr | _: SubQueryExpression =>
+            false
+          case _ if isAggregation(e) =>
+            true
+          case f @ FunctionApply(d: DotRef, _, _, _, _, _) =>
+            (d.qualifier :: f.args).exists(hasAggregation)
+          case _ =>
+            e.children.exists(hasAggregation)
+      }
+
     private[FunctionInliner] def typedOnce(e: Expression)(typed: => Boolean): Boolean =
       remember(typedNodes, e)(typed)
 
@@ -1090,8 +1109,8 @@ object FunctionInliner extends ContextLogSupport:
   /**
     * The def to inline for `call`, a [[FunctionApply]] or a member reference. A receiver inlined
     * from the body of a def has no types yet and is typed first, as the method of `any` would be
-    * taken otherwise. Only the Typer types a receiver with a lambda, so that call waits for its
-    * next round
+    * taken otherwise. Only the Typer types a receiver with a lambda or an aggregation such as
+    * `x.avg`, so that call waits for its next round
     */
   def findInlinableDef(
       call: Expression,
@@ -1108,7 +1127,9 @@ object FunctionInliner extends ContextLogSupport:
     base match
       case d: DotRef
           if !d.qualifier.dataType.isResolved || d.qualifier.dataType == DataType.AnyType =>
-        if receivers.hasUntypedLambda(d.qualifier) then
+        if receivers.hasUntypedLambda(d.qualifier) ||
+          lambdaParams.isEmpty && receivers.hasAggregation(d.qualifier)
+        then
           None
         else
           typeReceiver(d.qualifier, lambdaParams, receivers)

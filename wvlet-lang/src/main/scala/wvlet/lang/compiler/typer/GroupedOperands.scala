@@ -31,8 +31,8 @@ import wvlet.lang.model.expr.*
   * A column that is not a grouping key has an array type there, so that aggregations resolve as
   * array members (`n.sum`). A method before the aggregation (`n.sqrt.sum`) is a method of the row
   * value instead, so an operand with such a method is typed against the rows below the `group by`,
-  * as are the arguments of a SQL aggregate call (`max(s)`). Any other operand keeps its type, as
-  * does everything outside of an aggregation
+  * as are the arguments of a SQL aggregate call (`max(s)`) and an operand without a type otherwise
+  * (`n + 1`). Any other operand keeps its type, as does everything outside of an aggregation
   */
 private[typer] object GroupedOperands:
 
@@ -122,11 +122,13 @@ private[typer] object GroupedOperands:
     if candidates.nonEmpty then
       resetTypes(operand)
       typeExpr(operand, rowCtx)
-      // Nothing to gain when no candidate resolves for the row value, e.g. a struct field or an
-      // unknown method
-      if !candidates.exists(findMethod(_).isDefined) then
+      // Nothing to gain when no candidate resolves for the row value, e.g. an unknown method
+      if !operand.dataType.isResolved && !candidates.exists(findMethod(_).isDefined) then
         resetTypes(operand)
         typeExpr(operand, ctx)
+    else if !operand.dataType.isResolved then
+      // `n + 1` has no type for an array of n
+      typeExpr(operand, rowCtx)
 
   end typeOperand
 

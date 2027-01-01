@@ -7,3 +7,21 @@ select
   cast(cast(n as double) as boolean) as db
 from (values (2.5, 1), (-2.5, 2), (2.7, 3), (-2.7, 4), (3.5, 5), (0.0, 6)) as casts(n, id)
 order by id
+;
+select a, b, c, cast(trunc(d) as bigint) as e
+from (
+  select
+    g,
+    cast(trunc(avg(x)) as bigint) as a,
+    cast(trunc(avg(x)) as bigint) as b,
+    trunc(avg(x)) as c,
+    avg(x) as d
+  from (values (1, 2), (1, 3), (1, 3)) as t(g, x)
+  group by g
+)
+;
+select
+  cast(trunc(avg(x)) as bigint) as a,
+  cast(trunc((avg(x) + 1)) as bigint) as b
+from (values (2), (3), (3)) as t(x)
+;
