@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.parser.SqlParser
@@ -26,31 +27,25 @@ import wvlet.uni.test.UniTest
   * Quoting and escaping edge cases in generated SQL: identifiers with embedded double quotes
   * (#1697) and multi-line string literals (#1698)
   */
-class SqlQuotingTest extends UniTest:
-
-  private def generateSQL(wv: String, dbType: DBType = DBType.DuckDB): String =
-    val unit      = CompilationUnit.fromWvletString(wv)
-    val plan      = WvletParser(unit).parse()
-    val generator = SqlGenerator(CodeFormatterConfig(sqlDBType = dbType))
-    generator.print(plan)
+class SqlQuotingTest extends UniTest with SqlPrinting:
 
   test("escape embedded double quotes in quoted identifiers") {
-    val sql = generateSQL("select 1 as `my\"col`")
+    val sql = printSQL("select 1 as `my\"col`")
     sql shouldContain "\"my\"\"col\""
   }
 
   test("keep plain quoted identifiers unchanged") {
-    val sql = generateSQL("select 1 as `group by`")
+    val sql = printSQL("select 1 as `group by`")
     sql shouldContain "\"group by\""
   }
 
   test("preserve newlines of triple-quoted strings via chr(10)") {
-    val sql = generateSQL("select \"\"\"hello\nworld\"\"\" as greeting")
+    val sql = printSQL("select \"\"\"hello\nworld\"\"\" as greeting")
     sql shouldContain "'hello' || chr(10) || 'world'"
   }
 
   test("preserve trailing newlines of triple-quoted strings") {
-    val sql = generateSQL("select \"\"\"hello\n\"\"\" as greeting")
+    val sql = printSQL("select \"\"\"hello\n\"\"\" as greeting")
     sql shouldContain "'hello' || chr(10) || ''"
   }
 

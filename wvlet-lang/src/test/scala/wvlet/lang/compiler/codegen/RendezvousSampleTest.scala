@@ -21,17 +21,11 @@ import wvlet.lang.model.plan.RendezvousSampling
 import wvlet.uni.test.UniTest
 
 /** `sample rendezvous(p%) by keys`: parsing, printing, and SQL generation */
-class RendezvousSampleTest extends UniTest:
+class RendezvousSampleTest extends UniTest with SqlPrinting:
 
   private val query =
     """from [[1, 'a'], [2, 'b']] as rv(id, name)
       |sample rendezvous(10%) by id""".stripMargin
-
-  private def generateSQL(wv: String, dbType: DBType = DBType.DuckDB): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    GenSQL.generateSQL(unit)(using result.context)
 
   private def print(wv: String): String = WvletGenerator().print(
     ParserPhase.parseOnly(CompilationUnit.fromWvletString(wv))
