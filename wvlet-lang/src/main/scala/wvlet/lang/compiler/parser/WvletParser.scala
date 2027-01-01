@@ -442,31 +442,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     */
   def defStatement(): LogicalPlan =
     node("the 'def' definition") {
-      def funName(): NameExpr =
-        val t = scanner.lookAhead()
-        t.token match
-          case id if id.isIdentifier =>
-            identifier()
-          case s if WvletToken.functionNameSymbols.contains(s) =>
-            // symbols
-            consume(t.token)
-            UnquotedIdentifier(t.str, spanFrom(t))
-          case _ =>
-            reserved()
-
-      val t                  = consume(WvletToken.DEF)
-      val name               = funName()
-      val args: List[DefArg] =
-        scanner.lookAhead().token match
-          case WvletToken.L_PAREN =>
-            consume(WvletToken.L_PAREN)
-            val args = defArgs()
-            consume(WvletToken.R_PAREN)
-            args
-          case _ =>
-            Nil
-
-      val defScope: List[DefContext] = context()
+      val t                      = consume(WvletToken.DEF)
+      val (name, args, defScope) = defHead()
 
       val retType: Option[DataType] =
         scanner.lookAhead().token match
@@ -2073,6 +2050,13 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       end match
     }
 
+  /** Parse `{ <query> }` used as the body of a block-form save/append statement */
+  private def blockQuery(): Relation =
+    val bt = consume(WvletToken.L_BRACE)
+    val q  = queryBody()
+    consume(WvletToken.R_BRACE)
+    Query(q, spanFrom(bt))
+
   /**
     * Explicit top-level block forms of the save-family flow suffixes, leading with the effect:
     * {{{
@@ -2081,13 +2065,6 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     * }}}
     * These lower to the same plan nodes as the flow-suffix forms.
     */
-  /** Parse `{ <query> }` used as the body of a block-form save/append statement */
-  private def blockQuery(): Relation =
-    val bt = consume(WvletToken.L_BRACE)
-    val q  = queryBody()
-    consume(WvletToken.R_BRACE)
-    Query(q, spanFrom(bt))
-
   def saveBlockStatement(): Relation = node {
     val t = scanner.lookAhead()
     t.token match
@@ -2770,33 +2747,33 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       case _ =>
         NamedType(name, DataType.UnknownType)
 
+  /** The name, arguments, and contexts after `def` */
+  private def defHead(): (NameExpr, List[DefArg], List[DefContext]) =
+    val t              = scanner.lookAhead()
+    val name: NameExpr =
+      t.token match
+        case id if id.isIdentifier =>
+          identifier()
+        case s if WvletToken.functionNameSymbols.contains(s) =>
+          consume(t.token)
+          UnquotedIdentifier(t.str, spanFrom(t))
+        case _ =>
+          reserved()
+    val args =
+      scanner.lookAhead().token match
+        case WvletToken.L_PAREN =>
+          consume(WvletToken.L_PAREN)
+          val args = defArgs()
+          consume(WvletToken.R_PAREN)
+          args
+        case _ =>
+          Nil
+    (name, args, context())
+
   def funDef(): FunctionDef =
     node("the 'def' definition") {
-      def funName(): NameExpr =
-        val t = scanner.lookAhead()
-        t.token match
-          case id if id.isIdentifier =>
-            identifier()
-          case s if WvletToken.functionNameSymbols.contains(s) =>
-            // symbols
-            consume(t.token)
-            UnquotedIdentifier(t.str, spanFrom(t))
-          case _ =>
-            reserved()
-
-      val t                  = consume(WvletToken.DEF)
-      val name               = funName()
-      val args: List[DefArg] =
-        scanner.lookAhead().token match
-          case WvletToken.L_PAREN =>
-            consume(WvletToken.L_PAREN)
-            val args      = defArgs()
-            val lastToken = consume(WvletToken.R_PAREN)
-            args
-          case _ =>
-            Nil
-
-      val defScope: List[DefContext] = context()
+      val t                      = consume(WvletToken.DEF)
+      val (name, args, defScope) = defHead()
 
       val retType: Option[DataType] =
         scanner.lookAhead().token match
@@ -5116,9 +5093,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         case WvletToken.COLON =>
           consume(WvletToken.COLON)
           val tpe = dataType()
-          tpe.typeName.name match
-            case _ =>
-              GenericLiteral(tpe, l, l.span)
+          GenericLiteral(tpe, l, l.span)
         case _ =>
           l
 
@@ -5392,11 +5367,6 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   end workspaceReadOf
 
   /**
-    * @param isNamed
-    *   true where `x = v` always names an argument (table functions and flows). Otherwise it is a
-    *   comparison, unless the called definition turns out to have a parameter x
-    */
-  /**
     * `changes(t, from: 120[, to: 130][, net: true][, key: [c1, c2]])`: the row changes of table
     * `t`, a read of `t` pinned to [[TablePin.Changes]]. None when the call isn't one, such as a
     * model or function named `changes` called without a table and `from:`
@@ -5511,6 +5481,11 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
   end changesOf
 
+  /**
+    * @param isNamed
+    *   true where `x = v` always names an argument (table functions and flows). Otherwise it is a
+    *   comparison, unless the called definition turns out to have a parameter x
+    */
   def functionArgs(isNamed: Boolean = false): List[FunctionArg] =
     val args = List.newBuilder[FunctionArg]
     var more = scanner.lookAhead().token != WvletToken.R_PAREN

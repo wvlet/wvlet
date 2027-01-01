@@ -204,7 +204,8 @@ trait Expression extends SyntaxTreeNode with LogSupport:
     productIterator.foreach(recursiveTraverse)
 
   /**
-    * Recursively transform the expression in breadth-first order
+    * Recursively transform the expression in breadth-first order. In a query inside it, `rule` gets
+    * each expression as a whole ([[LogicalPlan.transformExpressions]])
     * @param rule
     * @return
     */

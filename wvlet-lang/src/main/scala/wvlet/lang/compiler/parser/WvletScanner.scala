@@ -30,7 +30,6 @@ import wvlet.lang.compiler.ContextUtil.*
 import wvlet.lang.model.plan.FlowShell
 import wvlet.uni.log.LogSupport
 
-import java.io.ObjectInputFilter.Status
 import scala.annotation.switch
 import scala.annotation.tailrec
 import Tokens.*
@@ -278,23 +277,6 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
         putChar(ch)
         nextRawChar()
         getStringPart(multiline)
-
-  /**
-    * Skip the comment and return true if the comment is skipped
-    */
-  private def skipComment(): Boolean =
-    @tailrec
-    def skipLine(): Unit =
-      nextChar()
-      if (ch != CR) && (ch != LF) && (ch != SU) then
-        skipLine()
-
-    // Skip `-- line comment`
-    if ch == '-' then
-      skipLine()
-      true
-    else
-      false
 
   override protected def getBackQuoteString(): Unit =
     if current.token == BACKQUOTE_INTERPOLATION_PREFIX then

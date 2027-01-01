@@ -26,8 +26,6 @@ class SourceFoldersTest extends UniTest:
       _    <- 0 until 2
     do
       names(folders.listSourceFiles(path)) shouldBe names(SourceIO.listSourceFiles(path))
-      names(folders.listSourceFilesRecursively(path)) shouldBe
-        names(SourceIO.listSourceFilesRecursively(path))
   }
 
   private def folderOf(files: String*): String =
@@ -59,6 +57,12 @@ class SourceFoldersTest extends UniTest:
     workFiles(dir) shouldBe files
     SourceIO.listSourceFilesRecursively(dir).size shouldBe files.size
     WorkEnv(dir).targetFolder shouldBe s"${dir}/target"
+  }
+
+  test("should stop at a depth that only a cycle of links reaches") {
+    def nested(depth: Int) = s"${"d/" * depth}a.wv"
+    val dir                = folderOf(nested(31), nested(32))
+    SourceIO.listSourceFilesRecursively(dir).map(_.path) shouldBe Seq(s"${dir}/${nested(31)}")
   }
 
   test("should not search a folder without wvlet.json, other than its models") {

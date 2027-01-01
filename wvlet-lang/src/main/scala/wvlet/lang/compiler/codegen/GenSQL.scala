@@ -416,12 +416,6 @@ object GenSQL extends Phase("generate-sql"):
   end checkNotReadByItsReplacement
 
   /**
-    * SQL for appending into a table that does not exist yet. When a `table` shape declaration is in
-    * scope, the table is created from the declared columns (so declared types win over the query's
-    * inferred ones) and the rows are inserted into it; otherwise the append reduces to CREATE TABLE
-    * AS with the query's shape
-    */
-  /**
     * The declared column feature the target engine cannot express in CREATE TABLE, if any: column
     * defaults (#1997 defaults slice) or key constraints (#1997 constraints slice)
     */
@@ -814,6 +808,12 @@ object GenSQL extends Phase("generate-sql"):
 
   end snapshotSQL
 
+  /**
+    * SQL for appending into a table that does not exist yet. When a `table` shape declaration is in
+    * scope, the table is created from the declared columns (so declared types win over the query's
+    * inferred ones) and the rows are inserted into it; otherwise the append reduces to CREATE TABLE
+    * AS with the query's shape
+    */
   private def appendToNewTableSQL(
       a: AppendTo,
       fullTableName: String,

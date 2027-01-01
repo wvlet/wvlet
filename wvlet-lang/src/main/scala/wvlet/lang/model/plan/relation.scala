@@ -1050,12 +1050,7 @@ end ShiftColumns
 /**
   * Aggregation operator that merges records by grouping keys and create a list of records for each
   * group
-  * @param child
-  * @param groupingKeys
-  * @param having
-  * @param nodeLocation
-  */
-/**
+  *
   * @param distinct
   *   `GROUP BY DISTINCT`: drop duplicate grouping sets. Set only when the keys contain ROLLUP,
   *   CUBE, or GROUPING SETS, since it changes nothing otherwise

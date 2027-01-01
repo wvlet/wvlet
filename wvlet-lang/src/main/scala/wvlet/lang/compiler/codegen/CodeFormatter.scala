@@ -2,8 +2,6 @@ package wvlet.lang.compiler.codegen
 
 import wvlet.lang.compiler.DBType
 
-import scala.annotation.tailrec
-
 case class CodeFormatterConfig(
     indentWidth: Int = 2,
     maxLineWidth: Int = 80,

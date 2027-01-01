@@ -9,13 +9,11 @@ import wvlet.lang.model.RelationType
 /**
   * Cross-platform DuckDB facade. Concrete file/system access lives in the per-platform
   * [[DuckDBCompat]] trait:
-  *   - JVM backs the methods with the DuckDB JDBC driver
-  *   - Scala.js (Node.js) currently throws `UnsupportedOperationException` — plug point is in place
-  *     so a future PR can wire `@duckdb/node-api` without changing call sites
-  *   - Scala Native uses libduckdb's C API
+  *   - JVM: the DuckDB JDBC driver
+  *   - Scala.js (Node.js): libduckdb's C API through koffi
+  *   - Scala Native: libduckdb's C API
   *
-  * Used by `DuckDBAnalyzer` for non-JSON file schema inference (parquet, csv, …). Could grow to
-  * back actual query execution on Node/Native once the platform implementations land.
+  * Used for the schemas of files other than JSON (Parquet, CSV, …), and to run queries.
   */
 object DuckDB extends DuckDBCompat:
 

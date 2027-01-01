@@ -2220,7 +2220,7 @@ object EngineEligibility:
 
   private def likeReason(pattern: Expression, escape: Option[Expression]): Option[String] =
     pattern match
-      // The Wvlet engine matches `_` to a part of a character outside the basic plane
+      // Patterns with characters outside the basic plane haven't been compared between engines
       case s: StringLiteral if escape.isEmpty && !s.unquotedValue.exists(_.isSurrogate) =>
         None
       case _ =>
