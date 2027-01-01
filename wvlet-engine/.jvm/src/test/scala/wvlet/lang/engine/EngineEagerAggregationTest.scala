@@ -13,8 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
@@ -23,7 +21,7 @@ import wvlet.uni.test.UniTest
   * Aggregations over an inner join whose calls read one side aggregate that side first
   * (`eager_aggregation`), with the rows DuckDB returns
   */
-class EngineEagerAggregationTest extends UniTest:
+class EngineEagerAggregationTest extends UniTest with QueryPlans:
   private val options     = OptimizerOptions().withValidatePlans(true)
   private val conformance = EngineConformance.tpch(options)
   private val disabled    = conformance
@@ -37,17 +35,6 @@ class EngineEagerAggregationTest extends UniTest:
     conformance.close()
     keyed.close()
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def explain(e: WvletEngine, query: String): String =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val plan      = e.explain(GenSQL.expand(q, summon[Context]))
-    debug(plan)
-    plan
-
   /** The query matches DuckDB with the rewrite on and off, and returns the plans on and off */
   private def check(
       query: String,
@@ -58,13 +45,11 @@ class EngineEagerAggregationTest extends UniTest:
     if !on.matched then
       fail(on.message)
     on.message.startsWith("skipped") shouldBe false
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val off       = conformance.compare(query, GenSQL.expand(q, summon[Context]), target = disabled)
-    off.matched shouldBe true
-    (explain(conformance.engine, query), explain(disabled, query))
+    withFlow(query) { q =>
+      val off = conformance.compare(query, q, target = disabled)
+      off.matched shouldBe true
+      (explainFlow(conformance.engine, query), explainFlow(disabled, query))
+    }
 
   private def aggregations(plan: String): Int = plan.linesIterator.count(_.contains("HashAgg("))
 

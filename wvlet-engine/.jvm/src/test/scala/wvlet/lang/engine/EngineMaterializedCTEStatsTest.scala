@@ -13,15 +13,12 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 /** Joins over shared CTEs ordered again with the CTEs' exact row counts */
-class EngineMaterializedCTEStatsTest extends UniTest:
+class EngineMaterializedCTEStatsTest extends UniTest with QueryPlans:
   private val options  = OptimizerOptions().withValidatePlans(true)
   private val engine   = WvletEngine(optimizer = options)
   private val disabled = engine.withOptimizer(
@@ -42,22 +39,8 @@ class EngineMaterializedCTEStatsTest extends UniTest:
     .tables
     .foreach(t => engine.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def withQuery[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromSqlString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    f(GenSQL.expand(q, summon[Context]))
-
-  private def explain(e: WvletEngine, query: String): String =
-    val plan = withQuery(query)(q => e.explain(q))
-    debug(plan)
-    plan
-
   private def rows(e: WvletEngine, query: String): Seq[String] =
-    withQuery(query) { q =>
+    withSql(query) { q =>
       e.execute(q)
         .batches
         .flatMap(b => (0 until b.size).map(i => b.columns.map(_.get(i)).mkString("|")))
@@ -87,8 +70,8 @@ class EngineMaterializedCTEStatsTest extends UniTest:
       s"""${cte}select o.o_orderkey, a.c, b.c
          |from orders o join t a on o.o_orderstatus = a.s join t b on a.s = b.s""".stripMargin
     // With the 1e6 estimate, the CTE reads are the probe side; with two rows, orders is
-    firstScan(explain(disabled, query)) shouldBe "Scan[CTE[t]]"
-    firstScan(explain(engine, query)) shouldBe "Scan[orders]"
+    firstScan(explainSql(disabled, query)) shouldBe "Scan[CTE[t]]"
+    firstScan(explainSql(engine, query)) shouldBe "Scan[orders]"
     val r = rows(engine, query)
     r.nonEmpty shouldBe true
     r shouldBe rows(disabled, query)
@@ -111,14 +94,14 @@ class EngineMaterializedCTEStatsTest extends UniTest:
     val readsJoined = "HashJoin[Inner](#0 = #0) -> [k:long, c:long, k:long, c:long]"
     val written     = options.withDisabled(Optimization.ImpliedJoinEqualities)
     val noProbeCost = written.withDisabled(Optimization.ProbeScanCost)
-    explain(
+    explainSql(
       engine.withOptimizer(noProbeCost.withDisabled(Optimization.CTEReaderStats)),
       query
     ) shouldNotContain readsJoined
-    explain(engine.withOptimizer(noProbeCost), query) shouldContain readsJoined
-    explain(engine.withOptimizer(written), query) shouldContain readsJoined
+    explainSql(engine.withOptimizer(noProbeCost), query) shouldContain readsJoined
+    explainSql(engine.withOptimizer(written), query) shouldContain readsJoined
     // With `cu.c_custkey = b.k`, customer probes the read keeping one row before joining the other
-    explain(engine, query) shouldContain
+    explainSql(engine, query) shouldContain
       "HashJoin[Inner](#0 = #0) -> [c_custkey:long, c_name:string, k:long, c:long]"
     val r = rows(engine, query)
     r.nonEmpty shouldBe true
@@ -130,7 +113,7 @@ class EngineMaterializedCTEStatsTest extends UniTest:
       s"""${cte}select o.o_orderkey, a.c, b.c
          |from orders o join t a on o.o_orderstatus = a.s join t b on a.s = b.s
          |where a.s = 'F' and b.s in ('F', 'O')""".stripMargin
-    firstScan(explain(engine, query)) shouldBe "Scan[orders]"
+    firstScan(explainSql(engine, query)) shouldBe "Scan[orders]"
     val r = rows(engine, query)
     r.nonEmpty shouldBe true
     r shouldBe rows(disabled, query)
@@ -138,7 +121,7 @@ class EngineMaterializedCTEStatsTest extends UniTest:
 
   test("keep the plan when the exact rows don't change the join order") {
     val query = s"""${cte}select a.s, a.c, b.c from t a join t b on a.s = b.s""".stripMargin
-    explain(engine, query) shouldBe explain(disabled, query)
+    explainSql(engine, query) shouldBe explainSql(disabled, query)
     rows(engine, query) shouldBe rows(disabled, query)
   }
 
@@ -148,8 +131,8 @@ class EngineMaterializedCTEStatsTest extends UniTest:
       s"""${cte}select a.s, count(*) as n, sum(b.c) as m
          |from orders o join t a on o.o_orderstatus = a.s join t b on a.s = b.s
          |group by a.s""".stripMargin
-    firstScan(explain(rootOnly, query)) shouldBe "Scan[CTE[t]]"
-    firstScan(explain(engine, query)) shouldBe "Scan[orders]"
+    firstScan(explainSql(rootOnly, query)) shouldBe "Scan[CTE[t]]"
+    firstScan(explainSql(engine, query)) shouldBe "Scan[orders]"
     val r = rows(engine, query)
     r.nonEmpty shouldBe true
     r shouldBe rows(disabled, query)
@@ -163,7 +146,7 @@ class EngineMaterializedCTEStatsTest extends UniTest:
          |  union all
          |  select 0, c from t
          |)""".stripMargin
-    explain(engine, query) shouldNotBe explain(rootOnly, query)
+    explainSql(engine, query) shouldNotBe explainSql(rootOnly, query)
     val r = rows(engine, query)
     r.nonEmpty shouldBe true
     r shouldBe rows(disabled, query)
@@ -175,8 +158,8 @@ class EngineMaterializedCTEStatsTest extends UniTest:
       s"""${cte}select o_orderkey from orders
          |where o_orderstatus in (select s from t) and o_orderstatus in (select s from t where c > 0)
          |""".stripMargin
-    explain(boundBuilds, query) shouldContain "HashJoin[RightSemi]"
-    val plan = explain(engine, query)
+    explainSql(boundBuilds, query) shouldContain "HashJoin[RightSemi]"
+    val plan = explainSql(engine, query)
     plan shouldNotContain "HashJoin[RightSemi]"
     plan shouldContain "HashJoin[Semi]"
     val r = rows(engine, query)
@@ -192,17 +175,17 @@ class EngineMaterializedCTEStatsTest extends UniTest:
          |where o_orderstatus in (select s from t) and o_orderstatus in (select s from t where c > 0)
          |group by rollup(o_orderstatus, o_orderpriority)""".stripMargin
     val unchained = options.withDisabled(Optimization.ChainGroupingSets)
-    val before    = explain(
+    val before    = explainSql(
       engine.withOptimizer(unchained.withDisabled(Optimization.ReplanSharedInputs)),
       query
     )
     before shouldContain "GroupingSetInput"
     before shouldContain "HashJoin[RightSemi]"
-    val plan = explain(engine.withOptimizer(unchained), query)
+    val plan = explainSql(engine.withOptimizer(unchained), query)
     plan shouldNotContain "HashJoin[RightSemi]"
     plan shouldContain "HashJoin[Semi]"
     // Chained grouping sets read the input once, from the finest set's shared partial results
-    val chained = explain(engine, query)
+    val chained = explainSql(engine, query)
     chained shouldContain "GroupingSetPartials"
     chained shouldNotContain "HashJoin[RightSemi]"
     chained shouldContain "HashJoin[Semi]"
@@ -217,8 +200,8 @@ class EngineMaterializedCTEStatsTest extends UniTest:
       s"""${cte}select o_orderkey from orders o
          |where not exists (select 1 from t where t.s = o.o_orderstatus and t.c > 1000000)
          |  and exists (select 1 from t where t.s = o.o_orderstatus)""".stripMargin
-    explain(boundBuilds, query) shouldContain "HashJoin[RightAnti]"
-    val plan = explain(engine, query)
+    explainSql(boundBuilds, query) shouldContain "HashJoin[RightAnti]"
+    val plan = explainSql(engine, query)
     plan shouldNotContain "HashJoin[RightAnti]"
     plan shouldContain "HashJoin[Anti]"
     val r = rows(engine, query)
@@ -243,8 +226,8 @@ class EngineMaterializedCTEStatsTest extends UniTest:
       .getOrElse("")
       .takeWhile(_ != '(')
     // With the 1e6 estimate, the reads of t are the probe side; with two rows, orders is
-    bodyScan(explain(rootBodies, query)) shouldBe "Scan[CTE[t]]"
-    bodyScan(explain(engine, query)) shouldBe "Scan[orders]"
+    bodyScan(explainSql(rootBodies, query)) shouldBe "Scan[CTE[t]]"
+    bodyScan(explainSql(engine, query)) shouldBe "Scan[orders]"
     val r = rows(engine, query)
     r.nonEmpty shouldBe true
     r shouldBe rows(disabled, query)
@@ -260,7 +243,7 @@ class EngineMaterializedCTEStatsTest extends UniTest:
          |)
          |select x.k, x.c, y.c from u x join u y on x.k = y.k
          |where x.p > 1000 and y.p > 1000""".stripMargin
-    explain(engine, query) shouldNotBe explain(rootBodies, query)
+    explainSql(engine, query) shouldNotBe explainSql(rootBodies, query)
     val r = rows(engine, query)
     r.nonEmpty shouldBe true
     r shouldBe rows(disabled, query)

@@ -13,8 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
@@ -23,7 +21,7 @@ import wvlet.uni.test.UniTest
   * Global aggregations with DISTINCT aggregates run grouped by the DISTINCT arguments, in parallel,
   * then over the distinct rows (`parallel_distinct_aggs`), with the rows DuckDB returns
   */
-class EngineParallelDistinctAggsTest extends UniTest:
+class EngineParallelDistinctAggsTest extends UniTest with QueryPlans:
   private val options     = OptimizerOptions().withValidatePlans(true)
   private val conformance = EngineConformance.tpch(options)
   private val off         = options.withDisabled(Optimization.ParallelDistinctAggs)
@@ -31,22 +29,17 @@ class EngineParallelDistinctAggsTest extends UniTest:
 
   override def afterAll: Unit = conformance.close()
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
   /** The query matches DuckDB with the rewrite on and off; returns its plans with it on and off */
   private def check(query: String): (String, String) =
     val on = conformance.compareSql(query)
     on.matched shouldBe true
     on.message.startsWith("skipped") shouldBe false
-    val unit      = CompilationUnit.fromSqlString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val rel       = GenSQL.expand(q, summon[Context])
-    conformance.compare(query, rel, target = disabled).matched shouldBe true
-    val plan = conformance.engine.explain(rel)
-    debug(plan)
-    (plan, disabled.explain(rel))
+    withSql(query) { rel =>
+      conformance.compare(query, rel, target = disabled).matched shouldBe true
+      val plan = conformance.engine.explain(rel)
+      debug(plan)
+      (plan, disabled.explain(rel))
+    }
 
   /** The number of aggregations in a plan */
   private def aggs(plan: String): Int = "HashAgg|PartitionedAgg".r.findAllIn(plan).size

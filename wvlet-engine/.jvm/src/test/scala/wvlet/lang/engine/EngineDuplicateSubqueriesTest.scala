@@ -13,8 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
@@ -23,7 +21,7 @@ import wvlet.uni.test.UniTest
   * Identical aggregating subqueries of a FROM list are computed once, as a shared CTE
   * (`share_duplicate_subqueries`), with the rows DuckDB returns
   */
-class EngineDuplicateSubqueriesTest extends UniTest:
+class EngineDuplicateSubqueriesTest extends UniTest with QueryPlans:
   private val options     = OptimizerOptions().withValidatePlans(true)
   private val conformance = EngineConformance.tpch(options)
   private val disabled    = conformance
@@ -31,17 +29,6 @@ class EngineDuplicateSubqueriesTest extends UniTest:
     .withOptimizer(options.withDisabled(Optimization.ShareDuplicateSubqueries))
 
   override def afterAll: Unit = conformance.close()
-
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def explain(e: WvletEngine, query: String): String =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val plan      = e.explain(GenSQL.expand(q, summon[Context]))
-    debug(plan)
-    plan
 
   private def readsCTE(plan: String): Boolean = plan.contains("CTE[__wv_subquery")
 
@@ -53,14 +40,12 @@ class EngineDuplicateSubqueriesTest extends UniTest:
     val on = conformance.compareQuery(query)
     on.matched shouldBe true
     on.message.startsWith("skipped") shouldBe false
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val off       = conformance.compare(query, GenSQL.expand(q, summon[Context]), target = disabled)
-    off.matched shouldBe true
-    readsCTE(explain(disabled, query)) shouldBe false
-    readsCTE(explain(conformance.engine, query))
+    withFlow(query) { q =>
+      val off = conformance.compare(query, q, target = disabled)
+      off.matched shouldBe true
+      readsCTE(explainFlow(disabled, query)) shouldBe false
+      readsCTE(explainFlow(conformance.engine, query))
+    }
 
   private def query(second: String): String =
     s"""from {
@@ -111,8 +96,8 @@ class EngineDuplicateSubqueriesTest extends UniTest:
       "sum(l_quantity)",
       "sum(l_quantity * random())"
     )
-    readsCTE(explain(conformance.engine, q.replace("random()", "abs(0.5)"))) shouldBe true
-    readsCTE(explain(conformance.engine, q)) shouldBe false
+    readsCTE(explainFlow(conformance.engine, q.replace("random()", "abs(0.5)"))) shouldBe true
+    readsCTE(explainFlow(conformance.engine, q)) shouldBe false
   }
 
   test("share copies that hold copies of another shared aggregation") {
@@ -138,7 +123,7 @@ class EngineDuplicateSubqueriesTest extends UniTest:
                |""".stripMargin
     sharesSubquery(q) shouldBe true
     // b1 and b2 are one CTE; a0 is the only other copy of `a`, which isn't shared on its own
-    val plan = explain(conformance.engine, q)
+    val plan = explainFlow(conformance.engine, q)
     plan.contains("CTE[__wv_subquery2") shouldBe false
   }
 

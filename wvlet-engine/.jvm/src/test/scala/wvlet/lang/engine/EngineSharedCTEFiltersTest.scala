@@ -13,15 +13,12 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 /** Shared CTEs computing only the rows their readers' filters agree on */
-class EngineSharedCTEFiltersTest extends UniTest:
+class EngineSharedCTEFiltersTest extends UniTest with QueryPlans:
   // Without scan_row_filters, so that the body's filters stay Filter operators to look for
   private val options = OptimizerOptions()
     .withValidatePlans(true)
@@ -32,20 +29,6 @@ class EngineSharedCTEFiltersTest extends UniTest:
   EngineTPCHBench
     .tables
     .foreach(t => engine.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
-
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def withQuery[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromSqlString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    f(GenSQL.expand(q, summon[Context]))
-
-  private def explain(e: WvletEngine, query: String): String =
-    val plan = withQuery(query)(q => e.explain(q))
-    debug(plan)
-    plan
 
   /** The lines of the shared CTE body in a physical plan */
   private def sharedBody(plan: String): String = plan
@@ -69,10 +52,14 @@ class EngineSharedCTEFiltersTest extends UniTest:
     inBodies.map(lines(_).trim).filter(_.startsWith("↓ Filter"))
 
   private def bodyFilters(e: WvletEngine, query: String): Seq[String] =
-    sharedBody(explain(e, query)).linesIterator.map(_.trim).filter(_.startsWith("↓ Filter")).toSeq
+    sharedBody(explainSql(e, query))
+      .linesIterator
+      .map(_.trim)
+      .filter(_.startsWith("↓ Filter"))
+      .toSeq
 
   private def rows(e: WvletEngine, query: String): Seq[String] =
-    withQuery(query) { q =>
+    withSql(query) { q =>
       e.execute(q)
         .batches
         .flatMap(b => (0 until b.size).map(i => b.columns.map(_.get(i)).mkString("|")))
@@ -139,7 +126,7 @@ class EngineSharedCTEFiltersTest extends UniTest:
         |select a.l_linestatus, a.q, b.q
         |from t a join t b on a.l_linestatus = b.l_linestatus
         |where a.l_returnflag = 'R' and b.l_returnflag = 'A'""".stripMargin
-    val body = sharedBody(explain(engine, query)).linesIterator.map(_.trim).toSeq
+    val body = sharedBody(explainSql(engine, query)).linesIterator.map(_.trim).toSeq
     // The readers' condition runs before the aggregation, not after the HAVING filter
     val agg = body.indexWhere(_.contains("Agg"))
     val f   = body.indexWhere(l => l.startsWith("↓ Filter") && l.contains("lit(R:string)"))
@@ -176,7 +163,7 @@ class EngineSharedCTEFiltersTest extends UniTest:
 
   /** Body lines (flow order: inputs first) of the readers' filter and of the body's own filter */
   private def filterLines(e: WvletEngine, query: String, readers: String): (Int, Int) =
-    val body = sharedBody(explain(e, query)).linesIterator.map(_.trim).toSeq
+    val body = sharedBody(explainSql(e, query)).linesIterator.map(_.trim).toSeq
     val r    = body.indexWhere(l => l.contains(readers) && !l.startsWith("Scan"))
     val own  = body.indexWhere(l => l.startsWith("↓ Filter") && l.contains("lit(10"))
     r shouldNotBe -1
@@ -230,7 +217,7 @@ class EngineSharedCTEFiltersTest extends UniTest:
         .stripMargin -> 2L
     ).foreach { (query, expected) =>
       Seq(engine, disabled).foreach { e =>
-        withQuery(query)(q => e.execute(q).batches.map(_.size.toLong).sum) shouldBe expected
+        withSql(query)(q => e.execute(q).batches.map(_.size.toLong).sum) shouldBe expected
       }
     }
   }
@@ -274,8 +261,8 @@ class EngineSharedCTEFiltersTest extends UniTest:
          |where a.l_linestatus = 'O' and b.l_linestatus = 'O' and c.l_returnflag = 'N'"""
         .stripMargin
     // t's readers are u's body (l_returnflag = 'N') and c; u's are a and b (l_linestatus = 'O')
-    val on                                              = allBodyFilters(explain(engine, query))
-    val off                                             = allBodyFilters(explain(disabled, query))
+    val on  = allBodyFilters(explainSql(engine, query))
+    val off = allBodyFilters(explainSql(disabled, query))
     def count(filters: Seq[String], value: String): Int = filters.count(
       _.contains(s"lit(${value}:string)")
     )

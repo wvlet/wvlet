@@ -17,7 +17,6 @@ import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.model.plan.Relation
 import wvlet.lang.test.LeanFixture
 import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONNull
@@ -34,8 +33,7 @@ import wvlet.uni.test.UniTest
   * off: both must return the model's rows (and DuckDB's), and with the rule on, the two joins must
   * become one RIGHT SEMI join with an exclusion.
   */
-class SemiAntiProbeConformanceTest extends UniTest:
-
+class SemiAntiProbeConformanceTest extends UniTest with QueryPlans:
   private val fixture: Map[String, JSONValue] = LeanFixture.load(
     getClass,
     "/wvlet/lang/engine/runtime/semi-anti-probe-traces.json"
@@ -104,8 +102,6 @@ class SemiAntiProbeConformanceTest extends UniTest:
 
   override def afterAll: Unit = conformance.close()
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
   private def sub(table: String, residual: Boolean, filter: String): String =
     val differ =
       if residual then
@@ -132,14 +128,8 @@ class SemiAntiProbeConformanceTest extends UniTest:
         s"${ne} and ${e}"
     s"select id from b where ${cond}"
 
-  private def compiled[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromSqlString(query)
-    val result    = compiler.compileSingleUnit(unit)
-    given Context = result.context
-    f(EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}")))
-
   private def rows(e: WvletEngine, query: String): Seq[String] =
-    compiled(query) { q =>
+    withUnexpandedSql(query) { q =>
       e.execute(GenSQL.expand(q, summon[Context]))
         .batches
         .flatMap(b =>
@@ -148,7 +138,8 @@ class SemiAntiProbeConformanceTest extends UniTest:
         .sorted
     }
 
-  private def explain(e: WvletEngine, query: String): String = compiled(query)(e.explain(_))
+  private def explain(e: WvletEngine, query: String): String =
+    withUnexpandedSql(query)(e.explain(_))
 
   private val cases = fixture.objects("cases")
 
@@ -167,7 +158,7 @@ class SemiAntiProbeConformanceTest extends UniTest:
       arr(c("join_rows")).map(cell).sorted shouldBe expected
       rows(engine, query) shouldBe expected
       rows(off, query) shouldBe expected
-      compiled(query)(conformance.assertMatches(query, _, engine))
+      withUnexpandedSql(query)(conformance.assertMatches(query, _, engine))
       explain(off, query) shouldNotContain "exclude="
       explain(engine, query) shouldContain "exclude="
     }
@@ -177,7 +168,7 @@ class SemiAntiProbeConformanceTest extends UniTest:
     val query =
       "select id from b where exists (select 1 from t where t.k = b.k and t.s <> b.s) " +
         "and not exists (select 1 from u where u.k = b.k and u.c < u.a)"
-    compiled(query)(conformance.assertMatches(query, _, engine))
+    withUnexpandedSql(query)(conformance.assertMatches(query, _, engine))
     explain(engine, query) shouldNotContain "exclude="
   }
 
@@ -185,7 +176,7 @@ class SemiAntiProbeConformanceTest extends UniTest:
     val query =
       "select id from b where exists (select 1 from t where t.k = b.k and t.s <> b.s) " +
         "and not exists (select 1 from t where t.s = b.k and t.c < t.a)"
-    compiled(query)(conformance.assertMatches(query, _, engine))
+    withUnexpandedSql(query)(conformance.assertMatches(query, _, engine))
     explain(engine, query) shouldNotContain "exclude="
   }
 

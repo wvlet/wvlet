@@ -13,8 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
@@ -23,7 +21,7 @@ import wvlet.uni.test.UniTest
   * An aggregation that a join reads by a group key only aggregates the rows whose key a small
   * relation on the join's other side holds (`group_key_semi_joins`), with the rows DuckDB returns
   */
-class EngineGroupKeySemiJoinsTest extends UniTest:
+class EngineGroupKeySemiJoinsTest extends UniTest with QueryPlans:
   // Without `aggregate_windows`, which turns the correlated avg of the first test into a window
   // over the outer join, so that the semi join stays in its plan
   private val options = OptimizerOptions()
@@ -60,17 +58,6 @@ class EngineGroupKeySemiJoinsTest extends UniTest:
 
   override def afterAll: Unit = conformance.close()
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def explain(e: WvletEngine, query: String): String =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val plan      = e.explain(GenSQL.expand(q, summon[Context]))
-    debug(plan)
-    plan
-
   /**
     * The query matches DuckDB with the rewrite on and off; the number of semi joins it adds to the
     * plan
@@ -79,13 +66,11 @@ class EngineGroupKeySemiJoinsTest extends UniTest:
     val on = conformance.compareQuery(query)
     on.matched shouldBe true
     on.message.startsWith("skipped") shouldBe false
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val off       = conformance.compare(query, GenSQL.expand(q, summon[Context]), target = disabled)
-    off.matched shouldBe true
-    semiJoins(explain(conformance.engine, query)) - semiJoins(explain(disabled, query))
+    withFlow(query) { q =>
+      val off = conformance.compare(query, q, target = disabled)
+      off.matched shouldBe true
+      semiJoins(explainFlow(conformance.engine, query)) - semiJoins(explainFlow(disabled, query))
+    }
 
   private def semiJoins(plan: String): Int = plan
     .linesIterator
@@ -182,7 +167,7 @@ class EngineGroupKeySemiJoinsTest extends UniTest:
          |order by p.p_partkey
          |""".stripMargin
     added(query) shouldBe 1
-    semiJoins(explain(noLeft, query)) shouldBe 0
+    semiJoins(explainFlow(noLeft, query)) shouldBe 0
   }
 
   test("not reduce an aggregation on the preserved side of a left join") {

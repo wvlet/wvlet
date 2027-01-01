@@ -29,15 +29,13 @@ import wvlet.uni.test.UniTest
   * `vector_substring` computes `substring(s, start, len)` with constant `start` and `len` over the
   * whole string vector, and returns the same rows as the row function
   */
-class EngineVectorSubstringTest extends UniTest:
+class EngineVectorSubstringTest extends UniTest with QueryPlans:
   private val options = OptimizerOptions()
     .withValidatePlans(true)
     .withDisabled(Optimization.CompiledExprs)
 
   private val on  = WvletEngine(optimizer = options)
   private val off = on.withOptimizer(options.withDisabled(Optimization.VectorSubstring))
-
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 
   private val query =
     """from [
@@ -49,11 +47,9 @@ class EngineVectorSubstringTest extends UniTest:
       |order by id""".stripMargin
 
   private def run[A](body: Relation => Context ?=> A): A =
-    val unit           = CompilationUnit.fromWvletString(query)
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    body(q)
+    withUnexpandedFlow(query) { q =>
+      body(q)
+    }
 
   private def physical(e: WvletEngine): Operator = run(q =>
     e.physicalPlan(GenSQL.expand(q, summon[Context]))

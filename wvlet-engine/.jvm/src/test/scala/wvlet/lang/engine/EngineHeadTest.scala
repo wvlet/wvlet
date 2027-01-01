@@ -13,21 +13,13 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
 import wvlet.uni.test.UniTest
 
-class EngineHeadTest extends UniTest:
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
+class EngineHeadTest extends UniTest with QueryPlans:
   private def head(q: String, keep: Int, countUpTo: Option[Long]): EngineResult =
-    val unit           = CompilationUnit.fromWvletString(q)
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    WvletEngine().executeHead(
-      EngineTPCHBench.queryOf(unit).getOrElse(fail("No query")),
-      keep,
-      countUpTo
-    )
+    withUnexpandedFlow(q) { q =>
+      WvletEngine().executeHead(q, keep, countUpTo)
+    }
 
   // 15000 rows
   private val orders = "from tpch.tiny.orders"

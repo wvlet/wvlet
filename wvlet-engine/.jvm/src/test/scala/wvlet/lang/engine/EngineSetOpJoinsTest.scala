@@ -13,8 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
@@ -23,7 +21,7 @@ import wvlet.uni.test.UniTest
   * INTERSECT / EXCEPT (without ALL) run as semi / anti hash joins with NULLs equal
   * (`set_op_joins`), with the rows DuckDB returns
   */
-class EngineSetOpJoinsTest extends UniTest:
+class EngineSetOpJoinsTest extends UniTest with QueryPlans:
   private val options     = OptimizerOptions().withValidatePlans(true)
   private val conformance = EngineConformance.tpch(options)
   private val disabled    = conformance
@@ -31,8 +29,6 @@ class EngineSetOpJoinsTest extends UniTest:
     .withOptimizer(options.withDisabled(Optimization.SetOpJoins))
 
   override def afterAll: Unit = conformance.close()
-
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 
   /**
     * The query matches DuckDB with the rewrite on and off; returns its plan with the rewrite on,
@@ -42,15 +38,12 @@ class EngineSetOpJoinsTest extends UniTest:
     val on = conformance.compareQuery(query)
     on.matched shouldBe true
     on.message.startsWith("skipped") shouldBe false
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val rel       = GenSQL.expand(q, summon[Context])
-    conformance.compare(query, rel, target = disabled).matched shouldBe true
-    val plan = conformance.engine.explain(rel)
-    debug(plan)
-    (plan, conformance.engine.withOptimizer(options.withDisabled(off)).explain(rel))
+    withFlow(query) { rel =>
+      conformance.compare(query, rel, target = disabled).matched shouldBe true
+      val plan = conformance.engine.explain(rel)
+      debug(plan)
+      (plan, conformance.engine.withOptimizer(options.withDisabled(off)).explain(rel))
+    }
 
   /** The query matches DuckDB with the rewrite on and off, and returns the plan with it on */
   private def check(query: String): String = checkPlans(query, Optimization.SetOpJoins)._1

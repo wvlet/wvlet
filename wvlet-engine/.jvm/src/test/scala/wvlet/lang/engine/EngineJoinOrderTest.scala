@@ -13,7 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.uni.test.UniTest
 
@@ -21,18 +20,15 @@ import wvlet.uni.test.UniTest
   * Inner joins are ordered by estimated output rows, using distinct counts from Parquet statistics
   * (TPC-DS data at sf=0.1)
   */
-class EngineJoinOrderTest extends UniTest:
+class EngineJoinOrderTest extends UniTest with QueryPlans:
   private val (dataDir, tables) = EngineTPCDSTest.prepareData(EngineTPCDSTest.scaleFactor)
   private val engine            = WvletEngine()
   tables.foreach(t => engine.catalog.registerParquet(t, s"${dataDir}/${t}.parquet"))
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 
   private def explain(query: String): String =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    engine.explain(q)
+    withUnexpandedFlow(query) { q =>
+      engine.explain(q)
+    }
 
   /** Tables in the order the plan scans them */
   private def scanOrder(plan: String): Seq[String] =

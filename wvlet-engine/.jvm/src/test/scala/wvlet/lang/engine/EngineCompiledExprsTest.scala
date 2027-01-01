@@ -44,12 +44,12 @@ import wvlet.uni.test.UniTest
   * `compiled_exprs`: lowering compiles the expressions of projections and filters, after common
   * subexpressions are shared, with the same rows and plan text; `fused_arith` then fuses nothing
   */
-class EngineCompiledExprsTest extends UniTest:
+class EngineCompiledExprsTest extends UniTest with QueryPlans:
   private val options = OptimizerOptions().withValidatePlans(true)
   private val on      = WvletEngine(optimizer = options)
   private val off     = on.withOptimizer(options.withDisabled(Optimization.CompiledExprs))
 
-  private val compiler = Compiler(
+  override protected lazy val compiler: Compiler = Compiler(
     CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = DBType.Wvlet)
   )
 
@@ -90,11 +90,9 @@ class EngineCompiledExprsTest extends UniTest:
   private def run[A](body: Relation => Context ?=> A): A = runOf(query)(body)
 
   private def runOf[A](query: String)(body: Relation => Context ?=> A): A =
-    val unit           = CompilationUnit.fromWvletString(query)
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    body(q)
+    withUnexpandedFlow(query) { q =>
+      body(q)
+    }
 
   /** The expressions of the physical plan's projections and filters that are `wrapper`s */
   private def count(e: WvletEngine, wrapper: VExpr => Boolean, q: String = query): Int =

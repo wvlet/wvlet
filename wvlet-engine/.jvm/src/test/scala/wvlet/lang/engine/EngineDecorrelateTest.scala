@@ -13,17 +13,14 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.exec.JoinKind
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.*
-import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 /** EXISTS / IN / NOT IN filter conjuncts as semi and anti joins on the runtime plan */
-class EngineDecorrelateTest extends UniTest:
+class EngineDecorrelateTest extends UniTest with QueryPlans:
   import RuntimePlan.*
 
   private val options = OptimizerOptions().withValidatePlans(true)
@@ -34,20 +31,8 @@ class EngineDecorrelateTest extends UniTest:
 
   override def afterAll: Unit = conformance.close()
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  /** The compiled query, as the engine receives it (before model expansion) */
-  private def compiled[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromSqlString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    f(EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}")))
-
-  private def withQuery[A](query: String)(f: Context ?=> Relation => A): A =
-    compiled(query)(q => f(GenSQL.expand(q, summon[Context])))
-
   private def runtimePlan(query: String): RuntimePlan =
-    val p = withQuery(query)(engine.runtimePlan(_))
+    val p = withSql(query)(engine.runtimePlan(_))
     debug(p.explain)
     p
 
@@ -58,7 +43,7 @@ class EngineDecorrelateTest extends UniTest:
   }
 
   private def rows(e: WvletEngine, query: String): Seq[String] =
-    withQuery(query) { q =>
+    withSql(query) { q =>
       e.execute(q)
         .batches
         .flatMap(b => (0 until b.size).map(i => b.columns.map(_.get(i)).mkString("|")))
@@ -67,7 +52,7 @@ class EngineDecorrelateTest extends UniTest:
 
   /** The query must return the same rows on `e` as on DuckDB, which must accept its SQL */
   private def matchesDuckDB(query: String, e: WvletEngine): Unit =
-    compiled(query)(conformance.assertMatches(query, _, e))
+    withUnexpandedSql(query)(conformance.assertMatches(query, _, e))
 
   /** The rows of the query, the same as DuckDB's */
   private def sameRows(query: String): Seq[String] =
@@ -216,7 +201,7 @@ class EngineDecorrelateTest extends UniTest:
         |where s_nationkey = n_nationkey
         |  and n_regionkey in (select r_regionkey from region where r_name = 'ASIA')""".stripMargin
     val off = engine.withOptimizer(options.withDisabled(Optimization.PlaceSemiJoins))
-    val p   = withQuery(query)(off.runtimePlan(_))
+    val p   = withSql(query)(off.runtimePlan(_))
     joinKinds(p).headOption shouldBe Some(JoinKind.Semi)
     joinAboveSemi(p) shouldBe None
   }
@@ -225,7 +210,7 @@ class EngineDecorrelateTest extends UniTest:
 
   /** The plan and rows with decorrelate disabled, checked against DuckDB's rows */
   private def withoutDecorrelate(query: String): (RuntimePlan, Seq[String]) =
-    val p = withQuery(query)(noDecorrelate.runtimePlan(_))
+    val p = withSql(query)(noDecorrelate.runtimePlan(_))
     debug(p.explain)
     matchesDuckDB(query, noDecorrelate)
     (p, rows(noDecorrelate, query))
@@ -410,7 +395,7 @@ class EngineDecorrelateTest extends UniTest:
     nodes(p).exists(_.isInstanceOf[Aggregate]) shouldBe true
     sameRows(query).size shouldBe 48
     val o = engine.optimizer.withDisabled(Optimization.OuterToInner)
-    leftJoins(withQuery(query)(engine.withOptimizer(o).runtimePlan(_))) shouldBe 1
+    leftJoins(withSql(query)(engine.withOptimizer(o).runtimePlan(_))) shouldBe 1
   }
 
   test("group a correlated scalar subquery by its key in the type it is compared in") {
@@ -507,16 +492,14 @@ class EngineDecorrelateTest extends UniTest:
         s"""from [[1, 1], [2, null], [3, null]] as l(i, a)
            |where ${exists} { from [[1], [2]] as r(i) where r.i = l.i and l.a is null }"""
           .stripMargin
-      val unit      = CompilationUnit.fromWvletString(query)
-      val r         = compiler.compileSingleUnit(unit)
-      given Context = r.context
-      val q = GenSQL.expand(EngineTPCHBench.queryOf(unit).getOrElse(fail(query)), summon[Context])
-      conformance.assertMatches(query, q)
-      engine
-        .execute(q)
-        .batches
-        .flatMap(b => (0 until b.size).map(i => b.columns.map(_.get(i)).mkString("|")))
-        .sorted shouldBe want
+      withFlow(query) { q =>
+        conformance.assertMatches(query, q)
+        engine
+          .execute(q)
+          .batches
+          .flatMap(b => (0 until b.size).map(i => b.columns.map(_.get(i)).mkString("|")))
+          .sorted shouldBe want
+      }
   }
 
   test("bind correlated scalar subqueries in select items as left joins") {
@@ -539,16 +522,14 @@ class EngineDecorrelateTest extends UniTest:
       """from [[1, 1], [2, null], [3, 2]] as l(i, a)
         |select i, { from [[1], [1], [2]] as r(a) where r.a = l.a select count(*) } as cnt"""
         .stripMargin
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q = GenSQL.expand(EngineTPCHBench.queryOf(unit).getOrElse(fail(query)), summon[Context])
-    conformance.assertMatches(query, q)
-    engine
-      .execute(q)
-      .batches
-      .flatMap(b => (0 until b.size).map(i => b.columns.map(_.get(i)).mkString("|")))
-      .sorted shouldBe Seq("1|2", "2|0", "3|1")
+    withFlow(query) { q =>
+      conformance.assertMatches(query, q)
+      engine
+        .execute(q)
+        .batches
+        .flatMap(b => (0 until b.size).map(i => b.columns.map(_.get(i)).mkString("|")))
+        .sorted shouldBe Seq("1|2", "2|0", "3|1")
+    }
   }
 
   test("flag rows by a correlated EXISTS or IN whose correlation is not an equality") {

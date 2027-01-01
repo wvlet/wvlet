@@ -14,7 +14,6 @@
 package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.exec.HashAggOp
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.exec.ProjectOp
@@ -29,13 +28,11 @@ import wvlet.uni.test.UniTest
   * `fused_decimal_arith`: lowering fuses TPC-H q1's decimal `x * (1 - y)` and `... * (1 + z)` into
   * [[FusedDecimalMul]], with the same sums as [[wvlet.lang.engine.expr.Arith]]
   */
-class EngineFusedDecimalArithTest extends UniTest:
+class EngineFusedDecimalArithTest extends UniTest with QueryPlans:
   private val options = OptimizerOptions().withValidatePlans(true)
   private val on      = WvletEngine(optimizer = options)
   EngineTPCHBench.tables.foreach(t => on.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
   private val off = on.withOptimizer(options.withDisabled(Optimization.FusedDecimalArith))
-
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 
   private val query =
     """select l_returnflag, l_linestatus,
@@ -47,11 +44,9 @@ class EngineFusedDecimalArithTest extends UniTest:
       |order by l_returnflag, l_linestatus""".stripMargin
 
   private def withQuery[A](f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromSqlString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${unit}"))
-    f(GenSQL.expand(q, summon[Context]))
+    withSql(query) { q =>
+      f(q)
+    }
 
   /** The fused products in the physical plan's projections and hash aggregations */
   private def fusedCount(e: WvletEngine): Int =

@@ -13,20 +13,17 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.CardinalityEstimator
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 /**
   * The operators above grouped aggregations run as morsels over the aggregation's output batches
   * (`parallel_above_breakers`)
   */
-class EngineParallelAboveBreakersTest extends UniTest:
+class EngineParallelAboveBreakersTest extends UniTest with QueryPlans:
   private val options  = OptimizerOptions().withValidatePlans(true)
   private val engine   = WvletEngine(optimizer = options)
   private val disabled = engine.withOptimizer(
@@ -36,15 +33,6 @@ class EngineParallelAboveBreakersTest extends UniTest:
   EngineTPCHBench
     .tables
     .foreach(t => engine.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
-
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def withQuery[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromSqlString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    f(GenSQL.expand(q, summon[Context]))
 
   /** Partition grouped aggregations at any size, so that their output has a batch per partition */
   private def partitioned[A](body: => A): A =
@@ -60,7 +48,7 @@ class EngineParallelAboveBreakersTest extends UniTest:
           sys.props -= key
 
   private def rows(e: WvletEngine, query: String): Seq[String] = partitioned {
-    withQuery(query) { q =>
+    withSql(query) { q =>
       e.execute(q)
         .batches
         .flatMap(b => (0 until b.size).map(i => b.columns.map(_.get(i)).mkString("|")))
@@ -68,7 +56,7 @@ class EngineParallelAboveBreakersTest extends UniTest:
   }
 
   private def explain(e: WvletEngine, query: String): String = partitioned {
-    withQuery(query)(q => e.explain(q))
+    withSql(query)(q => e.explain(q))
   }
 
   // A join probe, a filter, and a projection over an aggregation, with no ORDER BY: the rows must
@@ -117,7 +105,7 @@ class EngineParallelAboveBreakersTest extends UniTest:
   test("should estimate the rows above an aggregation as without the morsels") {
     // Subquery plans read these estimates to choose join build sides
     def estimate(e: WvletEngine): Double = partitioned {
-      withQuery(query) { q =>
+      withSql(query) { q =>
         val op = e.physicalPlan(q)
         try CardinalityEstimator.rows(op)
         finally op.close()

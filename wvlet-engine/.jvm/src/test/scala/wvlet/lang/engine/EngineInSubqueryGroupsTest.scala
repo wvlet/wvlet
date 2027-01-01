@@ -13,8 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
@@ -24,7 +22,7 @@ import wvlet.uni.test.UniTest
   * its groups once, which the subquery merges (`share_in_subquery_groups`), with the rows DuckDB
   * returns
   */
-class EngineInSubqueryGroupsTest extends UniTest:
+class EngineInSubqueryGroupsTest extends UniTest with QueryPlans:
   private val options     = OptimizerOptions().withValidatePlans(true)
   private val conformance = EngineConformance.tpch(options)
   private val disabled    = conformance
@@ -32,17 +30,6 @@ class EngineInSubqueryGroupsTest extends UniTest:
     .withOptimizer(options.withDisabled(Optimization.ShareInSubqueryGroups))
 
   override def afterAll: Unit = conformance.close()
-
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def explain(e: WvletEngine, query: String): String =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val plan      = e.explain(GenSQL.expand(q, summon[Context]))
-    debug(plan)
-    plan
 
   /**
     * The query matches DuckDB with the rewrite on and off; whether the rewrite filtered groups
@@ -52,20 +39,18 @@ class EngineInSubqueryGroupsTest extends UniTest:
     val on = conformance.compareQuery(query)
     on.matched shouldBe true
     on.message.startsWith("skipped") shouldBe false
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val off       = conformance.compare(query, GenSQL.expand(q, summon[Context]), target = disabled)
-    off.matched shouldBe true
-    // The groups, computed at plan time, then filtered by the subquery's values
-    def isGroups(plan: String): Boolean = plan
-      .linesIterator
-      .map(_.trim)
-      .sliding(2)
-      .exists(l => l.size == 2 && l(0).startsWith("Values") && l(1).startsWith("↓ Filter(in("))
-    isGroups(explain(disabled, query)) shouldBe false
-    isGroups(explain(conformance.engine, query))
+    withFlow(query) { q =>
+      val off = conformance.compare(query, q, target = disabled)
+      off.matched shouldBe true
+      // The groups, computed at plan time, then filtered by the subquery's values
+      def isGroups(plan: String): Boolean = plan
+        .linesIterator
+        .map(_.trim)
+        .sliding(2)
+        .exists(l => l.size == 2 && l(0).startsWith("Values") && l(1).startsWith("↓ Filter(in("))
+      isGroups(explainFlow(disabled, query)) shouldBe false
+      isGroups(explainFlow(conformance.engine, query))
+    }
 
   // The subquery lists the tables in another order, under an alias
   private def topNations(n: Int, value: String = "s_acctbal.sum"): String =

@@ -13,17 +13,10 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.JoinKind
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.engine.plan.Planner
-import wvlet.lang.engine.plan.SourceResolver
 import wvlet.lang.engine.runtime.*
-import wvlet.lang.model.plan.RawSQL
-import wvlet.lang.model.plan.Relation
 import wvlet.lang.test.LeanFixture
 import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONBoolean
@@ -41,7 +34,7 @@ import wvlet.uni.test.UniTest
   * `join_key_filters` off, which copies a conjunct over join keys to the other input), and that the
   * engine returns the model's rows.
   */
-class PushDownFiltersConformanceTest extends UniTest:
+class PushDownFiltersConformanceTest extends UniTest with QueryPlans:
   import RuntimePlan.*
 
   private val fixture: Map[String, JSONValue] = LeanFixture.load(
@@ -74,28 +67,10 @@ class PushDownFiltersConformanceTest extends UniTest:
   private val options = OptimizerOptions().withValidatePlans(true)
   private val engine  = WvletEngine(optimizer = options)
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def withQuery[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    f(GenSQL.expand(q, summon[Context]))
-
   /** The bound plan, and the plan after the passes that run up to filter pushdown */
   private def pushed(query: String): (RuntimePlan, RuntimePlan) =
-    withQuery(query) { r =>
-      val planner = Planner(
-        engine.catalog,
-        new SourceResolver:
-          override def tableSource(name: String, fullName: String): Option[TableSource] = None
-          override def fileSource(path: String): Option[TableSource]                    = None
-          override def parseSql(r: RawSQL): Relation = fail("No SQL")
-        ,
-        options
-      )
-      val bound = RuntimeBinder(planner).bind(r)
+    withFlow(query) { r =>
+      val bound = bind(engine, options, r)
       // The model places the conjunct itself; copies over the other input's join keys
       // (`join_key_filters`) have their own model and conformance test (JoinKeyFilterConformanceTest)
       val placing = options.withDisabled(Optimization.JoinKeyFilters)
@@ -103,7 +78,7 @@ class PushDownFiltersConformanceTest extends UniTest:
     }
 
   private def rowsOf(query: String): List[List[Option[Long]]] =
-    withQuery(query) { q =>
+    withFlow(query) { q =>
       engine
         .execute(q)
         .batches

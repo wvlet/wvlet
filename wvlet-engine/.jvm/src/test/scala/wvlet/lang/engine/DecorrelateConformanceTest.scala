@@ -13,17 +13,10 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.JoinKind
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.engine.plan.Planner
-import wvlet.lang.engine.plan.SourceResolver
 import wvlet.lang.engine.runtime.*
-import wvlet.lang.model.plan.RawSQL
-import wvlet.lang.model.plan.Relation
 import wvlet.lang.test.LeanFixture
 import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONBoolean
@@ -44,7 +37,7 @@ import wvlet.uni.test.UniTest
   * `Pushdown.rewrite_sound`): a WHERE conjunct next to an EXISTS reaches `PushDownFilters` as a
   * filter over the semi or anti join, which moves it into the outer input.
   */
-class DecorrelateConformanceTest extends UniTest:
+class DecorrelateConformanceTest extends UniTest with QueryPlans:
   import RuntimePlan.*
 
   private val fixture: Map[String, JSONValue] = LeanFixture.load(
@@ -83,17 +76,8 @@ class DecorrelateConformanceTest extends UniTest:
 
   override def afterAll: Unit = conformance.close()
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def withQuery[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    f(GenSQL.expand(q, summon[Context]))
-
   private def rowsOf(query: String): List[List[String]] =
-    withQuery(query) { q =>
+    withFlow(query) { q =>
       engine
         .execute(q)
         .batches
@@ -120,7 +104,7 @@ class DecorrelateConformanceTest extends UniTest:
   private def nodes(p: RuntimePlan): Seq[RuntimePlan] = p +: p.children.flatMap(nodes)
 
   private def joinKinds(query: String): Seq[JoinKind] =
-    withQuery(query) { q =>
+    withFlow(query) { q =>
       nodes(engine.runtimePlan(q)).collect { case j: Join =>
         j.kind
       }
@@ -133,7 +117,7 @@ class DecorrelateConformanceTest extends UniTest:
     debug(query)
     try
       sorted(rowsOf(query)) shouldBe sorted(expected)
-      withQuery(query)(conformance.assertMatches(query, _))
+      withFlow(query)(conformance.assertMatches(query, _))
     catch
       case e: Throwable =>
         warn(s"Mismatch for ${query}")
@@ -242,17 +226,8 @@ class DecorrelateConformanceTest extends UniTest:
 
   /** The bound plan, and the plan after the passes that run up to filter pushdown */
   private def pushed(query: String): (RuntimePlan, RuntimePlan) =
-    withQuery(query) { r =>
-      val planner = Planner(
-        engine.catalog,
-        new SourceResolver:
-          override def tableSource(name: String, fullName: String): Option[TableSource] = None
-          override def fileSource(path: String): Option[TableSource]                    = None
-          override def parseSql(r: RawSQL): Relation = fail("No SQL")
-        ,
-        options
-      )
-      val bound   = RuntimeBinder(planner).bind(r)
+    withFlow(query) { r =>
+      val bound   = bind(engine, options, r)
       val placing = options.withDisabled(Optimization.JoinKeyFilters)
       (bound, Optimizer(Seq(Normalize, PushDownFilters), placing).run(bound))
     }

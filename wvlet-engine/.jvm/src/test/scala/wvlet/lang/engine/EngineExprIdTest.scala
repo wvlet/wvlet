@@ -35,8 +35,7 @@ import scala.jdk.CollectionConverters.*
   * listed difference explains it. Expressions of SQL that differ in one constant, unit, type, or
   * option have other ids
   */
-class EngineExprIdTest extends UniTest:
-
+class EngineExprIdTest extends UniTest with QueryPlans:
   /** The expressions and calls of a runtime plan, in order */
   private def identified(plan: RuntimePlan): Seq[Identified] =
     val out                = Seq.newBuilder[Identified]
@@ -143,15 +142,15 @@ class EngineExprIdTest extends UniTest:
       |) as t(k, f, n, s, d, ts, xs)""".stripMargin
 
   // Each call compiles the text again, and the engine plans it with a planner of its own
-  private val compiler = Compiler(
+  override protected lazy val compiler: Compiler = Compiler(
     CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("spec/basic"), dbType = DBType.DuckDB)
   )
 
   private def run[A](source: SourceFile)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit(source)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    f(EngineTPCHBench.queryOf(unit).getOrElse(fail(s"no query: ${source.getContentAsString}")))
+    val unit = CompilationUnit(source)
+    withUnexpanded(unit) { q =>
+      f(q)
+    }
 
   /** The query of k and the expression over t, or over the rows of wvTable for Wvlet's syntax */
   private def query(e: String): SourceFile =

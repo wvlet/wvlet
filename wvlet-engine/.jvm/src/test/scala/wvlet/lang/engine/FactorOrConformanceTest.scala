@@ -13,22 +13,14 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.expr.AndExpr
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.engine.plan.Planner
-import wvlet.lang.engine.plan.SourceResolver
 import wvlet.lang.engine.runtime.Normalize
 import wvlet.lang.engine.runtime.Optimizer
 import wvlet.lang.engine.runtime.PushDownFilters
-import wvlet.lang.engine.runtime.RuntimeBinder
 import wvlet.lang.engine.runtime.RuntimePlan
-import wvlet.lang.model.plan.RawSQL
-import wvlet.lang.model.plan.Relation
 import wvlet.lang.test.LeanFixture
 import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONBoolean
@@ -48,8 +40,7 @@ import wvlet.uni.test.UniTest
   * conjuncts, and that the engine returns the model's rows for the condition (with FactorOr on and
   * off) and for its factored form, as DuckDB does.
   */
-class FactorOrConformanceTest extends UniTest:
-
+class FactorOrConformanceTest extends UniTest with QueryPlans:
   private val fixture: Map[String, JSONValue] = LeanFixture.load(
     getClass,
     "/wvlet/lang/engine/runtime/factor-or-traces.json"
@@ -101,19 +92,10 @@ class FactorOrConformanceTest extends UniTest:
 
   override def afterAll: Unit = conformance.close()
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def withQuery[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    f(GenSQL.expand(q, summon[Context]))
-
   private def query(where: String): String = s"from ${table} as t(a, b, c, s) where ${where}"
 
   private def rowsOf(e: WvletEngine, q: String): List[List[String]] =
-    withQuery(q) { r =>
+    withFlow(q) { r =>
       e.execute(r)
         .batches
         .flatMap(b =>
@@ -155,7 +137,7 @@ class FactorOrConformanceTest extends UniTest:
     for c <- cases do
       val where = str(c("where"))
       debug(where)
-      val p         = withQuery(query(where))(unfactored.runtimePlan(_))
+      val p         = withFlow(query(where))(unfactored.runtimePlan(_))
       val o         = Optimizer.only(Normalize, options)
       val optimized = o.run(p)
       val factored  = c("factored") == JSONBoolean(true)
@@ -171,7 +153,7 @@ class FactorOrConformanceTest extends UniTest:
         debug(q)
         for e <- Seq(engine, unfactored) do
           sorted(rowsOf(e, q)) shouldBe want
-        withQuery(q)(conformance.assertMatches(q, _))
+        withFlow(q)(conformance.assertMatches(q, _))
   }
 
   // Conditions outside the model's (functions, LIKE), with whether FactorOr should factor them.
@@ -190,13 +172,13 @@ class FactorOrConformanceTest extends UniTest:
     for (where, factors) <- unmodeled do
       val q = query(where)
       debug(q)
-      val p = withQuery(q)(unfactored.runtimePlan(_))
+      val p = withFlow(q)(unfactored.runtimePlan(_))
       val o = Optimizer.only(Normalize, options)
       o.run(p)
       o.firedRules.contains("factor_or") shouldBe factors
       val rows = sorted(rowsOf(engine, q))
       sorted(rowsOf(unfactored, q)) shouldBe rows
-      withQuery(q)(conformance.assertMatches(q, _))
+      withFlow(q)(conformance.assertMatches(q, _))
   }
 
   private val joined   = s"from ${leftTable} as l(i, a, v)"
@@ -238,7 +220,7 @@ class FactorOrConformanceTest extends UniTest:
       debug(q)
       for e <- Seq(engine, unfactored, unimplied) do
         sorted(rowsOf(e, q)) shouldBe want
-      withQuery(q)(conformance.assertMatches(q, _))
+      withFlow(q)(conformance.assertMatches(q, _))
   }
 
   private def innerJoins(p: RuntimePlan): Seq[RuntimePlan.InnerJoins] =
@@ -254,17 +236,8 @@ class FactorOrConformanceTest extends UniTest:
 
   /** The plan as the binder builds it, before the passes */
   private def bound(query: String): RuntimePlan =
-    withQuery(query) { r =>
-      val planner = Planner(
-        engine.catalog,
-        new SourceResolver:
-          override def tableSource(name: String, fullName: String): Option[TableSource] = None
-          override def fileSource(path: String): Option[TableSource]                    = None
-          override def parseSql(r: RawSQL): Relation = fail("No SQL")
-        ,
-        options
-      )
-      RuntimeBinder(planner).bind(r)
+    withFlow(query) { r =>
+      bind(engine, options, r)
     }
 
   test("add the filters the model implies on each join input") {

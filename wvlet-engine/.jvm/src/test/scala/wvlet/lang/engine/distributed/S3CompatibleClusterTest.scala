@@ -15,10 +15,8 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
-import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.engine.EngineTPCHBench
+import wvlet.lang.engine.QueryPlans
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.hosted.FakeIcebergRest
@@ -49,7 +47,7 @@ import scala.util.control.NonFatal
   * `WVLET_LSTORE_S3_ENDPOINT` the service, as `S3CompatibleStoreTest` does; the workers inherit the
   * AWS environment. The test deletes what it writes
   */
-class S3CompatibleClusterTest extends UniTest with wvlet.uni.log.LogSupport:
+class S3CompatibleClusterTest extends UniTest with wvlet.uni.log.LogSupport with QueryPlans:
   private val prefix   = sys.env.get("WVLET_LSTORE_S3_TEST")
   private val endpoint = sys.env.get("WVLET_LSTORE_S3_ENDPOINT")
   private val token    = "s3-cluster-token"
@@ -191,8 +189,7 @@ class S3CompatibleClusterTest extends UniTest with wvlet.uni.log.LogSupport:
       }
       try
         withCluster(2) { cluster =>
-          val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-          val engine   = WvletEngine(accelerator = Some(ClusterAccelerator(cluster)))
+          val engine = WvletEngine(accelerator = Some(ClusterAccelerator(cluster)))
           def write(query: String, append: Boolean): Unit =
             val unit   = CompilationUnit.fromWvletString(query)
             val result = compiler.compileSingleUnit(unit)

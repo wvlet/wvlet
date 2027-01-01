@@ -17,7 +17,6 @@ import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.model.plan.Relation
 import wvlet.lang.test.LeanFixture
 import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONNull
@@ -34,8 +33,7 @@ import wvlet.uni.test.UniTest
   * both must return the model's rows (and DuckDB's), and with the rule on, the self join of the
   * whole table must become an aggregation.
   */
-class SelfJoinAggregateConformanceTest extends UniTest:
-
+class SelfJoinAggregateConformanceTest extends UniTest with QueryPlans:
   private val fixture: Map[String, JSONValue] = LeanFixture.load(
     getClass,
     "/wvlet/lang/engine/runtime/self-join-aggregate-traces.json"
@@ -89,8 +87,6 @@ class SelfJoinAggregateConformanceTest extends UniTest:
 
   override def afterAll: Unit = conformance.close()
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
   /** The traced query as SQL */
   private def sql(consumer: String, extra: String): String =
     val cond =
@@ -111,14 +107,8 @@ class SelfJoinAggregateConformanceTest extends UniTest:
       case _ =>
         s"select distinct t1.k from t as t1, t as t2 where ${cond}"
 
-  private def compiled[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromSqlString(query)
-    val result    = compiler.compileSingleUnit(unit)
-    given Context = result.context
-    f(EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}")))
-
   private def rows(e: WvletEngine, query: String): Seq[String] =
-    compiled(query) { q =>
+    withUnexpandedSql(query) { q =>
       e.execute(GenSQL.expand(q, summon[Context]))
         .batches
         .flatMap(b =>
@@ -127,7 +117,8 @@ class SelfJoinAggregateConformanceTest extends UniTest:
         .sorted
     }
 
-  private def explain(e: WvletEngine, query: String): String = compiled(query)(e.explain(_))
+  private def explain(e: WvletEngine, query: String): String =
+    withUnexpandedSql(query)(e.explain(_))
 
   private val cases = fixture.objects("cases")
 
@@ -143,7 +134,7 @@ class SelfJoinAggregateConformanceTest extends UniTest:
       arr(c("join_rows")).map(cell).sorted shouldBe expected
       rows(engine, query) shouldBe expected
       rows(off, query) shouldBe expected
-      compiled(query)(conformance.assertMatches(query, _, engine))
+      withUnexpandedSql(query)(conformance.assertMatches(query, _, engine))
       // The rule leaves a filtered left side, whose aggregation would read all of t
       explain(off, query) shouldNotContain "min(#"
       if extra.isEmpty then
@@ -160,7 +151,7 @@ class SelfJoinAggregateConformanceTest extends UniTest:
   ).foreach { (label, join) =>
     test(s"leave a self join on ${label}") {
       val query = s"select distinct t1.k ${join}"
-      compiled(query)(conformance.assertMatches(query, _, engine))
+      withUnexpandedSql(query)(conformance.assertMatches(query, _, engine))
       explain(engine, query) shouldNotContain "min(#"
     }
   }

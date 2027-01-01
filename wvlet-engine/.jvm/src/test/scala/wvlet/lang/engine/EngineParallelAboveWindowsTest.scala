@@ -13,18 +13,15 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
-import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 /** The operators above windows run as morsels over their output (`parallel_above_windows`) */
-class EngineParallelAboveWindowsTest extends UniTest:
+class EngineParallelAboveWindowsTest extends UniTest with QueryPlans:
   private val options  = OptimizerOptions().withValidatePlans(true)
   private val pool     = MemoryPool()
   private val engine   = engineOf(options)
@@ -36,15 +33,6 @@ class EngineParallelAboveWindowsTest extends UniTest:
       .tables
       .foreach(t => e.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
     e
-
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def withQuery[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromSqlString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    f(GenSQL.expand(q, summon[Context]))
 
   /** Split window outputs into parts of 7 rows, so that small tables have many parts */
   private def split[A](body: => A): A =
@@ -60,7 +48,7 @@ class EngineParallelAboveWindowsTest extends UniTest:
           sys.props -= key
 
   private def rows(e: WvletEngine, query: String): Seq[String] = split {
-    withQuery(query) { q =>
+    withSql(query) { q =>
       e.execute(q)
         .batches
         .flatMap(b => (0 until b.size).map(i => b.columns.map(_.get(i)).mkString("|")))
@@ -68,7 +56,7 @@ class EngineParallelAboveWindowsTest extends UniTest:
   }
 
   private def explain(e: WvletEngine, query: String): String = split {
-    withQuery(query)(q => e.explain(q))
+    withSql(query)(q => e.explain(q))
   }
 
   private val ranked =

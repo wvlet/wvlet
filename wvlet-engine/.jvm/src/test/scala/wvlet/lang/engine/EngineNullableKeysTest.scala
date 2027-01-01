@@ -13,12 +13,9 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.catalog.*
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.model.plan.Relation
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
@@ -32,7 +29,7 @@ import scala.util.Using
   * A declared unique key may hold several NULLs, which no unique constraint rejects: the rewrites
   * that read declared keys must not take the rows with a NULL key as one row, or as one per group
   */
-class EngineNullableKeysTest extends UniTest:
+class EngineNullableKeysTest extends UniTest with QueryPlans:
   private val dir     = Paths.get("target/engine-test/nullable-keys").toAbsolutePath
   private val options = OptimizerOptions().withValidatePlans(true)
 
@@ -75,19 +72,10 @@ class EngineNullableKeysTest extends UniTest:
 
   end engine
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def withQuery[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    f(GenSQL.expand(q, summon[Context]))
-
   private def without(o: Optimization): WvletEngine = engine.withOptimizer(options.withDisabled(o))
 
   private def rows(e: WvletEngine, query: String): Seq[String] =
-    withQuery(query)(q => e.execute(q).rows.map(_.mkString(",")).toSeq.sorted)
+    withFlow(query)(q => e.execute(q).rows.map(_.mkString(",")).toSeq.sorted)
 
   private def check(o: Optimization, query: String): Seq[String] =
     val r = rows(engine, query)
@@ -97,7 +85,7 @@ class EngineNullableKeysTest extends UniTest:
   /** Whether the optimization changes the query's plan, which keeps its rows */
   private def fires(o: Optimization, query: String): Boolean =
     check(o, query)
-    def plan(e: WvletEngine) = withQuery(query)(q => e.explain(q))
+    def plan(e: WvletEngine) = withFlow(query)(q => e.explain(q))
     plan(engine) != plan(without(o))
 
   private def grouped(t: String) = s"from ${t}\ngroup by k, nm\nselect k, nm, count(*) as n"

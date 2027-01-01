@@ -13,19 +13,12 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.engine.plan.Planner
-import wvlet.lang.engine.plan.SourceResolver
 import wvlet.lang.engine.runtime.*
-import wvlet.lang.model.plan.RawSQL
-import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 /** Rendezvous (key-consistent) sampling over the TPC-H sample data */
-class EngineRendezvousSampleTest extends UniTest:
+class EngineRendezvousSampleTest extends UniTest with QueryPlans:
   import RuntimePlan.*
 
   private val options = OptimizerOptions().withValidatePlans(true)
@@ -34,30 +27,12 @@ class EngineRendezvousSampleTest extends UniTest:
     .tables
     .foreach(t => engine.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def withQuery[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    f(GenSQL.expand(q, summon[Context]))
-
   private def count(query: String): Long =
-    withQuery(query)(q => engine.execute(q).batches.map(_.size.toLong).sum)
+    withFlow(query)(q => engine.execute(q).batches.map(_.size.toLong).sum)
 
   private def bound(query: String): RuntimePlan =
-    withQuery(query) { r =>
-      val planner = Planner(
-        engine.catalog,
-        new SourceResolver:
-          override def tableSource(name: String, fullName: String): Option[TableSource] = None
-          override def fileSource(path: String): Option[TableSource]                    = None
-          override def parseSql(r: RawSQL): Relation = fail("No SQL")
-        ,
-        options
-      )
-      RuntimeBinder(planner).bind(r)
+    withFlow(query) { r =>
+      bind(engine, options, r)
     }
 
   private def find[A](p: RuntimePlan)(f: PartialFunction[RuntimePlan, A]): Option[A] = f
@@ -134,7 +109,7 @@ class EngineRendezvousSampleTest extends UniTest:
     ) shouldBe customers
     // Each customer keeps min(orders, 2) rows
     val bounded =
-      withQuery("""from orders
+      withFlow("""from orders
         |group by o_custkey
         |agg _.count as n
         |select if n > 2 then 2 else n as m

@@ -14,7 +14,6 @@
 package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.model.plan.Relation
@@ -25,7 +24,7 @@ import wvlet.uni.test.UniTest
   * the subquery's groups in place of the table (`reuse_in_subquery_aggregates`), with the rows
   * DuckDB returns
   */
-class EngineInSubqueryAggregatesTest extends UniTest:
+class EngineInSubqueryAggregatesTest extends UniTest with QueryPlans:
   private val options     = OptimizerOptions().withValidatePlans(true)
   private val conformance = EngineConformance.tpch(options)
   private val disabled    = conformance
@@ -34,14 +33,10 @@ class EngineInSubqueryAggregatesTest extends UniTest:
 
   override def afterAll: Unit = conformance.close()
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
   private def relationOf(query: String): (Relation, Context) =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    (GenSQL.expand(q, summon[Context]), summon[Context])
+    withFlow(query) { q =>
+      (q, summon[Context])
+    }
 
   /**
     * The query matches DuckDB with the rewrite on and off; whether the plan reads the subquery's

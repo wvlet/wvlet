@@ -13,8 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.runtime.Lowering
@@ -26,7 +24,7 @@ import java.sql.DriverManager
 import scala.util.Using
 
 /** Runtime join filters: probe-side scans skip row groups outside the range of the build keys */
-class EngineRuntimeJoinFiltersTest extends UniTest:
+class EngineRuntimeJoinFiltersTest extends UniTest with QueryPlans:
   private val options = OptimizerOptions().withValidatePlans(true)
   private val engine  = WvletEngine(optimizer = options)
   private val off     = engine.withOptimizer(options.withDisabled(Optimization.RuntimeJoinFilters))
@@ -41,15 +39,6 @@ class EngineRuntimeJoinFiltersTest extends UniTest:
     .tables
     .foreach(t => engine.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def withQuery[A](sql: String)(f: Context ?=> wvlet.lang.model.plan.Relation => A): A =
-    val unit      = CompilationUnit.fromSqlString(sql)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${unit}"))
-    f(GenSQL.expand(q, summon[Context]))
-
   private def scans(op: Operator): Seq[ScanOp] =
     op match
       case s: ScanOp =>
@@ -59,7 +48,7 @@ class EngineRuntimeJoinFiltersTest extends UniTest:
 
   /** Run the query, returning its rows and the filter each scan read with, by table */
   private def run(e: WvletEngine, sql: String): (Seq[IndexedSeq[Any]], Map[String, String]) =
-    withQuery(sql) { r =>
+    withSql(sql) { r =>
       val op   = e.physicalPlan(r)
       val rows = op
         .drain()
@@ -69,14 +58,12 @@ class EngineRuntimeJoinFiltersTest extends UniTest:
       (rows, filters.toMap)
     }
 
-  private def explain(e: WvletEngine, sql: String): String = withQuery(sql)(e.explain(_))
-
   private val innerJoin =
     """select o_orderkey, l_linenumber from lineitem join orders on l_orderkey = o_orderkey
       |where o_orderdate < date '1992-01-10' order by 1, 2""".stripMargin
 
   test("filter the probe scan by the range of the build keys") {
-    explain(engine, innerJoin) shouldContain "join_filter=l_orderkey"
+    explainSql(engine, innerJoin) shouldContain "join_filter=l_orderkey"
     val (rows, filters) = run(engine, innerJoin)
     debug(filters)
     filters("lineitem") shouldContain "Compare(l_orderkey,GtEq,"
@@ -122,8 +109,8 @@ class EngineRuntimeJoinFiltersTest extends UniTest:
         |  left join partsupp on s_suppkey = ps_suppkey
         |) u join part on u.k = p_partkey
         |where p_name like 'forest%' order by 1, 2""".stripMargin
-    explain(engine, q) shouldContain "join_filter=s_suppkey"
-    explain(probeOnly, q) shouldNotContain "join_filter=s_suppkey"
+    explainSql(engine, q) shouldContain "join_filter=s_suppkey"
+    explainSql(probeOnly, q) shouldNotContain "join_filter=s_suppkey"
     val (rows, filters) = run(engine, q)
     debug(filters)
     filters("supplier") shouldContain "Compare(s_suppkey,GtEq,"
@@ -141,7 +128,7 @@ class EngineRuntimeJoinFiltersTest extends UniTest:
         |  left join partsupp on s_suppkey = ps_suppkey
         |) u join part on u.k = p_partkey
         |where p_name like 'forest%'""".stripMargin
-    val task = withQuery(q)(r => engine.fragmentOperator(engine.runtimePlan(r)).explain(0))
+    val task = withSql(q)(r => engine.fragmentOperator(engine.runtimePlan(r)).explain(0))
     task shouldContain "join_filter=l_suppkey"
     task shouldNotContain "join_filter=s_suppkey"
   }
@@ -194,7 +181,7 @@ class EngineRuntimeJoinFiltersTest extends UniTest:
         |left join (select o_orderkey from orders where o_orderdate < date '1992-01-10') o
         |  on l_orderkey = o_orderkey
         |order by 1, 2""".stripMargin
-    explain(engine, q) shouldNotContain "join_filter=l_orderkey"
+    explainSql(engine, q) shouldNotContain "join_filter=l_orderkey"
     val (rows, _) = run(engine, q)
     run(off, q)._1 shouldBe rows
   }
@@ -209,12 +196,12 @@ class EngineRuntimeJoinFiltersTest extends UniTest:
     val noGroupKeySemiJoins = engine.withOptimizer(
       options.withDisabled(Optimization.GroupKeySemiJoins)
     )
-    explain(noGroupKeySemiJoins, q) shouldNotContain "join_filter=l_orderkey"
+    explainSql(noGroupKeySemiJoins, q) shouldNotContain "join_filter=l_orderkey"
   }
 
   /** Run the query, returning its rows and the per-row filters its scans applied */
   private def runRows(e: WvletEngine, sql: String): (Seq[IndexedSeq[Any]], Seq[RowKeyFilter]) =
-    withQuery(sql) { r =>
+    withSql(sql) { r =>
       val op   = e.physicalPlan(r)
       val rows = op
         .drain()
@@ -294,7 +281,7 @@ class EngineRuntimeJoinFiltersTest extends UniTest:
 
   /** The row filter each scan read with, by table, after running the query */
   private def rowFilters(e: WvletEngine, sql: String): (Seq[IndexedSeq[Any]], Map[String, String]) =
-    withQuery(sql) { r =>
+    withSql(sql) { r =>
       val op   = e.physicalPlan(r)
       val rows = op
         .drain()
@@ -360,7 +347,7 @@ class EngineRuntimeJoinFiltersTest extends UniTest:
   }
 
   test("turn off with runtime_join_filters") {
-    explain(off, innerJoin) shouldNotContain "join_filter="
+    explainSql(off, innerJoin) shouldNotContain "join_filter="
   }
 
 end EngineRuntimeJoinFiltersTest

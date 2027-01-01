@@ -13,22 +13,18 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 import java.sql.DriverManager
 
 /** Samples of a number of rows (`sample n`) over tables and a Parquet file of several row groups */
-class EngineSampleRowsTest extends UniTest:
+class EngineSampleRowsTest extends UniTest with QueryPlans:
   private val conformance = EngineConformance.tpch(OptimizerOptions().withValidatePlans(true))
   private val engine      = conformance.engine
-  private val compiler    = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 
   private val wholeScans = WvletEngine(
     engine.catalog,
@@ -53,15 +49,8 @@ class EngineSampleRowsTest extends UniTest:
     Files.deleteIfExists(java.nio.file.Path.of(file))
     Files.deleteIfExists(dir)
 
-  private def withQuery[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    f(GenSQL.expand(q, summon[Context]))
-
   private def rowsOf(query: String, e: WvletEngine = engine): Seq[Seq[Any]] =
-    withQuery(query) { q =>
+    withFlow(query) { q =>
       e.execute(q).batches.flatMap(b => (0 until b.size).map(i => b.columns.map(_.get(i)).toSeq))
     }
 
@@ -70,7 +59,7 @@ class EngineSampleRowsTest extends UniTest:
   )
 
   private def plan(query: String, e: WvletEngine = engine): Operator =
-    withQuery(query)(e.physicalPlan(_))
+    withFlow(query)(e.physicalPlan(_))
 
   private def ops(op: Operator): Seq[Operator] = op +: (op.children ++ op.sharedInputs).flatMap(ops)
 
@@ -193,10 +182,9 @@ class EngineSampleRowsTest extends UniTest:
   test("should return as many rows as DuckDB") {
     Seq("from lineitem sample 10", "from nation sample 100", "from orders sample reservoir(3)")
       .foreach { query =>
-        val unit      = CompilationUnit.fromWvletString(query)
-        val r         = compiler.compileSingleUnit(unit)
-        given Context = r.context
-        conformance.assertMatches(query, EngineTPCHBench.queryOf(unit).get, engine)
+        withUnexpandedFlow(query) { q =>
+          conformance.assertMatches(query, q, engine)
+        }
       }
   }
 

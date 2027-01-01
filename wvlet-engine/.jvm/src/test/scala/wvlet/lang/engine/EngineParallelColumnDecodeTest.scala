@@ -13,7 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.exec.Operator
@@ -35,7 +34,7 @@ import java.util.concurrent.atomic.AtomicInteger
   * `parallel_column_decode`: a scan reading a single row group decodes its columns as tasks of the
   * runner, with the same rows as one decode
   */
-class EngineParallelColumnDecodeTest extends UniTest:
+class EngineParallelColumnDecodeTest extends UniTest with QueryPlans:
   private val options = OptimizerOptions().withValidatePlans(true)
   private val on      = WvletEngine(optimizer = options)
   private val off     = on.withOptimizer(options.withDisabled(Optimization.ParallelColumnDecode))
@@ -139,8 +138,6 @@ class EngineParallelColumnDecodeTest extends UniTest:
     runner.submitted.get() shouldBe 0
   }
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
   private def scans(op: Operator): Seq[ScanOp] =
     op match
       case s: ScanOp =>
@@ -150,14 +147,12 @@ class EngineParallelColumnDecodeTest extends UniTest:
 
   /** The sorted rows of the query, and its scans after the run */
   private def run(e: WvletEngine, query: String): (Seq[String], Seq[ScanOp]) =
-    val unit           = CompilationUnit.fromWvletString(query.replace("$d", s"'${single}'"))
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val op             = e.physicalPlan(q)
-    val rows           = values(op.drain().iterator).map(_.mkString(",")).sorted
-    op.close()
-    (rows, scans(op))
+    withUnexpandedFlow(query.replace("$d", s"'${single}'")) { q =>
+      val op   = e.physicalPlan(q)
+      val rows = values(op.drain().iterator).map(_.mkString(",")).sorted
+      op.close()
+      (rows, scans(op))
+    }
 
   test("decode the single row group of a query's scan as tasks, and not with the toggle off") {
     if TaskRunner.default.parallelism <= 1 then

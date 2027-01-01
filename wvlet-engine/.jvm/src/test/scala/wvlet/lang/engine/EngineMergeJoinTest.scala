@@ -14,7 +14,6 @@
 package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.exec.MemoryPool
@@ -42,9 +41,8 @@ case class MergeRun(r_key: Long, r_v: Long) derives Weaver
   * Joins of Parquet folders whose writer recorded `sorting_columns` run as merge joins
   * (`merge_join`) and return the rows the hash joins do
   */
-class EngineMergeJoinTest extends UniTest:
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-  private val on       = WvletEngine(optimizer =
+class EngineMergeJoinTest extends UniTest with QueryPlans:
+  private val on = WvletEngine(optimizer =
     OptimizerOptions().withValidatePlans(true).withMergeJoinMinBuildRows(1_000_000)
   )
 
@@ -107,11 +105,9 @@ class EngineMergeJoinTest extends UniTest:
     d
 
   private def relation(query: String)(body: (Relation, Context) => Unit): Unit =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    body(GenSQL.expand(q, summon[Context]), summon[Context])
+    withFlow(query) { q =>
+      body(q, summon[Context])
+    }
 
   /**
     * The plan with merge joins, and the rows, which equal the hash joins' and those of one merge on

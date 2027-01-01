@@ -13,19 +13,16 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.*
-import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 /**
   * Bind-time constant folding (`fold_bound_constants`) and cast unwrapping (`unwrap_casts`): folded
   * bounds and uncast columns reach the scans' row-group filters
   */
-class EngineBoundExprSimplifierTest extends UniTest:
+class EngineBoundExprSimplifierTest extends UniTest with QueryPlans:
   import RuntimePlan.*
 
   private val options = OptimizerOptions().withValidatePlans(true)
@@ -34,17 +31,8 @@ class EngineBoundExprSimplifierTest extends UniTest:
     .tables
     .foreach(t => engine.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def withQuery[A](sql: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromSqlString(sql)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${unit}"))
-    f(GenSQL.expand(q, summon[Context]))
-
   private def scanFilters(e: WvletEngine, sql: String): Seq[Option[String]] =
-    val p = withQuery(sql)(e.runtimePlan(_))
+    val p = withSql(sql)(e.runtimePlan(_))
     debug(p.explain)
     def scans(p: RuntimePlan): Seq[Scan] =
       p match
@@ -54,13 +42,8 @@ class EngineBoundExprSimplifierTest extends UniTest:
           other.children.flatMap(scans)
     scans(p).map(_.filter.map(_.toString))
 
-  private def explain(e: WvletEngine, sql: String): String =
-    val plan = withQuery(sql)(e.explain(_))
-    debug(plan)
-    plan
-
   private def rows(e: WvletEngine, sql: String): Seq[Seq[Any]] =
-    withQuery(sql)(e.execute(_)).rows.map(_.toSeq).toSeq
+    withSql(sql)(e.execute(_)).rows.map(_.toSeq).toSeq
 
   private def without(o: Optimization*): WvletEngine = engine.withOptimizer(
     options.withDisabled(o*)
@@ -91,8 +74,8 @@ class EngineBoundExprSimplifierTest extends UniTest:
     "select count(*) from lineitem where l_quantity <= cast(1 + 10 as decimal(21,2))"
 
   test("should compare a decimal column without a per-row cast") {
-    explain(engine, decimalQuery) shouldContain "Filter((#0<=lit(11.00:decimal(15,2)))"
-    explain(without(Optimization.UnwrapCasts), decimalQuery) shouldContain
+    explainSql(engine, decimalQuery) shouldContain "Filter((#0<=lit(11.00:decimal(15,2)))"
+    explainSql(without(Optimization.UnwrapCasts), decimalQuery) shouldContain
       "Filter((cast(#0 as decimal(21,2))<=lit(11.00:decimal(21,2)))"
     rows(engine, decimalQuery) shouldBe rows(without(Optimization.UnwrapCasts), decimalQuery)
   }

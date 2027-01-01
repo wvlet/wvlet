@@ -13,7 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
 import wvlet.lang.engine.catalog.ColumnPartRange
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
@@ -36,7 +35,7 @@ import java.sql.DriverManager
   * `folder_file_scans`: a folder of plain Parquet files is read as its files, split into their row
   * groups and with their statistics, returning the rows uni's dataset reader returns
   */
-class ParquetFolderTest extends UniTest:
+class ParquetFolderTest extends UniTest with QueryPlans:
   private val options = OptimizerOptions().withValidatePlans(true)
   private val on      = WvletEngine(optimizer = options)
   private val off     = on.withOptimizer(options.withDisabled(Optimization.FolderFileScans))
@@ -75,14 +74,10 @@ class ParquetFolderTest extends UniTest:
     write(dir.resolve("part-2.parquet"), 16384, 4096)
     dir.toString
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
   private def rows(e: WvletEngine, query: String): Seq[String] =
-    val unit           = CompilationUnit.fromWvletString(query)
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    e.execute(q).rows.map(_.mkString(",")).toSeq.sorted
+    withUnexpandedFlow(query) { q =>
+      e.execute(q).rows.map(_.mkString(",")).toSeq.sorted
+    }
 
   private def ids(src: ParquetSource, spec: ScanSpec): Seq[Long] =
     src

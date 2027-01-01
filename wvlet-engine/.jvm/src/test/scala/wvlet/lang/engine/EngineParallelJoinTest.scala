@@ -13,7 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
@@ -26,7 +25,7 @@ import java.sql.DriverManager
   * Right and full joins whose probe side is split into parallel parts must emit each unmatched
   * build row exactly once, also through filters and aggregations above the join
   */
-class EngineParallelJoinTest extends UniTest:
+class EngineParallelJoinTest extends UniTest with QueryPlans:
   private val dir = Paths.get("target/engine-test/parallel-join").toAbsolutePath
   Files.createDirectories(dir)
   private val conn =
@@ -49,37 +48,33 @@ class EngineParallelJoinTest extends UniTest:
     s"copy (select range::bigint as sk, 's' || range as label from range(0, 150, 3)) to '${dir}/small.parquet' (format parquet)"
   )
 
-  private val engine   = WvletEngine()
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
+  private val engine = WvletEngine()
 
   override def afterAll: Unit = conn.close()
 
   /** Sorted rows of a query on the engine and on DuckDB (through the generated SQL) */
   private def explainOf(query: String, on: WvletEngine = engine): String =
-    val unit           = CompilationUnit.fromWvletString(query)
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    on.explain(BenchmarkQueries.queryOf(unit).get)
+    withUnexpandedFlow(query) { q =>
+      on.explain(q)
+    }
 
   private def both(query: String): (Seq[String], Seq[String]) =
-    val unit           = CompilationUnit.fromWvletString(query)
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val plan           = engine.explain(q)
-    debug(plan)
-    plan shouldContain "Morsel"
-    val actual =
-      engine.execute(q).rows.map(_.map(v => String.valueOf(v)).mkString(",")).toSeq.sorted
-    val sql = wvlet.lang.compiler.codegen.GenSQL.generateSQLFromRelation(q, addHeader = false).sql
-    val st  = conn.createStatement()
-    val rs  = st.executeQuery(sql)
-    val n   = rs.getMetaData.getColumnCount
-    val expected = Seq.newBuilder[String]
-    while rs.next() do
-      expected += (1 to n).map(i => String.valueOf(rs.getObject(i))).mkString(",")
-    st.close()
-    (actual, expected.result().sorted)
+    withUnexpandedFlow(query) { q =>
+      val plan = engine.explain(q)
+      debug(plan)
+      plan shouldContain "Morsel"
+      val actual =
+        engine.execute(q).rows.map(_.map(v => String.valueOf(v)).mkString(",")).toSeq.sorted
+      val sql = wvlet.lang.compiler.codegen.GenSQL.generateSQLFromRelation(q, addHeader = false).sql
+      val st  = conn.createStatement()
+      val rs  = st.executeQuery(sql)
+      val n   = rs.getMetaData.getColumnCount
+      val expected = Seq.newBuilder[String]
+      while rs.next() do
+        expected += (1 to n).map(i => String.valueOf(rs.getObject(i))).mkString(",")
+      st.close()
+      (actual, expected.result().sorted)
+    }
 
   private def check(query: String): Unit =
     val (actual, expected) = both(query)

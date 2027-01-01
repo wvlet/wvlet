@@ -39,7 +39,7 @@ import wvlet.uni.test.UniTest
   * value), checks that the engine returns the model's rows with decorrelation on and off and that
   * DuckDB agrees, and that the plan is one left join over an aggregation.
   */
-class ScalarSubqueryConformanceTest extends UniTest:
+class ScalarSubqueryConformanceTest extends UniTest with QueryPlans:
   import RuntimePlan.*
 
   private val fixture: Map[String, JSONValue] = LeanFixture.load(
@@ -83,8 +83,6 @@ class ScalarSubqueryConformanceTest extends UniTest:
 
   override def afterAll: Unit = conformance.close()
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
   private def compiled[A](query: String)(f: Context ?=> Relation => A): A =
     // Wvlet queries start with `from`: SQL has no select-item unnest
     val unit =
@@ -92,9 +90,9 @@ class ScalarSubqueryConformanceTest extends UniTest:
         CompilationUnit.fromWvletString(query)
       else
         CompilationUnit.fromSqlString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    f(EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}")))
+    withUnexpanded(unit) { q =>
+      f(q)
+    }
 
   private def withQuery[A](query: String)(f: Context ?=> Relation => A): A =
     compiled(query)(q => f(GenSQL.expand(q, summon[Context])))

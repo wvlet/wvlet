@@ -13,8 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
@@ -23,7 +21,7 @@ import wvlet.uni.test.UniTest
   * A scalar subquery in an aggregation's condition that aggregates the aggregation's own input is
   * totaled over the computed groups (`having_totals_from_groups`), with the rows DuckDB returns
   */
-class EngineHavingTotalsTest extends UniTest:
+class EngineHavingTotalsTest extends UniTest with QueryPlans:
   private val options     = OptimizerOptions().withValidatePlans(true)
   private val conformance = EngineConformance.tpch(options)
   private val disabled    = conformance
@@ -31,17 +29,6 @@ class EngineHavingTotalsTest extends UniTest:
     .withOptimizer(options.withDisabled(Optimization.HavingTotalsFromGroups))
 
   override def afterAll: Unit = conformance.close()
-
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def explain(e: WvletEngine, query: String): String =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val plan      = e.explain(GenSQL.expand(q, summon[Context]))
-    debug(plan)
-    plan
 
   /**
     * The query matches DuckDB with the rewrite on and off; whether the rewrite computed the groups
@@ -51,14 +38,12 @@ class EngineHavingTotalsTest extends UniTest:
     val on = conformance.compareQuery(query)
     on.matched shouldBe true
     on.message.startsWith("skipped") shouldBe false
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val off       = conformance.compare(query, GenSQL.expand(q, summon[Context]), target = disabled)
-    off.matched shouldBe true
-    explain(disabled, query).linesIterator.exists(_.startsWith("Values")) shouldBe false
-    explain(conformance.engine, query).linesIterator.exists(_.startsWith("Values"))
+    withFlow(query) { q =>
+      val off = conformance.compare(query, q, target = disabled)
+      off.matched shouldBe true
+      explainFlow(disabled, query).linesIterator.exists(_.startsWith("Values")) shouldBe false
+      explainFlow(conformance.engine, query).linesIterator.exists(_.startsWith("Values"))
+    }
 
   private val germany =
     """from partsupp, supplier, nation

@@ -13,8 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
@@ -23,7 +21,7 @@ import wvlet.uni.test.UniTest
   * A top-N reads a scan's pass-through strings for its N rows only, from a second scan joined on
   * the scan's declared key (`late_columns`), with the rows DuckDB returns
   */
-class EngineLateColumnsTest extends UniTest:
+class EngineLateColumnsTest extends UniTest with QueryPlans:
   private val options     = OptimizerOptions().withValidatePlans(true)
   private val conformance = EngineConformance.tpch(options, declaredKeys = true)
   private val disabled    = conformance
@@ -32,30 +30,16 @@ class EngineLateColumnsTest extends UniTest:
 
   override def afterAll: Unit = conformance.close()
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def explain(e: WvletEngine, query: String): String =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val plan      = e.explain(GenSQL.expand(q, summon[Context]))
-    debug(plan)
-    plan
-
   /** The query matches DuckDB with and without the rewrite, and returns both plans */
   private def check(query: String): (String, String) =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val sql       = GenSQL.expand(q, summon[Context])
-    val on        = conformance.compare(query, sql, target = conformance.engine)
-    on.matched shouldBe true
-    on.message.startsWith("skipped") shouldBe false
-    val off = conformance.compare(query, sql, target = disabled)
-    off.matched shouldBe true
-    (explain(conformance.engine, query), explain(disabled, query))
+    withFlow(query) { sql =>
+      val on = conformance.compare(query, sql, target = conformance.engine)
+      on.matched shouldBe true
+      on.message.startsWith("skipped") shouldBe false
+      val off = conformance.compare(query, sql, target = disabled)
+      off.matched shouldBe true
+      (explainFlow(conformance.engine, query), explainFlow(disabled, query))
+    }
 
   private def customerScans(plan: String): Int = plan
     .linesIterator

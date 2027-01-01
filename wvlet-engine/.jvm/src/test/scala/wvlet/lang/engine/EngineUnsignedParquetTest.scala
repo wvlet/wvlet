@@ -13,11 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
-import wvlet.lang.compiler.Context
-import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
@@ -28,7 +23,7 @@ import java.nio.file.Files
 import java.sql.DriverManager
 
 /** UINT64 columns of Parquet files return what DuckDB reads, also past the range of a Long */
-class EngineUnsignedParquetTest extends UniTest:
+class EngineUnsignedParquetTest extends UniTest with QueryPlans:
   private val dir = Files.createTempDirectory("wvlet-unsigned")
 
   private def duckdb(sql: String): Seq[Seq[String]] =
@@ -63,16 +58,13 @@ class EngineUnsignedParquetTest extends UniTest:
   private val small = file("small.parquet", "9000000")
 
   private def run(q: String, options: OptimizerOptions): Seq[Seq[String]] =
-    val compiler       = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-    val unit           = CompilationUnit.fromWvletString(q)
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    val query          = EngineTPCHBench.queryOf(unit).get
-    WvletEngine(optimizer = options)
-      .execute(query)
-      .rows
-      .map(_.toSeq.map(v => Option(v).map(_.toString).orNull))
-      .toSeq
+    withUnexpandedFlow(q) { query =>
+      WvletEngine(optimizer = options)
+        .execute(query)
+        .rows
+        .map(_.toSeq.map(v => Option(v).map(_.toString).orNull))
+        .toSeq
+    }
 
   private val conditions = Seq(
     "u > 42",
@@ -148,13 +140,8 @@ class EngineUnsignedParquetTest extends UniTest:
     val sql    = s"select id, u // 10 as q from t where id > 8000 order by id"
     val engine = WvletEngine()
     engine.catalog.register(wvlet.lang.engine.catalog.ParquetSource("t", big))
-    val unit           = CompilationUnit.fromSqlString(sql)
-    val compiler       = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-    val compiled       = compiler.compileSingleUnit(unit)
-    given ctx: Context = compiled.context
-    val rows           =
-      engine
-        .execute(EngineTPCHBench.queryOf(unit).get)
+    val rows =
+      withUnexpandedSql(sql)(engine.execute(_))
         .rows
         .map(_.toSeq.map(v => Option(v).map(_.toString).orNull))
         .toSeq
@@ -166,14 +153,10 @@ class EngineUnsignedParquetTest extends UniTest:
     duckdb(
       s"copy (select [i::ubigint, null, (18446744073709551615 - i)::ubigint] as xs from range(3) t(i)) to '${p}'"
     )
-    val sql            = "select unnest(xs) as x from t order by x nulls first"
-    val unit           = CompilationUnit.fromSqlString(sql)
-    val compiler       = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-    val compiled       = compiler.compileSingleUnit(unit)
-    given ctx: Context = compiled.context
-    val engine         = WvletEngine()
+    val sql    = "select unnest(xs) as x from t order by x nulls first"
+    val engine = WvletEngine()
     engine.catalog.register(wvlet.lang.engine.catalog.ParquetSource("t", p))
-    val r = engine.execute(EngineTPCHBench.queryOf(unit).get)
+    val r = withUnexpandedSql(sql)(engine.execute(_))
     r.schema.types shouldBe Seq(PType.UInt64)
     r.rows.map(_.toSeq.map(v => Option(v).map(_.toString).orNull)).toSeq shouldBe
       duckdb(sql.replace("from t", s"from '${p}'"))

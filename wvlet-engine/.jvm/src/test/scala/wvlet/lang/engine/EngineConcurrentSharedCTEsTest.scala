@@ -13,20 +13,17 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.exec.StartSharedOp
 import wvlet.lang.engine.exec.TaskGroup
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 /**
   * Shared CTE results computed at the same time on coordinator threads (`concurrent_shared_ctes`)
   */
-class EngineConcurrentSharedCTEsTest extends UniTest:
+class EngineConcurrentSharedCTEsTest extends UniTest with QueryPlans:
   private val options  = OptimizerOptions().withValidatePlans(true)
   private val engine   = WvletEngine(optimizer = options)
   private val disabled = engine.withOptimizer(
@@ -37,17 +34,8 @@ class EngineConcurrentSharedCTEsTest extends UniTest:
     .tables
     .foreach(t => engine.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def withQuery[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromSqlString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    f(GenSQL.expand(q, summon[Context]))
-
   private def rows(e: WvletEngine, query: String): Seq[String] =
-    withQuery(query) { q =>
+    withSql(query) { q =>
       e.execute(q)
         .batches
         .flatMap(b => (0 until b.size).map(i => b.columns.map(_.get(i)).mkString("|")))
@@ -107,7 +95,7 @@ class EngineConcurrentSharedCTEsTest extends UniTest:
   test("should start the shared CTE results when the plan starts running") {
     if TaskRunner.default.parallelism <= 1 then
       ignore("Shared results are computed one by one on one processor")
-    withQuery(unionQuery) { q =>
+    withSql(unionQuery) { q =>
       val op = engine.physicalPlan(q)
       try
         op shouldMatch { case _: StartSharedOp =>

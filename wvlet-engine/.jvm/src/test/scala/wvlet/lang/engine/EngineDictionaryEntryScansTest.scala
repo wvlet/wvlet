@@ -33,7 +33,7 @@ import java.sql.DriverManager
   * `dictionary_entry_scans`: Parquet scans read dictionary-encoded strings as their entries only,
   * and queries over them give the same results as reading each row's bytes
   */
-class EngineDictionaryEntryScansTest extends UniTest:
+class EngineDictionaryEntryScansTest extends UniTest with QueryPlans:
   private val options = OptimizerOptions().withValidatePlans(true)
   private val on      = WvletEngine(optimizer = options)
   private val off     = on.withOptimizer(options.withDisabled(Optimization.DictionaryEntryScans))
@@ -66,14 +66,10 @@ class EngineDictionaryEntryScansTest extends UniTest:
       conn.close()
     path.toString
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
   private def run[A](query: String)(body: Relation => Context ?=> A): A =
-    val unit           = CompilationUnit.fromWvletString(query.replace("$t", s"'${file}'"))
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    body(q)
+    withUnexpandedFlow(query.replace("$t", s"'${file}'")) { q =>
+      body(q)
+    }
 
   private def rows(e: WvletEngine, query: String): Seq[String] =
     run(query)(q => e.execute(q).rows.map(_.mkString(",")).toSeq.sorted)

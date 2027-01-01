@@ -14,7 +14,6 @@
 package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
@@ -24,7 +23,7 @@ import wvlet.uni.test.UniTest
   * with the rows DuckDB returns, on the sequential and parallel window paths, with and without
   * streamed chunks (`window_top_n_stream`)
   */
-class EngineWindowTopNTest extends UniTest:
+class EngineWindowTopNTest extends UniTest with QueryPlans:
   private val dir      = "wvlet-engine/.jvm/src/test/resources/engine-spec/window-top-n"
   private val options  = OptimizerOptions().withValidatePlans(true)
   private val minRows  = "wvlet.engine.parallelWindowMinRows"
@@ -65,13 +64,10 @@ class EngineWindowTopNTest extends UniTest:
     }
 
   test("keep the top rows of each partition only under a bound on a ranking call") {
-    val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
     def explain(q: String, o: OptimizerOptions = options): String =
-      val unit      = CompilationUnit.fromWvletString(q)
-      val r         = compiler.compileSingleUnit(unit)
-      given Context = r.context
-      val query     = EngineTPCHBench.queryOf(unit).getOrElse(fail("No query"))
-      WvletEngine(optimizer = o).explain(query)
+      withUnexpandedFlow(q) { query =>
+        WvletEngine(optimizer = o).explain(query)
+      }
     val ranked =
       """from 'spec/tpch/data/lineitem.parquet'
         |select l_returnflag, l_quantity,
@@ -101,7 +97,6 @@ class EngineWindowTopNTest extends UniTest:
   }
 
   test("pass the window kernel and partition sharing flags to the window operators") {
-    val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
     def windowKernels(o: OptimizerOptions): Seq[(Boolean, Boolean, Boolean)] =
       val unit = CompilationUnit.fromWvletString(
         """from 'spec/tpch/data/lineitem.parquet'
@@ -109,18 +104,17 @@ class EngineWindowTopNTest extends UniTest:
           |  sum(l_quantity) over (partition by l_orderkey order by l_linenumber) as running"""
           .stripMargin
       )
-      val r         = compiler.compileSingleUnit(unit)
-      given Context = r.context
-      val query     = EngineTPCHBench.queryOf(unit).getOrElse(fail("No query"))
-      def collect(op: wvlet.lang.engine.exec.Operator): Seq[(Boolean, Boolean, Boolean)] =
-        (
-          op match
-            case w: wvlet.lang.engine.exec.WindowOp =>
-              Seq((w.runningKernels, w.sortKernels, w.sharePartitions))
-            case _ =>
-              Nil
-        ) ++ op.children.flatMap(collect)
-      collect(WvletEngine(optimizer = o).physicalPlan(GenSQL.expand(query, summon[Context])))
+      withUnit(unit) { query =>
+        def collect(op: wvlet.lang.engine.exec.Operator): Seq[(Boolean, Boolean, Boolean)] =
+          (
+            op match
+              case w: wvlet.lang.engine.exec.WindowOp =>
+                Seq((w.runningKernels, w.sortKernels, w.sharePartitions))
+              case _ =>
+                Nil
+          ) ++ op.children.flatMap(collect)
+        collect(WvletEngine(optimizer = o).physicalPlan(query))
+      }
     windowKernels(options) shouldBe Seq((true, true, true))
     windowKernels(options.withDisabled(Optimization.RunningWindowKernels)) shouldBe
       Seq((false, true, true))
@@ -131,29 +125,25 @@ class EngineWindowTopNTest extends UniTest:
   }
 
   test("share the partitions of window calls over the same window after lowering") {
-    val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-    val unit     = CompilationUnit.fromWvletString("""from 'spec/tpch/data/lineitem.parquet'
+    val unit = CompilationUnit.fromWvletString("""from 'spec/tpch/data/lineitem.parquet'
         |select l_orderkey,
         |  max(l_quantity) over (partition by l_orderkey order by l_linenumber) as q,
         |  max(l_extendedprice) over (partition by l_orderkey order by l_linenumber) as p,
         |  rank() over (partition by l_orderkey order by l_quantity) as r""".stripMargin)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val query     = EngineTPCHBench.queryOf(unit).getOrElse(fail("No query"))
-    def windows(op: wvlet.lang.engine.exec.Operator): Seq[wvlet.lang.engine.exec.WindowOp] =
-      (
-        op match
-          case w: wvlet.lang.engine.exec.WindowOp =>
-            Seq(w)
-          case _ =>
-            Nil
-      ) ++ op.children.flatMap(windows)
-    val ws = windows(
-      WvletEngine(optimizer = options).physicalPlan(GenSQL.expand(query, summon[Context]))
-    )
-    ws.map(w =>
-      wvlet.lang.engine.exec.WindowOp.callGroups(w.calls, w.sharePartitions).map(_.size)
-    ) shouldBe Seq(Seq(2, 1))
+    withUnit(unit) { query =>
+      def windows(op: wvlet.lang.engine.exec.Operator): Seq[wvlet.lang.engine.exec.WindowOp] =
+        (
+          op match
+            case w: wvlet.lang.engine.exec.WindowOp =>
+              Seq(w)
+            case _ =>
+              Nil
+        ) ++ op.children.flatMap(windows)
+      val ws = windows(WvletEngine(optimizer = options).physicalPlan(query))
+      ws.map(w =>
+        wvlet.lang.engine.exec.WindowOp.callGroups(w.calls, w.sharePartitions).map(_.size)
+      ) shouldBe Seq(Seq(2, 1))
+    }
   }
 
 end EngineWindowTopNTest

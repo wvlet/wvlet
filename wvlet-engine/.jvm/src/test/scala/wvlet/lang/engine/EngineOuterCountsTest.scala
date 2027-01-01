@@ -13,9 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.model.plan.Relation
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
@@ -29,7 +26,7 @@ import scala.util.Using
   * Counts below an outer join (`outer_count_pushdown`) grouped by a declared unique key, which may
   * hold several NULLs: they form one group
   */
-class EngineOuterCountsTest extends UniTest:
+class EngineOuterCountsTest extends UniTest with QueryPlans:
   private val dir     = Paths.get("target/engine-test/outer-counts").toAbsolutePath
   private val options = OptimizerOptions().withValidatePlans(true)
 
@@ -71,19 +68,10 @@ class EngineOuterCountsTest extends UniTest:
 
   end engine
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def withQuery[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    f(GenSQL.expand(q, summon[Context]))
-
   private def rows(e: WvletEngine, query: String): Seq[String] =
-    withQuery(query)(q => e.execute(q).rows.map(_.mkString(",")).toSeq.sorted)
+    withFlow(query)(q => e.execute(q).rows.map(_.mkString(",")).toSeq.sorted)
 
-  private def plan(e: WvletEngine, query: String): String = withQuery(query)(q => e.explain(q))
+  private def plan(e: WvletEngine, query: String): String = withFlow(query)(q => e.explain(q))
 
   private val off = engine.withOptimizer(options.withDisabled(Optimization.OuterCountPushdown))
 

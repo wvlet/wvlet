@@ -17,7 +17,6 @@ import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.model.plan.Relation
 import wvlet.lang.test.LeanFixture
 import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONNull
@@ -32,16 +31,13 @@ import wvlet.uni.test.UniTest
   * `reduce_semi_joins` on and off: both must return the model's rows (and DuckDB's), and with the
   * rule on, the subquery's inner join must become a semi join.
   */
-class SemiReduceConformanceTest extends UniTest:
-
+class SemiReduceConformanceTest extends UniTest with QueryPlans:
   private val options     = OptimizerOptions().withValidatePlans(true)
   private val conformance = EngineConformance.tpch(options)
   private val engine      = conformance.engine
   private val off         = engine.withOptimizer(options.withDisabled(Optimization.ReduceSemiJoins))
 
   override def afterAll: Unit = conformance.close()
-
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 
   private val fixture: Map[String, JSONValue] = LeanFixture.load(
     getClass,
@@ -90,14 +86,8 @@ class SemiReduceConformanceTest extends UniTest:
       case _ =>
         s"select oid from ${o} where not exists (select 1 from ${l}, ${r} where ${cond} and lk = ok)"
 
-  private def compiled[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromSqlString(query)
-    val result    = compiler.compileSingleUnit(unit)
-    given Context = result.context
-    f(EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}")))
-
   private def rows(e: WvletEngine, query: String): Seq[String] =
-    compiled(query) { q =>
+    withUnexpandedSql(query) { q =>
       e.execute(GenSQL.expand(q, summon[Context]))
         .batches
         .flatMap(b =>
@@ -106,7 +96,8 @@ class SemiReduceConformanceTest extends UniTest:
         .sorted
     }
 
-  private def explain(e: WvletEngine, query: String): String = compiled(query)(e.explain(_))
+  private def explain(e: WvletEngine, query: String): String =
+    withUnexpandedSql(query)(e.explain(_))
 
   private def semiJoins(plan: String): Int = plan
     .linesIterator
@@ -126,7 +117,7 @@ class SemiReduceConformanceTest extends UniTest:
       arr(c("inner_rows")).map(cell).sorted shouldBe expected
       rows(engine, query) shouldBe expected
       rows(off, query) shouldBe expected
-      compiled(query)(conformance.assertMatches(query, _, engine))
+      withUnexpandedSql(query)(conformance.assertMatches(query, _, engine))
       if consumer != "not_in" then
         // NOT IN evaluates its subquery at plan time, outside the rewritten plan
         semiJoins(explain(engine, query)) shouldBe semiJoins(explain(off, query)) + 1

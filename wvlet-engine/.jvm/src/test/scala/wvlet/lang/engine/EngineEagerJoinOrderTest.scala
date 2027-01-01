@@ -14,23 +14,19 @@
 package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.catalog.BenchmarkKeys
-import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.JoinKind
 import wvlet.lang.engine.expr.CmpOp
 import wvlet.lang.engine.expr.Compare
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.plan.Planner
-import wvlet.lang.engine.plan.SourceResolver
 import wvlet.lang.engine.runtime.*
 import wvlet.lang.engine.vector.PType
-import wvlet.lang.model.plan.RawSQL
 import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 /** Which aggregations [[EagerJoinOrder]] searches again, over hand-built joins of TPC-H q10 */
-class EngineEagerJoinOrderTest extends UniTest:
+class EngineEagerJoinOrderTest extends UniTest with QueryPlans:
   import RuntimePlan.*
 
   private val options = OptimizerOptions().withValidatePlans(true)
@@ -41,27 +37,13 @@ class EngineEagerJoinOrderTest extends UniTest:
       engine.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet", BenchmarkKeys.of("tpch", t))
     )
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
   private def relation(query: String): (Relation, Context) =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    (GenSQL.expand(q, summon[Context]), r.context)
+    withFlow(query)(q => (q, summon[Context]))
 
   private val Seq(customer, orders, lineitem, nation) =
     val rs = Seq("from customer", "from orders", "from lineitem", "from nation").map(relation)
     given Context = rs.head._2
-    val planner   = Planner(
-      engine.catalog,
-      new SourceResolver:
-        override def tableSource(name: String, fullName: String): Option[TableSource] = None
-        override def fileSource(path: String): Option[TableSource]                    = None
-        override def parseSql(r: RawSQL): Relation = fail("No SQL")
-      ,
-      options
-    )
+    val planner   = Planner(engine.catalog, NoSources, options)
     rs.map((r, _) => planner.runtimePlan(r)): @unchecked
 
   private def col(p: RuntimePlan, name: String): BExpr = BExpr.ref(

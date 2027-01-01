@@ -13,8 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
@@ -23,7 +21,7 @@ import wvlet.uni.test.UniTest
   * Inner joins whose rows only decide membership become semi joins (`reduce_semi_joins`), with the
   * rows DuckDB returns
   */
-class EngineReduceSemiJoinsTest extends UniTest:
+class EngineReduceSemiJoinsTest extends UniTest with QueryPlans:
   private val options     = OptimizerOptions().withValidatePlans(true)
   private val conformance = EngineConformance.tpch(options)
   private val disabled    = conformance
@@ -37,29 +35,16 @@ class EngineReduceSemiJoinsTest extends UniTest:
 
   override def afterAll: Unit = conformance.close()
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def explain(e: WvletEngine, query: String): String =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val plan      = e.explain(GenSQL.expand(q, summon[Context]))
-    debug(plan)
-    plan
-
   /** The query matches DuckDB with the rewrite on and off, and returns the plan with it on */
   private def check(query: String): String =
     val on = conformance.compareQuery(query)
     on.matched shouldBe true
     on.message.startsWith("skipped") shouldBe false
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val off       = conformance.compare(query, GenSQL.expand(q, summon[Context]), target = disabled)
-    off.matched shouldBe true
-    explain(conformance.engine, query)
+    withFlow(query) { q =>
+      val off = conformance.compare(query, q, target = disabled)
+      off.matched shouldBe true
+      explainFlow(conformance.engine, query)
+    }
 
   private def semiJoins(plan: String): Int = plan
     .linesIterator
@@ -77,7 +62,7 @@ class EngineReduceSemiJoinsTest extends UniTest:
         |select o_orderpriority, count(*) as n
         |""".stripMargin
     val plan = check(query)
-    semiJoins(plan) shouldBe semiJoins(explain(disabled, query)) + 1
+    semiJoins(plan) shouldBe semiJoins(explainFlow(disabled, query)) + 1
   }
 
   test(
@@ -93,7 +78,7 @@ class EngineReduceSemiJoinsTest extends UniTest:
         |select count(*) as n
         |""".stripMargin
     check(query) shouldContain "agg:min("
-    explain(noSelfJoinAggregate, query) shouldContain "residual="
+    explainFlow(noSelfJoinAggregate, query) shouldContain "residual="
   }
 
   test("reduce a shared CTE whose readers all test membership") {
@@ -113,7 +98,7 @@ class EngineReduceSemiJoinsTest extends UniTest:
         |select count(*) as n, sum(o_totalprice) as total
         |""".stripMargin
     check(query) shouldContain "agg:min("
-    explain(noSelfJoinAggregate, query) shouldContain "residual="
+    explainFlow(noSelfJoinAggregate, query) shouldContain "residual="
   }
 
   test("keep a shared CTE's duplicates when one reader counts them") {
@@ -173,7 +158,7 @@ class EngineReduceSemiJoinsTest extends UniTest:
         |select count(*) as n
         |""".stripMargin
     val plan = check(query)
-    semiJoins(plan) shouldBe semiJoins(explain(disabled, query))
+    semiJoins(plan) shouldBe semiJoins(explainFlow(disabled, query))
   }
 
   test("not reduce the joins below a window function") {
@@ -189,7 +174,7 @@ class EngineReduceSemiJoinsTest extends UniTest:
         |select count(*) as n
         |""".stripMargin
     val plan = check(query)
-    semiJoins(plan) shouldBe semiJoins(explain(disabled, query))
+    semiJoins(plan) shouldBe semiJoins(explainFlow(disabled, query))
   }
 
   test("not reduce the joins below a top-N, which keeps duplicates") {
@@ -205,7 +190,7 @@ class EngineReduceSemiJoinsTest extends UniTest:
         |select count(*) as n
         |""".stripMargin
     val plan = check(query)
-    semiJoins(plan) shouldBe semiJoins(explain(disabled, query))
+    semiJoins(plan) shouldBe semiJoins(explainFlow(disabled, query))
   }
 
   test("match DuckDB for NOT IN over a join") {

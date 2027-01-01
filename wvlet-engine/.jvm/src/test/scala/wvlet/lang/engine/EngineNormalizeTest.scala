@@ -13,22 +13,15 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.expr.AndExpr
 import wvlet.lang.engine.expr.OrExpr
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.*
-import wvlet.lang.engine.plan.Planner
-import wvlet.lang.engine.plan.SourceResolver
-import wvlet.lang.engine.catalog.TableSource
-import wvlet.lang.model.plan.RawSQL
-import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 /** The optimizer pipeline and the Normalize pass over runtime plans of the TPC-H sample data */
-class EngineNormalizeTest extends UniTest:
+class EngineNormalizeTest extends UniTest with QueryPlans:
   private val options = OptimizerOptions().withValidatePlans(true)
   // Bind without the rule, so that each test runs the pass alone
   private val unoptimized = WvletEngine(optimizer = options.withDisabled(Optimization.FactorOr))
@@ -37,16 +30,7 @@ class EngineNormalizeTest extends UniTest:
     .tables
     .foreach(t => unoptimized.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def withQuery[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    f(GenSQL.expand(q, summon[Context]))
-
-  private def bound(query: String): RuntimePlan = withQuery(query)(unoptimized.runtimePlan(_))
+  private def bound(query: String): RuntimePlan = withFlow(query)(unoptimized.runtimePlan(_))
 
   private def filterOf(p: RuntimePlan): RuntimePlan.Filter =
     p match
@@ -134,11 +118,11 @@ class EngineNormalizeTest extends UniTest:
       """from lineitem
         |where (l_returnflag = 'R' and l_quantity > 10) or (l_returnflag = 'R' and l_discount < 0.05)
         |select l_orderkey""".stripMargin
-    val p = withQuery(query)(engine.runtimePlan(_))
+    val p = withFlow(query)(engine.runtimePlan(_))
     conjuncts(filterOf(p).cond.expr).size shouldBe 2
     // The rewritten filter returns the same rows as the unfactored one
     def count(e: WvletEngine): Long =
-      withQuery(query)(q => e.execute(q).batches.map(_.size.toLong).sum)
+      withFlow(query)(q => e.execute(q).batches.map(_.size.toLong).sum)
     count(engine) shouldBe count(unoptimized)
   }
 
@@ -162,17 +146,8 @@ class EngineNormalizeTest extends UniTest:
     // Bound before any pass (ReorderJoins replaces InnerJoins), with FactorOr enabled: the
     // binder leaves the factoring to the pass
     val p =
-      withQuery(query) { r =>
-        val planner = Planner(
-          unoptimized.catalog,
-          new SourceResolver:
-            override def tableSource(name: String, fullName: String): Option[TableSource] = None
-            override def fileSource(path: String): Option[TableSource]                    = None
-            override def parseSql(r: RawSQL): Relation = fail("No SQL")
-          ,
-          options
-        )
-        RuntimeBinder(planner).bind(r)
+      withFlow(query) { r =>
+        bind(unoptimized, options, r)
       }
     innerJoinsOf(p).conds.map(_.cond.expr) shouldMatch { case Seq(_: OrExpr, _) =>
     }
@@ -193,7 +168,7 @@ class EngineNormalizeTest extends UniTest:
     o.firedRules shouldBe Map("factor_or" -> 1)
     // The factored join returns the same rows as the unfactored one
     def count(e: WvletEngine): Long =
-      withQuery(query)(q => e.execute(q).batches.map(_.size.toLong).sum)
+      withFlow(query)(q => e.execute(q).batches.map(_.size.toLong).sum)
     count(engine) shouldBe count(unoptimized)
   }
 

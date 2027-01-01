@@ -21,17 +21,11 @@ import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.compiler.parser.SqlParser
 import wvlet.uni.test.UniTest
 
-class EngineNumericCastTest extends UniTest:
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
+class EngineNumericCastTest extends UniTest with QueryPlans:
   private def run(unit: CompilationUnit): Seq[Any] =
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    WvletEngine()
-      .execute(EngineTPCHBench.queryOf(unit).getOrElse(fail("No query")))
-      .rows
-      .map(_.head)
-      .toSeq
+    withUnexpanded(unit) { q =>
+      WvletEngine().execute(q).rows.map(_.head).toSeq
+    }
 
   private def sql(q: String): Seq[Any] = run(CompilationUnit.fromSqlString(q))
 
@@ -188,12 +182,10 @@ class EngineNumericCastTest extends UniTest:
   }
 
   test("should print wide literals without underscores") {
-    val unit      = CompilationUnit.fromWvletString("select 12_345_678_901_234_567_890 as x")
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val rel       = EngineTPCHBench.queryOf(unit).getOrElse(fail("No query"))
-    SqlGenerator(CodeFormatterConfig(sqlDBType = DBType.Hive)).print(rel) shouldContain
-      "12345678901234567890"
+    withUnexpandedFlow("select 12_345_678_901_234_567_890 as x") { rel =>
+      SqlGenerator(CodeFormatterConfig(sqlDBType = DBType.Hive)).print(rel) shouldContain
+        "12345678901234567890"
+    }
   }
 
 end EngineNumericCastTest

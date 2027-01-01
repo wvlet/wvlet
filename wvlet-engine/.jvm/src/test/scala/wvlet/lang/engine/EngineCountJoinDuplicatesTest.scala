@@ -13,9 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.model.plan.Relation
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
@@ -26,7 +23,7 @@ import java.sql.DriverManager
 import scala.util.Using
 
 /** Join builds grouped by their keys under an aggregation (`count_join_duplicates`) */
-class EngineCountJoinDuplicatesTest extends UniTest:
+class EngineCountJoinDuplicatesTest extends UniTest with QueryPlans:
   private val dir     = Paths.get("target/engine-test/count-join-duplicates").toAbsolutePath
   private val options = OptimizerOptions().withValidatePlans(true)
 
@@ -65,17 +62,8 @@ class EngineCountJoinDuplicatesTest extends UniTest:
 
   end engine
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def withQuery[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    f(GenSQL.expand(q, summon[Context]))
-
   private def rows(e: WvletEngine, query: String): Seq[String] =
-    withQuery(query)(q => e.execute(q).rows.map(_.mkString(",")).toSeq.sorted)
+    withFlow(query)(q => e.execute(q).rows.map(_.mkString(",")).toSeq.sorted)
 
   private lazy val off = engine.withOptimizer(
     options.withDisabled(Optimization.CountJoinDuplicates)
@@ -86,7 +74,7 @@ class EngineCountJoinDuplicatesTest extends UniTest:
     val r = rows(engine, query)
     r.nonEmpty shouldBe true
     r shouldBe rows(off, query)
-    withQuery(query)(q => engine.explain(q)).contains("__weight")
+    withFlow(query)(q => engine.explain(q)).contains("__weight")
 
   test("count a build's rows per key under decimal sums and counts, with NULLs in both inputs") {
     counted("""from sales join hits on item = hit_item

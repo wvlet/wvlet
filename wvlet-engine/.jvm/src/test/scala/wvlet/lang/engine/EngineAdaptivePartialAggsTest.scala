@@ -14,7 +14,6 @@
 package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.exec.HashAggOp
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.exec.PartialAggSkip
@@ -31,20 +30,18 @@ import wvlet.uni.test.UniTest
   * partial aggregates; their results are checked in PartialAggSkipTest, AggKeyPackingTest,
   * PackedGroupTableTest, and FusedAccumulatorsTest
   */
-class EngineAdaptivePartialAggsTest extends UniTest:
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-  private val options  = OptimizerOptions()
+class EngineAdaptivePartialAggsTest extends UniTest with QueryPlans:
+  private val options = OptimizerOptions()
 
   /** `flag` of each operator it applies to in the physical plan of a grouped lineitem query */
   private def flags(o: OptimizerOptions, flag: PartialFunction[Operator, Boolean]): Seq[Boolean] =
     val unit = CompilationUnit.fromWvletString("""from 'spec/tpch/data/lineitem.parquet'
         |group by l_orderkey, l_linenumber
         |agg sum(l_quantity) as q""".stripMargin)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val query     = EngineTPCHBench.queryOf(unit).getOrElse(fail("No query"))
-    def collect(op: Operator): Seq[Boolean] = flag.lift(op).toSeq ++ op.children.flatMap(collect)
-    collect(WvletEngine(optimizer = o).physicalPlan(GenSQL.expand(query, summon[Context])))
+    withUnit(unit) { query =>
+      def collect(op: Operator): Seq[Boolean] = flag.lift(op).toSeq ++ op.children.flatMap(collect)
+      collect(WvletEngine(optimizer = o).physicalPlan(query))
+    }
 
   test("give the partial aggregates of a two-phase aggregation a skip decision") {
     val skips: PartialFunction[Operator, Boolean] = { case a: HashAggOp =>

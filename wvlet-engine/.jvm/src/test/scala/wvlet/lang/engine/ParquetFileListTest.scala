@@ -15,7 +15,6 @@ package wvlet.lang.engine
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.*
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.plan.Optimization
@@ -32,7 +31,7 @@ import java.sql.DriverManager
   * A table of an explicit list of Parquet files ([[ParquetSource.ofFiles]]) reads as a folder of
   * them does: split into the files' row groups, with row filters and the files' statistics
   */
-class ParquetFileListTest extends UniTest:
+class ParquetFileListTest extends UniTest with QueryPlans:
   private val options = OptimizerOptions().withValidatePlans(true)
   private val on      = WvletEngine(optimizer = options)
   private val off     = on.withOptimizer(options.withDisabled(Optimization.FolderFileScans))
@@ -73,14 +72,10 @@ class ParquetFileListTest extends UniTest:
 
   private def file(n: String): String = dir.resolve(n).toString
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
   private def rows(e: WvletEngine, query: String): Seq[String] =
-    val unit           = CompilationUnit.fromWvletString(query)
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    e.execute(q).rows.map(_.mkString(",")).toSeq.sorted
+    withUnexpandedFlow(query) { q =>
+      e.execute(q).rows.map(_.mkString(",")).toSeq.sorted
+    }
 
   private def ids(src: ParquetSource, spec: ScanSpec): Seq[Long] =
     src

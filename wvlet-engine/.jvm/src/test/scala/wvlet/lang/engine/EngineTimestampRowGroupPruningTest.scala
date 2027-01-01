@@ -29,7 +29,7 @@ import java.sql.DriverManager
   * a row at T + 500ns matches `ts <= T` although its row group's min is above T. Results are
   * compared with DuckDB reading the same file (NANOS floored to micros, as the engine reads them).
   */
-class EngineTimestampRowGroupPruningTest extends UniTest:
+class EngineTimestampRowGroupPruningTest extends UniTest with QueryPlans:
   private val engine = WvletEngine()
 
   /**
@@ -64,14 +64,10 @@ class EngineTimestampRowGroupPruningTest extends UniTest:
     finally
       conn.close()
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
   private def withQuery[A](cond: String)(f: Context ?=> Relation => A): A =
-    val unit           = CompilationUnit.fromWvletString(s"from '${file}' where ${cond} select id")
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${cond}"))
-    f(q)
+    withUnexpandedFlow(s"from '${file}' where ${cond} select id") { q =>
+      f(q)
+    }
 
   private def engineIds(cond: String): Seq[Long] =
     withQuery(cond)(q => engine.execute(q).rows.map(_.head.toString.toLong).toSeq.sorted)

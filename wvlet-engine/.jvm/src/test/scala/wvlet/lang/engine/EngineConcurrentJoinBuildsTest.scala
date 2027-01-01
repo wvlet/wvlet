@@ -13,19 +13,16 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.exec.MorselOp
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 /** The hash join builds of one pipeline run at the same time (`concurrent_join_builds`) */
-class EngineConcurrentJoinBuildsTest extends UniTest:
+class EngineConcurrentJoinBuildsTest extends UniTest with QueryPlans:
   private val options  = OptimizerOptions().withValidatePlans(true)
   private val engine   = WvletEngine(optimizer = options)
   private val disabled = engine.withOptimizer(
@@ -38,17 +35,8 @@ class EngineConcurrentJoinBuildsTest extends UniTest:
     .tables
     .foreach(t => engine.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def withQuery[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromSqlString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    f(GenSQL.expand(q, summon[Context]))
-
   private def rows(e: WvletEngine, query: String): Seq[String] =
-    withQuery(query) { q =>
+    withSql(query) { q =>
       e.execute(q)
         .batches
         .flatMap(b => (0 until b.size).map(i => b.columns.map(_.get(i)).mkString("|")))
@@ -84,7 +72,7 @@ class EngineConcurrentJoinBuildsTest extends UniTest:
   test("should run the builds of a pipeline as one step") {
     if TaskRunner.default.parallelism <= 1 then
       ignore("Plans are not parallelized on one processor")
-    withQuery(query) { q =>
+    withSql(query) { q =>
       val on  = engine.physicalPlan(q)
       val off = disabled.physicalPlan(q)
       try
@@ -115,7 +103,7 @@ class EngineConcurrentJoinBuildsTest extends UniTest:
 
   /** The most prepare steps of `query`'s plan on `e`, planned under a spill threshold */
   private def steps(e: WvletEngine, threshold: Long, query: String): Int =
-    withQuery(query) { q =>
+    withSql(query) { q =>
       val memory = e.withSpillThreshold(threshold).newQueryMemory()
       try
         MemoryContext.withCurrent(memory) {
