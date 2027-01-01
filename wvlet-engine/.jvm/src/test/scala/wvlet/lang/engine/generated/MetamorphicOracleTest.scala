@@ -76,7 +76,7 @@ class MetamorphicOracleTest extends UniTest:
           reasons((via, r)) = reasons.getOrElse((via, r), 0) + 1
         case _ =>
       if o.isFailure && failures.size < 20 then
-        val small = reduce(oracle, q, route, o.label)
+        val small = reduce(oracle, q, route, o.signature)
         failures +=
           s"seed ${seed}, ${via}: ${o}\n  reduced: ${runner
               .text(small, route, Storage.Parquet)
@@ -126,9 +126,10 @@ class MetamorphicOracleTest extends UniTest:
   }
 
   /** The smallest query that breaks the oracle the same way */
-  private def reduce(oracle: MetamorphicOracle, q: Query, route: Route, label: String): Query =
+  private def reduce(oracle: MetamorphicOracle, q: Query, route: Route, signature: String): Query =
     def fails(x: Query): Boolean =
-      x.isValid && MetamorphicOracle.check(runner, oracle, x, route, Storage.Parquet).label == label
+      x.isValid &&
+        MetamorphicOracle.check(runner, oracle, x, route, Storage.Parquet).signature == signature
     Reduce.shrink(q, fails, 500)(using QueryShrink.query)
 
 end MetamorphicOracleTest

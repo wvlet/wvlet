@@ -53,6 +53,16 @@ enum MetamorphicOutcome(val label: String):
       case _ =>
         false
 
+  /** Reduction keeps to failures of one signature */
+  def signature: String =
+    this match
+      case EngineFails(m) =>
+        Outcome.OneSideFails("Wvlet", m).signature
+      case o =>
+        o.label
+
+end MetamorphicOutcome
+
 object MetamorphicOracle:
   /** The parts of a query whose rows must agree, as (whole, parts) */
   case class Parts(whole: Query, parts: List[Query])
@@ -181,8 +191,8 @@ object MetamorphicOracle:
           case Left(failed) =>
             failed
               .iterator
-              .collect { case (part, ran: Ran.Failed) =>
-                DifferentialRunner.outcome(part, runner.onDuckDB(part), ran, Some(route))
+              .collect { case (part, _: Ran.Failed) =>
+                runner.compare(part, route, storage)
               }
               .collectFirst { case Outcome.OneSideFails("Wvlet", m) =>
                 MetamorphicOutcome.EngineFails(m)
