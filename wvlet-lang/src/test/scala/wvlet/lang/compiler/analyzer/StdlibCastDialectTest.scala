@@ -57,6 +57,12 @@ class StdlibCastDialectTest extends UniTest, SqlPrinting:
     bigquery shouldContain "(x != 0) as xb"
   }
 
+  test("compare a real with zero on BigQuery, which casts no FLOAT64 to BOOL") {
+    val real = "from [[2.5]] as t(x: real) select x.to_boolean as b"
+    generateSQL(real, DBType.BigQuery) shouldContain "(x != 0) as b"
+    generateSQL(real, DBType.DuckDB) shouldContain "cast(x as boolean) as b"
+  }
+
   test("keep Hive's cast, which already truncates") {
     val hive = generateSQL(query, DBType.Hive)
     hive shouldContain "cast(x as bigint) as a"
