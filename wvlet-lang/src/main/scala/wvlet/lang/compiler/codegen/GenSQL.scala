@@ -15,6 +15,7 @@ package wvlet.lang.compiler.codegen
 
 import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.analyzer.StructFields
+import wvlet.lang.compiler.codegen.SqlTemplate.*
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.BuildInfo
 import wvlet.lang.api.SourceLocation
@@ -632,9 +633,9 @@ object GenSQL extends Phase("generate-sql"):
         }
         .mkString
     val on = keys.map(sqlColumn).map(k => s"${alias}.${k} = ${src}.${k}").mkString(" and ")
-    s"""merge into ${sqlName(fullTableName)} as ${alias} using (
+    sql"""merge into ${sqlName(fullTableName)} as ${alias} using (
        |${sourceSQL}
-       |) as ${src} on ${on}${clauses}""".stripMargin
+       |) as ${src} on ${on}${clauses}"""
 
   end mergeSQL
 
@@ -1168,16 +1169,40 @@ object GenSQL extends Phase("generate-sql"):
         val fullTableName               = targetTable.fullName
         context.catalog.getTable(targetTable) match
           case Some(t) =>
-            val keys    = a.keyColumns.map(_.leafName)
-            val badKeys = keys.filterNot(k => t.columns.exists(_.name == k))
-            if badKeys.nonEmpty then
+            val tableColumns              = t.columns.map(_.name).toList
+            def columnOf(name: String)    = tableColumns.find(_.equalsIgnoreCase(name))
+            val (keyColumns, unknownKeys) = a
+              .keyColumns
+              .map(_.leafName)
+              .partition(columnOf(_).isDefined)
+            val keys = keyColumns.flatMap(columnOf)
+            if unknownKeys.nonEmpty then
               throw StatusCode
                 .SYNTAX_ERROR
                 .newException(
-                  s"Key column(s) ${badKeys.mkString(", ")} not found in table ${fullTableName}",
+                  s"Key column(s) ${unknownKeys.mkString(
+                      ", "
+                    )} not found in table ${fullTableName}",
                   a.sourceLocation
                 )
-            val allColumns    = t.columns.map(_.name).toList
+            // Columns that the rows don't have keep their values, or get their defaults
+            val listed     = a.columns.map(_.leafName)
+            val allColumns =
+              if listed.nonEmpty then
+                listed.map(c => columnOf(c).getOrElse(c))
+              else
+                outputColumnNamesOf(save.inputRelation)
+                  // With a misspelled name, the database reports the column that is missing
+                  .filter(_.forall(columnOf(_).isDefined))
+                  .map(names => tableColumns.filter(c => names.exists(_.equalsIgnoreCase(c))))
+                  .filter(columns => keys.forall(columns.contains))
+                  .getOrElse(tableColumns)
+            // A column list names the columns of the rows by position
+            val source =
+              if listed.isEmpty then
+                "src"
+              else
+                s"src(${allColumns.map(sqlColumn).mkString(", ")})"
             val updateColumns = allColumns.filterNot(keys.contains)
             val onCond        = keys.map(sqlColumn).map(k => s"t.${k} = src.${k}").mkString(" and ")
             val updateSet = updateColumns.map(sqlColumn).map(c => s"${c} = src.${c}").mkString(", ")
@@ -1189,10 +1214,10 @@ object GenSQL extends Phase("generate-sql"):
               else
                 s"\nwhen matched then update set ${updateSet}"
             val mergeSQL =
-              s"""merge into ${sqlName(fullTableName)} as t using (
+              sql"""merge into ${sqlName(fullTableName)} as t using (
                  |${baseSQL.sql}
-                 |) as src on ${onCond}${whenMatched}
-                 |when not matched then insert (${insertCols}) values (${insertVals})""".stripMargin
+                 |) as ${source} on ${onCond}${whenMatched}
+                 |when not matched then insert (${insertCols}) values (${insertVals})"""
             statements += withHeader(mergeSQL, a.sourceLocation)
           case None =>
             // No existing table: nothing to merge with, so the keyed append reduces to a create
@@ -1240,13 +1265,13 @@ object GenSQL extends Phase("generate-sql"):
         RemoteAccess.checkWrite(targetPath)
         if SourceIO.existsFile(targetPath) then
           val sql =
-            s"""copy (
+            sql"""copy (
                |  (select * from ${context.dbType.stringLiteral(targetPath)})
                |  union all
                |  (${baseSQL.sql}
                |  )
                |)
-               |to ${context.dbType.stringLiteral(targetPath)} (USE_TMP_FILE true)""".stripMargin
+               |to ${context.dbType.stringLiteral(targetPath)} (USE_TMP_FILE true)"""
           statements += withHeader(sql, a.sourceLocation)
         else
           // The check above doesn't see remote files, and a copy would replace them
