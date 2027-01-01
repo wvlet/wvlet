@@ -552,11 +552,13 @@ trait SharedResults:
 
   /**
     * `results` and the shared results that `roots` and `results` read, directly or through other
-    * shared results. A result comes after the results it reads
+    * shared results. A result comes after the results it reads. With `alternatives`, also those
+    * that only plans that may not run read ([[Operator.alternatives]])
     */
   private[plan] def sharedResultsOf(
       roots: Seq[Operator],
-      results: Seq[SharedResult] = Nil
+      results: Seq[SharedResult] = Nil,
+      alternatives: Boolean = false
   ): Seq[SharedResult] =
     val visited                    = java.util.IdentityHashMap[AnyRef, Unit]()
     val out                        = mutable.ArrayBuffer.empty[SharedResult]
@@ -582,6 +584,8 @@ trait SharedResults:
             r.cte.sharedResult.foreach(add)
           case _ =>
         (op.children ++ op.sharedInputs).foreach(walk)
+        if alternatives then
+          op.alternatives.foreach(walk)
     roots.foreach(walk)
     results.foreach(add)
     out.toSeq
@@ -691,7 +695,7 @@ trait SharedResults:
                 collect(t.shared.op)
               case _ =>
           case _ =>
-        (op.children ++ op.sharedInputs).foreach(collect)
+        (op.children ++ op.sharedInputs ++ op.alternatives).foreach(collect)
 
     collect(root)
     var pending = deferredCTEs.toList
@@ -716,7 +720,8 @@ trait SharedResults:
     * Let each shared result that `root` reads drop its batches once the scans that read it in
     * `root` (and in the results it reads) have finished (`release_cte_results`), instead of when
     * the query ends. Counted from the final operator tree, as readers made while binding may be
-    * discarded. A result with a reader of another kind (over duplicate column names) is kept
+    * discarded. A result with a reader of another kind (over duplicate column names), or one in a
+    * plan that may not run ([[Operator.alternatives]]), is kept
     */
   private[plan] def armSharedReads(root: Operator): Unit =
     if enabled(Optimization.ReleaseCTEResults) && memory.isTracking then
@@ -726,26 +731,33 @@ trait SharedResults:
       val visited                                        = java.util.IdentityHashMap[AnyRef, Unit]()
       // The bodies of results computed while planning (to re-plan with their row counts) have
       // read their inputs already: their scans would never report
-      sharedResultsOf(Seq(root)).filter(_.isComputed).foreach(r => visited.put(r.op, ()))
-      def walk(op: Operator): Unit =
+      sharedResultsOf(Seq(root), alternatives = true)
+        .filter(_.isComputed)
+        .foreach(r => visited.put(r.op, ()))
+      def walk(op: Operator, mayRun: Boolean = false): Unit =
+        def read(r: SharedResult, t: CountedReads): Unit =
+          if mayRun then
+            kept += r
+          else
+            scanOf(r, t)
+          walk(r.op)
         if !visited.containsKey(op) then
           visited.put(op, ())
           op match
             case s: ScanOp =>
               s.source match
                 case t: CTETable =>
-                  t.cte.sharedResult.foreach(r => scanOf(r, t))
-                  t.cte.resultOp.foreach(walk)
+                  t.cte.sharedResult.foreach(read(_, t))
                 case t: SharedTable =>
-                  scanOf(t.shared, t)
-                  walk(t.shared.op)
+                  read(t.shared, t)
                 case _ =>
             case r: SharedReader =>
               kept += r.shared
             case r: CTEIteratorReader =>
               r.cte.sharedResult.foreach(kept += _)
             case _ =>
-          (op.children ++ op.sharedInputs).foreach(walk)
+          (op.children ++ op.sharedInputs).foreach(walk(_, mayRun))
+          op.alternatives.foreach(walk(_, mayRun = true))
       walk(root)
       scans.foreach { (r, ts) =>
         if !kept.contains(r) then
