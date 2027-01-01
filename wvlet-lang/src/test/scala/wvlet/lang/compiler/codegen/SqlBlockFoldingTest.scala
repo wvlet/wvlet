@@ -161,7 +161,7 @@ class SqlBlockFoldingTest extends UniTest:
   }
 
   test("put NULLs last in a flow's descending order, and keep the order of SQL text") {
-    for t <- List(DBType.Snowflake, DBType.PostgreSQL) do
+    for t <- List(DBType.Snowflake, DBType.PostgreSQL, DBType.Redshift, DBType.Oracle) do
       compiledFor(t, "from t order by x desc, y", isSQL = false) shouldContain
         "order by x desc nulls last, y"
       compiledFor(t, "from t order by x desc nulls first", isSQL = false) shouldContain

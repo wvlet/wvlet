@@ -1148,14 +1148,6 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     ) ||
       ctx.global.getContextUnit.getOrElse(ctx.compilationUnit).isSQL
 
-  /** Whether the engine puts NULLs first in a descending order that doesn't place them */
-  private def sortsNullsHigh: Boolean =
-    dbType match
-      case DBType.Hive | DBType.Snowflake | DBType.PostgreSQL =>
-        true
-      case _ =>
-        false
-
   /**
     * Whether Trino would drop the fraction of a flow's division, which it does for integers. SQL
     * text keeps Trino's own division: the Typer gives it an integer type
@@ -5159,7 +5151,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         val nulls =
           s.nullOrdering match
             case None
-                if sortsNullsHigh && !ofSqlText && s.ordering.contains(SortOrdering.Descending) =>
+                if dbType.sortsNullsHigh && !ofSqlText && s
+                  .ordering
+                  .contains(SortOrdering.Descending) =>
               // A flow sorts NULLs last, while SQL text means what its engine does
               Some(NullOrdering.NullIsLast)
             case other =>
