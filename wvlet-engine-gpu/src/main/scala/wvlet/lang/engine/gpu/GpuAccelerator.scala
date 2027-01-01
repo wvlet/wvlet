@@ -37,6 +37,7 @@ import wvlet.lang.engine.expr.AndExpr
 import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.OrExpr
 import wvlet.lang.engine.expr.VExpr
+import wvlet.lang.engine.plan.ScanFilters
 import wvlet.lang.engine.runtime.*
 import wvlet.lang.engine.runtime.RuntimePlan.*
 import wvlet.lang.engine.vector.*
@@ -61,9 +62,6 @@ class GpuAccelerator(config: GpuConfig = GpuConfig.fromEnv())
 
   // One cache per JVM, so that accelerators with different settings (A/B runs) share columns
   private def cache: GpuColumnCache = GpuAccelerator.sharedCache(config)
-
-  /** The columns cached on the device */
-  def columnCache: GpuColumnCache = cache
 
   override def accelerate(p: RuntimePlan, cpu: RuntimePlan => Operator): Option[Operator] =
     // A subtree without a join or aggregation returns about as many rows as it reads: copying
@@ -2221,10 +2219,12 @@ private[gpu] object GpuPlans:
           if j.kind == JoinKind.Left && j.residual.isDefined &&
             streamOf(j.right, streamed).isDefined =>
         val rightIds      = j.right.output.map(_.id).toSet
-        val (moved, kept) = conjuncts(j.residual.get.expr).partition { e =>
-          val refs = BExpr(e).refs
-          refs.nonEmpty && refs.subsetOf(rightIds)
-        }
+        val (moved, kept) = ScanFilters
+          .conjuncts(j.residual.get.expr)
+          .partition { e =>
+            val refs = BExpr(e).refs
+            refs.nonEmpty && refs.subsetOf(rightIds)
+          }
         if moved.isEmpty then
           j
         else
@@ -2268,9 +2268,6 @@ private[gpu] object GpuPlans:
         s.copy()
       case other =>
         other.withChildren(other.children.map(freshScans))
-
-  /** Whether all of `p` runs on the GPU */
-  def supports(p: RuntimePlan)(using GpuConfig): Boolean = unsupported(p).isEmpty
 
   /**
     * Why `p` can't run on the GPU as a whole: the first node (or expression) under it that the GPU
@@ -2368,9 +2365,11 @@ private[gpu] object GpuPlans:
     val q = p.withChildren(p.children.map(impliedFilters))
     q match
       case f @ Filter(j: Join, cond, _) =>
-        val ors = conjuncts(cond.expr).collect { case o: OrExpr =>
-          o
-        }
+        val ors = ScanFilters
+          .conjuncts(cond.expr)
+          .collect { case o: OrExpr =>
+            o
+          }
         if ors.isEmpty then
           f
         else
@@ -2414,13 +2413,6 @@ private[gpu] object GpuPlans:
               a.orElse(b)
         case _ =>
           None
-
-  private def conjuncts(e: VExpr): Seq[VExpr] =
-    e match
-      case AndExpr(l, r) =>
-        conjuncts(l) ++ conjuncts(r)
-      case other =>
-        Seq(other)
 
   /** The type both keys of a join pair are compared in, or None */
   def joinKeyType(l: PType, r: PType): Option[PType] =

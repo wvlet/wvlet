@@ -29,9 +29,10 @@ import scala.collection.mutable
 
 /**
   * Which parts of the spec/tpch plans the GPU executor would take, checked on the CPU alone (no
-  * CUDA device needed): a recording accelerator accepts the subtrees [[GpuPlans.supports]] accepts
-  * and lowers them on the CPU. The CPU planner changes plan shapes often, and a shape the GPU
-  * doesn't know silently keeps a query on the CPU; this test names the node that blocks it.
+  * CUDA device needed): a recording accelerator accepts the subtrees in which
+  * [[GpuPlans.unsupported]] finds nothing and lowers them on the CPU. The CPU planner changes plan
+  * shapes often, and a shape the GPU doesn't know silently keeps a query on the CPU; this test
+  * names the node that blocks it.
   */
 class GpuOffloadCoverageTest extends UniTest:
   private val tables      = EngineTPCHBench.tables

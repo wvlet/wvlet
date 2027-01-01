@@ -737,11 +737,6 @@ class GpuColumnCache(
       c.close()
   }
 
-  /** Whether the column is cached */
-  def contains(path: String, name: String): Boolean =
-    val key = keyOf(path, name)
-    synchronized(entries.contains(key))
-
   /** Device memory held by cached columns */
   def sizeBytes: Long = synchronized(bytes)
 
