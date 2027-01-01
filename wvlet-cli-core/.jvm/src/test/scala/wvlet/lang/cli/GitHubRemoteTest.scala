@@ -16,9 +16,6 @@ package wvlet.lang.cli
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ScanSpec
-import wvlet.lang.engine.catalog.lstore.LogChangesets
-import wvlet.lang.engine.catalog.lstore.LogWarehouse
-import wvlet.lang.engine.catalog.lstore.LogWorkspaces.Upload
 import wvlet.lang.engine.catalog.lstore.git.*
 import wvlet.lang.engine.expr.Encoding
 import wvlet.uni.http.*
@@ -27,7 +24,6 @@ import wvlet.uni.test.UniTest
 
 import java.io.File
 import java.nio.charset.StandardCharsets
-import java.nio.file.Files
 import scala.collection.mutable
 
 /**
@@ -36,79 +32,17 @@ import scala.collection.mutable
   * writes the same commits a [[LocalGitRemote]] export does
   */
 class GitHubRemoteTest extends UniTest:
+  import TestGit.git
+
   private val root  = File(s"target/github-remote-test/${System.nanoTime()}").getAbsoluteFile
   private val token = "test-token-0123456789"
 
   private def text(b: Array[Byte]): String = String(b, StandardCharsets.UTF_8)
 
-  private def git(dir: File, args: String*): String =
-    val o = GitProcessCompat.run(
-      Seq(
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.com",
-        "-c",
-        "init.defaultBranch=main",
-        // Not the signing or the hooks of the developer's own configuration
-        "-c",
-        "commit.gpgsign=false",
-        "-c",
-        "core.hooksPath=/dev/null",
-        // The oracle must see LFS pointers as committed, even where git-lfs is installed (CI)
-        "-c",
-        "filter.lfs.process=",
-        "-c",
-        "filter.lfs.smudge=",
-        "-c",
-        "filter.lfs.clean=",
-        "-c",
-        "filter.lfs.required=false"
-      ) ++ args,
-      Some(dir.getPath),
-      Array.emptyByteArray
-    )
-    if o.exitCode != 0 then
-      throw IllegalStateException(s"git ${args.mkString(" ")}: ${o.stderr}")
-    o.text.trim
-
-  end git
-
-  // A bare repository served by a fake GitHub, and a work tree that pushes to it with git
-  private class Repo(name: String):
-    val bare = File(root, s"${name}.git")
-    val work = File(root, name)
-    bare.mkdirs()
-    work.mkdirs()
-    git(bare, "init", "--bare", "-q")
-    git(work, "init", "-q")
-    git(work, "remote", "add", "origin", bare.getPath)
+  // A repository whose bare one is served by a fake GitHub
+  private class Repo(name: String) extends TestRepo(root, name):
     val server = FakeGitHub(bare, token)
 
-    def write(path: String, content: String): Unit = writeBytes(
-      path,
-      content.getBytes(StandardCharsets.UTF_8)
-    )
-
-    def writeBytes(path: String, content: Array[Byte]): Unit =
-      val f = File(work, path)
-      f.getParentFile.mkdirs()
-      Files.write(f.toPath, content)
-
-    def commit(message: String): String =
-      git(work, "add", "-A")
-      git(work, "commit", "-q", "--allow-empty", "-m", message)
-      git(work, "rev-parse", "HEAD")
-
-    def push(): Unit = git(work, "push", "-q", "-f", "origin", "HEAD:refs/heads/main")
-
-    def pull(): Unit =
-      git(work, "fetch", "-q", "origin")
-      git(work, "reset", "-q", "--hard", "origin/main")
-
-    def tip: String        = git(bare, "rev-parse", "main")
-    def chain: Seq[String] = git(bare, "rev-list", "--first-parent", "main").linesIterator.toSeq
-    def tree(c: String): String         = git(bare, "rev-parse", s"${c}^{tree}")
     def show(path: String): Array[Byte] =
       GitProcessCompat
         .run(Seq("-C", bare.getPath, "show", s"main:${path}"), None, Array.emptyByteArray)
@@ -148,35 +82,14 @@ class GitHubRemoteTest extends UniTest:
 
   end Repo
 
-  private class Db:
-    val path = File(root, s"db-${System.nanoTime()}").getPath
-    LogWarehouse(path)
-    on("main").createWorkspace(
-      "src",
-      Map("workspace.main_commits" -> "merges"),
-      ifNotExists = false
-    )
-
-    def on(branch: String): LogWarehouse =
-      val w = new LogWarehouse(path, LogWarehouse.open(path))
-      if branch != "main" then
-        w.useBranch(branch)
-      w
-
+  private class Db extends TestSourceDb(root, TestSourceDb.MergesOnly):
     def sync(
         remote: GitRemote,
         options: GitSync.Options = GitSync.Options(),
         lfs: Option[GitLfs] = None
     ): GitSync.Result = GitSync(on("main"), "src", remote, options, lfs).round()
 
-    def agent(message: String, files: (String, Array[Byte])*): Unit =
-      val m = on("main")
-      if !m.catalog.branches.exists(_.name == "agent") then
-        m.catalog.createBranch("agent")
-      val a = on("agent")
-      a.mergeBranch("main")
-      a.putFiles("src", files.map((p, b) => Upload(p, b)), Some(message))
-      m.mergeBranch("agent", None, Some(s"Merge ${message}"))
+    def agent(message: String, files: (String, Array[Byte])*): Unit = commitAsAgent(message, files)
 
     def remove(message: String, paths: String*): Unit =
       val a = on("agent")
@@ -184,14 +97,7 @@ class GitHubRemoteTest extends UniTest:
       a.removeFiles("src", paths, Some(message))
       on("main").mergeBranch("agent", None, Some(s"Merge ${message}"))
 
-    def files: Map[String, Array[Byte]] =
-      val w    = on("main")
-      val head = w.catalog.head
-      w.catalog
-        .latest
-        .entries(w.workspaceIdAt("src", head).get)
-        .map((p, _) => p -> w.readFile("src", p, head)._2)
-        .toMap
+    def files: Map[String, Array[Byte]] = contents()
 
     def texts: Map[String, String] = files.map((p, b) => p -> text(b))
 
@@ -206,42 +112,15 @@ class GitHubRemoteTest extends UniTest:
         )
         .toSeq
 
-    def importedCommits: Seq[String] =
-      val c = on(GitSync.importBranchOf("main")).catalog
-      LogChangesets.read(c, 0, c.head).flatMap(_.message).flatMap(GitTrailers.gitCommit).map(_.hex)
-
   end Db
 
   private def bytes(s: String): Array[Byte] = s.getBytes(StandardCharsets.UTF_8)
-
-  // A history with adds, edits, deletes, an executable, a rename, nested folders, and a merge
-  private def history(repo: Repo): Seq[String] =
-    repo.write("README.md", "# Project\n")
-    repo.write("src/a.wv", "from t\n")
-    val c1 = repo.commit("Start")
-    repo.write("src/a.wv", "from t\nwhere x > 1\n")
-    repo.write("docs/guide/intro.md", "Intro\n")
-    val c2 = repo.commit("Add a guide\n\nWith a body line.")
-    Files.write(File(repo.work, "run.sh").toPath, "#!/bin/sh\necho hi\n".getBytes)
-    File(repo.work, "run.sh").setExecutable(true)
-    val c3 = repo.commit("Add a script")
-    git(repo.work, "mv", "docs/guide/intro.md", "docs/intro.md")
-    File(repo.work, "README.md").delete()
-    val c4 = repo.commit("Move the guide")
-    git(repo.work, "checkout", "-q", "-b", "side")
-    repo.write("src/b.wv", "from u\n")
-    repo.commit("Side work")
-    git(repo.work, "checkout", "-q", "main")
-    repo.write("src/a.wv", "from t\nwhere x > 2\n")
-    val c5 = repo.commit("Edit on main")
-    git(repo.work, "merge", "-q", "--no-ff", "-m", "Merge side", "side")
-    Seq(c1, c2, c3, c4, c5, git(repo.work, "rev-parse", "HEAD"))
 
   test("should import through the API what git imports") {
     val a = Repo("import")
     a.server
       .serve {
-        val commits = history(a)
+        val commits = a.history()
         a.push()
         val viaApi = Db()
         val viaGit = Db()
