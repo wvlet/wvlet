@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.expr
 
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
@@ -183,7 +184,7 @@ class CoalesceCastTest extends UniTest:
     rows(Kernels.cast(d, PType.Int64, tryCast = false)) shouldBe Seq(2L, 4L, -2L, 1L, null)
     // A value past the target type fails with the row-wise error, or is NULL with try_cast
     val big = DoubleVec(Array(1.0, 3.0e9, Double.NaN), null)
-    val e   = intercept[Exception](Kernels.cast(big, PType.Int32, tryCast = false))
+    val e   = intercept[WvletLangException](Kernels.cast(big, PType.Int32, tryCast = false))
     e.getMessage shouldContain "overflow"
     rows(Kernels.cast(big, PType.Int32, tryCast = true)) shouldBe Seq(1, null, null)
     rows(Kernels.cast(big, PType.Int64, tryCast = true)) shouldBe Seq(1L, 3000000000L, null)
@@ -204,10 +205,10 @@ class CoalesceCastTest extends UniTest:
     // Division by zero fails before an overflow in an earlier row
     val both = IntVec(PType.Int32, Array(-1, 0), null)
     val mins = IntVec(PType.Int32, Array(Int.MinValue, 5), null)
-    intercept[Exception](Kernels.arith(ArithOp.IntDiv, mins, both, PType.Int32))
+    intercept[WvletLangException](Kernels.arith(ArithOp.IntDiv, mins, both, PType.Int32))
       .getMessage shouldContain "Division by zero"
     val zero = IntVec(PType.Int32, Array(0), null)
-    intercept[Exception](Kernels.arith(ArithOp.Mod, max, zero, PType.Int32))
+    intercept[WvletLangException](Kernels.arith(ArithOp.Mod, max, zero, PType.Int32))
       .getMessage shouldContain "Division by zero"
   }
 

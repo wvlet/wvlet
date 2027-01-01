@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.expr
 
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
@@ -39,13 +40,13 @@ class MapFunctionsTest extends UniTest:
   }
 
   test("should reject duplicate keys, NULL keys, and misaligned lists as DuckDB does") {
-    intercept[Exception] {
+    intercept[WvletLangException] {
       map(List("a", "a"), List(1L, 2L))
     }
-    intercept[Exception] {
+    intercept[WvletLangException] {
       map(List("a", null), List(1L, 2L))
     }
-    intercept[Exception] {
+    intercept[WvletLangException] {
       map(List("a"), List(1L, 2L))
     }
   }

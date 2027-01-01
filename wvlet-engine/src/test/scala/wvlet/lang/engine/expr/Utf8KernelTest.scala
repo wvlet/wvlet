@@ -154,7 +154,9 @@ class Utf8KernelTest extends UniTest:
       val expected = results(plain, b)
       results(fused, b) shouldBe expected
       // The integer-text byte form of the cast reads the same rows
-      results(IntegerTextBytes.rewrite(fused), b) shouldBe expected
+      val byBytes = IntegerTextBytes.rewrite(fused)
+      (byBytes eq fused) shouldBe !arg.isInstanceOf[CastExpr]
+      results(byBytes, b) shouldBe expected
   }
 
   test("should leave other functions to their row functions") {

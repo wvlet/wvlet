@@ -19,6 +19,8 @@ import wvlet.lang.engine.exec.FrameSpec
 import wvlet.lang.engine.exec.SortDir
 import wvlet.lang.engine.exec.SortKey
 import wvlet.lang.engine.exec.WindowCall
+import wvlet.lang.engine.udf.UserFunction
+import wvlet.lang.engine.udf.UserFunctionExpr
 import wvlet.lang.engine.vector.Interval
 import wvlet.lang.engine.runtime.CommonSubexpressions
 import wvlet.lang.engine.vector.*
@@ -375,6 +377,14 @@ class ExprIdTest extends UniTest:
       ValueId.of(SortKey(e, true, false)) shouldBe None
       val w = WindowCall("rank", Nil, Nil, Seq(SortKey(e, true, false)), None, false, PType.Int64)
       ValueId.of(w) shouldBe None
+    // A user-defined function may give another value each time, unless it's declared deterministic
+    def userFunction(deterministic: Boolean) = UserFunctionExpr(
+      UserFunction.scalar("f", Nil, "long", deterministic)((_, _) => fail("Not evaluated")),
+      Nil,
+      PType.Int64
+    )
+    ValueId.of(userFunction(false)) shouldBe None
+    ValueId.of(userFunction(true)) shouldNotBe None
     // Every volatile function that the registry lists
     ScalarFunctions
       .volatileFunctions

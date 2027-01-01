@@ -13,7 +13,6 @@
  */
 package wvlet.lang.engine.expr
 
-import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.vector.TimeZones
 import wvlet.lang.engine.vector.ValueOps
@@ -27,14 +26,6 @@ class DateTimeFunctionsTest extends UniTest:
   private def day(s: String): Int = Math.floorDiv(ts(s), ValueOps.MicrosPerDay).toInt
 
   private def ts(s: String): Long = ValueOps.parseTimestamp(s)
-
-  /** Run zone-dependent checks except on Scala Native, which supports only UTC */
-  private def withZones(body: => Unit): Unit =
-    try
-      body
-    catch
-      case e: WvletLangException if e.statusCode == StatusCode.NOT_IMPLEMENTED =>
-        debug(s"skipped: ${e.getMessage}")
 
   test("should name days and months and compute the ISO year") {
     DateTimeFunctions.dayName(day("2024-01-01")) shouldBe "Monday"
@@ -86,39 +77,32 @@ class DateTimeFunctionsTest extends UniTest:
 
   test("should convert between wall-clock times and instants") {
     TimeZones.toInstant(ts("2024-01-01 10:00:00"), "UTC") shouldBe ts("2024-01-01 10:00:00")
-    withZones {
-      TimeZones.toInstant(ts("2024-01-01 10:00:00"), "Asia/Tokyo") shouldBe
-        ts("2024-01-01 01:00:00")
-      TimeZones.toLocal(ts("2024-01-01 01:00:00"), "Asia/Tokyo") shouldBe ts("2024-01-01 10:00:00")
-      // A skipped time uses the offset before the transition, a repeated time the one after it
-      TimeZones.toInstant(ts("2024-03-10 02:30:00"), "America/New_York") shouldBe
-        ts("2024-03-10 07:30:00")
-      TimeZones.toInstant(ts("2024-11-03 01:30:00"), "America/New_York") shouldBe
-        ts("2024-11-03 06:30:00")
-      ValueOps.parseTimestampTz("2024-01-01 10:00:00 Asia/Tokyo") shouldBe ts("2024-01-01 01:00:00")
-    }
+    TimeZones.toInstant(ts("2024-01-01 10:00:00"), "Asia/Tokyo") shouldBe ts("2024-01-01 01:00:00")
+    TimeZones.toLocal(ts("2024-01-01 01:00:00"), "Asia/Tokyo") shouldBe ts("2024-01-01 10:00:00")
+    // A skipped time uses the offset before the transition, a repeated time the one after it
+    TimeZones.toInstant(ts("2024-03-10 02:30:00"), "America/New_York") shouldBe
+      ts("2024-03-10 07:30:00")
+    TimeZones.toInstant(ts("2024-11-03 01:30:00"), "America/New_York") shouldBe
+      ts("2024-11-03 06:30:00")
+    ValueOps.parseTimestampTz("2024-01-01 10:00:00 Asia/Tokyo") shouldBe ts("2024-01-01 01:00:00")
   }
 
   test("should read the names of time zones in any case") {
     TimeZones.toLocal(0L, "utc") shouldBe 0L
-    withZones {
-      Seq("asia/tokyo", "ASIA/TOKYO", "Asia/tokyo").foreach { zone =>
-        TimeZones.toLocal(0L, zone) shouldBe ts("1970-01-01 09:00:00")
-      }
-      ValueOps.parseTimestampTz("2024-01-01 10:00:00 america/new_york") shouldBe
-        ts("2024-01-01 15:00:00")
+    Seq("asia/tokyo", "ASIA/TOKYO", "Asia/tokyo").foreach { zone =>
+      TimeZones.toLocal(0L, zone) shouldBe ts("1970-01-01 09:00:00")
     }
+    ValueOps.parseTimestampTz("2024-01-01 10:00:00 america/new_york") shouldBe
+      ts("2024-01-01 15:00:00")
   }
 
   test("should reject unknown time zones") {
-    withZones {
-      intercept[WvletLangException] {
-        ValueOps.parseTimestamp("2024-01-01 10:00:00 garbage")
-      }.getMessage shouldContain "garbage"
-      intercept[WvletLangException] {
-        TimeZones.toLocal(0L, "Bogus/Zone")
-      }.getMessage shouldContain "Bogus/Zone"
-    }
+    intercept[WvletLangException] {
+      ValueOps.parseTimestamp("2024-01-01 10:00:00 garbage")
+    }.getMessage shouldContain "garbage"
+    intercept[WvletLangException] {
+      TimeZones.toLocal(0L, "Bogus/Zone")
+    }.getMessage shouldContain "Bogus/Zone"
   }
 
 end DateTimeFunctionsTest
