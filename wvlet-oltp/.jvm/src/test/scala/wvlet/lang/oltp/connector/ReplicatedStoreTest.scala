@@ -60,7 +60,7 @@ class ReplicatedStoreTest extends UniTest:
     /** The epoch of the last writer */
     def epoch: Long = archive.claimOf(archive.latestEpoch).epoch
 
-    def start(i: Int): ReplicatedStore =
+    def start(i: Int, ddl: String = ddl): ReplicatedStore =
       val s = ReplicatedStore(
         dir.resolve(s"server-${i}").toString,
         TableDdl.parse(ddl),
@@ -103,7 +103,7 @@ class ReplicatedStoreTest extends UniTest:
 
   test("should go on with every commit on another server when the writer stops") {
     Using.resource(Servers()) { c =>
-      val servers = (0 to 2).map(c.start)
+      val servers = (0 to 2).map(c.start(_))
       val first   = writerOf(servers)
       (1L to 20L).foreach(k => put(first, k, s"v${k}"))
       val others = servers.filterNot(_ eq first)
@@ -134,7 +134,7 @@ class ReplicatedStoreTest extends UniTest:
 
   test("should not fight over the store when the shared storage is slow") {
     Using.resource(Servers(storeMillis = 300)) { c =>
-      val servers = (0 to 2).map(c.start)
+      val servers = (0 to 2).map(c.start(_))
       val first   = writerOf(servers)
       put(first, 1L, "v1")
       val (epoch, claims) = (c.epoch, c.archive.latestEpoch)
@@ -151,7 +151,7 @@ class ReplicatedStoreTest extends UniTest:
 
   test("should take over from a server that claimed an epoch and died") {
     Using.resource(Servers()) { c =>
-      val servers = (0 to 2).map(c.start)
+      val servers = (0 to 2).map(c.start(_))
       val first   = writerOf(servers)
       put(first, 1L, "v1")
       first.close()
@@ -168,7 +168,7 @@ class ReplicatedStoreTest extends UniTest:
 
   test("should not take the place of a server that just took over") {
     Using.resource(Servers()) { c =>
-      val servers = (0 to 2).map(c.start)
+      val servers = (0 to 2).map(c.start(_))
       val first   = writerOf(servers)
       put(first, 1L, "v1")
       val nodes = c.urls.zipWithIndex.map((u, i) => RemoteLogNode(i, u, token = Some("secret")))
@@ -207,7 +207,7 @@ class ReplicatedStoreTest extends UniTest:
 
   test("should go on with two servers after a takeover that reached only one node") {
     Using.resource(Servers()) { c =>
-      val servers = (0 to 2).map(c.start)
+      val servers = (0 to 2).map(c.start(_))
       val first   = writerOf(servers)
       put(first, 1L, "v1")
       val Seq(b, d) = servers.filterNot(_ eq first)
@@ -229,7 +229,7 @@ class ReplicatedStoreTest extends UniTest:
 
   test("should not write with only one server left") {
     Using.resource(Servers()) { c =>
-      val servers = (0 to 2).map(c.start)
+      val servers = (0 to 2).map(c.start(_))
       val first   = writerOf(servers)
       put(first, 1L, "v1")
       servers.filterNot(_ eq first).foreach(_.close())
@@ -239,6 +239,81 @@ class ReplicatedStoreTest extends UniTest:
         Thread.sleep(10)
       first.isWriter shouldBe false
       intercept[WvletLangException](rows(first)).statusCode shouldBe StatusCode.UNEXPECTED_STATE
+    }
+  }
+
+  private val twoValues = "create table kv (k bigint primary key, a bigint, b bigint);"
+  private val dropped   = "create table kv (k bigint primary key, b bigint);"
+
+  private def putTwo(s: ReplicatedStore): Unit =
+    val tx = connector(s).keyedTables.get.begin()
+    tx.put("kv", Array(1L, 10L, 20L))
+    tx.commit()
+
+  private def values(s: ReplicatedStore): Seq[Seq[Any]] =
+    val tx = connector(s).keyedTables.get.begin()
+    try tx.scan("kv").map(_.toSeq).toList
+    finally tx.rollback()
+
+  test("should refuse columns that the rows weren't written with, and name one") {
+    Using.resource(Servers()) { c =>
+      val servers = (0 to 2).map(c.start(_, twoValues))
+      putTwo(writerOf(servers))
+      servers.foreach(_.close())
+
+      val changed = (0 to 2).map(c.start(_, dropped))
+      // Each keeps the reason while the others claim epochs and fail, too
+      HeldLog.eventually("Not every server names the column")(
+        changed.exists(_.isWriter) ||
+          changed.forall(s =>
+            intercept[WvletLangException](s.begin()).getMessage.contains("kv.b is where")
+          )
+      )
+      changed.exists(_.isWriter) shouldBe false
+      changed.foreach(_.close())
+
+      // The rows are as they were
+      values(writerOf((0 to 2).map(c.start(_, twoValues)))) shouldBe Seq(Seq(1L, 10L, 20L))
+    }
+  }
+
+  test("should open on a server with the right columns when another one has wrong columns") {
+    Using.resource(Servers()) { c =>
+      val servers = (0 to 2).map(c.start(_, twoValues))
+      putTwo(writerOf(servers))
+      servers.foreach(_.close())
+
+      // Two with the wrong columns make a majority, and try first
+      val wrong = (0 to 1).map(c.start(_, dropped))
+      HeldLog.eventually("No server was refused")(
+        wrong.exists(s => intercept[WvletLangException](s.begin()).getMessage.contains("kv.b"))
+      )
+      val right = c.start(2, twoValues)
+      writerOf(wrong :+ right) shouldBeTheSameInstanceAs right
+      values(right) shouldBe Seq(Seq(1L, 10L, 20L))
+      HeldLog.eventually("The others don't name the writer")(
+        wrong.forall(s => intercept[WvletLangException](s.begin()).getMessage.contains(c.urls(2)))
+      )
+    }
+  }
+
+  test("should take columns that the rows can be read with") {
+    Using.resource(Servers()) { c =>
+      val servers = (0 to 2).map(c.start(_, twoValues))
+      putTwo(writerOf(servers))
+      servers.foreach(_.close())
+      val renamed = "create table kv (k bigint primary key, x bigint);"
+      val again   = (0 to 2).map(c.start(_, renamed))
+      values(writerOf(again)) shouldBe Seq(Seq(1L, 10L))
+      again.foreach(_.close())
+      // The new columns are the recorded ones now
+      val old = (0 to 2).map(c.start(_, twoValues))
+      HeldLog.eventually("No server names the column")(
+        old.exists(s =>
+          s.isWriter || intercept[WvletLangException](s.begin()).getMessage.contains("kv.b")
+        )
+      )
+      old.exists(_.isWriter) shouldBe false
     }
   }
 
