@@ -13,30 +13,12 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /**
   * A DECIMAL value past its type's precision fails, as in DuckDB (rule 5 of SQL semantics):
   * arithmetic and SUM past 38 digits, and explicit casts to a narrower DECIMAL, which TRY_CAST
   * makes NULL
   */
-class EngineDecimalRangeTest extends UniTest:
-  private val runner = DifferentialRunner()
-
-  private def results(q: String): (String, String) = runner.results(
-    KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-  )
-
-  private def check(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = results(q)
-      Option.when(d != e)(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
-
+class EngineDecimalRangeTest extends DuckDBComparison:
   private def fails(duckdb: String, engine: String, queries: String*): Unit = queries.foreach { q =>
     val (d, e) = results(q)
     d shouldContain duckdb

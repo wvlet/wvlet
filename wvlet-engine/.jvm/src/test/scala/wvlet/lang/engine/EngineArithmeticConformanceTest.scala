@@ -13,26 +13,10 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /**
   * Division by zero, the text of -0.0, and IN over an empty list, compared with DuckDB
   */
-class EngineArithmeticConformanceTest extends UniTest:
-  private val runner = DifferentialRunner()
-
-  private def check(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = runner.results(
-        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-      )
-      Option.when(d != e)(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
-
+class EngineArithmeticConformanceTest extends DuckDBComparison:
   test("division by zero gives an infinity or NaN") {
     check(
       "select 1 / a as x, -1 / a as y, 0 / a as z from (values (0)) as t(a)",
@@ -56,9 +40,7 @@ class EngineArithmeticConformanceTest extends UniTest:
       "select cast(1.5 as double) // a as x from (values (cast(0 as double))) as t(a)",
       "select mod(7, a) as x from (values (0)) as t(a)"
     ).foreach { q =>
-      val (d, e) = runner.results(
-        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-      )
+      val (d, e) = results(q)
       d shouldContain "Division by zero"
       e shouldContain "Division by zero"
     }
@@ -80,9 +62,7 @@ class EngineArithmeticConformanceTest extends UniTest:
       "select a - 2 as x from (values (-2147483647)) as t(a)",
       "select sum(a + a) as x from (values (2000000000)) as t(a)"
     ).foreach { q =>
-      val (d, e) = runner.results(
-        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-      )
+      val (d, e) = results(q)
       d shouldContain "Overflow"
       e shouldContain "out of the range"
     }

@@ -15,23 +15,13 @@ package wvlet.lang.engine
 
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.DBType
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
 import wvlet.uni.util.ULID
 
 import java.sql.DriverManager
 import scala.util.Using
 
 /** `//` compared with DuckDB, and the `DIV` of Hive and MySQL */
-class EngineQuotientTest extends UniTest:
-  private val runner          = DifferentialRunner()
-  override def afterAll: Unit = runner.close()
-
-  private def results(q: String): (String, String) = runner.results(
-    KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-  )
-
+class EngineQuotientTest extends DuckDBComparison:
   private def same(queries: String*): Unit = queries.foreach { q =>
     val (d, e) = results(q)
     d.startsWith("error") shouldBe false

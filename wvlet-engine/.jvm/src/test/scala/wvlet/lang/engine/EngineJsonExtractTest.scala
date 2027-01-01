@@ -13,26 +13,13 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
 import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
 
 /** json_extract returns DuckDB's text of the value, and reads DuckDB's paths */
-class EngineJsonExtractTest extends UniTest:
-  private val runner          = DifferentialRunner()
-  override def afterAll: Unit = runner.close()
-
-  private def check(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = runner.results(
-        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-      )
-      // A JSON value's type is text in the engine ("JSON is kept as text")
-      val duckdb = d.replaceAll("^json(?=[,:])|(?<=, )json(?=[,:])", "string")
-      Option.when(duckdb != e)(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
+class EngineJsonExtractTest extends DuckDBComparison:
+  // A JSON value's type is text in the engine ("JSON is kept as text")
+  override protected def agrees(duckdb: String, engine: String): Boolean =
+    duckdb.replaceAll("^json(?=[,:])|(?<=, )json(?=[,:])", "string") == engine
 
   test("should write numbers as DuckDB does") {
     val doc =
@@ -144,27 +131,21 @@ class EngineJsonExtractTest extends UniTest:
       """select try_cast(s as json) as x from (values ('[1]'), ('{'), (null)) t(s)"""
     )
     for q <- Seq("select ''::json as x", "select ' '::json as x", "select '{'::json as x") do
-      val (_, e) = runner.results(
-        KnownDifferences.Entry("", "", KnownDifferences.Language.Sql, q, "", "")
-      )
+      val (_, e) = results(q)
       e shouldContain "error"
   }
 
   test("should reject wildcards instead of returning one value or NULL") {
     for path <- Seq("$.*", "$..b", "$.a..", "$.a[*]", "$.**") do
       val q      = s"""select json_extract('{"a": {"b": 1}, "*": 2}', '${path}') as x"""
-      val (_, e) = runner.results(
-        KnownDifferences.Entry("", "", KnownDifferences.Language.Sql, q, "", "")
-      )
+      val (_, e) = results(q)
       e shouldContain "error"
   }
 
   test("should reject a list of paths instead of returning NULL") {
     for f <- Seq("json_extract", "json_extract_string", "json_value") do
       val q      = s"""select ${f}('{"a": 2}', ['$$.x', '$$.a']) as x"""
-      val (_, e) = runner.results(
-        KnownDifferences.Entry("", "", KnownDifferences.Language.Sql, q, "", "")
-      )
+      val (_, e) = results(q)
       e shouldContain "A list of JSON paths is not supported"
   }
 

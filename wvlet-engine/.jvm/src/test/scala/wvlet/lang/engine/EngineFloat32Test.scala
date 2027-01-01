@@ -13,24 +13,8 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /** FLOAT (REAL) values are 32-bit, as in DuckDB, held in doubles */
-class EngineFloat32Test extends UniTest:
-  private val runner = DifferentialRunner()
-
-  private def check(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = runner.results(
-        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-      )
-      Option.when(d != e)(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
-
+class EngineFloat32Test extends DuckDBComparison:
   private val f = "(values (cast(0.1 as float)), (cast(0.2 as float))) t(f)"
 
   test("casts to FLOAT round to 32 bits") {
@@ -44,9 +28,7 @@ class EngineFloat32Test extends UniTest:
       "select cast(a as float) as c, count(*) as n from (values (cast(0.1 as double))) t(a) group by a"
     )
     val q      = "select cast(a as float) as f from (values (cast(1e39 as double))) t(a)"
-    val (d, e) = runner.results(
-      KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-    )
+    val (d, e) = results(q)
     d shouldContain "Conversion Error"
     e shouldContain "out of the range"
   }

@@ -13,29 +13,14 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /** Doubles as text, text as doubles, and NaN, compared with DuckDB */
-class EngineDoubleTextTest extends UniTest:
-  private val runner          = DifferentialRunner()
-  override def afterAll: Unit = runner.close()
-
-  private def check(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = runner.results(
-        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-      )
-      def same =
-        if d.startsWith("error:") then
-          e.startsWith("error:")
-        else
-          d == e
-      Option.when(!same)(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
+class EngineDoubleTextTest extends DuckDBComparison:
+  // The messages of errors differ
+  override protected def agrees(duckdb: String, engine: String): Boolean =
+    if duckdb.startsWith("error:") then
+      engine.startsWith("error:")
+    else
+      duckdb == engine
 
   test("should print doubles in fixed form from 1e-4 to below 1e16, and otherwise as 1.5e+16") {
     check(

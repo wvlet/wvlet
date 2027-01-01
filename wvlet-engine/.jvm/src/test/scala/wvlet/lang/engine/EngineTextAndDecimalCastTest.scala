@@ -13,24 +13,10 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /** Casts of text to numbers and booleans, and of doubles to DECIMAL, compared with DuckDB */
-class EngineTextAndDecimalCastTest extends UniTest:
-  private val runner          = DifferentialRunner()
-  override def afterAll: Unit = runner.close()
-
-  private def check(queries: Seq[String]): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = runner.results(
-        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-      )
-      Option.when(d.startsWith("error:") || d != e)(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
+class EngineTextAndDecimalCastTest extends DuckDBComparison:
+  private def same(queries: Seq[String]): Unit =
+    checkResults(queries)((d, e) => !d.startsWith("error:") && d == e)
 
   private val numbers = Seq(
     // _ between digits, a suffix, hexadecimal, and the digits of other scripts
@@ -75,7 +61,7 @@ class EngineTextAndDecimalCastTest extends UniTest:
 
   for to <- Seq("int", "bigint", "decimal(12,2)", "double", "float") do
     test(s"should read text as ${to} as DuckDB does") {
-      check(
+      same(
         s"select s, try_cast(s as ${to}) from (values ${column(numbers)}) t(s)" +:
           numbers.map(t => s"select try_cast('${t}' as ${to})")
       )
@@ -85,7 +71,7 @@ class EngineTextAndDecimalCastTest extends UniTest:
     val texts =
       Seq("y", "Y", "n", "N", "yes", "NO", "t", "F", "1", "0", "tRuE") ++
         Seq(" true ", "true ", " t", "on", "1.0", "")
-    check(
+    same(
       s"select s, try_cast(s as boolean) from (values ${column(texts)}) t(s)" +:
         texts.map(t => s"select try_cast('${t}' as boolean)")
     )
@@ -94,7 +80,7 @@ class EngineTextAndDecimalCastTest extends UniTest:
   test("should round a double to a DECIMAL as DuckDB does") {
     val doubles = Seq("1.005", "0.285", "2.675", "1.15", "0.125", "-0.125", "2.345", "1234567.895")
     val values  = doubles.map(d => s"(${d}::double)").mkString(", ")
-    check(
+    same(
       Seq("decimal(10,2)", "decimal(10,0)", "decimal(18,17)", "decimal(38,20)").flatMap(t =>
         s"select x, try_cast(x as ${t}) from (values ${values}) t(x)" +:
           doubles.map(d => s"select try_cast(${d}::double as ${t})")

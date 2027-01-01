@@ -13,22 +13,11 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 import java.nio.file.Files
 import java.sql.DriverManager
 
 /** INTERVAL literals, interval arithmetic, and Parquet INTERVAL columns, compared with DuckDB */
-class EngineIntervalTextTest extends UniTest:
-  private val runner          = DifferentialRunner()
-  override def afterAll: Unit = runner.close()
-
-  private def results(q: String): (String, String) = runner.results(
-    KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-  )
-
+class EngineIntervalTextTest extends DuckDBComparison:
   test("should read the units in the text, as DuckDB does") {
     Seq(
       "SELECT INTERVAL '1 month'::VARCHAR",

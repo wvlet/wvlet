@@ -13,22 +13,11 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 import java.nio.file.Files
 import java.sql.DriverManager
 
 /** TIME values: microseconds since midnight, compared with DuckDB */
-class EngineTimeTypeTest extends UniTest:
-  private val runner          = DifferentialRunner()
-  override def afterAll: Unit = runner.close()
-
-  private def results(q: String): (String, String) = runner.results(
-    KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-  )
-
+class EngineTimeTypeTest extends DuckDBComparison:
   private def same(queries: String*): Unit = queries.foreach { q =>
     val (d, e) = results(q)
     e shouldBe d

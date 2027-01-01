@@ -13,40 +13,18 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /** Arithmetic of TINYINT and SMALLINT fails past the type, as in DuckDB */
-class EngineNarrowIntArithmeticTest extends UniTest:
-  private val runner = DifferentialRunner()
-
-  private def results(q: String): (String, String) = runner.results(
-    KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-  )
-
+class EngineNarrowIntArithmeticTest extends DuckDBComparison:
   // The engine holds narrow values in wider types: compare the values
   private def values(r: String) = r.substring(r.indexOf(": ") + 2)
 
   private def same(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = results(q)
-      Option.when(d.startsWith("error") || values(d) != values(e))(
-        s"${q}\n  duckdb: ${d}\n  engine: ${e}"
-      )
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
+    checkResults(queries)((d, e) => !d.startsWith("error") && values(d) == values(e))
 
   private def fails(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = results(q)
-      Option.when(!d.startsWith("error") || !e.matches("error: .*out of the range.*"))(
-        s"${q}\n  duckdb: ${d}\n  engine: ${e}"
-      )
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
+    checkResults(queries)((d, e) =>
+      d.startsWith("error") && e.matches("error: .*out of the range.*")
+    )
 
   test("TINYINT and SMALLINT + - * // fail past the type") {
     fails(

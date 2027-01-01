@@ -1,33 +1,12 @@
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /** The keys of maps, compared with DuckDB */
-class EngineMapKeysTest extends UniTest:
-  private val runner          = DifferentialRunner()
-  override def afterAll: Unit = runner.close()
-
-  private def results(q: String): (String, String) = runner.results(
-    KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-  )
-
+class EngineMapKeysTest extends DuckDBComparison:
   private def same(queries: String*): Unit =
-    val wrong = queries.flatMap { q =>
-      val (d, e) = results(q)
-      Option.when(d != e || d.startsWith("error:"))(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    wrong.mkString("\n") shouldBe ""
+    checkResults(queries)((d, e) => d == e && !d.startsWith("error:"))
 
   private def fails(message: String, queries: String*): Unit =
-    val wrong = queries.flatMap { q =>
-      val (d, e) = results(q)
-      Option.unless(d.startsWith("error:") && e.contains(message))(
-        s"${q}\n  duckdb: ${d}\n  engine: ${e}"
-      )
-    }
-    wrong.mkString("\n") shouldBe ""
+    checkResults(queries)((d, e) => d.startsWith("error:") && e.contains(message))
 
   test("should refuse a map with a key twice or a NULL key") {
     fails(

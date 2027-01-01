@@ -13,19 +13,10 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /** Quantiles with an ORDER BY inside the call, compared with DuckDB */
-class EngineQuantileOrderTest extends UniTest:
-  private val runner          = DifferentialRunner()
-  override def afterAll: Unit = runner.close()
-
+class EngineQuantileOrderTest extends DuckDBComparison:
   private def sameAsDuckDB(q: String): Unit =
-    val (d, e) = runner.results(
-      KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-    )
+    val (d, e) = results(q)
     e shouldBe d
 
   private val t       = "(VALUES (1, 4), (2, 3), (3, 2), (4, 1)) t(x, y)"

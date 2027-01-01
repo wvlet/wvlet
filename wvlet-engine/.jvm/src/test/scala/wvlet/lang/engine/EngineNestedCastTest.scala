@@ -16,36 +16,20 @@ package wvlet.lang.engine
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.expr.NestedCasts
 import wvlet.lang.engine.expr.NestedCasts.Shape
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.model.DataType
-import wvlet.uni.test.UniTest
 
 import scala.collection.immutable.ListMap
 
 /** Casts to MAP and STRUCT types convert keys, values, and fields as DuckDB does */
-class EngineNestedCastTest extends UniTest:
-  private val runner = DifferentialRunner()
-
-  private def results(q: String): (String, String) = runner.results(
-    KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-  )
-
-  private def check(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = results(q)
-      // The engine doesn't type MAP and STRUCT values: compare their values
-      def values(r: String) = r.substring(r.indexOf(": ") + 2)
-      val same              =
-        if e.startsWith("untyped") then
-          values(d) == values(e)
-        else
-          d == e
-      Option.when(!same)(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
+class EngineNestedCastTest extends DuckDBComparison:
+  // The engine doesn't type MAP and STRUCT values: compare their values
+  override protected def agrees(duckdb: String, engine: String): Boolean =
+    def values(r: String) = r.substring(r.indexOf(": ") + 2)
+    if engine.startsWith("untyped") then
+      values(duckdb) == values(engine)
+    else
+      duckdb == engine
 
   test("casts to MAP convert keys and values") {
     check(

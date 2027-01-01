@@ -13,19 +13,8 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /** strptime formats compared with DuckDB */
-class EngineStrptimeTest extends UniTest:
-  private val runner          = DifferentialRunner()
-  override def afterAll: Unit = runner.close()
-
-  private def results(q: String): (String, String) = runner.results(
-    KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-  )
-
+class EngineStrptimeTest extends DuckDBComparison:
   private def zoned(offset: String): String =
     s"SELECT try_strptime('2020-12-31 21:25:58${offset}', '%Y-%m-%d %H:%M:%S%z')"
 

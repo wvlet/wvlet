@@ -13,31 +13,17 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /**
   * Casts and literals of SQL input read DuckDB's type names, and fail on a name DuckDB doesn't
   * know, as DuckDB does
   */
-class EngineTypeNamesTest extends UniTest:
-  private val runner = DifferentialRunner()
-
-  private def check(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = runner.results(
-        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-      )
-      def same =
-        if d.startsWith("error:") then
-          e.startsWith("error:")
-        else
-          d == e
-      Option.when(!same)(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
+class EngineTypeNamesTest extends DuckDBComparison:
+  // The messages of errors differ
+  override protected def agrees(duckdb: String, engine: String): Boolean =
+    if duckdb.startsWith("error:") then
+      engine.startsWith("error:")
+    else
+      duckdb == engine
 
   test("other names of the same types") {
     check(

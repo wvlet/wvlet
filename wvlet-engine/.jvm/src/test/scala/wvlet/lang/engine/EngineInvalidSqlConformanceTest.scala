@@ -13,31 +13,10 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /** Queries that DuckDB rejects fail on the engine too, and their valid neighbors still run */
-class EngineInvalidSqlConformanceTest extends UniTest:
-  private val runner = DifferentialRunner()
-
-  private def resultOf(q: String): (String, String) = runner.results(
-    KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-  )
-
-  private def rowsOf(text: String): String =
-    if text.startsWith("error:") then
-      "error"
-    else
-      text.substring(text.indexOf(':') + 1)
-
-  private def check(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = resultOf(q)
-      Option.when(rowsOf(d) != rowsOf(e))(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
+class EngineInvalidSqlConformanceTest extends DuckDBComparison:
+  override protected def agrees(duckdb: String, engine: String): Boolean =
+    rowsOf(duckdb) == rowsOf(engine)
 
   test("more column names than columns fail for a table alias, not for a CTE") {
     check(

@@ -13,40 +13,19 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /** A DECIMAL(38, 0) fails past 38 digits, as in DuckDB; a HUGEINT may pass them */
-class EngineDecimal38OverflowTest extends UniTest:
-  private val runner = DifferentialRunner()
-  private val n38    = "99999999999999999999999999999999999999"
-
-  private def results(q: String): (String, String) = runner.results(
-    KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-  )
+class EngineDecimal38OverflowTest extends DuckDBComparison:
+  private val n38 = "99999999999999999999999999999999999999"
 
   private def values(r: String) = r.substring(r.indexOf(": ") + 2)
 
   private def same(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = results(q)
-      Option.when(d.startsWith("error") || values(d) != values(e))(
-        s"${q}\n  duckdb: ${d}\n  engine: ${e}"
-      )
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
+    checkResults(queries)((d, e) => !d.startsWith("error") && values(d) == values(e))
 
   private def fails(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = results(q)
-      Option.when(!d.startsWith("error") || !e.matches("error: .*out of the range.*"))(
-        s"${q}\n  duckdb: ${d}\n  engine: ${e}"
-      )
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
+    checkResults(queries)((d, e) =>
+      d.startsWith("error") && e.matches("error: .*out of the range.*")
+    )
 
   test("DECIMAL(38, 0) arithmetic and rounding fail past 38 digits") {
     fails(

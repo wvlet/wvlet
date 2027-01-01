@@ -13,15 +13,10 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
 import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
 
 /** arg_min / min_by and arg_max / max_by skip rows whose value is NULL, compared with DuckDB */
-class EngineArgMinNullTest extends UniTest:
-  private val runner          = DifferentialRunner()
-  override def afterAll: Unit = runner.close()
-
+class EngineArgMinNullTest extends DuckDBComparison:
   private val t = "(VALUES (1, NULL), (2, 3), (3, 2), (NULL, 1)) t(i, grp)"
   private val w =
     "(VALUES (1, 1, NULL), (2, 1, 3), (3, 1, 2), (4, 1, 1), (5, 2, 5), (6, 2, 4)) w(o, p, v)"
@@ -34,9 +29,7 @@ class EngineArgMinNullTest extends UniTest:
       s"SELECT o, max_by(v, o) OVER (PARTITION BY p ORDER BY o ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM ${w} ORDER BY o",
       s"SELECT o, min_by(v, o) OVER (PARTITION BY p) FROM ${w} ORDER BY o"
     ).foreach { q =>
-      val (d, e) = runner.results(
-        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-      )
+      val (d, e) = results(q)
       e shouldBe d
     }
   }

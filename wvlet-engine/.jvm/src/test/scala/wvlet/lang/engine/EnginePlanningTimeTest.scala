@@ -13,18 +13,14 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
 import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
 
 /**
   * Queries of many equal steps, which are planned in a moment unless a step doubles the work of the
   * steps below it: then these tests don't end
   */
-class EnginePlanningTimeTest extends UniTest:
-  private val runner = DifferentialRunner()
-
-  private def check(q: String, oracle: Option[String] = None): Unit =
+class EnginePlanningTimeTest extends DuckDBComparison:
+  private def check(q: String, oracle: Option[String]): Unit =
     val (d, e) = runner.results(
       KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "", oracle)
     )

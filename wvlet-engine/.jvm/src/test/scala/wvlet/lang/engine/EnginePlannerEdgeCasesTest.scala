@@ -15,33 +15,18 @@ package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.engine.generated.DifferentialRunner
 import wvlet.lang.engine.generated.DuckDB
-import wvlet.lang.engine.generated.KnownDifferences
 import wvlet.lang.engine.plan.ColumnNotFound
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.plan.UnsupportedCorrelation
-import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 import scala.util.Using
 
 /** Rare inputs of the planner give DuckDB's rows, or fail as DuckDB does */
-class EnginePlannerEdgeCasesTest extends UniTest:
-  private val runner = DifferentialRunner()
-
-  override def afterAll: Unit = runner.close()
-
-  private def results(q: String): (String, String) = runner.results(
-    KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-  )
-
+class EnginePlannerEdgeCasesTest extends DuckDBComparison:
   private def same(queries: String*): Unit =
-    val wrong = queries.flatMap { q =>
-      val (d, e) = results(q)
-      Option.when(d != e || d.startsWith("error:"))(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    wrong.mkString("\n") shouldBe ""
+    checkResults(queries)((d, e) => d == e && !d.startsWith("error:"))
 
   /** The rows of a flow query */
   private def rows(engine: WvletEngine, query: String): List[Seq[Any]] = run(

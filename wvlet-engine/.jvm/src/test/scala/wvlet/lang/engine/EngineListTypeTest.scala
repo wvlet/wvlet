@@ -13,36 +13,10 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /** List values typed by their elements, compared with DuckDB */
-class EngineListTypeTest extends UniTest:
-  private val runner          = DifferentialRunner()
-  override def afterAll: Unit = runner.close()
-
-  private def run(q: String): (String, String) = runner.results(
-    KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-  )
-
-  private def check(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = run(q)
-      Option.when(d != e)(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
-
+class EngineListTypeTest extends DuckDBComparison:
   private def rejects(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = run(q)
-      Option.when(!d.startsWith("error:") || !e.startsWith("error:"))(
-        s"${q}\n  duckdb: ${d}\n  engine: ${e}"
-      )
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
+    checkResults(queries)((d, e) => d.startsWith("error:") && e.startsWith("error:"))
 
   test("should keep the types of list elements") {
     check(
