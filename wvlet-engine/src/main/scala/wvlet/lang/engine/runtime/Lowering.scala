@@ -32,6 +32,7 @@ import wvlet.lang.engine.expr.FusedArith
 import wvlet.lang.engine.expr.SubstringKernel
 import wvlet.lang.engine.expr.IntegerTextBytes
 import wvlet.lang.engine.expr.AsciiByteReaders
+import wvlet.lang.engine.expr.Selection
 import wvlet.lang.engine.expr.Utf8Kernel
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.ScanFilters
@@ -440,7 +441,7 @@ object Lowering:
         case Filter(s: Scan, cond, _) if scanRowFilters && s.source.supportsRowFilter =>
           lower(s) match
             case scan: ScanOp =>
-              val conds = ScanFilters.conjuncts(expr(cond, positions(s), compiled = true))
+              val conds = Selection.conjuncts(expr(cond, positions(s), compiled = true))
               val name  = (i: Int) => Some(scan.sourceColumnName(i)).filter(s.source.canRowFilterOn)
               val lists =
                 listScanRowFilters && scan.schema.fields.exists(_.ptype.isInstanceOf[PType.ListT])
@@ -504,7 +505,7 @@ object Lowering:
           // The join planner makes an inner join on inequalities a filter over a cross join. The
           // join takes the conjuncts its index searches by, and the filter keeps the others
           val pos      = positions(j)
-          val conds    = ScanFilters.conjuncts(cond.expr)
+          val conds    = Selection.conjuncts(cond.expr)
           val searched = RangeJoinIndex.searchedBy(
             conds.map(BExpr(_).lower(pos)),
             left.schema.size,

@@ -25,6 +25,7 @@ import wvlet.lang.engine.expr.InList
 import wvlet.lang.engine.expr.Negate
 import wvlet.lang.engine.expr.OrExpr
 import wvlet.lang.engine.expr.ExprId
+import wvlet.lang.engine.expr.Selection
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.VExprs
 import wvlet.lang.engine.plan.Optimization
@@ -738,7 +739,7 @@ object EagerAggregation extends Pass:
       case InList(x, values, _, false, _, _) if isCol(x) =>
         Some(values.size)
       case o: OrExpr =>
-        val ds = FactorOr.disjuncts(o).map(constants(_, id))
+        val ds = Selection.disjuncts(o).map(constants(_, id))
         Option.when(ds.forall(_.isDefined))(ds.flatten.sum)
       case _ =>
         None

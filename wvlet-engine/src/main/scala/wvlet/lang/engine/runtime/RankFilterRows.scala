@@ -14,7 +14,7 @@
 package wvlet.lang.engine.runtime
 
 import wvlet.lang.engine.exec.WindowOp
-import wvlet.lang.engine.expr.AndExpr
+import wvlet.lang.engine.expr.Selection
 import wvlet.lang.engine.expr.VExpr
 
 /**
@@ -61,18 +61,13 @@ object RankFilterRows:
             w.columns(i).id.value -> w.calls(i)
         }
         .toMap
-    def conjuncts(e: VExpr): List[VExpr] =
-      e match
-        case AndExpr(l, r) =>
-          conjuncts(l) ++ conjuncts(r)
-        case other =>
-          List(other)
     if ranked.isEmpty then
       None
     else
       // Split every `and`, so that `rnk between 1 and 10` bounds the ranking as WindowOp.topNOf
       // reads it
-      conjuncts(cond)
+      Selection
+        .conjuncts(cond)
         .flatMap(WindowOp.rankBound(_, ranked.contains))
         .flatMap { (id, n) =>
           partitions(w.child, ranked(id)).map(_ * math.max(0L, n).toDouble)

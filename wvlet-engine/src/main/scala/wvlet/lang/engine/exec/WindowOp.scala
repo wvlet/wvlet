@@ -1272,13 +1272,8 @@ object WindowOp:
           (c.name == "row_number" || c.name == "rank" || (prefix && WindowTopN.prefixCall(c))) &&
             sameWindow(c)
         ) && first.exists(_.orderBy.nonEmpty)
-    def conjuncts(e: VExpr): List[VExpr] =
-      e match
-        case AndExpr(l, r) =>
-          conjuncts(l) ++ conjuncts(r)
-        case other =>
-          List(other)
-    def bounds(names: String*): Seq[Long] = conjuncts(cond)
+    def bounds(names: String*): Seq[Long] = Selection
+      .conjuncts(cond)
       .flatMap(rankBound(_, i => i >= width && names.contains(calls(i - width).name)))
       .map((_, k) => math.max(0L, k))
     // Streaming as before for windows of rankings only: their rows never took the spilling path
