@@ -211,7 +211,7 @@ object SltReport:
     o match
       case _: (SltOutcome.Differs | SltOutcome.OtherClass | SltOutcome.OnlyFileDiffers) =>
         true
-      case SltOutcome.TimedOut | SltOutcome.Accepted(_) =>
+      case SltOutcome.TimedOut | SltOutcome.Accepted(_) | SltOutcome.InternalError(_) =>
         true
       case _ =>
         false
@@ -270,6 +270,8 @@ object SltReport:
               SltOutcome.Rejected(detail)
             case "exception" =>
               SltOutcome.Crashed(detail)
+            case "internal error" =>
+              SltOutcome.InternalError(detail)
             case "skipped" =>
               SltOutcome.Skipped(detail)
             case "timed out" =>
