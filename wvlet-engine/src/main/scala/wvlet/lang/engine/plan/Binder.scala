@@ -982,7 +982,7 @@ class Binder(
           e match
             case i: Identifier =>
               val n = a.keyNames.indexWhere(_.equalsIgnoreCase(i.leafName))
-              Option.when(n >= 0)(n).filter(k => keyNameIsUnambiguous(a, k, i.leafName))
+              Option.when(n >= 0)(n)
             case _ =>
               None
         }
@@ -1064,8 +1064,6 @@ class Binder(
       }
       .toIndexedSeq
     RowFns("grouping", Seq(a.keyRef(gid)), PType.Int64)("grouping", bits)
-
-  private def keyNameIsUnambiguous(a: AggContext, k: Int, name: String): Boolean = true
 
   private def matchKey(a: AggContext, x: VExpr): Option[Int] =
     val i = a.keys.indexWhere(_.id == x.id)
@@ -1188,8 +1186,8 @@ class Binder(
       castTo(e, t)
 
   /**
-    * A cast to a list type (`INT[]`, `VARCHAR[3]`, `INT[][]`) casts each element, and checks the A
-    * cast to a fixed-size ARRAY type or of text to a list isn't supported yet, and fails
+    * A cast to a list type (`INT[]`, `INT[][]`) casts each element. A cast to a fixed-size ARRAY
+    * type (`VARCHAR[3]`) or of text to a list isn't supported yet, and fails
     */
   private def listCast(c: Cast): VExpr =
     val levels = TypeCasts.listLevels(c.castType)
@@ -1517,10 +1515,6 @@ class Binder(
         case _ =>
           CastExpr(e, t)
 
-  /**
-    * Concatenate argument values as strings, with NULL as an empty string. Each value is formatted
-    * by its argument type, so integers stay integers on Scala.js.
-    */
   private val foldBoundConstants = planner.enabled(Optimization.FoldBoundConstants)
   private val unwrapCasts        = planner.enabled(Optimization.UnwrapCasts)
   private val vectorRanges       = planner.enabled(Optimization.VectorIntegerRange)
@@ -1624,16 +1618,8 @@ class Binder(
     i match
       case _ if subst.contains(i.leafName) =>
         bind(subst(i.leafName))
-      case r: ResolvedIdentifier =>
-        column(None, r.leafName, i)
       case _ =>
-        i.leafName match
-          case "true" =>
-            Const(true, PType.Bool)
-          case "false" =>
-            Const(false, PType.Bool)
-          case _ =>
-            column(None, i.leafName, i)
+        column(None, i.leafName, i)
 
   private def bindNative(n: NativeExpression): VExpr =
     n match
@@ -2118,6 +2104,11 @@ class Binder(
           // map {"a": 1} keys are strings
           case d: DoubleQuotedIdentifier =>
             Const(d.unquotedValue, PType.Str)
+          // The Wvlet parser reads a bare word as a name, also map {true: 1}
+          case UnquotedIdentifier("true", _) =>
+            Const(true, PType.Bool)
+          case UnquotedIdentifier("false", _) =>
+            Const(false, PType.Bool)
           case k =>
             bind(k)
       }
