@@ -413,11 +413,25 @@ final class MemoryContext private[exec] (
     */
   def peakBytes: Long = root.peak.get()
 
-  /** Add what the query spilled and held to `r`, when it ends */
-  private[engine] def addTo(r: QueryResources): Unit = r.addMemory(
-    Option.when(isTracking)(spilledBytes),
-    Option.when(isTracking)(peakBytes)
-  )
+  /** Add what the query spilled and held to `r`, when it ends. A query in a write is part of it */
+  private[engine] def addTo(r: QueryResources): Unit =
+    if parent == null then
+      r.addMemory(Option.when(isTracking)(spilledBytes), Option.when(isTracking)(peakBytes))
+
+  // Whether the queries that run in this context are parts of its write
+  private var ofWrite = false
+
+  /**
+    * Let the queries that a write runs while it holds rows count in this context, so that the
+    * limit, the spill threshold, and the low-memory killer see one query
+    */
+  private[engine] def forWrite: this.type =
+    if pool != null then
+      ofWrite = true
+    this
+
+  /** The context of a query of this context's write, or None outside a write */
+  private[engine] def queryOfWrite: Option[MemoryContext] = Option.when(ofWrite)(child())
 
   // The estimated bytes of the query's scan parts in flight, and their peak (the root's)
   private val scanInFlight = AtomicLong(0L)

@@ -18,6 +18,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.SourceIO
+import wvlet.lang.compiler.query.QueryResources
 import wvlet.lang.compiler.query.ResumedWrite
 import wvlet.lang.catalog.LayeredMap
 import wvlet.lang.compiler.remote.RemoteAccess
@@ -954,7 +955,10 @@ class TableWriter private (
       case m: WarehouseTable if conds.isEmpty =>
         register(wh(name).removeRows(name, unqualified(m.schema)))
       case m: WarehouseTable =>
-        counted(deleteFromWarehouse(name, m, scan, conds.reduce((a, b) => And(a, b, NoSpan))))
+        counted(
+          deleteFromWarehouse(name, m, scan, conds.reduce((a, b) => And(a, b, NoSpan))),
+          summon[Context].queryProgressMonitor.resources
+        )
       case _ =>
         val kept =
           conds match
@@ -1362,7 +1366,10 @@ class TableWriter private (
             case _ =>
               Nil
         // The rows in the new shape, computed only when they are rewritten
-        def rows(): Seq[Batch] = batchesOf(table).map { b =>
+        def rows(memory: MemoryContext = MemoryContext.current): Seq[Batch] = batchesOf(
+          table,
+          memory
+        ).map { b =>
           val cols = columns.map { c =>
             c.from match
               case Some(i) if before(i).ptype == c.ptype =>
@@ -1400,8 +1407,9 @@ class TableWriter private (
                     c.notNull && !c.from.exists(i => spec0.exists(_.columns(i).notNull))
                   )
                 then
-                  val batches = rows()
-                  checkConstraints(name, schema, batches)
+                  val memory = MemoryContext.current.child()
+                  checkConstraints(name, schema, rows(memory))
+                  memory.release()
                 register(
                   wh(name).alter(
                     name,
@@ -1759,7 +1767,10 @@ class TableWriter private (
       "append to"
     )
     val (result, reads) = executeWithReads(query, engine)
-    counted(merge(name, alias, table, result, reads, keys, clauses))
+    counted(
+      merge(name, alias, table, result, reads, keys, clauses),
+      summon[Context].queryProgressMonitor.resources
+    )
 
   end mergeInto
 
@@ -2151,16 +2162,18 @@ class TableWriter private (
 
   /**
     * Runs the part of a write that holds rows of the table, which count against the memory limit of
-    * a query. It starts after the write's query, whose own context has returned its memory by then
+    * a query, with the queries that it runs meanwhile. It starts after the query of the write,
+    * whose own context has returned its memory by then. What it held is added to `resources`
     */
-  private def counted[A](write: => A): A =
-    val memory = engine.newQueryMemory()
+  private def counted[A](write: => A, resources: Option[QueryResources] = None): A =
+    val memory = engine.newQueryMemory().forWrite
     try
       MemoryContext.withCurrent(memory)(write)
     catch
       case e: OutOfMemoryError =>
         throw MemoryContext.outOfHeap(memory, e)
     finally
+      resources.foreach(memory.addTo)
       memory.close()
 
   /**

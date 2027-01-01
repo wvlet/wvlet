@@ -18,6 +18,8 @@ import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.exec.MemoryPool
 import wvlet.lang.engine.incremental.ZSet
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
@@ -49,13 +51,22 @@ class WriteMemoryTest extends UniTest:
     given Context = compiled.context
     (GenSQL.expand(EngineTPCHBench.queryOf(unit).get, summon[Context]), summon[Context])
 
-  private class Written(dir: String):
+  private class Written(dir: String, limit: Long = Limit):
     val warehouse: LogWarehouse = new LogWarehouse(dir, LogWarehouse.openOrCreate(dir))
     private val free            = WvletEngine()
     val pool                    = MemoryPool()
     val unlimited               = TableWriter(free, _ => Some(warehouse))
     val limited                 = TableWriter(
-      free.withMemoryPool(pool).withQueryMemoryLimit(Limit),
+      free.withMemoryPool(pool).withQueryMemoryLimit(limit),
+      _ => Some(warehouse)
+    )
+
+    // Writes the files again where a change of the columns could keep them
+    def rewriting = TableWriter(
+      free
+        .withMemoryPool(pool)
+        .withQueryMemoryLimit(limit)
+        .withOptimizer(OptimizerOptions().withDisabled(Optimization.LogMetadataSchemaChanges)),
       _ => Some(warehouse)
     )
 
@@ -77,20 +88,21 @@ class WriteMemoryTest extends UniTest:
 
   private def batch(ids: Seq[Long]): Batch = ZSet.batchOf(spec.schema, ids.map(rowOf))
 
-  private def withTable(body: Written => Unit): Unit =
+  private def withTable(limit: Long)(body: Written => Unit): Unit =
     val dir = Files.createTempDirectory("wvlet-write-memory")
-    try body(Written(dir.resolve("db").toString))
+    try body(Written(dir.resolve("db").toString, limit))
     finally FileSystem.deleteRecursively(IOPath.parse(dir.toString))
 
   /** `write` fails past the limit, leaves the table as it was, and runs without a limit */
-  private def exceedsLimit(write: TableWriter => Unit): Unit = withTable { t =>
-    val e = intercept[WvletLangException](write(t.limited))
-    e.statusCode shouldBe StatusCode.RESOURCE_EXHAUSTED
-    t.rows shouldBe FileRows * NumFiles
-    t.pool.reservedBytes shouldBe 0L
-    t.pool.openQueries shouldBe 0
-    write(t.unlimited)
-  }
+  private def exceedsLimit(write: TableWriter => Unit): Unit =
+    withTable(Limit) { t =>
+      val e = intercept[WvletLangException](write(t.limited))
+      e.statusCode shouldBe StatusCode.RESOURCE_EXHAUSTED
+      t.rows shouldBe FileRows * NumFiles
+      t.pool.reservedBytes shouldBe 0L
+      t.pool.openQueries shouldBe 0
+      write(t.unlimited)
+    }
 
   private val one             = "from [[1, 1, 'new']] as v(id, part, s) select *"
   private val ofEveryFile     = (0 until NumFiles).map(_ * FileRows + 1)
@@ -101,7 +113,7 @@ class WriteMemoryTest extends UniTest:
   )
 
   test("should append to a table with a unique key that is larger than the limit") {
-    withTable { t =>
+    withTable(Limit) { t =>
       val (row, ctx) = relation("from [[-1, 1, 'new']] as v(id, part, s) select *")
       t.limited.appendTo("t", row)(using ctx)
       t.rows shouldBe FileRows * NumFiles + 1
@@ -117,7 +129,7 @@ class WriteMemoryTest extends UniTest:
   }
 
   test("should rewrite one file of a table that is larger than the limit") {
-    withTable { t =>
+    withTable(Limit) { t =>
       val (row, ctx) = relation(one)
       t.limited.appendTo("t", row, keys = Seq("id", "part"))(using ctx)
       t.rows shouldBe FileRows * NumFiles
@@ -148,8 +160,37 @@ class WriteMemoryTest extends UniTest:
     exceedsLimit(_.alterTable("t", Seq(AlterOp.SetType("part", PType.Str))))
   }
 
+  test("should count the rows once when a change of the columns reads them twice") {
+    // The check of NOT NULL reads the rows, and so does the rewrite for the new column
+    withTable(2 * Limit) { t =>
+      t.rewriting
+        .alterTable(
+          "t",
+          Seq(AlterOp.SetNotNull("s"), AlterOp.AddColumn(ColumnSpec("n", PType.Int64)))
+        )
+      t.rows shouldBe FileRows * NumFiles
+    }
+  }
+
+  test("should count the queries of a write and the rows it holds as one query") {
+    val pool    = MemoryPool()
+    val ofWrite = pool.newQuery(limitBytes = 100L).forWrite
+    ofWrite.reserve(60L)
+    val query = ofWrite.queryOfWrite.get
+    query.reserve(30L)
+    pool.openQueries shouldBe 1
+    // A query inside that one may fail without stopping the write
+    query.queryOfWrite shouldBe None
+    query.close()
+    ofWrite.reservedBytes shouldBe 60L
+    intercept[WvletLangException](ofWrite.queryOfWrite.get.reserve(50L)).statusCode shouldBe
+      StatusCode.RESOURCE_EXHAUSTED
+    ofWrite.close()
+    pool.reservedBytes shouldBe 0L
+  }
+
   test("should count only the rows of the files that an incremental change rewrites") {
-    withTable { t =>
+    withTable(Limit) { t =>
       // The rows of the last file, after those of the others were read
       val last = (NumFiles.toLong * FileRows - 1 to NumFiles.toLong * FileRows - 1).map(rowOf)
       t.limited.applyChanges("t", spec.schema, Nil, last.map(_ -> 1L))
@@ -159,7 +200,7 @@ class WriteMemoryTest extends UniTest:
   }
 
   test("should fail an append to a Parquet file with more rows than the limit") {
-    withTable { t =>
+    withTable(Limit) { t =>
       val dir = Files.createTempDirectory("wvlet-write-memory-file")
       try
         val path = dir.resolve("t.parquet").toString

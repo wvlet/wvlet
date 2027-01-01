@@ -338,12 +338,12 @@ abstract class WarehouseCases(property: String) extends UniTest:
         |  from [['c', 3, 'c@x', null]] as t(note, id, email, score)
         |}""".stripMargin
     )
-    def write(head: String, row: String, tail: String = ""): Unit = run(
+    def write(head: String, row: String): Unit = run(
       w,
-      s"${head} {\n  from [${row}] as t(note, id, email, score)\n}${tail}"
+      s"from [${row}] as t(note, id, email, score)\n${head}"
     )
-    def failure(head: String, row: String, tail: String = ""): String =
-      intercept[WvletLangException](write(head, row, tail)).getMessage
+    def failure(head: String, row: String): String =
+      intercept[WvletLangException](write(head, row)).getMessage
 
     failure("append to users", "['d', 1, 'd@x', 2.5]") shouldContain "(1)"
     failure("append to users", "['d', 4, 'a@x', 2.5]") shouldContain "(a@x)"
@@ -351,9 +351,8 @@ abstract class WarehouseCases(property: String) extends UniTest:
     // The row with the same email is in a file that holds no row with the key of the write
     failure("append to users on id", "['c', 3, 'a@x', 2.5]") shouldContain "(a@x)"
     failure(
-      "append to users on id",
-      "['c', 3, 'a@x', 2.5]",
-      " when matched then update email = new.email"
+      "append to users on id\n  when matched then update email = new.email",
+      "['c', 3, 'a@x', 2.5]"
     ) shouldContain "(a@x)"
     // NULLs never collide, and a row may keep its own key
     write("append to users", "['d', 4, null, null]")
