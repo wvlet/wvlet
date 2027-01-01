@@ -270,7 +270,10 @@ private[engine] object InSubqueryAggregates extends LogSupport:
               f.window.foreach(visit)
               f.filter.foreach(visit)
         case _: WindowApply | _: SubQueryExpression | _: Exists | _: InRelation | _: NotInRelation |
-            _: AllColumns =>
+            _: AllColumns | _: Wildcard =>
+          unsafe = true
+        // `t.*` reads columns that the groups don't have
+        case d: DotRef if d.name.isInstanceOf[Wildcard] =>
           unsafe = true
         case d: DotRef =>
           plainRefs += d.name.leafName.toLowerCase

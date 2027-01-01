@@ -925,7 +925,7 @@ object DifferentialRunner:
     ),
     (
       Set(Route.Sql),
-      "Unsupported correlated scalar subquery: only equality correlations",
+      "Unsupported correlated scalar subquery: its filter can read the outer row only",
       "A correlation other than an equality in a scalar subquery"
     )
   )

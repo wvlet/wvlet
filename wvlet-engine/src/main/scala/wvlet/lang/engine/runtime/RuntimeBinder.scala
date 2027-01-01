@@ -1835,8 +1835,8 @@ class RuntimeBinder(planner: Planner):
           catch
             case count: SubqueryColumnCount =>
               throw count
-            case NonFatal(_) =>
-              throw e
+            case NonFatal(joined) =>
+              throw planner.correlationError(e, joined, in.schema)
         f(current.plan, rewritten)
 
   /** The rows of a SELECT where the condition holds, evaluated as a hidden select item */

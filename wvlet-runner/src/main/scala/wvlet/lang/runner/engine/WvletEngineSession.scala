@@ -50,6 +50,7 @@ import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.plan.ColumnNotFound
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.engine.plan.UnsupportedCorrelation
 import wvlet.lang.engine.catalog.BenchmarkCatalogs
 import wvlet.lang.engine.catalog.CsvSource
 import wvlet.lang.engine.catalog.EngineCatalog
@@ -1035,6 +1036,8 @@ class WvletEngineSession private (
     try
       body
     catch
+      case e: UnsupportedCorrelation =>
+        throw StatusCode.NOT_IMPLEMENTED.newException(e.getMessage, e)
       case e: ColumnNotFound =>
         throw StatusCode.COLUMN_NOT_FOUND.newException(e.getMessage, e)
 

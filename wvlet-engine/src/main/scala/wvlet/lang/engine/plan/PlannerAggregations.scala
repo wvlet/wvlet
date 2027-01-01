@@ -144,51 +144,67 @@ trait PlannerAggregations:
         expandedSets.map(_.distinct)
       else
         expandedSets
+    // What a position of `group by` counts: the select items, with each column of SQL's `*`
+    lazy val positions: IndexedSeq[Either[Attribute, (String, VExpr)]] =
+      items
+        .getOrElse(Nil)
+        .flatMap {
+          case s: SingleColumn if sqlStarQualifier(s.expr).isDefined =>
+            val qualifier = sqlStarQualifier(s.expr).flatten
+            scope
+              .schema
+              .fields
+              .zipWithIndex
+              .flatMap { (f, i) =>
+                starName(f, qualifier).map(n =>
+                  Right(n -> ColRef(scope.offset + i, f.ptype, f.name))
+                )
+              }
+          case item =>
+            Seq(Left(item))
+        }
+        .toIndexedSeq
+    def groupKey(k: GroupingKey, e: Expression): (String, VExpr) =
+      val bound =
+        try
+          binder.bind(e)
+        catch
+          case ex: ColumnNotFound =>
+            e match
+              case i: Identifier =>
+                items
+                  .flatMap(_.find(a => nameOf(a).equalsIgnoreCase(i.leafName)))
+                  .map(a => binder.bind(a))
+                  .getOrElse(throw ex)
+              case _ =>
+                throw ex
+      val name =
+        if k.name.nonEmpty && !k.name.leafName.startsWith("<") then
+          k.name.leafName
+        else
+          e match
+            case a: Attribute =>
+              nameOf(a)
+            case other =>
+              exprName(other)
+      (name, bound)
     // Grouping keys; `group by 1` and `group by <select alias>` refer to select items
     val baseKeyExprs =
       keyDefs
         .map { k =>
-          def selectItem(i: Int): Option[Attribute] = items.flatMap(_.lift(i))
-          val e: Expression                         =
-            k.child match
-              case LongLiteral(i, _, _) if items.isDefined =>
-                val n    = items.map(_.size).getOrElse(0)
-                val item =
-                  if i >= 1 && i <= n then
-                    selectItem(i.toInt - 1)
-                  else
-                    None
-                if item.isEmpty && sqlNames && !items.exists(_.exists(_.isInstanceOf[AllColumns]))
-                then
-                  throw StatusCode
-                    .SYNTAX_ERROR
-                    .newException(s"GROUP BY term out of range - should be between 1 and ${n}")
-                item.getOrElse(k.child)
-              case other =>
-                other
-          val bound =
-            try
-              binder.bind(e)
-            catch
-              case ex: ColumnNotFound =>
-                e match
-                  case i: Identifier =>
-                    items
-                      .flatMap(_.find(a => nameOf(a).equalsIgnoreCase(i.leafName)))
-                      .map(a => binder.bind(a))
-                      .getOrElse(throw ex)
-                  case _ =>
-                    throw ex
-          val name =
-            if k.name.nonEmpty && !k.name.leafName.startsWith("<") then
-              k.name.leafName
-            else
-              e match
-                case a: Attribute =>
-                  nameOf(a)
-                case other =>
-                  exprName(other)
-          (name, bound)
+          k.child match
+            case Planner.Position(i) if items.isDefined =>
+              val n = positions.size
+              if i >= 1 && i <= n then
+                positions(i.toInt - 1).fold(groupKey(k, _), identity)
+              else if sqlNames && !items.exists(_.exists(_.isInstanceOf[AllColumns])) then
+                throw StatusCode
+                  .SYNTAX_ERROR
+                  .newException(s"GROUP BY term out of range - should be between 1 and ${n}")
+              else
+                groupKey(k, k.child)
+            case e =>
+              groupKey(k, e)
         }
         .toIndexedSeq
     // With grouping sets, a grouping id key tells which keys each row aggregates over
@@ -532,8 +548,8 @@ trait PlannerAggregations:
                 val b = Binder(this, BindScope(builder.op(p).schema), Some(aggCtx), columns)
                 bindSelectItems(b, c.items) ++ extraItems
               catch
-                case NonFatal(_) =>
-                  throw c.error
+                case NonFatal(joined) =>
+                  throw correlationError(c.error, joined, qualified)
             builder.project(p, items2.map(_._1), Schema(items2.map(_._2)))
     end match
 

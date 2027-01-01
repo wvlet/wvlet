@@ -15,6 +15,7 @@ package wvlet.lang.engine.plan
 
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.*
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.expr.Selection
@@ -471,6 +472,38 @@ trait PlannerSubqueries:
 
   end planCorrelated
 
+  /**
+    * The error of a correlated scalar subquery over rows of `outer`, which failed with `alone` when
+    * planned alone and with `joined` when joined to the rows: `alone` if it misses a column that
+    * isn't of `outer` either, such as one of an enclosing query further out
+    */
+  private[engine] def correlationError(
+      alone: ColumnNotFound,
+      joined: Throwable,
+      outer: Schema
+  ): ColumnNotFound =
+    def outerColumn(e: ColumnNotFound): Option[String] = e
+      .column
+      .collect {
+        case (qualifier, name) if BindScope(outer).find(qualifier, name).isDefined =>
+          (qualifier.toList :+ name).mkString(".")
+      }
+    (outerColumn(alone), joined) match
+      case (None, _) =>
+        alone
+      case (_, e: ColumnNotFound) if outerColumn(e).isEmpty =>
+        e
+      case (Some(column), e) =>
+        val unsupported = UnsupportedCorrelation(
+          e match
+            case w: WvletLangException =>
+              w.message
+            case _ =>
+              s"Unsupported correlated scalar subquery: it can read ${column} of the outer row only in equalities of its filter, such as x = ${column}"
+        )
+        alone.errorNodes.foreach(unsupported.addErrorNode)
+        unsupported
+
   private[engine] def bindsIn(e: Expression, schema: Schema): Boolean =
     try
       Binder(Planner.nested(this), BindScope(schema)).bind(e)
@@ -668,14 +701,12 @@ trait PlannerSubqueries:
     val innerSchema                = b.op(inner).schema
     val (pairs, rest)              = correlationKeys(correlated, innerSchema, outerSchema)
     if rest.nonEmpty || pairs.isEmpty then
+      // A column of neither side is the error to report
+      rest.foreach(residualBinder(outerSchema, innerSchema).bind)
       throw StatusCode
         .NOT_IMPLEMENTED
         .newException(
-          s"Unsupported correlated scalar subquery: only equality correlations are supported: ${rest
-              .map(_.toString)
-              .mkString(", ")} (outer: ${outerSchema.names.mkString(",")}; inner: ${innerSchema
-              .names
-              .mkString(",")})"
+          "Unsupported correlated scalar subquery: its filter can read the outer row only in equalities, such as inner_column = outer_column"
         )
     val ib       = Binder(this, BindScope(innerSchema))
     val ob       = Binder(this, BindScope(outerSchema))
