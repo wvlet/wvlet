@@ -14,7 +14,10 @@
 package wvlet.lang.compiler.codegen
 
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.Compiler
+import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.parser.SqlParser
 import wvlet.lang.compiler.parser.WvletParser
 import wvlet.lang.api.Span.NoSpan
@@ -124,6 +127,16 @@ class SqlBlockFoldingTest extends UniTest:
     selects(sqlToSQL("select a as b from t order by a")) shouldBe 1
   }
 
+  private def compiledFor(dbType: DBType, text: String, isSQL: Boolean): String =
+    val unit =
+      if isSQL then
+        CompilationUnit.fromSqlString(text)
+      else
+        CompilationUnit.fromWvletString(text)
+    val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
+      .compileSingleUnit(unit)
+    GenSQL.generateSQL(unit)(using result.context).replaceAll("\\s+", " ")
+
   test("parse LIMIT and OFFSET into a limit over an offset") {
     val plan  = SqlParser(CompilationUnit.fromSqlString("select * from t limit 3 offset 2")).parse()
     var found = false
@@ -138,6 +151,24 @@ class SqlBlockFoldingTest extends UniTest:
     selects(sql) shouldBe 1
     sql shouldContain "limit 3"
     sql shouldContain "offset 2"
+  }
+
+  test("print OFFSET before LIMIT for Trino, which reads no other order") {
+    val sql = "select * from t order by x limit 3 offset 2"
+    compiledFor(DBType.Trino, sql, isSQL = true) shouldContain "order by x offset 2 limit 3"
+    for t <- List(DBType.DuckDB, DBType.Snowflake) do
+      compiledFor(t, sql, isSQL = true) shouldContain "order by x limit 3 offset 2"
+  }
+
+  test("put NULLs last in a flow's descending order, and keep the order of SQL text") {
+    for t <- List(DBType.Snowflake, DBType.PostgreSQL) do
+      compiledFor(t, "from t order by x desc, y", isSQL = false) shouldContain
+        "order by x desc nulls last, y"
+      compiledFor(t, "from t order by x desc nulls first", isSQL = false) shouldContain
+        "x desc nulls first"
+      compiledFor(t, "select * from t order by x desc", isSQL = true) shouldNotContain "nulls last"
+    for t <- List(DBType.Trino, DBType.DuckDB) do
+      compiledFor(t, "from t order by x desc", isSQL = false) shouldNotContain "nulls last"
   }
 
   test("nest an offset after a limit") {
