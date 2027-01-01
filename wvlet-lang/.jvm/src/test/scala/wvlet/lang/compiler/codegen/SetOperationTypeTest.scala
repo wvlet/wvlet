@@ -66,6 +66,24 @@ class SetOperationTypeTest extends UniTest:
       (sql, rows(sql)) shouldBe (sql, expected)
   }
 
+  test("should take the number type that holds the values of all inputs") {
+    for (q, expected) <- List(
+        "from [[1]] as t(x) concat { from [[2.7]] as t(x) } select x.to_int as y order by y" ->
+          List("1", "2"),
+        "from [[2.7]] as t(x) concat { from [[1]] as t(x) } select x.to_int as y order by y" ->
+          List("1", "2"),
+        "from [[1, 2.7]] as t(a, b) unpivot v for k in (a, b) select v.to_int as y order by y" ->
+          List("1", "2"),
+        "from [[1]] as t(x) full join { from [[2.7]] as u(x) } on x select x.to_int as y order by y" ->
+          List("1", "2"),
+        "from [[1]] as t(x) right join { from [[2.7]] as u(x) } on x select x.to_int as y" ->
+          List("2")
+      )
+    do
+      val sql = fromWv(q)
+      (sql, rows(sql)) shouldBe (sql, expected)
+  }
+
   private def schema(types: DataType*): SchemaType = SchemaType(
     None,
     Name.typeName("t"),
@@ -83,6 +101,19 @@ class SetOperationTypeTest extends UniTest:
       .mergeTypes(schema(VarcharType(None)), List(schema(StringType)))
       .fields
       .map(_.dataType) shouldBe List(VarcharType(None))
+  }
+
+  test("should widen the number types of branches") {
+    def merged(types: DataType*): DataType =
+      SetOperation
+        .mergeTypes(schema(types.head), types.tail.map(schema(_)).toList)
+        .fields
+        .head
+        .dataType
+    merged(IntType, LongType) shouldBe LongType
+    merged(DecimalType.of(2, 1), LongType) shouldBe DecimalType.of(20, 1)
+    merged(NullType, IntType, DoubleType) shouldBe DoubleType
+    merged(DateType, NullType) shouldBe DateType
   }
 
   test("should keep the first branch's type when a branch has columns not known yet") {

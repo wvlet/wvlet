@@ -1169,12 +1169,16 @@ case class Unpivot(child: Relation, unpivotKey: UnpivotKey, span: Span) extends 
 
     val nonPivotColumns = inputFields.filterNot(f => unpivotedColumns.contains(f.name.name))
     val valueColumnName = unpivotKey.getValueColumnName
-    val unpivotColumnType: DataType = unpivotKey
-      .targetColumns
-      .headOption
-      .flatMap(targetCol => inputFields.find(f => f.name.name == targetCol.fullName))
-      .map(_.dataType)
-      .getOrElse(DataType.UnknownType)
+    val unpivotColumnType: DataType = SetOperation.commonNumber(
+      unpivotKey
+        .targetColumns
+        .map { c =>
+          inputFields
+            .find(_.name.name == c.fullName)
+            .map(_.dataType)
+            .getOrElse(DataType.UnknownType)
+        }
+    )
 
     RelationType.projectColumns(
       nonPivotColumns ++
@@ -1381,7 +1385,23 @@ case class Join(
         // If the join condition is on the same column names, merge the column types
         val mergedColumns = List.newBuilder[NamedType]
 
-        mergedColumns ++= left.relationType.fields
+        // The rows that only the right side has take their keys from it
+        val keysOfBoth = joinType == JoinType.RightOuterJoin || joinType == JoinType.FullOuterJoin
+        mergedColumns ++=
+          left
+            .relationType
+            .fields
+            .map { f =>
+              val isKey = keysOfBoth && joinColumns.exists(_.equalsIgnoreCase(f.name.name))
+              right
+                .relationType
+                .fields
+                .find(r => isKey && r.name.name.equalsIgnoreCase(f.name.name))
+                .map(r =>
+                  f.copy(dataType = SetOperation.commonNumber(List(f.dataType, r.dataType)))
+                )
+                .getOrElse(f)
+            }
         right
           .relationType
           .fields
@@ -1399,6 +1419,7 @@ case class Join(
           Name.typeName(RelationType.newRelationTypeName),
           List(left.relationType, right.relationType)
         )
+    end match
 
   end relationType
 
@@ -1499,7 +1520,7 @@ object SetOperation:
   /**
     * The type of a set operation over branches of types `head` and `rest`: the names of `head`, and
     * per column a text type when a branch is text beside numbers, booleans, dates, timestamps, or
-    * durations, as in DuckDB, or else the first type that isn't NULL
+    * durations, as in DuckDB, or else their [[commonNumber]]
     */
   def mergeTypes(head: RelationType, rest: List[RelationType]): RelationType =
     val fields = head.fields
@@ -1535,10 +1556,24 @@ object SetOperation:
       !types.forall(t => t.isText || t == NullType)
     then
       StringType
-    else if head == NullType then
-      types.find(_ != NullType).getOrElse(head)
     else
-      head
+      commonNumber(types)
+
+  /**
+    * The type of a column with values of all `types`: the number type that holds them all, or the
+    * first type that isn't NULL
+    */
+  def commonNumber(types: List[DataType]): DataType =
+    val known = types.filter(_ != NullType)
+    val first = known.headOption.orElse(types.headOption).getOrElse(UnknownType)
+    if known.forall(TypeInference.isNumeric) then
+      TypeInference.findCommonType(known) match
+        case t: DataType if TypeInference.isNumeric(t) =>
+          t
+        case _ =>
+          first
+    else
+      first
 
 end SetOperation
 
