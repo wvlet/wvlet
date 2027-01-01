@@ -24,11 +24,16 @@ import wvlet.lang.compiler.SourceFile
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.EngineTPCHBench
+import wvlet.lang.engine.generated.DuckDB
 import wvlet.lang.engine.exec.OffloadedOp
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.runtime.PlanAccelerator
 import wvlet.lang.engine.runtime.RuntimePlan
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
+
+import java.nio.file.Files
 
 /**
   * Runs queries over special values on the GPU and on the CPU engine, which must agree: integers
@@ -180,6 +185,26 @@ class GpuSemanticsTest extends UniTest:
         s"select k, count(*) from ${doubles} join ${other} on k = k2 and x < y2 group by k"
       )
     )
+  }
+
+  test("give NULL for the parts of infinite dates, as the CPU does") {
+    val dir  = Files.createTempDirectory("wvlet-gpu-infinite-dates")
+    val file = dir.resolve("t.parquet")
+    try
+      val conn = DuckDB.connect()
+      try DuckDB.execute(
+          conn,
+          s"""copy (select v::date as d from (values ('infinity'), ('-infinity'), ('2024-01-05'), (null)) t(v))
+             |to '${file}' (format parquet)""".stripMargin
+        )
+      finally conn.close()
+      check(
+        Seq("year", "month", "day").map(f =>
+          s"select date_part('${f}', d) as p, count(*) from '${file}' group by 1"
+        )
+      )
+    finally
+      FileSystem.deleteRecursively(IOPath.parse(dir.toString))
   }
 
 end GpuSemanticsTest

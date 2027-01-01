@@ -225,28 +225,165 @@ class EngineDateRangeTest extends UniTest:
       }
   }
 
-  test("should tell infinite dates and timestamps of a file from finite ones") {
+  /** Runs `body` with a file of DuckDB that has both infinities, a finite value, and NULL */
+  private def withInfinities(body: String => Unit): Unit =
     val dir  = Files.createTempDirectory("wvlet-infinite-dates")
     val file = dir.resolve("t.parquet")
     try
       val conn = DuckDB.connect()
       try DuckDB.execute(
           conn,
-          s"""copy (select i, v::date as d, v::timestamp as ts, v::timestamptz as tz
+          s"""copy (select i, v::date as d, v::timestamp as ts, v::timestamptz as tz,
+             |  v::timestamp_s as s, v::timestamp_ms as ms, v::timestamp_ns as ns
              |from (values (1, 'infinity'), (2, '-infinity'), (3, '2024-01-05'), (4, null)) t(i, v))
              |to '${file}' (format parquet)""".stripMargin
         )
       finally conn.close()
+      body(s"'${file}'")
+    finally
+      FileSystem.deleteRecursively(IOPath.parse(dir.toString))
+
+  private val infiniteColumns = Seq("d", "ts", "tz", "s", "ms", "ns")
+
+  /** The values of `x` in the order of the rows, as one text */
+  private def listed(x: String, file: String) =
+    s"(select string_agg(coalesce((${x})::varchar, 'null'), ',' order by i) from ${file})"
+
+  test("should tell infinite dates and timestamps of a file from finite ones") {
+    withInfinities { file =>
       same(
         (
           for
             f <- Seq("isfinite", "isinf")
-            c <- Seq("d", "ts", "tz")
-          yield s"(select string_agg(coalesce(${f}(${c})::varchar, 'null'), ',' order by i) from '${file}')"
+            c <- infiniteColumns
+          yield listed(s"${f}(${c})", file)
         )*
       )
-    finally
-      FileSystem.deleteRecursively(IOPath.parse(dir.toString))
+    }
+  }
+
+  test("should give NULL for the parts of infinite dates and timestamps") {
+    withInfinities { file =>
+      val parts = Seq(
+        "year(x)",
+        "quarter(x)",
+        "month(x)",
+        "day(x)",
+        "dayofmonth(x)",
+        "dayofweek(x)",
+        "isodow(x)",
+        "dayofyear(x)",
+        "week(x)",
+        "weekofyear(x)",
+        "isoyear(x)",
+        "hour(x)",
+        "minute(x)",
+        "second(x)",
+        "year(x) * 100 + month(x)",
+        "case when year(x) > 2000 then 'late' else 'other' end",
+        "date_part('year', x)",
+        "date_part('ms', x)",
+        "extract(year from x)",
+        "extract(week from x)",
+        "epoch(x)",
+        "epoch_ms(x)",
+        "dayname(x)",
+        "monthname(x)",
+        "last_day(x)",
+        "date_diff('day', x, x)",
+        "date_diff('month', x, date '2024-03-01')",
+        "date_diff('hour', timestamp '2024-01-01 00:00:00', x)",
+        "date_sub('day', x, x)"
+      )
+      same(
+        (
+          for
+            p <- parts
+            c <- infiniteColumns
+            // DuckDB has no epoch_ms of TIMESTAMP_NS
+            if p != "epoch_ms(x)" || c != "ns"
+          yield listed(p.replace("x", c).replace(s"e${c}tract", "extract"), file)
+        )*
+      )
+    }
+  }
+
+  test("should keep infinite dates and timestamps when they are truncated or printed") {
+    withInfinities { file =>
+      same(
+        (
+          for
+            f <- Seq(
+              "date_trunc('year', x)::timestamp",
+              "date_trunc('week', x)::timestamp",
+              "date_trunc('hour', x)",
+              "strftime(x, '%Y-%m')",
+              "x"
+            )
+            c <- infiniteColumns
+          yield listed(f.replace("x", c), file)
+        )*
+      )
+    }
+  }
+
+  test("should filter infinite timestamps of a file by any bound") {
+    withInfinities { file =>
+      val wrong =
+        for
+          op    <- Seq("<", "<=", "=", ">=", ">")
+          bound <- Seq(
+            "1500-01-01 00:00:00",
+            "1677-09-21 00:12:43.145224",
+            "2024-01-05 00:00:00",
+            "2262-04-11 23:47:16.854775",
+            "2500-01-01 00:00:00"
+          )
+          c <- infiniteColumns
+          // DuckDB fails on a TIMESTAMP that TIMESTAMP_NS can't hold, so the rows are those of ts
+          q =
+            (c: String) =>
+              s"(select string_agg(i::varchar, ',' order by i) from ${file} where ${c} ${op} timestamp '${bound}')"
+          duckdb = results(q("ts"))._1
+          engine = results(q(c))._2
+          if duckdb != engine
+        yield s"${c} ${op} ${bound}: ${engine} instead of ${duckdb}"
+      wrong.mkString("\n") shouldBe ""
+      // The keys of the other side filter the scan of a join too
+      same(
+        infiniteColumns.map(c =>
+          s"""(select string_agg(l.i::varchar, ',' order by l.i) from ${file} l
+             |join (select ts from ${file} where i < 3 and not isfinite(ts)) r on l.${c} = r.ts)"""
+            .stripMargin
+        )*
+      )
+    }
+  }
+
+  test("should keep the partition of infinite dates whole below a window") {
+    withInfinities { file =>
+      same(
+        (
+          for
+            c     <- Seq("d", "ts")
+            key   <- Seq("year(x)", "date_trunc('year', x)", "date_trunc('month', x)")
+            where <- Seq(
+              "x >= date '2024-01-02'",
+              "x > date '2023-12-31'",
+              "x <= date '2024-01-07'",
+              "x < date '2025-01-01'",
+              "x = date '2024-01-05'",
+              "x between date '2024-01-02' and date '2024-02-01'",
+              "date_trunc('year', x) > date '2024-01-01'",
+              "year(x) = 2024",
+              "year(x) is null"
+            )
+          yield s"""(select string_agg(concat(i, ':', n), ',' order by i) from (
+                   |  select i, ${c}, count(*) over (partition by ${key.replace("x", c)}) as n
+                   |  from ${file}) t where ${where.replace("x", c)})""".stripMargin
+        )*
+      )
+    }
   }
 
 end EngineDateRangeTest

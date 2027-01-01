@@ -2847,9 +2847,9 @@ object ParquetSource:
           case TimeUnit.MICROS =>
             LongVec(t, x.values, nulls)
           case TimeUnit.MILLIS =>
-            LongVec(t, Vec.mapLong(x.values)(_ * 1000L), nulls)
+            LongVec(t, Vec.mapLong(x.values)(ValueOps.millisToMicros), nulls)
           case TimeUnit.NANOS =>
-            LongVec(t, Vec.mapLong(x.values)(Math.floorDiv(_, 1000L)), nulls)
+            LongVec(t, Vec.mapLong(x.values)(ValueOps.nanosToMicros), nulls)
       case (x: ColumnVector.FloatColumn, PType.Float64) =>
         DoubleVec(Vec.mapFloatToDouble(x.values), nulls)
       case (x: ColumnVector.DoubleColumn, PType.Float64) =>
@@ -2897,7 +2897,7 @@ object ParquetSource:
             case null =>
               b.addNull()
             case t: java.time.Instant =>
-              b.add(t.getEpochSecond * ValueOps.MicrosPerSecond + t.getNano / 1000)
+              b.add(ValueOps.instantToMicros(t))
             case other =>
               b.add(ValueOps.parseTimestamp(other.toString))
           i += 1
@@ -3124,7 +3124,7 @@ object ParquetSource:
       case (d: java.time.LocalDate, PType.Date) =>
         d.toEpochDay.toInt
       case (i: java.time.Instant, PType.Timestamp | PType.TimestampTz) =>
-        i.getEpochSecond * ValueOps.MicrosPerSecond + i.getNano / 1000
+        ValueOps.instantToMicros(i)
       case (x: Float, PType.Float64) =>
         x.toDouble
       case (x: Int, PType.Int64) =>
@@ -3156,7 +3156,7 @@ object ParquetSource:
       case d: java.time.LocalDate =>
         d.toString
       case t: java.time.Instant =>
-        ValueOps.formatTimestamp(t.getEpochSecond * ValueOps.MicrosPerSecond + t.getNano / 1000)
+        ValueOps.toStr(ValueOps.instantToMicros(t), PType.Timestamp)
       case b: Array[Byte] =>
         Blob.wrap(b)
       case u: java.util.UUID =>

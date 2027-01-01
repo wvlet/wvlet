@@ -215,7 +215,7 @@ object RowFns:
           .eval(Batch.ofRows(1))
           .get(0)
     if year then
-      DateBucket("year")(f)
+      DateBucket.ofPart("year")(f)
     else
       f
 
@@ -475,9 +475,11 @@ object RowFns:
       val part = str(p(0))
       val t1   = ptype(p(1))
       val t2   = ptype(p(2))
-      KeyedFn(part) { a =>
-        DateTimeFunctions.dateSub(part, timestampMicros(t1, a(0)), timestampMicros(t2, a(1)))
-      }
+      KeyedFn(part)(
+        ScalarFunctions.ofFinite(t1, t2)(a =>
+          DateTimeFunctions.dateSub(part, timestampMicros(t1, a(0)), timestampMicros(t2, a(1)))
+        )
+      )
     },
     "date_add_unit" -> { p =>
       val unit = str(p(0))
