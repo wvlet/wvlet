@@ -13,14 +13,9 @@
  */
 package wvlet.lang.engine.exec
 
-import wvlet.lang.engine.BenchmarkQueries
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
-import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.WvletEngine
@@ -30,55 +25,30 @@ import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
-import wvlet.lang.model.plan.Relation
-import wvlet.uni.test.UniTest
-
-import java.io.File
-import java.nio.file.Files
 
 /**
   * Hash join builds past the spill threshold spill their partitions that don't fit (`spill_join`)
   */
-class JoinSpillTest extends UniTest:
+class JoinSpillTest extends SpillTests:
   private val tables = TpchGen.tables(0.01)
   // A build whose partitions are all refused splits into a file per 64 * 64 key hashes, so few keys
   // keep the number of files (slow to create on some machines) small
   private val smallTables = TpchGen.tables(0.002)
-  private val spillRoot   = Files.createTempDirectory("wvlet-join-spill-test").toFile
-
-  override def afterAll: Unit =
-    def rm(f: File): Unit =
-      Option(f.listFiles()).foreach(_.foreach(rm))
-      f.delete()
-    rm(spillRoot)
 
   // Aggregations keep their input in memory, so only joins spill
   private def engineOf(
       opts: OptimizerOptions = OptimizerOptions().withDisabled(Optimization.SpillAggregation),
       small: Boolean = false
-  ) =
-    val e = WvletEngine(optimizer = opts)
-      .withMemoryPool(MemoryPool())
-      .withSpillDirectory(spillRoot.getPath)
-    (
-      if small then
-        smallTables
-      else
-        tables
-    ).foreach(e.catalog.register)
-    e
-
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
+  ): WvletEngine = spillingEngine(
+    opts,
+    if small then
+      smallTables
+    else
+      tables
+  )
 
   private def run(engine: WvletEngine, query: String): EngineResult =
-    withRelation(query)(engine.execute(_))
-
-  private def withRelation[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit = CompilationUnit.fromSqlString(query)
-    val r    = compiler.compileSingleUnit(unit)
-    r.reportAllErrors
-    given ctx: Context = r.context
-    f(BenchmarkQueries.queryOf(unit).get)
+    withUnexpandedSql(query)(engine.execute(_))
 
   private def rowsOf(r: EngineResult): RowBag = RowBag(r.rows)
 
@@ -88,8 +58,6 @@ class JoinSpillTest extends UniTest:
     val joined  = JoinSpill.partitionsJoined.get()
     val a       = body
     (a, JoinSpill.partitionsEvicted.get() - evicted, JoinSpill.partitionsJoined.get() - joined)
-
-  private def spillFolders: Seq[String] = Option(spillRoot.list()).map(_.toSeq).getOrElse(Nil)
 
   private val queries = Seq(
     // Inner, one key
@@ -324,7 +292,7 @@ class JoinSpillTest extends UniTest:
       val f = pool.submit { () =>
         val memory = MemoryPool().newQuery().withSpill(512L * 1024, spillRoot.getPath)
         val n      =
-          withRelation(q) { r =>
+          withUnexpandedSql(q) { r =>
             MemoryContext.withCurrent(memory) {
               val op = engine.physicalPlan(GenSQL.expand(r, summon[Context]))
               try op.drain().map(_.size).sum
@@ -377,7 +345,7 @@ class JoinSpillTest extends UniTest:
     var context: MemoryContext = null
     var afterClose             = -1L
     joinsAfter {
-      withRelation(q) { r =>
+      withUnexpandedSql(q) { r =>
         engine.runQuery(r) { (op, memory) =>
           context = memory
           intoStage(op)
@@ -398,7 +366,7 @@ class JoinSpillTest extends UniTest:
       val late  = joinsAfter {
         val t = Thread(() =>
           try
-            withRelation(q) { r =>
+            withUnexpandedSql(q) { r =>
               engine.runQuery(r) { (op, memory) =>
                 context = memory
                 intoStage(op)
@@ -598,7 +566,7 @@ class JoinSpillTest extends UniTest:
     val engine             = engineOf()
     val memory             = MemoryPool().newQuery().withSpill(256L * 1024, spillRoot.getPath)
     val (rows, evicted, _) = spills {
-      withRelation(queries(3)) { r =>
+      withUnexpandedSql(queries(3)) { r =>
         MemoryContext.withCurrent(memory) {
           val op = engine.physicalPlan(GenSQL.expand(r, summon[Context]))
           try op.drain().map(_.size).sum

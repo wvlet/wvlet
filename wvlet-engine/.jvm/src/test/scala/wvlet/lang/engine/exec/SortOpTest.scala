@@ -17,17 +17,14 @@ import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
-class SortOpTest extends UniTest:
-  private val runner = ThreadPoolRunner(4)
-
-  override def afterAll: Unit = runner.shutdown()
-
-  private val schema = Schema(
+/** The rows that the tests of sorts read */
+private object SortInput:
+  val schema = Schema(
     IndexedSeq(Field("k", PType.Int64), Field("s", PType.Str), Field("id", PType.Int64))
   )
 
   /** 10 batches of 1000 rows: k has many ties and NULLs, id is the input position */
-  private val batches: Seq[Batch] = (0 until 10).map { b =>
+  val batches: Seq[Batch] = (0 until 10).map { b =>
     val n = 1000
     val r = Array.tabulate(n)(i => b * n + i)
     Batch(
@@ -40,10 +37,19 @@ class SortOpTest extends UniTest:
     )
   }
 
-  private val keys = Seq(
+  val keys = Seq(
     SortKey(ColRef(0, PType.Int64, "k"), ascending = false, nullsFirst = false),
     SortKey(ColRef(1, PType.Str, "s"), ascending = true, nullsFirst = true)
   )
+
+end SortInput
+
+class SortOpTest extends UniTest:
+  import SortInput.*
+
+  private val runner = ThreadPoolRunner(4)
+
+  override def afterAll: Unit = runner.shutdown()
 
   private def rows(op: Operator): Seq[String] =
     try op

@@ -18,34 +18,27 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineTPCHBench
-import wvlet.lang.engine.QueryPlans
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.TpchGen
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
-import wvlet.uni.test.UniTest
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 
-import java.io.File
 import java.nio.file.Files
 
 /** A spilled aggregation drops what the filter above it drops (`filter_spilled_groups`) */
-class SpilledGroupFilterTest extends UniTest with QueryPlans:
-  private val spillRoot = Files.createTempDirectory("wvlet-group-filter-test").toFile
-  private val dataRoot  = Files.createTempDirectory("wvlet-group-filter-data").toFile
+class SpilledGroupFilterTest extends SpillTests:
+  private val dataRoot = Files.createTempDirectory("wvlet-group-filter-data").toFile
 
   override def afterAll: Unit =
-    def rm(f: File): Unit =
-      Option(f.listFiles()).foreach(_.foreach(rm))
-      f.delete()
-    rm(spillRoot)
-    rm(dataRoot)
+    super.afterAll
+    FileSystem.deleteRecursively(IOPath.parse(dataRoot.getPath))
     runner.shutdown()
 
   private val runner = ThreadPoolRunner(4)
-
-  private def spillFolders: Seq[String] = Option(spillRoot.list()).map(_.toSeq).getOrElse(Nil)
 
   /** The result of body, and the groups kept and dropped by the filters of spilled aggregations */
   private def counted[A](body: => A): (A, Long, Long) =
@@ -327,17 +320,17 @@ class SpilledGroupFilterTest extends UniTest with QueryPlans:
       disabled: Seq[Optimization] = Nil,
       parquet: Boolean = false
   ): WvletEngine =
-    val e = WvletEngine(optimizer =
-      OptimizerOptions().withValidatePlans(true).withDisabled(disabled*)
-    ).withMemoryPool(MemoryPool())
-      .withSpillDirectory(spillRoot.getPath)
-      .withSpillThreshold(threshold)
+    val e = spillingEngine(
+      OptimizerOptions().withValidatePlans(true).withDisabled(disabled*),
+      if parquet then
+        Nil
+      else
+        tables
+    ).withSpillThreshold(threshold)
     if parquet then
       Seq("lineitem", "orders").foreach(t =>
         e.catalog.registerParquet(t, s"${parquetDir}/${t}.parquet")
       )
-    else
-      tables.foreach(e.catalog.register)
     e
 
   private val small = 64L * 1024

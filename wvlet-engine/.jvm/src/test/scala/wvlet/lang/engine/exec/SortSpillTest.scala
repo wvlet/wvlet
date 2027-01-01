@@ -13,15 +13,9 @@
  */
 package wvlet.lang.engine.exec
 
-import wvlet.lang.engine.BenchmarkQueries
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
-import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.WvletEngine
@@ -30,46 +24,18 @@ import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
-import wvlet.lang.model.plan.Relation
-import wvlet.uni.test.UniTest
-
-import java.io.File
-import java.nio.file.Files
 
 /** Sorts past the spill threshold write sorted runs and merge them (`spill_sort`) */
-class SortSpillTest extends UniTest:
-  private val tables    = TpchGen.tables(0.01)
-  private val spillRoot = Files.createTempDirectory("wvlet-sort-spill-test").toFile
-
-  override def afterAll: Unit =
-    def rm(f: File): Unit =
-      Option(f.listFiles()).foreach(_.foreach(rm))
-      f.delete()
-    rm(spillRoot)
+class SortSpillTest extends SpillTests:
+  private val tables = TpchGen.tables(0.01)
 
   private def engineOf(
       opts: OptimizerOptions = OptimizerOptions(),
       tables: Seq[wvlet.lang.engine.catalog.MemTable] = tables
-  ) =
-    val e = WvletEngine(optimizer = opts)
-      .withMemoryPool(MemoryPool())
-      .withSpillDirectory(spillRoot.getPath)
-    tables.foreach(e.catalog.register)
-    e
-
-  private val compiler = Compiler(
-    CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = DBType.Wvlet)
-  )
+  ): WvletEngine = spillingEngine(opts, tables)
 
   private def run(engine: WvletEngine, query: String): EngineResult =
-    withRelation(query)(engine.execute(_))
-
-  private def withRelation[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit = CompilationUnit.fromWvletString(query)
-    val r    = compiler.compileSingleUnit(unit)
-    r.reportAllErrors
-    given ctx: Context = r.context
-    f(BenchmarkQueries.queryOf(unit).get)
+    withUnexpandedFlow(query)(engine.execute(_))
 
   private def rowsOf(r: EngineResult): Seq[String] = r.rows.map(_.mkString("|")).toSeq
 
@@ -85,8 +51,6 @@ class SortSpillTest extends UniTest:
       SortSpill.topCuts.get() - cuts,
       SortSpill.mergePasses.get() - passes
     )
-
-  private def spillFolders: Seq[String] = Option(spillRoot.list()).map(_.toSeq).getOrElse(Nil)
 
   // Total orders, so the rows must come back in the same order
   private val queries = Seq(
@@ -120,13 +84,13 @@ class SortSpillTest extends UniTest:
     for order <- Seq("l_returnflag", "l_extendedprice desc, l_discount", "l_shipdate, l_comment") do
       val q = s"from lineitem order by ${order} limit 20"
       rowsOf(run(engineOf(), q)) shouldBe rowsOf(run(engineOf(off), q))
-      withRelation(q)(engineOf().explain(_)) shouldContain "TopRows"
+      withUnexpandedFlow(q)(engineOf().explain(_)) shouldContain "TopRows"
   }
 
   test("should stream an aggregation into the top rows, and compute volatile keys only once") {
     val q =
       "from lineitem group by l_orderkey agg _.count as c order by c desc, l_orderkey limit 10"
-    val plan = withRelation(q)(engineOf().explain(_))
+    val plan = withUnexpandedFlow(q)(engineOf().explain(_))
     plan shouldContain "TopRows"
     // Not a source of parts, which would hold every group
     plan.contains("Scan[Aggregate]") shouldBe false
@@ -134,11 +98,11 @@ class SortSpillTest extends UniTest:
     rowsOf(run(engineOf(), q)) shouldBe rowsOf(run(engineOf(off), q))
 
     val sample = "from lineitem order by random() limit 10"
-    val drawn  = withRelation(sample)(engineOf().explain(_))
+    val drawn  = withUnexpandedFlow(sample)(engineOf().explain(_))
     drawn shouldContain "TopRows"
     drawn.linesIterator.count(_.contains("random()")) shouldBe 1
     val large = "from lineitem order by l_orderkey limit 5000"
-    withRelation(large)(engineOf().explain(_)).contains("TopRows") shouldBe false
+    withUnexpandedFlow(large)(engineOf().explain(_)).contains("TopRows") shouldBe false
   }
 
   test("should keep ties in input order across runs") {
@@ -150,36 +114,19 @@ class SortSpillTest extends UniTest:
     actual shouldBe expected
   }
 
-  // 10 batches of 1000 rows: k has many ties and NULLs, id is the input position
-  private val opSchema = Schema(
-    IndexedSeq(Field("k", PType.Int64), Field("s", PType.Str), Field("id", PType.Int64))
-  )
-
-  private val opBatches: Seq[Batch] = (0 until 10).map { b =>
-    val n = 1000
-    val r = Array.tabulate(n)(i => b * n + i)
-    Batch(
-      Array(
-        LongVec(PType.Int64, r.map(i => ((i * 7919) % 37).toLong), r.map(_ % 17 == 0)),
-        StrVec(r.map(i => s"s${(i * 31) % 11}"), r.map(_ % 23 == 0)),
-        LongVec(PType.Int64, r.map(_.toLong), null)
-      ),
-      n
-    )
-  }
-
-  private val opKeys = Seq(
-    SortKey(ColRef(0, PType.Int64, "k"), ascending = false, nullsFirst = false),
-    SortKey(ColRef(1, PType.Str, "s"), ascending = true, nullsFirst = true)
-  )
-
-  // The rows of a SortOp over the fixture, planned under a query spilling past `threshold`
+  // The rows of a SortOp over [[SortInput]], planned under a query spilling past `threshold`
   private def sortOp(limit: Option[Long], threshold: Long, runner: TaskRunner): Seq[String] =
     val ctx = MemoryPool().newQuery().withSpill(threshold, spillRoot.getPath)
     try
       val op =
         MemoryContext.withCurrent(ctx)(
-          SortOp(BatchesOp(opSchema, opBatches), opKeys, limit, runner, minParallelRows = 2000)
+          SortOp(
+            BatchesOp(SortInput.schema, SortInput.batches),
+            SortInput.keys,
+            limit,
+            runner,
+            minParallelRows = 2000
+          )
         )
       try op
           .drain()
@@ -240,7 +187,7 @@ class SortSpillTest extends UniTest:
     val engine             = engineOf()
     val memory             = MemoryPool().newQuery().withSpill(256L * 1024, spillRoot.getPath)
     val (rows, runs, _, _) = spills {
-      withRelation(queries.head) { r =>
+      withUnexpandedFlow(queries.head) { r =>
         MemoryContext.withCurrent(memory) {
           val op = engine.physicalPlan(GenSQL.expand(r, summon[Context]))
           try op.drain().map(_.size).sum

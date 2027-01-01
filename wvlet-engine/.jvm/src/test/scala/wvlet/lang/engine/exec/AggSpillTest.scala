@@ -13,15 +13,9 @@
  */
 package wvlet.lang.engine.exec
 
-import wvlet.lang.engine.BenchmarkQueries
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
-import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.WvletEngine
@@ -31,43 +25,20 @@ import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
-import wvlet.lang.model.plan.Relation
-import wvlet.uni.test.UniTest
 
-import java.io.File
 import java.nio.file.Files
 
 /** Partitioned aggregations past the spill threshold spill their input (`spill_aggregation`) */
-class AggSpillTest extends UniTest:
-  private val tables    = TpchGen.tables(0.01)
-  private val spillRoot = Files.createTempDirectory("wvlet-agg-spill-test").toFile
+class AggSpillTest extends SpillTests:
+  private val tables = TpchGen.tables(0.01)
 
-  override def afterAll: Unit =
-    def rm(f: File): Unit =
-      Option(f.listFiles()).foreach(_.foreach(rm))
-      f.delete()
-    rm(spillRoot)
-
-  private def engineOf(opts: OptimizerOptions = OptimizerOptions()) =
-    val e = WvletEngine(optimizer = opts)
-      .withMemoryPool(MemoryPool())
-      .withSpillDirectory(spillRoot.getPath)
-    tables.foreach(e.catalog.register)
-    e
-
-  private val compiler = Compiler(
-    CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = DBType.Wvlet)
+  private def engineOf(opts: OptimizerOptions = OptimizerOptions()): WvletEngine = spillingEngine(
+    opts,
+    tables
   )
 
   private def run(engine: WvletEngine, query: String): EngineResult =
-    withRelation(query)(engine.execute(_))
-
-  private def withRelation[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit = CompilationUnit.fromWvletString(query)
-    val r    = compiler.compileSingleUnit(unit)
-    r.reportAllErrors
-    given ctx: Context = r.context
-    f(BenchmarkQueries.queryOf(unit).get)
+    withUnexpandedFlow(query)(engine.execute(_))
 
   private def rowsOf(r: EngineResult): RowBag = RowBag(r.rows)
 
@@ -77,8 +48,6 @@ class AggSpillTest extends UniTest:
     val splits = AggSpill.filesSplit.get()
     val a      = body
     (a, AggSpill.filesWritten.get() - files, AggSpill.filesSplit.get() - splits)
-
-  private def spillFolders: Seq[String] = Option(spillRoot.list()).map(_.toSeq).getOrElse(Nil)
 
   private val queries = Seq(
     "from lineitem group by l_orderkey select l_orderkey, n = _.count, q = l_quantity.sum, " +
@@ -122,7 +91,7 @@ class AggSpillTest extends UniTest:
     val engine           = engineOf()
     val memory           = MemoryPool().newQuery().withSpill(256L * 1024, spillRoot.getPath)
     val (rows, files, _) = spills {
-      withRelation(queries.head) { r =>
+      withUnexpandedFlow(queries.head) { r =>
         MemoryContext.withCurrent(memory) {
           val op = engine.physicalPlan(GenSQL.expand(r, summon[Context]))
           try op.drain().map(_.size).sum
@@ -142,7 +111,7 @@ class AggSpillTest extends UniTest:
       val engine = engineOf(opts).withSpillThreshold(256L * 1024)
       val memory = engine.newQueryMemory()
       try
-        withRelation(queries(1)) { r =>
+        withUnexpandedFlow(queries(1)) { r =>
           MemoryContext.withCurrent(memory) {
             val op = engine.physicalPlan(GenSQL.expand(r, summon[Context]))
             try
@@ -174,7 +143,7 @@ class AggSpillTest extends UniTest:
   test("should route spilled partitions by another hash unless spilled_routing_remix is off") {
     // PartitionedAggOpTest checks what the flag does
     def flags(opts: OptimizerOptions): Seq[Boolean] =
-      withRelation("from lineitem group by l_comment select l_comment, n = _.count") { r =>
+      withUnexpandedFlow("from lineitem group by l_comment select l_comment, n = _.count") { r =>
         def collect(op: Operator): Seq[Boolean] =
           val own =
             op match

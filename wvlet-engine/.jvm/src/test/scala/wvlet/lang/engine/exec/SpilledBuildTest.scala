@@ -17,27 +17,13 @@ import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.ExprId
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.vector.*
-import wvlet.uni.test.UniTest
-
-import java.io.File
-import java.nio.file.Files
 
 /**
   * A join build that was refused memory while it read its input: back in memory when it wrote
   * nothing out (`unspill_unevicted_build`), and with an in-memory build's filters when it did
   * (`spilled_build_row_filter`)
   */
-class SpilledBuildTest extends UniTest:
-  private val spillRoot = Files.createTempDirectory("wvlet-spilled-build-test").toFile
-
-  override def afterAll: Unit =
-    def rm(f: File): Unit =
-      Option(f.listFiles()).foreach(_.foreach(rm))
-      f.delete()
-    rm(spillRoot)
-
-  private def spillFolders: Seq[String] = Option(spillRoot.list()).map(_.toSeq).getOrElse(Nil)
-
+class SpilledBuildTest extends SpillTests:
   private val threshold = 8L << 20
   private val schema    = Schema(IndexedSeq(Field("k", PType.Int64), Field("v", PType.Int64)))
   private val joined    = Schema(schema.fields ++ schema.fields)

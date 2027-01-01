@@ -13,59 +13,34 @@
  */
 package wvlet.lang.engine.exec
 
-import wvlet.lang.engine.BenchmarkQueries
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
-import wvlet.lang.compiler.Context
-import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.TpchGen
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
-import wvlet.uni.test.UniTest
-
-import java.io.File
-import java.nio.file.Files
 
 /**
   * Shared CTE results past the spill threshold go to one spill file read back by their readers
   * (`spill_cte_results`)
   */
-class CTESpillTest extends UniTest:
-  private val tables    = TpchGen.tables(0.01)
-  private val spillRoot = Files.createTempDirectory("wvlet-cte-spill-test").toFile
-
-  override def afterAll: Unit =
-    def rm(f: File): Unit =
-      Option(f.listFiles()).foreach(_.foreach(rm))
-      f.delete()
-    rm(spillRoot)
+class CTESpillTest extends SpillTests:
+  private val tables = TpchGen.tables(0.01)
 
   // Joins and aggregations keep their input in memory, so only shared results spill
   private val onlyCTEs = OptimizerOptions()
     .withDisabled(Optimization.SpillAggregation)
     .withDisabled(Optimization.SpillJoin)
 
-  private def engineOf(opts: OptimizerOptions = onlyCTEs) =
-    val e = WvletEngine(optimizer = opts)
-      .withMemoryPool(MemoryPool())
-      .withSpillDirectory(spillRoot.getPath)
-    tables.foreach(e.catalog.register)
-    e
-
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
+  private def engineOf(opts: OptimizerOptions = onlyCTEs): WvletEngine = spillingEngine(
+    opts,
+    tables
+  )
 
   private def run(engine: WvletEngine, query: String): EngineResult =
-    val unit = CompilationUnit.fromSqlString(query)
-    val r    = compiler.compileSingleUnit(unit)
-    r.reportAllErrors
-    given ctx: Context = r.context
-    engine.execute(BenchmarkQueries.queryOf(unit).get)
+    withUnexpandedSql(query)(engine.execute(_))
 
   private def rowsOf(r: EngineResult): RowBag = RowBag(r.rows)
 
@@ -74,8 +49,6 @@ class CTESpillTest extends UniTest:
     val before = SharedRows.resultsSpilled.get()
     val a      = body
     (a, SharedRows.resultsSpilled.get() - before)
-
-  private def spillFolders: Seq[String] = Option(spillRoot.list()).map(_.toSeq).getOrElse(Nil)
 
   private val queries = Seq(
     // Two scans of one result, joined: parallel split reads of its blocks
