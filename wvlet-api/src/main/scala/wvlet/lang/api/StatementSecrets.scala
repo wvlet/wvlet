@@ -54,7 +54,7 @@ object StatementSecrets:
   )
 
   // What may come before the secret of an `Authorization:` header
-  private val AuthSchemes = Seq("bearer ", "basic ", "token ", "apikey ")
+  private val AuthSchemes = Set("bearer", "basic", "token", "apikey")
 
   private val LongestName = 100
   // How far to look for the end of a comment, or for a string in a function call
@@ -439,15 +439,20 @@ object StatementSecrets:
         literalAfterPrefix(i) match
           case Some(l) =>
             hideLiterals(l)
-          case None if op.contains(":") && typedValue(i) >= 0 =>
-            val at = typedValue(i)
-            literalAfterPrefix(at).fold(hideExpression(at, "="))(hideLiterals)
           case None if op.contains(":") =>
-            hideHeader(text.substring(start, from).toLowerCase, i)
+            val header = hideHeader(start, from, i)
+            val value  = typedValue(i)
+            if header >= 0 then
+              header
+            else if value >= 0 then
+              literalAfterPrefix(value).fold(hideExpression(value, "="))(hideLiterals)
+            else
+              hideExpression(i, ":")
           case None if op.isDefined =>
             hideExpression(i, op.get)
           case None =>
             -1
+      end if
 
     end hideValue
 
@@ -495,39 +500,68 @@ object StatementSecrets:
 
     // Where the value of `token: array[string] = '...'` starts, given the position of the type, or -1
     private def typedValue(i: Int): Int =
-      val name = wordEnd(i)
-      val end  =
-        if name < n && "([".indexOf(text.charAt(name)) >= 0 then
-          var close = name
-          while close < n && close < name + LongestName && ")]=".indexOf(text.charAt(close)) < 0 do
-            close += 1
-          close + 1
-        else
-          name
+      var end   = wordEnd(i)
+      var depth = 0
+      if end > i && end < n && "([".contains(text.charAt(end)) then
+        while
+          val c = text.charAt(end)
+          if "([".contains(c) then
+            depth += 1
+          else if ")]".contains(c) then
+            depth -= 1
+          end += 1
+          depth > 0 && end < n && end < i + MaxGap &&
+          (isWordChar(text.charAt(end)) || "([)], ".contains(text.charAt(end)))
+        do
+          (
+        )
       val at = afterSpace(end)
-      if name > i && at < n && text.charAt(at) == '=' then
+      // In a string, `abc=` may be a value that ends there
+      if end > i && depth == 0 && at < n && text.charAt(at) == '=' && !text.startsWith("==", at) &&
+        (quote == 0 || at > end)
+      then
         afterSpace(at + 1)
       else
         -1
 
-    // The value of a header such as `Authorization: Bearer ...`, which isn't quoted itself
-    private def hideHeader(name: String, i: Int): Int =
+    // The value of a header such as `Authorization: Bearer ...`, which has no quotes of its own.
+    // Returns -1 if there is none
+    private def hideHeader(start: Int, nameEnd: Int, i: Int): Int =
+      val name            = text.substring(start, nameEnd).toLowerCase
       val isAuthorization = name.contains("authorization")
-      val scheme          = Option
-        .when(isAuthorization)(AuthSchemes)
-        .getOrElse(Nil)
-        .find(s => text.regionMatches(true, i, s, 0, s.length))
-      // Not after every name: `can't read the token: expected ...` is a message
-      if scheme.isDefined || (quote != 0 && (isAuthorization || name.contains("-"))) then
-        val from           = i + scheme.fold(0)(_.length)
-        var until          = from
-        def isEnd(c: Char) = isQuote(c) || c == '\\' || c.isWhitespace
-        while until < n && !isEnd(text.charAt(until)) do
+      val word            = wordEnd(i)
+      val hasScheme       =
+        AuthSchemes.contains(text.substring(i, word).toLowerCase) && afterSpace(word) > word
+      val from =
+        if hasScheme then
+          afterSpace(word)
+        else
+          i
+      // In a string, the header is the rest of it or of its line
+      val inString =
+        quote != 0 &&
+          (isAuthorization || name.contains("-")) &&
+          !(word < n && text.charAt(word) == '(') && !"{[(".contains(text.charAt(i))
+      // A string of a command in a string: sh"curl -H 'Authorization: ...'"
+      val close =
+        if start > 0 && isQuote(text.charAt(start - 1)) then
+          text.charAt(start - 1)
+        else
+          quote
+      var until = from
+      if inString then
+        while until < n && !"\n\\".contains(text.charAt(until)) && text.charAt(until) != close do
           until += 1
+      else if quote == 0 && isAuthorization && hasScheme then
+        while until < n && !text.charAt(until).isWhitespace && !isQuote(text.charAt(until)) do
+          until += 1
+      if until == from then
+        -1
+      else
         hide(from, until, RangeKind.Unquoted)
         until
-      else
-        hideExpression(i, ":")
+
+    end hideHeader
 
     // `password = f('...')`, or password=... in a connection string
     private def hideExpression(i: Int, op: String): Int =

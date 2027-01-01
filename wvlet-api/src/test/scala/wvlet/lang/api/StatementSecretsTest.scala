@@ -70,6 +70,22 @@ class StatementSecretsTest extends UniTest:
       s"sh${Q3}curl -H \"X-Api-Key: s3cret-x\" -d 'a: b' https://h/x${Q3}" ->
         s"sh${Q3}curl -H \"X-Api-Key: ***\" -d 'a: b' https://h/x${Q3}",
       "> Authorization: Basic s3cret-x\n> Accept: a" -> "> Authorization: Basic ***\n> Accept: a",
+      "sh\"curl -H 'X-Api-Key: czNjcmV0LXg=' https://h/x\"" ->
+        "sh\"curl -H 'X-Api-Key: ***' https://h/x\"",
+      "sh\"curl -H 'X-Api-Key: czNjcmV0LQ==' https://h/x\"" ->
+        "sh\"curl -H 'X-Api-Key: ***' https://h/x\"",
+      "sh\"curl -H 'Authorization: TD1 1234/s3cret-x' https://h/x\"" ->
+        "sh\"curl -H 'Authorization: ***' https://h/x\"",
+      "sh\"curl -H 'X-Auth-Token: Bearer  s3cret-x' https://h/x\"" ->
+        "sh\"curl -H 'X-Auth-Token: Bearer  ***' https://h/x\"",
+      "val token: map[string, array[decimal(10,2)]] = 's3cret-x'" ->
+        "val token: map[string, array[decimal(10,2)]] = '***'",
+      "can't run: val token: string = 's3cret-x'"        -> "can't run: val token: string = '***'",
+      "select 'token: abc=', 'password=s3cret-x'"        -> "select 'token: abc=', 'password=***'",
+      "from t select token: from_base64('czNjcmV0LQ==')" -> "from t select token: from_base64(***)",
+      "authorization: token 's3cret-x'"                  -> "authorization: token '***'",
+      "'{authorization: {password: \"s3cret-x\"}}'" -> "'{authorization: {password: \"***\"}}'",
+      "\"api-key: get('s3cret-x')\""                -> "\"api-key: get(***)\"",
       // Cut, or its end isn't certain
       "alter user u password 's3cret-x"             -> "alter user u password '***",
       "alter user u password 'a\\' s3cret-x' "      -> "alter user u password '***",
