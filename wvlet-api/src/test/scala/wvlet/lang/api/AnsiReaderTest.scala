@@ -140,7 +140,9 @@ class AnsiReaderTest extends UniTest:
     g.read("b") shouldBe "b"
     g.reset() shouldBe ""
     // A line of characters that each start a string without an end
-    plain("\u009d" * 100000 + "x") shouldBe "x"
+    val start = System.currentTimeMillis()
+    plain("\u009d" * 400000 + "x") shouldBe "x"
+    (System.currentTimeMillis() - start < 10000) shouldBe true
   }
 
 end AnsiReaderTest

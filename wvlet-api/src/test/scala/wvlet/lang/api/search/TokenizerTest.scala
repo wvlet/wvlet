@@ -37,6 +37,49 @@ class TokenizerTest extends UniTest:
       .tokenize(text, (_, _, _, start, end) => found += text.substring(start, end))
     found.result()
 
+  test("should keep the terms of a version of the analyzers") {
+    // Indexes store the version, and are read with the terms of this build
+    val text =
+      """The engineers' connections were hopefully relational, running generalizations of conditional
+        |agreed ponies caresses. Café ÀÉÎ Straße ΣΊΣΥΦΟΣ ﬁne Ａｂｃ１２３ 3.14 v2.0-rc1 foo_bar a@b.com
+        |東京都港区にある、ガギグ ｶﾞｷﾞｸﾞ か\u3099 한국어 각 ① ㈱ 👨‍👩‍👧 🇯🇵 naïve cafe\u0301 İstanbul हिन्दी ไทย עברית
+        |العربية 𠮷野家 x\u200by soft\u00adhyphen""".stripMargin
+    val terms = TextAnalyzer
+      .all
+      .map { analyzer =>
+        val found  = StringBuilder()
+        val length = analyzer
+          .newTokenizer()
+          .tokenize(
+            text,
+            (chars, length, position, start, end) =>
+              found ++= s"${String(chars, 0, length)} ${position} ${start} ${end}\n"
+          )
+        analyzer.name -> (length, found.result().hashCode)
+      }
+    val table    = (UnicodeTableData.classes.hashCode, UnicodeTableData.folds.hashCode)
+    val found    = (TextAnalyzer.Version, table, terms)
+    val expected = (
+      1,
+      (1520893034, 1517378820),
+      List(
+        "words"        -> (65, 1565778983),
+        "words+porter" -> (65, 945670063),
+        "trigrams"     -> (304, 1128040741)
+      )
+    )
+    if found != expected then
+      fail(
+        s"Texts give other terms than before, so indexes built by released versions would miss rows. Raise TextAnalyzer.Version, and then write here: ${found}"
+      )
+  }
+
+  test("should fold a folded character to itself") {
+    (0 to Character.MAX_CODE_POINT).filter { cp =>
+      UnicodeTable.fold(UnicodeTable.fold(cp)) != UnicodeTable.fold(cp)
+    } shouldBe Nil
+  }
+
   test("should cut text into lowercase words without accents") {
     terms("The Quick, brown-fox's 2nd café! ÀÉÎ") shouldBe
       List("the", "quick", "brown", "fox", "s", "2nd", "cafe", "aei")
