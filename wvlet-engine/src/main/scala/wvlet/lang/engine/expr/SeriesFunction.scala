@@ -117,6 +117,10 @@ class SeriesFunction(name: String, inclusive: Boolean) extends (Seq[VExpr] => VE
         noFunction(types)
 
   private def steps(start: Long, stop: Long, by: Interval): Any =
+    if ValueOps.isInfinite(start) || ValueOps.isInfinite(stop) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"${name} with infinite bounds is not supported")
     val signs = Seq(by.months.sign, by.days.sign, by.micros.sign.toInt).filter(_ != 0).distinct
     if signs.isEmpty then
       throw StatusCode.INVALID_ARGUMENT.newException(s"${name} step must not be 0")

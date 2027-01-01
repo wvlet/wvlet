@@ -320,9 +320,23 @@ object DateTimeFunctions:
   /**
     * Parse `s` with strftime codes, as DuckDB's `strptime`: the whole string must match. Returns
     * microseconds since the epoch: an instant when the format has `%z` or `%Z`, a wall-clock time
-    * otherwise. Returns None when the string does not match
+    * otherwise. Returns None when the string does not match. `infinity`, `-infinity`, and `epoch`
+    * match every format
     */
-  def strptime(s: String, format: String): Option[Long] =
+  def strptime(s: String, format: String): Option[Long] = specialTime(s.trim).orElse(
+    strptimeByFormat(s, format)
+  )
+
+  private def specialTime(t: String): Option[Long] =
+    val infinite = ValueOps.infinitySign(t)
+    if infinite != 0 then
+      Some(infinite * Long.MaxValue)
+    else if t.equalsIgnoreCase("epoch") then
+      Some(0L)
+    else
+      None
+
+  private def strptimeByFormat(s: String, format: String): Option[Long] =
     var pos                     = 0
     var year                    = 1900
     var month                   = 1
@@ -547,6 +561,6 @@ object DateTimeFunctions:
         }
     end if
 
-  end strptime
+  end strptimeByFormat
 
 end DateTimeFunctions

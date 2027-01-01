@@ -62,7 +62,7 @@ object RowFns:
       case PType.Date =>
         ValueOps.dateToTimestamp(v.asInstanceOf[Int])
       case PType.Str =>
-        ValueOps.parseTimestamp(v.asInstanceOf[String])
+        ValueOps.parseFiniteTimestamp(v.asInstanceOf[String])
       case _ =>
         ValueOps.toLong(v)
 
@@ -141,12 +141,16 @@ object RowFns:
       case _ =>
         v.asInstanceOf[Long]
 
-  /** Add an interval to a timestamp's microseconds */
-  private def addToTimestamp(micros: Long, iv: Interval): Long = ValueOps.addDaysAndMicros(
-    ValueOps.addMonthsToTimestamp(micros, iv.months),
-    iv.days,
-    iv.micros
-  )
+  /** Add an interval to a timestamp's microseconds. An infinite timestamp stays infinite */
+  private def addToTimestamp(micros: Long, iv: Interval): Long =
+    if ValueOps.isInfinite(micros) then
+      micros
+    else
+      ValueOps.addDaysAndMicros(
+        ValueOps.addMonthsToTimestamp(micros, iv.months),
+        iv.days,
+        iv.micros
+      )
 
   /** The concatenation of values of `types`, with NULL as an empty string */
   private def concatStrings(types: Array[PType]): Array[Any] => Any =
@@ -433,7 +437,10 @@ object RowFns:
     "timestamp_diff" -> { p =>
       val lt = ptype(p(0))
       val rt = ptype(p(1))
-      a => Interval.difference(Math.subtractExact(toMicros(lt, a(0)), toMicros(rt, a(1))))
+      a =>
+        if ValueOps.isInfiniteTime(lt, a(0)) || ValueOps.isInfiniteTime(rt, a(1)) then
+          throw StatusCode.INVALID_ARGUMENT.newException("Cannot subtract infinite timestamps")
+        Interval.difference(Math.subtractExact(toMicros(lt, a(0)), toMicros(rt, a(1))))
     },
     "interval_mul" ->
       (_ => a => Interval.times(a(0).asInstanceOf[Interval], a(1).asInstanceOf[Long])),

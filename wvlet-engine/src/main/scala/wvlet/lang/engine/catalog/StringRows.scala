@@ -85,24 +85,10 @@ object StringRows:
             case Some(v: String) if isBase64 && ptype == PType.BinaryT =>
               b.add(Blob.wrap(Encoding.fromBase64(v)))
             case Some(v: String) =>
-              b.add(infiniteOf(v, ptype).getOrElse(ValueOps.cast(v, PType.Str, ptype)))
+              b.add(ValueOps.cast(v, PType.Str, ptype))
         }
         b.result()
       }
     Batch(cols.toArray, rows.size)
-
-  /** DuckDB's infinite dates and timestamps, which a cast in a query doesn't read */
-  private def infiniteOf(text: String, to: PType): Option[Any] =
-    (text, to) match
-      case ("infinity", PType.Date) =>
-        Some(Int.MaxValue)
-      case ("-infinity", PType.Date) =>
-        Some(-Int.MaxValue)
-      case ("infinity", PType.Timestamp) =>
-        Some(Long.MaxValue)
-      case ("-infinity", PType.Timestamp) =>
-        Some(-Long.MaxValue)
-      case _ =>
-        None
 
 end StringRows

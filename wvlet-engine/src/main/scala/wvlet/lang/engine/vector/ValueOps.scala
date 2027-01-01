@@ -888,7 +888,7 @@ object ValueOps:
   def parseTimeOfDay(s: String): Long =
     val t = s.strip
     if t.takeWhile(_ != ':').exists(c => !isAsciiDigit(c)) then
-      Math.floorMod(parseTimestamp(t), MicrosPerDay)
+      Math.floorMod(parseFiniteTimestamp(t), MicrosPerDay)
     else
       def fail = castError(s, "time")
       val end  = t.indexWhere(c => !isAsciiDigit(c) && c != ':' && c != '.')
@@ -954,17 +954,30 @@ object ValueOps:
   /**
     * Parse a DATE string as DuckDB does: the year, the month, and the day, with `-`, `/`, or a
     * space between them (the same one twice), and then nothing or a time after a space or `T`.
-    * Years run from 1 to 294247
+    * Years run from 1 to 294247. `infinity` and `-infinity` are the infinite dates
     */
   def parseDate(s: String): Int =
-    val t         = s.trim
-    val (days, i) = datePrefix(s, t, "date")
-    if i < t.length then
-      if t(i) != ' ' && t(i) != 'T' then
-        throw castError(s, "date")
-      // The time must be well-formed, but doesn't change the date; DuckDB ignores the zone
-      parseTime(s, t.substring(i + 1).trim, "date")
-    days
+    val t        = s.trim
+    val infinite = infinitySign(t)
+    if infinite != 0 then
+      infinite * Int.MaxValue
+    else
+      val (days, i) = datePrefix(s, t, "date")
+      if i < t.length then
+        if t(i) != ' ' && t(i) != 'T' then
+          throw castError(s, "date")
+        // The time must be well-formed, but doesn't change the date; DuckDB ignores the zone
+        parseTime(s, t.substring(i + 1).trim, "date")
+      days
+
+  /** 1 for the text `infinity` in any case, -1 for `-infinity`, and 0 for another text */
+  private[engine] def infinitySign(t: String): Int =
+    if t.equalsIgnoreCase("infinity") then
+      1
+    else if t.equalsIgnoreCase("-infinity") then
+      -1
+    else
+      0
 
   /** The days of the date at the start of `t`, and the index after it */
   private def datePrefix(s: String, t: String, tpe: String): (Int, Int) =
@@ -997,9 +1010,18 @@ object ValueOps:
 
   /**
     * Parse a TIMESTAMP string. A trailing zone (`Z`, `+09`, `+09:30`, `-0500`, or a zone name such
-    * as `Asia/Tokyo`) is dropped, as DuckDB does for a cast to TIMESTAMP
+    * as `Asia/Tokyo`) is dropped, as DuckDB does for a cast to TIMESTAMP. `infinity` and
+    * `-infinity` are the infinite timestamps
     */
   def parseTimestamp(s: String): Long =
+    val infinite = infinitySign(s.trim)
+    if infinite != 0 then
+      infinite * Long.MaxValue
+    else
+      parseFiniteTimestamp(s)
+
+  /** [[parseTimestamp]] for a caller that computes with the micros, which fails on `infinity` */
+  private[engine] def parseFiniteTimestamp(s: String): Long =
     val (local, zone) = parseLocalTimestamp(s)
     // The zone is dropped, but it must still be an offset or a known zone name
     zone.foreach(checkZone)
@@ -1011,19 +1033,23 @@ object ValueOps:
 
   /**
     * Parse a TIMESTAMP WITH TIME ZONE string: a trailing offset or zone name is applied, and a time
-    * without one is in the session time zone, UTC
+    * without one is in the session time zone, UTC. `infinity` and `-infinity` have no zone
     */
   def parseTimestampTz(s: String): Long =
-    val (local, zone) = parseLocalTimestamp(s)
-    zone match
-      case None =>
-        local
-      case Some(z) =>
-        parseOffsetSeconds(z) match
-          case Some(sec) =>
-            addDaysAndMicros(local, 0L, -sec * MicrosPerSecond)
-          case None =>
-            TimeZones.toInstant(local, z)
+    val infinite = infinitySign(s.trim)
+    if infinite != 0 then
+      infinite * Long.MaxValue
+    else
+      val (local, zone) = parseLocalTimestamp(s)
+      zone match
+        case None =>
+          local
+        case Some(z) =>
+          parseOffsetSeconds(z) match
+            case Some(sec) =>
+              addDaysAndMicros(local, 0L, -sec * MicrosPerSecond)
+            case None =>
+              TimeZones.toInstant(local, z)
 
   /** A numeric UTC offset (`Z`, `+09`, `+0930`, `+09:30`, `-05`) in seconds */
   private def parseOffsetSeconds(z: String): Option[Long] =

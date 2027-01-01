@@ -75,6 +75,17 @@ class DateTimeFunctionsTest extends UniTest:
     ValueOps.formatTimestampTz(ts("2024-01-01 01:00:00")) shouldBe "2024-01-01 01:00:00+00"
   }
 
+  test("should read infinity as a date or timestamp, but not where the micros are computed with") {
+    ValueOps.parseDate(" Infinity ") shouldBe Int.MaxValue
+    ValueOps.parseDate("-infinity") shouldBe -Int.MaxValue
+    ValueOps.parseTimestamp("INFINITY") shouldBe Long.MaxValue
+    ValueOps.parseTimestampTz("-infinity") shouldBe -Long.MaxValue
+    DateTimeFunctions.strptime("-infinity", "%Y") shouldBe Some(-Long.MaxValue)
+    DateTimeFunctions.strptime("Epoch", "%Y") shouldBe Some(0L)
+    intercept[WvletLangException](ValueOps.parseFiniteTimestamp("infinity"))
+    intercept[WvletLangException](ValueOps.parseTimeOfDay("infinity"))
+  }
+
   test("should convert between wall-clock times and instants") {
     TimeZones.toInstant(ts("2024-01-01 10:00:00"), "UTC") shouldBe ts("2024-01-01 10:00:00")
     TimeZones.toInstant(ts("2024-01-01 10:00:00"), "Asia/Tokyo") shouldBe ts("2024-01-01 01:00:00")
