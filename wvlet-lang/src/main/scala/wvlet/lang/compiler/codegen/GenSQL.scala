@@ -277,6 +277,17 @@ object GenSQL extends Phase("generate-sql"):
         )
       case c: CreateTable if c.replace && !context.dbType.supportCreateOrReplace =>
         // Engines without CREATE OR REPLACE decompose it into an explicit drop + create
+        c.tableElems
+          .collectFirst {
+            case l: LikeTableDef if l.tableName.fullName.equalsIgnoreCase(c.table.fullName) =>
+              throw StatusCode
+                .NOT_IMPLEMENTED
+                .newException(
+                  s"create or replace table ${c.table.fullName} can't copy the columns of the " +
+                    s"table that it replaces on ${context.dbType}",
+                  l.sourceLocation
+                )
+          }
         withHeader(s"drop table if exists ${sqlName(c.table.fullName)}", c.sourceLocation) ::
           createTableSQL(c.copy(replace = false), gen)
       case c: CreateTable =>

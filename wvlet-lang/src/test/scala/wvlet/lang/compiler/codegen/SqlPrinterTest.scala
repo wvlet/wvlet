@@ -425,6 +425,7 @@ class SqlPrinterTest extends UniTest:
     print("create table t (a boolean default 1 = 1 not null)") shouldContain "1 = 1"
     print("create table t (a int default case when 1 not in (2) then 1 end not null)") shouldContain
       "not in"
+    print("create table t (a boolean default 1 between 0 and 2 not null)") shouldContain "0 and 2"
     val inColumn = print("create table t (id int primary key, a int unique)")
     inColumn shouldContain "id int primary key"
     inColumn shouldContain "a int unique"

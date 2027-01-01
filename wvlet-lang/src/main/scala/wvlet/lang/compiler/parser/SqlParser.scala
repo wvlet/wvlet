@@ -555,7 +555,10 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         if columnDef.primaryKey || columnDef.unique then
           throw StatusCode
             .NOT_IMPLEMENTED
-            .newException("ADD COLUMN with a PRIMARY KEY or UNIQUE constraint is not yet supported")
+            .newException(
+              "ADD COLUMN with a PRIMARY KEY or UNIQUE constraint is not yet supported",
+              columnToken.sourceLocation(using compilationUnit)
+            )
         AlterTable(
           tableName,
           tableIfExists,
@@ -2926,7 +2929,10 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   def valueExpression(): Expression =
     /** @param after the predicate `expr` ends with, which can't be followed by another one */
     def valueExpressionRest(expr: Expression, after: Chained = Chained.Nothing): Expression =
-      val t       = scanner.lookAhead()
+      val t           = scanner.lookAhead()
+      val endsDefault =
+        inColumnDefault && t.token == SqlToken.NOT &&
+          scanner.peekTokens(2) == List(SqlToken.NOT, SqlToken.NULL)
       val chained =
         after match
           case Chained.Comparison =>
@@ -2941,12 +2947,14 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               .contains(SqlToken.DISTINCT)
           case Chained.Between =>
             Set(SqlToken.IN, SqlToken.NOT, SqlToken.LIKE, SqlToken.RLIKE, SqlToken.BETWEEN)
-              .contains(t.token)
+              .contains(t.token) && !endsDefault
           case Chained.Nothing =>
             false
       if chained then
         unexpected(t, "Chained comparisons are not supported, use AND to combine comparisons")
       t.token match
+        case _ if endsDefault =>
+          expr
         case SqlToken.EQ =>
           consume(SqlToken.EQ)
           val right = additiveExpression()
@@ -3029,9 +3037,6 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           consume(SqlToken.RLIKE)
           val right = additiveExpression()
           valueExpressionRest(RLike(expr, right, spanFrom(t)))
-        case SqlToken.NOT
-            if inColumnDefault && scanner.peekTokens(2) == List(SqlToken.NOT, SqlToken.NULL) =>
-          expr
         case SqlToken.NOT =>
           consume(SqlToken.NOT)
           val t2 = scanner.lookAhead()
