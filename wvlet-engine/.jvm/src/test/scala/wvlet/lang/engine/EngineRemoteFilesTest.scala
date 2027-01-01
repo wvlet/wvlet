@@ -15,34 +15,18 @@ package wvlet.lang.engine
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.remote.RemoteAccess
-import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.RemoteFiles
 import wvlet.lang.engine.catalog.RemoteS3TestConfig
-import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.VersionClock
-import wvlet.uni.io.FileSystem
-import wvlet.uni.io.IOPath
-import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.DriverManager
 import scala.jdk.CollectionConverters.*
 
-class EngineRemoteFilesTest extends UniTest:
-  private val dir    = Files.createTempDirectory("wvlet-remote")
-  private val server = RangeServer()
-  private val s3     = S3Settings
-    .default
-    .withEndpoint(server.url)
-    .withRegion("us-east-1")
-    .withPathStyle(true)
-    .withAnonymous(true)
-
+class EngineRemoteFilesTest extends RemoteFilesSuite:
   private def duckdb(sql: String): Seq[Seq[String]] =
     val c = DriverManager.getConnection("jdbc:duckdb:")
     try
@@ -71,29 +55,11 @@ class EngineRemoteFilesTest extends UniTest:
     )
     p
 
-  private val a         = parquet("a.parquet", 100000)
-  private val b         = parquet("b.parquet", 100000, 1000000)
-  private val aBytes    = Files.readAllBytes(a)
-  private val bBytes    = Files.readAllBytes(b)
-  private val aUrl      = s"${server.url}/d/a.parquet"
-  private val compiler  = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-  private def newEngine = WvletEngine(s3 = s3)
-
-  override def afterAll: Unit =
-    server.close()
-    FileSystem.deleteRecursively(IOPath.parse(dir.toString))
-
-  private def run(q: String, engine: WvletEngine = newEngine): Seq[Seq[Any]] =
-    val unit           = CompilationUnit.fromWvletString(q)
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    val query          = EngineTPCHBench
-      .queryOf(unit)
-      .getOrElse {
-        throw r.failureReport.values.headOption.getOrElse(Exception("No query"))
-      }
-    engine.execute(query).rows.map(_.toSeq).toSeq
-
+  private val a             = parquet("a.parquet", 100000)
+  private val b             = parquet("b.parquet", 100000, 1000000)
+  private val aBytes        = Files.readAllBytes(a)
+  private val bBytes        = Files.readAllBytes(b)
+  private val aUrl          = s"${server.url}/d/a.parquet"
   private def fresh(): Unit =
     server.reset()
     RemoteFiles.clear()
@@ -103,10 +69,8 @@ class EngineRemoteFilesTest extends UniTest:
   // Let enough time pass that what is known of the files' versions is read again
   private def expireVersions(): Unit = VersionClock.advance(ParquetSource.VersionRecheckNanos)
 
-  private def fails(code: StatusCode)(body: => Any): String =
-    val e = intercept[WvletLangException](body)
-    if e.statusCode != code then
-      fail(s"Expected ${code}, but got ${e.statusCode}: ${e.getMessage}")
+  override protected def fails(code: StatusCode)(body: => Any): String =
+    val e = failure(code)(body)
     Seq("secret", "Signature").foreach { s =>
       e.getMessage.contains(s) shouldBe false
     }
@@ -143,12 +107,6 @@ class EngineRemoteFilesTest extends UniTest:
         e.statusCode shouldBe StatusCode.QUERY_CANCELLED
       case other =>
         fail(s"Expected QUERY_CANCELLED, but got ${other}")
-
-  private def withPolicy[A](prefixes: String*)(body: => A): A =
-    val prev = RemoteAccess.policy
-    RemoteAccess.setProcessPolicy(RemoteAccessPolicy.allowPrefixes(prefixes))
-    try body
-    finally RemoteAccess.setProcessPolicy(prev)
 
   private val queries = Seq(
     "from '@' agg _.count as c",

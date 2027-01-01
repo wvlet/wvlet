@@ -15,17 +15,12 @@ package wvlet.lang.engine.catalog
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.remote.RemoteAccess
-import wvlet.lang.compiler.remote.RemoteAccessPolicy
-import wvlet.lang.engine.EngineTPCHBench
-import wvlet.lang.engine.RangeServer
+import wvlet.lang.engine.RemoteFilesSuite
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.model.plan.Relation
 import wvlet.uni.cloud.AwsCredentials
 import wvlet.uni.cloud.AwsCredentialsProvider
 import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
@@ -39,7 +34,6 @@ import wvlet.uni.http.HttpClientConfig
 import wvlet.uni.http.HttpStatus
 import wvlet.uni.http.Request
 import wvlet.uni.http.Response
-import wvlet.uni.test.UniTest
 
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -52,22 +46,7 @@ import scala.jdk.CollectionConverters.*
   * Globs on S3 and Iceberg tables on https and S3 read by the row groups of their files
   * (`remote_file_scans`), from an in-process server
   */
-class RemoteDatasetScanTest extends UniTest:
-  private val dir    = Files.createTempDirectory("wvlet-remote-scans")
-  private val server = RangeServer()
-  private val s3     = S3Settings
-    .default
-    .withEndpoint(server.url)
-    .withRegion("us-east-1")
-    .withPathStyle(true)
-    .withAnonymous(true)
-
-  private val compiler = Compiler(
-    CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(dir.toString))
-  )
-
-  override def afterAll: Unit = server.close()
-
+class RemoteDatasetScanTest extends RemoteFilesSuite:
   private def duckdb(sql: String): Unit =
     val c = DriverManager.getConnection("jdbc:duckdb:")
     try c.createStatement().execute(sql)
@@ -151,25 +130,6 @@ class RemoteDatasetScanTest extends UniTest:
     server.put("/bucket/g/b.parquet", bBytes, Some("\"b1\""))
     serve("single", single)
     serve("bucketed", bucketed)
-
-  private def compiled[A](q: String)(f: Context ?=> Relation => A): A =
-    val unit           = CompilationUnit.fromWvletString(q)
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    f(
-      EngineTPCHBench
-        .queryOf(unit)
-        .getOrElse(throw r.failureReport.values.headOption.getOrElse(Exception("No query")))
-    )
-
-  private def run(q: String, engine: WvletEngine = WvletEngine(s3 = s3)): Seq[Seq[Any]] =
-    compiled(q)(engine.execute(_).rows.map(_.toSeq).toSeq)
-
-  private def fails(code: StatusCode)(body: => Any): String =
-    val e = intercept[WvletLangException](body)
-    if e.statusCode != code then
-      fail(s"Expected ${code}, but got ${e.statusCode}: ${e.getMessage}")
-    e.getMessage
 
   // The source that one query reads `path` through
   private def queryOf(path: String, fileScans: Boolean = true): ParquetSource = ParquetSource(
@@ -652,15 +612,12 @@ class RemoteDatasetScanTest extends UniTest:
 
   test("should check every data file of a table against the policy") {
     fresh()
-    val prev = RemoteAccess.policy
-    RemoteAccess.setProcessPolicy(RemoteAccessPolicy.allowPrefixes(Seq("s3://bucket/")))
-    try
+    withPolicy("s3://bucket/") {
       val table = RemoteTable("s3://bucket/single", s3, fileScans = true)
       server.requests.clear()
       fails(StatusCode.PERMISSION_DENIED)(table.file("s3://other/x.parquet"))
       server.requests.size shouldBe 0
-    finally
-      RemoteAccess.setProcessPolicy(prev)
+    }
   }
 
 end RemoteDatasetScanTest

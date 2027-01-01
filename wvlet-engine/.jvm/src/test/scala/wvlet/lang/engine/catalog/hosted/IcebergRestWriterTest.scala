@@ -14,13 +14,11 @@
 package wvlet.lang.engine.catalog.hosted
 
 import wvlet.lang.api.StatusCode
-import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.engine.catalog.DataFileWriter
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.engine.catalog.IcebergWriter
-import wvlet.lang.engine.catalog.RemoteFiles
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableRead
 import wvlet.lang.engine.vector.*
@@ -34,16 +32,11 @@ import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.cloud.parquet.ParquetSchema
 import wvlet.uni.cloud.parquet.ParquetType
 import wvlet.uni.cloud.parquet.ParquetWriteMode
-import wvlet.uni.test.UniTest
 
 import scala.jdk.CollectionConverters.*
 
 /** Commits to an Iceberg REST catalog */
-class IcebergRestWriterTest extends UniTest:
-  private val fake = FakeIcebergRest()
-
-  override def afterAll: Unit = fake.close()
-
+class IcebergRestWriterTest extends RestCatalogSuite:
   private val columns = Schema(IndexedSeq(Field("id", PType.Int64), Field("place", PType.Str)))
 
   private def rows(rs: (Long, String)*): Seq[Batch] =
@@ -56,19 +49,13 @@ class IcebergRestWriterTest extends UniTest:
     Seq(Batch(Array(ids.result(), places.result()), rs.size))
 
   private def withCatalog[A](properties: (String, Any)*)(body: HostedCatalog => A): A =
-    val c = HostedCatalog.of(
+    withCatalogOf(
       ConnectorConfig(
         name = "lake",
         `type` = "iceberg_rest",
         properties = Map[String, Any]("uri" -> fake.uri) ++ properties
       )
-    )
-    try body(c)
-    finally c.close()
-
-  private def fresh(): Unit =
-    fake.reset()
-    RemoteFiles.clear()
+    )(body)
 
   private def idsOf(c: HostedCatalog): Seq[Long] =
     c.find("sales", "t", "t")
@@ -77,12 +64,6 @@ class IcebergRestWriterTest extends UniTest:
       .flatMap(b => (0 until b.size).map(b.column(0).get(_).toString.toLong))
       .toSeq
       .sorted
-
-  private def fails(code: StatusCode)(body: => Any): String =
-    val e = intercept[WvletLangException](body)
-    if e.statusCode != code then
-      fail(s"Expected ${code}, but got ${e.statusCode}: ${e.getMessage}")
-    e.getMessage
 
   private def partitioned(schema: ParquetSchema): Unit =
     val client = IcebergRestCatalog(IcebergRestConfig().withUri(fake.uri).withVendedCredentials)

@@ -15,13 +15,9 @@ package wvlet.lang.engine
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.remote.RemoteAccess
-import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.engine.catalog.HeldRow
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.RemoteFiles
-import wvlet.lang.engine.catalog.S3Settings
 import wvlet.uni.cloud.iceberg.Iceberg
 import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
@@ -30,35 +26,14 @@ import wvlet.uni.cloud.parquet.ParquetTableFormat
 import wvlet.uni.cloud.parquet.ParquetWriteMode
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
-import wvlet.uni.test.UniTest
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
-import java.nio.file.Files
 import scala.jdk.CollectionConverters.*
 
 /** Iceberg tables on https and S3, read by the engine from an in-process server */
-class EngineRemoteIcebergTest extends UniTest:
-  private val dir    = Files.createTempDirectory("wvlet-remote-iceberg")
-  private val server = RangeServer()
-  private val s3     = S3Settings
-    .default
-    .withEndpoint(server.url)
-    .withRegion("us-east-1")
-    .withPathStyle(true)
-    .withAnonymous(true)
-
-  private val compiler = Compiler(
-    CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(dir.toString))
-  )
-
-  private def newEngine = WvletEngine(baseDir = dir.toString, s3 = s3)
-
-  override def afterAll: Unit =
-    server.close()
-    FileSystem.deleteRecursively(IOPath.parse(dir.toString))
-
+class EngineRemoteIcebergTest extends RemoteFilesSuite:
   /** A table of 2 commits, each of 3 files, then a delete of 5 rows: 55 rows in v3, 30 in v1 */
   private def newTable(name: String, places: Seq[String]): IOPath =
     val root    = IOPath.parse(dir.resolve(name).toString)
@@ -121,29 +96,8 @@ class EngineRemoteIcebergTest extends UniTest:
   private def table     = s"${server.url}/t"
   private def v(n: Int) = s"${table}/metadata/v${n}.metadata.json"
 
-  private def run(q: String, engine: WvletEngine = newEngine): Seq[Seq[Any]] =
-    val unit           = CompilationUnit.fromWvletString(q)
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    val query          = EngineTPCHBench
-      .queryOf(unit)
-      .getOrElse(throw r.failureReport.values.headOption.getOrElse(Exception("No query")))
-    engine.execute(query).rows.map(_.toSeq).toSeq
-
   private def count(path: String): Long =
     run(s"from '${path}' agg _.count as c").head.head.toString.toLong
-
-  private def fails(code: StatusCode)(body: => Any): String =
-    val e = intercept[WvletLangException](body)
-    if e.statusCode != code then
-      fail(s"Expected ${code}, but got ${e.statusCode}: ${e.getMessage}")
-    e.getMessage
-
-  private def withPolicy[A](prefixes: String*)(body: => A): A =
-    val prev = RemoteAccess.policy
-    RemoteAccess.setProcessPolicy(RemoteAccessPolicy.allowPrefixes(prefixes))
-    try body
-    finally RemoteAccess.setProcessPolicy(prev)
 
   private def gets(part: String): Int = server
     .requests

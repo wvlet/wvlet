@@ -6,13 +6,9 @@ import wvlet.lang.compiler.*
 import wvlet.lang.engine.catalog.EngineCatalog
 import wvlet.lang.engine.catalog.HeldRow
 import wvlet.lang.engine.catalog.RemoteFiles
-import wvlet.lang.engine.catalog.S3Settings
 import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
 import wvlet.uni.cloud.parquet.ParquetTableFormat
-import wvlet.uni.io.FileSystem
-import wvlet.uni.io.IOPath
-import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 import java.nio.file.Path
@@ -23,23 +19,10 @@ case class TextIdRow(id: String, place: String) derives wvlet.uni.weaver.Weaver
 /**
   * Types of remote globs and Iceberg tables, and a file that changes between compiling and running
   */
-class EngineRemoteTypesTest extends UniTest:
-  private val dir    = Files.createTempDirectory("wvlet-remote-types")
-  private val server = RangeServer()
-  private val s3     = S3Settings
-    .default
-    .withEndpoint(server.url)
-    .withRegion("us-east-1")
-    .withPathStyle(true)
-    .withAnonymous(true)
-
-  override def afterAll: Unit =
-    server.close()
-    FileSystem.deleteRecursively(IOPath.parse(dir.toString))
-
+class EngineRemoteTypesTest extends RemoteFilesSuite:
   private val engine = WvletEngine(baseDir = dir.toString, s3 = s3)
 
-  private val compiler =
+  override protected lazy val compiler: Compiler =
     val c = Compiler(
       CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(dir.toString)).withTypeRemoteFiles(
         true
@@ -74,20 +57,15 @@ class EngineRemoteTypesTest extends UniTest:
   )
 
   /** Compile now, and run when the result is called */
-  private def compiled(q: String): () => Seq[Seq[Any]] =
-    val unit           = CompilationUnit.fromWvletString(q)
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    r.failureReport.values.headOption.foreach(e => throw e)
-    val query = EngineTPCHBench.queryOf(unit).get
-    () => engine.execute(query).rows.map(_.toSeq).toSeq
+  private def prepared(q: String): () => Seq[Seq[Any]] =
+    compiled(q)(r => () => engine.execute(r).rows.map(_.toSeq).toSeq)
 
   private val upperPlaces = "group by place.upper as p agg _.count as c"
 
   test("resolve methods on the columns of a glob") {
     put("/bucket/d/a.parquet", ints, "a")
     put("/bucket/d/b.parquet", ints, "b")
-    compiled(s"from 's3://bucket/d/*.parquet' ${upperPlaces}")() shouldBe Seq(Seq("AB", 20L))
+    prepared(s"from 's3://bucket/d/*.parquet' ${upperPlaces}")() shouldBe Seq(Seq("AB", 20L))
   }
 
   test("resolve methods on the columns of an Iceberg table") {
@@ -100,25 +78,25 @@ class EngineRemoteTypesTest extends UniTest:
     filesOf(table).foreach { f =>
       put(s"/bucket/t/${table.relativize(f)}", Files.readAllBytes(f), f.getFileName.toString)
     }
-    compiled(s"from 's3://bucket/t' ${upperPlaces}")() shouldBe Seq(Seq("AB", 10L))
+    prepared(s"from 's3://bucket/t' ${upperPlaces}")() shouldBe Seq(Seq("AB", 10L))
   }
 
   test("fail a query when the columns of its file changed after compiling") {
     val url = s"${server.url}/c.parquet"
     put("/c.parquet", ints, "c1")
-    val run = compiled(s"from '${url}' ${upperPlaces}")
+    val run = prepared(s"from '${url}' ${upperPlaces}")
     put("/c.parquet", texts, "c2")
     RemoteFiles.clear()
     val e = intercept[WvletLangException](run())
     e.statusCode shouldBe StatusCode.QUERY_EXECUTION_FAILURE
     e.getMessage shouldContain "changed after the query was compiled"
-    compiled(s"from '${url}' ${upperPlaces}")() shouldBe Seq(Seq("AB", 1L))
+    prepared(s"from '${url}' ${upperPlaces}")() shouldBe Seq(Seq("AB", 1L))
   }
 
   test("run on a new version of the file that has the same columns") {
     val url = s"${server.url}/same.parquet"
     put("/same.parquet", ints, "s1")
-    val run = compiled(s"from '${url}' ${upperPlaces}")
+    val run = prepared(s"from '${url}' ${upperPlaces}")
     put("/same.parquet", ints, "s2")
     RemoteFiles.clear()
     run() shouldBe Seq(Seq("AB", 10L))
@@ -131,7 +109,7 @@ class EngineRemoteTypesTest extends UniTest:
       new Thread:
         override def run(): Unit =
           try
-            compiled(s"from '${server.url}/slow.parquet' ${upperPlaces}")
+            prepared(s"from '${server.url}/slow.parquet' ${upperPlaces}")
           catch
             case e: Throwable =>
               error = Some(e)
