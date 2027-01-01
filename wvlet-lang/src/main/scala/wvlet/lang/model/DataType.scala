@@ -359,11 +359,11 @@ object DataType extends LogSupport:
 
   private def quotedTypeName(name: String): String =
     val isTypeVariable = name.startsWith("$") && NameExpr.isPlainName(name.drop(1))
-    if isTypeVariable || NameExpr.isPlainName(name) && !NameExpr.isWvletReserved(name) then
+    if isTypeVariable then
       name
     else
       // Also a SQL type held as text, such as `row(id bigint)`, which reads back as the same text
-      NameExpr.quotedInWvlet(name)
+      NameExpr.inWvlet(name)
 
   /** Whether `t` is a struct with named fields, or holds one */
   def hasNamedField(t: DataType): Boolean = t

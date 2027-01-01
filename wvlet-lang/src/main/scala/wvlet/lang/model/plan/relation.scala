@@ -278,9 +278,9 @@ enum TablePin:
       case AtVersion(v) =>
         s"at version ${v}"
       case AtSnapshot(n) =>
-        s"at snapshot ${TablePin.nameInWvlet(n)}"
+        s"at snapshot ${NameExpr.inWvlet(n)}"
       case AtBranch(n) =>
-        s"at branch ${TablePin.nameInWvlet(n)}"
+        s"at branch ${NameExpr.inWvlet(n)}"
       case c: Changes =>
         s"changes(${c.args})"
       case f: Files =>
@@ -299,13 +299,6 @@ object TablePin:
     "_time"       -> DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = true)
   )
 
-  /** The name of a snapshot, branch, or column as the parser reads it */
-  private def nameInWvlet(name: String): String =
-    if NameExpr.isPlainName(name) && !NameExpr.isWvletReserved(name) then
-      name
-    else
-      NameExpr.quotedInWvlet(name)
-
   extension (f: Files)
     /** The function that reads it: `files`, `read_text`, `read_bytes`, or `blame` */
     def function: String =
@@ -323,7 +316,7 @@ object TablePin:
     /** The arguments after the table, e.g. `from: 120, net: true` */
     def args: String =
       val key =
-        c.key.map(nameInWvlet) match
+        c.key.map(NameExpr.inWvlet) match
           case Seq() =>
             Nil
           case Seq(k) =>
