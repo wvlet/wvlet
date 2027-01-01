@@ -119,6 +119,9 @@ case class AliasedRelation(
     columnNames match
       case None =>
         AliasedType(Name.typeName(alias.leafName), child.relationType)
+      case Some(columns) if child.relationType.hasUnknownColumns =>
+        // The known columns may be anywhere, so they don't tell the types of the given names
+        OpenProjectedType(Name.typeName(alias.leafName), columns, child.relationType)
       case Some(columns) =>
         // Assign the given field names to the input relation fields
         val typedColumns = columns
@@ -1130,8 +1133,7 @@ case class Unpivot(child: Relation, unpivotKey: UnpivotKey, span: Span) extends 
       .map(_.dataType)
       .getOrElse(DataType.UnknownType)
 
-    ProjectedType(
-      Name.typeName(RelationType.newRelationTypeName),
+    RelationType.projectColumns(
       nonPivotColumns ++
         List(
           NamedType(unpivotKey.unpivotColumnName.toTermName, StringType),

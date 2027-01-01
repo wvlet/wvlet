@@ -3570,7 +3570,15 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   private def selectItemsOf(s: Selection)(using sc: SyntaxContext): List[Attribute] =
     // The items of exclude, rename, and shift
     def edited(child: Relation): List[Attribute] =
-      val group = groupColumns(child)
+      // Without star modifiers, the names of a list of aliases are needed
+      def aliasNames =
+        Option
+          .when(
+            child.relationType.hasUnknownColumns && dbType.starExcludeKeyword.isEmpty &&
+              !hasOpenAliases(child)
+          )(GenSQL.outputColumnNamesOf(child)(using ctx))
+          .flatten
+      val group = groupColumns(child).orElse(aliasNames)
       val input = group.map(_.map(InputColumn(_))).getOrElse(InputColumn.of(child))
       InputColumn.checkAmbiguity(editedNames(s), input, ctx.sourceLocationAt(_))
       if group.isEmpty && child.relationType.hasUnknownColumns then

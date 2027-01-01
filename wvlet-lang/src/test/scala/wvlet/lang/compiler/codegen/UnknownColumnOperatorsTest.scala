@@ -53,6 +53,19 @@ class UnknownColumnOperatorsTest extends UniTest:
       "select * exclude (l_orderkey), l_orderkey from lineitem"
   }
 
+  test("edit the named columns of a query whose columns are unknown") {
+    for input <- List("from sql\"select 1, 2\" as t(a, b)", "from lineitem as t(a, b)") do
+      sql(s"${input} exclude a") shouldContain "select * exclude (a) from"
+      sql(s"${input} rename a as x") shouldContain "select * rename (a as x) from"
+      sql(s"${input} rename t.a as x") shouldContain "select * rename (t.a as x) from"
+      sql(s"${input} shift b") shouldContain "select b, * exclude (b) from"
+      sql(s"${input} add a + 1 as c exclude a") shouldContain "* exclude (a)"
+      sql(s"${input} exclude a", DBType.Trino) shouldContain "select b from"
+      sql(s"${input} rename a as x", DBType.Trino) shouldContain "select a as x, b from"
+      sql(s"${input} shift b", DBType.Trino) shouldContain "select b, a from"
+    sql("from lineitem unpivot v for m in (a, b) exclude m") shouldContain "select * exclude (m)"
+  }
+
   test("don't quote a star of unknown columns") {
     sql("from lineitem select *, x as y rename y as z", DBType.Trino) shouldContain
       "select *, y as z from"
