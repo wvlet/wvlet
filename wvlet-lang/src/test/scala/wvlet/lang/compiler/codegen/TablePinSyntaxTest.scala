@@ -165,16 +165,13 @@ class TablePinSyntaxTest extends UniTest:
     }
     pinsOf(parse("from orders at branch exp")) shouldBe List(Some(TablePin.AtBranch("exp")))
     // A branch pins only a table reference, and starts at a version
-    intercept[WvletLangException] {
-      parse("use prod at branch exp")
-    }
-    intercept[WvletLangException] {
-      parse("create branch exp at snapshot s")
-    }
+    intercept[WvletLangException](parse("use prod at branch exp")).statusCode shouldBe
+      StatusCode.SYNTAX_ERROR
+    intercept[WvletLangException](parse("create branch exp at snapshot s")).statusCode shouldBe
+      StatusCode.SYNTAX_ERROR
     // Branches exist only in L-Store databases
-    intercept[WvletLangException] {
-      sql("from orders at branch exp", DBType.Trino)
-    }
+    intercept[WvletLangException](sql("from orders at branch exp", DBType.Trino))
+      .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
   }
 
   test("should parse changes() of a table as a read pinned to its changes") {
@@ -444,12 +441,10 @@ class TablePinSyntaxTest extends UniTest:
 
   test("should generate FOR VERSION AS OF only for Trino") {
     sql("from orders at version 120", DBType.Trino) shouldContain "orders FOR VERSION AS OF 120"
-    intercept[WvletLangException] {
-      sql("from orders at version 120", DBType.DuckDB)
-    }
-    intercept[WvletLangException] {
-      sql("from orders at snapshot s", DBType.Trino)
-    }
+    intercept[WvletLangException](sql("from orders at version 120", DBType.DuckDB))
+      .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+    intercept[WvletLangException](sql("from orders at snapshot s", DBType.Trino))
+      .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
     sql("create table a clone b", DBType.Snowflake) shouldContain "create table a clone b"
   }
 

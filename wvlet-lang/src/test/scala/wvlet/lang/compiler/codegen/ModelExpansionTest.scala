@@ -23,7 +23,14 @@ class ModelExpansionTest extends UniTest:
     val compiler = Compiler(CompilerOptions(workEnv = WorkEnv(".")))
     val unit     = CompilationUnit.fromWvletString(wv)
     val result   = compiler.compileSingleUnit(unit)
-    GenSQL.generateSQL(unit)(using result.context)
+    // The version in the header may have any digit
+    GenSQL.withoutHeader(GenSQL.generateSQL(unit)(using result.context))
+
+  /** Reads the rows of `[[7]]`, and no model by its name */
+  private def readsSeven(sql: String): Unit =
+    val text = sql.replaceAll("\\s+", " ").replace("( ", "(").replace(" )", ")")
+    text shouldContain "(values (7))"
+    text shouldNotContain "from m"
 
   private val rows = "from [[1, 2]] as t(a, b)"
 
@@ -215,7 +222,7 @@ class ModelExpansionTest extends UniTest:
          |
          |from m${length}
          |""".stripMargin)
-    sql shouldContain "7"
+    readsSeven(sql)
   }
 
   test("read a model again with another argument through a computed name") {
@@ -231,7 +238,7 @@ class ModelExpansionTest extends UniTest:
         |
         |from f(1)
         |""".stripMargin)
-    sql shouldContain "7"
+    readsSeven(sql)
   }
 
   test("read a model again in the model given as its argument") {
@@ -249,7 +256,7 @@ class ModelExpansionTest extends UniTest:
         |
         |from f(g)
         |""".stripMargin)
-    sql shouldContain "7"
+    readsSeven(sql)
   }
 
   test("resolve model arguments passed through nested models") {
@@ -341,7 +348,7 @@ class ModelExpansionTest extends UniTest:
         |from left_ref
         |join right_ref on left_ref.x = right_ref.x
         |""".stripMargin)
-    sql shouldContain "join"
+    sql.split("values \\(1\\), \\(2\\)").length shouldBe 3
   }
 
 end ModelExpansionTest

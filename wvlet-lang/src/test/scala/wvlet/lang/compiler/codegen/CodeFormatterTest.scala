@@ -9,6 +9,5 @@ class CodeFormatterTest extends UniTest:
   import CodeFormatter.*
   test("format doc") {
     val doc = text("hello") + newline + text("world")
-    val f   = CodeFormatter().format(doc)
-    debug(f)
+    CodeFormatter().format(doc) shouldBe "hello\nworld"
   }

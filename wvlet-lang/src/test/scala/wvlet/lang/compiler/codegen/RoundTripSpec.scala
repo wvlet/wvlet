@@ -40,12 +40,19 @@ abstract class RoundTripSpec(
       ignoredSpec.get(unit.fileName).foreach(reason => ignore(reason))
 
       if unit.isSQL then
-        // PrintedSql passes a query that SqlGenerator refuses to print
+        // PrintedSql prints for DuckDB, and passes a query that other databases refuse
         val plan   = RewriteExpr.rewriteOnly(ParserPhase.parseOnly(unit), sql = true)
         val dbType = dbTypes.getOrElse(unit.fileName, DBType.DuckDB)
         val text   = SqlGenerator(CodeFormatterConfig(sqlDBType = dbType)).print(plan)
         ParserPhase.parseOnly(CompilationUnit.fromSqlString(text))
-        check(PrintedSql.problemOf(unit.sourceFile.getContentAsString))
+        check(
+          PrintedSql.problemOf(unit.sourceFile.getContentAsString),
+          expected =
+            if dbType == DBType.DuckDB then
+              PrintedSql.Fine
+            else
+              PrintedSql.NotPrinted
+        )
         check(
           PrintedWvlet.problemOf(unit),
           expected =
