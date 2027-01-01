@@ -5,6 +5,7 @@ import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.generated.DifferentialRunner
 import wvlet.lang.engine.generated.KnownDifferences
 import wvlet.lang.engine.plan.ScanFilters
+import wvlet.lang.engine.udf.UdfTimeCompatImpl
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.TimeZones
 import wvlet.lang.engine.vector.ValueOps
@@ -488,6 +489,14 @@ class EngineDateRangeTest extends UniTest:
     same("strptime('-infinity', '%Y')", "strptime('epoch', '%d.%m.%Y')")
   }
 
+  test("should give a user-defined function infinite timestamps and take them back") {
+    val udfTime = new UdfTimeCompatImpl {}
+    Seq(-Long.MaxValue, -Long.MaxValue + 1, -1500001L, -1000000L, -1L, 0L, 1L, Long.MaxValue)
+      .foreach { micros =>
+        udfTime.hostTimestampMicros(udfTime.timestampToHost(micros)) shouldBe Some(micros)
+      }
+  }
+
   test("should keep infinite dates and timestamps in arithmetic") {
     same(
       (
@@ -512,7 +521,12 @@ class EngineDateRangeTest extends UniTest:
       "date 'infinity' + 1",
       "date 'infinity' - 1",
       "date '-infinity' + (i::int + 1)",
-      "date '-infinity' - (i::int + 1)"
+      "date '-infinity' - (i::int + 1)",
+      "date 'infinity' + time '01:00:00'",
+      "'-infinity'::date + time '01:00:00'",
+      "(select median(d) from (values (date 'infinity'), (date '2020-01-01'), (date '-infinity')) t(d))",
+      "(select median(d) from (values (timestamp 'infinity'), (timestamp '2020-01-01')) t(d))",
+      "(select quantile_disc(d, 0.5) from (values (timestamp 'infinity'), (timestamp '2020-01-01')) t(d))"
     )
     val noValue =
       for

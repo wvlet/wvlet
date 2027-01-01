@@ -428,10 +428,11 @@ object RowFns:
     "date_add_time" -> (
       _ =>
         a =>
-          Math.addExact(
-            Math.multiplyExact(a(0).asInstanceOf[Int].toLong, ValueOps.MicrosPerDay),
-            a(1).asInstanceOf[Long]
-          )
+          val midnight = ValueOps.dateToTimestamp(a(0).asInstanceOf[Int])
+          if ValueOps.isInfinite(midnight) then
+            midnight
+          else
+            ValueOps.addDaysAndMicros(midnight, 0L, a(1).asInstanceOf[Long])
     ),
     "date_diff_days" -> (_ => a => a(0).asInstanceOf[Int].toLong - a(1).asInstanceOf[Int]),
     "timestamp_diff" -> { p =>

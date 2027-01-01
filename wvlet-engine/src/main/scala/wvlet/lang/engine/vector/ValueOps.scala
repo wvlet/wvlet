@@ -771,7 +771,7 @@ object ValueOps:
     else
       addDaysAndMicros(0L, days, 0L)
 
-  private def timestampToDate(micros: Long): Int =
+  private[engine] def timestampToDate(micros: Long): Int =
     if micros == Long.MaxValue then
       Int.MaxValue
     else if micros == -Long.MaxValue then

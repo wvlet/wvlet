@@ -131,7 +131,7 @@ object BoundExprSimplifier:
     */
   private def dateOf(op: CmpOp, micros: Long): Option[Int] =
     if ValueOps.isInfinite(micros) then
-      Some(micros.sign.toInt * Int.MaxValue)
+      Some(ValueOps.timestampToDate(micros))
     else
       finiteDateOf(op, micros)
 

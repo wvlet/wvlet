@@ -27,7 +27,14 @@ trait UdfTimeCompatImpl extends UdfTimeCompat:
   def hostTimestampMicros(v: Any): Option[Long] =
     v match
       case t: LocalDateTime =>
-        val s = t.toEpochSecond(ZoneOffset.UTC)
-        Some(Math.addExact(Math.multiplyExact(s, 1000000L), (t.getNano / 1000).toLong))
+        val s      = t.toEpochSecond(ZoneOffset.UTC)
+        val micros = (t.getNano / 1000).toLong
+        Some(
+          if s < 0 then
+            // The whole seconds of -infinity, rounded down, are below the range of a Long
+            Math.addExact(Math.multiplyExact(s + 1, 1000000L), micros - 1000000L)
+          else
+            Math.addExact(Math.multiplyExact(s, 1000000L), micros)
+        )
       case _ =>
         None
