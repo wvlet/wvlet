@@ -137,8 +137,22 @@ final class ExchangeReader(
       fetcher = null
       pending = Iterator.empty
 
-  /** All rows, page by page */
-  def batches: Iterator[Batch] = Iterator.continually(nextBatch()).takeWhile(_.isDefined).map(_.get)
+  /**
+    * Stop reading: send the final acknowledgement to the producer task being read only, as finding
+    * one that hasn't started would wait for it
+    */
+  def stop(): Unit =
+    if fetcher != null then
+      fetcher.done()
+      fetcher = null
+    starts.clear()
+    current = streams.length
+    pending = Iterator.empty
+
+  /** All rows, page by page. Closing them stops the reader */
+  def batches: Iterator[Batch] & AutoCloseable =
+    val rows = Iterator.continually(nextBatch()).takeWhile(_.isDefined).map(_.get)
+    ExchangeSource.closeable(rows)(stop())
 
   private def accept(page: ExchangePage): Option[Batch] =
     val (task, bucket) = streams(current)
@@ -303,13 +317,13 @@ final class ExchangeSource(
         read(streams).batches
     project(rows, spec)
 
-  private def project(rows: Iterator[Batch], spec: ScanSpec): Iterator[Batch] =
+  private def project(rows: Iterator[Batch] & AutoCloseable, spec: ScanSpec): Iterator[Batch] =
     spec.columns match
       case None =>
         rows
       case Some(cols) =>
         val idx = cols.map(c => schema.names.indexOf(c)).toArray
-        rows.map(_.select(idx))
+        ExchangeSource.closeable(rows.map(_.select(idx)))(rows.close())
 
   override def sortedOn(column: String): Boolean = mergeKey >= 0 && schema(mergeKey).name == column
 
@@ -322,7 +336,7 @@ final class ExchangeSource(
     * of its streams has ended, and goes to its current fetcher. Closing the rows ends every stream,
     * as a merge join that stops reading one input early does
     */
-  private def merged(): Iterator[Batch] =
+  private def merged(): Iterator[Batch] & AutoCloseable =
     val remaining = mutable.Map.empty[ProducerTask, Int]
     streams.foreach((t, _) => remaining(t) = remaining.getOrElse(t, 0) + 1)
     val shared =
@@ -351,10 +365,7 @@ final class ExchangeSource(
       readers.map(_.batches),
       Long.MaxValue
     )
-    new Iterator[Batch] with AutoCloseable:
-      def hasNext: Boolean = merge.hasNext
-      def next(): Batch    = merge.next()
-      def close(): Unit    = readers.foreach(_.close())
+    ExchangeSource.closeable(merge)(readers.foreach(_.close()))
 
   end merged
 
@@ -390,6 +401,13 @@ final class ExchangeSource(
 end ExchangeSource
 
 object ExchangeSource:
+  private[distributed] def closeable(rows: Iterator[Batch])(onClose: => Unit): Iterator[Batch] &
+    AutoCloseable =
+    new Iterator[Batch] with AutoCloseable:
+      def hasNext: Boolean = rows.hasNext
+      def next(): Batch    = rows.next()
+      def close(): Unit    = onClose
+
   /** The least bytes a merged read asks per stream ([[ExchangeSource.mergeKey]]) */
   final val MinStreamFetchBytes: Long = 256L << 10
 

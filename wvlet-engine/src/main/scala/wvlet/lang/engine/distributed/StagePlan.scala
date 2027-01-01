@@ -48,8 +48,6 @@ final case class QueryStage(
           "gather"
         case ExchangePartitioning.Broadcast =>
           "broadcast"
-        case r: ExchangePartitioning.Range =>
-          s"range(${r.key}) into ${r.buckets} buckets"
     val flags =
       Seq(
         Option.when(replayable)(", replayable"),
