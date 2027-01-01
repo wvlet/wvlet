@@ -63,6 +63,23 @@ class StdlibCastDialectTest extends UniTest, SqlPrinting:
     generateSQL(real, DBType.DuckDB) shouldContain "cast(x as boolean) as b"
   }
 
+  test("tell NaN and infinities of a real, as of the other floating-point types") {
+    val real =
+      """from [[2.5]] as t(x: real)
+        |select x.is_nan as n, x.is_finite as f, x.is_infinite as i
+        |""".stripMargin
+    val duckdb = generateSQL(real, DBType.DuckDB)
+    duckdb shouldContain "isnan(x) as n"
+    duckdb shouldContain "isfinite(x) as f"
+    duckdb shouldContain "isinf(x) as i"
+    val trino = generateSQL(real, DBType.Trino)
+    trino shouldContain "is_nan(x) as n"
+    trino shouldContain "is_finite(x) as f"
+    trino shouldContain "is_infinite(x) as i"
+    generateSQL(real, DBType.BigQuery) shouldContain "is_inf(x) as i"
+    generateSQL(real, DBType.Hive) shouldContain "cast(x as string) = 'NaN' as n"
+  }
+
   test("keep Hive's cast, which already truncates") {
     val hive = generateSQL(query, DBType.Hive)
     hive shouldContain "cast(x as bigint) as a"

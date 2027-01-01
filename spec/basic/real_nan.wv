@@ -1,0 +1,12 @@
+-- NaN and infinities of a 4-byte floating-point column
+from [[1, 'nan'], [2, 'inf'], [3, '-inf'], [4, '1.5'], [5, null]] as t(id, s)
+select id, s::real as x
+select id, x.is_nan as n, x.is_finite as f, x.is_infinite as i
+order by id
+test _.rows should be [
+  [1, true, false, false],
+  [2, false, false, true],
+  [3, false, false, true],
+  [4, false, true, false],
+  [5, null, null, null],
+]
