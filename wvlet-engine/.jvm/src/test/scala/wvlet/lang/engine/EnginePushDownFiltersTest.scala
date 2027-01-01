@@ -22,6 +22,10 @@ import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.plan.Planner
 import wvlet.lang.engine.plan.SourceResolver
 import wvlet.lang.engine.runtime.*
+import wvlet.lang.engine.udf.UserFunction
+import wvlet.lang.model.DataType
+import wvlet.lang.model.expr.FunctionApply
+import wvlet.lang.model.expr.UserFunctionCall
 import wvlet.lang.model.plan.RawSQL
 import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
@@ -158,6 +162,53 @@ class EnginePushDownFiltersTest extends UniTest:
       ()
     } shouldBe None
     o.firedRules shouldBe Map.empty
+  }
+
+  test("keep a volatile condition over an inner join above the joined rows") {
+    Seq(
+      "from nation join region on n_regionkey = r_regionkey where random() < r_regionkey",
+      "from nation join region on n_regionkey = r_regionkey and random() < r_regionkey"
+    ).foreach { query =>
+      val (p, _) = pushed(bound(query))
+      p shouldMatch { case Filter(j: InnerJoins, cond, _) =>
+        cond.toString shouldContain "random"
+        j.conds.size shouldBe 1
+      }
+    }
+  }
+
+  test("keep a left join with a volatile ON condition, and don't join on its values") {
+    val (p, _) = pushed(bound("""from nation
+          |left join region on n_regionkey = r_regionkey + floor(random())
+          |where r_name = 'ASIA'""".stripMargin))
+    find(p) { case j: Join =>
+      j.kind shouldBe JoinKind.Left
+      j.leftKeys.size shouldBe 0
+    } shouldNotBe None
+  }
+
+  test("join on the values of a user-defined function") {
+    engine
+      .catalog
+      .registerFunction(
+        UserFunction.scalarRows("same_key", Seq("k" -> "long"), "long", deterministic = true)(
+          _.head
+        )
+      )
+    Seq("join", "left join").foreach { join =>
+      val p =
+        withQuery(s"from nation ${join} region on abs(n_regionkey) = r_regionkey") { q =>
+          // As the compiler binds a call of a registered function
+          val r = q.transformUpExpressions { case f: FunctionApply =>
+            UserFunctionCall("same_key", f.args.map(_.value), DataType.LongType, f.span)
+          }
+          engine.runtimePlan(r.asInstanceOf[Relation])
+        }
+      debug(p.explain)
+      find(p) { case j: Join =>
+        j.leftKeys.size
+      } shouldBe Some(1)
+    }
   }
 
   test("push conjuncts over the preserved input of a left join, and extract its keys") {

@@ -172,7 +172,8 @@ object ReduceSemiJoins extends Pass:
 
   /**
     * The semi join that p (an inner join, with a condition `extra` of the filter above it) reduces
-    * to when its parent reads only the columns `needed`, if it does
+    * to when its parent reads only the columns `needed`, if it does. A volatile condition draws for
+    * every joined row, which a semi join doesn't
     */
   private def semi(
       p: RuntimePlan,
@@ -181,7 +182,8 @@ object ReduceSemiJoins extends Pass:
       ctx: OptimizerContext
   ): Option[RuntimePlan] =
     p match
-      case Join(left, right, JoinKind.Inner, lk, rk, residual, buildLeft) if lk.nonEmpty =>
+      case Join(left, right, JoinKind.Inner, lk, rk, residual, buildLeft)
+          if lk.nonEmpty && residual.forall(deterministic) =>
         val cond = (residual.toSeq ++ extra.map(_.cond)).reduceOption(and)
         if !needed.exists(ids(right).contains) then
           Some(Join(left, right, JoinKind.Semi, lk, rk, cond, buildLeft))

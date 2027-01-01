@@ -142,6 +142,26 @@ class EngineReorderJoinsTest extends UniTest:
     } shouldBe true
   }
 
+  test("keep a left join whose ON condition draws a value below the inner joins") {
+    // Above them it would draw again for each region that a nation joins
+    val p = plan("""from nation
+        |left join customer on n_nationkey = c_nationkey and random() < 0.5, region
+        |where n_regionkey = r_regionkey and r_name = 'ASIA'
+        |select n_name, c_name""".stripMargin)
+    debug(p.explain)
+    nodes(p).exists {
+      case j: RuntimePlan.Join if j.kind == JoinKind.Left =>
+        nodes(j.left).exists {
+          case _: RuntimePlan.Join =>
+            true
+          case _ =>
+            false
+        }
+      case _ =>
+        false
+    } shouldBe false
+  }
+
   test("move a left join filtered by its right input above the inner joins, with its filter") {
     // TPC-DS q78's sales without a return
     val query =
