@@ -92,12 +92,9 @@ object RowFns:
                 else
                   from
               if from == PType.AnyT &&
-                (f == PType.Int32 || f == PType.Int64) && (
-                  to == PType.Str || to == PType.Date || to == PType.Timestamp ||
-                    to == PType.TimestampTz
-                )
+                (f == PType.Int32 || f == PType.Int64) && NestedCasts.readsTime(to)
               then
-                // A DATE or TIMESTAMP element is held as an Int or Long: don't guess which
+                // A DATE, TIME, or TIMESTAMP element is held as an Int or Long: don't guess which
                 throw StatusCode
                   .NOT_IMPLEMENTED
                   .newException(
@@ -105,7 +102,7 @@ object RowFns:
                         .name}[] is not supported by the wvlet engine yet"
                   )
               try
-                range.fold(ValueOps.cast(x, f, to))(_.cast(x, f, tryCast))
+                range.fold(NestedCasts.castScalar(x, f, to))(_.cast(x, f, tryCast))
               catch
                 case e: Exception if tryCast =>
                   null
@@ -171,15 +168,23 @@ object RowFns:
     )
 
   private def tupleIn(key: String, negate: Boolean, rows: Seq[IndexedSeq[Any]]): Array[Any] => Any =
-    val exact = rows.filter(_.forall(_ != null)).toSet
+    val (full, partial) = rows.partition(_.forall(_ != null))
+    val exact           = full.toSet
+    val withNull        = partial.distinct
     KeyedFn.ofSubquery(key) { a =>
       val t       = a.toIndexedSeq
+      val isFull  = t.forall(_ != null)
       val in: Any =
-        if t.forall(_ != null) && exact.contains(t) then
+        if isFull && exact.contains(t) then
           true
         else
           // NULL when some row could match except for NULLs
-          val unknown = rows.exists(r =>
+          val candidates =
+            if isFull then
+              withNull
+            else
+              rows
+          val unknown = candidates.exists(r =>
             r.indices.forall(i => r(i) == null || t(i) == null || r(i) == t(i))
           )
           if unknown then
@@ -192,6 +197,8 @@ object RowFns:
         case other =>
           other
     }
+
+  end tupleIn
 
   private def extract(field: String, t: PType, year: Boolean): Array[Any] => Any =
     val f: Array[Any] => Any =
@@ -370,7 +377,9 @@ object RowFns:
     },
     "map" -> { p =>
       val n = p(0).asInstanceOf[Int]
-      x => ListMap.from((0 until n).map(i => x(i) -> x(n + i)))
+      x =>
+        CollectionArguments.checkKeys(x.take(n))
+        ListMap.from((0 until n).map(i => x(i) -> x(n + i)))
     },
     "extract"  -> (p => extract(str(p(0)), ptype(p(1)), bool(p(2)))),
     "to_local" -> (_ => a => TimeZones.toLocal(a(0).asInstanceOf[Long], a(1).asInstanceOf[String])),
@@ -402,7 +411,9 @@ object RowFns:
     },
     "date_add_days" -> { p =>
       val sign = p(0).asInstanceOf[Int]
-      KeyedFn(sign)(a => a(0).asInstanceOf[Int] + sign * ValueOps.toInt(a(1)))
+      KeyedFn(sign)(a =>
+        ValueOps.addDays(a(0).asInstanceOf[Int], Math.multiplyExact(sign, ValueOps.toLong(a(1))))
+      )
     },
     // DuckDB adds only an interval's time part to a TIME, wrapping around the day
     "time_add_interval" -> { p =>
@@ -428,7 +439,7 @@ object RowFns:
             a(1).asInstanceOf[Long]
           )
     ),
-    "date_diff_days" -> (_ => a => (a(0).asInstanceOf[Int] - a(1).asInstanceOf[Int]).toLong),
+    "date_diff_days" -> (_ => a => a(0).asInstanceOf[Int].toLong - a(1).asInstanceOf[Int]),
     "timestamp_diff" -> { p =>
       val lt = ptype(p(0))
       val rt = ptype(p(1))

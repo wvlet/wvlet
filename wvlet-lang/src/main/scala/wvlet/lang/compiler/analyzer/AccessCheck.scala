@@ -1399,8 +1399,15 @@ object AccessCheck extends Phase("access-check"):
             .flatMap(ctx.connectorCatalog)
             .map(ctx.withPinnedCatalog)
             .getOrElse(ctx)
-          Checker(using bodyCtx).inherit(this, symbol, pinned).visit(md.child)
+          val checker = Checker(using bodyCtx).inherit(this, symbol, pinned)
+          checker.visit(md.child)
+          needs = AccessNeeds(
+            needs.privileges ++ checker.needs.privileges,
+            needs.isAdmin || checker.needs.isAdmin
+          )
         }
+
+    end checkModel
 
     private def inherit(parent: Checker, model: Option[Symbol], pinned: Option[String]): Checker =
       lenient = parent.lenient

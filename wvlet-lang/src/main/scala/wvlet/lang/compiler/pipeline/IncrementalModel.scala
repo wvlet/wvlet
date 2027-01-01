@@ -351,7 +351,7 @@ object IncrementalSources:
       case m: ModelScan =>
         reasons += s"reads model ${m.name.fullName} with arguments"
     }
-    body.traverseExpressions {
+    body.traverseAllExpressions {
       // The build's time, bound to one value per build (ContextWindow)
       case c if ContextWindow.isContext(c) =>
       case e                               =>
@@ -667,11 +667,11 @@ object IncrementalDelta:
 
   /**
     * `r` without rows, for its schema: its scans read the empty tables `empty` gives, and a filter
-    * drops the constant rows of `values`, which no scan holds
+    * drops the constant rows of `values` and of a `select` without `from`, which no scan holds
     */
   def noRows(r: Relation, empty: String => Option[String]): Relation =
     var constant = false
-    r.traverse { case _: Values =>
+    r.traverse { case _: Values | _: EmptyRelation =>
       constant = true
     }
     val scans = substitute(r, empty)

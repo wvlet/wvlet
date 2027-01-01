@@ -285,7 +285,7 @@ object Typer extends Phase("typer") with LogSupport:
     // (`xs.list_sum()` on DuckDB), called with the method syntax of its SQL
     val calls = java.util.IdentityHashMap[Expression, Expression]()
     if !ctx.dbType.checksFunctionNames then
-      plan.traverseExpressions { case f: FunctionApply =>
+      plan.traverseAllExpressions { case f: FunctionApply =>
         calls.put(f.base, f.base)
       }
     lazy val grouped =
@@ -295,7 +295,7 @@ object Typer extends Phase("typer") with LogSupport:
       }
       found
 
-    plan.traverseExpressions {
+    plan.traverseAllExpressions {
       case d: DotRef
           if d.tpe.isInstanceOf[Type.ErrorType] && hasNoMembers(d.qualifier.tpe) &&
             !calls.containsKey(d) && !isAlias(d.qualifier) &&
@@ -782,7 +782,10 @@ object Typer extends Phase("typer") with LogSupport:
           w.copy(base = t.child)
         )
         // The defs that the visited expression was inlined from in the earlier rounds
-        var inlinePath: List[Symbol]                       = ctx.typerState.activeFunctions
+        var inlinePath: List[Symbol] = ctx.typerState.activeFunctions
+        val receivers                = FunctionInliner.Receivers()
+        // The names that the lambdas around the visited expression bind
+        var lambdaParams: Set[String]                      = Set.empty
         def inlineBare(id: Identifier): Option[Expression] =
           val path = ctx.typerState.originOf(id).getOrElse(inlinePath)
           FunctionInliner
@@ -806,6 +809,11 @@ object Typer extends Phase("typer") with LogSupport:
               inlinePath = l.inlinePath
               try inlineExpr(l)
               finally inlinePath = enclosing
+            case l: LambdaExpr =>
+              val enclosing = lambdaParams
+              lambdaParams = lambdaParams ++ l.args.map(_.leafName)
+              try l.mapChildExpressions(inlineExpr)
+              finally lambdaParams = enclosing
             case w @ WindowApply(t: TypedExpression, _, _, _) =>
               // Before the children, which would cast the body inside the window
               inlineExpr(hoistDeclaredType(w, t))
@@ -857,7 +865,9 @@ object Typer extends Phase("typer") with LogSupport:
                 fa,
                 FunctionInliner.resolveFunctionApply(
                   fa,
-                  FunctionInliner.inlinePathOf(fa, inlinePath)
+                  FunctionInliner.inlinePathOf(fa, inlinePath),
+                  lambdaParams,
+                  receivers
                 )
               )
             case d: DotRef =>
@@ -867,7 +877,7 @@ object Typer extends Phase("typer") with LogSupport:
                   d
                 else
                   d.copy(qualifier = q)
-              FunctionInliner.findFunctionDef(nd, bareMember = true) match
+              FunctionInliner.findInlinableDef(nd, lambdaParams, receivers, bareMember = true) match
                 case Some(m) =>
                   checked(nd, FunctionInliner.inlineFunctionBody(nd, m, Nil, inlinePath))
                 case _ =>

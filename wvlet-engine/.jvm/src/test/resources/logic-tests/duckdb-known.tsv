@@ -15,8 +15,6 @@ BLOB is kept as text	function/string/sha256.test	16	rows differ	745c3d742946	1
 BLOB is kept as text	function/string/test_printf.test	67	rows differ	463dd8c9c3ca	1
 BLOB is kept as text	function/string/test_repeat.test	65	same values, other class	07c98cc7bd9d	1
 BLOB is kept as text	json/scalar/test_json_extract.test	121	same values, other class	598776d59365	1
-BLOB is kept as text	json/scalar/test_json_extract.test	151	same values, other class	66e3a7787dfe	1
-BLOB is kept as text	json/scalar/test_json_value.test	90	same values, other class	c154bb15678b	1
 BLOB is kept as text	json/test_json_cast.test	143	same values, other class	a5639d5e4a92	1
 BLOB is kept as text	types/blob/test_blob.test	104	same values, other class	db7207a31478	1
 BLOB is kept as text	types/blob/test_blob.test	66	the engine accepts what must fail	1db96ff1722c	1
@@ -137,15 +135,6 @@ NaN, -0.0 and infinity	window/test_boundary_expr.test	96	rows differ	a2b666325d5
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/test_string_cast.test	246	rows differ	c76611b16310	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/test_string_cast.test	251	rows differ	3801b83c2a32	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/timestamp_casts.test	154	rows differ	9904f3cf660b	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/date_trunc_fixed_overflow.test	7	the engine accepts what must fail	0b0b28a85efd	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/date_trunc_fixed_overflow.test	7	the engine accepts what must fail	3094ae50753d	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/date_trunc_fixed_overflow.test	7	the engine accepts what must fail	61eabec82a3a	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/date_trunc_fixed_overflow.test	7	the engine accepts what must fail	82101903b2ad	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/epoch.test	53	the engine accepts what must fail	a7420af151f5	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/icu_get_time_overflow.test	12	the engine accepts what must fail	47db1ec38d8e	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/make_date.test	224	the engine accepts what must fail	591e1f930466	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/make_date.test	309	the engine accepts what must fail	5fce030878df	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/test_timestamp_lower_bound.test	26	the engine accepts what must fail	22ccf9b75139	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/test_timestamp_lower_bound.test	36	rows differ	76349dba8eb7	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	parser/reject_accidental_type_syntax.test	6	the engine accepts what must fail	66af023f6ab1	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	timezone/test_icu_parse_time_zone_per_row.test	18	rows differ	1953fb3de9b8	1
@@ -249,13 +238,11 @@ dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test
 dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	155	rows differ	2da26d4b9f6f	1
 dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	155	rows differ	78c07d7566c8	1
 dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	161	rows differ	d1832142380d	3
-dates and timestamps: limits, infinity and BC	function/timestamp/test_timestamp_lower_bound.test	21	the engine accepts what must fail	b00bea704171	1
 dates and timestamps: limits, infinity and BC	function/timestamp/test_timestamp_lower_bound.test	31	rows differ	b8e6270a06dd	1
 dates and timestamps: limits, infinity and BC	types/date/date_limits.test	140	the engine accepts what must fail	a79a959314dc	1
 dates and timestamps: limits, infinity and BC	types/date/test_bc_dates.test	31	rows differ	ef55031c5814	1
 dates and timestamps: limits, infinity and BC	types/date/test_bc_dates.test	67	rows differ	b330e6c69b39	1
 dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	209	rows differ	340d891fc017	1
-dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	265	rows differ	177ceb295d7f	1
 dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	281	rows differ	01a2300596e8	1
 dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	289	rows differ	e4b49b3f9e57	1
 dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	92	rows differ	475388600c2d	1
@@ -356,6 +343,7 @@ typeof prints other names	sql_export/call_values.test	125	rows differ	0ea8f94b66
 typeof prints other names	sql_export/call_values.test	148	rows differ	ad85b467e9d3	2
 typeof prints other names	sql_export/call_values.test	171	rows differ	41823f9c94ac	2
 typeof prints other names	sql_export/constant_values.test	5	rows differ	85abf8c0e32d	1
+typeof prints other names	sql_export/icu_datepart_roundtrip.test	205	rows differ	9010c6e1a7d2	1
 typeof prints other names	sql_export/json_ordering.test	13	rows differ	ac4606a3d077	1
 typeof prints other names	sql_export/statement_verification.test	103	rows differ	2326c3471a29	1
 typeof prints other names	types/decimal/test_decimal_ops.test	316	rows differ	95402bb79eeb	1

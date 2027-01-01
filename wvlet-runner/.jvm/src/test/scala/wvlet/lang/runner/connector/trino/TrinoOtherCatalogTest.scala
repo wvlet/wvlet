@@ -61,6 +61,7 @@ class TrinoOtherCatalogTest extends UniTest:
     val columns = List("id", "note")
     trino.listTableDefs("other", "sales").map(_.columns.map(_.name)) shouldBe List(columns)
     trino.getTableDef("other", "sales", "orders").map(_.columns.map(_.name)) shouldBe Some(columns)
+    trino.getTableDef("Other", "SALES", "Orders").map(_.columns.map(_.name)) shouldBe Some(columns)
     trino.getTableDef("memory", "sales", "orders") shouldBe None
     // No such catalog
     trino.listSchemaNames("nope") shouldBe Nil
@@ -128,6 +129,13 @@ class TrinoOtherCatalogTest extends UniTest:
     schemas shouldContain "other\tsales"
     columns.map(_.takeWhile(_ != '\t')) shouldBe List("id", "note")
 
+    // A table that exists is appended to, also when its name is written in another case
+    rowsOn(config(isDefault = true))(
+      "from [[1, 'a']] as t(id, note) append to other.sales.orders",
+      "from [[2, 'b']] as t(id, note) append to OTHER.Sales.Orders",
+      "from other.sales.orders select note, id"
+    ).last shouldBe List("a\t1", "b\t2")
+
     // As a connector next to the Wvlet engine
     rowsOn(
       ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true),
@@ -135,7 +143,7 @@ class TrinoOtherCatalogTest extends UniTest:
     )(
       "from trino.other.sales.orders select note, id agg _.count",
       "show tables in trino.other.sales"
-    ) shouldBe List(List("0"), List("orders"))
+    ) shouldBe List(List("2"), List("orders"))
   }
 
 end TrinoOtherCatalogTest

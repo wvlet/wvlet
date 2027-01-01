@@ -7,6 +7,7 @@ import WvletFormal.FlowRun.Traces
 import WvletFormal.Typer.Coercion
 import WvletFormal.Typer.Traces
 import WvletFormal.Typer.Operators
+import WvletFormal.Typer.CommonType
 import WvletFormal.Typer.OperatorTraces
 import WvletFormal.ModelBuild.Explore
 import WvletFormal.ModelBuild.Graph

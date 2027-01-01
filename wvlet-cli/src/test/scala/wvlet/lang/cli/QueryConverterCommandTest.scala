@@ -58,6 +58,8 @@ class QueryConverterCommandTest extends UniTest:
         }
         debug(out)
         out.toLowerCase shouldContain "select"
+        val reference = s"${tpchSQLQueryPath}/${wvFile.name.stripSuffix(".wv")}.sql"
+        tablesIn(out) shouldBe tablesIn(IO.readString(IO.path(reference)))
       }
     }
   }
@@ -96,13 +98,14 @@ class QueryConverterCommandTest extends UniTest:
         val sql = captureStdout {
           WvletMain.main(Array("compile", "-t", "trino", "-w", dir, "-f", "query.wv"))
         }
-        def tablesIn(query: String): Set[String] = tpchTables.filter(t =>
-          s"\\b${t}\\b".r.findFirstIn(query.toLowerCase).isDefined
-        )
         tablesIn(sql) shouldBe tablesIn(IO.readString(IO.path(sqlFile.path)))
       }
     }
   }
+
+  private def tablesIn(query: String): Set[String] = tpchTables.filter(t =>
+    s"\\b${t}\\b".r.findFirstIn(query.toLowerCase).isDefined
+  )
 
   private lazy val tpchTables = Set(
     "customer",

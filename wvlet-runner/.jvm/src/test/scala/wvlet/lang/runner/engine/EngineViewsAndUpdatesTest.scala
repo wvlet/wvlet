@@ -241,6 +241,18 @@ class EngineViewsAndUpdatesTest extends UniTest:
     }
   }
 
+  test("take NaN as one key in an append to a table in memory") {
+    withSession(
+      "table u = {\n  x: double primary key\n  v: int\n}\ncreate table u",
+      "append to u { from [['nan'::double, 1]] as t(x, v) }"
+    ) { db =>
+      db.query("append to u on x { from [['nan'::double, 2]] as t(x, v) }")
+      db.rows("from u select v") shouldBe List(List("2"))
+      db.failure("append to u { from [['nan'::double, 3]] as t(x, v) }") shouldContain
+        "Duplicate value (NaN)"
+    }
+  }
+
   test("keep the constraints and column types in an update") {
     withSession(
       "table u = {\n  id: int primary key\n  name: string not null\n}\ncreate table u",

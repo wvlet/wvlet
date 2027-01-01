@@ -155,9 +155,12 @@ object RegexSyntax:
           out ++= RegexFolding.letter(c, p.substring(i, next), folding)
           i = next
         case '\\' =>
-          val next = math.min(i + 2, p.length)
+          val next = escapeEnd(p, i)
           out ++= p.substring(i, next)
           i = next
+        case '{' if !isRepetition(p, i) =>
+          out ++= "\\{"
+          i += 1
         case '[' =>
           i =
             Option.when(folds)(i).flatMap(RegexFolding.charClass(p, _, folding)) match
@@ -193,7 +196,11 @@ object RegexSyntax:
                 math.max(i, p.indexOf('>', i)) + 1
               else
                 i + 1
-            out ++= p.substring(i, next)
+            if p.startsWith("(?P<", i) && next > i + 1 then
+              // Java has no such form, and nothing reads the name
+              out += '('
+            else
+              out ++= p.substring(i, next)
             i = next
           else
             val flags = p.substring(i + 2, end)
@@ -249,6 +256,33 @@ object RegexSyntax:
     out.result()
 
   end toJava
+
+  /** The end of the escape at `i`, with the braces of `\p{L}` and `\x{1F600}` */
+  private def escapeEnd(p: String, i: Int): Int =
+    val end =
+      if i + 2 < p.length && "pPx".indexOf(p.charAt(i + 1)) >= 0 && p.charAt(i + 2) == '{' then
+        p.indexOf('}', i) + 1
+      else
+        0
+    if end > 0 then
+      end
+    else
+      math.min(i + 2, p.length)
+
+  /** Whether the brace at `i` opens a repetition: RE2 reads any other one as text */
+  private def isRepetition(p: String, i: Int): Boolean =
+    def digits(from: Int): Int =
+      var k = from
+      while k < p.length && p.charAt(k) >= '0' && p.charAt(k) <= '9' do
+        k += 1
+      k
+    val min = digits(i + 1)
+    val max =
+      if min < p.length && p.charAt(min) == ',' then
+        digits(min + 1)
+      else
+        min
+    min > i + 1 && max < p.length && p.charAt(max) == '}'
 
   private def unsupportedClass(p: String): Nothing =
     throw StatusCode

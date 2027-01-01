@@ -1199,14 +1199,14 @@ object LikeMatcher:
     while i < pattern.length do
       val c = pattern.charAt(i)
       if hasEscape && c == escape.get && i + 1 < pattern.length then
-        sb.append(java.util.regex.Pattern.quote(pattern.charAt(i + 1).toString))
+        sb.append(RegexOptions.quote(pattern.charAt(i + 1).toString))
         i += 1
       else if c == '%' then
         sb.append(".*")
       else if c == '_' then
         sb.append(".")
       else
-        sb.append(java.util.regex.Pattern.quote(c.toString))
+        sb.append(RegexOptions.quote(c.toString))
       i += 1
     val re = java.util.regex.Pattern.compile(sb.toString)
     (s: String) => re.matcher(s).matches()
@@ -1518,6 +1518,12 @@ object Kernels:
   private[engine] def decimalOutOfRange(x: JBigDecimal, d: PType.Decimal): Boolean =
     x.precision() - x.scale() > d.precision - d.scale
 
+  private[engine] def decimalCastError(x: Any, d: PType.Decimal): Exception = StatusCode
+    .INVALID_ARGUMENT
+    .newException(
+      s"Could not cast value ${ValueOps.toStr(x)} to decimal(${d.precision},${d.scale})"
+    )
+
   private val Int128Max = java.math.BigInteger.ONE.shiftLeft(127)
 
   /**
@@ -1594,11 +1600,7 @@ object Kernels:
       val y = ValueOps.cast(x, v.ptype, to)
       to match
         case d: PType.Decimal if checked && decimalOutOfRange(y.asInstanceOf[JBigDecimal], d) =>
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(
-              s"Could not cast value ${ValueOps.toStr(x)} to decimal(${d.precision},${d.scale})"
-            )
+          throw decimalCastError(x, d)
         case _ =>
           y
     var i = 0

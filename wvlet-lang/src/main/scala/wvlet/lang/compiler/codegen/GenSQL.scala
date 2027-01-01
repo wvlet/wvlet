@@ -1010,6 +1010,16 @@ object GenSQL extends Phase("generate-sql"):
     given Context  = context
     val save       = bindSaveTarget(unboundSave)
     val statements = List.newBuilder[String]
+
+    // The rows that an update or a delete changes
+    def whereOf(statement: String): String = SqlGenerator
+      .rowCondition(save.inputRelation)(other =>
+        throw StatusCode
+          .SYNTAX_ERROR
+          .newException(s"Unsupported ${statement} input: ${other.nodeName}", other.sourceLocation)
+      )
+      .map(c => s"\nwhere ${sqlGeneratorFor(context.dbType).print(c)}")
+      .getOrElse("")
     checkTarget(save)
     save match
       case c: CreateTableAs =>
@@ -1180,29 +1190,13 @@ object GenSQL extends Phase("generate-sql"):
       case u: UpdateColumns =>
         val gen = sqlGeneratorFor(context.dbType)
 
-        def filterExpr(x: Relation): List[String] =
-          x match
-            case q: Query =>
-              filterExpr(q.child)
-            case f: Filter =>
-              gen.print(f.filterExpr) :: filterExpr(f.child)
-            case l: LeafPlan =>
-              Nil
-            case other =>
-              throw StatusCode
-                .SYNTAX_ERROR
-                .newException(s"Unsupported update input: ${other.nodeName}", other.sourceLocation)
-
         val setClause = u
           .assignments
           .map { a =>
             s"${writtenColumn(a.target)} = ${gen.print(a.expr)}"
           }
           .mkString(", ")
-        val filters = filterExpr(u.inputRelation)
-        var sql     = s"update ${sqlName(u.targetName)} set ${setClause}"
-        if filters.nonEmpty then
-          sql += s"\nwhere ${filters.reverse.mkString(" and ")}"
+        val sql = s"update ${sqlName(u.targetName)} set ${setClause}${whereOf("update")}"
         statements += withHeader(sql, u.sourceLocation)
       case a: AppendTo if a.isForTable =>
         val baseSQL = GenSQL.generateSQLFromRelation(save.inputRelation, addHeader = false)
@@ -1238,7 +1232,8 @@ object GenSQL extends Phase("generate-sql"):
             s"""copy (
                |  (select * from ${context.dbType.stringLiteral(targetPath)})
                |  union all
-               |  ${baseSQL.sql}
+               |  (${baseSQL.sql}
+               |  )
                |)
                |to ${context.dbType.stringLiteral(targetPath)} (USE_TMP_FILE true)""".stripMargin
           statements += withHeader(sql, a.sourceLocation)
@@ -1254,26 +1249,8 @@ object GenSQL extends Phase("generate-sql"):
           val sql = s"copy (${baseSQL.sql}) to ${context.dbType.stringLiteral(targetPath)}"
           statements += withHeader(sql, a.sourceLocation)
       case d: Delete =>
-        val gen                                     = sqlGeneratorFor(context.dbType)
-        def filterExpr(x: Relation): Option[String] =
-          x match
-            case q: Query =>
-              filterExpr(q.child)
-            case f: Filter =>
-              Some(gen.print(f.filterExpr))
-            case l: LeafPlan =>
-              None
-            case other =>
-              throw StatusCode
-                .SYNTAX_ERROR
-                .newException(s"Unsupported delete input: ${other.nodeName}", other.sourceLocation)
-
-        val filterSQL = filterExpr(d.inputRelation)
-        var sql       = withHeader(s"delete from ${sqlName(d.targetName)}", d.sourceLocation)
-        filterSQL.foreach { expr =>
-          sql += s"\nwhere ${expr}"
-        }
-        statements += sql
+        val sql = s"delete from ${sqlName(d.targetName)}${whereOf("delete")}"
+        statements += withHeader(sql, d.sourceLocation)
       case i: InsertInto =>
         val baseSQL = generateSQLFromRelation(i.inputRelation, addHeader = false)
         val columns =
