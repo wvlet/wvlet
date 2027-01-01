@@ -83,7 +83,16 @@ trait PlannerJoins:
     * whether it keeps left rows without elements (LEFT JOIN ... ON true), and its ON conjuncts
     */
   private[engine] def lateralUnnest(j: Join): Option[Planner.LateralUnnest] = lateralCall(j.right)
+    // Any other join of a list that reads no column is a join of two tables
+    .filter((call, _) => isOnJoin(j) || call.args.exists(a => readsName(a.value)))
     .map { (call, alias) =>
+      if !isOnJoin(j) then
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            "The engine doesn't support USING, NATURAL, and ASOF joins with unnest(...) of a " +
+              "column of the other input. Write the condition with ON"
+          )
       val conds =
         (
           j.cond match
@@ -110,6 +119,15 @@ trait PlannerJoins:
               .newException(s"${other} with unnest(...) is not supported by the engine")
       Planner.LateralUnnest(call, alias, outer, conds)
     }
+
+  private def isOnJoin(j: Join): Boolean =
+    !j.asof && (
+      j.cond match
+        case _: JoinOn | _: JoinOnEq | NoJoinCriteria =>
+          true
+        case _ =>
+          false
+    )
 
   private def readsName(e: Expression): Boolean =
     var found = false
