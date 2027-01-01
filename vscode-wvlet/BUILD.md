@@ -13,7 +13,7 @@ This directory contains the VS Code extension for Wvlet language support.
 
 1. Install dependencies from the repo root: `pnpm install`
 2. Make changes to language files
-3. Check the types: `pnpm --filter wvlet run lint`, after `./sbt "sdkJs/fastLinkJS; vscodeRunner/fastLinkJS"` has built the bundles that the sources import
+3. Check the types: `pnpm --filter wvlet run lint`, after `./sbt sdkJs/fastLinkJS` has built the compiler that the language server imports
 4. Test: Press `F5` in VS Code to launch a new window with the extension
 5. Package: `pnpm --filter wvlet run package`
 
