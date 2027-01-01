@@ -17,13 +17,18 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 
 import java.io.IOException
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URI
+import java.nio.file.FileSystemException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
+import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.HexFormat
+import java.util.UUID
 import scala.util.Using
 
 /**
@@ -33,9 +38,9 @@ import scala.util.Using
 object VerifiedDownload:
 
   /**
-    * Download `url` into `target`, checking `sha256`. `starting` receives the size text, e.g. " (70
-    * MB)", before the download. `failed` makes the error of an I/O failure; a checksum mismatch
-    * fails with CONNECTOR_NOT_INSTALLED
+    * Download `url` into `target` unless it has this file already, checking `sha256`. `starting`
+    * receives the size text, e.g. " (70 MB)", before the download. `failed` makes the error of an
+    * I/O failure; a checksum mismatch fails with CONNECTOR_NOT_INSTALLED
     */
   def fetch(
       url: String,
@@ -44,9 +49,20 @@ object VerifiedDownload:
       starting: String => Unit,
       failed: IOException => WvletLangException
   ): Unit =
-    Files.createDirectories(target.getParent)
-    val tmp = Files.createTempFile(target.getParent, target.getFileName.toString, ".part")
+    if !isVerified(target, sha256) then
+      download(url, target, sha256, starting, failed)
+
+  private def download(
+      url: String,
+      target: Path,
+      sha256: String,
+      starting: String => Unit,
+      failed: IOException => WvletLangException
+  ): Unit =
+    // Files.createTempFile would make a file that only this account can read
+    val tmp = target.resolveSibling(s"${target.getFileName}.${UUID.randomUUID()}.part")
     try
+      Files.createDirectories(target.getParent)
       val conn = URI(url).toURL.openConnection()
       conn.setConnectTimeout(30 * 1000)
       conn.setReadTimeout(60 * 1000)
@@ -62,14 +78,10 @@ object VerifiedDownload:
           ""
       )
       val digest = MessageDigest.getInstance("SHA-256")
-      Using.resources(conn.getInputStream, Files.newOutputStream(tmp)) { (in, out) =>
-        val buf = new Array[Byte](64 * 1024)
-        var n   = in.read(buf)
-        while n >= 0 do
-          digest.update(buf, 0, n)
-          out.write(buf, 0, n)
-          n = in.read(buf)
-      }
+      Using.resources(
+        DigestInputStream(conn.getInputStream, digest),
+        Files.newOutputStream(tmp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+      )(_.transferTo(_))
       val actual = HexFormat.of().formatHex(digest.digest())
       if !actual.equalsIgnoreCase(sha256) then
         throw StatusCode
@@ -80,13 +92,34 @@ object VerifiedDownload:
       Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE)
     catch
       // Another process may have installed the same verified file meanwhile
-      case e: IOException if !Files.isRegularFile(target) =>
-        throw failed(e)
+      case e: IOException if !isVerified(target, sha256) =>
+        throw failed(
+          e match
+            // Its message is only a path
+            case f: FileSystemException =>
+              IOException(f.toString, f)
+            case other =>
+              other
+        )
       case _: IOException =>
     finally
       Files.deleteIfExists(tmp)
     end try
 
-  end fetch
+  end download
+
+  /** Whether `file` can be read and has the checksum */
+  private def isVerified(file: Path, sha256: String): Boolean =
+    Files.isRegularFile(file) && (
+      try
+        val digest = MessageDigest.getInstance("SHA-256")
+        Using.resource(DigestInputStream(Files.newInputStream(file), digest))(
+          _.transferTo(OutputStream.nullOutputStream())
+        )
+        HexFormat.of().formatHex(digest.digest()).equalsIgnoreCase(sha256)
+      catch
+        case _: IOException =>
+          false
+    )
 
 end VerifiedDownload

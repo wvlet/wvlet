@@ -216,8 +216,8 @@ object JdbcDriver:
       install(d)
 
   /**
-    * Download the driver jar into `dir` unless it is there, checking its SHA-256. Prints one line
-    * to stderr before downloading. Returns the jar path
+    * Download the driver jar into `dir` unless it is there, checking its SHA-256. A damaged jar is
+    * replaced. Prints one line to stderr before downloading. Returns the jar path
     */
   def install(
       d: JdbcDriver,
@@ -229,8 +229,7 @@ object JdbcDriver:
     installLocks
       .computeIfAbsent(d.artifactId, _ => Object())
       .synchronized {
-        if !Files.isRegularFile(jar) then
-          download(d, jar, d.downloadUrl(repository), log)
+        download(d, jar, d.downloadUrl(repository), log)
       }
     jar
 
