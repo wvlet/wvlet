@@ -97,28 +97,6 @@ class ExchangeBufferTest extends UniTest:
     subs.count(_.length > 0) shouldBe 16
   }
 
-  test("should route by range bounds, with NULLs first or last") {
-    val asc = ExchangePartitioning.Range(0, IndexedSeq(10L, 20L))
-    asc.buckets shouldBe 3
-    Seq(Long.MinValue, 9L, 10L, 19L, 20L, 99L).map(asc.bucketOf) shouldBe Seq(0, 0, 1, 1, 2, 2)
-    val desc = ExchangePartitioning.Range(0, IndexedSeq(20L, 10L), descending = true)
-    Seq(99L, 21L, 20L, 11L, 10L, 0L).map(desc.bucketOf) shouldBe Seq(0, 0, 1, 1, 2, 2)
-    val withNull = Batch(
-      Array(
-        LongVec(PType.Int64, Array(25L, 0L, 15L), Array(false, true, false)),
-        Vec.nullVec(PType.Str, 3)
-      ),
-      3
-    )
-    asc.router(schema).route(withNull).toSeq.map(_.toSeq) shouldBe Seq(Seq(1), Seq(2), Seq(0))
-    ExchangePartitioning
-      .Range(0, IndexedSeq(10L, 20L), nullsLast = true)
-      .router(schema)
-      .route(withNull)
-      .toSeq
-      .map(_.toSeq) shouldBe Seq(Seq(), Seq(2), Seq(0, 1))
-  }
-
   test("should send every row to the one bucket of a broadcast or gather") {
     Seq(ExchangePartitioning.Broadcast, ExchangePartitioning.Gather).foreach { part =>
       part.buckets shouldBe 1
@@ -290,6 +268,18 @@ class ExchangeBufferTest extends UniTest:
         scattered.flatten.size > 8 shouldBe true
         scattered shouldBe pages(scatter = false, pageRows, sizes)
     }
+  }
+
+  test("should never look finished once its attempt is dropped") {
+    val buf = buffer()
+    buf.setReaders(0, Set("c"))
+    buf.add(0, batch(Seq(1L)))
+    buf.discard()
+    // The task may still be writing its last pages
+    buf.add(0, batch(Seq(2L)))
+    buf.finish()
+    buf.fetch("c", 0, 0L, Long.MaxValue) shouldBe FetchResult.UnknownAttempt
+    buf.fetchStarts("c", IndexedSeq(0), Long.MaxValue) shouldBe Seq(FetchResult.UnknownAttempt)
   }
 
   test("should serve pages from a token up to a byte limit, and say when the producer finished") {

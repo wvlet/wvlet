@@ -16,6 +16,7 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.exec.ScanOp
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
@@ -113,6 +114,52 @@ class ExchangeSourceTest extends UniTest:
     splits.close()
     // Every producer task got its final acknowledgement, the unread one too
     buffers.values.foreach(b => Seq(1, 3).foreach(p => b.memorySeqs(p) shouldBe Seq()))
+  }
+
+  test("should release the pages of its producer when a scan ends early") {
+    // A merged read fetches more at once
+    Seq(-1 -> 200, 0 -> 200_000).foreach { (mergeKey, n) =>
+      val task   = ProducerTask("q", 1, 0)
+      val buf    = produce(task, n, readers = Set("c"))
+      val source =
+        new ExchangeSource(
+          "x",
+          schema,
+          ExchangeReader.streams(IndexedSeq(task), IndexedSeq(1, 3)),
+          producersOf(_ => PageFetcher.of(buf, "c")),
+          1L,
+          noIdle,
+          mergeKey = mergeKey
+        )
+      val scan = ScanOp(source, Schema(IndexedSeq(schema(0))), Some(IndexedSeq(0)), None)
+      (scan.next() == null) shouldBe false
+      buf.memorySeqs(3).nonEmpty shouldBe true
+      scan.close()
+      Seq(1, 3).foreach(b => buf.memorySeqs(b) shouldBe Seq())
+    }
+  }
+
+  test("should not wait for producers that haven't started when a scan ends early") {
+    val tasks  = IndexedSeq(ProducerTask("q", 1, 0), ProducerTask("q", 1, 1))
+    val buf    = produce(tasks(0), 200, readers = Set("c"))
+    val source = ExchangeSource(
+      "x",
+      schema,
+      tasks,
+      IndexedSeq(1),
+      producersOf(t =>
+        if t == tasks(0) then
+          PageFetcher.of(buf, "c")
+        else
+          fail(s"Looked for ${t}")
+      ),
+      maxBytes = 1,
+      idle = noIdle
+    )
+    val scan = ScanOp(source, schema, None, None)
+    (scan.next() == null) shouldBe false
+    scan.close()
+    buf.memorySeqs(1) shouldBe Seq()
   }
 
   test("should scan only the requested columns") {

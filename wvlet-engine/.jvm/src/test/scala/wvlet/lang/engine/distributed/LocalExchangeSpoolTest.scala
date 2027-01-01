@@ -58,6 +58,68 @@ class LocalExchangeSpoolTest extends UniTest:
     }
   }
 
+  test("should leave no folder when it is deleted while the first page is written") {
+    withRoot { root =>
+      var spool: LocalExchangeSpool = null
+      var deleting: Thread          = null
+      // Deletes the spool, as a dropped attempt does, just before its folder is made
+      val dir =
+        new File(root, "attempt"):
+          override def mkdirs(): Boolean =
+            deleting = Thread(() => spool.delete())
+            deleting.start()
+            deleting.join(200)
+            super.mkdirs()
+      spool = new LocalExchangeSpool(dir)
+      spool.write(ExchangePage.encode(task.pageKey(0, 0L), batch(Seq(1L))))
+      deleting.join()
+      dir.exists() shouldBe false
+      intercept[IllegalArgumentException] {
+        spool.writeIndex(SpoolIndex(task, 1, IndexedSeq.empty, IndexedSeq.empty))
+      }
+      dir.exists() shouldBe false
+    }
+  }
+
+  test("should delete the folders of workers that are gone, and no others") {
+    withRoot { root =>
+      def folder(name: String, files: String*): File =
+        val d = File(root, name)
+        d.mkdirs()
+        files.foreach { f =>
+          File(d, f).getParentFile.mkdirs()
+          Files.writeString(File(d, f).toPath, "x")
+        }
+        d
+      val own     = SpoolFolders.create(root.toPath)
+      val gone    = folder("wvlet-spool-1", "lock", "q/1/0/1/data")
+      val foreign = folder("rows", "lock", "data")
+      // Made by a worker that hasn't locked it yet
+      val starting = folder("wvlet-spool-2", "lock.new")
+      // Another process holds this one
+      val held   = folder("wvlet-spool-3", "lock")
+      val python =
+        "import fcntl,sys; f=open(sys.argv[1],'w'); fcntl.lockf(f,fcntl.LOCK_EX); " +
+          "print('locked',flush=True); sys.stdin.read()"
+      val process = ProcessBuilder("python3", "-c", python, File(held, "lock").getPath).start()
+      try
+        process.inputReader().readLine() shouldBe "locked"
+        Files.createSymbolicLink(File(gone, "q/link").toPath, foreign.toPath)
+        Files.createSymbolicLink(File(root, "wvlet-spool-4").toPath, foreign.toPath)
+        SpoolFolders.deleteLeftOvers(own)
+        gone.exists() shouldBe false
+        Seq(own, starting, held, File(foreign, "data")).map(_.exists()) shouldBe Seq.fill(4)(true)
+      finally
+        process.destroy()
+        process.waitFor()
+      SpoolFolders.deleteLeftOvers(own)
+      held.exists() shouldBe false
+      own.exists() shouldBe true
+      SpoolFolders.delete(own)
+      own.exists() shouldBe false
+    }
+  }
+
   test("should spool a local attempt to one data file and replay it from its index") {
     withRoot { root =>
       val spool = LocalExchangeSpool(root.getPath, task, 2)
