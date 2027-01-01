@@ -91,6 +91,10 @@ def unitSets : List (List Unit) :=
 def contexts : List (Pkg × List Pkg) :=
   [([], []), ([], [["q"]]), ([], [["q", "r"]]), (["p"], []), ([], [["s", "n0"]])]
 
+/-- Units whose `file` is a basename, each in a folder of its own, with their ranks as files. -/
+def ranked (units : List Unit) : List Unit :=
+  units.zipIdx.map fun (u, ui) => { u with file := fileRank units.length u.file ui u.pkg }
+
 def unitJson (u : Unit) : String :=
   jarr [jstr s!"f{u.file}.wv", pkgStr u.pkg, jarr (u.defs.map (jstr ∘ nameStr)),
     jopt u.stmt]
@@ -112,10 +116,11 @@ def seenCases (units : List Unit) : List String :=
         ("sees", jarr ((seenBy ui u.stmt inDefinition
           (visibleEntries units 0 (u.pkg.getD []) [])).map entryStr))]
 
-def globalCase (units : List Unit) (cur : Pkg) (imports : List Pkg) (isLocal : Bool) : String :=
+def globalCase (named : List Unit) (cur : Pkg) (imports : List Pkg) (isLocal : Bool) : String :=
+  let units := ranked named
   let scope := if isLocal then Scope.empty.add 0 localSym else Scope.empty
   let env : Env := { scope, units, pkg := cur, imports }
-  jobj [("units", jarr (units.map unitJson)), ("package", jstr (".".intercalate cur)),
+  jobj [("units", jarr (named.map unitJson)), ("package", jstr (".".intercalate cur)),
     ("imports", jarr (imports.map fun r => jstr (".".intercalate r))),
     ("local", jbool isLocal),
     ("visible", jarr ((visibleEntries units 0 cur imports).map entryStr)),

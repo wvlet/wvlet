@@ -44,6 +44,23 @@ class SourceIOTest extends UniTest:
       List("q1.wv", "q2.wv", "q10.wv")
   }
 
+  test("should read a query file by its path in the work folder") {
+    val dir = newFolder()
+    // Subfolders are read if the folder itself has a source file
+    Files.writeString(dir.resolve("top.wv"), "select 1")
+    for (folder, i) <- List("a", "b").zipWithIndex do
+      Files.createDirectories(dir.resolve(folder))
+      Files.writeString(dir.resolve(s"${folder}/daily.wv"), s"from [[${i}]] as t(id)")
+    for path <- List(dir, dir.toAbsolutePath) do
+      val compiler = Compiler(
+        CompilerOptions(sourceFolders = List(path.toString), workEnv = WorkEnv(path.toString))
+      )
+      for (folder, i) <- List("a", "b").zipWithIndex do
+        val unit   = CompilationUnit.fromWvletString(s"from '${folder}/daily.wv'")
+        val result = compiler.compileSingleUnit(unit)
+        GenSQL.generateSQL(unit)(using result.context) shouldContain s"(${i})"
+  }
+
   test("should recompile a source file edited after the last compile") {
     val dir  = newFolder()
     val file = dir.resolve("m.wv")

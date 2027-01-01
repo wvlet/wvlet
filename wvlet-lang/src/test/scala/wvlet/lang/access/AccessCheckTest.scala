@@ -339,6 +339,7 @@ class AccessCheckTest extends UniTest:
       s"type string = {\n  def a: string = sql\"${hiddenRows}\"\n}" -> "from daily select v.a as m",
       s"flow etl = {\n  stage s = ${query}\n}"                      -> "run flow etl",
       query                                                         -> "from 'other.wv'",
+      query                                                         -> "from './other.wv'",
       query -> "model m = { from 'other.wv' }\nfrom m"
     )
     def compile(who: Principal, other: String, wv: String): Unit = newCompiler(who)
