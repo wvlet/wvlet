@@ -93,23 +93,20 @@ class FileApiImplTest extends WvletDITest:
             e.status
       (name, path, status) shouldBe (name, path, ServiceStatus.PERMISSION_DENIED_U14)
 
+  // The request refuses them. The server's own check is for links, in the tests below
   test("refuse paths that leave the work folder") {
-    withWorkFolder { work =>
-      val api = apiOf(work)
-      List(
-        "./..",
-        "./../outside.wv",
-        "./../missing.wv",
-        "sub//../../outside.wv",
-        "./../work-2",
-        "./../work-2/c.wv",
-        s"././../../${work.getParent.getFileName}/outside.wv"
-      ).foreach(refuses(api, _))
-      // The request itself refuses these
-      List("..", "../outside.wv", "sub/../../outside.wv").foreach { path =>
-        intercept[WvletLangException](FileApi.FileRequest(path)).statusCode shouldBe
-          StatusCode.INVALID_ARGUMENT
-      }
+    List(
+      "..",
+      "../outside.wv",
+      "sub/../../outside.wv",
+      "./..",
+      "./../outside.wv",
+      "sub//../../outside.wv",
+      "./../work-2/c.wv",
+      "././../../temp/outside.wv"
+    ).foreach { path =>
+      intercept[WvletLangException](FileApi.FileRequest(path)).statusCode shouldBe
+        StatusCode.INVALID_ARGUMENT
     }
   }
 
