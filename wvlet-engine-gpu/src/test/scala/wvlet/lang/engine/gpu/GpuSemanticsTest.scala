@@ -107,6 +107,9 @@ class GpuSemanticsTest extends UniTest:
       Seq(
         s"select k, sum(x) from (values (1, ${max}), (1, null), (2, null), (3, -5)) t(k, x) group by k",
         s"select k, sum(x) from (values (1, ${max}), (1, 1), (2, 5)) t(k, x) where k = 2 group by k",
+        s"select k, sum(x) from (values (1, ${max}), (1, 1)) t(k, x) where k > 1 group by k",
+        s"select cast(x as int) as i, count(*) from (values (1), (2), (${max})) t(x) where x < 9 group by 1",
+        "select k, sum(x) from (values (1, 2147483647), (1, 2147483647), (2, 5)) t(k, x) group by k",
         s"select sum(x) from (values (${max}), (-4)) t(x)",
         "select k, sum(x) from (values (1, 2), (1, 3), (2, null)) t(k, x) group by k",
         "select cast(x as int) as i, count(*) from (values (2147483647::bigint), (-2147483648::bigint), (null)) t(x) group by 1",

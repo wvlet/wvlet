@@ -26,6 +26,7 @@ import ai.rapids.cudf.OutOfBoundsPolicy
 import ai.rapids.cudf.Scalar
 import ai.rapids.cudf.Table
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ParquetFooterCache
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.exec.JoinKind
@@ -1028,7 +1029,12 @@ private[gpu] class GpuPlans(cache: GpuColumnCache, config: GpuConfig) extends Lo
               0L
           )
         if kept * 2 >= t.rows && kept > 0 then
-          groupByOver(a, t, positions(a.child), Some(m))
+          try
+            groupByOver(a, t, positions(a.child), Some(m))
+          catch
+            // An integer may be out of range only in a row that the condition drops
+            case e: WvletLangException if e.statusCode == StatusCode.INVALID_ARGUMENT =>
+              aggregate(a, filterBy(t, m))
         else
           aggregate(a, filterBy(t, m))
       }
@@ -1304,16 +1310,28 @@ private[gpu] class GpuPlans(cache: GpuColumnCache, config: GpuConfig) extends Lo
       case Some(p) =>
         val e     = c.args.head.lower(pos)
         val input = GpuExprs.evalColumn(e, p, t.cols, t.rows)
-        if p == PType.Int64 && isSum(c) && !DecimalSum.fitsSum(GpuExprs.bound(e), 0, t.rows) then
+        // A table has fewer than 2^31 rows, so a sum of 32-bit integers always fits
+        if p == PType.Int64 && isSum(c) && e.ptype != PType.Int32 &&
+          !DecimalSum.fitsSum(GpuExprs.bound(e), 0, t.rows)
+        then
           AggInput(
             IndexedSeq(input),
             IndexedSeq(GroupByAggregation.sumOverflow()),
             r => checkedSum(r.head)
           )
-        else if p == PType.Float64 && isMinMax(c) && GpuExprs.hasNaN(e, input) then
+        else if p == PType.Float64 && isMinMax(c) && hasNaN(e, input) then
           minMaxOfNaN(input, c)
         else
           AggInput.single(input, c)
+
+  /** Whether `input` (owned), the value of `e`, has a NaN. Closes it when the check fails */
+  private def hasNaN(e: VExpr, input: ColumnVector): Boolean =
+    try
+      GpuExprs.hasNaN(e, input)
+    catch
+      case t: Throwable =>
+        input.close()
+        throw t
 
   /**
     * min or max of doubles (owned) with a NaN, which is above every other double, while cudf's
