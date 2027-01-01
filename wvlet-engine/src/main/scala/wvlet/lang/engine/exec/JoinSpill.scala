@@ -597,10 +597,10 @@ end JoinSpill
 
 /**
   * The build keys a spilled build's runtime filters need, collected while the build routes its
-  * rows: per filtered key the [min, max] range of the valid rows (no NULL key), and their keys
-  * while there are at most [[RowKeyFilter.MaxKeys]] of them, so the filters are those an in-memory
-  * build of every row would set, except its Bloom filters past `MaxKeys`
-  * (`large_build_bloom_filter`).
+  * rows: per filtered integer key the [min, max] range of the valid rows (no NULL key), and their
+  * keys while there are at most [[RowKeyFilter.MaxKeys]] of them, so the filters are those an
+  * in-memory build of every row would set, except its Bloom filters past `MaxKeys`
+  * (`large_build_bloom_filter`). Other keys set no filter and aren't held.
   *
   * Past `MaxKeys`, an in-memory build sets a bitmap when its range fits one
   * (`large_build_row_filter`). With `bitmaps` (`spilled_build_row_filter`), so does this: the held
@@ -617,7 +617,15 @@ final class FilterKeys private (
   private val held   = Array.fill(groups.size)(mutable.ArrayBuffer.empty[Vec])
   private val sample = new Array[Vec](groups.size)
   private val bits   = new Array[SpilledKeyBitmap](groups.size)
-  private var rows   = 0L
+  // Groups with keys that have no range, such as texts: a filter that misses them would be wrong
+  private val unranged = new Array[Boolean](groups.size)
+  private var rows     = 0L
+
+  /** The keys held for a filter (for tests) */
+  private[exec] def heldKeys: Long = held.iterator.flatten.map(_.size.toLong).sum
+
+  /** Whether a bitmap is reserved, so that its filter must go when the build's memory does */
+  def holdsBitmap: Boolean = bits.exists(_ != null)
 
   /** Add the keys of a compacted build batch */
   def add(c: Batch): Unit =
@@ -638,24 +646,27 @@ final class FilterKeys private (
             else
               (math.min(b._1, lo), math.max(b._2, hi))
         }
-        if rows <= RowKeyFilter.MaxKeys then
+        if range.isEmpty then
+          unranged(g) = true
+          held(g).clear()
+          if bits(g) != null then
+            bits(g).release()
+            bits(g) = null
+        else if unranged(g) then
+          ()
+        else if rows <= RowKeyFilter.MaxKeys then
           held(g) += k.gather(valid, nv)
         else
           // Crossing MaxKeys: the held keys' bits, then every later batch's
-          if bitmaps && before <= RowKeyFilter.MaxKeys && range.nonEmpty then
+          if bitmaps && before <= RowKeyFilter.MaxKeys then
             startBitmap(g)
           held(g).clear()
           if bits(g) != null then
-            range match
-              case Some((lo, hi)) =>
-                bits(g).add(k, valid, nv, lo, hi)
-              case None =>
-                // Keys without a range can't be added: a filter missing them would be wrong
-                bits(g).release()
-                bits(g) = null
+            range.foreach((lo, hi) => bits(g).add(k, valid, nv, lo, hi))
         if sample(g) == null then
           sample(g) = k.gather(valid, 1)
         g += 1
+      end while
     end if
 
   end add
@@ -683,7 +694,7 @@ final class FilterKeys private (
     while g < groups.size do
       val (k, fs) = groups(g)
       val b       = bounds(g)
-      if b != null then
+      if b != null && !unranged(g) then
         if rows <= RowKeyFilter.MaxKeys then
           val vs  = held(g).toSeq
           val n   = vs.iterator.map(_.size).sum

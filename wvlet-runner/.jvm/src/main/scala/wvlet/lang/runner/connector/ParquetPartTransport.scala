@@ -113,6 +113,8 @@ object ParquetPartTransport extends LogSupport:
       val token   = Option(QueryToken.current)
       val running = token.map(_.onCancel(() => stmt.cancel()))
       try
+        // Stopped before the hook was there: a statement that doesn't run yet can't be cancelled
+        QueryToken.check()
         stmt.execute(s"copy (${query}) to '${file.toString.replace("'", "''")}' (format parquet)")
         true
       catch

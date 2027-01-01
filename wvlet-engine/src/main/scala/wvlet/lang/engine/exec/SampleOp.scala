@@ -324,35 +324,34 @@ class SampledSource(val scan: ScanOp, limit: Long, seed: Long) extends TableSour
     .iterator
     .flatMap(_.parts.iterator.flatMap(_()))
 
-  override def scanSplits(spec: ScanSpec): Option[ScanSplits] =
-    val s = splits
+  override def scanSplits(spec: ScanSpec): Option[ScanSplits] = Option(splits).map { s =>
+    val reservoir = Reservoir(limit, seed)
+    memory.reserve(math.min(math.max(0L, limit), s.rows.sum) * Reservoir.BytesPerRow)
+    s.rows.foreach(reservoir.draw(_, _ => ()))
+    val positions = reservoir.positions
+    val starts    = s.rows.scanLeft(0L)(_ + _)
+    val hits      = s
+      .parts
+      .indices
+      .map { k =>
+        val from = SampleOp.lowerBound(positions, starts(k))
+        k -> (SampleOp.lowerBound(positions, starts(k + 1)) - from).toLong
+      }
+      .filter(_._2 > 0)
+    // The reader closes them from here on
     splits = null
-    Option(s).map { s =>
-      val reservoir = Reservoir(limit, seed)
-      memory.reserve(math.min(math.max(0L, limit), s.rows.sum) * Reservoir.BytesPerRow)
-      s.rows.foreach(reservoir.draw(_, _ => ()))
-      val positions = reservoir.positions
-      val starts    = s.rows.scanLeft(0L)(_ + _)
-      val hits      = s
-        .parts
-        .indices
-        .map { k =>
-          val from = SampleOp.lowerBound(positions, starts(k))
-          k -> (SampleOp.lowerBound(positions, starts(k + 1)) - from).toLong
-        }
-        .filter(_._2 > 0)
-      ScanSplits(
-        hits.map((k, _) => () => SampledSource.pick(s.parts(k)(), positions, starts(k), s.rows(k))),
-        s.close,
-        hits.map(_._2),
-        if s.bytes.size == s.parts.size then
-          hits.map((k, _) => s.bytes(k))
-        else
-          IndexedSeq.empty
-        ,
-        remote = s.remote
-      )
-    }
+    ScanSplits(
+      hits.map((k, _) => () => SampledSource.pick(s.parts(k)(), positions, starts(k), s.rows(k))),
+      s.close,
+      hits.map(_._2),
+      if s.bytes.size == s.parts.size then
+        hits.map((k, _) => s.bytes(k))
+      else
+        IndexedSeq.empty
+      ,
+      remote = s.remote
+    )
+  }
 
 end SampledSource
 

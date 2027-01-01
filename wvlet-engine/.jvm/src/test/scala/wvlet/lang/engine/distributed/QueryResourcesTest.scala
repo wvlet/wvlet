@@ -119,6 +119,38 @@ class QueryResourcesTest extends UniTest:
       run(Limit(3200))
   }
 
+  test("should count rows of unknown size that are read ahead of their tasks once") {
+    val source =
+      new Untold(isSplit = false):
+        override def estimatedRows: Option[Long]                           = Some(400L)
+        override def scanned(spec: ScanSpec): (Option[Long], Option[Long]) = (None, None)
+    val limit = Limit(Long.MaxValue)
+    QueryToken.asCountedQuery(QueryResources(limit)) { _ =>
+      val op = MorselOp(
+        Seq(
+          MorselOp.Segment(
+            ScanOp(source, source.schema, None, None),
+            x => x,
+            rangeRows = Some(() => MorselOp.MinProbePairs)
+          )
+        ),
+        source.schema,
+        runner,
+        Nil,
+        Nil,
+        Nil,
+        None,
+        Nil,
+        Nil,
+        Nil
+      )
+      try op.drain().map(_.size).sum shouldBe 400
+      finally op.close()
+      op.slicedParts > 0 shouldBe true
+    }
+    limit.sum.get() shouldBe 3200L
+  }
+
   // Run a query of spec/tpch, and return what was counted
   private def counted(query: String)(run: Context ?=> Relation => Unit): ResourceUsage =
     countedUnit(compiler.localCompilationUnits.find(_.sourceFile.fileName == s"${query}.wv").get)(

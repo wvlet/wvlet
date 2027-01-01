@@ -14,6 +14,9 @@
 package wvlet.lang.engine.exec
 
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.ScanSplits
+import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
@@ -177,6 +180,63 @@ class MergeJoinOpTest extends UniTest:
     intercept[WvletLangException] {
       rows(MergeJoinOp(l, r, k, k, JoinKind.Inner, None, s ++ schema("r_")))
     }
+  }
+
+  private class PartsSource(p: String, parts: => ScanSplits) extends TableSource:
+    def name: String                                            = p
+    def schema: Schema                                          = MergeJoinOpTest.this.schema(p)
+    def scan(spec: ScanSpec): Iterator[Batch]                   = Iterator.empty
+    override def canSplit: Boolean                              = true
+    override def scanSplits(spec: ScanSpec): Option[ScanSplits] = Some(parts)
+
+  private def inRanges(l: TableSource, r: TableSource): ParallelMergeJoinOp =
+    def scan(s: TableSource) = ScanOp(s, s.schema, None, None)
+    val k: IndexedSeq[VExpr] = IndexedSeq(ColRef(0, PType.Int64, "k"))
+    val out                  = l.schema ++ r.schema
+    ParallelMergeJoinOp(
+      MergeJoinOp(scan(l), scan(r), k, k, JoinKind.Inner, None, out),
+      MorselOp.Segment(scan(l), x => x),
+      "l_k",
+      MorselOp.Segment(scan(r), x => x),
+      "r_k",
+      IndexedSeq(50L),
+      TaskRunner.Sequential
+    )
+
+  // Keys 0 until 100, whose columns aren't gathered yet
+  private def deferred: Batch =
+    val ids = Array.tabulate(100)(_.toLong)
+    Batch(
+      Array(
+        LongVec(PType.Int64, ids, null),
+        IntVec(PType.Int32, new Array[Int](100), null),
+        LongVec(PType.Int64, ids, null)
+      ),
+      100
+    ).take(Array.tabulate(100)(identity), 100)
+
+  test("should gather a part that several key ranges read before they share it") {
+    val (l, r) = (deferred, deferred)
+    l.isDeferred shouldBe true
+    def source(p: String, b: Batch) = PartsSource(
+      p,
+      ScanSplits(IndexedSeq(() => Iterator.single(b)), () => ())
+    )
+    rows(inRanges(source("l_", l), source("r_", r))).size shouldBe 100
+    Seq(l, r).map(_.isDeferred) shouldBe Seq(false, false)
+  }
+
+  test("should close the parts of the left input when those of the right one fail to open") {
+    var closed = 0
+    val op     = inRanges(
+      PartsSource("l_", ScanSplits(IndexedSeq(() => Iterator.empty), () => closed += 1)),
+      PartsSource("r_", throw IllegalStateException("the scan failed"))
+    )
+    intercept[IllegalStateException] {
+      try op.drain()
+      finally op.close()
+    }
+    closed shouldBe 1
   }
 
 end MergeJoinOpTest

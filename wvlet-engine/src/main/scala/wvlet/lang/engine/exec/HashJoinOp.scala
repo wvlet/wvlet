@@ -126,7 +126,7 @@ final class JoinBuild(
         flat = null
         matched = null
         excluded = null
-        if hasLargeBloom then
+        if filtersHoldMemory then
           filters.foreach(_.dropRowFilter())
       }
       memory.release()
@@ -437,6 +437,7 @@ final class JoinBuild(
     else if filterKeys != null then
       // From every build key, not only the kept partitions'
       filterKeys.set(steps)
+      filtersHoldMemory = filterKeys.holdsBitmap
       filterKeys = null
     val keySteps =
       if parallelKeys then
@@ -501,10 +502,11 @@ final class JoinBuild(
       memory.spillHeadroom >= bytes && memory.room >= bytes + rows * JoinBuild.HashedBytesPerRow &&
         memory.reserveIfRoom(bytes)
     if fits then
-      hasLargeBloom = true
+      filtersHoldMemory = true
     fits
 
-  private var hasLargeBloom = false
+  // Whether a row filter takes memory reserved here, so that it must go with it
+  private var filtersHoldMemory = false
 
   /** The bytes of the build's chains, tables or direct index, and match marks */
   private def structureBytes: Long =

@@ -85,7 +85,7 @@ final class QueryToken private (private val parent: QueryToken):
 
   /**
     * Run `hook` when this query, or a query it runs inside, is cancelled or fails, at once if it
-    * was already cancelled. A scan blocked on a remote query registers one to stop that query, as a
+    * already was or did. A scan blocked on a remote query registers one to stop that query, as a
     * cancelled query waits for its tasks. Closing the returned handle removes the hook
     */
   def onCancel(f: () => Unit): AutoCloseable =
@@ -96,7 +96,7 @@ final class QueryToken private (private val parent: QueryToken):
           f()
     val tokens = Iterator.iterate(this)(_.parent).takeWhile(_ != null).toList
     tokens.foreach(t => t.cancelHooks.synchronized(t.cancelHooks += hook))
-    if isCancelled then
+    if isStopped then
       hook()
     () => tokens.foreach(t => t.cancelHooks.synchronized(t.cancelHooks -= hook))
 

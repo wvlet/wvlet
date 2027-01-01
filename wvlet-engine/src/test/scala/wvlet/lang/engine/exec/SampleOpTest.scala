@@ -13,6 +13,9 @@
  */
 package wvlet.lang.engine.exec
 
+import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.ScanSplits
+import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
@@ -141,6 +144,30 @@ class SampleOpTest extends UniTest:
         x = op.next()
       rows shouldBe 3000
       memory.reservedBytes shouldBe 0L
+    finally
+      memory.close()
+  }
+
+  test("should close the parts of a scan when the sample can't be drawn") {
+    var closed = 0
+    val source =
+      new TableSource:
+        def name: String                                            = "ids"
+        def schema: Schema                                          = SampleOpTest.this.schema
+        def scan(spec: ScanSpec): Iterator[Batch]                   = Iterator.empty
+        override def scanSplits(spec: ScanSpec): Option[ScanSplits] = Some(
+          ScanSplits(IndexedSeq(() => Iterator.empty), () => closed += 1, IndexedSeq(1000000L))
+        )
+    val memory = MemoryPool().newQuery(limitBytes = 1000L)
+    try
+      val sampled =
+        MemoryContext.withCurrent(memory)(
+          SampledSource(ScanOp(source, schema, None, None), 500000, 1)
+        )
+      sampled.open() shouldBe true
+      intercept[wvlet.lang.api.WvletLangException](sampled.scanSplits(ScanSpec()))
+      sampled.close()
+      closed shouldBe 1
     finally
       memory.close()
   }
