@@ -60,11 +60,8 @@ class WvletFlowCommandTest extends UniTest:
       dir.resolve("nightly.wv"),
       "flow nightly with { schedule: cron('0 2 * * *') } = { stage a = from [[1]] as t(x) }"
     )
-    val out = java.io.ByteArrayOutputStream()
-    Console.withOut(out) {
-      WvletMain.main(s"flow list -w ${dir}")
-    }
-    out.toString shouldContain "[schedule: cron('0 2 * * *')]"
+    captureStdout(WvletMain.main(s"flow list -w ${dir}")) shouldContain
+      "[schedule: cron('0 2 * * *')]"
   }
 
   test("show a flow plan") {
@@ -416,14 +413,8 @@ class WvletFlowCommandTest extends UniTest:
         leaseExpiresAtMillis = Some(now + leaseMillis)
       )
     )
-    try
-      val out = java.io.ByteArrayOutputStream()
-      Console.withOut(out) {
-        WvletMain.main(s"flow session show metricsrun -w ${flowDir}")
-      }
-      out.toString
-    finally
-      registry.delete("metricsrun")
+    try captureStdout(WvletMain.main(s"flow session show metricsrun -w ${flowDir}"))
+    finally registry.delete("metricsrun")
 
   private def stageLine(output: String, stage: String): String = output
     .linesIterator

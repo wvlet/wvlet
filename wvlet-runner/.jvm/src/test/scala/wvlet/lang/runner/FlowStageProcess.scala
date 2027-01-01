@@ -1,8 +1,8 @@
 package wvlet.lang.runner
 
+import wvlet.lang.engine.distributed.WorkerLauncher
 import wvlet.lang.compiler.WvletHome
 import java.io.File
-import java.net.URLClassLoader
 import java.nio.file.Path
 
 /** A process that runs the stage task of its standard input in the folder `args(0)` */
@@ -21,18 +21,6 @@ object FlowStageProcess:
     /** Once it knows, before it answers */
     case BeforeAnswer
 
-  // sbt loads test classes through a URLClassLoader, so java.class.path alone misses them
-  private def testClassPath: String =
-    val urls =
-      Iterator
-        .iterate(getClass.getClassLoader)(_.getParent)
-        .takeWhile(_ != null)
-        .collect { case u: URLClassLoader =>
-          u.getURLs.toSeq.map(url => Path.of(url.toURI).toString)
-        }
-        .flatten
-    (urls.toSeq :+ sys.props("java.class.path")).mkString(File.pathSeparator)
-
   /** Start a process that prints `ready`, and then the outcome of its task */
   def start(dir: Path, log: File, death: Option[(Death, Path)] = None): Process =
     val pb = ProcessBuilder(
@@ -44,7 +32,7 @@ object FlowStageProcess:
           "jdk.incubator.vector",
           s"-Duser.home=${dir}",
           "-cp",
-          testClassPath,
+          WorkerLauncher.LocalProcess.currentClasspath,
           "wvlet.lang.runner.FlowStageProcess",
           dir.resolve("work").toString
         ) ++ death.toSeq.flatMap((d, database) => Seq(d.toString, database.toString))

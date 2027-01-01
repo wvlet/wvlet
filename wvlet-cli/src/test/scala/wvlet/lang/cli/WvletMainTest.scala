@@ -10,11 +10,6 @@ import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 
 class WvletMainTest extends UniTest:
-  private def capture(body: => Unit): String =
-    val out = java.io.ByteArrayOutputStream()
-    Console.withOut(out)(body)
-    out.toString
-
   test("help") {
     WvletMain.main("--help")
     WvletMain.main("")
@@ -24,7 +19,7 @@ class WvletMainTest extends UniTest:
   test("print the version for a bare wvlet without a terminal") {
     // Tests run without a terminal, so a bare `wvlet` must not wait for REPL input
     WvletMain.isInteractiveTerminal shouldBe false
-    capture(WvletMain.main(Array.empty[String])) shouldContain "wvlet "
+    captureStdout(WvletMain.main(Array.empty[String])) shouldContain "wvlet "
   }
 
   test("name the closest command, also of the JVM CLI's own ones, for an unknown command") {
@@ -36,17 +31,17 @@ class WvletMainTest extends UniTest:
   }
 
   test("exit successfully with --version") {
-    capture(WvletMain.main("--version")) shouldContain "wvlet version:"
+    captureStdout(WvletMain.main("--version")) shouldContain "wvlet version:"
   }
 
   test("run REPL commands with wvlet repl") {
-    capture(
+    captureStdout(
       WvletMain.main(Array("repl", "-c", "from [[1, 'a']] as t(id, name) select name"))
     ) shouldContain "│ a "
   }
 
   test("print the last result as CSV with run --format csv") {
-    val csv = capture(
+    val csv = captureStdout(
       WvletMain.main(Array("run", "--format", "csv", "from [[1, 'a']] as t(id, name) select name"))
     )
     csv.trim shouldBe "name\na"
@@ -54,17 +49,17 @@ class WvletMainTest extends UniTest:
 
   test("print every row with run --format csv") {
     val q   = "from tpch.tiny.nation as a join tpch.tiny.nation as b on true select a.n_name"
-    val csv = capture(WvletMain.main(Array("run", "--format", "csv", q)))
+    val csv = captureStdout(WvletMain.main(Array("run", "--format", "csv", q)))
     csv.linesIterator.count(_.nonEmpty) shouldBe 626
   }
 
   test("read every row of only the final query with run --format csv") {
     // The tested query is not printed: its _.rows keep the displayed 40 rows
     val q   = "from tpch.tiny.orders test _.size should be 15000 limit 100 select o_orderkey"
-    val csv = capture(WvletMain.main(Array("run", "--format", "csv", q)))
+    val csv = captureStdout(WvletMain.main(Array("run", "--format", "csv", q)))
     csv.linesIterator.count(_.nonEmpty) shouldBe 101
     val d = "from tpch.tiny.orders debug { limit 50 test _.size should be 50 } limit 100"
-    capture(WvletMain.main(Array("run", "--format", "csv", d)))
+    captureStdout(WvletMain.main(Array("run", "--format", "csv", d)))
       .linesIterator
       .count(_.nonEmpty) shouldBe 101
   }

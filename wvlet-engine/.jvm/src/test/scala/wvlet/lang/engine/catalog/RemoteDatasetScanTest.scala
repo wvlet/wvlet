@@ -28,7 +28,6 @@ import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.model.plan.Relation
 import wvlet.uni.cloud.AwsCredentials
 import wvlet.uni.cloud.AwsCredentialsProvider
-import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
 import wvlet.uni.cloud.parquet.ParquetTableFormat
 import wvlet.uni.cloud.parquet.ParquetWriteOptions
@@ -99,33 +98,16 @@ class RemoteDatasetScanTest extends UniTest:
     * in `buckets` buckets of id
     */
   private def table(name: String, buckets: Option[Int] = None): Path =
-    val root    = dir.resolve(name)
-    val catalog = EngineCatalog()
-    catalog.registerParquet("a", a.toString)
-    val source  = catalog.lookup("a", "a").get
-    val schema  = source.schema
-    val pschema = DataFileWriter.parquetSchemaOf(schema)
-    val base    = ParquetDatasetWriteOptions
+    val root = dir.resolve(name)
+    val base = ParquetDatasetWriteOptions
       .default
       .withTableFormat(ParquetTableFormat.Iceberg)
       .withWriteOptions(ParquetWriteOptions.default.withRowGroupSize(128 * 1024))
-    val writer = Parquet.newDatasetBatchWriter(
+    BucketedTables.append(
+      a.toString,
       root.toString,
-      pschema,
       buckets.fold(base)(n => base.withBucketBy("id", n))
     )
-    try
-      source
-        .scan(ScanSpec())
-        .foreach { b =>
-          if b.size > 0 then
-            writer.write(DataFileWriter.columnBatchOf(pschema, schema, b))
-        }
-      writer.close()
-    catch
-      case e: Throwable =>
-        writer.abort()
-        throw e
     root
 
   private val single   = table("single")
