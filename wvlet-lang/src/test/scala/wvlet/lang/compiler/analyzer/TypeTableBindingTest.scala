@@ -13,11 +13,14 @@
  */
 package wvlet.lang.compiler.analyzer
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.uni.test.UniTest
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.CompileResult
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
+import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
@@ -51,6 +54,37 @@ class TypeTableBindingTest extends UniTest:
     val typeUnit  = CompilationUnit.fromWvletString(typeDefs)
     val result    = compiler.compileMultipleUnits(List(typeUnit), queryUnit)
     GenSQL.generateSQL(queryUnit)(using result.context)
+
+  test("write to the bound location of a table") {
+    val table = ordersType.replace("type orders", "table orders")
+    for (query, expected) <- List(
+        "from sales.orders where order_id = 1 delete"     -> "delete from mydb.sales.orders",
+        "from sales.orders update status = 'x'"           -> "update mydb.sales.orders set",
+        "from [[1, 'a']] as t(a, b) save to sales.orders" -> "table mydb.sales.orders as"
+      )
+    do
+      compileToSQL(table, query) shouldContain expected
+  }
+
+  test("not drop a table that the query of its replacement reads") {
+    def sqlOf(query: String): String =
+      val unit   = CompilationUnit.fromWvletString(query)
+      val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.Trino))
+        .compileMultipleUnits(
+          List(CompilationUnit.fromWvletString("model recent = { from t where x > 0 }")),
+          unit
+        )
+      GenSQL.generateSQL(unit)(using result.context)
+    sqlOf("from u where x > 0 save to t") shouldContain "drop table if exists t"
+    sqlOf("from t where x > 0 save to s2.t") shouldContain "drop table if exists s2.t"
+    for query <- List(
+        "from t where x > 0 save to t",
+        "from recent save to T",
+        "from u where x in (from t select x) save to t"
+      )
+    do
+      intercept[WvletLangException](sqlOf(query)).statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+  }
 
   test("parse a catalog.schema binding in the type definition context") {
     val result = compile(ordersType, "from sales.orders\n")

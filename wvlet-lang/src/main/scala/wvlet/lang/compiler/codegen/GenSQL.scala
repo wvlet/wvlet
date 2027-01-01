@@ -346,6 +346,49 @@ object GenSQL extends Phase("generate-sql"):
         )
 
   /**
+    * The name that a statement writes `targetName` by: the location of its `table ... in`
+    * declaration if it has one, where reads of the name resolve, and the written name otherwise
+    */
+  private def boundTargetName(targetName: String)(using context: Context): String = TableBindings
+    .declarationAtRun(targetName)
+    .flatMap(_.boundName)
+    .map(_.in(context.dbType).fullName)
+    .getOrElse(targetName)
+
+  /**
+    * Fails if `query` reads the table `targetName`, which is dropped before the query runs where
+    * the database can't replace a table in one step
+    */
+  private def checkNotReadByItsReplacement(targetName: String, query: Relation, at: Save)(using
+      context: Context
+  ): Unit =
+    def sameOrUnknown(a: Option[String], b: Option[String]): Boolean = a
+      .zip(b)
+      .forall(_.equalsIgnoreCase(_))
+    val target                          = writeTargetOf(targetName)._1
+    def isTarget(name: String): Boolean =
+      val t = writeTargetOf(name)._1
+      t.name.equalsIgnoreCase(target.name) && sameOrUnknown(t.schema, target.schema) &&
+      sameOrUnknown(t.catalog, target.catalog)
+    def check(name: String): Unit =
+      if isTarget(name) then
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"${context.dbType} can't replace a table in one step, so ${targetName} would be " +
+              "dropped before the query reads it. Save to another table",
+            at.sourceLocation
+          )
+    query.traverse {
+      case t: TableRef =>
+        check(t.name.fullName)
+      case t: HasTableName =>
+        check(t.name.fullName)
+    }
+
+  end checkNotReadByItsReplacement
+
+  /**
     * SQL for appending into a table that does not exist yet. When a `table` shape declaration is in
     * scope, the table is created from the declared columns (so declared types win over the query's
     * inferred ones) and the rows are inserted into it; otherwise the append reduces to CREATE TABLE
@@ -1042,6 +1085,7 @@ object GenSQL extends Phase("generate-sql"):
                 "create or replace table"
               else
                 // For databases that don't support CREATE OR REPLACE, we need to drop first
+                checkNotReadByItsReplacement(c.targetName, baseSQL.plan, c)
                 statements +=
                   withHeader(s"drop table if exists ${sqlName(c.targetName)}", c.sourceLocation)
                 "create table"
@@ -1083,11 +1127,7 @@ object GenSQL extends Phase("generate-sql"):
         val baseSQL = generateSQLFromRelation(save.inputRelation, addHeader = false)
         // A binding-matched `table ... in <catalog>.<schema>` declaration redirects the save
         // target to its bound location; other names keep their written spelling
-        val targetName = TableBindings
-          .declarationAtRun(s.targetName)(using context)
-          .flatMap(_.boundName)
-          .map(_.in(context.dbType).fullName)
-          .getOrElse(s.targetName)
+        val targetName        = boundTargetName(s.targetName)
         var needsTableCleanup = false
         val ctasCmd           =
           if s.ifNotExists then
@@ -1117,6 +1157,7 @@ object GenSQL extends Phase("generate-sql"):
         )
 
         if needsTableCleanup then
+          checkNotReadByItsReplacement(s.targetName, baseSQL.plan, s)
           val dropSQL = s"drop table if exists ${sqlName(targetName)}"
           // TODO: May need to wrap drop-ctas in a transaction
           statements += withHeader(dropSQL, s.sourceLocation)
@@ -1207,7 +1248,8 @@ object GenSQL extends Phase("generate-sql"):
             s"${writtenColumn(a.target)} = ${gen.print(a.expr)}"
           }
           .mkString(", ")
-        val sql = s"update ${sqlName(u.targetName)} set ${setClause}${whereOf("update")}"
+        val sql =
+          s"update ${sqlName(boundTargetName(u.targetName))} set ${setClause}${whereOf("update")}"
         statements += withHeader(sql, u.sourceLocation)
       case a: AppendTo if a.isForTable =>
         val baseSQL = GenSQL.generateSQLFromRelation(save.inputRelation, addHeader = false)
@@ -1260,7 +1302,7 @@ object GenSQL extends Phase("generate-sql"):
           val sql = s"copy (${baseSQL.sql}) to ${context.dbType.stringLiteral(targetPath)}"
           statements += withHeader(sql, a.sourceLocation)
       case d: Delete =>
-        val sql = s"delete from ${sqlName(d.targetName)}${whereOf("delete")}"
+        val sql = s"delete from ${sqlName(boundTargetName(d.targetName))}${whereOf("delete")}"
         statements += withHeader(sql, d.sourceLocation)
       case i: InsertInto =>
         val baseSQL = generateSQLFromRelation(i.inputRelation, addHeader = false)

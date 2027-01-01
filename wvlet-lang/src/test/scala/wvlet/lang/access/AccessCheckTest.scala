@@ -107,6 +107,26 @@ class AccessCheckTest extends UniTest:
     sqlOf(newCompiler(alice), "from sales.analytics.weekly") shouldContain "weekly"
   }
 
+  test("should check the location that a declaration gives to a written table") {
+    val writer = AccessPolicy(
+      groups = Map.empty,
+      grants = Seq(
+        "usage on catalog sales to user alice",
+        "usage on catalog hr to user alice",
+        "usage on schema hr.analytics to user alice",
+        "write on schema sales.analytics to user alice",
+        "read on schema sales.analytics to user alice",
+        "run_job on org acme to org acme"
+      ).map(grantOf)
+    )
+    def run(wv: String): String = sqlOf(newCompiler(alice, InMemoryAccessControl(writer)), wv)
+    val table                   = "table daily in hr.analytics = {\n  id: long\n  v: string\n}\n"
+    val save                    = "from [[1, 'a']] as t(id, v) save to analytics.daily"
+    run(save) shouldContain "daily"
+    intercept[WvletLangException](run(s"${table}${save}")).statusCode shouldBe
+      StatusCode.PERMISSION_DENIED
+  }
+
   test("should report objects without usage as not found") {
     // alice sees catalog sales and its schema analytics, but not schema raw
     failure(newCompiler(alice), "from raw.events").statusCode shouldBe StatusCode.TABLE_NOT_FOUND

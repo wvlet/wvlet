@@ -67,7 +67,7 @@ save to open_orders with
   format: 'parquet'
 ```
 
-`save to` an existing table drops it first, since Hive can't replace a table in one step.
+`save to` an existing table drops it first, since Hive can't replace a table in one step. If the query then fails, the old table is gone. A query that reads the table it saves to is an error: save to another table.
 
 ## Limits
 
