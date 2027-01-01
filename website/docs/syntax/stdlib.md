@@ -898,7 +898,7 @@ Bitwise exclusive OR of the two longs
 
 True if this value is NaN (not a number)
 
-<StdlibMeta on={"float, double"} engines={"float: duckdb, trino, bigquery, hive; double: duckdb, trino, bigquery, hive"} />
+<StdlibMeta on={"float, real, double"} engines={"float: duckdb, trino, bigquery, hive; real: duckdb, trino, bigquery, hive; double: duckdb, trino, bigquery, hive"} />
 
 - `0.0.to_double.is_nan` → `false`
 
@@ -910,7 +910,7 @@ True if this value is NaN (not a number)
 
 True if this value is neither NaN nor infinite
 
-<StdlibMeta on={"float, double"} engines={"float: duckdb, trino, bigquery, hive; double: duckdb, trino, bigquery, hive"} />
+<StdlibMeta on={"float, real, double"} engines={"float: duckdb, trino, bigquery, hive; real: duckdb, trino, bigquery, hive; double: duckdb, trino, bigquery, hive"} />
 
 - `1.0.to_double.is_finite` → `true`
 
@@ -922,7 +922,7 @@ True if this value is neither NaN nor infinite
 
 True if this value is positive or negative infinity
 
-<StdlibMeta on={"float, double"} engines={"float: duckdb, trino, bigquery, hive; double: duckdb, trino, bigquery, hive"} />
+<StdlibMeta on={"float, real, double"} engines={"float: duckdb, trino, bigquery, hive; real: duckdb, trino, bigquery, hive; double: duckdb, trino, bigquery, hive"} />
 
 - `1.0.to_double.is_infinite` → `false`
 

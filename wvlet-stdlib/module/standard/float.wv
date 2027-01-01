@@ -82,5 +82,18 @@ trait real = {
   def ceil: real = sql"ceil(${this})"
   def floor: real = sql"floor(${this})"
 
+  def is_nan in duckdb: boolean = sql"isnan(${this})"
+  def is_nan in trino: boolean = sql"is_nan(${this})"
+  def is_nan in bigquery: boolean = sql"is_nan(${this})"
+  def is_nan in hive: boolean = sql"cast(${this} as string) = 'NaN'"
+  def is_finite in duckdb: boolean = sql"isfinite(${this})"
+  def is_finite in trino: boolean = sql"is_finite(${this})"
+  def is_finite in bigquery: boolean = sql"(not is_nan(${this}) and not is_inf(${this}))"
+  def is_finite in hive: boolean = sql"cast(${this} as string) not in ('NaN','Infinity','-Infinity')"
+  def is_infinite in duckdb: boolean = sql"isinf(${this})"
+  def is_infinite in trino: boolean = sql"is_infinite(${this})"
+  def is_infinite in bigquery: boolean = sql"is_inf(${this})"
+  def is_infinite in hive: boolean = sql"cast(${this} as string) in ('Infinity','-Infinity')"
+
   def between(l:real, r:real): boolean = sql"${this} between ${l} and ${r}"
 }
