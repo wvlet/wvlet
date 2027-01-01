@@ -7,7 +7,6 @@ import wvlet.lang.compiler.Phase
 import wvlet.lang.compiler.RewriteRule
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
-import wvlet.lang.model.plan.Query
 import wvlet.uni.log.LogSupport
 import wvlet.uni.log.Logger
 
@@ -19,11 +18,10 @@ object PreprocessLocalExpr extends Phase("preprocess-local-expr") with LogSuppor
   private def rewriteRules: List[ExpressionRewriteRule] = EvalBackquoteInterpolation :: Nil
 
   override def run(unit: CompilationUnit, context: Context): CompilationUnit =
-    val newPlan = unit
-      .unresolvedPlan
-      .transformUp { case q: Query =>
-        RewriteRule.rewriteExpr(q, rewriteRules, context)
-      }
+    val newPlan =
+      RewriteRule.rewriteQueries(unit.unresolvedPlan)(
+        RewriteRule.rewriteExpr(_, rewriteRules, context)
+      )
     unit.unresolvedPlan = newPlan
     unit
 

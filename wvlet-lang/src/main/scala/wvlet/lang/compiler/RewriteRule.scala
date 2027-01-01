@@ -16,7 +16,9 @@ package wvlet.lang.compiler
 import wvlet.lang.compiler.RewriteRule.rewriteLogger
 import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.plan.LogicalPlan
+import wvlet.lang.model.plan.Query
 import wvlet.lang.model.plan.Relation
+import wvlet.lang.model.plan.StageDef
 import wvlet.uni.log.LogLevel
 import wvlet.uni.log.LogSupport
 import wvlet.uni.log.Logger
@@ -49,6 +51,15 @@ object RewriteRule extends LogSupport:
             throw e
       }
     rewrittenPlan
+
+  /** `plan` with `f` applied to what an engine runs as a query: queries and the bodies of stages */
+  def rewriteQueries(plan: LogicalPlan)(f: LogicalPlan => LogicalPlan): LogicalPlan = plan
+    .transformUp {
+      case q: Query =>
+        f(q)
+      case s: StageDef =>
+        s.mapChildrenOutermost(f)
+    }
 
   def rewriteUnresolved(
       plan: LogicalPlan,

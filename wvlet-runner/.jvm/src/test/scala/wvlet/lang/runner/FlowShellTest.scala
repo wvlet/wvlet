@@ -270,6 +270,22 @@ class FlowShellTest extends UniTest:
       valuesOf(c, r.runId, "none", "item_key") shouldBe Nil
   }
 
+  test("put texts together in the keys and the values of commands") {
+    for c <- List(duckdb, engine) do
+      val m = FakeMachine()
+      val r = run(
+        """flow f = {
+          |  stage src = from [['b', 2], ['a', 1]] as t(k, n)
+          |  stage a = from src | for each _.k + '_x' sh"run ${s"${_.k}-${_.n}"}"
+          |}""".stripMargin,
+        m,
+        c
+      )
+      (r.stageResult("a").flatMap(_.error), r.isSuccess) shouldBe (None, true)
+      m.texts shouldBe List("run a-1", "run b-2")
+      valuesOf(c, r.runId, "a", "item_key") shouldBe List(List("a_x"), List("b_x"))
+  }
+
   // The example in flow.md
   test("read what commands wrote to $WVLET_OUTPUT as JSON lines") {
     for c <- List(duckdb, engine) do
