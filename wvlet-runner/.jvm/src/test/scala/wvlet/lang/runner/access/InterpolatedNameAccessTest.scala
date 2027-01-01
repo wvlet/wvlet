@@ -17,13 +17,9 @@ import wvlet.lang.access.*
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.*
-import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.connector.ConnectorProvider
-import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
 
@@ -37,19 +33,8 @@ import wvlet.lang.api.WvletLangException
 abstract class InterpolatedNameCases(profile: Profile) extends UniTest:
   private val workEnv  = WorkEnv(path = ".", logLevel = LogLevel.WARN)
   private val provider = ConnectorProvider(workEnv)
-  private val engine   = profile.defaultEngine
   private val executor = QueryExecutor(provider, profile, workEnv)
-  private val compiler =
-    val c = Compiler(
-      CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = engine.dbType)
-    )
-    val catalogName = WvletEngineSession.defaultCatalogName(engine).getOrElse("memory")
-    c.setDefaultCatalog(
-      ConnectorCatalogs.catalogOf(executor.getConnector(engine), engine, catalogName, "main")
-    )
-    c.setDefaultConnectionName(engine.name)
-    ConnectorCatalogs.register(c, profile, executor.getConnector, executor.isEngineConnector)
-    c
+  private val compiler = compilerOf(profile, executor, workEnv)
 
   private val catalog = compiler.getDefaultCatalog.catalogName
   private val alice   = Principal("alice", org = Some("acme"))
@@ -88,16 +73,12 @@ abstract class InterpolatedNameCases(profile: Profile) extends UniTest:
     provider.close()
 
   private def run(principal: Principal, text: String, isSQL: Boolean = false): Seq[String] =
-    compiler.setAccessControl(principal, access)
     val unit =
       if isSQL then
         CompilationUnit.fromSqlString(text)
       else
         CompilationUnit.fromWvletString(text)
-    val result = compiler.compileSingleUnit(unit)
-    if result.hasFailures then
-      throw result.failureException
-    rowsOf(executor.executeSingle(unit, result.context))
+    rowsOf(executeAs(compiler, executor, access, principal, unit))
 
   private val bob = Principal("bob", org = Some("acme"))
 

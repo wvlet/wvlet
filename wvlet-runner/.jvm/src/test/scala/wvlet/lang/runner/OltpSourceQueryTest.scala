@@ -15,7 +15,6 @@ package wvlet.lang.runner
 
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
-import wvlet.lang.catalog.LazyCatalog
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
@@ -63,20 +62,7 @@ class OltpSourceQueryTest extends UniTest:
     CompilerOptions(sourceFolders = List("."), workEnv = workEnv, catalog = Some("memory"))
   )
 
-  profile
-    .connectors
-    .foreach { c =>
-      val catalogName = c.catalog.getOrElse(c.name)
-      compiler.addConnectorCatalog(
-        c.name,
-        LazyCatalog(
-          catalogName,
-          c.dbType,
-          () => ConnectorCatalogs.catalogOf(provider.getConnector(c), c, catalogName, "main")
-        ),
-        "main"
-      )
-    }
+  ConnectorCatalogs.register(compiler, profile, provider.getConnector, _ => false)
 
   compiler.setDefaultCatalog(
     ConnectorCatalogs.catalogOf(provider.getConnector(engine), engine, "wvlet", "main")

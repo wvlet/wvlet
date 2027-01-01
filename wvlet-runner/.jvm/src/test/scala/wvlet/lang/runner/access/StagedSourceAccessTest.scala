@@ -17,18 +17,14 @@ import wvlet.lang.access.*
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
-import wvlet.lang.catalog.LazyCatalog
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.connector.Connector
 import wvlet.lang.connector.ConnectorFactory
 import wvlet.lang.connector.ToolResult
 import wvlet.lang.connector.ToolSpec
 import wvlet.lang.runner.*
-import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.uni.json.JSON
 import wvlet.uni.log.LogLevel
@@ -96,37 +92,7 @@ class StagedSourceAccessTest extends UniTest:
     )
 
     private val executor = QueryExecutor(provider, profile, workEnv)
-    private val compiler = Compiler(
-      CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = default.dbType)
-    )
-
-    private def catalogNameOf(c: ConnectorConfig) = c.catalog.getOrElse(c.name)
-
-    profile
-      .connectors
-      .foreach { c =>
-        compiler.addConnectorCatalog(
-          c.name,
-          LazyCatalog(
-            catalogNameOf(c),
-            c.dbType,
-            () => ConnectorCatalogs.catalogOf(executor.getConnector(c), c, catalogNameOf(c), "main")
-          ),
-          "main"
-        )
-      }
-
-    compiler.setDefaultCatalog(
-      ConnectorCatalogs.catalogOf(
-        executor.getConnector(profile.defaultEngine),
-        profile.defaultEngine,
-        catalogNameOf(default),
-        "main"
-      )
-    )
-
-    compiler.setDefaultSchema("main")
-    compiler.setDefaultConnectionName(default.name)
+    private val compiler = compilerOf(profile, executor, workEnv)
 
     private val access = InMemoryAccessControl(
       AccessPolicy(grants =
@@ -154,13 +120,9 @@ class StagedSourceAccessTest extends UniTest:
       )
     )
 
-    def run(principal: Principal, text: String): Seq[Seq[Any]] =
-      compiler.setAccessControl(principal, access)
-      val unit   = CompilationUnit.fromWvletString(text)
-      val result = compiler.compileSingleUnit(unit)
-      if result.hasFailures then
-        throw result.failureException
-      lastRowsOf(executor.executeSingle(unit, result.context))
+    def run(principal: Principal, text: String): Seq[Seq[Any]] = lastRowsOf(
+      executeAs(compiler, executor, access, principal, CompilationUnit.fromWvletString(text))
+    )
 
     def failure(text: String): StatusCode =
       intercept[WvletLangException](run(alice, text)).statusCode

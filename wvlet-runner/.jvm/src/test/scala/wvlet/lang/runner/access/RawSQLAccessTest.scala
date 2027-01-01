@@ -19,11 +19,8 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.*
-import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
@@ -73,23 +70,11 @@ class RawSQLAccessTest extends UniTest:
 
   private def withRunner[A](body: ((Principal, String) => Seq[Seq[Any]]) => A): A =
     val executor = QueryExecutor(provider, profile, workEnv)
-    val engine   = profile.defaultEngine
-    val compiler = Compiler(
-      CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = engine.dbType)
-    )
-    compiler.setDefaultCatalog(
-      ConnectorCatalogs.catalogOf(executor.getConnector(engine), engine, "memory", "main")
-    )
-    compiler.setDefaultConnectionName(engine.name)
-    ConnectorCatalogs.register(compiler, profile, executor.getConnector, executor.isEngineConnector)
+    val compiler = compilerOf(profile, executor, workEnv)
 
-    def run(principal: Principal, text: String): Seq[Seq[Any]] =
-      compiler.setAccessControl(principal, access)
-      val unit   = CompilationUnit.fromWvletString(text)
-      val result = compiler.compileSingleUnit(unit)
-      if result.hasFailures then
-        throw result.failureException
-      lastRowsOf(executor.executeSingle(unit, result.context))
+    def run(principal: Principal, text: String): Seq[Seq[Any]] = lastRowsOf(
+      executeAs(compiler, executor, access, principal, CompilationUnit.fromWvletString(text))
+    )
 
     try
       run(

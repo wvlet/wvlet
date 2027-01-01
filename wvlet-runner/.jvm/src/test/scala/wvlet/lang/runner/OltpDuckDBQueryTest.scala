@@ -16,7 +16,6 @@ package wvlet.lang.runner
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
-import wvlet.lang.catalog.LazyCatalog
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
@@ -53,20 +52,7 @@ class OltpDuckDBQueryTest extends UniTest:
     CompilerOptions(sourceFolders = List("."), workEnv = workEnv, catalog = Some("memory"))
   )
 
-  profile
-    .connectors
-    .foreach { c =>
-      val catalogName = c.catalog.getOrElse(c.name)
-      compiler.addConnectorCatalog(
-        c.name,
-        LazyCatalog(
-          catalogName,
-          c.dbType,
-          () => ConnectorCatalogs.catalogOf(provider.getConnector(c), c, catalogName, "main")
-        ),
-        "main"
-      )
-    }
+  ConnectorCatalogs.register(compiler, profile, provider.getConnector, _ => false)
 
   compiler.setDefaultCatalog(
     ConnectorCatalogs.catalogOf(provider.getConnector(duckdb), duckdb, "memory", "main")
@@ -104,15 +90,7 @@ class OltpDuckDBQueryTest extends UniTest:
     rows("from app.accounts select sum(balance) as total") shouldBe Seq("1000")
   }
 
-  private def run(statement: String): Seq[String] =
-    val unit   = CompilationUnit.fromWvletString(statement)
-    val result = compiler.compileSingleUnit(unit)
-    if result.hasFailures then
-      throw result.failureException
-    // A debug run evaluates `test` lines, as `wvlet run` does
-    val all = executor.executeSingle(unit, result.context.withDebugRun(true)).flatten
-    all.flatMap(_.getError).headOption.foreach(throw _)
-    all.lastOption.map(_.toTSV.linesIterator.drop(1).filter(_.nonEmpty).toList).getOrElse(Nil)
+  private def run(statement: String): Seq[String] = debugRows(compiler, executor, statement)
 
   private def error(statement: String): WvletLangException = intercept[WvletLangException](
     run(statement)
