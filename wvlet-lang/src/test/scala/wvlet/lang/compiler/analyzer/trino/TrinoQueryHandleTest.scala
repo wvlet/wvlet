@@ -11,6 +11,7 @@ import wvlet.uni.http.Http
 import wvlet.uni.http.HttpClientConfig
 import wvlet.uni.http.HttpSyncClient
 import wvlet.uni.http.Request
+import wvlet.lang.compiler.connector.QueryState
 import wvlet.uni.http.Response
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONObject
@@ -180,6 +181,35 @@ class TrinoQueryHandleTest extends UniTest:
     it.next().rowCount shouldBe 2
     handle.cancel()
     it.hasNext shouldBe false
+  }
+
+  test("should stay cancelled when a page arrives after cancel()") {
+    def cancelledAtPage2(pages: Map[String, String]): TrinoQueryHandle =
+      var handle: TrinoQueryHandle = null
+      val client                   =
+        new FakePagingClient(pages):
+          override def send(request: Request): Response =
+            if request.uri == "/p2" then
+              handle.cancel()
+            super.send(request)
+      handle =
+        new TrinoQueryHandle(client, trinoConfig, QueryProgressMonitor.noOp):
+          override protected def sendCancelRequest(uri: String): Unit = ()
+      handle.consume(firstResponse)
+      handle
+
+    val handle = cancelledAtPage2(multiPage)
+    handle.await().rowCount shouldBe 4
+    handle.state shouldBe QueryState.Canceled
+
+    val failed = cancelledAtPage2(
+      multiPage + (
+        "/p2" ->
+          """{"id":"q1","error":{"errorName":"USER_CANCELED","message":"m"},"stats":{"state":"FAILED"}}"""
+      )
+    )
+    intercept[WvletLangException](failed.await()).statusCode shouldBe StatusCode.QUERY_CANCELLED
+    failed.state shouldBe QueryState.Canceled
   }
 
   test("should keep decimal parameters and timestamp time zones of Trino column types") {
