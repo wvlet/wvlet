@@ -3113,7 +3113,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           continue = false
     expr
 
-  end multiplicativeExpression
+  end multiplicativeRest
 
   private def unaryExpression(): Expression =
     scanner.lookAhead().token match
