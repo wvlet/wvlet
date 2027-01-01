@@ -974,11 +974,6 @@ object SharingGenerator:
     end correlatedScalars
 
     /**
-      * Correlated subqueries without GROUP BY whose item is an expression over an aggregate, as
-      * scalars and in EXISTS. They return a row also over no rows. A correlation may compare the
-      * outer column with a constant that the item has too
-      */
-    /**
       * The distinct values and the rows of a correlated scalar subquery that adds `random()` to
       * `count(*)`: each outer row draws its own value, also where the subquery matches no row, so
       * the two counts are equal
@@ -1022,6 +1017,11 @@ object SharingGenerator:
 
     end volatileScalars
 
+    /**
+      * Correlated subqueries without GROUP BY whose item is an expression over an aggregate, as
+      * scalars and in EXISTS. They return a row also over no rows. A correlation may compare the
+      * outer column with a constant that the item has too
+      */
     def aggregated(): Query =
       val outer   = table()
       val t       = pick(Seq("t1", "t2", "one", "none"))

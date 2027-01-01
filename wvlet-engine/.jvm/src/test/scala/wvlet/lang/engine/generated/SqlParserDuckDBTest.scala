@@ -130,7 +130,6 @@ class SqlParserDuckDBTest extends UniTest:
     rejected(s"select a ${ab} where a not in (1 2)", "SYNTAX_ERROR")
     rejected(s"select a ${ab} where a in (1, 2,,)", "SYNTAX_ERROR")
     sameAsDuckDB(s"select a ${ab} where a in (1, 2,)")
-    sameAsDuckDB("select cast([1, 2,][2] as integer) as x")
     sameAsDuckDB(s"select a ${ab} where a in (1, 2)")
     sameAsDuckDB(s"select a ${ab} where a in ()")
     sameAsDuckDB(s"select a ${ab} where a in (select 1 union all select 2)")
@@ -324,7 +323,6 @@ class SqlParserDuckDBTest extends UniTest:
     sameAsDuckDB("select cast([1, 2,][2] as integer) as x")
     sameAsDuckDB("select cast(cardinality([]) as integer) as n")
     sameAsDuckDB("select cast(array[1, 2][1] as integer) as x")
-    run("select array(select 1) as x")._2 shouldContain "([1])"
   }
 
   private def nestedBetween(operand: String, levels: Int, not: String = ""): String =

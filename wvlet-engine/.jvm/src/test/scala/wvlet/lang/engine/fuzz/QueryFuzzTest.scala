@@ -168,7 +168,7 @@ class QueryFuzzTest extends UniTest:
         fail(other.toString)
   }
 
-  test("should name the column that a sort over a pivot doesn't have") {
+  test("should refuse an aggregate in a sort over a pivot") {
     survival.newSession()
     val q =
       """from 'books.json'
@@ -179,7 +179,7 @@ class QueryFuzzTest extends UniTest:
         |order by `1951` desc""".stripMargin
     survival.run(q, isSQL = false) match
       case Ending.Rejected(e) =>
-        debug(e.getMessage)
+        e.getMessage shouldContain "Aggregate function count is not allowed here"
       case other =>
         fail(other.toString)
   }

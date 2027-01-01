@@ -153,15 +153,15 @@ class SqlUnnestAndWindowConformanceTest extends UniTest with SqlRoutesConformanc
         "Invalid window name"
     ).map((q, e) => (q.replace("FROM t", s"FROM ${rows}"), e))
     val unnest = List(
-      "SELECT id FROM t WHERE unnest(l) = 1"          -> "unnest",
-      "SELECT sum(unnest(l)) FROM t"                  -> "unnest",
-      "SELECT unnest(unnest([[1]])) FROM t"           -> "unnest",
-      "SELECT unnest(l, m) FROM t"                    -> "unnest",
-      "SELECT unnest(DISTINCT l) FROM t"              -> "unnest",
-      "SELECT unnest(l) FILTER (WHERE id = 1) FROM t" -> "unnest",
-      "SELECT unnest(l) AS (a) FROM t"                -> "unnest",
-      "SELECT unnest(l) OVER () FROM t"               -> "unnest",
-      "SELECT unnest(1) FROM t"                       -> "unnest"
+      "SELECT id FROM t WHERE unnest(l) = 1" -> "Unsupported function in the engine: unnest",
+      "SELECT sum(unnest(l)) FROM t"         -> "Unsupported function in the engine: unnest",
+      "SELECT unnest(unnest([[1]])) FROM t"  -> "Unsupported function in the engine: unnest",
+      "SELECT unnest(l, m) FROM t"           -> "unnest expects a single list argument",
+      "SELECT unnest(DISTINCT l) FROM t"     -> "unnest expects a single list argument",
+      "SELECT unnest(l) FILTER (WHERE id = 1) FROM t" -> "unnest expects a single list argument",
+      "SELECT unnest(l) AS (a) FROM t"                -> "unnest expects a single list argument",
+      "SELECT unnest(l) OVER () FROM t"               -> "Unsupported aggregate function: unnest",
+      "SELECT unnest(1) FROM t"                       -> "unnest expects a list, but got 1"
     ).map((q, e) => (q.replace("FROM t", s"FROM ${lists}"), e))
     (window ++ unnest).foreach { (sql, message) =>
       intercept[IllegalStateException](duckdb(sql))

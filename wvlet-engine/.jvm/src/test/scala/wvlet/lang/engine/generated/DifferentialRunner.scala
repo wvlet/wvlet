@@ -24,6 +24,7 @@ import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.FlowRows
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.engine.plan.UnsupportedCorrelation
 import wvlet.lang.engine.vector.PType
 import wvlet.uni.test.fuzz.Reduce
 import wvlet.uni.test.check.Shrink
@@ -853,8 +854,8 @@ object DifferentialRunner:
         Outcome.OneSideFails("Wvlet", m)
       case (Ran.Failed(_, _), Ran.Failed(_, _)) =>
         Outcome.BothFail
-      case (Ran.Ok(_), Ran.Failed(_, e: WvletLangException))
-          if e.statusCode == StatusCode.NOT_IMPLEMENTED &&
+      case (Ran.Ok(_), Ran.Failed(_, e))
+          if isNotImplemented(e) &&
             unsupported.exists((routes, m, _) =>
               route.forall(routes) && messageOf(e).contains(m)
             ) =>
@@ -912,6 +913,13 @@ object DifferentialRunner:
   )
 
   private val duckdbValueErrors = List("Conversion Error", "Out of Range Error")
+
+  private def isNotImplemented(e: Throwable): Boolean =
+    e match
+      case w: WvletLangException =>
+        w.statusCode == StatusCode.NOT_IMPLEMENTED
+      case _ =>
+        e.isInstanceOf[UnsupportedCorrelation]
 
   /** Wvlet asks to rename a column or an alias with the name of a val or a model parameter */
   private val columnClash = "'(\\w+)' is also the name of a val or a model parameter".r

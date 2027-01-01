@@ -36,14 +36,22 @@ enum MetamorphicOutcome(val label: String):
   /** The query has no filter to partition, or a form the oracle doesn't hold for */
   case NotApplicable(reason: String) extends MetamorphicOutcome("not applicable")
 
-  /** A part failed or timed out: the differential test reports errors, this oracle rows */
+  /** A part timed out, has no form on the route, or fails for a reason that `outcome` excuses */
   case PartFails(message: String) extends MetamorphicOutcome("a part fails")
+
+  /** A part fails on the engine, and runs on DuckDB */
+  case EngineFails(message: String) extends MetamorphicOutcome("a part fails on the engine only")
 
   /** DuckDB breaks the relation too: the query is outside what the oracle can judge */
   case OracleUnsound(message: String) extends MetamorphicOutcome("DuckDB breaks it too")
   case Violated(message: String)      extends MetamorphicOutcome("violated")
 
-  def isFailure: Boolean = this.isInstanceOf[Violated]
+  def isFailure: Boolean =
+    this match
+      case _: Violated | _: EngineFails =>
+        true
+      case _ =>
+        false
 
 object MetamorphicOracle:
   /** The parts of a query whose rows must agree, as (whole, parts) */
@@ -151,26 +159,35 @@ object MetamorphicOracle:
       case Right(Parts(whole, ps)) if !(whole +: ps).forall(_.isValid) =>
         MetamorphicOutcome.NotApplicable("invalid part")
       case Right(Parts(whole, ps)) =>
-        def results(run: Query => Ran): Either[String, (Rows, Seq[Rows])] =
-          val all = (whole +: ps).map(run)
-          all.collectFirst {
+        def results(run: Query => Ran): Either[Seq[(Query, Ran)], (Rows, Seq[Rows])] =
+          val all    = (whole +: ps).map(p => p -> run(p))
+          val failed = all.filterNot(_._2.isInstanceOf[Ran.Ok])
+          if failed.nonEmpty then
+            Left(failed)
+          else
+            val rows = all.collect { case (_, Ran.Ok(r)) =>
+              r
+            }
+            Right((rows.head, rows.tail))
+        def message(failed: Seq[(Query, Ran)]): String =
+          failed.head._2 match
             case Ran.Failed(m, _) =>
               m
-            case Ran.TimedOut =>
-              "timed out"
             case Ran.NotExpressible(r) =>
               s"no form: ${r}"
-          } match
-            case Some(m) =>
-              Left(m)
-            case None =>
-              val rows = all.collect { case Ran.Ok(r) =>
-                r
-              }
-              Right((rows.head, rows.tail))
+            case _ =>
+              "timed out"
         results(runner.run(_, route, storage)) match
-          case Left(m) =>
-            MetamorphicOutcome.PartFails(m)
+          case Left(failed) =>
+            failed
+              .iterator
+              .collect { case (part, ran: Ran.Failed) =>
+                DifferentialRunner.outcome(part, runner.onDuckDB(part), ran, Some(route))
+              }
+              .collectFirst { case Outcome.OneSideFails("Wvlet", m) =>
+                MetamorphicOutcome.EngineFails(m)
+              }
+              .getOrElse(MetamorphicOutcome.PartFails(message(failed)))
           case Right((w, rs)) =>
             relation(oracle, q, w, rs) match
               case None =>
@@ -182,8 +199,8 @@ object MetamorphicOracle:
                     MetamorphicOutcome.Violated(diff)
                   case Right(_) =>
                     MetamorphicOutcome.OracleUnsound(diff)
-                  case Left(m) =>
-                    MetamorphicOutcome.OracleUnsound(s"DuckDB: ${m}")
+                  case Left(failed) =>
+                    MetamorphicOutcome.OracleUnsound(s"DuckDB: ${message(failed)}")
     end match
 
   end check

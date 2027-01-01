@@ -197,6 +197,10 @@ class SqlBlockFoldingTest extends UniTest:
         // The window carries the order of the rows
         sql("from t order by a select a, row_number() over () as n") shouldContain
           "row_number() over (order by a)"
+        // Also through a filter or a limit between them
+        for op <- List("where b > 0", "limit 3") do
+          sql(s"from t order by a ${op} select a, row_number() over () as n") shouldContain
+            "row_number() over (order by a)"
         sql("from t order by a select a, b.first_value over () as n") shouldContain
           "over (order by a rows between unbounded preceding and unbounded following)"
         sql("from t order by a select a, rank() over () as n") shouldContain "rank() over ()"

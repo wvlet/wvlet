@@ -56,39 +56,6 @@ object KnownDifferences:
   /** MIN and MAX over a double column */
   def minMaxAvoids(c: E.Col): Boolean = c.t == T.Float64 && c.name != "f"
 
-  /** An expression that fails for some rows on both engines, or on none */
-  def failingItems(cols: List[E.Col], pick: Seq[E] => E, chance: Int => Boolean): E =
-    val l                 = cols.find(_.name == "l").get
-    def lit(v: String): E = E.Const(Lit(Some(v), T.Int64))
-    val sums              =
-      for
-        op <- Seq("+", "-", "*")
-        v  <- Seq("0", "1", "-1", "2")
-      yield E.Arith(op, l, lit(v), T.Int64): E
-    val casts = Seq[E](
-      E.Cast(l, T.Int32),
-      E.Cast(cols.find(_.name == "i").get, T.Int64),
-      E.Cast(l, T.Float64),
-      E.Cast(cols.find(_.name == "s").get, T.Int32),
-      E.Cast(cols.find(_.name == "k").get, T.Bool),
-      E.Cast(cols.find(_.name == "t").get, T.Timestamp),
-      E.Cast(cols.find(_.name == "u").get, T.Date),
-      E.Cast(cols.find(_.name == "l").get, T.Str),
-      E.Cast(cols.find(_.name == "t").get, T.Str),
-      E.Cast(cols.find(_.name == "u").get, T.Str),
-      E.Cast(cols.find(_.name == "b").get, T.Str),
-      E.Cast(cols.find(_.name == "b").get, T.Int32),
-      E.Cast(cols.find(_.name == "m").get, T.Int64),
-      E.Cast(cols.find(_.name == "p").get, T.Int32),
-      E.Cast(cols.find(_.name == "f").get, T.Int32)
-    )
-    if chance(40) then
-      pick(sums)
-    else
-      pick(casts)
-
-  end failingItems
-
   val all: List[Entry] = List(
     Entry(
       "SUM of bigint past 64 bits",
