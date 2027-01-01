@@ -180,13 +180,16 @@ bench/run.py wait <name>                                   # fetch runs.tsv and 
 `HiveConnectorTest`, `HiveBasicSpec`, and the Hive tests of `StdLibAgreementTest`, `TPCHAgreementTest`, `EligibilityAgreementTest`, and `EngineMoveTest` need a HiveServer2, named by `WVLET_TEST_HIVE=<host>:<port>`, and skip without it. The daily tests start one in a container. Locally:
 
 ```bash
-docker run --rm --name wvlet-hive -p 127.0.0.1:10000:10000 -e SERVICE_NAME=hiveserver2 -e TZ=America/New_York apache/hive:4.2.1
+docker run --rm --name wvlet-hive -p 127.0.0.1:10000:10000 -e SERVICE_NAME=hiveserver2 -e TZ=America/New_York \
+  -e SERVICE_OPTS=-Dhive.server2.async.exec.threads=2 apache/hive:4.2.1
 WVLET_TEST_HIVE=localhost:10000 ./sbt "runnerJVM/testOnly *HiveConnectorTest *HiveBasicSpec"
 # The tables of TPCHAgreementTest
 .github/scripts/copy-tpch-to-hive.sh wvlet-hive
 ```
 
 `EligibilityAgreementTest` generates queries, asks `EngineEligibility` which of them may move, and compares the rows of those on both engines, over tables with NULLs, empty text, emoji, and the largest numbers. Run it after any change of that check, with more queries than the default: `WVLET_ELIGIBILITY_SEED=2 WVLET_ELIGIBILITY_QUERIES=40000`, set before sbt starts. A newly allowed form must also be one that the generator makes. The differences are in `target/eligibility/`.
+
+Keep `hive.server2.async.exec.threads=2`, which runs one statement at a time: Hive's check of idle sessions holds one of the threads for good, so with 1 no statement runs. In this image every Tez task runs in the JVM of HiveServer2, where Hive 4.2.1 keeps the thread pool of map joins in a static field: each task that starts replaces it, and each task that ends shuts it down. With statements side by side, a map join can fail with `RejectedExecutionException` in `ObjectCache.retrieveAsync`, which looks like a difference between engines.
 
 The server takes about 20 seconds to answer, also after it opens the port. The image runs on x86 and ARM. A test that needs rows to be right on Hive goes here: `HiveSyntaxTest` and `SqlHiveSpec` check only that SQL parses.
 
