@@ -140,6 +140,22 @@ class AppendUnknownColumnsTest extends UniTest:
     e.getMessage shouldContain "has no column other"
   }
 
+  test("append to a table whose name is written in another case than it was created") {
+    lastRows(run("""from [[1, 'a'], [2, 'b']] as t(id, v)
+        |save to orders_in_lower_case
+        |
+        |from [[3, 'c']] as t(id, v)
+        |append to MAIN.Orders_In_Lower_Case
+        |
+        |append to MAIN.Orders_In_Lower_Case on id {
+        |  from [[2, 'z'], [4, 'd']] as t(id, v)
+        |}
+        |
+        |from orders_in_lower_case
+        |order by id""".stripMargin)) shouldBe
+      List(List("1", "a"), List("2", "z"), List("3", "c"), List("4", "d"))
+  }
+
   test("append to a file that doesn't exist yet") {
     val file = s"target/append-new-file-${wvlet.uni.util.ULID.newULIDString}.parquet"
     try
