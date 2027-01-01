@@ -289,7 +289,7 @@ object BenchJvms extends LogSupport:
               mismatches += s"${key} ${header(c)}: ${values.mkString(", ")}"
               values.mkString("|")
           else
-            val m = EngineBench.median(nums.flatten.sorted)
+            val m = EngineBench.median(nums.flatten)
             if values.head.contains('.') then
               s"%.${values.head.length - values.head.indexOf('.') - 1}f".format(m)
             else

@@ -15,8 +15,6 @@ package wvlet.lang.cdpbench
 
 import wvlet.lang.engine.BenchmarkQueries
 import wvlet.lang.api.StatusCode
-import wvlet.lang.catalog.ConnectorConfig
-import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
@@ -31,14 +29,8 @@ import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.vector.*
 import wvlet.lang.model.plan.*
-import wvlet.lang.runner.QueryExecutor
-import wvlet.lang.runner.QueryExecutorConfig
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.TableRows
-import wvlet.lang.runner.connector.ConnectorCatalogs
-import wvlet.lang.runner.connector.ConnectorProvider
-import wvlet.lang.runner.engine.WvletEngineSession
-import wvlet.uni.log.LogLevel
 
 import java.nio.file.Files
 import java.nio.file.Path
@@ -357,50 +349,18 @@ object CdpGraphBench:
   private class LStorePasses(g: CdpIdentityGraph, root: Path) extends AutoCloseable:
     private val base = root.resolve(s"cdp-graph-bench/lstore-${g.label}").toAbsolutePath
     CdpDataset.deleteTree(base)
-    private val workDir: Path =
-      val d = base.resolve("work")
-      Files.createDirectories(d)
-      Files.writeString(d.resolve("bench.wv"), "-- cdp graph bench work folder\n")
-      d
-
-    private val workEnv = WorkEnv(path = workDir.toString, logLevel = LogLevel.WARN)
-    private val profile = Profile(
-      name = "cdp-graph-bench",
-      connectors = Seq(
-        ConnectorConfig(
-          name = "wvlet",
-          `type` = "wvlet",
-          properties = Map("warehouse" -> base.resolve("warehouse").toString)
-        )
-      )
-    )
-
-    private val engine   = profile.defaultEngine
-    private val provider = ConnectorProvider(workEnv)
-    private val executor = QueryExecutor(
-      provider,
-      profile,
-      workEnv,
-      QueryExecutorConfig().withFinalQueryAllRows(true)
-    )
-
-    private lazy val catalog = ConnectorCatalogs.catalogOf(
-      executor.getConnector(engine),
-      engine,
-      WvletEngineSession.defaultCatalogName(engine).getOrElse("memory"),
-      "main"
+    private val database = CdpDatabase(
+      "cdp-graph-bench",
+      base.resolve("work"),
+      base.resolve("warehouse")
     )
 
     private def execute(statements: String): Seq[QueryResult] =
-      val c = Compiler(
-        CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = engine.dbType)
-      )
-      c.setDefaultCatalog(catalog)
       val unit = CompilationUnit.fromWvletString(statements)
-      val res  = c.compileSingleUnit(unit)
+      val res  = database.newCompiler.compileSingleUnit(unit)
       if res.hasFailures then
         throw res.failureException
-      val flat = executor.executeSingle(unit, res.context).flatten
+      val flat = database.executor.executeSingle(unit, res.context).flatten
       flat.flatMap(_.getError).headOption.foreach(throw _)
       flat
 
@@ -467,8 +427,7 @@ object CdpGraphBench:
     end passes
 
     override def close(): Unit =
-      executor.close()
-      provider.close()
+      database.close()
       CdpDataset.deleteTree(base)
 
   end LStorePasses

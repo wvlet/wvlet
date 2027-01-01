@@ -15,27 +15,16 @@ package wvlet.lang.cdpbench
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.catalog.ConnectorConfig
-import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
-import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.pipeline.ModelBuildPlanner
 import wvlet.lang.compiler.pipeline.RefreshAction
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.runner.FlowExecutor
 import wvlet.lang.runner.FlowRunStore
-import wvlet.lang.runner.QueryExecutor
-import wvlet.lang.runner.QueryExecutorConfig
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.TableRows
-import wvlet.lang.runner.connector.ConnectorCatalogs
-import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.engine.WvletEngineConnector
-import wvlet.lang.runner.engine.WvletEngineSession
-import wvlet.uni.log.LogLevel
 
 import java.nio.file.Files
 import java.nio.file.Path
@@ -841,55 +830,18 @@ class CdpBenchArm(
   private val dbDir        = Paths.get(dbPath).toAbsolutePath
   private val warehouseDir = Paths.get(s"${dbPath}-warehouse").toAbsolutePath
 
-  // A work folder of the arm's own, so its flow-run records stay out of ~/.cache/wvlet and can be
-  // read back per step. WorkEnv puts its target folder next to a folder's .wv files
-  private val workDir: Path =
-    val d = Paths.get(s"${dbPath}-${workName}").toAbsolutePath
-    Files.createDirectories(d)
-    Files.writeString(d.resolve("arm.wv"), "-- cdp-bench arm work folder\n")
-    d
-
-  private val workEnv = WorkEnv(path = workDir.toString, logLevel = LogLevel.WARN)
-  private val profile = Profile(
-    name = s"cdp-bench-${arm}",
-    connectors = Seq(
-      ConnectorConfig(
-        name = "wvlet",
-        `type` = "wvlet",
-        properties = Map("warehouse" -> warehouseDir.toString)
-      )
-    )
+  private val database = CdpDatabase(
+    s"cdp-bench-${arm}",
+    Paths.get(s"${dbPath}-${workName}").toAbsolutePath,
+    warehouseDir
   )
+
+  import database.connector
+  import database.executor
+  import database.newCompiler
 
   // The store QueryExecutor writes flow runs to
-  private val runStore = FlowRunStore.forWorkEnv(workEnv)
-
-  private val engine   = profile.defaultEngine
-  private val provider = ConnectorProvider(workEnv)
-  // Readers compare whole tables, so the last query returns every row, not a preview
-  private val executor = QueryExecutor(
-    provider,
-    profile,
-    workEnv,
-    QueryExecutorConfig().withFinalQueryAllRows(true)
-  )
-
-  private lazy val connector = executor.getConnector(engine)
-  private lazy val catalog   = ConnectorCatalogs.catalogOf(
-    connector,
-    engine,
-    WvletEngineSession.defaultCatalogName(engine).getOrElse("memory"),
-    "main"
-  )
-
-  // A compiler per statement: a compiler's global context keeps every unit it compiled, so one
-  // compiler for a whole run grows until the heap runs out
-  private def newCompiler: Compiler =
-    val c = Compiler(
-      CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = engine.dbType)
-    )
-    c.setDefaultCatalog(catalog)
-    c
+  private val runStore = FlowRunStore.forWorkEnv(database.workEnv)
 
   /** The epoch this process began with, when it continues a sweep that another process stored */
   var restartEpoch: Option[Int] = None
@@ -1047,15 +999,14 @@ class CdpBenchArm(
     * accepted, events in state, bytes on disk, and the head version. Not part of any measured step
     */
   def recordState(e: CdpEpoch): CdpStateMetric =
-    def count(q: String): Long = rows(s"${q}\nagg _.count as n").head.head.toString.toLong
-    val m                      = CdpStateMetric(
+    val m = CdpStateMetric(
       arm,
       e.epoch,
-      arrivals = count(
+      arrivals = rowCount(
         s"from cdp.main.landing\nwhere arrival_sec > ${e.prevCutoff} and arrival_sec <= ${e.cutoff}"
       ),
-      accepted = count("from cdp.main.batch_accepted"),
-      events = count("from cdp.main.events"),
+      accepted = rowCount("from cdp.main.batch_accepted"),
+      events = rowCount("from cdp.main.events"),
       dbBytes = folderBytes(dbDir),
       warehouseBytes = folderBytes(warehouseDir),
       dbVersion = head,
@@ -1068,19 +1019,18 @@ class CdpBenchArm(
 
   /** The reference changes sealed in epoch `e` and the audience scope they caused */
   def referenceEpoch(e: CdpEpoch): CdpReferenceEpoch =
-    def count(q: String): Long = rows(s"${q}\nagg _.count as n").head.head.toString.toLong
     def sealedKeys(table: String, key: String): String =
       s"""from cdp.main.${table}
         |where arrival_sec > ${e.prevCutoff} and arrival_sec <= ${e.cutoff}
         |select ${key}""".stripMargin
     CdpReferenceEpoch(
-      products = count(
+      products = rowCount(
         s"${sealedKeys("product_landing", "product_id")}\nselect distinct product_id"
       ),
-      campaigns = count(
+      campaigns = rowCount(
         s"${sealedKeys("campaign_landing", "campaign_id")}\nselect distinct campaign_id"
       ),
-      orders = count(s"""${sealedKeys("order_line_landing", "order_id")}
+      orders = rowCount(s"""${sealedKeys("order_line_landing", "order_id")}
         |concat {
         |  ${sealedKeys("order_update_landing", "order_id")}
         |}
@@ -1088,17 +1038,17 @@ class CdpBenchArm(
       // B evaluates every profile and keeps no scope table
       scopeProfiles =
         if strategy.prepFlows().exists(_.name.startsWith("cdp_audience_scope")) then
-          count("from cdp.main.audience_scope")
+          rowCount("from cdp.main.audience_scope")
         else
           0
       ,
-      eventProfiles = count("""from cdp.main.batch_accepted
+      eventProfiles = rowCount("""from cdp.main.batch_accepted
         |where customer_id is not null or anonymous_id is not null
         |select if customer_id is null then 'd:' + anonymous_id else 'c:' + customer_id as key_node
         |join cdp.main.identity_map as m on key_node = m.node
         |select distinct m.component_id""".stripMargin),
-      referenceProfiles = count("from cdp.main.reference_scope"),
-      referenceAdded = count("from cdp.main.reference_scope\nwhere added")
+      referenceProfiles = rowCount("from cdp.main.reference_scope"),
+      referenceAdded = rowCount("from cdp.main.reference_scope\nwhere added")
     )
 
   end referenceEpoch
@@ -1121,12 +1071,12 @@ class CdpBenchArm(
     val changed =
       idsFile match
         case Some(last) =>
-          def count(column: String): Long =
+          def changedIds(column: String): Long =
             rows(s"""${scan(name)} as n
               |join ${scan(last).stripPrefix("from ")} as o on n.id = o.id and n.id_type = o.id_type
               |where n.${column} != o.${column}
               |agg _.count as n""".stripMargin).head.head.toString.toLong
-          (count("canonical_id"), count("persistent_id"))
+          (changedIds("canonical_id"), changedIds("persistent_id"))
         case None =>
           (0L, 0L)
     idsFile.filter(_ != name).foreach(f => Files.deleteIfExists(idsDir.resolve(f)))
@@ -1137,7 +1087,6 @@ class CdpBenchArm(
 
   /** The unification job's shape and cost in epoch `e` (after its prep) */
   def unifyEpoch(e: CdpEpoch): CdpUnifyEpoch =
-    def count(q: String): Long = rows(s"${q}\nagg _.count as n").head.head.toString.toLong
     val (canonicalChanged, persistentChanged) = saveIds(e)
     // Component sizes as a histogram (size, components), smallest first
     val sizes = rows("""from cdp.main.identity_map
@@ -1158,7 +1107,7 @@ class CdpBenchArm(
       .getOrElse(0L)
     CdpUnifyEpoch(
       vertices = sizes.map((n, c) => n * c).sum,
-      edges = count("from cdp_identity_edges") / 2,
+      edges = rowCount("from cdp_identity_edges") / 2,
       components = components,
       maxComponent = sizes.lastOption.map(_._1).getOrElse(0L),
       p99Component = p99,
@@ -1167,7 +1116,7 @@ class CdpBenchArm(
         if strategy.models then
           1
         else
-          count(s"from cdp.main.unify_passes\nwhere epoch = ${e.epoch}")
+          rowCount(s"from cdp.main.unify_passes\nwhere epoch = ${e.epoch}")
       ,
       incremental =
         if strategy.models then
@@ -1372,18 +1321,7 @@ class CdpBenchArm(
       .filter(e => metrics.exists(m => m.epoch == e.epoch && m.step == "prep"))
       .map { e =>
         val r        = ruleEpochs.get(e.epoch)
-        val flows    = flowMetrics.filter(f => f.epoch == e.epoch && f.step == "prep").map(_.flow)
-        val from     = flows.indexOf("cdp_audiences_backfill_stash")
-        val to       = flows.indexOf("cdp_audiences_backfill_finish")
-        val backfill =
-          if from >= 0 && to >= from then
-            flowMetrics
-              .filter(f => f.epoch == e.epoch && f.step == "prep")
-              .slice(from, to + 1)
-              .map(_.runMs.max(0L))
-              .sum
-          else
-            0L
+        val backfill = CdpChurnReport.backfillMs(flowMetrics.toSeq, arm, e.epoch).toLong
         def count(c: String): Int = r.fold(0)(_.changes.count(_._2 == c))
         val live = ruleEpochs.filter(_._1 <= e.epoch).lastOption.fold(initialRules)(_._2.rules)
         CdpRuleChurnRow(
@@ -1601,26 +1539,13 @@ class CdpBenchArm(
     if applied.changes.isEmpty then
       ruleEpochs(e.epoch) = applied
       return applied
-    val cutoff = run
-      .clock
-      .find(_.epoch == lastJourneyEpoch)
-      .map(_.cutoff)
-      .getOrElse(initEpoch.cutoff)
-    val jobs = applied
-      .edited
-      .filter(_ => lastJourneyEpoch > 0)
-      .map { a =>
-        val at = rows.filter(_.audience == a).map(_.timeSec).max
-        CdpInsertStatistics.ruleChangeStatement(
-          a,
-          applied.rules,
-          lastJourneyEpoch,
-          cutoff,
-          at,
-          run.segmentWindow,
-          append = strategy.statsLoop
-        )
-      }
+    val edited =
+      if lastJourneyEpoch > 0 then
+        applied.edited
+      else
+        Nil
+    val jobs =
+      ruleChangeJobs(edited, applied.rules)(a => rows.filter(_.audience == a).map(_.timeSec).max)
     val changes = applied
       .changes
       .map((a, c) => s"[${e.epoch}, '${a}', '${c}']")
@@ -2046,6 +1971,27 @@ class CdpBenchArm(
   // The epoch of the last journey block, the run a rule change's statistic belongs to
   private var lastJourneyEpoch: Int = 0
 
+  // The statistics jobs of `audiences`, whose rules changed at `at` after the last build
+  private def ruleChangeJobs(audiences: Seq[String], rules: Seq[CdpAudienceRule])(
+      at: String => Long
+  ): Seq[String] =
+    val cutoff = run
+      .clock
+      .find(_.epoch == lastJourneyEpoch)
+      .map(_.cutoff)
+      .getOrElse(initEpoch.cutoff)
+    audiences.map(a =>
+      CdpInsertStatistics.ruleChangeStatement(
+        a,
+        rules,
+        lastJourneyEpoch,
+        cutoff,
+        at(a),
+        run.segmentWindow,
+        append = strategy.statsLoop
+      )
+    )
+
   /**
     * A rule change between builds, at `at`: save `rules` as the run's rules, and for every audience
     * whose rules changed, run the rule-change statistics job: `B` appends the count of the
@@ -2058,22 +2004,7 @@ class CdpBenchArm(
     val changed = CdpAudienceRules
       .names(rules)
       .filter(a => rules.filter(_.audience == a) != audienceRules.filter(_.audience == a))
-    val cutoff = run
-      .clock
-      .find(_.epoch == lastJourneyEpoch)
-      .map(_.cutoff)
-      .getOrElse(initEpoch.cutoff)
-    val jobs = changed.map(a =>
-      CdpInsertStatistics.ruleChangeStatement(
-        a,
-        rules,
-        lastJourneyEpoch,
-        cutoff,
-        at,
-        run.segmentWindow,
-        append = strategy.statsLoop
-      )
-    )
+    val jobs = ruleChangeJobs(changed, rules)(_ => at)
     step(lastJourneyEpoch, "rule_change")(
       s"transaction {\n${(CdpAudienceRules.saveStatement(rules) +: jobs).mkString("\n")}\n}"
     )
@@ -2169,6 +2100,8 @@ class CdpBenchArm(
   private def accepted(): Seq[(Long, Long)] = rows(
     "from cdp.main.batch_accepted\nselect arrival_sec, event_sec"
   ).map(r => (r(0).toString.toLong, r(1).toString.toLong))
+
+  private def rowCount(q: String): Long = rows(s"${q}\nagg _.count as n").head.head.toString.toLong
 
   private def count(query: String): Long = rows(query)
     .headOption
@@ -2383,8 +2316,7 @@ class CdpBenchArm(
         probeThread.shutdownNow()
         probeSession.close()
     finally
-      executor.close()
-      provider.close()
+      database.close()
       runStore.close()
 
 end CdpBenchArm
