@@ -187,36 +187,6 @@ case class InvalidFilterCondition(actualType: Type, expr: Expression) extends Ty
 case class GenericTyperError(message: String, span: Span) extends TyperError
 
 /**
-  * Warning for a type name defined more than once with conflicting table bindings, e.g., `type
-  * orders in mydb.sales` and `type orders in mydb.marketing` generated into different files by
-  * `wvlet catalog import`. Name lookup silently resolves through only one of the definitions (in
-  * file-name order), so the shadowed binding never matches (#93)
-  *
-  * @param thisBinding
-  *   the `catalog.schema` binding of the definition receiving this warning; None when the
-  *   definition has no table binding
-  * @param otherBinding
-  *   the `catalog.schema` binding of the conflicting definition; None when it has no table binding
-  * @param otherLocation
-  *   the location of the conflicting definition, precomputed from its own source file (the
-  *   ctx-based sourceLocation of this trait can only reach the current unit's file)
-  * @param winnerFileName
-  *   the file whose definition name lookup actually uses (file-name sort order); may be either side
-  * @param span
-  *   the span of the type definition in the unit receiving the warning
-  */
-/**
-  * Deprecation warning for table shapes declared with the `type` keyword (#1998). A `type` whose
-  * body carries columns and resolves a table reference declares a stored relation, whose canonical
-  * spelling is `table <name> [in <catalog>.<schema>] = {...}`; `type` remains for method interfaces
-  * and aliases
-  *
-  * @param binding
-  *   the `catalog.schema` binding of the definition, when it carries one
-  * @param span
-  *   the span of the table reference that resolved through the `type` definition
-  */
-/**
   * Deprecation warning for method interfaces declared with the `type` keyword (#2001). A `type`
   * whose body carries only `def` members declares a method interface, whose canonical spelling is
   * `trait <name> = {...}`; `type` remains for aliases
@@ -232,6 +202,17 @@ case class MethodInterfaceDeclaredAsType(typeName: String, span: Span) extends T
       s"'trait ${typeName} = {...}'; def-only 'type' declarations will be removed in a " +
       s"future release"
 
+/**
+  * Deprecation warning for table shapes declared with the `type` keyword (#1998). A `type` whose
+  * body carries columns and resolves a table reference declares a stored relation, whose canonical
+  * spelling is `table <name> [in <catalog>.<schema>] = {...}`; `type` remains for method interfaces
+  * and aliases
+  *
+  * @param binding
+  *   the `catalog.schema` binding of the definition, when it carries one
+  * @param span
+  *   the span of the table reference that resolved through the `type` definition
+  */
 case class TableShapeDeclaredAsType(typeName: String, binding: Option[String], span: Span)
     extends TyperError:
   override def severity: TyperError.Severity = TyperError.Severity.Warning
@@ -259,6 +240,25 @@ case class UnknownStaticCatalogTarget(statement: String, tableName: String, span
     s"Table '${tableName}' targeted by '${statement}' is not in the imported catalog. " +
       s"If the table exists, refresh the snapshot with 'wvlet catalog import'"
 
+/**
+  * Warning for a type name defined more than once with conflicting table bindings, e.g., `type
+  * orders in mydb.sales` and `type orders in mydb.marketing` generated into different files by
+  * `wvlet catalog import`. Name lookup silently resolves through only one of the definitions (in
+  * file-name order), so the shadowed binding never matches (#93)
+  *
+  * @param thisBinding
+  *   the `catalog.schema` binding of the definition receiving this warning; None when the
+  *   definition has no table binding
+  * @param otherBinding
+  *   the `catalog.schema` binding of the conflicting definition; None when it has no table binding
+  * @param otherLocation
+  *   the location of the conflicting definition, precomputed from its own source file (the
+  *   ctx-based sourceLocation of this trait can only reach the current unit's file)
+  * @param winnerFileName
+  *   the file whose definition name lookup actually uses (file-name sort order); may be either side
+  * @param span
+  *   the span of the type definition in the unit receiving the warning
+  */
 case class DuplicateTypeDefinition(
     typeName: String,
     thisBinding: Option[String],

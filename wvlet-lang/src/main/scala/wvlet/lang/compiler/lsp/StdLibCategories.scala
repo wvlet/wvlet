@@ -251,8 +251,6 @@ object StdLibCategories:
           Array
         case "" if n == "bitwise_xor" =>
           Numeric
-        case "" if encodingNames(n) =>
-          Encoding
         case "" =>
           Other
         case "array" if AggregationFunctions.aggregates(n) =>

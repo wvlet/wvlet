@@ -213,6 +213,17 @@ object CompletionProvider:
           .map(f => CompletionItem(f.name.name, CompletionItemKind.Field, f.dataType.typeName.name))
           .distinct
 
+  /** The characters between the span and the cursor, 0 inside it. A missing span is the farthest */
+  private def distance(span: Span, offset: Int): Int =
+    if !span.exists then
+      Int.MaxValue
+    else if offset < span.start then
+      span.start - offset
+    else if offset > span.end then
+      offset - span.end
+    else
+      0
+
   /**
     * The query relation that most tightly encloses the cursor, falling back to the relation nearest
     * to the cursor when none contains it (e.g. a trailing space or newline at the end of the file)
@@ -233,16 +244,7 @@ object CompletionProvider:
         .headOption
         .orElse {
           // Nearest relation by span distance to the cursor
-          Some(
-            relations.minBy { r =>
-              if offset < r.span.start then
-                r.span.start - offset
-              else if offset > r.span.end then
-                offset - r.span.end
-              else
-                0
-            }
-          )
+          Some(relations.minBy(r => distance(r.span, offset)))
         }
 
   /**
@@ -829,16 +831,7 @@ object CompletionProvider:
       else if relations.nonEmpty then
         // The cursor may sit past the relation being edited (e.g. a trailing `select name.`):
         // fall back to the relation nearest to the cursor
-        List(
-          relations.minBy { r =>
-            if offset < r.span.start then
-              r.span.start - offset
-            else if offset > r.span.end then
-              offset - r.span.end
-            else
-              0
-          }
-        )
+        List(relations.minBy(r => distance(r.span, offset)))
       else
         Nil
     candidates.iterator.flatMap(fieldTypeIn).nextOption()
@@ -1059,19 +1052,10 @@ object CompletionProvider:
       offset: Int
   ): (List[CompletionItem], Option[String]) =
     def sameName(a: String, b: String): Boolean = a.equalsIgnoreCase(b)
-    def distance(span: Span): Int               =
-      if !span.exists then
-        Int.MaxValue
-      else if offset < span.start then
-        span.start - offset
-      else if offset > span.end then
-        offset - span.end
-      else
-        0
     def nearestMatch(
         matches: List[(Span, () => (Seq[NamedType], String))]
     ): Option[(Seq[NamedType], String)] = matches
-      .sortBy((span, _) => distance(span))
+      .sortBy((span, _) => distance(span, offset))
       .iterator
       .flatMap((_, fields) =>
         try
@@ -1091,7 +1075,7 @@ object CompletionProvider:
           pkg
             .statements
             .filter(_.span.exists)
-            .minByOption(stmt => distance(stmt.span))
+            .minByOption(stmt => distance(stmt.span, offset))
             .getOrElse(plan)
         case _ =>
           plan
