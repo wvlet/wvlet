@@ -63,8 +63,6 @@ object GpuTypes:
     else
       DType.create(DType.DTypeEnum.DECIMAL128, -scale)
 
-  def isDecimal(d: DType): Boolean = d.isDecimalType
-
   /**
     * Whether [[scalarOf]] can hold `value` (a non-null engine value of type `p`), checked on the
     * host

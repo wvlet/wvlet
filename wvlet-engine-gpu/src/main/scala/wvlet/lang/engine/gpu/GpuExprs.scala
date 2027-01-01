@@ -27,6 +27,7 @@ import ai.rapids.cudf.ast.UnaryOperation
 import ai.rapids.cudf.ast.UnaryOperator
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.expr.*
+import wvlet.lang.engine.plan.ScanFilters
 import wvlet.lang.engine.vector.PType
 
 import java.math.BigDecimal as JBigDecimal
@@ -429,7 +430,7 @@ object GpuExprs:
   def evalPredicate(e: VExpr, input: IndexedSeq[ColumnVector], rows: Int, ast: Boolean)(using
       Bounds
   ): ColumnVector =
-    val parts    = conjuncts(e)
+    val parts    = ScanFilters.conjuncts(e)
     val compiled = parts.map(c =>
       if ast then
         astOf(c, input)
@@ -472,13 +473,6 @@ object GpuExprs:
         }
 
   end evalPredicate
-
-  private def conjuncts(e: VExpr): Seq[VExpr] =
-    e match
-      case AndExpr(l, r) =>
-        conjuncts(l) ++ conjuncts(r)
-      case other =>
-        Seq(other)
 
   private def comparisons(e: VExpr): Int =
     e match
