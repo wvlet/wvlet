@@ -213,7 +213,7 @@ class SqlPrinterTest extends UniTest:
 
   test("should print rows of VALUES that hold an array") {
     print("select * from (values (1), a = b in (c)) as t(x)", Trino) shouldContain
-      "(values (1), ((a = b) in (c)))"
+      "(values (1), (a = (b in (c))))"
     print("select * from (values array[1, 2]) as t(a)") shouldContain "(values ([1, 2])) as t(a)"
   }
 
@@ -462,6 +462,30 @@ class SqlPrinterTest extends UniTest:
     print("select json + 1, json(a) from t") shouldContain "(a)"
     print("select json '{}'") shouldContain "'{}'"
     print("select decimal '1.5'") shouldContain "1.5"
+  }
+
+  test("should bind IN, LIKE, and BETWEEN more tightly than a comparison") {
+    for (sql, expected) <- List(
+        "0 = 5 in (1, 2)"                 -> "0 = (5 in (1, 2))",
+        "a <> b not in (1)"               -> "a != (b not in (1))",
+        "a = b like 'x%'"                 -> "a = (b like 'x%')",
+        "a < b between 1 and 2"           -> "a < (b between 1 and 2)",
+        "a = b not between 1 and 2"       -> "a = (b not between 1 and 2)",
+        "a in (1) = b"                    -> "(a in (1)) = b",
+        "a = b is null"                   -> "(a = b) is null",
+        "a is distinct from b = c"        -> "a is distinct from (b = c)",
+        "a is not distinct from b in (1)" -> "a is not distinct from (b in (1))",
+        "a = b in (1) and c"              -> "a = (b in (1)) and c"
+      )
+    do
+      print(s"select ${sql} as x") shouldBe print(s"select ${expected} as x")
+    for sql <- List("a = b in (1) = c", "a = b = c", "a between 1 and 2 in (3)") do
+      failure(s"select ${sql}") shouldBe StatusCode.SYNTAX_ERROR
+  }
+
+  test("should keep the precedence of SQL in Wvlet text") {
+    val plan = ParserPhase.parseOnly(CompilationUnit.fromSqlString("select a = b in (1, 2) from t"))
+    WvletGenerator().print(plan) shouldContain "a = (b in (1, 2))"
   }
 
 end SqlPrinterTest

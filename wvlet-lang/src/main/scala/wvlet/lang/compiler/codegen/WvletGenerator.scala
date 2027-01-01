@@ -2351,7 +2351,15 @@ class WvletGenerator(
           // Trino drops the fraction if both are integers, and the / of Wvlet doesn't
           sqlTemplate("(", hole(l), " / ", hole(r), ")")
         case b: BinaryExpression =>
-          wl(operand(b.left), b.operatorName, operand(b.right))
+          val right =
+            if SqlPrecedence.of(b) == SqlPrecedence.Comparison &&
+              b.right.isInstanceOf[ConditionalExpression]
+            then
+              // Wvlet reads `a = b in (1)` from left to right, and SQL as `a = (b in (1))`
+              paren(expr(b.right))
+            else
+              operand(b.right)
+          wl(operand(b.left), b.operatorName, right)
         case s: StringPart =>
           text(s.stringValue)
         case i: IntervalLiteral =>

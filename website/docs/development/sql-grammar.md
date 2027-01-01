@@ -357,7 +357,7 @@ groupingSet:
 
 expression:
       booleanExpression
-      // Precedence, lowest first: OR, AND, NOT, predicates, + and -, * / % // DIV, unary + and -
+      // Precedence, lowest first: OR, AND, NOT, IS, comparisons, IN and LIKE and BETWEEN, + and -, * / % // DIV, unary + and -
 
 booleanExpression:
       booleanExpression OR booleanExpression
@@ -366,14 +366,23 @@ booleanExpression:
   |   valueExpression
 
 valueExpression:
-      arithmeticExpression
-  |   valueExpression { '=' | '!=' | '<>' | '<' | '>' | '<=' | '>=' } arithmeticExpression
+      comparison
+  |   valueExpression comparisonOperator rangePredicate
   |   valueExpression IS [ NOT ] { NULL | TRUE | FALSE | UNKNOWN }
-  |   valueExpression IS [ NOT ] DISTINCT FROM arithmeticExpression
-  |   valueExpression [ NOT ] IN '(' { query | valueExpression [, valueExpression ]* } ')'
-  |   valueExpression [ NOT ] LIKE arithmeticExpression [ ESCAPE valueExpression ]
-  |   valueExpression [ NOT ] RLIKE arithmeticExpression
-  |   valueExpression [ NOT ] BETWEEN arithmeticExpression AND arithmeticExpression
+  |   valueExpression IS [ NOT ] DISTINCT FROM comparison
+
+comparison:
+      rangePredicate [ comparisonOperator rangePredicate ]
+
+comparisonOperator:
+      '=' | '!=' | '<>' | '<' | '>' | '<=' | '>='
+
+rangePredicate:
+      arithmeticExpression
+  |   rangePredicate [ NOT ] IN '(' { query | valueExpression [, valueExpression ]* } ')'
+  |   rangePredicate [ NOT ] LIKE arithmeticExpression [ ESCAPE valueExpression ]
+  |   rangePredicate [ NOT ] RLIKE arithmeticExpression
+  |   rangePredicate [ NOT ] BETWEEN arithmeticExpression AND arithmeticExpression
 
 arithmeticExpression:
       arithmeticExpression { '+' | '-' } arithmeticExpression

@@ -2858,7 +2858,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     e
 
   // Boolean and arithmetic operators parse with standard SQL precedence, each level
-  // left-associative: OR < AND < NOT < comparison/IS/IN/LIKE/BETWEEN < +,- < *,/,% < unary +/-.
+  // left-associative: OR < AND < NOT < IS < comparison < IN/LIKE/RLIKE/BETWEEN < +,- < *,/,% <
+  // unary +/-.
   // Every level of nesting calls them all, so each reads its first operand before it needs the
   // locals of its loop: a thread's stack of 1 MB has to hold hundreds of levels
   def booleanExpression(): Expression = orRest(andExpression())
@@ -2915,29 +2916,27 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
   /**
     * Predicates that DuckDB doesn't chain: `a = b = c`, `a < b < c`, `a IS DISTINCT FROM b IS
-    * DISTINCT FROM c`, and `a BETWEEN b AND c IN (...)`
+    * DISTINCT FROM c`. Nor does it chain `a BETWEEN b AND c IN (...)`
     */
   private enum Chained:
     case Nothing,
       Comparison,
-      Distinct,
-      Between
+      Distinct
 
   /** True before the query of `x IN (SELECT ...)` or `ANY(SELECT ...)`, which has no parentheses */
   private var queryArgumentAllowed = false
 
   def valueExpression(): Expression =
-    /** @param after the predicate `expr` ends with, which can't be followed by another one */
-    def valueExpressionRest(expr: Expression, after: Chained = Chained.Nothing): Expression =
-      val t           = scanner.lookAhead()
-      val endsDefault =
-        inColumnDefault && t.token == SqlToken.NOT &&
-          scanner.peekTokens(2) == List(SqlToken.NOT, SqlToken.NULL)
+    /** @param after the predicate `left` ends with, which can't be followed by another one */
+    def valueExpressionRest(left: Expression, after: Chained = Chained.Nothing): Expression =
+      val expr    = rangePredicateRest(left)
+      val t       = scanner.lookAhead()
       val chained =
         after match
           case Chained.Comparison =>
             comparisonTokens.contains(t.token)
           case Chained.Distinct =>
+            comparisonTokens.contains(t.token) ||
             t.token == SqlToken.IS &&
             scanner
               .peekTokens(3)
@@ -2945,24 +2944,13 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               .dropWhile(_ == SqlToken.NOT)
               .headOption
               .contains(SqlToken.DISTINCT)
-          case Chained.Between =>
-            Set(SqlToken.IN, SqlToken.NOT, SqlToken.LIKE, SqlToken.RLIKE, SqlToken.BETWEEN)
-              .contains(t.token) && !endsDefault
           case Chained.Nothing =>
             false
       if chained then
-        unexpected(t, "Chained comparisons are not supported, use AND to combine comparisons")
+        chainedPredicates(t)
       t.token match
-        case _ if endsDefault =>
-          expr
-        case SqlToken.EQ =>
-          consume(SqlToken.EQ)
-          val right = additiveExpression()
-          valueExpressionRest(Eq(expr, nullOperand(right), spanFrom(t)), Chained.Comparison)
-        case SqlToken.NEQ | SqlToken.NEQ2 =>
-          consumeToken()
-          val right = additiveExpression()
-          valueExpressionRest(NotEq(expr, nullOperand(right), spanFrom(t)), Chained.Comparison)
+        case op if comparisonTokens.contains(op) =>
+          valueExpressionRest(comparisonRest(expr), Chained.Comparison)
         case SqlToken.IS =>
           consume(SqlToken.IS)
           scanner.lookAhead().token match
@@ -2975,7 +2963,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
                 case SqlToken.DISTINCT =>
                   consume(SqlToken.DISTINCT)
                   consume(SqlToken.FROM)
-                  val right = additiveExpression()
+                  val right = comparison()
                   valueExpressionRest(NotDistinctFrom(expr, right, spanFrom(t)), Chained.Distinct)
                 case SqlToken.TRUE | SqlToken.FALSE =>
                   // Unlike !=, never NULL
@@ -2994,7 +2982,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             case SqlToken.DISTINCT =>
               consume(SqlToken.DISTINCT)
               consume(SqlToken.FROM)
-              val right = additiveExpression()
+              val right = comparison()
               valueExpressionRest(DistinctFrom(expr, right, spanFrom(t)), Chained.Distinct)
             case SqlToken.TRUE | SqlToken.FALSE =>
               // Unlike =, never NULL
@@ -3008,66 +2996,6 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
                 scanner.lookAhead()
               )
           end match
-        case SqlToken.LT =>
-          consume(SqlToken.LT)
-          val right = additiveExpression()
-          valueExpressionRest(LessThan(expr, right, spanFrom(t)), Chained.Comparison)
-        case SqlToken.GT =>
-          consume(SqlToken.GT)
-          val right = additiveExpression()
-          valueExpressionRest(GreaterThan(expr, right, spanFrom(t)), Chained.Comparison)
-        case SqlToken.LTEQ =>
-          consume(SqlToken.LTEQ)
-          val right = additiveExpression()
-          valueExpressionRest(LessThanOrEq(expr, right, spanFrom(t)), Chained.Comparison)
-        case SqlToken.GTEQ =>
-          consume(SqlToken.GTEQ)
-          val right = additiveExpression()
-          valueExpressionRest(GreaterThanOrEq(expr, right, spanFrom(t)), Chained.Comparison)
-        case SqlToken.IN =>
-          consume(SqlToken.IN)
-          val values = inExprList()
-          valueExpressionRest(In(expr, values, spanFrom(t)))
-        case SqlToken.LIKE =>
-          consume(SqlToken.LIKE)
-          val right  = additiveExpression()
-          val escape = parseEscapeClause()
-          valueExpressionRest(Like(expr, right, escape, spanFrom(t)))
-        case SqlToken.RLIKE =>
-          consume(SqlToken.RLIKE)
-          val right = additiveExpression()
-          valueExpressionRest(RLike(expr, right, spanFrom(t)))
-        case SqlToken.NOT =>
-          consume(SqlToken.NOT)
-          val t2 = scanner.lookAhead()
-          t2.token match
-            case SqlToken.LIKE =>
-              consume(SqlToken.LIKE)
-              val right  = additiveExpression()
-              val escape = parseEscapeClause()
-              valueExpressionRest(NotLike(expr, right, escape, spanFrom(t)))
-            case SqlToken.RLIKE =>
-              consume(SqlToken.RLIKE)
-              val right = additiveExpression()
-              valueExpressionRest(NotRLike(expr, right, spanFrom(t)))
-            case SqlToken.IN =>
-              consume(SqlToken.IN)
-              val values = inExprList()
-              valueExpressionRest(NotIn(expr, values, spanFrom(t)))
-            case SqlToken.BETWEEN =>
-              consume(SqlToken.BETWEEN)
-              val start = additiveExpression()
-              consume(SqlToken.AND)
-              val end = additiveExpression()
-              valueExpressionRest(NotBetween(expr, start, end, spanFrom(t)), Chained.Between)
-            case _ =>
-              expected("'LIKE', 'IN', or 'BETWEEN'", t2)
-        case SqlToken.BETWEEN =>
-          consume(SqlToken.BETWEEN)
-          val start = additiveExpression()
-          consume(SqlToken.AND)
-          val end = additiveExpression()
-          valueExpressionRest(Between(expr, start, end, spanFrom(t)), Chained.Between)
         case _ =>
           expr
       end match
@@ -3076,6 +3004,106 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     valueExpressionRest(additiveExpression())
 
   end valueExpression
+
+  /** The right side of IS DISTINCT FROM: `a IS DISTINCT FROM b = c` compares a with `b = c` */
+  private def comparison(): Expression =
+    val left = rangePredicate()
+    if comparisonTokens.contains(scanner.lookAhead().token) then
+      comparisonRest(left)
+    else
+      left
+
+  /** The comparison of `left` whose operator comes next */
+  private def comparisonRest(left: Expression): Expression =
+    val t     = consumeToken()
+    val right = rangePredicate()
+    val span  = spanFrom(t)
+    t.token match
+      case SqlToken.NEQ | SqlToken.NEQ2 =>
+        NotEq(left, nullOperand(right), span)
+      case SqlToken.LT =>
+        LessThan(left, right, span)
+      case SqlToken.GT =>
+        GreaterThan(left, right, span)
+      case SqlToken.LTEQ =>
+        LessThanOrEq(left, right, span)
+      case SqlToken.GTEQ =>
+        GreaterThanOrEq(left, right, span)
+      case _ =>
+        Eq(left, nullOperand(right), span)
+
+  /**
+    * A value with the predicates that bind more tightly than a comparison: `a = b IN (1, 2)` is `a =
+    * (b IN (1, 2))`, as in DuckDB and PostgreSQL
+    */
+  private def rangePredicate(): Expression = rangePredicateRest(additiveExpression())
+
+  /** @param chained whether `expr` ends with a BETWEEN, which no other one can follow */
+  @tailrec
+  private def rangePredicateRest(expr: Expression, chained: Boolean = false): Expression =
+    val t           = scanner.lookAhead()
+    val endsDefault =
+      inColumnDefault && t.token == SqlToken.NOT &&
+        scanner.peekTokens(2) == List(SqlToken.NOT, SqlToken.NULL)
+    if chained && !endsDefault && rangeTokens.contains(t.token) then
+      chainedPredicates(t)
+    t.token match
+      case _ if endsDefault =>
+        expr
+      case SqlToken.IN =>
+        consume(SqlToken.IN)
+        val values = inExprList()
+        rangePredicateRest(In(expr, values, spanFrom(t)))
+      case SqlToken.LIKE =>
+        consume(SqlToken.LIKE)
+        val right  = additiveExpression()
+        val escape = parseEscapeClause()
+        rangePredicateRest(Like(expr, right, escape, spanFrom(t)))
+      case SqlToken.RLIKE =>
+        consume(SqlToken.RLIKE)
+        val right = additiveExpression()
+        rangePredicateRest(RLike(expr, right, spanFrom(t)))
+      case SqlToken.NOT =>
+        consume(SqlToken.NOT)
+        val t2 = scanner.lookAhead()
+        t2.token match
+          case SqlToken.LIKE =>
+            consume(SqlToken.LIKE)
+            val right  = additiveExpression()
+            val escape = parseEscapeClause()
+            rangePredicateRest(NotLike(expr, right, escape, spanFrom(t)))
+          case SqlToken.RLIKE =>
+            consume(SqlToken.RLIKE)
+            val right = additiveExpression()
+            rangePredicateRest(NotRLike(expr, right, spanFrom(t)))
+          case SqlToken.IN =>
+            consume(SqlToken.IN)
+            val values = inExprList()
+            rangePredicateRest(NotIn(expr, values, spanFrom(t)))
+          case SqlToken.BETWEEN =>
+            consume(SqlToken.BETWEEN)
+            val start = additiveExpression()
+            consume(SqlToken.AND)
+            val end = additiveExpression()
+            rangePredicateRest(NotBetween(expr, start, end, spanFrom(t)), chained = true)
+          case _ =>
+            expected("'LIKE', 'IN', or 'BETWEEN'", t2)
+      case SqlToken.BETWEEN =>
+        consume(SqlToken.BETWEEN)
+        val start = additiveExpression()
+        consume(SqlToken.AND)
+        val end = additiveExpression()
+        rangePredicateRest(Between(expr, start, end, spanFrom(t)), chained = true)
+      case _ =>
+        expr
+    end match
+
+  end rangePredicateRest
+
+  private def chainedPredicates(t: TokenData[SqlToken]): Nothing = unexpected(
+    t,
+    "Chained comparisons are not supported, use AND to combine comparisons"
+  )
 
   private def additiveExpression(): Expression = additiveRest(multiplicativeExpression())
 
@@ -5666,6 +5694,13 @@ object SqlParser:
 
   /** What may follow the keys of `PARTITION BY`, other than `)` */
   private val partitionKeyEnds: Set[SqlToken] = Set(SqlToken.ORDER, SqlToken.RANGE, SqlToken.ROWS)
+  private val rangeTokens                     = Set(
+    SqlToken.IN,
+    SqlToken.NOT,
+    SqlToken.LIKE,
+    SqlToken.RLIKE,
+    SqlToken.BETWEEN
+  )
 
   private val joinKindWords = Set("semi", "anti", "positional")
 
