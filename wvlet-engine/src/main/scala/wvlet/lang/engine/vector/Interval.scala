@@ -58,7 +58,8 @@ object Interval:
     * months at 30, borrowing so the remainders are never negative (DuckDB's `Normalize`)
     */
   case class Key(months: Long, days: Long, micros: Long) extends Ordered[Key]:
-    def compare(o: Key): Int =
+    override def toString: String = format(Interval(months.toInt, days.toInt, micros))
+    def compare(o: Key): Int      =
       var c = java.lang.Long.compare(months, o.months)
       if c == 0 then
         c = java.lang.Long.compare(days, o.days)
