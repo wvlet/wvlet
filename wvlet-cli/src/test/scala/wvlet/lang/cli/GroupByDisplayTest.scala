@@ -2,8 +2,6 @@ package wvlet.lang.cli
 
 import wvlet.uni.test.UniTest
 
-import java.io.ByteArrayOutputStream
-
 /** What `wvlet run` prints for a query that ends in a `group by` */
 class GroupByDisplayTest extends UniTest:
   private val defs =
@@ -11,12 +9,9 @@ class GroupByDisplayTest extends UniTest:
       |val u(k, w) = [['a', 10], ['b', 20]]
       |""".stripMargin
 
-  private def run(target: String, query: String, options: String*): String =
-    val out = ByteArrayOutputStream()
-    Console.withOut(out) {
-      WvletMain.main(Array("run", "-t", target) ++ options ++ Array(s"${defs}${query}"))
-    }
-    out.toString
+  private def run(target: String, query: String, options: String*): String = captureStdout {
+    WvletMain.main(Array("run", "-t", target) ++ options ++ Array(s"${defs}${query}"))
+  }
 
   for target <- List("duckdb", "wvlet") do
     test(s"show any value of each column of a group on ${target}") {

@@ -19,32 +19,27 @@ import wvlet.lang.server.WvletServer
 import wvlet.lang.test.WvletDITest
 import wvlet.uni.http.HttpServer
 
-import java.io.ByteArrayOutputStream
-
 /** `wvlet run -t wvlet --host ...` reads results over the server's native query protocol */
 class WvletRemoteRunTest extends WvletDITest:
 
   initDesign:
     _.add(WvletServer.testDesign)
 
-  private def run(args: String*): String =
-    val out = ByteArrayOutputStream()
-    Console.withOut(out) {
-      WvletMain.main(
-        (
-          Seq(
-            "run",
-            "-t",
-            "wvlet",
-            "--host",
-            "localhost",
-            "--port",
-            dep[HttpServer].localPort.toString
-          ) ++ args
-        ).toArray
-      )
-    }
-    out.toString("UTF-8")
+  private def run(args: String*): String = captureStdout {
+    WvletMain.main(
+      (
+        Seq(
+          "run",
+          "-t",
+          "wvlet",
+          "--host",
+          "localhost",
+          "--port",
+          dep[HttpServer].localPort.toString
+        ) ++ args
+      ).toArray
+    )
+  }
 
   test("should show a remote result in a box") {
     val out = run("from [[1, 'a'], [2, 'b']] as t(id, name)")

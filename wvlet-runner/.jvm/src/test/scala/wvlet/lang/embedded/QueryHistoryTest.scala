@@ -13,12 +13,11 @@
  */
 package wvlet.lang.embedded
 
+import wvlet.lang.engine.distributed.WorkerLauncher
 import wvlet.lang.api.WvletLangException
 import wvlet.uni.io.FileSystem
 import wvlet.uni.test.UniTest
 
-import java.io.File
-import java.net.URLClassLoader
 import java.nio.file.Files
 import java.nio.file.Paths
 import java.nio.file.attribute.PosixFilePermissions
@@ -39,20 +38,6 @@ class QueryHistoryTest extends UniTest:
     }
 
   private val all = "from history.queries order by id"
-
-  // sbt loads the tests with a class loader, so java.class.path alone lacks them
-  private def classpath: String = Iterator
-    .iterate[ClassLoader](getClass.getClassLoader)(_.getParent)
-    .takeWhile(_ != null)
-    .collect { case u: URLClassLoader =>
-      u.getURLs.toSeq
-    }
-    .flatten
-    .map(u => Paths.get(u.toURI).toString)
-    .toSeq
-    .appended(sys.props("java.class.path"))
-    .distinct
-    .mkString(File.pathSeparator)
 
   test("should record queries, their rows, and their failures") {
     val folder = s"${tempDir()}/history"
@@ -242,7 +227,7 @@ class QueryHistoryTest extends UniTest:
         java,
         "-Xmx512m",
         "-cp",
-        classpath,
+        WorkerLauncher.LocalProcess.currentClasspath,
         "wvlet.lang.embedded.QueryHistoryTestWriter",
         folder,
         s"p${i}"

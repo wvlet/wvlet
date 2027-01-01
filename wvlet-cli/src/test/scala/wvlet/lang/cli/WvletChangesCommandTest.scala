@@ -17,14 +17,9 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.uni.test.UniTest
 
-import java.io.ByteArrayOutputStream
-
 /** `wvlet changes <db> <table> --from <v>`: a table's row changes as JSON lines */
 class WvletChangesCommandTest extends UniTest:
-  private def output(args: String*): String =
-    val out = ByteArrayOutputStream()
-    Console.withOut(out)(WvletMain.main(args.toArray))
-    out.toString("UTF-8")
+  private def output(args: String*): String = captureStdout(WvletMain.main(args.toArray))
 
   private val db = s"target/cli-changes/${System.nanoTime()}"
 

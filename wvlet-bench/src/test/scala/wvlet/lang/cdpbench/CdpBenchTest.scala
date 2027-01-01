@@ -580,28 +580,16 @@ class CdpBenchTest extends UniTest:
     requireFullTests(ignore)
     // A copy of the tiny fixture with one more delivery: c002 unsubscribes at 10:20 (epoch 3)
     val runId = newRunId("unsubscribe")
-    val dir   = Paths.get("target", "cdp-bench", runId, "tiny-unsubscribe")
-    Files.createDirectories(dir.resolve("truth"))
-    Seq(
-      "customers.csv",
-      "attribute_updates.csv",
-      "deletion_requests.csv",
-      "snapshot_events.csv",
-      "order_lines.csv",
-      "order_updates.csv",
-      "products.csv",
-      "campaigns.csv",
-      "truth/identities.csv"
-    ).foreach { f =>
-      Files.copy(Paths.get(tinyRun.dataDir, f), dir.resolve(f))
-    }
-    Files.writeString(
-      dir.resolve("stream_events.csv"),
-      Files.readString(Paths.get(tinyRun.dataDir, "stream_events.csv")) +
-        "e116,,c002,m-0201,email,email_unsubscribe,,,,2026-03-02 10:20:00,2026-03-02 10:21:00,\n"
+    val run   = variant(
+      runId,
+      "tiny-unsub",
+      Map(
+        "stream_events.csv" -> (
+          read("stream_events.csv") +
+            "e116,,c002,m-0201,email,email_unsubscribe,,,,2026-03-02 10:20:00,2026-03-02 10:21:00,\n"
+        )
+      )
     )
-    Files.writeString(dir.resolve("manifest.json"), """{ "fixture_id": "cdp-bench-tiny-unsub" }""")
-    val run = tinyRun.withDataDir(dir.toString).withFixtureId("cdp-bench-tiny-unsub")
     withArm(runId, CdpStrategy.L0, run) { ref =>
       withArm(runId, CdpStrategy.L1Retract, run) { inc =>
         Seq(ref, inc).foreach(_.init())
@@ -635,29 +623,17 @@ class CdpBenchTest extends UniTest:
     // A copy of the tiny fixture with two more purchases: c002 buys at 09:50 (epoch 2), before it
     // enters both journeys at 10:00, and c003's device buys anonymously at 10:05 (epoch 3)
     val runId = newRunId("goal")
-    val dir   = Paths.get("target", "cdp-bench", runId, "tiny-goal")
-    Files.createDirectories(dir.resolve("truth"))
-    Seq(
-      "customers.csv",
-      "attribute_updates.csv",
-      "deletion_requests.csv",
-      "snapshot_events.csv",
-      "order_lines.csv",
-      "order_updates.csv",
-      "products.csv",
-      "campaigns.csv",
-      "truth/identities.csv"
-    ).foreach { f =>
-      Files.copy(Paths.get(tinyRun.dataDir, f), dir.resolve(f))
-    }
-    Files.writeString(
-      dir.resolve("stream_events.csv"),
-      Files.readString(Paths.get(tinyRun.dataDir, "stream_events.csv")) +
-        "e117,a-3b7e,c002,s-0201,ios,purchase,sku-2201,18.00,USD,2026-03-02 09:50:00,2026-03-02 09:51:00,\n" +
-        "e118,a-c18f,,s-0301,android,purchase,sku-3301,2500,JPY,2026-03-02 10:05:00,2026-03-02 10:06:00,\n"
+    val run   = variant(
+      runId,
+      "tiny-goal",
+      Map(
+        "stream_events.csv" -> (
+          read("stream_events.csv") +
+            "e117,a-3b7e,c002,s-0201,ios,purchase,sku-2201,18.00,USD,2026-03-02 09:50:00,2026-03-02 09:51:00,\n" +
+            "e118,a-c18f,,s-0301,android,purchase,sku-3301,2500,JPY,2026-03-02 10:05:00,2026-03-02 10:06:00,\n"
+        )
+      )
     )
-    Files.writeString(dir.resolve("manifest.json"), """{ "fixture_id": "cdp-bench-tiny-goal" }""")
-    val run = tinyRun.withDataDir(dir.toString).withFixtureId("cdp-bench-tiny-goal")
     withArm(runId, CdpStrategy.L0, run) { ref =>
       withArm(runId, CdpStrategy.L1Retract, run) { inc =>
         Seq(ref, inc).foreach(_.init())
