@@ -35,8 +35,9 @@ object JDBCCodec extends LogSupport:
     private lazy val columnCount                               = md.getColumnCount
     private lazy val columnCodecs: IndexedSeq[JDBCColumnCodec] = (1 to columnCount)
       .map { i =>
-        duckDBColumnCodec(md.getColumnType(i))
-          .filter(_ => DuckDBValueText.reads(rs))
+        DuckDBValueText
+          .readerOf(rs, i)
+          .map(DuckDBTextCodec(_))
           .getOrElse(toJDBCColumnCodec(md.getColumnType(i), md.getColumnTypeName(i)))
       }
       .toIndexedSeq
@@ -109,16 +110,6 @@ object JDBCCodec extends LogSupport:
     end RStoMsgPackIterator
 
   end ResultSetCodec
-
-  // For the types that java.sql can't hold
-  private def duckDBColumnCodec(sqlType: Int): Option[JDBCColumnCodec] =
-    sqlType match
-      case Types.TIMESTAMP =>
-        Some(DuckDBTimestampCodec)
-      case Types.DATE | Types.TIME | Types.TIME_WITH_TIMEZONE | Types.BIT =>
-        Some(DuckDBTextCodec)
-      case _ =>
-        None
 
   def toJDBCColumnCodec(sqlType: Int, typeName: String): JDBCColumnCodec =
     typeName match
@@ -282,25 +273,14 @@ object JDBCCodec extends LogSupport:
       else
         p.packString(v.toString)
 
-  /** A timestamp without a zone */
-  object DuckDBTimestampCodec extends JDBCColumnCodec:
-    def pack(p: Packer, rs: ResultSet, colIndex: Int): Unit = packText(
-      p,
-      DuckDBValueText.timestampAt(rs, colIndex)
-    )
-
-  /** A date, a time, or a string of bits */
-  object DuckDBTextCodec extends JDBCColumnCodec:
-    def pack(p: Packer, rs: ResultSet, colIndex: Int): Unit = packText(
-      p,
-      DuckDBValueText.textAt(rs, colIndex)
-    )
-
-  private def packText(p: Packer, text: String): Unit =
-    if text == null then
-      p.packNil
-    else
-      p.packString(text)
+  /** A column of [[DuckDBValueText.readerOf]] */
+  private class DuckDBTextCodec(read: () => String) extends JDBCColumnCodec:
+    def pack(p: Packer, rs: ResultSet, colIndex: Int): Unit =
+      val text = read()
+      if text == null then
+        p.packNil
+      else
+        p.packString(text)
 
   object JDBCArrayCodec extends JDBCColumnCodec with LogSupport:
     def pack(p: Packer, rs: ResultSet, colIndex: Int): Unit =

@@ -63,6 +63,9 @@ object ResultSetBatches:
           DataType.IntConstant(md.getPrecision(i)),
           DataType.IntConstant(md.getScale(i).max(0))
         )
+      case Types.BIT if DuckDBValueText.describes(md) =>
+        // A string of bits
+        DataType.StringType
       case Types.BOOLEAN | Types.BIT =>
         DataType.BooleanType
       case Types.DATE =>
@@ -79,20 +82,9 @@ object ResultSetBatches:
     * columns in order. Reads `batchSize` rows per batch as the iterator advances
     */
   def batchesOf(rs: ResultSet, schema: Schema): Iterator[Batch] =
-    // Those that java.sql.Timestamp may move to another hour
-    val timestamps =
-      if DuckDBValueText.reads(rs) then
-        val md = rs.getMetaData
-        (1 to schema.size).filter(md.getColumnType(_) == Types.TIMESTAMP).toSet
-      else
-        Set.empty[Int]
-    def textAt(i: Int): String =
-      if timestamps(i) then
-        DuckDBValueText.timestampAt(rs, i)
-      else
-        rs.getString(i)
+    val columns = 1 to schema.size
+    val readers = columns.map(i => DuckDBValueText.readerOf(rs, i).getOrElse(() => rs.getString(i)))
     val isBinary = schema.types.map(_ == PType.BinaryT)
-    val columns  = 1 to schema.size
     Iterator
       .continually {
         val rows = IndexedSeq.newBuilder[Seq[Option[String | Blob]]]
@@ -103,7 +95,7 @@ object ResultSetBatches:
               if isBinary(i - 1) then
                 bytesOf(rs, i)
               else
-                Option(textAt(i))
+                Option(readers(i - 1)())
             )
           k += 1
         rows.result()

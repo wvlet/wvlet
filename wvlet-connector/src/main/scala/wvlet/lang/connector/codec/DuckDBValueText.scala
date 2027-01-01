@@ -14,6 +14,8 @@
 package wvlet.lang.connector.codec
 
 import java.sql.ResultSet
+import java.sql.ResultSetMetaData
+import java.sql.Types
 import java.time.DateTimeException
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -32,8 +34,25 @@ object DuckDBValueText:
   /** Whether the driver is DuckDB's. By name, as the driver may not be on the class path */
   def reads(rs: ResultSet): Boolean = rs.getClass.getName == "org.duckdb.DuckDBResultSet"
 
+  /** Whether the columns are those of a result of DuckDB's driver */
+  def describes(md: ResultSetMetaData): Boolean =
+    md.getClass.getName == "org.duckdb.DuckDBResultSetMetaData"
+
+  /** Reads column `i` as text, or null, when its type is one that `java.sql` can't hold */
+  def readerOf(rs: ResultSet, i: Int): Option[() => String] =
+    if !reads(rs) then
+      None
+    else
+      rs.getMetaData.getColumnType(i) match
+        case Types.TIMESTAMP =>
+          Some(() => timestampAt(rs, i))
+        case Types.DATE | Types.TIME | Types.TIME_WITH_TIMEZONE | Types.BIT =>
+          Some(() => textAt(rs, i))
+        case _ =>
+          None
+
   /** The text of a timestamp without a zone, or null */
-  def timestampAt(rs: ResultSet, i: Int): String =
+  private def timestampAt(rs: ResultSet, i: Int): String =
     rs.getObject(i, classOf[LocalDateTime]) match
       case null =>
         null
@@ -41,7 +60,7 @@ object DuckDBValueText:
         textOf(t)
 
   /** The text of a date, a time, or a string of bits, or null */
-  def textAt(rs: ResultSet, i: Int): String =
+  private def textAt(rs: ResultSet, i: Int): String =
     try
       rs.getObject(i) match
         case null =>
