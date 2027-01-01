@@ -128,20 +128,13 @@ class LogRequestsTest extends UniTest with CommitResults:
     var other: Option[() => Unit] = None
     val probing                   =
       new LogStorage:
+        export storage.{read as _, *}
         override def read(path: String): Option[Array[Byte]] =
           if probes >= 0 && path.startsWith("log/") then
             probes += 1
             if probes == 2 then
               other.foreach(_())
           storage.read(path)
-        override def list(prefix: String, after: Option[String], limit: Int): Seq[String] = storage
-          .list(prefix, after, limit)
-        override def put(path: String, bytes: Array[Byte]): Unit = storage.put(path, bytes)
-        override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean = storage.putIfAbsent(
-          path,
-          bytes
-        )
-        override def delete(path: String): Unit = storage.delete(path)
     newCatalog(storage)
     val request = ULID.newULIDString
     val w       = new LogWarehouse("unused", LogCatalog.open(probing))
@@ -287,22 +280,12 @@ class LogRequestsTest extends UniTest with CommitResults:
     var segments = 0
     val counting =
       new LogStorage:
-        private val s                                        = newStorage()
+        private val s = newStorage()
+        export s.{read as _, *}
         override def read(path: String): Option[Array[Byte]] =
           if path.startsWith("segments/") then
             segments += 1
           s.read(path)
-        override def list(prefix: String, after: Option[String], limit: Int): Seq[String] = s.list(
-          prefix,
-          after,
-          limit
-        )
-        override def put(path: String, bytes: Array[Byte]): Unit            = s.put(path, bytes)
-        override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean = s.putIfAbsent(
-          path,
-          bytes
-        )
-        override def delete(path: String): Unit = s.delete(path)
     val c = newCatalog(counting)
     (1 to 10).foreach(_ => runTask(c, ULID.newULIDString))
     c.compact()

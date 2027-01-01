@@ -23,15 +23,10 @@ import wvlet.uni.test.UniTest
 
 /** Runs `before` once, just before the first put of a log record, as a competing process would */
 class RacingStorage(underlying: LogStorage) extends LogStorage:
+  export underlying.{putIfAbsent as _, *}
+
   @volatile
   var before: Option[() => Unit] = None
-
-  override def read(path: String): Option[Array[Byte]] = underlying.read(path)
-  override def list(prefix: String, after: Option[String], limit: Int): Seq[String] = underlying
-    .list(prefix, after, limit)
-
-  override def put(path: String, bytes: Array[Byte]): Unit = underlying.put(path, bytes)
-  override def delete(path: String): Unit                  = underlying.delete(path)
 
   override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean =
     if path.startsWith("log/") then

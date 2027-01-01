@@ -472,12 +472,10 @@ end LogIcebergExportTest
 
 /** Runs `beforePut` before each plain put, as a competing process or a crash would */
 private class HookedStorage(underlying: LogStorage) extends LogStorage:
+  export underlying.{putIfAbsent as _, put as _, *}
+
   @volatile
   var beforePut: Option[String => Unit] = None
-
-  override def read(path: String): Option[Array[Byte]] = underlying.read(path)
-  override def list(prefix: String, after: Option[String], limit: Int): Seq[String] = underlying
-    .list(prefix, after, limit)
 
   @volatile
   var afterClaim: Option[String => Unit] = None
@@ -491,5 +489,4 @@ private class HookedStorage(underlying: LogStorage) extends LogStorage:
     beforePut.foreach(_(path))
     underlying.put(path, bytes)
 
-  override def delete(path: String): Unit              = underlying.delete(path)
   override def info(path: String): Option[LogFileInfo] = underlying.info(path)

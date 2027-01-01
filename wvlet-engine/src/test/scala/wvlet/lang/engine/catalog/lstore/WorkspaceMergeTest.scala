@@ -253,6 +253,8 @@ class WorkspaceMergeTest extends UniTest:
 
   // Runs `body` once, before the first put of a path that `when` accepts
   private class MoveTargetStorage(inner: LogStorage, when: String => Boolean) extends LogStorage:
+    export inner.{putIfAbsent as _, put as _, *}
+
     var body: Option[() => Unit]         = None
     private def hook(path: String): Unit =
       if when(path) then
@@ -260,36 +262,22 @@ class WorkspaceMergeTest extends UniTest:
         body = None
         b.foreach(_())
 
-    override def read(path: String): Option[Array[Byte]]                = inner.read(path)
     override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean =
       hook(path)
       inner.putIfAbsent(path, bytes)
-
-    override def list(prefix: String, after: Option[String], limit: Int): Seq[String] = inner.list(
-      prefix,
-      after,
-      limit
-    )
 
     override def put(path: String, bytes: Array[Byte]): Unit =
       hook(path)
       inner.put(path, bytes)
 
-    override def delete(path: String): Unit = inner.delete(path)
-    override def info(path: String)         = inner.info(path)
+    override def info(path: String) = inner.info(path)
 
   // Runs `after` once, after the first record of a staged merge is put
   private class RecordHook(inner: LogStorage) extends LogStorage:
-    var after: Option[() => Unit]                        = None
-    override def read(path: String): Option[Array[Byte]] = inner.read(path)
-    override def list(prefix: String, after: Option[String], limit: Int): Seq[String] = inner.list(
-      prefix,
-      after,
-      limit
-    )
+    export inner.{putIfAbsent as _, *}
 
-    override def put(path: String, bytes: Array[Byte]): Unit            = inner.put(path, bytes)
-    override def delete(path: String): Unit                             = inner.delete(path)
+    var after: Option[() => Unit] = None
+
     override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean =
       val done = inner.putIfAbsent(path, bytes)
       if path.startsWith(StagedMerges.folder) then
