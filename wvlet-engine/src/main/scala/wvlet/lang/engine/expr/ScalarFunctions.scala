@@ -2138,10 +2138,15 @@ object ScalarFunctions:
     // An integer path is an index of an array: json_extract('[1, 2]', 1)
     def jsonPathArgs(args: Seq[VExpr]): Seq[VExpr] = Seq(
       str(args(0)),
-      if args(1).ptype.isIntegral then
-        toLong(args(1))
-      else
-        str(args(1))
+      args(1).ptype match
+        case t if t.isIntegral =>
+          toLong(args(1))
+        case _: PType.ListT =>
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException("A list of JSON paths is not supported: extract each path by itself")
+        case _ =>
+          str(args(1))
     )
     reg("json_value")(exactly(2)) { args =>
       // A scalar, unquoted as standard SQL's JSON_VALUE returns it: NULL for an object or array
