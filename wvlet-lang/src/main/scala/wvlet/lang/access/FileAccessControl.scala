@@ -202,8 +202,24 @@ class FileAccessControl(val path: String) extends AccessControl with LogSupport:
     // Start from the file as it is now, so a hand edit since the last load isn't overwritten
     val current = load()._1
     val updated = f(current)
-    FileSystem.writeString(ioPath, AccessPolicyFile.render(updated), WriteMode.Create)
-    loaded = (updated, modifiedAt)
+    val text    = AccessPolicyFile.render(updated)
+    write(text)
+    // An edit by hand may have followed the write: then its time isn't the one of `updated`
+    val writtenAt = modifiedAt
+    val isOurs    = FileSystem.readString(ioPath) == text
+    loaded = (
+      updated,
+      if isOurs then
+        writtenAt
+      else
+        (None, -1L)
+    )
   }
+
+  private[access] def write(text: String): Unit = FileSystem.writeString(
+    ioPath,
+    text,
+    WriteMode.Create
+  )
 
 end FileAccessControl

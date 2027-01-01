@@ -487,7 +487,8 @@ object CompletionProvider:
   private def catalogTableItems(compiler: Compiler): List[CompletionItem] =
     try
       compiler
-        .getDefaultCatalog
+        .global
+        .visibleCatalog(compiler.getDefaultCatalog)
         .listTableNames(compiler.getDefaultSchema)
         .map(name => CompletionItem(name, CompletionItemKind.Struct, "table"))
         .toList
