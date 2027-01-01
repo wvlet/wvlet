@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.exec
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
@@ -139,6 +141,43 @@ class ReachableOpTest extends UniTest:
 
   test("should return no rows for edges without two endpoints") {
     run(Seq((null, 1L), (2L, null)), PType.Int64, None, None, 1024, false) shouldBe Nil
+  }
+
+  /** One cycle of `nodes` nodes, in which every node reaches all of them */
+  private def cycle(nodes: Int): ReachableOp =
+    val schema = Schema(IndexedSeq(Field("src", PType.Int64), Field("dst", PType.Int64)))
+    val from   = LongVec(PType.Int64, Array.tabulate(nodes)(_.toLong), null)
+    val to     = LongVec(PType.Int64, Array.tabulate(nodes)(i => (i + 1L) % nodes), null)
+    ReachableOp(
+      BatchesOp(schema, Seq(Batch(Array(from, to), nodes))),
+      ColRef(0, PType.Int64, "src"),
+      ColRef(1, PType.Int64, "dst"),
+      None,
+      None,
+      Schema(Seq("origin", "node", "depth").map(Field(_, PType.Int64)).toIndexedSeq)
+    )
+
+  test("should hold the rows of few starts at a time, and count them") {
+    val memory = MemoryPool().newQuery(limitBytes = 8L << 20)
+    MemoryContext.withCurrent(memory) {
+      val op = cycle(2000)
+      try
+        // All rows take 48 MB
+        Iterator.continually(op.next()).takeWhile(_ != null).map(_.size).sum shouldBe 2000 * 2000
+        memory.reservedBytes shouldBe 0L
+        memory.peakBytes > 2000 * 12 shouldBe true
+      finally
+        op.close()
+    }
+  }
+
+  test("should fail a search past the memory limit") {
+    val memory = MemoryPool().newQuery(limitBytes = 256L << 10)
+    MemoryContext.withCurrent(memory) {
+      val op = cycle(50000)
+      try intercept[WvletLangException](op.next()).statusCode shouldBe StatusCode.RESOURCE_EXHAUSTED
+      finally op.close()
+    }
   }
 
 end ReachableOpTest

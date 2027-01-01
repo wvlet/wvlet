@@ -41,7 +41,9 @@ class ConnectedComponentsOp(
     runner: TaskRunner = TaskRunner.Sequential,
     minParallelRows: Int = SortOp.MinParallelRows
 ) extends Operator:
-  private var result: Iterator[Batch]  = null
+  private var result: Iterator[Batch] = null
+  // The graph, until the last batch
+  private val memory                   = MemoryContext.current.child()
   override def children: Seq[Operator] = Seq(child)
 
   override def name: String =
@@ -81,7 +83,13 @@ class ConnectedComponentsOp(
     if result.hasNext then
       result.next()
     else
+      result = Iterator.empty
+      memory.release()
       null
+
+  override def close(): Unit =
+    try super.close()
+    finally memory.release()
 
   private def components(): Iterator[Batch] =
     val keyType = schema(0).ptype
@@ -90,11 +98,13 @@ class ConnectedComponentsOp(
       keyType,
       parallel,
       runner,
-      minParallelRows
+      minParallelRows,
+      memory
     )
     val nodes = ids.nodes
     if nodes == 0 then
       return Iterator.empty
+    memory.reserve(nodes.toLong * Integer.BYTES)
     val root =
       if unionFind then
         ConnectedComponentsOp.unionFind(ids.edges, nodes)
@@ -132,6 +142,8 @@ object ConnectedComponentsOp:
       i += 1
     var e = 0
     while e < edges.size do
+      if e % GraphBuild.CheckedEdges == 0 then
+        QueryToken.check()
       val a = find(parent, edges.from(e))
       val b = find(parent, edges.to(e))
       if a < b then

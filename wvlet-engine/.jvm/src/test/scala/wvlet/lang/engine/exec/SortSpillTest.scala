@@ -283,4 +283,19 @@ class SortSpillTest extends UniTest:
     spillFolders shouldBe Nil
   }
 
+  test("should stop merging runs when the query is cancelled") {
+    val schema = Schema(IndexedSeq(Field("k", PType.Int64)))
+    def run    = Iterator.single(Batch(Array(LongVec(PType.Int64, Array(1L, 2L), null)), 2))
+    val keys   = IndexedSeq(SortKey(ColRef(0, PType.Int64, "k"), true, false))
+    val merge  = SortSpill.Merge(schema, keys, IndexedSeq(run, run), Long.MaxValue)
+    intercept[WvletLangException] {
+      QueryToken.asQuery { token =>
+        token.cancel()
+        merge.next()
+      }
+    }.statusCode shouldBe StatusCode.QUERY_CANCELLED
+    // Stopped before it took a row
+    merge.next().size shouldBe 4
+  }
+
 end SortSpillTest
