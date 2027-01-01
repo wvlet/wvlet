@@ -155,10 +155,10 @@ object BoundExprSimplifier:
   /**
     * The literal `v` of type `to` rounded to a value k' of `from`, so that `x op v` equals `x op
     * k'` for every x of `from`, when the cast from `from` to `to` only adds fraction digits (an
-    * integer or decimal to a decimal of no smaller scale; the engine's casts keep the value
-    * whatever the precision). x lies on the grid of from's scale, so `x > v` is `x > floor(v)`, `x
-    * <= v` is `x <= floor(v)`, `x >= v` is `x >= ceil(v)`, and `x < v` is `x < ceil(v)`.
-    * (In)equality with a literal off the grid stays cast
+    * integer or decimal to a decimal of no smaller scale; the casts that the binder adds aren't
+    * checked, so they keep the value whatever the precision). x lies on the grid of from's scale,
+    * so `x > v` is `x > floor(v)`, `x <= v` is `x <= floor(v)`, `x >= v` is `x >= ceil(v)`, and
+    * `x < v` is `x < ceil(v)`. (In)equality with a literal off the grid stays cast
     */
   private[plan] def rounded(op: CmpOp, from: PType, to: PType, v: Any): Option[Any] =
     val scale =
