@@ -57,9 +57,7 @@ object CdpInsertStatistics:
     val segments = counts
       .headOption
       .map { first =>
-        val rest = counts
-          .tail
-          .map(c => s"concat {\n${c.linesIterator.map(l => s"  ${l}").mkString("\n")}\n}")
+        val rest = counts.tail.map(c => s"concat {\n${CdpSegmentQueries.indent(c)}\n}")
         (first +: rest :+ "append to cdp.main.segment_statistics").mkString("\n")
       }
     (customers +: segments.toSeq).mkString("\n")
@@ -79,7 +77,7 @@ object CdpInsertStatistics:
   ): String =
     val q = CdpSegmentQueries.query(audience, rules, cutoff, windowMode, "cdp.main.")
     s"""from {
-       |${q.linesIterator.map(l => s"  ${l}").mkString("\n")}
+       |${CdpSegmentQueries.indent(q)}
        |} as s
        |agg _.count as size
        |select ${epoch} as epoch, '${audience}' as segment, size, '${job}' as job, ${createdSec} as created_sec"""
@@ -105,7 +103,7 @@ object CdpInsertStatistics:
       s"""from cdp.main.segment_statistics
          |where not (epoch = ${epoch} and segment = '${audience}')
          |concat {
-         |${count.linesIterator.map(l => s"  ${l}").mkString("\n")}
+         |${CdpSegmentQueries.indent(count)}
          |}
          |save to cdp.main.segment_statistics""".stripMargin
 

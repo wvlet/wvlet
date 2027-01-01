@@ -74,11 +74,7 @@ object RunnerTPCHBench extends LogSupport:
           millisSince(start)
         executeOnce() // warm-up
         val times  = (1 to runs).map(_ => executeOnce()).sorted
-        val median =
-          if times.size % 2 == 1 then
-            times(times.size / 2)
-          else
-            (times(times.size / 2 - 1) + times(times.size / 2)) / 2
+        val median = EngineBench.median(times)
         totalMedian += median
         info(
           f"${name}%-8s compile ${compileMs}%7.1f ms  exec min ${times

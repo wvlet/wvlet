@@ -78,9 +78,8 @@ object CdpProbeStream:
         .INVALID_ARGUMENT
         .newException(s"probe target ${target} isn't one of ${targets.mkString(", ")}")
 
-  private val sources: Seq[String] = Seq("web", "app", "email", "orders")
-  private val week: Long           = 7 * 86400L
-  private val draftName: String    = "probe_draft"
+  private val week: Long        = 7 * 86400L
+  private val draftName: String = "probe_draft"
 
   private def rnd(key: String): scala.util.Random = scala.util.Random(MurmurHash3.stringHash(key))
 
@@ -140,7 +139,7 @@ object CdpProbeStream:
           if r.nextBoolean() then
             s"attribute:${attributes(r.nextInt(attributes.size))}"
           else
-            s"events:${sources(r.nextInt(sources.size))}"
+            s"events:${CdpChecks.behaviors(r.nextInt(CdpChecks.behaviors.size))}"
         background += CdpProbe(t.toLong, f"b${n}%04d", "profile", "", detail)
     (drafts.result() ++ background.result()).sortBy(p => (p.timeSec, p.session))
 
@@ -170,8 +169,8 @@ object CdpProbeStream:
         s"from ${prefix}${draftName}\nselect profile_id"
       else
         members(p.rules, p.audience)
-    def sub(q: String): String = q.linesIterator.map(l => s"  ${l}").mkString("{\n", "\n", "\n}")
-    def in(q: String): String  = q.linesIterator.map(l => s"  ${l}").mkString("(\n", "\n", "\n)")
+    def sub(q: String): String = s"{\n${CdpSegmentQueries.indent(q)}\n}"
+    def in(q: String): String  = s"(\n${CdpSegmentQueries.indent(q)}\n)"
     p.kind match
       case "size" =>
         val Array(g, k) = p.detail.split('.').map(_.toInt)

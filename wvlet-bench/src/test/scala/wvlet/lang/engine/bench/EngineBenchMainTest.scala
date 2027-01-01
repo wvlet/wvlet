@@ -40,6 +40,12 @@ class EngineBenchMainTest extends UniTest:
     intercept[IllegalArgumentException](EngineBenchMain.validate(Seq("tpch", "--sf")))
   }
 
+  test("take the median of times in run order") {
+    EngineBench.median(Seq(30.0, 10.0, 20.0)) shouldBe 20.0
+    EngineBench.median(Seq(40.0, 10.0, 30.0, 20.0)) shouldBe 25.0
+    EngineBench.median(Nil) shouldBe 0.0
+  }
+
   test("accept every form of known options") {
     EngineBenchMain.validate(
       Seq(

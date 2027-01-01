@@ -39,9 +39,6 @@ object CdpSegmentQueries:
           s"segment window mode ${windowMode} isn't one of ${windowModes.mkString(", ")}"
         )
 
-  /** The behavior table of each event source */
-  private val behaviors: Seq[String] = Seq("web", "app", "email", "orders")
-
   /**
     * The query selecting the members of `audience` at `cutoff`, one `profile_id` column. Tables are
     * named with `prefix` (`cdp.main.` on L-Store, empty over the oracle's DuckDB tables)
@@ -102,7 +99,10 @@ object CdpSegmentQueries:
       )
     }
 
-  private def indent(s: String): String = s.linesIterator.map(l => s"  ${l}").mkString("\n")
+  private[cdpbench] def indent(s: String): String = s
+    .linesIterator
+    .map(l => s"  ${l}")
+    .mkString("\n")
 
   private case class Gen(
       rules: Seq[CdpAudienceRule],
@@ -190,8 +190,9 @@ object CdpSegmentQueries:
         else
           // Any source counts each event once, though an event may be in several behaviors
           val cols  = "profile_id, node, event_id, event_type, product_id, campaign_id, event_sec"
-          val first = s"from ${table(s"behavior_${behaviors.head}")} select ${cols}"
-          val rest  = behaviors
+          val first = s"from ${table(s"behavior_${CdpChecks.behaviors.head}")} select ${cols}"
+          val rest  = CdpChecks
+            .behaviors
             .tail
             .map(b => s"concat { from ${table(s"behavior_${b}")} select ${cols} }")
           (first +: rest :+ s"select distinct ${cols}").mkString("{\n  ", "\n  ", "\n} as e")
