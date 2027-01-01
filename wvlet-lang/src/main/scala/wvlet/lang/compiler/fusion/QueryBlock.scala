@@ -28,17 +28,20 @@ import wvlet.lang.model.plan.*
   * @param file
   *   the file, when it holds this query alone
   * @param localNames
-  *   the lowercase names of the models and values its file defines, which a rewrite elsewhere can't
-  *   read
+  *   the lowercase names of the models, values, and functions its file defines, which a rewrite
+  *   elsewhere can't read
   * @param isSQL
   *   whether the query is SQL; otherwise Wvlet
+  * @param unsupported
+  *   why the query can't be rewritten on its own, if so
   */
 case class QuerySource(
     name: String,
     query: Query,
     file: Option[String] = None,
     localNames: Set[String] = Set.empty,
-    isSQL: Boolean = false
+    isSQL: Boolean = false,
+    unsupported: Option[String] = None
 ):
   /** The query as Wvlet */
   def print: String = printed(query)
@@ -173,6 +176,7 @@ object QueryBlock:
   private def unsupported(msg: String): Nothing = throw Unsupported(msg)
 
   private def extract(src: QuerySource): QueryBlock =
+    src.unsupported.foreach(unsupported(_))
     val itemsNode = findItemsNode(src.query.body)
     // The node below the items, or the top of the rows when the query has no projection
     var n: Relation =
@@ -188,7 +192,6 @@ object QueryBlock:
 
     var having: List[Expression]       = Nil
     var groupBy: Option[GroupBy]       = None
-    var aggregated: Boolean            = false
     var items: Option[List[BlockItem]] = None
 
     itemsNode match
@@ -201,13 +204,11 @@ object QueryBlock:
             groupBy = Some(g)
           case _ =>
         items = Some(p.selectItems.map(itemOf))
-        aggregated = groupBy.isDefined || items.get.exists(i => hasAggregateCall(i.expr))
       case Some(a: Agg) =>
         n match
           case g: GroupBy =>
             groupBy = Some(g)
           case _ =>
-        aggregated = true
         val keyItems = groupBy
           .toList
           .flatMap(_.groupingKeys)
@@ -220,6 +221,27 @@ object QueryBlock:
         unsupported("group by distinct")
       n = g.child
     }
+
+    val rowsNode = n
+    var where    = List.empty[Expression]
+    while n.isInstanceOf[Filter] do
+      val f = n.asInstanceOf[Filter]
+      where = ExprKey.conjuncts(f.filterExpr) ++ where
+      n = f.child
+
+    val (tables, joinConds) = baseOf(n)
+    if tables.map(_.alias).distinct.size != tables.size then
+      unsupported("a table read twice under one name")
+    if tables.map(_.name).distinct.size != tables.size then
+      unsupported("a self join")
+    tables
+      .find(t => src.localNames.contains(t.name))
+      .foreach(t => unsupported(s"reads ${t.name}, which its file defines"))
+    checkLocalNames(src)
+    val aliases    = tables.map(_.alias).toSet
+    val aggregated =
+      groupBy.isDefined || itemsNode.exists(_.isInstanceOf[Agg]) ||
+        items.getOrElse(Nil).exists(i => hasAggregateCall(i.expr, aliases))
 
     val agg =
       if !aggregated then
@@ -248,6 +270,8 @@ object QueryBlock:
                     .map(_.expr)
                     .getOrElse(unsupported(s"group by ordinal ${o}"))
                 case None =>
+                  if src.isSQL then
+                    checkKey(k.child, items.getOrElse(Nil))
                   k.child
           }
         val keyNames = keys
@@ -261,24 +285,48 @@ object QueryBlock:
           }
         Some(BlockAgg(keys, keyNames, having))
 
-    val rowsNode = n
-    var where    = List.empty[Expression]
-    while n.isInstanceOf[Filter] do
-      val f = n.asInstanceOf[Filter]
-      where = ExprKey.conjuncts(f.filterExpr) ++ where
-      n = f.child
-
-    val (tables, joinConds) = baseOf(n)
-    if tables.map(_.alias).distinct.size != tables.size then
-      unsupported("a table read twice under one name")
-    if tables.map(_.name).distinct.size != tables.size then
-      unsupported("a self join")
-    tables
-      .find(t => src.localNames.contains(t.name))
-      .foreach(t => unsupported(s"reads ${t.name}, which its file defines"))
     QueryBlock(src, n, tables, joinConds, where, agg, items, itemsNode, rowsNode)
 
   end extract
+
+  /**
+    * Refuse a SQL key that is the alias of another value in the select list: engines differ on
+    * whether it names that value or a column of the tables
+    */
+  private def checkKey(key: Expression, items: List[BlockItem]): Unit = ColumnRefs
+    .refOf(key, Set.empty)
+    .foreach { k =>
+      val isAlias = items.exists { i =>
+        i.name.contains(k.name) && !(
+          i.expr match
+            case c: Identifier =>
+              c.leafName.equalsIgnoreCase(k.name)
+            case DotRef(_: Identifier, c, _, _) =>
+              c.leafName.equalsIgnoreCase(k.name)
+            case _ =>
+              false
+        )
+      }
+      if isAlias then
+        unsupported(s"group by the alias ${k.name}")
+    }
+
+  /** Refuse a query with a value or function that its file defines */
+  private def checkLocalNames(src: QuerySource): Unit =
+    if src.localNames.nonEmpty then
+      val nodes      = src.query.collectAllNodes
+      val tableNames =
+        nodes
+          .collect { case t: TableRef =>
+            t.name.collectAllNodes
+          }
+          .flatten
+      nodes.foreach {
+        case i: Identifier
+            if src.localNames.contains(i.unquotedValue.toLowerCase) && !tableNames.exists(_ eq i) =>
+          unsupported(s"uses ${i.unquotedValue}, which its file defines")
+        case _ =>
+      }
 
   /** The first projection or aggregation below the tail of the query, if any */
   private def findItemsNode(r: Relation): Option[Relation] =
@@ -371,14 +419,33 @@ object QueryBlock:
       case other =>
         unsupported(s"reading ${other.nodeName}")
 
-  /** Whether e calls an aggregate function that fusion knows */
-  def hasAggregateCall(e: Expression): Boolean =
-    var found = false
-    e.traverseExpressions {
-      case x if isAggregateCall(x) =>
-        found = true
-    }
-    found
+  /**
+    * Whether e calls an aggregate function that fusion knows over the rows of a group. `aliases`
+    * are the names of the tables, as `p.max` may be a column
+    */
+  private def hasAggregateCall(e: Expression, aliases: Set[String]): Boolean =
+    // A call over a window gives a value per row, but its arguments and window may aggregate
+    def windowed(call: Expression): Boolean =
+      call match
+        case f: FunctionApply =>
+          f.args.exists(go) || windowed(f.base)
+        case d: DotRef =>
+          go(d.qualifier)
+        case _ =>
+          false
+    def go(x: Expression): Boolean =
+      x match
+        case _ if ColumnRefs.refOf(x, aliases).isDefined =>
+          false
+        case f: FunctionApply if f.window.isDefined =>
+          windowed(f) || f.window.exists(go)
+        case w: WindowApply =>
+          windowed(w.base) || go(w.window)
+        case _ =>
+          isAggregateCall(x) || x.children.exists(go)
+    go(e)
+
+  end hasAggregateCall
 
   /**
     * The aggregate function that `e` calls, when fusion knows it ([[AggregateMask.callOf]]): sum,
