@@ -322,4 +322,13 @@ class GroupedRowMethodTest extends UniTest:
     (aggregations -- members).toList shouldBe Nil
   }
 
+  test("take only an index itself as a grouping key, and report one without a key") {
+    sql("group by k\nselect _1, n.sum as _2") shouldContain "sum(n) as _2"
+    grouped("n.sum as _1, n.max") shouldContain "sum(n) as _1"
+    for index <- List("_0", "_2", "_99999999999") do
+      val e = intercept[WvletLangException](sql(s"group by k\nselect ${index}"))
+      e.statusCode shouldBe StatusCode.SYNTAX_ERROR
+      e.getMessage shouldContain s"Invalid grouping key index: ${index}"
+  }
+
 end GroupedRowMethodTest
