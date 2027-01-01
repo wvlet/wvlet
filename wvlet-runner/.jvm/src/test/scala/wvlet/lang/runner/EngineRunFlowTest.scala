@@ -74,6 +74,31 @@ abstract class EngineRunFlowCases(warehouseProperty: String) extends UniTest:
     run("show tables").flatten.filter(_.toString.startsWith("__wv_flow_run")) shouldBe Nil
   }
 
+  test("keep a table's name in front of a column, which a parameter has too") {
+    run("""from [[1], [5]] as t(id)
+        |save to flow_ids""".stripMargin)
+    run("""model flow_ids_model = {
+        |  from flow_ids
+        |}
+        |flow Ids(flow_ids: int, flow_ids_model: int, u: int) = {
+        |  stage a = from flow_ids
+        |    | where flow_ids.id = flow_ids
+        |    append to flow_ids_seen
+        |  stage b = from flow_ids_model
+        |    | where flow_ids_model.id = flow_ids_model
+        |    append to flow_ids_seen
+        |  stage c = from flow_ids
+        |    | fork {
+        |      stage d = from flow_ids as u
+        |        | where u.id = u
+        |        append to flow_ids_seen
+        |    }
+        |}
+        |
+        |run flow Ids(5, 1, 5)""".stripMargin)
+    run("from flow_ids_seen\nselect id\norder by id") shouldBe Seq(Seq(1), Seq(5), Seq(5))
+  }
+
   // A database `db` holding the table `orders`, and the path of its folder
   private def withDatabase[A](db: String)(body: String => A): A =
     val path = s"${warehouse}-${db}-${System.nanoTime()}"
