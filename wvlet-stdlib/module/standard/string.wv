@@ -32,13 +32,13 @@ trait string = {
   -- Convert to lower case
   -- @example 'Ada.Lovelace@Example.com'.lower
   def lower: string = sql"lower(${this})"
-  -- Remove whitespace from both ends
+  -- Remove spaces from both ends, but not tabs or line breaks
   -- @example '  blue whale  '.trim
   def trim: string = sql"trim(${this})"
-  -- Remove whitespace from the start
+  -- Remove spaces from the start, but not tabs or line breaks
   -- @example '   42.50'.ltrim
   def ltrim: string = sql"ltrim(${this})"
-  -- Remove whitespace from the end
+  -- Remove spaces from the end, but not tabs or line breaks
   -- @example 'Dear Grace,  '.rtrim
   def rtrim: string = sql"rtrim(${this})"
   -- Reverse the characters
@@ -101,7 +101,8 @@ trait string in duckdb = {
   -- True if the regular expression matches the string or a part of it
   -- @example 'abc123'.regexp_like('^[a-z]+[0-9]+$')
   def regexp_like(pattern:string): boolean = sql"regexp_matches(${this},${pattern})"
-  -- Replace every substring matching the regular expression with the replacement
+  -- Replace every substring matching the regular expression with the replacement. In it, a backslash
+  -- and a digit stand for a group of the pattern, and a backslash and 0 for the whole match
   -- @example 'a1b22c333'.regexp_replace('[0-9]+', '#')
   def regexp_replace(pattern:string, replacement:string): string = sql"regexp_replace(${this},${pattern},${replacement},'g')"
   -- True if the string contains the substring
@@ -201,9 +202,15 @@ trait string in duckdb = {
 }
 
 trait string in trino = {
+  -- The same spaces as DuckDB, without tabs and line breaks
+  def trim: string = sql"regexp_replace(${this},concat(chr(92),'A',chr(92),'p{Zs}+|',chr(92),'p{Zs}+',chr(92),'z'),'')"
+  def ltrim: string = sql"regexp_replace(${this},concat(chr(92),'A',chr(92),'p{Zs}+'),'')"
+  def rtrim: string = sql"regexp_replace(${this},concat(chr(92),'p{Zs}+',chr(92),'z'),'')"
   def regexp_like(pattern:string): boolean = sql"regexp_like(${this},${pattern})"
   -- Replace every substring matching the regular expression with the replacement
-  def regexp_replace(pattern:string, replacement:string): string = sql"regexp_replace(${this},${pattern},${replacement})"
+  -- This engine writes a group with a dollar sign, so a backslash before a digit is translated, and
+  -- dollar signs are escaped
+  def regexp_replace(pattern:string, replacement:string): string = sql"regexp_replace(${this},${pattern},replace(regexp_replace(replace(replace(${replacement},concat(chr(92),chr(92)),chr(1)),chr(36),concat(chr(92),chr(36))),concat(chr(92),chr(92),'([0-9])'),concat(chr(92),chr(36),chr(36),'1')),chr(1),concat(chr(92),chr(92))))"
   def contains(substr:string): boolean = sql"strpos(${this},${substr}) > 0"
   def ends_with(suffix:string): boolean = sql"substr(${this},-length(${suffix})) = ${suffix}"
   -- Split the string by the separator into an array of strings
@@ -256,9 +263,15 @@ trait string in trino = {
 }
 
 trait string in hive = {
+  -- The same spaces as DuckDB, without tabs and line breaks
+  def trim: string = sql"regexp_replace(${this},concat(chr(92),'A',chr(92),'p{Zs}+|',chr(92),'p{Zs}+',chr(92),'z'),'')"
+  def ltrim: string = sql"regexp_replace(${this},concat(chr(92),'A',chr(92),'p{Zs}+'),'')"
+  def rtrim: string = sql"regexp_replace(${this},concat(chr(92),'p{Zs}+',chr(92),'z'),'')"
   def regexp_like(pattern:string): boolean = sql"${this} rlike ${pattern}"
   -- Replace every substring matching the regular expression with the replacement
-  def regexp_replace(pattern:string, replacement:string): string = sql"regexp_replace(${this},${pattern},${replacement})"
+  -- This engine writes a group with a dollar sign, so a backslash before a digit is translated, and
+  -- dollar signs are escaped
+  def regexp_replace(pattern:string, replacement:string): string = sql"regexp_replace(${this},${pattern},replace(regexp_replace(replace(replace(${replacement},concat(chr(92),chr(92)),chr(1)),chr(36),concat(chr(92),chr(36))),concat(chr(92),chr(92),'([0-9])'),concat(chr(92),chr(36),chr(36),'1')),chr(1),concat(chr(92),chr(92))))"
   -- Hive's regexp_extract returns '' when nothing matches and defaults to group 1, so return it
   -- only on a match and pass group 0 for the whole match
   def regexp_extract(pattern:string): string = sql"case when ${this} rlike ${pattern} then regexp_extract(${this},${pattern},0) end"

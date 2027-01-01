@@ -74,7 +74,8 @@ trait timestamp in duckdb = {
   -- @example '2024-03-15 10:30:45'.to_timestamp.to_unixtime
   def to_unixtime: long = sql"cast(floor(epoch(${this})) as bigint)"
 
-  -- Render as 'YYYY-MM-DD HH:MM:SS'. Overridden per engine so the rendering is identical
+  -- Render as 'YYYY-MM-DD HH:MM:SS', with a fraction of a second if there is one, without its trailing
+  -- zeros ('2024-03-15 10:30:45.12')
   -- @example '2024-03-15 10:30:45'.to_timestamp.to_string
   def to_string: string = sql"cast(${this} as varchar)"
 
@@ -119,9 +120,8 @@ trait timestamp in trino = {
   -- regardless of the session time zone, matching DuckDB's epoch() semantics
   def to_unixtime: long = sql"cast(floor(to_unixtime(with_timezone(${this},'UTC'))) as bigint)"
 
-  -- Render without the sub-second part (e.g. '2024-03-15 10:30:45'), matching
-  -- DuckDB's default timestamp rendering instead of Trino's trailing '.000'
-  def to_string: string = sql"date_format(${this},'%Y-%m-%d %H:%i:%s')"
+  -- Up to microseconds. Trino's own text keeps the trailing zeros of the fraction
+  def to_string: string = sql"rtrim(rtrim(cast(cast(${this} as timestamp(6)) as varchar),'0'),'.')"
 
   -- Full English day and month names ('Monday', 'January')
   def day_name: string = sql"date_format(${this},'%W')"

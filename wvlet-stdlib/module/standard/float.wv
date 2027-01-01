@@ -19,7 +19,10 @@ trait float = {
   def to_boolean: boolean = sql"cast(${this} as boolean)"
   def to_boolean in bigquery: boolean = sql"(${this} != 0)"
   def to_string: string = sql"cast(${this} as varchar)"
-  def to_string in hive: string = sql"cast(${this} as string)"
+  -- Trino writes 1.5E0, so its text is changed to that of the other engines
+  def to_string in trino: string = sql"element_at(transform(array[cast(${this} as varchar)], __wv_s -> case when __wv_s = 'NaN' then 'nan' when __wv_s = 'Infinity' then 'inf' when __wv_s = '-Infinity' then '-inf' when strpos(__wv_s, 'E') = 0 then __wv_s when __wv_s = '-0.0E0' then '-0.0' when cast(split_part(__wv_s, 'E', 2) as integer) between -4 and 15 then regexp_replace(rtrim(cast(cast(__wv_s as decimal(38,21)) as varchar), '0'), '[.]$', '.0') else concat(regexp_replace(split_part(__wv_s, 'E', 1), '[.]0$', ''), format('e%+03d', cast(split_part(__wv_s, 'E', 2) as integer))) end), 1)"
+  -- Hive writes 1.0E7, from 1e7 and below 0.001
+  def to_string in hive: string = sql"case when cast(${this} as string) = 'NaN' then 'nan' when cast(${this} as string) = 'Infinity' then 'inf' when cast(${this} as string) = '-Infinity' then '-inf' when instr(cast(${this} as string), 'E') = 0 then cast(${this} as string) when cast(split(cast(${this} as string), 'E')[1] as int) between -4 and 15 then regexp_replace(regexp_replace(cast(cast(cast(${this} as string) as decimal(38,21)) as string), '^(-?[0-9]+)$', '$1.0'), '([.][0-9]+?)0+$', '$1') else concat(regexp_replace(split(cast(${this} as string), 'E')[0], '[.]0$', ''), printf('e%+03d', cast(split(cast(${this} as string), 'E')[1] as int))) end"
   def to_string in bigquery: string = sql"cast(${this} as string)"
 
   def or_else(other:float): float = sql"coalesce(${this},${other})"
@@ -64,7 +67,11 @@ trait real = {
   def to_boolean: boolean = sql"cast(${this} as boolean)"
   def to_boolean in bigquery: boolean = sql"cast(${this} as bool)"
   def to_string: string = sql"cast(${this} as varchar)"
-  def to_string in hive: string = sql"cast(${this} as string)"
+  -- Trino writes 1.5E0, so its text is changed to that of the other engines. It gives a real at most
+  -- 7 digits
+  def to_string in trino: string = sql"element_at(transform(array[cast(${this} as varchar)], __wv_s -> case when __wv_s = 'NaN' then 'nan' when __wv_s = 'Infinity' then 'inf' when __wv_s = '-Infinity' then '-inf' when strpos(__wv_s, 'E') = 0 then __wv_s when __wv_s = '-0.0E0' then '-0.0' when cast(split_part(__wv_s, 'E', 2) as integer) between -4 and 15 then regexp_replace(rtrim(cast(cast(__wv_s as decimal(38,21)) as varchar), '0'), '[.]$', '.0') else concat(regexp_replace(split_part(__wv_s, 'E', 1), '[.]0$', ''), format('e%+03d', cast(split_part(__wv_s, 'E', 2) as integer))) end), 1)"
+  -- Hive writes 1.0E7, from 1e7 and below 0.001
+  def to_string in hive: string = sql"case when cast(${this} as string) = 'NaN' then 'nan' when cast(${this} as string) = 'Infinity' then 'inf' when cast(${this} as string) = '-Infinity' then '-inf' when instr(cast(${this} as string), 'E') = 0 then cast(${this} as string) when cast(split(cast(${this} as string), 'E')[1] as int) between -4 and 15 then regexp_replace(regexp_replace(cast(cast(cast(${this} as string) as decimal(38,21)) as string), '^(-?[0-9]+)$', '$1.0'), '([.][0-9]+?)0+$', '$1') else concat(regexp_replace(split(cast(${this} as string), 'E')[0], '[.]0$', ''), printf('e%+03d', cast(split(cast(${this} as string), 'E')[1] as int))) end"
   def to_string in bigquery: string = sql"cast(${this} as string)"
 
   def or_else(other:real): real = sql"coalesce(${this},${other})"

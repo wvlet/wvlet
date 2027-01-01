@@ -69,14 +69,14 @@ class LambdaTypingTest extends UniTest:
       compileLambdas("select ['a', 'b'].filter(x -> x > 'a').transform(y -> y) as a"): @unchecked
     afterFilter.args.head.dataType shouldBe DataType.StringType
 
-    for t <- List(DBType.DuckDB, DBType.Trino) do
+    for (t, trimmed) <- List(DBType.DuckDB -> "trim(z)", DBType.Trino -> "regexp_replace(z,") do
       val sql = generateSQL(
         "select ['a', 'b'].transform(x -> x.upper).filter(y -> y.lower > 'a').transform(z -> z.trim) as a",
         t
       )
       sql shouldContain "upper(x)"
       sql shouldContain "lower(y)"
-      sql shouldContain "trim(z)"
+      sql shouldContain trimmed
   }
 
   test("not take the type of a predicate, or of the inner arrays, for the elements") {

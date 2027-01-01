@@ -122,6 +122,13 @@ Pattern strings stay engine-specific even when Wvlet maps the function name:
 - Snowflake's JSON paths omit the leading `$.`.
 - `a.div(b)` divides two integers and drops the remainder, on every engine. *Not released yet: newer than 2026.12.3.*
 
+These methods give the same text on Trino and Hive as on DuckDB and the Wvlet engine. *Not released yet: newer than 2026.12.3.* Check flows for Trino and Hive that rely on the results before:
+
+- `to_string` of a timestamp keeps the fraction of a second, without its trailing zeros (`2026-01-31 10:30:00.12`). Trino dropped it.
+- `to_string` of a double gives `1.5`, where Trino gave `1.5E0`, and Hive gave `1.0E7` for `10000000.0`. A cast (`x::string`) still gives the text of the engine.
+- `trim`, `ltrim`, and `rtrim` remove spaces, also non-breaking and full-width ones, but not tabs and line breaks. Trino removed those too.
+- The replacement of `regexp_replace` writes a group of the pattern as `\1`, and `$` is an ordinary character. Trino and Hive took `$1`.
+
 On the Wvlet engine, a call must name a standard library function or a function that the engine implements. Any other name fails with `FUNCTION_NOT_FOUND` when the query compiles. When you compile for DuckDB or Trino, their own functions are bundled with the standard library, so calls such as `bit_count(x)` type-check offline and pass through to the generated SQL. For other databases, or for user-defined functions of a database, import its function catalog with [`wvlet catalog import`](../usage/catalog-import.md).
 
 </HighlightInlineCode>
@@ -199,7 +206,7 @@ Convert to lower case
 
 `trim: string`
 
-Remove whitespace from both ends
+Remove spaces from both ends, but not tabs or line breaks
 
 <StdlibMeta on={"string"} />
 
@@ -211,7 +218,7 @@ Remove whitespace from both ends
 
 `ltrim: string`
 
-Remove whitespace from the start
+Remove spaces from the start, but not tabs or line breaks
 
 <StdlibMeta on={"string"} />
 
@@ -223,7 +230,7 @@ Remove whitespace from the start
 
 `rtrim: string`
 
-Remove whitespace from the end
+Remove spaces from the end, but not tabs or line breaks
 
 <StdlibMeta on={"string"} />
 
@@ -517,7 +524,7 @@ True if the regular expression matches the string or a part of it
 
 `regexp_replace(pattern: string, replacement: string): string`
 
-Replace every substring matching the regular expression with the replacement
+Replace every substring matching the regular expression with the replacement. In it, a backslash and a digit stand for a group of the pattern, and a backslash and 0 for the whole match
 
 <StdlibMeta on={"string"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
@@ -3146,7 +3153,13 @@ Read values from JSON text and convert values to JSON.
 
 `to_json: json`
 
+Convert to a JSON value. Engines write the text of a timestamp in their own way
+
 <StdlibMeta on={"any"} engines={"duckdb, trino"} />
+
+- `42.to_json` → `'42'`
+- `'blue whale'.to_json` → `'"blue whale"'`
+- `[1, 2, 3].to_json` → `'[1,2,3]'`
 
 </StdlibFn>
 

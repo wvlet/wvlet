@@ -131,7 +131,7 @@ class GroupedRowMethodTest extends UniTest:
     grouped("s.length.max", DBType.Trino) shouldContain "max(length(s)) as a"
     grouped("s.reverse.max") shouldContain "max(reverse(s)) as a"
     grouped("s.concat('z').max") shouldContain "max(s || 'z') as a"
-    grouped("s.trim.length.max", DBType.Trino) shouldContain "max(length(trim(s))) as a"
+    grouped("s.trim.length.max", DBType.Trino) shouldContain "max(length(regexp_replace(s,"
   }
 
   test("keep the array method of a real array column") {

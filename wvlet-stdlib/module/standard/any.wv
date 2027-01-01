@@ -52,6 +52,10 @@ trait any = {
 }
 
 trait any in duckdb = {
+  -- Convert to a JSON value. Engines write the text of a timestamp in their own way
+  -- @example 42.to_json
+  -- @example 'blue whale'.to_json
+  -- @example [1, 2, 3].to_json
   def to_json: json = sql"to_json(${this})"
 }
 
