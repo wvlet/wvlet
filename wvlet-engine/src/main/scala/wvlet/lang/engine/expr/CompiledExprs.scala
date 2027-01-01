@@ -353,37 +353,16 @@ object CompiledExpr:
     if c.whens.size < MinSwitchWhens then
       None
     else
-      // Only literal constants, as CaseWhen.Lookup takes them
-      val tests = c
-        .whens
-        .map(_._1)
-        .map {
-          case Compare(CmpOp.Eq, l, Const(v, t)) if t == l.ptype && !l.isInstanceOf[Const] =>
-            Some((l, v))
-          case Compare(CmpOp.Eq, Const(v, t), r) if t == r.ptype && !r.isInstanceOf[Const] =>
-            Some((r, v))
-          case _ =>
-            None
+      CaseWhen
+        .constantTests(c.whens.map(_._1))
+        .collect {
+          case (operand, consts)
+              if kindOf(operand.ptype) == L ||
+                operand.ptype == PType.Str && consts.forall(v =>
+                  CompiledBytes.validText(v.toString)
+                ) =>
+            Switch(operand, consts)
         }
-      if tests.exists(_.isEmpty) then
-        None
-      else
-        val ts                        = tests.flatten
-        val operand                   = ts.head._1
-        def constant(v: Any): Boolean =
-          v match
-            case null =>
-              false
-            case s: String =>
-              CompiledBytes.validText(s)
-            case _ =>
-              true
-        if ts.forall((x, v) => x == operand && constant(v)) && !RowFn.callsVolatile(operand) &&
-          (kindOf(operand.ptype) == L || operand.ptype == PType.Str)
-        then
-          Some(Switch(operand, ts.map(_._2).toIndexedSeq))
-        else
-          None
 
   /** Registers, leaf values, and spilled values of one evaluation */
   private[expr] final class Frame(
@@ -1191,17 +1170,10 @@ object CompiledExpr:
 
   private object SwitchTable:
     def of(consts: IndexedSeq[Any], m: Int): SwitchTable =
-      // The first WHEN of each constant, sorted by the constant
-      val firsts = consts
-        .zipWithIndex
-        .map((c, k) => (ValueOps.toLong(c), k))
-        .groupBy(_._1)
-        .map((c, ks) => (c, ks.map(_._2).min))
-        .toArray
-        .sortBy(_._1)
-      val lo   = firsts.head._1
-      val hi   = firsts.last._1
-      val span = BigInt(hi) - BigInt(lo)
+      val firsts = CaseWhen.firstWhens(consts)
+      val lo     = firsts.head._1
+      val hi     = firsts.last._1
+      val span   = BigInt(hi) - BigInt(lo)
       if span < MaxDenseSwitch then
         val t = Array.fill(span.toInt + 1)(m)
         firsts.foreach((c, k) =>

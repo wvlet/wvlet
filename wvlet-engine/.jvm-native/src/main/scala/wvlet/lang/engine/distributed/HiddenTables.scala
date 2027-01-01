@@ -20,7 +20,6 @@ import wvlet.lang.engine.catalog.TableFolderMissing
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.runtime.RuntimePlan
-import wvlet.lang.engine.runtime.SharedCTE
 import wvlet.lang.engine.vector.*
 
 import java.util.concurrent.ConcurrentHashMap
@@ -64,19 +63,7 @@ object HiddenTables:
 
   /** The metadata files of the Iceberg tables on file systems that `plan` reads */
   def tablesOf(plan: RuntimePlan): Set[String] =
-    val seen = java.util.IdentityHashMap[SharedCTE, java.lang.Boolean]()
-    def loop(p: RuntimePlan): Set[String] =
-      p match
-        case s: RuntimePlan.Scan =>
-          LocalSnapshot.metadataFileOf(s.source).toSet
-        case RuntimePlan.CTERef(cte, _) =>
-          if seen.put(cte, java.lang.Boolean.TRUE) == null then
-            loop(cte.body)
-          else
-            Set.empty
-        case _ =>
-          p.children.iterator.flatMap(loop).toSet
-    loop(plan)
+    InputSize.scansOf(plan).flatMap(s => LocalSnapshot.metadataFileOf(s.source)).toSet
 
 end HiddenTables
 

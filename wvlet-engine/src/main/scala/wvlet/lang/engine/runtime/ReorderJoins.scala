@@ -425,27 +425,19 @@ object ReorderJoins extends Pass:
         .filter((a, b) => a.ptype == b.ptype && input(a) != input(b))
     )
     // Union-find over the column ids of the equalities
-    val column            = mutable.Map.empty[Int, ColRef]
-    val parent            = mutable.Map.empty[Int, Int]
-    def find(c: Int): Int =
-      val p = parent.getOrElseUpdate(c, c)
-      if p == c then
-        c
-      else
-        val root = find(p)
-        parent(c) = root
-        root
+    val column = mutable.Map.empty[Int, ColRef]
+    val equal  = UnionFind()
     pairs
       .flatten
       .foreach { (a, b) =>
         column(a.index) = a
         column(b.index) = b
-        parent(find(a.index)) = find(b.index)
+        equal.union(a.index, b.index)
       }
-    val classes = parent
+    val classes = column
       .keys
       .toSeq
-      .groupBy(find)
+      .groupBy(equal.find)
       .values
       .map(_.sorted.map(column))
       .filter(m => m.size >= 3 && m.map(input).distinct.size == m.size)

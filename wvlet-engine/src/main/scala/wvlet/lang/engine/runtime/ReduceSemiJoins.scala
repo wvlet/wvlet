@@ -216,18 +216,13 @@ object ReduceSemiJoins extends Pass:
       val inS                        = kept.toSet
       val others                     = inputs.indices.filterNot(inS)
       // Group the other inputs that a condition reads together
-      val group             = mutable.Map.from(others.map(i => i -> i))
-      def find(i: Int): Int =
-        if group(i) == i then
-          i
-        else
-          find(group(i))
+      val together   = UnionFind()
       val condOwners = conds.map(c => c -> owners(c.cond))
       condOwners.foreach { (_, o) =>
         val t = o.filterNot(inS).toSeq
-        t.drop(1).foreach(i => group(find(i)) = find(t.head))
+        t.drop(1).foreach(together.union(_, t.head))
       }
-      val groups = others.groupBy(find).values.toSeq.sortBy(_.head)
+      val groups = others.groupBy(together.find).values.toSeq.sortBy(_.head)
       val sConds = condOwners.collect {
         case (c, o) if o.subsetOf(inS) =>
           c

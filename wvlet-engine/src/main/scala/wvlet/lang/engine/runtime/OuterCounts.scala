@@ -71,24 +71,14 @@ private[runtime] object OuterCounts:
               Filter(n, BExpr(conds.map(_.expr).reduce(AndExpr(_, _))))
           val refs   = nk.flatMap(_.refs).toSet
           val groups = n.output.filter(c => refs.contains(c.id))
-          val est    =
-            groups.foldLeft(Option(1.0)) { (acc, c) =>
-              acc.flatMap(e => EagerAggregation.distinct(in, c.id).map(d => e * math.max(1.0, d)))
-            }
-          val rows = Stats.treeRows(n, options) * kept(n, conds, options)
+          val est    = EagerAggregation.combinations(in, groups.map(_.id))
+          val rows   = Stats.treeRows(n, options) * kept(n, conds, options)
           // Few outer groups aggregate cheaply after the join: finer partial groups don't repay
           val min = EagerAggregation.MinReduction
           // The keys of P, at most its rows
           lazy val pKeys =
-            pk.map(_.expr)
-              .foldLeft(Option(1.0)) {
-                case (acc, c: ColRef) =>
-                  acc.flatMap(k =>
-                    EagerAggregation.distinct(p, ColumnId(c.index)).map(d => k * math.max(1.0, d))
-                  )
-                case _ =>
-                  None
-              }
+            EagerAggregation
+              .keyCombinations(p, pk)
               .fold(Stats.treeRows(p, options))(math.min(_, Stats.treeRows(p, options)))
           lazy val outer = EagerAggregation.outerGroups(a)
           val reduces    = est.exists(e =>

@@ -656,22 +656,14 @@ object PushDownFilters extends Pass:
     */
   private def inferred(conds: IndexedSeq[JoinCondition]): Seq[JoinCondition] =
     // Classes of columns equal to each other
-    val parent            = mutable.Map.empty[Int, Int]
-    def find(i: Int): Int =
-      val p = parent.getOrElse(i, i)
-      if p == i then
-        i
-      else
-        val root = find(p)
-        parent(i) = root
-        root
-    val refs = mutable.Map.empty[Int, ColRef]
+    val classes = UnionFind()
+    val refs    = mutable.Map.empty[Int, ColRef]
     conds.foreach { c =>
       c.cond.expr match
         case Compare(CmpOp.Eq, a: ColRef, b: ColRef) if a.ptype == b.ptype && a.index != b.index =>
           refs(a.index) = a
           refs(b.index) = b
-          parent(find(a.index)) = find(b.index)
+          classes.union(a.index, b.index)
         case _ =>
       end match
     }
@@ -697,7 +689,10 @@ object PushDownFilters extends Pass:
           .values
           .toSeq
           .sortBy(_.index)
-          .filter(b => b.index != a.index && find(b.index) == find(a.index) && b.ptype == a.ptype)
+          .filter(b =>
+            b.index != a.index && classes.find(b.index) == classes.find(a.index) &&
+              b.ptype == a.ptype
+          )
           .foreach { b =>
             val e   = Compare(CmpOp.Eq, b, k)
             val key = ValueId.key(e)
