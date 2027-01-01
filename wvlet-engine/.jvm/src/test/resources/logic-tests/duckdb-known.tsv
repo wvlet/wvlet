@@ -300,9 +300,6 @@ s[i] of a string is NULL	binder/old_implicit_cast.test	8	the engine accepts what
 s[i] of a string is NULL	binder/string_literal_binding.test	100	the engine accepts what must fail	ad607abeda8e	1
 s[i] of a string is NULL	binder/string_literal_binding.test	106	the engine accepts what must fail	ea6c38abf6de	1
 s[i] of a string is NULL	binder/string_literal_binding.test	94	the engine accepts what must fail	dd62153990be	1
-s[i] of a string is NULL	function/string/test_array_extract.test	103	rows differ	555c72fb1b5b	1
-s[i] of a string is NULL	function/string/test_array_extract.test	12	rows differ	cf2a6c08700f	1
-s[i] of a string is NULL	function/string/test_array_extract.test	148	rows differ	b1805d4ebc55	1
 s[i] of a string is NULL	function/string/test_array_extract.test	153	the engine accepts what must fail	368e34932fb9	1
 s[i] of a string is NULL	function/string/test_array_extract.test	158	the engine accepts what must fail	165341d71b42	1
 s[i] of a string is NULL	types/nested/map/test_map_subscript.test	101	rows differ	4971eee9f79a	1
@@ -314,10 +311,6 @@ text positions: negative, past the end, code points, graphemes	function/string/t
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	54	rows differ	d157c5a8bbcd	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	59	rows differ	4ae7cefe17b1	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	64	rows differ	e54849787193	1
-text positions: negative, past the end, code points, graphemes	types/nested/list/test_list_extract.test	215	rows differ	b1805d4ebc55	1
-text positions: negative, past the end, code points, graphemes	types/nested/list/test_list_extract.test	51	rows differ	4afad68d7df9	1
-text positions: negative, past the end, code points, graphemes	types/nested/list/test_list_extract.test	56	rows differ	a6b1c2441361	1
-text positions: negative, past the end, code points, graphemes	types/nested/list/test_list_extract.test	61	rows differ	92a1cd2f990d	1
 typeof prints other names	binder/integer_literal_binding.test	22	rows differ	71a816fd4591	1
 typeof prints other names	copy/parquet/writer/parquet_write_signed.test	67	rows differ	194df394479d	1
 typeof prints other names	copy/parquet/writer/parquet_write_signed.test	67	rows differ	50da0ecd407a	1

@@ -1919,17 +1919,9 @@ object ScalarFunctions:
       fn("list_extract", Seq(args(0), toLong(args(1))), element) { a =>
         a(0) match
           case s: Seq[?] =>
-            val i = a(1).asInstanceOf[Long].toInt
-            if i >= 1 && i <= s.size then
-              s(i - 1)
-            else
-              null
+            CollectionArguments.at(s, a(1).asInstanceOf[Long])
           case s: String =>
-            val i = a(1).asInstanceOf[Long].toInt
-            if i >= 1 && i <= s.length then
-              s.substring(i - 1, i)
-            else
-              ""
+            CollectionArguments.charAt(s, a(1).asInstanceOf[Long])
           case _ =>
             null
       }
@@ -2041,7 +2033,8 @@ object ScalarFunctions:
     }
     reg("map_contains", "map_contains_key")(exactly(2)) { args =>
       // As list_contains: a NULL key is NULL, except in an empty map
-      nullSafeFn("map_contains", args, PType.Bool) { a =>
+      val (map, key) = CollectionArguments.mapKey(args(0), args(1))
+      nullSafeFn("map_contains", Seq(map, key), PType.Bool) { a =>
         if a(0) == null then
           null
         else
@@ -2064,16 +2057,13 @@ object ScalarFunctions:
             e
           case _ =>
             PType.AnyT
-      fn("map_extract_value", args, t) { a =>
+      val (map, key) = CollectionArguments.mapKey(args(0), args(1))
+      fn("map_extract_value", Seq(map, key), t) { a =>
         a(0) match
           case m: Map[?, ?] =>
             CollectionArguments.entry(m.asInstanceOf[Map[Any, Any]], a(1)).orNull
           case s: Seq[?] =>
-            val i = ValueOps.toLong(a(1)).toInt
-            if i >= 1 && i <= s.size then
-              s(i - 1)
-            else
-              null
+            CollectionArguments.at(s, ValueOps.toLong(a(1)))
           case _ =>
             null
       }
