@@ -13,10 +13,30 @@
  */
 package wvlet.lang.engine
 
+import wvlet.lang.engine.expr.TextFunctions
 import wvlet.uni.test.UniTest
 
 /** upper, lower, logarithms, and replace, compared with DuckDB in SQL and in flow queries */
 class EngineCaseLogReplaceTest extends UniTest:
+  test("should map every code point alone to the one of its case") {
+    for
+      upper <- Seq(true, false)
+      cp    <- 0 to Character.MAX_CODE_POINT
+    do
+      val s        = String(Character.toChars(cp))
+      val expected =
+        if !upper then
+          Character.toLowerCase(cp)
+        else if cp == 'ß' then
+          'ẞ'.toInt
+        else
+          Character.toUpperCase(cp)
+      if TextFunctions.mapCase(s"a${s}b", upper) !=
+          TextFunctions.mapCase("a", upper) +
+          String(Character.toChars(expected)) + TextFunctions.mapCase("b", upper)
+      then
+        fail(f"U+${cp}%X, upper = ${upper}")
+  }
 
   private def same(sql: String): Unit =
     (sql, FlowRows.engineSql(sql)) shouldBe (sql, FlowRows.duckdb(sql))

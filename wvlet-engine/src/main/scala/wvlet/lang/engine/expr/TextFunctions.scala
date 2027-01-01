@@ -46,20 +46,25 @@ object TextFunctions extends TextCompatImpl:
     * `SS`, and a sigma at the end of a word is `σ`
     */
   def mapCase(s: String, upper: Boolean): String =
-    val out = java.lang.StringBuilder(s.length)
+    def mapped(cp: Int): Int =
+      if !upper then
+        Character.toLowerCase(cp)
+      else if cp == 'ß' then
+        'ẞ'
+      else
+        Character.toUpperCase(cp)
+    // Both cases of a letter take the same number of characters
+    val out = s.toCharArray
     var i   = 0
-    while i < s.length do
-      val cp = s.codePointAt(i)
-      out.appendCodePoint(
-        if !upper then
-          Character.toLowerCase(cp)
-        else if cp == 'ß' then
-          'ẞ'
-        else
-          Character.toUpperCase(cp)
-      )
-      i += Character.charCount(cp)
-    out.toString
+    while i < out.length do
+      val c = out(i)
+      if Character.isHighSurrogate(c) && i + 1 < out.length then
+        Character.toChars(mapped(s.codePointAt(i)), out, i)
+        i += Character.charCount(s.codePointAt(i))
+      else
+        out(i) = mapped(c).toChar
+        i += 1
+    String(out)
 
   private def codePoints(s: String): Array[Int] =
     val out = Array.newBuilder[Int]
