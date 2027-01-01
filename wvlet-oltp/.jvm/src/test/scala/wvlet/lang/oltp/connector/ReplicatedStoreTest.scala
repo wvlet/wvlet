@@ -18,6 +18,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.lang.oltp.HeldLog
 import wvlet.lang.oltp.LogArchive
 import wvlet.lang.oltp.LogEpoch
 import wvlet.lang.oltp.OltpConfig
@@ -28,7 +29,9 @@ import wvlet.uni.test.UniTest
 
 import java.net.ServerSocket
 import java.nio.file.Files
+import scala.collection.mutable.ListBuffer
 import scala.concurrent.duration.*
+import scala.util.Using
 
 class ReplicatedStoreTest extends UniTest:
   private val ddl = "create table kv (k bigint primary key, v text);"
@@ -38,7 +41,9 @@ class ReplicatedStoreTest extends UniTest:
     try sockets.map(_.getLocalPort)
     finally sockets.foreach(_.close())
 
-  private class Servers(takeover: FiniteDuration = 1.second, storeMillis: Long = 0):
+  private class Servers(takeover: FiniteDuration = 1.second, storeMillis: Long = 0)
+      extends AutoCloseable:
+    private val started = ListBuffer.empty[ReplicatedStore]
     private val dir     = Files.createTempDirectory("replicated-store")
     private val objects = MemoryObjectStore(beforeRequest =
       (name, uri) =>
@@ -55,13 +60,21 @@ class ReplicatedStoreTest extends UniTest:
     /** The epoch of the last writer */
     def epoch: Long = archive.claimOf(archive.latestEpoch).epoch
 
-    def start(i: Int): ReplicatedStore = ReplicatedStore(
-      dir.resolve(s"server-${i}").toString,
-      TableDdl.parse(ddl),
-      OltpConfig(),
-      Replication(urls, urls(i), "s3://unused/app", Some("secret"), takeover),
-      (objects, ObjectUri("test", "app"))
-    )
+    def start(i: Int): ReplicatedStore =
+      val s = ReplicatedStore(
+        dir.resolve(s"server-${i}").toString,
+        TableDdl.parse(ddl),
+        OltpConfig(),
+        Replication(urls, urls(i), "s3://unused/app", Some("secret"), takeover),
+        (objects, ObjectUri("test", "app"))
+      )
+      started += s
+      s
+
+    /** Also those that a failed test leaves running, which would disturb the next ones */
+    override def close(): Unit = started.foreach(_.close())
+
+  end Servers
 
   private def connector(s: ReplicatedStore) = OltpConnector(
     "app",
@@ -89,143 +102,144 @@ class ReplicatedStoreTest extends UniTest:
     servers.find(_.isWriter).get
 
   test("should go on with every commit on another server when the writer stops") {
-    val c       = Servers()
-    val servers = (0 to 2).map(c.start)
-    val first   = writerOf(servers)
-    (1L to 20L).foreach(k => put(first, k, s"v${k}"))
-    val others = servers.filterNot(_ eq first)
-    // Only the writer answers, and the others tell where it is once they know
-    Thread.sleep(1500)
-    val e = intercept[WvletLangException](rows(others.head))
-    e.statusCode shouldBe StatusCode.UNEXPECTED_STATE
-    e.getMessage shouldContain c.urls(servers.indexOf(first))
+    Using.resource(Servers()) { c =>
+      val servers = (0 to 2).map(c.start)
+      val first   = writerOf(servers)
+      (1L to 20L).foreach(k => put(first, k, s"v${k}"))
+      val others = servers.filterNot(_ eq first)
+      // Only the writer answers, and the others tell where it is once they know
+      def refusal = intercept[WvletLangException](rows(others.head))
+      HeldLog.eventually("The standby doesn't know the writer")(
+        refusal.getMessage.contains(c.urls(servers.indexOf(first)))
+      )
+      refusal.statusCode shouldBe StatusCode.UNEXPECTED_STATE
 
-    first.close()
-    val second = writerOf(others)
-    rows(second) shouldBe (1L to 20L).map(k => (k, s"v${k}"))
-    put(second, 21L, "v21")
+      first.close()
+      val second = writerOf(others)
+      rows(second) shouldBe (1L to 20L).map(k => (k, s"v${k}"))
+      put(second, 21L, "v21")
 
-    // The first server comes back as a standby, and takes over in turn
-    val back = c.start(servers.indexOf(first))
-    Thread.sleep(2500)
-    back.isWriter shouldBe false
-    second.isWriter shouldBe true
-    second.close()
-    val rest  = back +: others.filterNot(_ eq second)
-    val third = writerOf(rest)
-    rows(third).size shouldBe 21
-    put(third, 22L, "v22")
-    rest.foreach(_.close())
+      // The first server comes back as a standby, and takes over in turn
+      val back = c.start(servers.indexOf(first))
+      Thread.sleep(2500)
+      back.isWriter shouldBe false
+      second.isWriter shouldBe true
+      second.close()
+      val rest  = back +: others.filterNot(_ eq second)
+      val third = writerOf(rest)
+      rows(third).size shouldBe 21
+      put(third, 22L, "v22")
+    }
   }
 
   test("should not fight over the store when the shared storage is slow") {
-    val c       = Servers(storeMillis = 300)
-    val servers = (0 to 2).map(c.start)
-    val first   = writerOf(servers)
-    put(first, 1L, "v1")
-    val (epoch, claims) = (c.epoch, c.archive.latestEpoch)
-    epoch shouldBe 1L
-    first.close()
-    val second = writerOf(servers.filterNot(_ eq first))
-    rows(second) shouldBe Seq((1L, "v1"))
-    // The first writer took claims for its checkpoint, too. No other server tried
-    c.epoch > claims shouldBe true
-    (epoch + 1 to c.archive.latestEpoch).map(c.archive.claimOf(_).epoch).toSet.size <= 2 shouldBe
-      true
-    servers.filterNot(_ eq first).foreach(_.close())
+    Using.resource(Servers(storeMillis = 300)) { c =>
+      val servers = (0 to 2).map(c.start)
+      val first   = writerOf(servers)
+      put(first, 1L, "v1")
+      val (epoch, claims) = (c.epoch, c.archive.latestEpoch)
+      epoch shouldBe 1L
+      first.close()
+      val second = writerOf(servers.filterNot(_ eq first))
+      rows(second) shouldBe Seq((1L, "v1"))
+      // The first writer took claims for its checkpoint, too. No other server tried
+      c.epoch > claims shouldBe true
+      (epoch + 1 to c.archive.latestEpoch).map(c.archive.claimOf(_).epoch).toSet.size <= 2 shouldBe
+        true
+    }
   }
 
   test("should take over from a server that claimed an epoch and died") {
-    val c       = Servers()
-    val servers = (0 to 2).map(c.start)
-    val first   = writerOf(servers)
-    put(first, 1L, "v1")
-    first.close()
-    // It died before a node heard of it
-    val gone  = c.archive.claimNext("gone")(IndexedSeq.empty)._1
-    val began = System.nanoTime()
-    val rest  = servers.filterNot(_ eq first)
-    rows(writerOf(rest)) shouldBe Seq((1L, "v1"))
-    c.epoch shouldBe gone + 1
-    // The silence of the first writer, and then as long for the one that claimed
-    (System.nanoTime() - began).nanos >= 1800.millis shouldBe true
-    rest.foreach(_.close())
+    Using.resource(Servers()) { c =>
+      val servers = (0 to 2).map(c.start)
+      val first   = writerOf(servers)
+      put(first, 1L, "v1")
+      first.close()
+      // It died before a node heard of it
+      val gone  = c.archive.claimNext("gone")(IndexedSeq.empty)._1
+      val began = System.nanoTime()
+      val rest  = servers.filterNot(_ eq first)
+      rows(writerOf(rest)) shouldBe Seq((1L, "v1"))
+      c.epoch shouldBe gone + 1
+      // The silence of the first writer, and then as long for the one that claimed
+      (System.nanoTime() - began).nanos >= 1800.millis shouldBe true
+    }
   }
 
   test("should not take the place of a server that just took over") {
-    val c       = Servers()
-    val servers = (0 to 2).map(c.start)
-    val first   = writerOf(servers)
-    put(first, 1L, "v1")
-    val nodes = c.urls.zipWithIndex.map((u, i) => RemoteLogNode(i, u, token = Some("secret")))
-    val lock  = Object()
-    // The claim of the other server, and when the nodes heard of it
-    @volatile
-    var other = Option.empty[(Long, Long)]
-    @volatile
-    var claimedAt = 0L
-    // It takes over right after a standby saw the silence, before that one looks for claims
-    c.beforeRequest =
-      (name, uri) =>
-        if name == "list" && uri.key.contains("/epochs") then
-          lock.synchronized {
-            if other.isEmpty then
-              other = Some((0L, 0L))
-              val (epoch, claim) = c.archive.claimNext("other")(IndexedSeq.empty)
-              nodes.foreach(n => scala.util.Try(n.seal(LogEpoch(claim.group, epoch))))
-              other = Some((epoch, System.nanoTime()))
-              // The standbys' watches hear of the epoch
-              Thread.sleep(300)
-          }
-        else if name == "putIfAbsent" && uri.key.contains("/epochs/") then
-          other.filter(_._2 > 0 && claimedAt == 0).foreach(_ => claimedAt = System.nanoTime())
-    first.close()
-    val rest   = servers.filterNot(_ eq first)
-    val second = writerOf(rest)
-    c.beforeRequest = (_, _) => ()
-    c.epoch shouldBe other.get._1 + 1
-    // The other one had its time before anyone claimed the next epoch
-    (claimedAt - other.get._2).nanos >= 900.millis shouldBe true
-    rows(second) shouldBe Seq((1L, "v1"))
-    nodes.foreach(_.close())
-    rest.foreach(_.close())
+    Using.resource(Servers()) { c =>
+      val servers = (0 to 2).map(c.start)
+      val first   = writerOf(servers)
+      put(first, 1L, "v1")
+      val nodes = c.urls.zipWithIndex.map((u, i) => RemoteLogNode(i, u, token = Some("secret")))
+      val lock  = Object()
+      // The claim of the other server, and when the nodes heard of it
+      @volatile
+      var other = Option.empty[(Long, Long)]
+      @volatile
+      var claimedAt = 0L
+      // It takes over right after a standby saw the silence, before that one looks for claims
+      c.beforeRequest =
+        (name, uri) =>
+          if name == "list" && uri.key.contains("/epochs") then
+            lock.synchronized {
+              if other.isEmpty then
+                other = Some((0L, 0L))
+                val (epoch, claim) = c.archive.claimNext("other")(IndexedSeq.empty)
+                nodes.foreach(n => scala.util.Try(n.seal(LogEpoch(claim.group, epoch))))
+                other = Some((epoch, System.nanoTime()))
+                // The standbys' watches hear of the epoch
+                Thread.sleep(300)
+            }
+          else if name == "putIfAbsent" && uri.key.contains("/epochs/") then
+            other.filter(_._2 > 0 && claimedAt == 0).foreach(_ => claimedAt = System.nanoTime())
+      first.close()
+      val rest   = servers.filterNot(_ eq first)
+      val second = writerOf(rest)
+      c.beforeRequest = (_, _) => ()
+      c.epoch shouldBe other.get._1 + 1
+      // The other one had its time before anyone claimed the next epoch
+      (claimedAt - other.get._2).nanos >= 900.millis shouldBe true
+      rows(second) shouldBe Seq((1L, "v1"))
+      nodes.foreach(_.close())
+    }
   }
 
   test("should go on with two servers after a takeover that reached only one node") {
-    val c       = Servers()
-    val servers = (0 to 2).map(c.start)
-    val first   = writerOf(servers)
-    put(first, 1L, "v1")
-    val Seq(b, d) = servers.filterNot(_ eq first)
-    // Another server claimed an epoch, reached the node of b, and died
-    val (epoch, claim) = c.archive.claimNext("gone")(IndexedSeq.empty)
-    val node           = RemoteLogNode(0, c.urls(servers.indexOf(b)), token = Some("secret"))
-    node.seal(LogEpoch(claim.group, epoch)).isDefined shouldBe true
-    node.close()
-    Thread.sleep(1500)
-    put(first, 2L, "v2")
-    d.close()
-    val deadline = System.nanoTime() + 20.seconds.toNanos
-    while c.epoch <= epoch && System.nanoTime() < deadline do
-      Thread.sleep(20)
-    c.epoch > epoch shouldBe true
-    rows(writerOf(Seq(first, b))) shouldBe Seq((1L, "v1"), (2L, "v2"))
-    Seq(first, b).foreach(_.close())
+    Using.resource(Servers()) { c =>
+      val servers = (0 to 2).map(c.start)
+      val first   = writerOf(servers)
+      put(first, 1L, "v1")
+      val Seq(b, d) = servers.filterNot(_ eq first)
+      // Another server claimed an epoch, reached the node of b, and died
+      val (epoch, claim) = c.archive.claimNext("gone")(IndexedSeq.empty)
+      val node           = RemoteLogNode(0, c.urls(servers.indexOf(b)), token = Some("secret"))
+      node.seal(LogEpoch(claim.group, epoch)).isDefined shouldBe true
+      node.close()
+      Thread.sleep(1500)
+      put(first, 2L, "v2")
+      d.close()
+      val deadline = System.nanoTime() + 20.seconds.toNanos
+      while c.epoch <= epoch && System.nanoTime() < deadline do
+        Thread.sleep(20)
+      c.epoch > epoch shouldBe true
+      rows(writerOf(Seq(first, b))) shouldBe Seq((1L, "v1"), (2L, "v2"))
+    }
   }
 
   test("should not write with only one server left") {
-    val c       = Servers()
-    val servers = (0 to 2).map(c.start)
-    val first   = writerOf(servers)
-    put(first, 1L, "v1")
-    servers.filterNot(_ eq first).foreach(_.close())
-    // It can't know whether the others follow a new writer
-    val deadline = System.nanoTime() + 20.seconds.toNanos
-    while first.isWriter && System.nanoTime() < deadline do
-      Thread.sleep(10)
-    first.isWriter shouldBe false
-    intercept[WvletLangException](rows(first)).statusCode shouldBe StatusCode.UNEXPECTED_STATE
-    first.close()
+    Using.resource(Servers()) { c =>
+      val servers = (0 to 2).map(c.start)
+      val first   = writerOf(servers)
+      put(first, 1L, "v1")
+      servers.filterNot(_ eq first).foreach(_.close())
+      // It can't know whether the others follow a new writer
+      val deadline = System.nanoTime() + 20.seconds.toNanos
+      while first.isWriter && System.nanoTime() < deadline do
+        Thread.sleep(10)
+      first.isWriter shouldBe false
+      intercept[WvletLangException](rows(first)).statusCode shouldBe StatusCode.UNEXPECTED_STATE
+    }
   }
 
   private def replication(props: (String, Any)*): Option[Replication] = OltpConnectorFactory

@@ -45,8 +45,12 @@ class InterruptedCommitTest extends UniTest:
     val (leader, a) = submit("a", 1)
     entered.await(30, TimeUnit.SECONDS) shouldBe true
     val (waiting, b) = submit("b", 2)
-    while waiting.getState != Thread.State.WAITING do
+    val deadline     = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
+    while waiting.getState != Thread.State.WAITING && waiting.isAlive &&
+      System.nanoTime() < deadline
+    do
       Thread.sleep(1)
+    waiting.getState shouldBe Thread.State.WAITING
     leader.interrupt()
     go.countDown()
     a.get(30, TimeUnit.SECONDS) shouldBe Committed(1)
