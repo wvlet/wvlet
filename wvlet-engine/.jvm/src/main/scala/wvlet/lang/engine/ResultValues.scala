@@ -72,7 +72,12 @@ object ResultValues:
       case t: java.time.LocalDateTime =>
         Tagged(
           "timestamp",
-          ValueOps.formatTimestamp(ValueOps.instantToMicros(t.toInstant(java.time.ZoneOffset.UTC)))
+          ValueOps.formatTimestamp(
+            Math.addExact(
+              Math.multiplyExact(t.toEpochSecond(java.time.ZoneOffset.UTC), 1000000L),
+              t.getNano / 1000L
+            )
+          )
         )
       case t: java.time.OffsetDateTime =>
         // JDBC shows TIMESTAMPTZ in the JVM's zone: render the instant in UTC, as the engine does
