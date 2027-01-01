@@ -13,8 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
@@ -23,7 +21,7 @@ import wvlet.uni.test.UniTest
   * Aggregations grouped by a dimension's strings group by a representative key of them instead
   * (`dimension_group_ids`), with the rows DuckDB returns
   */
-class EngineDimensionGroupIdsTest extends UniTest:
+class EngineDimensionGroupIdsTest extends UniTest with QueryPlans:
   private val options     = OptimizerOptions().withValidatePlans(true)
   private val conformance = EngineConformance.tpch(options, declaredKeys = true)
   private val disabled    = conformance
@@ -31,17 +29,6 @@ class EngineDimensionGroupIdsTest extends UniTest:
     .withOptimizer(options.withDisabled(Optimization.DimensionGroupIds))
 
   override def afterAll: Unit = conformance.close()
-
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def explain(e: WvletEngine, query: String): String =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val plan      = e.explain(GenSQL.expand(q, summon[Context]))
-    debug(plan)
-    plan
 
   // Without eager aggregation, which would sum the order lines per part before the part join
   private val noEager = conformance
@@ -60,17 +47,14 @@ class EngineDimensionGroupIdsTest extends UniTest:
       onEngine: WvletEngine = conformance.engine,
       offEngine: WvletEngine = disabled
   ): (String, String) =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val sql       = GenSQL.expand(q, summon[Context])
-    val on        = conformance.compare(query, sql, target = onEngine)
-    on.matched shouldBe true
-    on.message.startsWith("skipped") shouldBe false
-    val off = conformance.compare(query, sql, target = offEngine)
-    off.matched shouldBe true
-    (explain(onEngine, query), explain(offEngine, query))
+    withFlow(query) { sql =>
+      val on = conformance.compare(query, sql, target = onEngine)
+      on.matched shouldBe true
+      on.message.startsWith("skipped") shouldBe false
+      val off = conformance.compare(query, sql, target = offEngine)
+      off.matched shouldBe true
+      (explainFlow(onEngine, query), explainFlow(offEngine, query))
+    }
 
   private def reps(plan: String): Int = plan.linesIterator.count(_.contains("win:min("))
 

@@ -13,12 +13,9 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.exec.JoinKind
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.*
-import wvlet.lang.model.plan.Relation
 import wvlet.lang.test.LeanFixture
 import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONBoolean
@@ -37,7 +34,7 @@ import wvlet.uni.test.UniTest
   * table exactly when the model does, and that the engine returns the model's rows. With a filter,
   * the model only allows the move, which the engine makes when the other joins add no rows.
   */
-class LeftJoinCommuteConformanceTest extends UniTest:
+class LeftJoinCommuteConformanceTest extends UniTest with QueryPlans:
   import RuntimePlan.*
 
   private val fixture: Map[String, JSONValue] = LeanFixture.load(
@@ -68,17 +65,8 @@ class LeftJoinCommuteConformanceTest extends UniTest:
 
   private val engine = WvletEngine(optimizer = OptimizerOptions().withValidatePlans(true))
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def withQuery[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    f(GenSQL.expand(q, summon[Context]))
-
   private def rowsOf(query: String): List[List[Option[Long]]] =
-    withQuery(query) { q =>
+    withFlow(query) { q =>
       engine
         .execute(q)
         .batches
@@ -129,7 +117,7 @@ class LeftJoinCommuteConformanceTest extends UniTest:
            |left join { from ${right} as r(c, d) } on ${str(c("on"))}, ${third} as t(e)
            |where ${str(c("where"))}
            |select a, b, c, d, e""".stripMargin
-      val p = withQuery(query)(engine.runtimePlan(_))
+      val p = withFlow(query)(engine.runtimePlan(_))
       debug(s"${query}\n${p.explain}")
       try
         if !c.contains("filtered") then

@@ -13,8 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
@@ -24,7 +22,7 @@ import wvlet.uni.test.UniTest
   * reads is computed at plan time and placed on that input by its exact row count
   * (`count_in_subqueries`), with the rows DuckDB returns
   */
-class EngineCountInSubqueriesTest extends UniTest:
+class EngineCountInSubqueriesTest extends UniTest with QueryPlans:
   // reuse_in_subquery_aggregates would drop the q18-shaped IN these tests place
   private val options = OptimizerOptions()
     .withValidatePlans(true)
@@ -37,22 +35,17 @@ class EngineCountInSubqueriesTest extends UniTest:
 
   override def afterAll: Unit = conformance.close()
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
   /** The plan with the toggle on and off, after checking both return DuckDB's rows */
   private def plans(query: String): (String, String) =
     val on = conformance.compareQuery(query)
     on.matched shouldBe true
     on.message.startsWith("skipped") shouldBe false
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val sql       = GenSQL.expand(q, summon[Context])
-    conformance.compare(query, sql, target = disabled).matched shouldBe true
-    val plan = (conformance.engine.explain(sql), disabled.explain(sql))
-    debug(plan)
-    plan
+    withFlow(query) { sql =>
+      conformance.compare(query, sql, target = disabled).matched shouldBe true
+      val plan = (conformance.engine.explain(sql), disabled.explain(sql))
+      debug(plan)
+      plan
+    }
 
   /** Whether the plan's semi join runs below (before) its first inner join */
   private def semiBelowInner(plan: String): Boolean =

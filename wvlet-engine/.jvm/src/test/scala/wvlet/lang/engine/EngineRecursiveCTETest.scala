@@ -15,14 +15,11 @@ package wvlet.lang.engine
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.*
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
 
-class EngineRecursiveCTETest extends UniTest:
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
+class EngineRecursiveCTETest extends UniTest with QueryPlans:
   private val engines = Seq(
     "shared CTEs"  -> WvletEngine(),
     "inlined CTEs" ->
@@ -30,10 +27,9 @@ class EngineRecursiveCTETest extends UniTest:
   )
 
   private def rows(e: WvletEngine, sql: String): Seq[Seq[Any]] =
-    val unit           = CompilationUnit.fromSqlString(sql)
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    e.execute(EngineTPCHBench.queryOf(unit).getOrElse(fail("No query"))).rows.toSeq
+    withUnexpandedSql(sql) { q =>
+      e.execute(q).rows.toSeq
+    }
 
   for
     (name, engine) <- engines

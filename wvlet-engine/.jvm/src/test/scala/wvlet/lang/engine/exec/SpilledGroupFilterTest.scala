@@ -18,20 +18,20 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineTPCHBench
+import wvlet.lang.engine.QueryPlans
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.TpchGen
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
-import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 import java.io.File
 import java.nio.file.Files
 
 /** A spilled aggregation drops what the filter above it drops (`filter_spilled_groups`) */
-class SpilledGroupFilterTest extends UniTest:
+class SpilledGroupFilterTest extends UniTest with QueryPlans:
   private val spillRoot = Files.createTempDirectory("wvlet-group-filter-test").toFile
   private val dataRoot  = Files.createTempDirectory("wvlet-group-filter-data").toFile
 
@@ -306,8 +306,7 @@ class SpilledGroupFilterTest extends UniTest:
 
   // --- Queries
 
-  private val tables   = TpchGen.tables(0.01)
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
+  private val tables = TpchGen.tables(0.01)
 
   // Tables of several row groups, whose scans split: their aggregations have two phases, and a
   // projection between the partitioned aggregation and the filter
@@ -347,16 +346,11 @@ class SpilledGroupFilterTest extends UniTest:
   private val spilling  = engineOf(small)
   private val unspilled = engineOf(1L << 40)
 
-  private def withQuery[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromSqlString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    f(EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}")))
-
   private def rows(e: WvletEngine, query: String): Seq[String] =
-    withQuery(query)(q => e.execute(q).rows.map(_.mkString("|")).toSeq.sorted)
+    withUnexpandedSql(query)(q => e.execute(q).rows.map(_.mkString("|")).toSeq.sorted)
 
-  private def explain(e: WvletEngine, query: String): String = withQuery(query)(e.explain(_))
+  private def explain(e: WvletEngine, query: String): String =
+    withUnexpandedSql(query)(e.explain(_))
 
   private val groups =
     "select l_orderkey, count(*) as n, sum(l_quantity) as q from lineitem " + "group by l_orderkey"
@@ -496,7 +490,7 @@ class SpilledGroupFilterTest extends UniTest:
       ignore("Plans are not parallelized on one processor")
     // The projections above an aggregation, and its filter
     def filters(e: WvletEngine, query: String): Seq[(Boolean, String)] =
-      withQuery(query) { r =>
+      withUnexpandedSql(query) { r =>
         def collect(op: Operator, below: Boolean): Seq[(Boolean, String)] =
           val own =
             op match

@@ -23,30 +23,21 @@ import wvlet.uni.test.UniTest
   * filters, or aggregate calls (`prefetch_scalar_subqueries`, `share_subquery_scans`,
   * `having_totals_from_groups`, `share_in_subquery_groups`) never treat them as the same
   */
-class EngineVolatileSharingTest extends UniTest:
+class EngineVolatileSharingTest extends UniTest with QueryPlans:
   private val conformance = EngineConformance.tpch(OptimizerOptions().withValidatePlans(true))
 
   override def afterAll: Unit = conformance.close()
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def withQuery[A](query: String)(f: Context ?=> wvlet.lang.model.plan.Relation => A): A =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    f(q)
-
   /** The values of the query's single row */
   private def row(query: String): IndexedSeq[Any] =
-    withQuery(query) { q =>
+    withUnexpandedFlow(query) { q =>
       val rows = conformance.engine.execute(q).rows.toList
       rows.size shouldBe 1
       rows.head
     }
 
   private def explain(query: String): String =
-    withQuery(query) { q =>
+    withUnexpandedFlow(query) { q =>
       val plan = conformance.engine.explain(GenSQL.expand(q, summon[Context]))
       debug(plan)
       plan

@@ -76,7 +76,7 @@ trait SqlRoutesConformance:
       targets: Seq[DBType] = Seq(DBType.DuckDB, DBType.PostgreSQL),
       isConvertible: Boolean = true
   )(checkSql: (DBType, String) => Unit): Unit =
-    val ordered  = "ORDER BY [^)]*$".r.findFirstIn(sql).isDefined
+    val ordered  = CorpusCase.isOrdered(sql)
     val expected = show(duckdb(sql), ordered)
     def flow     = WvletGenerator(fromSQL = true).print(
       ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql))

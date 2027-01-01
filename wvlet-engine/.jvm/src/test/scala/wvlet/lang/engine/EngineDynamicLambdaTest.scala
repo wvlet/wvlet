@@ -14,7 +14,6 @@
 package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.plan.OptimizerOptions
@@ -31,7 +30,7 @@ import scala.jdk.CollectionConverters.*
   * binder matches each one with itself across its passes by [[ExprId]], which reads the body bound
   * with Any
   */
-class EngineDynamicLambdaTest extends UniTest:
+class EngineDynamicLambdaTest extends UniTest with QueryPlans:
   // Records the row functions of lambdas over lists of unknown element types in each plan
   private class Collect extends PlanAccelerator:
     def name: String = "dynamic-lambdas"
@@ -56,7 +55,7 @@ class EngineDynamicLambdaTest extends UniTest:
 
   override def afterAll: Unit = tpch.close()
 
-  private val compiler = Compiler(
+  override protected lazy val compiler: Compiler = Compiler(
     CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = DBType.Wvlet)
   )
 
@@ -68,16 +67,15 @@ class EngineDynamicLambdaTest extends UniTest:
 
   private def run(q: String): List[Seq[Double]] =
     collect.found.clear()
-    val unit      = CompilationUnit(SourceFile.fromString("q.sql", q))
-    val result    = compiler.compileSingleUnit(unit)
-    given Context = result.context
-    val rel       = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${q}"))
-    val rows      = tpch.engine.execute(GenSQL.expand(rel, summon[Context])).rows.toList
-    // The lambda is bound per row, and its id reads the body bound with Any
-    val fns = collect.found.asScala.toList
-    fns.nonEmpty shouldBe true
-    fns.filterNot(LambdaFns.isKeyed).map(_.display) shouldBe Nil
-    rows.map(_.map(_.asInstanceOf[Number].doubleValue).toSeq)
+    val unit = CompilationUnit(SourceFile.fromString("q.sql", q))
+    withUnit(unit) { rel =>
+      val rows = tpch.engine.execute(rel).rows.toList
+      // The lambda is bound per row, and its id reads the body bound with Any
+      val fns = collect.found.asScala.toList
+      fns.nonEmpty shouldBe true
+      fns.filterNot(LambdaFns.isKeyed).map(_.display) shouldBe Nil
+      rows.map(_.map(_.asInstanceOf[Number].doubleValue).toSeq)
+    }
 
   private val keys = (1 to 25).map(k => Seq(k.toDouble, 1.0)).toList
 

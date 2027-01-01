@@ -15,8 +15,6 @@ package wvlet.lang.engine
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -28,18 +26,14 @@ import scala.util.Using
   * Relative paths in queries are resolved against the engine's base folder (the CLI's working
   * folder), not the process's current folder
   */
-class EngineRelativeGlobTest extends UniTest:
+class EngineRelativeGlobTest extends UniTest with QueryPlans:
   private val work = Paths.get("target/engine-test/relative-glob").toAbsolutePath
   private val dir  = work.resolve("data")
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
   private def run(e: WvletEngine, query: String): Seq[String] =
-    val unit      = CompilationUnit.fromSqlString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    e.execute(GenSQL.expand(q, summon[Context])).rows.map(_.mkString(",")).toSeq.sorted
+    withSql(query) { q =>
+      e.execute(q).rows.map(_.mkString(",")).toSeq.sorted
+    }
 
   private val engine: WvletEngine =
     Files.createDirectories(dir)

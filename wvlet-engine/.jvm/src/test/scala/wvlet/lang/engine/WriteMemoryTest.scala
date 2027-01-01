@@ -4,10 +4,7 @@ import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
-import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.TableWriter.AlterOp
 import wvlet.lang.engine.TableWriter.ColumnSpec
@@ -30,7 +27,7 @@ import wvlet.uni.test.UniTest
 import java.nio.file.Files
 
 /** The rows of a stored table that a write holds count against the memory limit of a query */
-class WriteMemoryTest extends UniTest:
+class WriteMemoryTest extends UniTest with QueryPlans:
   private val FileRows = 4000
   private val NumFiles = 4
   // More than the rows of two files, and less than those of all
@@ -45,7 +42,6 @@ class WriteMemoryTest extends UniTest:
 
   private def relation(query: String): (Relation, Context) =
     val unit     = CompilationUnit.fromWvletString(query)
-    val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
     val compiled = compiler.compileSingleUnit(unit)
     compiled.reportAllErrors
     given Context = compiled.context

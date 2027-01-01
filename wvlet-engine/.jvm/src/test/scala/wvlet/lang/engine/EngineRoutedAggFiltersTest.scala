@@ -28,12 +28,10 @@ import wvlet.uni.test.UniTest
   * `routed_agg_filters` marks aggregate FILTERs to route by dictionary code, and returns the same
   * rows as without it, over a join build's string column as in TPC-DS q59
   */
-class EngineRoutedAggFiltersTest extends UniTest:
+class EngineRoutedAggFiltersTest extends UniTest with QueryPlans:
   private val options = OptimizerOptions().withValidatePlans(true)
   private val on      = WvletEngine(optimizer = options)
   private val noRoute = on.withOptimizer(options.withDisabled(Optimization.RoutedAggFilters))
-
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 
   private val from =
     """from [
@@ -56,11 +54,9 @@ class EngineRoutedAggFiltersTest extends UniTest:
       |order by g""".stripMargin
 
   private def run[A](query: String)(body: Relation => Context ?=> A): A =
-    val unit           = CompilationUnit.fromWvletString(query)
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    body(q)
+    withUnexpandedFlow(query) { q =>
+      body(q)
+    }
 
   private def collect[A](op: Operator)(f: PartialFunction[Operator, Seq[A]]): Seq[A] =
     f.applyOrElse(op, _ => Nil) ++ op.children.flatMap(collect(_)(f))

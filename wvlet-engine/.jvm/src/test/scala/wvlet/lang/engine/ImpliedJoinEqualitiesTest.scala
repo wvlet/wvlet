@@ -13,10 +13,8 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 /**
@@ -25,8 +23,7 @@ import wvlet.uni.test.UniTest
   * column pair per equivalence class. Each query must return DuckDB's rows with the toggle on and
   * off, NULL and duplicate keys included.
   */
-class ImpliedJoinEqualitiesTest extends UniTest:
-
+class ImpliedJoinEqualitiesTest extends UniTest with QueryPlans:
   private val dir = s"target/implied-join-equalities/${ProcessHandle.current().pid()}"
   java.io.File(dir).mkdirs()
 
@@ -57,14 +54,6 @@ class ImpliedJoinEqualitiesTest extends UniTest:
 
   override def afterAll: Unit = conformance.close()
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def compiled[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromSqlString(query)
-    val result    = compiler.compileSingleUnit(unit)
-    given Context = result.context
-    f(EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}")))
-
   Seq(
     "a chain of three tables" -> "select a.x, b.y, c.z from a, b, c where a.k = b.k and b.k = c.k",
     "a chain written from the other end" ->
@@ -84,11 +73,11 @@ class ImpliedJoinEqualitiesTest extends UniTest:
       "select a.x, b.y, c.z from a, b, c where a.k = b.k and b.k = c.k and a.k = b.g and b.g = c.k"
   ).foreach { (label, query) =>
     test(s"return DuckDB's rows for ${label}") {
-      compiled(query)(conformance.assertMatches(query, _, engine))
-      compiled(query)(conformance.assertMatches(query, _, off))
+      withUnexpandedSql(query)(conformance.assertMatches(query, _, engine))
+      withUnexpandedSql(query)(conformance.assertMatches(query, _, off))
       // A class with two columns of one table gets no edges: their equality would be a filter
       def fired(e: WvletEngine): Boolean =
-        val stages = compiled(query)(e.planStages(_))
+        val stages = withUnexpandedSql(query)(e.planStages(_))
         stages.close()
         stages.firedRules.contains(Optimization.ImpliedJoinEqualities.name)
       fired(engine) shouldBe !label.startsWith("a class with two columns")

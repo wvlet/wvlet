@@ -14,17 +14,15 @@
 package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.*
 import wvlet.lang.engine.vector.*
-import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 /** The PushScanFilters pass: row-group filters and scan columns decided on the runtime plan */
-class EnginePushScanFiltersTest extends UniTest:
+class EnginePushScanFiltersTest extends UniTest with QueryPlans:
   import RuntimePlan.*
 
   private val options = OptimizerOptions().withValidatePlans(true)
@@ -33,25 +31,12 @@ class EnginePushScanFiltersTest extends UniTest:
     .tables
     .foreach(t => engine.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def withQuery[A](unit: CompilationUnit)(f: Context ?=> Relation => A): A =
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${unit}"))
-    f(GenSQL.expand(q, summon[Context]))
-
   private def runtimePlan(e: WvletEngine, query: String): RuntimePlan =
-    val p = withQuery(CompilationUnit.fromWvletString(query))(e.runtimePlan(_))
+    val p = withUnit(CompilationUnit.fromWvletString(query))(e.runtimePlan(_))
     debug(p.explain)
     p
 
-  private def explain(query: String): String = explain(engine, query)
-
-  private def explain(e: WvletEngine, query: String): String =
-    val plan = withQuery(CompilationUnit.fromSqlString(query))(e.explain(_))
-    debug(plan)
-    plan
+  private def explain(query: String): String = explainSql(engine, query)
 
   private def scans(p: RuntimePlan): Seq[Scan] =
     p match
@@ -99,12 +84,12 @@ class EnginePushScanFiltersTest extends UniTest:
     val off = engine.withOptimizer(options.withDisabled(Optimization.PushScanFilters))
     val q   = "from region where r_name = 'ASIA' select r_regionkey"
     scans(runtimePlan(off, q)).map(_.filter) shouldBe Seq(None)
-    val plan = withQuery(CompilationUnit.fromWvletString(q))(off.explain(_))
+    val plan = withUnit(CompilationUnit.fromWvletString(q))(off.explain(_))
     plan shouldNotContain " filter="
   }
 
   test("filter a scan once in the physical plan") {
-    val plan = explain(
+    val plan = explainSql(
       // With scan_row_filters, the filter moves into the scan's row filter
       engine.withOptimizer(options.withDisabled(Optimization.ScanRowFilters)),
       "select r_regionkey from region where r_name = 'ASIA'"

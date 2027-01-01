@@ -28,15 +28,13 @@ import wvlet.uni.test.UniTest
   * `case_lookup`: lowering marks CASE expressions to look up each row's branch in a table, with the
   * same rows as one comparison pass per WHEN
   */
-class EngineCaseLookupTest extends UniTest:
+class EngineCaseLookupTest extends UniTest with QueryPlans:
   private val options = OptimizerOptions()
     .withValidatePlans(true)
     .withDisabled(Optimization.CompiledExprs)
 
   private val on  = WvletEngine(optimizer = options)
   private val off = on.withOptimizer(options.withDisabled(Optimization.CaseLookup))
-
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 
   // A simple CASE over a computed operand, with a NULL row and a digit no WHEN tests
   private val query =
@@ -51,11 +49,9 @@ class EngineCaseLookupTest extends UniTest:
       |order by id""".stripMargin
 
   private def run[A](body: Relation => Context ?=> A): A =
-    val unit           = CompilationUnit.fromWvletString(query)
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    body(q)
+    withUnexpandedFlow(query) { q =>
+      body(q)
+    }
 
   /** The lookup flags of the CASE expressions in the physical plan's projections */
   private def lookupFlags(e: WvletEngine): Seq[Boolean] =

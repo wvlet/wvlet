@@ -37,7 +37,7 @@ import java.sql.DriverManager
   * `join_build_string_codes`: hash-join builds encode their string columns, and aggregations by
   * them give the same results as grouping by the strings
   */
-class EngineJoinBuildStringCodesTest extends UniTest:
+class EngineJoinBuildStringCodesTest extends UniTest with QueryPlans:
   private val options = OptimizerOptions().withValidatePlans(true)
   private val on      = WvletEngine(optimizer = options)
   private val off     = on.withOptimizer(options.withDisabled(Optimization.JoinBuildStringCodes))
@@ -72,18 +72,14 @@ class EngineJoinBuildStringCodesTest extends UniTest:
       conn.close()
     d.toString
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
   private def run[A](query: String)(body: Relation => Context ?=> A): A =
     val q0 = query
       .replace("$fact", s"'${dir}/fact.parquet'")
       .replace("$item", s"'${dir}/item.parquet'")
       .replace("$store", s"'${dir}/store.parquet'")
-    val unit           = CompilationUnit.fromWvletString(q0)
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    body(q)
+    withUnexpandedFlow(q0) { q =>
+      body(q)
+    }
 
   private def rows(e: WvletEngine, query: String): Seq[String] =
     run(query)(q => e.execute(q).rows.map(_.mkString(",")).toSeq.sorted)

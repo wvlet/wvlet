@@ -14,7 +14,6 @@
 package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.generated.DuckDB
 import wvlet.lang.engine.plan.ColumnNotFound
 import wvlet.lang.engine.plan.OptimizerOptions
@@ -24,7 +23,7 @@ import java.nio.file.Files
 import scala.util.Using
 
 /** Rare inputs of the planner give DuckDB's rows, or fail as DuckDB does */
-class EnginePlannerEdgeCasesTest extends DuckDBComparison:
+class EnginePlannerEdgeCasesTest extends DuckDBComparison with QueryPlans:
   private def same(queries: String*): Unit =
     checkResults(queries)((d, e) => d == e && !d.startsWith("error:"))
 
@@ -40,11 +39,7 @@ class EnginePlannerEdgeCasesTest extends DuckDBComparison:
   )
 
   private def run(engine: WvletEngine, unit: CompilationUnit): List[Seq[Any]] =
-    val compiler  = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-    val compiled  = compiler.compileSingleUnit(unit)
-    given Context = compiled.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail("No query"))
-    engine.execute(GenSQL.expand(q, compiled.context)).rows.toList
+    withUnit(unit)(engine.execute(_).rows.toList)
 
   test("should group by a select item only within their number") {
     same(

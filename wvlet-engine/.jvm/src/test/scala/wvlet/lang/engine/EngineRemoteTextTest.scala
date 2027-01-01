@@ -34,7 +34,7 @@ import java.io.ByteArrayOutputStream
 import java.nio.file.Files
 import java.util.zip.GZIPOutputStream
 
-class EngineRemoteTextTest extends UniTest:
+class EngineRemoteTextTest extends UniTest with QueryPlans:
   private val dir    = Files.createTempDirectory("wvlet-remote-text")
   private val server = RangeServer()
   private val s3     = S3Settings
@@ -44,7 +44,7 @@ class EngineRemoteTextTest extends UniTest:
     .withPathStyle(true)
     .withAnonymous(true)
 
-  private val compiler = Compiler(
+  override protected lazy val compiler: Compiler = Compiler(
     CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(dir.toString))
   )
 
@@ -416,13 +416,11 @@ class EngineRemoteTextTest extends UniTest:
     fresh()
     val rows = (1 to 200000).map(i => s"${i},${i}").mkString("a,b\n", "\n", "\n").getBytes
     server.put("/d/rows.csv", rows, None)
-    val unit           = CompilationUnit.fromWvletString(s"from '${url("rows.csv")}'")
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    val query          = EngineTPCHBench.queryOf(unit).get
-    val engine         = newEngine.withQueryMemoryLimit(10L * 1024 * 1024)
-    fails(StatusCode.RESOURCE_EXHAUSTED)(engine.explain(query))
-    fails(StatusCode.RESOURCE_EXHAUSTED)(engine.planStages(query))
+    withUnexpandedFlow(s"from '${url("rows.csv")}'") { query =>
+      val engine = newEngine.withQueryMemoryLimit(10L * 1024 * 1024)
+      fails(StatusCode.RESOURCE_EXHAUSTED)(engine.explain(query))
+      fails(StatusCode.RESOURCE_EXHAUSTED)(engine.planStages(query))
+    }
   }
 
   test("should split a .csv file at commas whatever else is in its name") {

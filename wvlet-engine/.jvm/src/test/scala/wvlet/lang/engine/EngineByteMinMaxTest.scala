@@ -27,13 +27,13 @@ import wvlet.uni.test.UniTest
   * `byte_min_max`: MIN, MAX, and any_value over computed ASCII strings, non-ASCII strings, and
   * binary values return the same rows and plan with and without it, and with `compiled_exprs` off
   */
-class EngineByteMinMaxTest extends UniTest:
+class EngineByteMinMaxTest extends UniTest with QueryPlans:
   private val options = OptimizerOptions().withValidatePlans(true)
   private val on      = WvletEngine(optimizer = options)
   private val off     = on.withOptimizer(options.withDisabled(Optimization.ByteMinMax))
   private val noProg  = on.withOptimizer(options.withDisabled(Optimization.CompiledExprs))
 
-  private val compiler = Compiler(
+  override protected lazy val compiler: Compiler = Compiler(
     CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = DBType.Wvlet)
   )
 
@@ -76,11 +76,9 @@ class EngineByteMinMaxTest extends UniTest:
   private val queries = Seq(ascii, nonAscii, grouped)
 
   private def runOf[A](query: String)(body: Relation => Context ?=> A): A =
-    val unit           = CompilationUnit.fromWvletString(query)
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    body(q)
+    withUnexpandedFlow(query) { q =>
+      body(q)
+    }
 
   private def collect[A](op: Operator)(f: PartialFunction[Operator, Seq[A]]): Seq[A] =
     f.applyOrElse(op, _ => Nil) ++ op.children.flatMap(collect(_)(f))

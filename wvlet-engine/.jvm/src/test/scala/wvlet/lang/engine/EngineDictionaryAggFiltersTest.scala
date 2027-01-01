@@ -28,12 +28,10 @@ import wvlet.uni.test.UniTest
   * `dictionary_agg_filters` marks aggregate FILTERs to run once per dictionary entry, and returns
   * the same rows as without it, here over a join build's string column as in TPC-DS q59
   */
-class EngineDictionaryAggFiltersTest extends UniTest:
+class EngineDictionaryAggFiltersTest extends UniTest with QueryPlans:
   private val options = OptimizerOptions().withValidatePlans(true)
   private val on      = WvletEngine(optimizer = options)
   private val off     = on.withOptimizer(options.withDisabled(Optimization.DictionaryAggFilters))
-
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 
   private val query =
     """from [
@@ -53,11 +51,9 @@ class EngineDictionaryAggFiltersTest extends UniTest:
       |order by g""".stripMargin
 
   private def run[A](body: Relation => Context ?=> A): A =
-    val unit           = CompilationUnit.fromWvletString(query)
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    body(q)
+    withUnexpandedFlow(query) { q =>
+      body(q)
+    }
 
   private def collect[A](op: Operator)(f: PartialFunction[Operator, Seq[A]]): Seq[A] =
     f.applyOrElse(op, _ => Nil) ++ op.children.flatMap(collect(_)(f))

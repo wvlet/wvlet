@@ -29,15 +29,13 @@ import wvlet.uni.test.UniTest
   * common subexpressions are shared, with the same rows and plan text. It applies only with
   * `compiled_exprs` off, which takes these trees otherwise
   */
-class EngineFusedArithTest extends UniTest:
+class EngineFusedArithTest extends UniTest with QueryPlans:
   private val options = OptimizerOptions()
     .withValidatePlans(true)
     .withDisabled(Optimization.CompiledExprs)
 
   private val on  = WvletEngine(optimizer = options)
   private val off = on.withOptimizer(options.withDisabled(Optimization.FusedArith))
-
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 
   private val digits = "[[0], [1], [2], [3], [4], [5], [6], [7], [8], [9]]"
 
@@ -56,11 +54,9 @@ class EngineFusedArithTest extends UniTest:
        |agg _.count as n, v.sum as s, v.max as mx, v.min as mn""".stripMargin
 
   private def run[A](body: Relation => Context ?=> A): A =
-    val unit           = CompilationUnit.fromWvletString(query)
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    body(q)
+    withUnexpandedFlow(query) { q =>
+      body(q)
+    }
 
   /** The fused trees in the physical plan's projections and filters */
   private def fusedCount(e: WvletEngine): Int =

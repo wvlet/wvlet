@@ -28,12 +28,10 @@ import wvlet.uni.test.UniTest
   * `masked_case_when`: lowering marks CASE expressions to mask the THEN vector of a single WHEN
   * without ELSE, with the same rows as the per-row branch choice
   */
-class EngineMaskedCaseWhenTest extends UniTest:
+class EngineMaskedCaseWhenTest extends UniTest with QueryPlans:
   private val options = OptimizerOptions().withValidatePlans(true)
   private val on      = WvletEngine(optimizer = options)
   private val off     = on.withOptimizer(options.withDisabled(Optimization.MaskedCaseWhen))
-
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 
   private val query =
     """from [[1, 'Sunday', 10], [2, 'Monday', 20], [3, 'Sunday', null], [4, null, 40]]
@@ -42,11 +40,9 @@ class EngineMaskedCaseWhenTest extends UniTest:
       |order by id""".stripMargin
 
   private def run[A](body: Relation => Context ?=> A): A =
-    val unit           = CompilationUnit.fromWvletString(query)
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    body(q)
+    withUnexpandedFlow(query) { q =>
+      body(q)
+    }
 
   /** The maskNulls flags of the CASE expressions in the physical plan's projections */
   private def maskFlags(e: WvletEngine): Seq[Boolean] =

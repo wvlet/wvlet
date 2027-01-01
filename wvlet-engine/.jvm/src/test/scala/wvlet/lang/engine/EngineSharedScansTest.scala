@@ -13,8 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
@@ -30,7 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger
   * A table that an uncorrelated scalar subquery and the rest of the query filter by the same
   * conjuncts is read once, as a shared CTE (`share_subquery_scans`), with the rows DuckDB returns
   */
-class EngineSharedScansTest extends UniTest:
+class EngineSharedScansTest extends UniTest with QueryPlans:
   private val options     = OptimizerOptions().withValidatePlans(true)
   private val conformance = EngineConformance.tpch(options)
   private val disabled    = conformance
@@ -38,17 +36,6 @@ class EngineSharedScansTest extends UniTest:
     .withOptimizer(options.withDisabled(Optimization.ShareSubqueryScans))
 
   override def afterAll: Unit = conformance.close()
-
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def explain(e: WvletEngine, query: String): String =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val plan      = e.explain(GenSQL.expand(q, summon[Context]))
-    debug(plan)
-    plan
 
   private def readsCTE(plan: String): Boolean = plan.contains("CTE[__wv_scan")
 
@@ -61,14 +48,12 @@ class EngineSharedScansTest extends UniTest:
     if !on.matched then
       fail(on.message)
     on.message.startsWith("skipped") shouldBe false
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val off       = conformance.compare(query, GenSQL.expand(q, summon[Context]), target = disabled)
-    off.matched shouldBe true
-    readsCTE(explain(disabled, query)) shouldBe false
-    readsCTE(explain(conformance.engine, query))
+    withFlow(query) { q =>
+      val off = conformance.compare(query, q, target = disabled)
+      off.matched shouldBe true
+      readsCTE(explainFlow(disabled, query)) shouldBe false
+      readsCTE(explainFlow(conformance.engine, query))
+    }
 
   private val codes = "c_phone.substring(1, 2).in('13', '31', '23', '29', '30', '18', '17')"
 
@@ -182,7 +167,7 @@ class EngineSharedScansTest extends UniTest:
     sharesScan(query("""select c_custkey, n = s"${c_name}!"""")) shouldBe true
     // The structs of `_` have every column of customer
     readsCTE(
-      explain(conformance.engine, query("group by c_nationkey\nselect c_nationkey, items = _"))
+      explainFlow(conformance.engine, query("group by c_nationkey\nselect c_nationkey, items = _"))
     ) shouldBe false
   }
 
@@ -277,12 +262,10 @@ class EngineSharedScansTest extends UniTest:
     val e        = WvletEngine(optimizer = o)
     e.catalog.register(customer)
     e.catalog.registerParquet("orders", "spec/tpch/data/orders.parquet")
-    val unit      = CompilationUnit.fromWvletString(q22)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${q22}"))
-    e.execute(GenSQL.expand(q, summon[Context])).rows.size shouldBe 7
-    customer.scans.get()
+    withFlow(q22) { q =>
+      e.execute(q).rows.size shouldBe 7
+      customer.scans.get()
+    }
 
   test("read the shared scan in q22's subquery, which splitting the condition copies") {
     // The subquery's templates (avg, substring ... in) are expanded with the main query's

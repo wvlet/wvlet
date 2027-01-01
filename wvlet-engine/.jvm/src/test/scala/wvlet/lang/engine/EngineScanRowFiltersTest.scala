@@ -35,7 +35,7 @@ import java.sql.DriverManager
   * `scan_row_filters`: the conjuncts a single-file Parquet scan evaluates exactly move into its row
   * filter, and results stay those of the engine's own filter
   */
-class EngineScanRowFiltersTest extends UniTest:
+class EngineScanRowFiltersTest extends UniTest with QueryPlans:
   private val options = OptimizerOptions().withValidatePlans(true)
   private val on      = WvletEngine(optimizer = options)
   private val off     = on.withOptimizer(options.withDisabled(Optimization.ScanRowFilters))
@@ -166,16 +166,13 @@ class EngineScanRowFiltersTest extends UniTest:
       conn.close()
     (files.toString, partitioned.toString)
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
   private def run[A](e: WvletEngine, query: String)(body: Relation => Context ?=> A): A =
     val unit = CompilationUnit.fromWvletString(
       query.replace("$t", s"'${file}'").replace("$j", s"'${joinFile}'")
     )
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    body(q)
+    withUnexpanded(unit) { q =>
+      body(q)
+    }
 
   private def explain(e: WvletEngine, query: String): String =
     val plan = run(e, query)(q => e.explain(q))

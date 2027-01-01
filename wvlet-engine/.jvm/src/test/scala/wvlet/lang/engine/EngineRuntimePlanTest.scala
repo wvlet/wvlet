@@ -13,18 +13,15 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.runtime.*
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.PType
-import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 /** The runtime binder, the plan validator, and lowering, over the TPC-H sample data */
-class EngineRuntimePlanTest extends UniTest:
+class EngineRuntimePlanTest extends UniTest with QueryPlans:
   private val runtime = OptimizerOptions().withValidatePlans(true)
   // Rows are checked against DuckDB through generated SQL, over the same tables
   private val conformance = EngineConformance.tpch(runtime)
@@ -33,19 +30,7 @@ class EngineRuntimePlanTest extends UniTest:
 
   override def afterAll: Unit = conformance.close()
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  /** The compiled query, as the engine receives it (before model expansion) */
-  private def compiled[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    f(EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}")))
-
-  private def withQuery[A](query: String)(f: Context ?=> Relation => A): A =
-    compiled(query)(q => f(GenSQL.expand(q, summon[Context])))
-
-  private def runtimePlan(query: String): RuntimePlan = withQuery(query)(engine.runtimePlan(_))
+  private def runtimePlan(query: String): RuntimePlan = withFlow(query)(engine.runtimePlan(_))
 
   /**
     * The query must return the same rows on `e` as on DuckDB, which must accept its SQL; in order
@@ -55,7 +40,7 @@ class EngineRuntimePlanTest extends UniTest:
       query: String,
       e: WvletEngine = engine,
       ordered: Boolean = false
-  ): Unit = compiled(query)(conformance.assertMatches(query, _, e, ordered))
+  ): Unit = withUnexpandedFlow(query)(conformance.assertMatches(query, _, e, ordered))
 
   test("bind a filter, projection, and top-n sort over a scan") {
     val p = runtimePlan("""from lineitem
@@ -167,7 +152,7 @@ class EngineRuntimePlanTest extends UniTest:
   }
 
   private def rowsOf(e: WvletEngine, query: String): Seq[Seq[Any]] =
-    withQuery(query) { q =>
+    withFlow(query) { q =>
       val r = e.execute(q)
       r.batches.flatMap(b => (0 until b.size).map(i => b.columns.map(_.get(i)).toSeq))
     }
@@ -461,7 +446,7 @@ class EngineRuntimePlanTest extends UniTest:
         r
     }
     def check(e: WvletEngine, query: String)(f: RuntimePlan => Unit): Unit =
-      val p = withQuery(query)(e.runtimePlan(_))
+      val p = withFlow(query)(e.runtimePlan(_))
       debug(p.explain)
       PlanValidator.violations(p) shouldBe Nil
       f(p)
@@ -667,7 +652,7 @@ class EngineRuntimePlanTest extends UniTest:
   test("bind grouping sets as a union of aggregations over a shared input") {
     val unchained = engine.withOptimizer(runtime.withDisabled(Optimization.ChainGroupingSets))
     val p         =
-      withQuery("""from lineitem
+      withFlow("""from lineitem
         |group by rollup(l_returnflag, l_linestatus)
         |select l_returnflag, l_linestatus, count(*)""".stripMargin)(unchained.runtimePlan(_))
     debug(p.explain)

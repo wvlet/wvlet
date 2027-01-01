@@ -13,14 +13,11 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.runtime.EqualKeys
 import wvlet.lang.engine.vector.PType
-import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -34,7 +31,7 @@ import scala.util.Using
   * checks that the rewrite applies to an integer key, or to a use that can't tell equal doubles
   * apart, so that the refusal isn't for another reason
   */
-class EngineEqualKeysTest extends UniTest:
+class EngineEqualKeysTest extends UniTest with QueryPlans:
   private val dir     = Paths.get("target/engine-test/equal-keys").toAbsolutePath
   private val options = OptimizerOptions()
     .withValidatePlans(true)
@@ -73,23 +70,14 @@ class EngineEqualKeysTest extends UniTest:
 
   end engine
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def withQuery[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromSqlString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    f(GenSQL.expand(q, summon[Context]))
-
-  private def plan(e: WvletEngine, query: String): String = withQuery(query)(q => e.explain(q))
+  private def plan(e: WvletEngine, query: String): String = withSql(query)(q => e.explain(q))
 
   /** Whether the optimization changes the query's plan, which keeps its rows */
   private def fires(o: Optimization, query: String, base: OptimizerOptions = options): Boolean =
     val on                   = engine.withOptimizer(base)
     val off                  = engine.withOptimizer(base.withDisabled(o))
     def rows(e: WvletEngine) =
-      withQuery(query)(q => e.execute(q).rows.map(_.mkString(",")).toSeq.sorted)
+      withSql(query)(q => e.execute(q).rows.map(_.mkString(",")).toSeq.sorted)
     rows(on) shouldBe rows(off)
     debug(s"${query}\n${plan(on, query)}")
     plan(on, query) != plan(off, query)
@@ -130,7 +118,7 @@ class EngineEqualKeysTest extends UniTest:
          |  from (values (interval '1 month'), (interval '30 days'), (interval '2 days')) t(i)
          |  group by i
          |) t where ${cond}""".stripMargin
-    def counts(cond: String) = withQuery(query(cond))(q => engine.execute(q).rows.map(_.last).toSeq)
+    def counts(cond: String) = withSql(query(cond))(q => engine.execute(q).rows.map(_.last).toSeq)
     counts("cast(i as varchar) = '1 month'") shouldBe Seq(2L)
     counts("cast(i as varchar) = '30 days'") shouldBe Nil
     counts("i = interval '30 days'") shouldBe Seq(2L)
@@ -143,7 +131,7 @@ class EngineEqualKeysTest extends UniTest:
 
   test("filters over join keys that are intervals") {
     // The condition holds for the left key only, whose text differs from that of the right key
-    withQuery("""select count(*) as n
+    withSql("""select count(*) as n
         |from (values (interval '1 month'), (interval '2 days')) a(i)
         |join (values (interval '30 days'), (interval '2 days')) b(j) on a.i = b.j
         |where cast(a.i as varchar) = '1 month'""".stripMargin)(q =>

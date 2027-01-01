@@ -17,7 +17,6 @@ import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.model.plan.Relation
 import wvlet.lang.test.LeanFixture
 import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONArray
@@ -33,8 +32,7 @@ import wvlet.uni.test.UniTest
   * `aggregate_windows` on and off: both must return the decorrelated rows (and DuckDB's), and with
   * the rule on, the min, max, and avg must become windows while the sum stays a join.
   */
-class AggregateWindowsConformanceTest extends UniTest:
-
+class AggregateWindowsConformanceTest extends UniTest with QueryPlans:
   private val fixture: Map[String, JSONValue] = LeanFixture.load(
     getClass,
     "/wvlet/lang/engine/runtime/aggregate-windows-traces.json"
@@ -91,21 +89,13 @@ class AggregateWindowsConformanceTest extends UniTest:
 
   override def afterAll: Unit = conformance.close()
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
   /** The traced query as SQL */
   private def sql(agg: String): String =
     s"select i.id, e.w, (select ${agg}(i2.x) from i as i2 where i2.g = i.g) as v from i, e where i.g = e.e"
 
-  private def compiled[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromSqlString(query)
-    val result    = compiler.compileSingleUnit(unit)
-    given Context = result.context
-    f(EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}")))
-
   /** The result rows, each as its cells' text: values as the fixture writes them */
   private def rows(e: WvletEngine, query: String): Seq[Seq[String]] =
-    compiled(query) { q =>
+    withUnexpandedSql(query) { q =>
       val r = e.execute(GenSQL.expand(q, summon[Context]))
       r.batches
         .flatMap(b =>
@@ -131,7 +121,8 @@ class AggregateWindowsConformanceTest extends UniTest:
     .map(r => arr(r).map(cell))
     .sortBy(_.mkString(","))
 
-  private def explain(e: WvletEngine, query: String): String = compiled(query)(e.explain(_))
+  private def explain(e: WvletEngine, query: String): String =
+    withUnexpandedSql(query)(e.explain(_))
 
   private val cases = fixture.objects("cases")
 
@@ -146,7 +137,7 @@ class AggregateWindowsConformanceTest extends UniTest:
       val expected = traced(c("join_rows"))
       rows(engine, query) shouldBe expected
       rows(off, query) shouldBe expected
-      compiled(query)(conformance.assertMatches(query, _, engine))
+      withUnexpandedSql(query)(conformance.assertMatches(query, _, engine))
       explain(off, query) shouldNotContain "Window["
       if agg == "sum" then
         // A sum over the join's rows counts each row of i once per matching row of e

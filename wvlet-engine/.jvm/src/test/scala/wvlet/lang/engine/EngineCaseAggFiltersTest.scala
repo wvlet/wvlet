@@ -32,14 +32,12 @@ import wvlet.uni.test.UniTest
   * and `const_case_select` marks CASE expressions with constant THEN and ELSE to pick per row. Both
   * return the same rows as without them
   */
-class EngineCaseAggFiltersTest extends UniTest:
+class EngineCaseAggFiltersTest extends UniTest with QueryPlans:
   private val options = OptimizerOptions().withValidatePlans(true)
   private val on      = WvletEngine(optimizer = options)
   private val off     = on.withOptimizer(
     options.withDisabled(Optimization.CaseAggFilters).withDisabled(Optimization.ConstCaseSelect)
   )
-
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 
   private val query =
     """from [
@@ -58,11 +56,9 @@ class EngineCaseAggFiltersTest extends UniTest:
       |order by g""".stripMargin
 
   private def run[A](body: Relation => Context ?=> A): A =
-    val unit           = CompilationUnit.fromWvletString(query)
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    body(q)
+    withUnexpandedFlow(query) { q =>
+      body(q)
+    }
 
   private def physical(e: WvletEngine): Operator = run(q =>
     e.physicalPlan(GenSQL.expand(q, summon[Context]))

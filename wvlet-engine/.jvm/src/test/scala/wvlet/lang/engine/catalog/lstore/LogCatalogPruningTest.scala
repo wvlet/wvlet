@@ -15,9 +15,7 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.engine.EngineTPCHBench
+import wvlet.lang.engine.QueryPlans
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.ColumnPartRange
 import wvlet.lang.engine.catalog.ScanSpec
@@ -34,7 +32,7 @@ import wvlet.uni.test.UniTest
   * scan reads only the files that can match its filter, planning takes row counts and ranges from
   * the catalog, and a copy-on-write rewrite conflicts only with appends that can hold its rows
   */
-class LogCatalogPruningTest extends UniTest:
+class LogCatalogPruningTest extends UniTest with QueryPlans:
   private def newWarehouse(): LogWarehouse = LogWarehouse(
     s"target/engine-lstore-pruning/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
   )
@@ -140,17 +138,13 @@ class LogCatalogPruningTest extends UniTest:
     ) shouldBeTheSameInstanceAs t
   }
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
   private def explainAndRows(e: WvletEngine, query: String): (String, Seq[Long]) =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q   = GenSQL.expand(EngineTPCHBench.queryOf(unit).getOrElse(fail(query)), summon[Context])
-    val res = e.execute(q)
-    val out =
-      res.batches.flatMap(b => (0 until b.size).map(b.column(0).get(_).asInstanceOf[Long])).sorted
-    (e.explain(q), out)
+    withFlow(query) { q =>
+      val res = e.execute(q)
+      val out =
+        res.batches.flatMap(b => (0 until b.size).map(b.column(0).get(_).asInstanceOf[Long])).sorted
+      (e.explain(q), out)
+    }
 
   test("prune a query's scan by the catalog, and read every file with the toggle off") {
     val w       = threeFiles()

@@ -14,19 +14,13 @@
 package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.engine.plan.Planner
-import wvlet.lang.engine.plan.SourceResolver
 import wvlet.lang.engine.runtime.*
-import wvlet.lang.model.plan.RawSQL
-import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 /** The PruneColumns pass, and shared CTEs computing only the columns their readers read */
-class EnginePruneColumnsTest extends UniTest:
+class EnginePruneColumnsTest extends UniTest with QueryPlans:
   import RuntimePlan.*
 
   private val options  = OptimizerOptions().withValidatePlans(true)
@@ -36,30 +30,13 @@ class EnginePruneColumnsTest extends UniTest:
     .tables
     .foreach(t => engine.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def withQuery[A](unit: CompilationUnit)(f: Context ?=> Relation => A): A =
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${unit}"))
-    f(GenSQL.expand(q, summon[Context]))
-
   private def wv(query: String)  = CompilationUnit.fromWvletString(query)
   private def sql(query: String) = CompilationUnit.fromSqlString(query)
 
   /** The plan as the binder builds it, before the passes */
   private def bound(query: String): RuntimePlan =
-    withQuery(wv(query)) { r =>
-      val planner = Planner(
-        engine.catalog,
-        new SourceResolver:
-          override def tableSource(name: String, fullName: String): Option[TableSource] = None
-          override def fileSource(path: String): Option[TableSource]                    = None
-          override def parseSql(r: RawSQL): Relation = fail("No SQL")
-        ,
-        options
-      )
-      RuntimeBinder(planner).bind(r)
+    withUnit(wv(query)) { r =>
+      bind(engine, options, r)
     }
 
   private def pruned(
@@ -72,10 +49,7 @@ class EnginePruneColumnsTest extends UniTest:
     out.output shouldBe p.output
     (out, opt)
 
-  private def explain(query: String): String =
-    val plan = withQuery(sql(query))(q => engine.explain(q))
-    debug(plan)
-    plan
+  private def explain(query: String): String = explainSql(engine, query)
 
   /** The lines of the shared CTE body in a physical plan */
   private def sharedBody(plan: String): Seq[String] =
@@ -87,7 +61,7 @@ class EnginePruneColumnsTest extends UniTest:
       .toSeq
 
   private def rows(e: WvletEngine, query: String): Seq[String] =
-    withQuery(sql(query)) { q =>
+    withUnit(sql(query)) { q =>
       e.execute(q)
         .batches
         .flatMap(b => (0 until b.size).map(i => b.columns.map(_.get(i)).mkString("|")))
@@ -210,7 +184,7 @@ class EnginePruneColumnsTest extends UniTest:
       s"""${cte}select a.l_orderkey, m.mq
          |from t a cross join (select max(l_quantity) as mq from t) m
          |where a.l_partkey < 100""".stripMargin
-    val plan = withQuery(sql(query))(q => fixed.explain(q))
+    val plan = withUnit(sql(query))(q => fixed.explain(q))
     debug(plan)
     plan shouldContain "CrossInput"
     sharedBody(plan).mkString("\n") shouldContain "columns=l_orderkey,l_partkey,l_quantity)"

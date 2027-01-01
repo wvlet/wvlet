@@ -29,15 +29,13 @@ import wvlet.uni.test.UniTest
   * `vector_utf8` computes `to_utf8` over the whole vector, writing the digits of an integer cast to
   * string directly, and returns the same rows as the row function
   */
-class EngineVectorUtf8Test extends UniTest:
+class EngineVectorUtf8Test extends UniTest with QueryPlans:
   private val options = OptimizerOptions()
     .withValidatePlans(true)
     .withDisabled(Optimization.CompiledExprs)
 
   private val on  = WvletEngine(optimizer = options)
   private val off = on.withOptimizer(options.withDisabled(Optimization.VectorUtf8))
-
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 
   private val query =
     """from [
@@ -49,11 +47,9 @@ class EngineVectorUtf8Test extends UniTest:
       |order by id""".stripMargin
 
   private def run[A](body: Relation => Context ?=> A): A =
-    val unit           = CompilationUnit.fromWvletString(query)
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    body(q)
+    withUnexpandedFlow(query) { q =>
+      body(q)
+    }
 
   private def physical(e: WvletEngine): Operator = run(q =>
     e.physicalPlan(GenSQL.expand(q, summon[Context]))

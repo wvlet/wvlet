@@ -13,25 +13,19 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.JoinKind
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.engine.plan.Planner
-import wvlet.lang.engine.plan.SourceResolver
 import wvlet.lang.engine.runtime.*
 import wvlet.lang.engine.udf.UserFunction
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.FunctionApply
 import wvlet.lang.model.expr.UserFunctionCall
-import wvlet.lang.model.plan.RawSQL
 import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 /** The PushDownFilters pass over runtime plans of the TPC-H sample data */
-class EnginePushDownFiltersTest extends UniTest:
+class EnginePushDownFiltersTest extends UniTest with QueryPlans:
   import RuntimePlan.*
 
   private val options = OptimizerOptions().withValidatePlans(true)
@@ -40,28 +34,10 @@ class EnginePushDownFiltersTest extends UniTest:
     .tables
     .foreach(t => engine.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def withQuery[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    f(GenSQL.expand(q, summon[Context]))
-
   /** The plan as the binder builds it, before the passes */
   private def bound(query: String, o: OptimizerOptions = options): RuntimePlan =
-    withQuery(query) { r =>
-      val planner = Planner(
-        engine.catalog,
-        new SourceResolver:
-          override def tableSource(name: String, fullName: String): Option[TableSource] = None
-          override def fileSource(path: String): Option[TableSource]                    = None
-          override def parseSql(r: RawSQL): Relation = fail("No SQL")
-        ,
-        o
-      )
-      RuntimeBinder(planner).bind(r)
+    withFlow(query) { r =>
+      bind(engine, o, r)
     }
 
   private def pushed(p: RuntimePlan, o: OptimizerOptions = options): (RuntimePlan, Optimizer) =
@@ -76,7 +52,7 @@ class EnginePushDownFiltersTest extends UniTest:
     .orElse(p.children.iterator.flatMap(find(_)(f)).nextOption())
 
   private def rows(e: WvletEngine, query: String): Seq[String] =
-    withQuery(query)(q => e.execute(q).rows.map(_.mkString("|")).toSeq.sorted)
+    withFlow(query)(q => e.execute(q).rows.map(_.mkString("|")).toSeq.sorted)
 
   /** The query returns the same rows with the pass and without it */
   private def sameRows(query: String, o: OptimizerOptions = options): Unit =
@@ -212,7 +188,7 @@ class EnginePushDownFiltersTest extends UniTest:
       )
     Seq("join", "left join").foreach { join =>
       val p =
-        withQuery(s"from nation ${join} region on abs(n_regionkey) = r_regionkey") { q =>
+        withFlow(s"from nation ${join} region on abs(n_regionkey) = r_regionkey") { q =>
           // As the compiler binds a call of a registered function
           val r = q.transformUpExpressions { case f: FunctionApply =>
             UserFunctionCall("same_key", f.args.map(_.value), DataType.LongType, f.span)
@@ -410,7 +386,7 @@ class EnginePushDownFiltersTest extends UniTest:
       """from customer
         |left join orders on c_custkey = o_custkey
         |select c_custkey, o_orderkey""".stripMargin
-    val p = withQuery(query)(engine.runtimePlan(_))
+    val p = withFlow(query)(engine.runtimePlan(_))
     find(p) { case j: Join =>
       j.kind shouldBe JoinKind.Left
       j.buildLeft shouldBe true
@@ -494,7 +470,7 @@ class EnginePushDownFiltersTest extends UniTest:
         |join customer on u.k = c_custkey
         |where u.k < 100
         |select c_name""".stripMargin
-    val p = withQuery(query)(engine.runtimePlan(_))
+    val p = withFlow(query)(engine.runtimePlan(_))
     filtersEveryInput(p) shouldBe true
     sameRows(query)
   }

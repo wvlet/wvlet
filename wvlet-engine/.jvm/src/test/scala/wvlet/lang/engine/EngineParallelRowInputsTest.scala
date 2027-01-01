@@ -13,8 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.plan.Optimization
@@ -23,7 +21,6 @@ import wvlet.lang.engine.plan.Parallelizer
 import wvlet.lang.engine.udf.UserFunction
 import wvlet.lang.engine.udf.UserTableFunctionOp
 import wvlet.lang.engine.vector.*
-import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -32,10 +29,9 @@ import java.sql.DriverManager
 /**
   * The inputs of an unnest and an ASOF join run in parallel and can spill (`parallel_row_inputs`)
   */
-class EngineParallelRowInputsTest extends UniTest:
+class EngineParallelRowInputsTest extends UniTest with QueryPlans:
   private val conformance = EngineConformance.tpch(OptimizerOptions().withValidatePlans(true))
   private val engine      = conformance.engine
-  private val compiler    = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 
   // 200K rows in 20 row groups
   private val dir  = Files.createTempDirectory("wvlet-row-inputs")
@@ -55,15 +51,8 @@ class EngineParallelRowInputsTest extends UniTest:
     Files.deleteIfExists(java.nio.file.Path.of(file))
     Files.deleteIfExists(dir)
 
-  private def withQuery[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    f(GenSQL.expand(q, summon[Context]))
-
   private def rowsOf(query: String, e: WvletEngine = engine): Seq[Seq[Any]] =
-    withQuery(query) { q =>
+    withFlow(query) { q =>
       e.execute(q).batches.flatMap(b => (0 until b.size).map(i => b.columns.map(_.get(i)).toSeq))
     }
 
@@ -72,7 +61,7 @@ class EngineParallelRowInputsTest extends UniTest:
   )
 
   private def plan(query: String, e: WvletEngine = engine): Operator =
-    withQuery(query)(e.physicalPlan(_))
+    withFlow(query)(e.physicalPlan(_))
 
   private def ops(op: Operator): Seq[Operator] = op +: (op.children ++ op.sharedInputs).flatMap(ops)
 

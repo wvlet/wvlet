@@ -13,8 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -23,17 +21,13 @@ import java.sql.DriverManager
 import scala.util.Using
 
 /** Struct fields read from Parquet hold the same values as top-level columns of their type */
-class EngineNestedParquetValuesTest extends UniTest:
+class EngineNestedParquetValuesTest extends UniTest with QueryPlans:
   private val dir = Paths.get("target/engine-test/nested-parquet-values").toAbsolutePath
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
   private def run(query: String): Seq[String] =
-    val unit      = CompilationUnit.fromSqlString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    engine.execute(GenSQL.expand(q, summon[Context])).rows.map(_.mkString(",")).toSeq
+    withSql(query) { q =>
+      engine.execute(q).rows.map(_.mkString(",")).toSeq
+    }
 
   private val engine: WvletEngine =
     Files.createDirectories(dir)

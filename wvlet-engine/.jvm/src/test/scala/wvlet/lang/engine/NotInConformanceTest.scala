@@ -14,7 +14,6 @@
 package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.exec.JoinKind
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
@@ -36,7 +35,7 @@ import wvlet.uni.test.UniTest
   * `x = y` would not. This test checks, for each traced subquery, that the engine returns the
   * model's rows and values, with decorrelation on and off, and that DuckDB agrees.
   */
-class NotInConformanceTest extends UniTest:
+class NotInConformanceTest extends UniTest with QueryPlans:
   import RuntimePlan.*
 
   private val fixture: Map[String, JSONValue] = LeanFixture.load(
@@ -82,18 +81,15 @@ class NotInConformanceTest extends UniTest:
 
   override def afterAll: Unit = conformance.close()
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
   private def withQuery[A](query: String, sql: Boolean)(f: Context ?=> Relation => A): A =
     val unit =
       if sql then
         CompilationUnit.fromSqlString(query)
       else
         CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    f(GenSQL.expand(q, summon[Context]))
+    withUnit(unit) { q =>
+      f(q)
+    }
 
   private def rowsOf(e: WvletEngine, query: String, sql: Boolean = false): List[List[String]] =
     withQuery(query, sql) { q =>

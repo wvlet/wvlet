@@ -14,7 +14,6 @@
 package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.exec.AggSpill
 import wvlet.lang.engine.exec.JoinSpill
 import wvlet.lang.engine.exec.SortSpill
@@ -30,7 +29,7 @@ import java.nio.file.Paths
   * compares doubles, as in DuckDB. What tells the zeros apart (`atan2`, dividing by them) still
   * does
   */
-class EngineDoubleEqualityTest extends UniTest:
+class EngineDoubleEqualityTest extends UniTest with QueryPlans:
   private val dir = Paths.get("target/engine-test/double-equality").toAbsolutePath
   Files.createDirectories(dir)
 
@@ -73,19 +72,15 @@ class EngineDoubleEqualityTest extends UniTest:
     OptimizerOptions().withDisabled(wvlet.lang.engine.plan.Optimization.values.toSeq*)
   )
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
   private def check(queries: String*): Unit = checkOn(
     Seq("default" -> engine, "spilled" -> spilled, "no optimization" -> plain),
     queries
   )
 
   private def rowsOf(e: WvletEngine, query: String): Seq[String] =
-    val unit      = CompilationUnit.fromSqlString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    e.execute(GenSQL.expand(q, summon[Context])).rows.map(_.mkString(",")).toSeq
+    withSql(query) { q =>
+      e.execute(q).rows.map(_.mkString(",")).toSeq
+    }
 
   /** Rows in the same order too */
   private def checkOrder(queries: String*): Unit = checkOn(
@@ -100,14 +95,11 @@ class EngineDoubleEqualityTest extends UniTest:
       ordered: Boolean = false
   ): Unit =
     val failures = queries.flatMap { query =>
-      val unit      = CompilationUnit.fromSqlString(query)
-      val r         = compiler.compileSingleUnit(unit)
-      given Context = r.context
-      val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-      val e         = GenSQL.expand(q, summon[Context])
-      engines.flatMap { (n, t) =>
-        val r = conformance.compare(query, e, target = t, ordered = ordered)
-        Option.when(!r.matched)(s"${n}: ${query}\n${r.message}")
+      withSql(query) { q =>
+        engines.flatMap { (n, t) =>
+          val r = conformance.compare(query, q, target = t, ordered = ordered)
+          Option.when(!r.matched)(s"${n}: ${query}\n${r.message}")
+        }
       }
     }
     if failures.nonEmpty then

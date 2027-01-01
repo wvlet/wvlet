@@ -13,7 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
 import wvlet.lang.engine.catalog.IcebergWriter
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
@@ -33,7 +32,7 @@ import java.sql.DriverManager
   * into its data files and with its manifests' statistics, returning the rows uni's dataset reader
   * returns for the whole table
   */
-class IcebergFilesTest extends UniTest:
+class IcebergFilesTest extends UniTest with QueryPlans:
   private val options = OptimizerOptions().withValidatePlans(true)
   private val on      = WvletEngine(optimizer = options)
   private val off     = on.withOptimizer(options.withDisabled(Optimization.DatasetFileScans))
@@ -81,14 +80,10 @@ class IcebergFilesTest extends UniTest:
     }
     dir.toString
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
   private def rows(e: WvletEngine, query: String): Seq[String] =
-    val unit           = CompilationUnit.fromWvletString(query)
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    e.execute(q).rows.map(_.mkString(",")).toSeq.sorted
+    withUnexpandedFlow(query) { q =>
+      e.execute(q).rows.map(_.mkString(",")).toSeq.sorted
+    }
 
   private def ids(src: ParquetSource, spec: ScanSpec): Seq[Long] =
     src

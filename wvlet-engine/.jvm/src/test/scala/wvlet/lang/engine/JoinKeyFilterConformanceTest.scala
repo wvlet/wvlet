@@ -18,7 +18,6 @@ import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.exec.JoinKind
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.model.plan.Relation
 import wvlet.lang.test.LeanFixture
 import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON
@@ -39,16 +38,13 @@ import wvlet.uni.test.UniTest
   * whose rows a filter over the other input's keys may drop are exactly those
   * `Lowering.filteredProbe` gives a filter.
   */
-class JoinKeyFilterConformanceTest extends UniTest:
-
+class JoinKeyFilterConformanceTest extends UniTest with QueryPlans:
   private val options     = OptimizerOptions().withValidatePlans(true)
   private val conformance = EngineConformance.tpch(options)
   private val engine      = conformance.engine
   private val off         = engine.withOptimizer(options.withDisabled(Optimization.JoinKeyFilters))
 
   override def afterAll: Unit = conformance.close()
-
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 
   private val fixture: Map[String, JSONValue] = LeanFixture.load(
     getClass,
@@ -109,14 +105,8 @@ class JoinKeyFilterConformanceTest extends UniTest:
            |  group by lk, lid, rk, rid
            |) t where ${cond}""".stripMargin
 
-  private def compiled[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromSqlString(query)
-    val result    = compiler.compileSingleUnit(unit)
-    given Context = result.context
-    f(EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}")))
-
   private def rows(e: WvletEngine, query: String): Seq[String] =
-    compiled(query) { q =>
+    withUnexpandedSql(query) { q =>
       e.execute(GenSQL.expand(q, summon[Context]))
         .batches
         .flatMap(b =>
@@ -127,7 +117,8 @@ class JoinKeyFilterConformanceTest extends UniTest:
         .sorted
     }
 
-  private def explain(e: WvletEngine, query: String): String = compiled(query)(e.explain(_))
+  private def explain(e: WvletEngine, query: String): String =
+    withUnexpandedSql(query)(e.explain(_))
 
   private val cases = fixture.objects("cases")
 
@@ -142,7 +133,7 @@ class JoinKeyFilterConformanceTest extends UniTest:
       val expected = arr(c("rows")).map(row => arr(row).map(cell).mkString("|")).sorted
       rows(engine, query) shouldBe expected
       rows(off, query) shouldBe expected
-      compiled(query)(conformance.assertMatches(query, _, engine))
+      withUnexpandedSql(query)(conformance.assertMatches(query, _, engine))
       // With the rule, the other input is filtered too: the plans differ
       explain(engine, query) shouldNotBe explain(off, query)
     }

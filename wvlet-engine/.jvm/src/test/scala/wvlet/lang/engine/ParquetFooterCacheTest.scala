@@ -13,7 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
 import wvlet.lang.engine.catalog.*
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
@@ -30,7 +29,7 @@ import java.nio.file.StandardCopyOption
   * optimization off every open parses the footer as before. Distinct-count estimates are cached per
   * file version the same way, with or without the optimization
   */
-class ParquetFooterCacheTest extends UniTest:
+class ParquetFooterCacheTest extends UniTest with QueryPlans:
   private val dir = Paths.get("target/engine-test/footer-cache").toAbsolutePath
   Files.createDirectories(dir)
 
@@ -236,13 +235,10 @@ class ParquetFooterCacheTest extends UniTest:
     ParquetSource.cachedDistinctVersion(link.toString, "n_name") shouldBe None
   }
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
   private def count(engine: WvletEngine, path: String): Any =
-    val unit           = CompilationUnit.fromWvletString(s"from '${path}'\nagg _.count")
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    engine.execute(BenchmarkQueries.queryOf(unit).get).rows.next().head
+    withUnexpandedFlow(s"from '${path}'\nagg _.count") { q =>
+      engine.execute(q).rows.next().head
+    }
 
   test("should follow the engine's parquet_footer_cache toggle") {
     val on = copy(nation, "engine-on.parquet")

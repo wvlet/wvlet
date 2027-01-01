@@ -58,8 +58,7 @@ import wvlet.uni.test.UniTest
   * For a moved time window, it runs the window's terms ([[ContextWindow.terms]]) at the new time
   * over the sources' old versions.
   */
-class IncrementalConformanceTest extends UniTest:
-
+class IncrementalConformanceTest extends UniTest with QueryPlans:
   private val fixture: Map[String, JSONValue] = LeanFixture.load(
     getClass,
     "/wvlet/lang/engine/incremental/incremental-traces.json"
@@ -97,8 +96,7 @@ class IncrementalConformanceTest extends UniTest:
 
   private val schema = Schema(IndexedSeq(Field("c0", PType.Int64), Field("c1", PType.Int64)))
 
-  private val engine   = WvletEngine()
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
+  private val engine = WvletEngine()
 
   private val queries = Map(
     "scan"    -> "select c0, c1 from s0",
@@ -148,13 +146,6 @@ class IncrementalConformanceTest extends UniTest:
       "select c0, c1, rank() over (partition by c0 order by c1 desc nulls last) as r from (select s0.c0 as c0, s1.c0 as c1 from s0 left join s1 on s0.c0 = s1.c1)"
   )
 
-  // Compiles a SQL query and gives its plan with the compilation's context
-  private def compiled[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromSqlString(query)
-    val result    = compiler.compileSingleUnit(unit)
-    given Context = result.context
-    f(EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}")))
-
   private def execute(r: Relation)(using ctx: Context): EngineResult = engine.execute(
     GenSQL.expand(r, ctx)
   )
@@ -184,7 +175,7 @@ class IncrementalConformanceTest extends UniTest:
       .flatMap(t => ZSet.rowsOf(execute(t).batches))
 
   private def run(query: String, side: String, changed: Set[String]): Seq[ZSet.Row] =
-    compiled(query)(q => terms(q, side, changed))
+    withUnexpandedSql(query)(q => terms(q, side, changed))
 
   // The change of an aggregation: the rows of the keys of the changed input rows, recomputed over
   // the new sources, minus the old rows of those keys. Checks the keys, and the merge of an
@@ -195,7 +186,7 @@ class IncrementalConformanceTest extends UniTest:
       old: Seq[ZSet.Row],
       c: Map[String, JSONValue]
   ): Seq[(ZSet.Row, Long)] =
-    compiled(query) { q =>
+    withUnexpandedSql(query) { q =>
       val k = KeyedDelta
         .of(q)
         .getOrElse(fail(s"No aggregation in ${query}"))
@@ -572,7 +563,7 @@ class IncrementalConformanceTest extends UniTest:
           NoSpan
         )
         def side(plus: Boolean): Seq[ZSet.Row] =
-          compiled(windowQueries(name)) { q =>
+          withUnexpandedSql(windowQueries(name)) { q =>
             ContextWindow
               .terms(q, _ => oldTime, plus, n => Some(s"${n}_old"), n => Some(s"${n}_none"))
               .flatMap(t => QueryClock.at(januaryMicros(newDay))(ZSet.rowsOf(execute(t).batches)))

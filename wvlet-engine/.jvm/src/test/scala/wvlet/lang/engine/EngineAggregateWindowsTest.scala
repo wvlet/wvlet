@@ -13,8 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
@@ -23,7 +21,7 @@ import wvlet.uni.test.UniTest
   * A min, max, or avg per key over the same rows that a join reads it back into becomes a window
   * over the join's rows (`aggregate_windows`), with the rows DuckDB returns
   */
-class EngineAggregateWindowsTest extends UniTest:
+class EngineAggregateWindowsTest extends UniTest with QueryPlans:
   private val options     = OptimizerOptions().withValidatePlans(true)
   private val conformance = EngineConformance.tpch(options)
   private val disabled    = conformance
@@ -32,28 +30,17 @@ class EngineAggregateWindowsTest extends UniTest:
 
   override def afterAll: Unit = conformance.close()
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def explain(e: WvletEngine, query: String): String =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    e.explain(GenSQL.expand(q, summon[Context]))
-
   /** Whether the rule rewrites the query, which matches DuckDB with the rule on and off */
   private def windowed(query: String): Boolean =
     val on = conformance.compareQuery(query)
     on.matched shouldBe true
     on.message.startsWith("skipped") shouldBe false
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val off       = conformance.compare(query, GenSQL.expand(q, summon[Context]), target = disabled)
-    off.matched shouldBe true
-    explain(disabled, query) shouldNotContain "Window["
-    explain(conformance.engine, query).contains("Window[")
+    withFlow(query) { q =>
+      val off = conformance.compare(query, q, target = disabled)
+      off.matched shouldBe true
+      explainFlow(disabled, query) shouldNotContain "Window["
+      explainFlow(conformance.engine, query).contains("Window[")
+    }
 
   private def tpch(name: String): Unit =
     val unit = conformance.units.find(_.sourceFile.fileName == name).get

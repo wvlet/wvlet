@@ -24,7 +24,6 @@ import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.Schema
-import wvlet.lang.model.plan.Relation
 import wvlet.lang.test.LeanFixture
 import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONArray
@@ -44,8 +43,7 @@ import java.util.concurrent.atomic.AtomicInteger
   * be read once, except for `count(distinct x)` and `array_agg`, whose aggregations run on one
   * thread.
   */
-class FuseAggregatesConformanceTest extends UniTest:
-
+class FuseAggregatesConformanceTest extends UniTest with QueryPlans:
   private val fixture: Map[String, JSONValue] = LeanFixture.load(
     getClass,
     "/wvlet/lang/engine/fusion-traces.json"
@@ -145,19 +143,11 @@ class FuseAggregatesConformanceTest extends UniTest:
 
   override def afterAll: Unit = conformance.close()
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
-  private def compiled[A](query: String)(f: Context ?=> Relation => A): A =
-    val unit      = CompilationUnit.fromSqlString(query)
-    val result    = compiler.compileSingleUnit(unit)
-    given Context = result.context
-    f(EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}")))
-
   /** The result rows, each as its cells' text, and the scans of t it took */
   private def run(e: WvletEngine, query: String): (Seq[Seq[String]], Int) =
     val before = t.scans.get()
     val rows   =
-      compiled(query) { q =>
+      withUnexpandedSql(query) { q =>
         val r = e.execute(GenSQL.expand(q, summon[Context]))
         r.batches
           .flatMap(b =>
@@ -181,7 +171,7 @@ class FuseAggregatesConformanceTest extends UniTest:
     (rows, t.scans.get() - before)
 
   private def matchesDuckDB(query: String): Boolean =
-    compiled(query) { q =>
+    withUnexpandedSql(query) { q =>
       conformance.compare(query, GenSQL.expand(q, summon[Context])).matched
     }
 
@@ -301,7 +291,7 @@ class FuseAggregatesConformanceTest extends UniTest:
 
   test("the masks cover exactly the aggregates the model proves") {
     def maskable(expr: String): Boolean =
-      compiled(s"select ${expr} from t") { q =>
+      withUnexpandedSql(s"select ${expr} from t") { q =>
         var found = false
         q.traverseExpressions {
           case e if AggregateMask.callOf(e).isDefined =>
@@ -402,7 +392,7 @@ class FuseAggregatesConformanceTest extends UniTest:
     e.catalog.register(sorted)
     def scans(query: String): Int =
       val before = sorted.scans.get()
-      compiled(query)(q => e.execute(GenSQL.expand(q, summon[Context])).batches.size)
+      withUnexpandedSql(query)(q => e.execute(GenSQL.expand(q, summon[Context])).batches.size)
       sorted.scans.get() - before
     // One part each, of different columns: the fused `or` would read the whole table
     scans(

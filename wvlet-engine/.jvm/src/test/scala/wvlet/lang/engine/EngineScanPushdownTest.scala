@@ -24,7 +24,7 @@ import java.nio.file.Paths
 import java.sql.DriverManager
 
 /** Scans read only the referenced columns and skip Parquet row groups by statistics */
-class EngineScanPushdownTest extends UniTest:
+class EngineScanPushdownTest extends UniTest with QueryPlans:
   private val engine = WvletEngine()
 
   /** An in-memory table that records the columns each scan asks for */
@@ -51,14 +51,11 @@ class EngineScanPushdownTest extends UniTest:
   )
 
   engine.catalog.register(wide)
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 
   private def run[A](query: String)(body: (WvletEngine, Relation) => Context ?=> A): A =
-    val unit           = CompilationUnit.fromWvletString(query)
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    body(engine, q)
+    withUnexpandedFlow(query) { q =>
+      body(engine, q)
+    }
 
   private def explain(query: String): String = run(query)((e, q) => e.explain(q))
 

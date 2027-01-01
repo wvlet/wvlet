@@ -24,9 +24,7 @@ import java.sql.DriverManager
   * SQL set operations, run on the engine and printed back to SQL, against DuckDB running the
   * original text
   */
-class EngineSetOperationsTest extends UniTest:
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
+class EngineSetOperationsTest extends UniTest with QueryPlans:
   private def duckdb(sql: String): Seq[Seq[String]] =
     Class.forName("org.duckdb.DuckDBDriver")
     val conn = DriverManager.getConnection("jdbc:duckdb:")
@@ -84,27 +82,23 @@ class EngineSetOperationsTest extends UniTest:
 
   for (q, expected) <- wvletQueries do
     test(q) {
-      val unit           = CompilationUnit.fromWvletString(q)
-      val r              = compiler.compileSingleUnit(unit)
-      given ctx: Context = r.context
-      val rel            = EngineTPCHBench.queryOf(unit).getOrElse(fail("No query"))
-      val printed        = SqlGenerator(CodeFormatterConfig(sqlDBType = DBType.DuckDB)).print(rel)
-      debug(printed)
-      duckdb(printed).flatten.sorted shouldBe expected.map(_.toString)
+      withUnexpandedFlow(q) { rel =>
+        val printed = SqlGenerator(CodeFormatterConfig(sqlDBType = DBType.DuckDB)).print(rel)
+        debug(printed)
+        duckdb(printed).flatten.sorted shouldBe expected.map(_.toString)
+      }
     }
 
   for q <- queries do
     test(q) {
-      val expected       = duckdb(q).map(_.toString).sorted
-      val unit           = CompilationUnit.fromSqlString(q)
-      val r              = compiler.compileSingleUnit(unit)
-      given ctx: Context = r.context
-      val rel            = EngineTPCHBench.queryOf(unit).getOrElse(fail("No query"))
-      val rows           = WvletEngine().execute(rel).rows.map(_.map(String.valueOf)).toSeq
-      rows.map(_.toVector.toString).sorted shouldBe expected
+      val expected = duckdb(q).map(_.toString).sorted
+      withUnexpandedSql(q) { rel =>
+        val rows = WvletEngine().execute(rel).rows.map(_.map(String.valueOf)).toSeq
+        rows.map(_.toVector.toString).sorted shouldBe expected
 
-      val printed = SqlGenerator(CodeFormatterConfig(sqlDBType = DBType.DuckDB)).print(rel)
-      duckdb(printed).map(_.toString).sorted shouldBe expected
+        val printed = SqlGenerator(CodeFormatterConfig(sqlDBType = DBType.DuckDB)).print(rel)
+        duckdb(printed).map(_.toString).sorted shouldBe expected
+      }
     }
 
 end EngineSetOperationsTest

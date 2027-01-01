@@ -1,7 +1,6 @@
 package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
@@ -11,7 +10,7 @@ import wvlet.uni.test.UniTest
   * `reduce_window_keys`, `window_top_n_prefix`) return the rows of the unoptimized plan and of
   * DuckDB, and fire only where they apply
   */
-class EngineWindowRewritesTest extends UniTest:
+class EngineWindowRewritesTest extends UniTest with QueryPlans:
   private val rewrites = Seq(
     Optimization.CollapseWindowFrames,
     Optimization.WindowPartitionFilters,
@@ -26,8 +25,6 @@ class EngineWindowRewritesTest extends UniTest:
   private val off         = engine.withOptimizer(options.withDisabled(rewrites*))
 
   override def afterAll: Unit = conformance.close()
-
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 
   /**
     * A filter over a select with windows, as a subquery: the generated SQL folds `where` into the
@@ -46,16 +43,14 @@ class EngineWindowRewritesTest extends UniTest:
         CompilationUnit.fromSqlString(query)
       else
         CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val e         = GenSQL.expand(q, summon[Context])
-    val without   = engine.withOptimizer(options.withDisabled(o))
-    // The rows match DuckDB's with everything on, with only `o` off, and with no rewrite
-    conformance.assertMatches(query, e)
-    conformance.assertMatches(query, e, target = without)
-    conformance.assertMatches(query, e, target = off)
-    (without.explain(e), engine.explain(e))
+    withUnit(unit) { e =>
+      val without = engine.withOptimizer(options.withDisabled(o))
+      // The rows match DuckDB's with everything on, with only `o` off, and with no rewrite
+      conformance.assertMatches(query, e)
+      conformance.assertMatches(query, e, target = without)
+      conformance.assertMatches(query, e, target = off)
+      (without.explain(e), engine.explain(e))
+    }
 
   private def fires(o: Optimization)(query: String): String =
     val (before, after) = plans(query, o)

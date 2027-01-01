@@ -13,8 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.plan.ColumnNotFound
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
@@ -25,7 +23,7 @@ import wvlet.uni.test.UniTest
   * missing-column signal carries no stack trace (`planning_memo`), with the same plans and the rows
   * DuckDB returns
   */
-class EnginePlanningMemoTest extends UniTest:
+class EnginePlanningMemoTest extends UniTest with QueryPlans:
   private val options     = OptimizerOptions().withValidatePlans(true)
   private val conformance = EngineConformance.tpch(options)
   private val disabled    = conformance
@@ -34,23 +32,18 @@ class EnginePlanningMemoTest extends UniTest:
 
   override def afterAll: Unit = conformance.close()
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-
   /** The correlation checks of planning the query, its plans, and whether its rows match DuckDB */
   private def check(query: String): (Int, Int) =
-    val unit      = CompilationUnit.fromWvletString(query)
-    val r         = compiler.compileSingleUnit(unit)
-    given Context = r.context
-    val q         = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
-    val sql       = GenSQL.expand(q, summon[Context])
-    conformance.compare(query, sql, target = conformance.engine).matched shouldBe true
-    conformance.compare(query, sql, target = disabled).matched shouldBe true
-    conformance.engine.explain(sql) shouldBe disabled.explain(sql)
-    def checks(e: WvletEngine): Int =
-      val planner = e.newPlanner
-      planner.plan(sql).close()
-      planner.correlationChecks
-    (checks(conformance.engine), checks(disabled))
+    withFlow(query) { sql =>
+      conformance.compare(query, sql, target = conformance.engine).matched shouldBe true
+      conformance.compare(query, sql, target = disabled).matched shouldBe true
+      conformance.engine.explain(sql) shouldBe disabled.explain(sql)
+      def checks(e: WvletEngine): Int =
+        val planner = e.newPlanner
+        planner.plan(sql).close()
+        planner.correlationChecks
+      (checks(conformance.engine), checks(disabled))
+    }
 
   test("check a correlated scalar subquery once (TPC-H q17)") {
     val (on, off) = check("""from lineitem, part
