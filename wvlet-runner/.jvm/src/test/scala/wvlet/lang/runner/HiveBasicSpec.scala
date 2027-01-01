@@ -96,7 +96,6 @@ class HiveBasicSpec extends ConnectorSpecRunner("spec/basic", _ != "concat-value
         "model/model1",
         "nested-json",
         "query",
-        "unnest-cross-join",
         "update/append-to-file",
         "with-cte"
       ),
