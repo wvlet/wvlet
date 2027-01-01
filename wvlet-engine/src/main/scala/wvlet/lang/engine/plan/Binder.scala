@@ -1478,7 +1478,7 @@ class Binder(
           value(c).map(_.negate())
         case l: LongLiteral =>
           Some(JBigDecimal.valueOf(l.value))
-        case d: DecimalLiteral if d.value.forall(_.isDigit) =>
+        case d: DecimalLiteral if d.value.nonEmpty && d.value.forall(_.isDigit) =>
           Some(JBigDecimal(d.value))
         case _ =>
           None
