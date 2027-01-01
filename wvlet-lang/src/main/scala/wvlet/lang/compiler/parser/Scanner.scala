@@ -42,15 +42,12 @@ class ScanState[Token](var token: Token, startFrom: Int = 0):
   var offset: Int = startFrom
   // The offset of the character immediately before the current token
   var lastOffset: Int = startFrom
-  // the offset of the newline immediately before the current token, or -1 if the current token is not the first one after a newline
-  var lineOffset: Int = -1
 
   def copyFrom(s: ScanState[Token]): Unit =
     token = s.token
     str = s.str
     offset = s.offset
     lastOffset = s.lastOffset
-    lineOffset = s.lineOffset
 
   def toTokenData(lastCharOffset: Int): TokenData[Token] = TokenData(
     token,
@@ -340,11 +337,6 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
 
   protected def initOffset(): Unit =
     current.offset = charOffset - 1
-    current.lineOffset =
-      if current.lastOffset < lineStartOffset then
-        lineStartOffset
-      else
-        -1
     if config.debugScanner then
       trace(
         sourceFile.hideSecrets(
