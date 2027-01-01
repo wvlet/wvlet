@@ -19,6 +19,8 @@ import wvlet.uni.io.FileSystem
 import wvlet.uni.test.UniTest
 
 class WriterWatchTest extends UniTest:
+  import HeldLog.eventually
+
   private class Cluster extends AutoCloseable:
     private val dir = OltpTestDirs.newDir("watch")
     val nodes       = (0 until 3).map(i => LogNode(i, dir / s"node-${i}"))
@@ -107,25 +109,18 @@ class WriterWatchTest extends UniTest:
     c.close()
   }
 
-  private def await(what: String)(condition: => Boolean): Unit =
-    val deadline = System.nanoTime() + 20000000000L
-    while !condition do
-      if System.nanoTime() > deadline then
-        fail(s"Not in time: ${what}")
-      Thread.sleep(5)
-
   test("should not let the next writer open while the one before may answer reads") {
     val c = Cluster()
     @volatile
     var reached = Set(0, 1, 2)
     val a       = c.openLog("a", 2000, seen(c.nodes, reached))
-    await("a holds the lease")(a.isHeld)
+    eventually("a holds the lease")(a.isHeld)
     // Cut off from two nodes, a goes on for a while
     reached = Set(2)
     // Not after a wait: the nodes have heard from a just now
     val b = c.openLog("b", 2000)
     a.isHeld shouldBe false
-    await("b holds the lease")(b.isHeld)
+    eventually("b holds the lease")(b.isHeld)
     a.isHeld shouldBe false
     a.close()
     b.close()
@@ -137,8 +132,8 @@ class WriterWatchTest extends UniTest:
     val a = c.openLog("a", 500)
     a.isReplaced shouldBe false
     val b = c.openLog("b", 500)
-    await("a knows")(a.isReplaced)
-    await("the lease ends")(!a.isHeld)
+    eventually("a knows")(a.isReplaced)
+    eventually("the lease ends")(!a.isHeld)
     b.isReplaced shouldBe false
     a.close()
     b.close()

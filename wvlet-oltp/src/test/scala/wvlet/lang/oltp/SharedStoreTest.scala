@@ -25,6 +25,8 @@ import java.util.concurrent.TimeUnit
 
 /** A store that goes on, on another machine, from its log nodes and the shared storage */
 class SharedStoreTest extends UniTest:
+  import HeldLog.eventually
+
   private val small      = OltpConfig(memtableBytes = 4 << 10)
   private val everything = KeyRange(Bytes(""), None)
 
@@ -97,13 +99,6 @@ class SharedStoreTest extends UniTest:
 
   private def rows(s: OltpStore): Vector[(Bytes, Bytes)] =
     s.scan(everything, s.currentVersion).toVector
-
-  private def eventually(what: String)(isDone: => Boolean): Unit =
-    val until = System.nanoTime() + 20_000_000_000L
-    while !isDone do
-      if System.nanoTime() > until then
-        fail(s"Not in 20 s: ${what}")
-      Thread.sleep(10)
 
   test("should go on from an empty folder with every acknowledged commit") {
     withCluster { c =>

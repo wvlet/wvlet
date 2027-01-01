@@ -25,6 +25,7 @@ import wvlet.lang.engine.vector.Field
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.Schema
 import wvlet.lang.oltp.FailingLog
+import wvlet.lang.oltp.HeldLog
 import wvlet.lang.oltp.LsmStore
 import wvlet.lang.oltp.MemoryCommitLog
 import wvlet.lang.oltp.OltpConfig
@@ -101,12 +102,7 @@ class StoreMirrorTest extends UniTest:
       case other =>
         fail(s"Unexpected status: ${other}")
 
-  private def await(what: => Any)(done: => Boolean): Unit =
-    val deadline = System.nanoTime() + 60.seconds.toNanos
-    while !done do
-      if System.nanoTime() > deadline then
-        fail(s"Timed out: ${what}")
-      Thread.sleep(5)
+  private def await(what: => Any)(done: => Boolean): Unit = HeldLog.eventually(s"${what}", 60)(done)
 
   private def awaitUpToDate(c: Connector): Unit =
     await(status(c)) {

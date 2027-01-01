@@ -13,6 +13,9 @@
  */
 package wvlet.lang.oltp
 
+import wvlet.uni.test.AssertionFailure
+import wvlet.uni.test.TestSource
+
 import java.util.concurrent.Semaphore
 
 /** A log whose appends end only when the test lets them, in success or in failure */
@@ -85,9 +88,12 @@ end HeldTruncations
 
 object HeldLog:
   /** Waits for a condition that other threads bring about */
-  def eventually(what: => String)(cond: => Boolean): Unit =
-    val deadline = System.nanoTime() + 20000000000L
-    while !cond && System.nanoTime() < deadline do
+  def eventually(what: => String, seconds: Int = 20)(cond: => Boolean)(using
+      source: TestSource
+  ): Unit =
+    val deadline = System.nanoTime() + seconds * 1000000000L
+    // Once per pass: a condition that held may not hold a moment later
+    while !cond do
+      if System.nanoTime() > deadline then
+        throw AssertionFailure(s"Timed out after ${seconds} s: ${what}", source)
       Thread.sleep(1)
-    if !cond then
-      throw AssertionError(what)
