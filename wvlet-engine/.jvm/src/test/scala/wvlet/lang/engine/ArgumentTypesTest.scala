@@ -49,6 +49,9 @@ class ArgumentTypesTest extends UniTest:
     test(s"accept: ${e}") {
       val (duckdb, engine) = results(e)
       duckdb shouldNotContain "error"
+      // Without the types, as an untyped NULL has another name for its type in each engine
+      def values(r: String) = r.substring(r.indexOf(": ") + 2)
+      values(engine) shouldBe values(duckdb)
       engine shouldNotContain "error"
     }
 

@@ -16,6 +16,8 @@ package wvlet.lang.engine
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
 
+import scala.util.control.NonFatal
+
 /**
   * Queries in spec/basic on the engine must return the same rows as DuckDB, with every runtime plan
   * checked by the plan validator
@@ -32,9 +34,22 @@ class EngineBasicSpecTest extends UniTest:
 
   override def afterAll: Unit = conformance.close()
 
+  test("list only known gaps that exist") {
+    (knownGaps -- conformance.units.map(_.sourceFile.fileName)) shouldBe Set.empty
+  }
+
   for unit <- conformance.units do
     test(unit.sourceFile.fileName) {
       if knownGaps.contains(unit.sourceFile.fileName) then
+        val results =
+          try
+            conformance.run(unit)
+          catch
+            case NonFatal(e) =>
+              debug(e)
+              Nil
+        if results.nonEmpty && results.forall(_.matched) then
+          fail("All queries of this file match now: remove it from knownGaps")
         ignore("Depends on DuckDB-specific catalogs, functions, or types")
       conformance
         .run(unit)

@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine
 
+import wvlet.lang.model.RelationType
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -32,7 +33,17 @@ class CsvPipeTest extends UniTest:
       dir.getFileSystem.getPath("a.csv")
     )
     for p <- Seq(pipe, absolute, relative) do
-      WvletEngine().fileSchema(p.toString) shouldBe None
+      @volatile
+      var schema: Option[Option[RelationType]] = None
+      val reader                               =
+        new Thread:
+          override def run(): Unit = schema = Some(WvletEngine().fileSchema(p.toString))
+      reader.setDaemon(true)
+      reader.start()
+      reader.join(20000)
+      if reader.isAlive then
+        fail(s"Typing ${p} waits for the pipe")
+      schema shouldBe Some(None)
   }
 
   test("type a link to a file") {

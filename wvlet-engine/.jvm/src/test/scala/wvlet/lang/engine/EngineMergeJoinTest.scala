@@ -72,13 +72,16 @@ class EngineMergeJoinTest extends UniTest:
 
   private val dir: Path = Paths.get("target/engine-test/merge-join").toAbsolutePath
 
+  private def deleteFolder(d: Path): Unit =
+    if Files.exists(d) then
+      Files.walk(d).sorted(Comparator.reverseOrder()).forEach(Files.delete)
+
   /**
     * 1.2M orders on even keys, and 2M lines on keys spread over twice the orders' range (lines of
     * missing orders, orders without lines), every 50th line key NULL; files of 200K rows
     */
   private lazy val (orders, lines, unsortedOrders): (String, String, String) =
-    if Files.exists(dir) then
-      Files.walk(dir).sorted(Comparator.reverseOrder()).forEach(Files.delete)
+    deleteFolder(dir)
     Files.createDirectories(dir)
     val byFile = ParquetDatasetWriteOptions.default.withMaxRowsPerFile(200_000)
     val o      = (0 until 1_200_000).map(i => MergeOrder(i * 2L, i % 97))
@@ -94,13 +97,13 @@ class EngineMergeJoinTest extends UniTest:
   /** 1.2M rows in runs of 16 per key, so that joining it to itself gives 16 times its rows */
   private lazy val runs: String =
     val d = s"${dir}-runs"
-    if !Files.exists(Paths.get(d)) then
-      val rows = (0 until 1_200_000).map(i => MergeRun(i / 16L, i % 13))
-      Parquet.writeDataset(
-        d,
-        rows,
-        ParquetDatasetWriteOptions.default.withMaxRowsPerFile(100_000).withSortBy("r_key")
-      )
+    deleteFolder(Paths.get(d))
+    val rows = (0 until 1_200_000).map(i => MergeRun(i / 16L, i % 13))
+    Parquet.writeDataset(
+      d,
+      rows,
+      ParquetDatasetWriteOptions.default.withMaxRowsPerFile(100_000).withSortBy("r_key")
+    )
     d
 
   private def relation(query: String)(body: (Relation, Context) => Unit): Unit =
@@ -196,9 +199,15 @@ class EngineMergeJoinTest extends UniTest:
 
   /**
     * The most output bytes the ranges of the plan's parallel merge join buffered, and the query's
-    * peak reserved bytes, draining it slowly at first so that the ranges' tasks run ahead
+    * peak reserved bytes, draining it slowly at first so that the ranges' tasks run ahead: with
+    * `bufferFirst`, not before they buffered more bytes than that
     */
-  private def drainSlowly(e: WvletEngine, query: String, threshold: Long): (Long, Long, Long) =
+  private def drainSlowly(
+      e: WvletEngine,
+      query: String,
+      threshold: Long,
+      bufferFirst: Option[Long] = None
+  ): (Long, Long, Long) =
     var result = (0L, 0L, 0L)
     relation(query) { (q, ctx) =>
       given Context = ctx
@@ -216,6 +225,11 @@ class EngineMergeJoinTest extends UniTest:
         try
           var b = op.next()
           var n = 0
+          bufferFirst.foreach { bytes =>
+            val deadline = System.nanoTime() + 60_000_000_000L
+            while join.peakBufferedBytes <= bytes && System.nanoTime() < deadline do
+              Thread.sleep(5)
+          }
           while b != null do
             rows += b.size
             n += 1
@@ -251,7 +265,7 @@ class EngineMergeJoinTest extends UniTest:
         .withMergeJoinMinBuildRows(1_000_000)
         .withDisabled(Optimization.BoundedMergeJoinOutput)
     )
-    val (offRows, offPeak, _) = drainSlowly(unbounded, query, threshold)
+    val (offRows, offPeak, _) = drainSlowly(unbounded, query, threshold, Some(2 * peak))
     offRows shouldBe rows
     debug(s"unbounded: peak buffered ${offPeak} bytes")
     (offPeak > 2 * peak) shouldBe true

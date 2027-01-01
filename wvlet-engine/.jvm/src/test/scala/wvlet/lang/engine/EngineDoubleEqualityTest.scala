@@ -116,8 +116,13 @@ class EngineDoubleEqualityTest extends UniTest:
   private val zeros = "(select k, g, x, x2 from t where x2 = 0e0 and x = 0e0)"
 
   test("the data holds both zeros") {
-    check("select count(*) as n from t where x = 0e0 and atan2(x, -1e0) < -3e0")
-    check("select count(*) as n from t where x = 0e0 and atan2(x, -1e0) > 0e0")
+    for
+      (table, negative, positive) <- Seq(("t", 750, 375), ("negative", 10, 0), ("positive", 0, 10))
+      (condition, expected)       <- Seq("< -3e0" -> negative, "> 0e0" -> positive)
+    do
+      val q = s"select count(*) as n from ${table} where x = 0e0 and atan2(x, -1e0) ${condition}"
+      rowsOf(engine, q) shouldBe Seq(expected.toString)
+      check(q)
   }
 
   test("comparisons with a constant") {

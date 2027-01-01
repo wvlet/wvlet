@@ -41,7 +41,7 @@ class EngineNarrowIntArithmeticTest extends UniTest:
   private def fails(queries: String*): Unit =
     val failures = queries.flatMap { q =>
       val (d, e) = results(q)
-      Option.when(!d.startsWith("error") || !e.startsWith("error"))(
+      Option.when(!d.startsWith("error") || !e.matches("error: .*out of the range.*"))(
         s"${q}\n  duckdb: ${d}\n  engine: ${e}"
       )
     }

@@ -565,7 +565,10 @@ class DifferentialRunner(
 
   end compareDamaged
 
-  /** The results of a known difference's query on DuckDB and on the engine, as text */
+  /**
+    * The results of a known difference's query on DuckDB and on the engine, as text. The rows are
+    * sorted, so a wrong ORDER BY doesn't show
+    */
   def results(e: KnownDifferences.Entry): (String, String) =
     val unit =
       e.language match

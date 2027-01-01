@@ -81,7 +81,7 @@ class EngineListTypeTest extends UniTest:
       "select l[1] from (select [1, 2] as l union all select [3::bigint]) t(l)",
       "select len(l) as x from (select [date '2020-01-01'] as l)",
       "select l = [1, 2] as x from (select [1, 2] as l)",
-      "select l from (select [2, 1] as l union all select [1, 3]) t(l) order by l",
+      "select l from (select [2, 1] as l union all select [1, 3]) t(l) order by l limit 1",
       "select count(distinct l) as x from (select [1] as l union all select [1])"
     )
   }

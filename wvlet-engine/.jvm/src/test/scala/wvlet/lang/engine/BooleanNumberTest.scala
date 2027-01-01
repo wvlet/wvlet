@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine
 
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.generated.DifferentialRunner
@@ -244,7 +245,9 @@ class BooleanNumberTest extends UniTest:
   }
 
   test("should still reject true as a decimal without a digit for 1") {
-    intercept[Exception](engine("select cast(true as decimal(1,1)) as x", OptimizerOptions()))
+    intercept[WvletLangException](
+      engine("select cast(true as decimal(1,1)) as x", OptimizerOptions())
+    )
   }
 
 end BooleanNumberTest
