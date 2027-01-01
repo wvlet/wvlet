@@ -58,22 +58,6 @@ abstract class EngineRunFlowCases(warehouseProperty: String) extends UniTest:
     r.getError.foreach(throw _)
     r.lastTableRows.map(_.rows.map(_.values.toSeq)).getOrElse(Nil)
 
-  test("bind new arguments on every run of a flow") {
-    run("""flow Recorded(x: int) = {
-        |  stage s = from [[0]] as t(y)
-        |    | select x as v
-        |    append to flow_args_seen
-        |}
-        |
-        |run flow Recorded(x = 1)
-        |;
-        |run flow Recorded(x = 2)""".stripMargin)
-    run("run flow Recorded(x = 3)")
-    run("from flow_args_seen\nselect v\norder by v") shouldBe Seq(Seq(1), Seq(2), Seq(3))
-    // The summary of each run is a table only while its statement runs
-    run("show tables").flatten.filter(_.toString.startsWith("__wv_flow_run")) shouldBe Nil
-  }
-
   test("keep a table's name in front of a column, which a parameter has too") {
     run("""from [[1], [5]] as t(id)
         |save to flow_ids""".stripMargin)
@@ -97,6 +81,22 @@ abstract class EngineRunFlowCases(warehouseProperty: String) extends UniTest:
         |
         |run flow Ids(5, 1, 5)""".stripMargin)
     run("from flow_ids_seen\nselect id\norder by id") shouldBe Seq(Seq(1), Seq(5), Seq(5))
+  }
+
+  test("bind new arguments on every run of a flow") {
+    run("""flow Recorded(x: int) = {
+        |  stage s = from [[0]] as t(y)
+        |    | select x as v
+        |    append to flow_args_seen
+        |}
+        |
+        |run flow Recorded(x = 1)
+        |;
+        |run flow Recorded(x = 2)""".stripMargin)
+    run("run flow Recorded(x = 3)")
+    run("from flow_args_seen\nselect v\norder by v") shouldBe Seq(Seq(1), Seq(2), Seq(3))
+    // The summary of each run is a table only while its statement runs
+    run("show tables").flatten.filter(_.toString.startsWith("__wv_flow_run")) shouldBe Nil
   }
 
   // A database `db` holding the table `orders`, and the path of its folder
