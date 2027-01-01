@@ -63,6 +63,13 @@ class UnknownColumnOperatorsTest extends UniTest:
       sql(s"${input} exclude a", DBType.Trino) shouldContain "select b from"
       sql(s"${input} rename a as x", DBType.Trino) shouldContain "select a as x, b from"
       sql(s"${input} shift b", DBType.Trino) shouldContain "select b, a from"
+    val abc = "from sql\"select 1, 2, 3\" as t(a, b, c)"
+    sql(s"${abc} exclude a rename b as x", DBType.Trino) shouldContain "select b as x, c from"
+    sql(s"${abc} shift c exclude a", DBType.Trino) shouldContain "select c, b from"
+    val join = "from lineitem as l(id, x) join orders as o(id, y) on l.id = o.id"
+    sql(s"${join} exclude x", DBType.Trino) shouldContain "select l.id, o.id, y from"
+    sql(s"${join} rename o.id as oid", DBType.Trino) shouldContain
+      "select l.id, x, o.id as oid, y from"
     sql("from lineitem unpivot v for m in (a, b) exclude m") shouldContain "select * exclude (m)"
   }
 

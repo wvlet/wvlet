@@ -540,6 +540,13 @@ object GenSQL extends Phase("generate-sql"):
           val (existing, added) = AddedColumns.names(p.child.relationType, names, p.newColumns)
           added ++ existing
         }
+      case s @ (_: ExcludeColumnsFromRelation | _: RenameColumnsFromRelation | _: ShiftColumns)
+          if s.relationType.hasUnknownColumns =>
+        val input = s.child.relationType.fields.map(_.name.name)
+        // The type has the names, unless it lacks some of the input's
+        Option.when(outputColumnNamesOf(s.child).contains(input))(
+          s.relationType.fields.map(_.name.name)
+        )
       // Operators that keep the columns, such as where and limit
       case u: UnaryRelation if u.relationType eq u.child.relationType =>
         outputColumnNamesOf(u.child)
