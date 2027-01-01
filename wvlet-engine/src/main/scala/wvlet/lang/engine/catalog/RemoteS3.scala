@@ -46,17 +46,24 @@ private[engine] object RemoteS3 extends LogSupport:
     .flatMap(sys.env.get)
     .find(_.nonEmpty)
 
+  /**
+    * The endpoint of `s`; once another process has resolved `s`, this one's environment is ignored
+    */
+  private[engine] def endpointOf(
+      s: S3Settings,
+      environment: => Option[String] = environmentEndpoint
+  ): Option[String] =
+    if s.resolved then
+      s.endpoint
+    else
+      s.endpoint.orElse(environment)
+
   /** uni's S3 config of `s`, with what is unset from the AWS environment and profile */
   def config(s: S3Settings): S3Config = configs.synchronized {
     configs.getOrElseUpdate(
       s, {
-        val base     = S3Config.default.withPathStyle(s.pathStyle)
-        val endpoint =
-          if s.resolved then
-            s.endpoint
-          else
-            s.endpoint.orElse(environmentEndpoint)
-        val withEndpoint = endpoint.fold(base)(base.withEndpoint)
+        val base         = S3Config.default.withPathStyle(s.pathStyle)
+        val withEndpoint = endpointOf(s).fold(base)(base.withEndpoint)
         // Resolved once: it reads ~/.aws/config
         val region = s.region.getOrElse(withEndpoint.resolvedRegion)
         val c      = withEndpoint.withRegion(region)

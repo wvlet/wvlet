@@ -25,6 +25,7 @@ import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.ObjectDatabase
+import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.RemoteFiles
 import wvlet.lang.engine.catalog.RemoteS3TestConfig
 import wvlet.lang.engine.catalog.S3Settings
@@ -34,6 +35,7 @@ import wvlet.lang.engine.catalog.hosted.FakeIcebergRest
 import wvlet.lang.engine.catalog.hosted.HostedCatalog
 import wvlet.lang.engine.catalog.hosted.HostedTarget
 import wvlet.lang.engine.catalog.hosted.HostedTable
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.iceberg.IcebergRestCatalog
 import wvlet.uni.cloud.iceberg.IcebergRestConfig
@@ -44,6 +46,8 @@ import wvlet.uni.cloud.parquet.ParquetType
 import wvlet.lang.compiler.query.ResumedWrite
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -113,11 +117,15 @@ class ClusterIcebergRestWriteTest extends UniTest:
     }
 
   /** A session that writes to table `sales.t` of `c`, with queries on `cluster` */
-  private class Session(val c: HostedCatalog, val cluster: LocalCluster):
+  private class Session(
+      val c: HostedCatalog,
+      val cluster: LocalCluster,
+      on: LocalCluster => QueryCluster = identity
+  ):
     private val base   = WvletEngine(optimizer = cluster.optimizer)
     private val remote = WvletEngine(
       optimizer = cluster.optimizer,
-      accelerator = Some(ClusterAccelerator(cluster)),
+      accelerator = Some(ClusterAccelerator(on(cluster))),
       catalog = base.catalog
     )
 
@@ -144,6 +152,9 @@ class ClusterIcebergRestWriteTest extends UniTest:
         target.get
       }(using ctx.withQueryProgressMonitor(monitor.getOrElse(see)))
 
+    /** Lets queries read the table as `t` */
+    def registerTable(): Unit = base.catalog.register(c.find("sales", "t", "t").get)
+
     /** Runs `change` once, while the query of a write runs */
     def during(change: => Unit): Unit =
       val once = AtomicBoolean(false)
@@ -157,15 +168,16 @@ class ClusterIcebergRestWriteTest extends UniTest:
   private def withSession[A](properties: (String, Any)*)(f: Session => A): A =
     withSessionOn(options)(properties*)(f)
 
-  private def withSessionOn[A](options: ClusterOptions)(properties: (String, Any)*)(
-      f: Session => A
-  ): A =
+  private def withSessionOn[A](
+      options: ClusterOptions,
+      on: LocalCluster => QueryCluster = identity
+  )(properties: (String, Any)*)(f: Session => A): A =
     fake.reset()
     fake.vend = false
     RemoteFiles.clear()
     withCatalog(properties*) { c =>
       val cluster = LocalCluster(WvletEngine(), options)
-      try f(Session(c, cluster))
+      try f(Session(c, cluster, on))
       finally cluster.close()
     }
 
@@ -253,6 +265,18 @@ class ClusterIcebergRestWriteTest extends UniTest:
       s.write(copy)
       killed.get() shouldBe true
       ids(s.c) shouldBe (0L until Rows.toLong)
+      // No file besides the table's: another one would repeat rows
+      val copies = Files.createTempDirectory("wvlet-cluster-rest-stored")
+      try
+        stored
+          .toSeq
+          .zipWithIndex
+          .foreach((k, i) =>
+            Files.write(copies.resolve(s"${i}.parquet"), fake.s3.objects.get(k).bytes)
+          )
+        ParquetSource("t", copies.toString).scan(ScanSpec()).map(_.size).sum shouldBe Rows
+      finally
+        FileSystem.deleteRecursively(IOPath.parse(copies.toString))
     }
   }
 
@@ -305,6 +329,29 @@ class ClusterIcebergRestWriteTest extends UniTest:
       // Only the other writer's file
       stored.size shouldBe 1
     }
+  }
+
+  test("should not offer a replace of a table that its query reads to another process") {
+    for (query, isResumable) <- Seq("from t select id, name" -> false, copy -> true) do
+      val durable = options
+        .withDurability(ExchangeDurability.Durable)
+        .withExchangeStore(ExchangeStore(MemoryObjectStore(), ObjectUri("bucket", "exchange")))
+      withSessionOn(durable)() { s =>
+        s.write(s"${copy}\nwhere id < 10")
+        s.registerTable()
+        val m = DurableRun()
+        s.monitor = Some(m)
+        s.write(query)
+        m.started.isDefined shouldBe isResumable
+        // A query that reads the table has no journaled plan, so the target must say it too
+        s.target.get.isResumable shouldBe isResumable
+        ids(s.c) shouldBe (
+          if isResumable then
+            0L until Rows.toLong
+          else
+            0L until 10L
+        )
+      }
   }
 
   test("should fail a save of a table to itself when the table is dropped after its read") {
@@ -473,7 +520,7 @@ class ClusterIcebergRestWriteTest extends UniTest:
     Batch(Array(Vec.fromValues(PType.Int64, Seq(-1L)), Vec.fromValues(PType.Str, Seq("a"))), 1)
   )
 
-  test("should let the coordinator write when a worker can't read the table's folder") {
+  test("should count a folder whose marker a worker can't read as not visible") {
     withSession() { s =>
       val sink = IcebergSink(
         "s3://bucket/wh/t",
@@ -492,6 +539,19 @@ class ClusterIcebergRestWriteTest extends UniTest:
       fake.s3.failureCode = "ExpiredToken"
       fake.s3.failures.set(1)
       sink.isVisible shouldBe false
+    }
+  }
+
+  test("should have the coordinator write when a worker doesn't see the table's folder") {
+    withSessionOn(
+      options,
+      OtherHosts(_)(s =>
+        s.copy(iceberg = s.iceberg.map(d => d.copy(marker = s"${d.marker}-elsewhere")))
+      )
+    )() { s =>
+      s.write(copy)
+      ids(s.c) shouldBe (0L until Rows.toLong)
+      s.placed.last shouldContain "doesn't see the target's folder"
     }
   }
 

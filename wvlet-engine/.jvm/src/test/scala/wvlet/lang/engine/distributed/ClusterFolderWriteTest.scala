@@ -19,11 +19,11 @@ import wvlet.lang.api.v1.query.ClusterTaskStatus
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.engine.EngineTPCHBench
-import wvlet.lang.engine.SpooledResult
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.lstore.LogProtocol
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
@@ -159,6 +159,21 @@ class ClusterFolderWriteTest extends UniTest:
     leftovers shouldBe Nil
   }
 
+  test("should write on the cluster alone when the query would race") {
+    val cluster = LocalCluster(WvletEngine(), options)
+    try
+      val race = ModeOptions().withMode(ExecutionMode.Race)
+      val e    = WvletEngine(accelerator = Some(ClusterAccelerator(cluster, race)))
+      val to   = dir.resolve("race")
+      save(e, copy, to)
+      rows(to) shouldBe expectedCopy
+      // Tasks write several files, the coordinator one
+      filesUnder(to).size > 1 shouldBe true
+    finally
+      cluster.close()
+    leftovers shouldBe Nil
+  }
+
   test("should keep the order of a sorted query and the columns of an empty one") {
     withCluster { (_, e) =>
       val sorted = dir.resolve("sorted")
@@ -205,6 +220,19 @@ class ClusterFolderWriteTest extends UniTest:
       val text = Files.createDirectory(dir.resolve("text"))
       Files.writeString(text.resolve("a.txt"), "a")
       failure(append(e, copy, text)).getMessage shouldContain "no Parquet files"
+      // Their Parquet files alone don't make a folder of files
+      for (marker, kind) <- Seq(
+          "_delta_log/00000000000000000000.json" -> "Delta table",
+          LogProtocol.path(1)                    -> "L-Store database"
+        )
+      do
+        val table = Files.createDirectory(dir.resolve(kind.replace(' ', '-')))
+        Files.copy(source.resolve("part-0.parquet"), table.resolve("part-0.parquet"))
+        Files.createDirectories(table.resolve(marker).getParent)
+        Files.writeString(table.resolve(marker), "{}")
+        val files = filesUnder(table)
+        failure(append(e, copy, table)).getMessage shouldContain kind
+        filesUnder(table) shouldBe files
       // An empty folder is as good as none
       val empty = Files.createDirectory(dir.resolve("made"))
       save(e, copy, empty)
@@ -380,21 +408,11 @@ class ClusterFolderWriteTest extends UniTest:
     leftovers shouldBe Nil
   }
 
-  // A cluster whose workers don't see the coordinator's folders
-  private class OtherHosts(c: LocalCluster) extends QueryCluster:
-    def prepare(plan: wvlet.lang.engine.runtime.RuntimePlan): ClusterPlan = c.prepare(plan)
-    def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult      = c.run(plan, cancel)
-    def options: ClusterOptions                                           = c.options
-    def optimizer: OptimizerOptions                                       = c.optimizer
-    def write(plan: ClusterPlan, write: ClusterWrite, cancel: ClusterCancel): Unit = c.write(
-      plan,
-      ClusterWrite(write.sink.copy(dir = s"${write.sink.dir}-elsewhere"), write.commit),
-      cancel
-    )
-
   test("should have the coordinator write when a worker doesn't see the folder") {
     withCluster { (cluster, _) =>
-      val e       = WvletEngine(accelerator = Some(ClusterAccelerator(OtherHosts(cluster))))
+      val e = WvletEngine(accelerator =
+        Some(ClusterAccelerator(OtherHosts(cluster)(s => s.copy(dir = s"${s.dir}-elsewhere"))))
+      )
       val to      = dir.resolve("unshared")
       var placed  = Seq.empty[String]
       val monitor =

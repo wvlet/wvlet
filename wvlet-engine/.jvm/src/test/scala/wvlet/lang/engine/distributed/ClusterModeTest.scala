@@ -24,8 +24,13 @@ import wvlet.lang.compiler.query.QueryMetric
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.engine.runtime.JoinCondition
+import wvlet.lang.engine.runtime.RuntimePlan
+import wvlet.lang.engine.runtime.SharedCTE
+import wvlet.lang.engine.vector.Schema
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.test.UniTest
@@ -78,8 +83,17 @@ class ClusterModeTest extends UniTest:
     val q1 = inputOf(e, "q1")
     (q1.bytes > q6.bytes) shouldBe true
     // A shared CTE counts once however many relations read it
-    val q15 = inputOf(e, "q15")
-    (q15.bytes > 0) shouldBe true
+    val scan =
+      withQuery("q6")(q => InputSize.scansOf(e.runtimePlan(GenSQL.expand(q, summon[Context]))).head)
+    val cte =
+      new SharedCTE:
+        def name: String      = "c"
+        def body: RuntimePlan = scan
+        def reader(schema: Schema, filter: Option[JoinCondition], setContext: Boolean): Operator =
+          throw UnsupportedOperationException("not read")
+    val reader = RuntimePlan.CTERef(cte, scan.output)
+    InputSize.of(RuntimePlan.Union(IndexedSeq(reader, reader), scan.output)) shouldBe
+      InputSize.of(scan)
   }
 
   test("should keep small queries on the local engine") {

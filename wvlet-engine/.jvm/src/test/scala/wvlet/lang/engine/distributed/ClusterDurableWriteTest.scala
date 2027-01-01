@@ -295,7 +295,16 @@ class ClusterDurableWriteTest extends UniTest:
       else
         rowsOf(w.table("t").scan(ScanSpec()))
 
-    def leftovers: Seq[String] = Nil
+    private def stored: Set[String] =
+      warehouse.catalog.database.list("data/", limit = Int.MaxValue).toSet
+
+    // Of the table's first rows, which a replace leaves to the versions before it
+    private val initial = stored
+
+    def leftovers: Seq[String] =
+      val v    = warehouse.catalog.latest
+      val live = v.tableNamed("t", None).toSeq.flatMap((id, _) => v.files(id).map(_._2.file.path))
+      (stored -- initial -- live).toSeq.sorted
 
   end ToTable
 
@@ -628,6 +637,26 @@ class ClusterDurableWriteTest extends UniTest:
       intercept[WvletLangException](goOn(s, store, w)).getMessage shouldContain "look at the target"
       shouldHoldOnce(s)
     }
+  }
+
+  test("should not offer a replace of a table that its query reads to another process") {
+    // Another process would plan it anew, and not know which version the first one read
+    for (query, isResumable) <- Seq("from t select id, k" -> false, copy -> true) do
+      val s       = ToTable(query, append = false, exists = true)
+      val old     = s.rows
+      val cluster = LocalCluster(WvletEngine(optimizer = optimizer), options(MemoryObjectStore()))
+      val m       = Monitor()
+      try
+        s.run(cluster, m)
+        m.started.isDefined shouldBe isResumable
+        // The tasks wrote the files
+        cluster.stats.resultRows.get() shouldBe 0L
+      finally
+        cluster.close()
+      if isResumable then
+        shouldHoldOnce(s)
+      else
+        s.rows shouldBe old
   }
 
   test("should not go on with a write whose table changed") {

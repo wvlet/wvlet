@@ -487,6 +487,15 @@ class IcebergSerialWritesTest extends UniTest:
     w.exists("t") shouldBe false
   }
 
+  test("a save by workers of a table to itself isn't offered to another process") {
+    val w    = IcebergWarehouse(newTable(declared = false, partitioned = false))
+    val read = IcebergRead("t", IcebergRead.stateOf(pathOf(w)))
+    def isResumable(reads: IcebergRead*) =
+      IcebergTableTarget(w, "t", "01TESTSELF", append = false, reads = () => reads).isResumable
+    isResumable() shouldBe true
+    isResumable(read) shouldBe false
+  }
+
   // Runs `write` once for each of its steps, with `other` committing at that step
   private def atEachStep(
       write: (IcebergWarehouse, TableWriter) => Any,
