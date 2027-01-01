@@ -3553,7 +3553,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   ): Option[List[Attribute]] =
     val items = kept.map { (c, to) =>
       val sameNames = columns.filter(_.hasName(c.name))
-      val name      = NameExpr.fromString(Name.termName(c.name).toSQLAttributeName, s.span)
+      val name      = NameExpr.ofField(c.name, s.span)
       val reference =
         // DuckDB reads a bare name as the key that a join merged. Others report that it's ambiguous
         if sameNames.size == 1 || (c.source.isEmpty && c.isMerged) then
@@ -3561,14 +3561,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         else
           c.source
             .filter(r => sameNames.count(_.isColumnOf(r)) == 1)
-            .map(r =>
-              DotRef(
-                NameExpr.fromString(Name.termName(r).toSQLAttributeName, s.span),
-                name,
-                DataType.UnknownType,
-                s.span
-              )
-            )
+            .map(r => DotRef(NameExpr.quotedName(r, s.span), name, DataType.UnknownType, s.span))
       reference.map(SingleColumn(to.getOrElse(NameExpr.EmptyName), _, s.span))
     }
     Option.when(items.forall(_.isDefined))(items.flatten)

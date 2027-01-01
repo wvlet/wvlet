@@ -53,6 +53,12 @@ class UnknownColumnOperatorsTest extends UniTest:
       "select * exclude (l_orderkey), l_orderkey from lineitem"
   }
 
+  test("don't quote a star of unknown columns") {
+    sql("from lineitem select *, x as y rename y as z", DBType.Trino) shouldContain
+      "select *, y as z from"
+    sql("from lineitem select *, x as y shift y", DBType.Trino) shouldContain "select y, * from"
+  }
+
   test("use a star modifier for known columns that share a name") {
     val join = "from [[1, 10]] as a(id, k) join [[7, 20]] as b(id, v) on a.id < b.id"
     sql(s"${join} exclude k, nope") shouldContain "select * exclude (k) from"
