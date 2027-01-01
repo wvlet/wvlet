@@ -15,32 +15,19 @@ package wvlet.lang.compiler.codegen
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 
 /**
   * `interval_depth` and `interval_merge` compile to plain window-function SQL on every dialect, and
   * a partial query of the same name takes precedence
   */
-class IntervalOperatorsSqlTest extends UniTest:
+class IntervalOperatorsSqlTest extends UniTest with SqlPrinting:
   private val jobs     = "from [[1, 5], [3, 7]] as jobs(started_at, ended_at)"
   private val dialects = Seq(DBType.DuckDB, DBType.Trino, DBType.Snowflake, DBType.Hive)
 
-  private def sql(wv: String, dbType: DBType): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    result.reportAllErrors
-    GenSQL
-      .generateSQL(unit)(using result.context)
-      .linesIterator
-      .filterNot(_.startsWith("--"))
-      .map(_.trim)
-      .mkString(" ")
+  private def sql(wv: String, dbType: DBType): String = generateLine(wv, dbType)
 
   test("should compile interval_depth to a running sum of boundary events") {
     for dbType <- dialects do

@@ -2,38 +2,20 @@ package wvlet.lang.compiler.codegen
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.catalog.Catalog
-import wvlet.lang.catalog.InMemoryCatalog
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.model.DataType
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 
 /** The MERGE of `append to <table> on <keys> when ...` */
-class MergeSqlTest extends UniTest:
+class MergeSqlTest extends UniTest with SqlPrinting:
 
-  private def sqlOf(wv: String): String =
-    val catalog = InMemoryCatalog("c", Nil, DBType.DuckDB)
-    catalog.createSchema(Catalog.TableSchema(Some("c"), "s"), Catalog.CreateMode.FAIL_IF_EXISTS)
-    catalog.createTable(
-      Catalog.TableDef(
-        Catalog.TableName(Some("c"), Some("s"), "t"),
-        Seq(
-          Catalog.TableColumn("id", DataType.LongType),
-          Catalog.TableColumn("n", DataType.LongType)
-        )
-      ),
-      Catalog.CreateMode.FAIL_IF_EXISTS
-    )
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.DuckDB))
-    compiler.setDefaultCatalog(catalog)
-    compiler.setDefaultSchema("s")
-    val unit   = CompilationUnit.fromWvletString(wv)
-    val result = compiler.compileSingleUnit(unit)
-    GenSQL.generateSQL(unit)(using result.context)
+  private def sqlOf(wv: String): String = generateSQLWithTable(
+    wv,
+    DBType.DuckDB,
+    "id" -> DataType.LongType,
+    "n"  -> DataType.LongType
+  )
 
   private def merge(value: String, name: String): String =
     s"""val ${name} = ${value}

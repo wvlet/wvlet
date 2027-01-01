@@ -1,23 +1,19 @@
 package wvlet.lang.compiler.codegen
 
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.Symbol
-import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 
 /** Hive SQL generated through the whole compiler, with the Hive rewrite phases */
-class HiveRewriteTest extends UniTest:
+class HiveRewriteTest extends UniTest with SqlPrinting:
 
   private def hiveSQL(wv: String): String = hiveSQL(CompilationUnit.fromWvletString(wv))
 
-  private def hiveSQL(unit: CompilationUnit): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.Hive))
-    val result   = compiler.compileSingleUnit(unit)
-    val ctx      = result.context.withCompilationUnit(unit).newContext(Symbol.NoSymbol)
-    GenSQL.generateSQL(unit)(using ctx).replaceAll("\\s+", " ")
+  private def hiveSQL(unit: CompilationUnit): String = generateSQL(unit, DBType.Hive).replaceAll(
+    "\\s+",
+    " "
+  )
 
   test("should rewrite regexp_like and array_agg to Hive functions") {
     val sql = hiveSQL("""from [['a', 1]] as t(a, b)

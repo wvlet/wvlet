@@ -2,40 +2,22 @@ package wvlet.lang.compiler.codegen
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.catalog.Catalog
-import wvlet.lang.catalog.InMemoryCatalog
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.SqlTemplate.*
 import wvlet.lang.model.DataType
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 
 /** The MERGE of `append to <table> on <keys>` */
-class KeyedAppendSqlTest extends UniTest:
+class KeyedAppendSqlTest extends UniTest with SqlPrinting:
 
-  private def sqlOf(wv: String, dbType: DBType = DBType.DuckDB): String =
-    val catalog = InMemoryCatalog("c", Nil, dbType)
-    catalog.createSchema(Catalog.TableSchema(Some("c"), "s"), Catalog.CreateMode.FAIL_IF_EXISTS)
-    catalog.createTable(
-      Catalog.TableDef(
-        Catalog.TableName(Some("c"), Some("s"), "t"),
-        Seq(
-          Catalog.TableColumn("id", DataType.LongType),
-          Catalog.TableColumn("name", DataType.StringType),
-          Catalog.TableColumn("z", DataType.LongType)
-        )
-      ),
-      Catalog.CreateMode.FAIL_IF_EXISTS
-    )
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    compiler.setDefaultCatalog(catalog)
-    compiler.setDefaultSchema("s")
-    val unit   = CompilationUnit.fromWvletString(wv)
-    val result = compiler.compileSingleUnit(unit)
-    GenSQL.generateSQL(unit)(using result.context)
+  private def sqlOf(wv: String, dbType: DBType = DBType.DuckDB): String = generateSQLWithTable(
+    wv,
+    dbType,
+    "id"   -> DataType.LongType,
+    "name" -> DataType.StringType,
+    "z"    -> DataType.LongType
+  )
 
   test("fill the listed columns in order") {
     val sql = sqlOf("from [[1, 'a']] as r(x, y) append to t(id, name) on id")

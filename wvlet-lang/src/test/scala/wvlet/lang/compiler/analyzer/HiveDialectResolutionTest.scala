@@ -13,26 +13,16 @@
  */
 package wvlet.lang.compiler.analyzer
 
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.codegen.GenSQL
 
 /**
   * Standard library functions define `in hive` variants where Hive SQL differs from the other
   * engines. These tests check the SQL for Hive, and that the SQL for DuckDB doesn't change.
   * `HiveBasicSpec` and `StdLibAgreementTest` run the variants on a Hive server.
   */
-class HiveDialectResolutionTest extends UniTest:
-
-  private def generateSQL(wv: String, dbType: DBType = DBType.Hive): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    GenSQL.generateSQL(unit)(using result.context)
+class HiveDialectResolutionTest extends UniTest with SqlPrinting:
 
   test("select Hive string function variants") {
     val query =
@@ -47,7 +37,7 @@ class HiveDialectResolutionTest extends UniTest:
         |  s.sha256 as sh,
         |  s.json_extract_string('$.a') as je,
         |""".stripMargin
-    val sql = generateSQL(query)
+    val sql = generateSQL(query, DBType.Hive)
     sql shouldContain "s rlike 'a.*'"
     sql shouldContain "instr(s,'b') > 0"
     sql shouldContain "instr(s,'a') = 1"
@@ -70,7 +60,7 @@ class HiveDialectResolutionTest extends UniTest:
         |  d.format('%Y-%m-%d') as f,
         |  tt.to_unixtime as ut,
         |""".stripMargin
-    val sql = generateSQL(query)
+    val sql = generateSQL(query, DBType.Hive)
     sql shouldContain "date_add(d,1)"
     sql shouldContain "cast(d + interval (2) month as date)"
     sql shouldContain "datediff(cast('2024-03-25' as date),d)"
@@ -89,7 +79,7 @@ class HiveDialectResolutionTest extends UniTest:
         |  a.contains(2) as c,
         |  a.sort.mk_string(',') as st,
         |""".stripMargin
-    val sql = generateSQL(query)
+    val sql = generateSQL(query, DBType.Hive)
     sql shouldContain "size(a)"
     sql shouldContain "a[1 - 1]"
     sql shouldContain "array_contains(a,2)"
@@ -103,7 +93,7 @@ class HiveDialectResolutionTest extends UniTest:
         |group by id
         |agg s.string_agg('-') as sa, v.median as med
         |""".stripMargin
-    val sql = generateSQL(query)
+    val sql = generateSQL(query, DBType.Hive)
     sql shouldContain "concat_ws('-',collect_list(s))"
     sql shouldContain "percentile_cont(cast(v as double), 0.5)"
   }
@@ -113,7 +103,7 @@ class HiveDialectResolutionTest extends UniTest:
       """from [[1]] as t(id)
         |select id.to_string as s
         |""".stripMargin
-    generateSQL(query) shouldContain "cast(id as string)"
+    generateSQL(query, DBType.Hive) shouldContain "cast(id as string)"
     generateSQL(query, DBType.DuckDB) shouldContain "cast(id as varchar)"
   }
 

@@ -15,31 +15,18 @@ package wvlet.lang.compiler.codegen
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 
 /**
   * `connected_components` compiles to DuckDB's `WITH RECURSIVE … USING KEY`, and to an error for
   * engines without aggregating recursion
   */
-class ConnectedComponentsSqlTest extends UniTest:
+class ConnectedComponentsSqlTest extends UniTest with SqlPrinting:
   private val edges = "from [[1, 2], [2, 3]] as e(src, dst)"
 
-  private def sql(wv: String, dbType: DBType): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    result.reportAllErrors
-    GenSQL
-      .generateSQL(unit)(using result.context)
-      .linesIterator
-      .filterNot(_.startsWith("--"))
-      .map(_.trim)
-      .mkString(" ")
+  private def sql(wv: String, dbType: DBType): String = generateLine(wv, dbType)
 
   test("should compile to a min-label recursion for DuckDB") {
     val q = sql(s"${edges} apply connected_components(src, dst)", DBType.DuckDB)

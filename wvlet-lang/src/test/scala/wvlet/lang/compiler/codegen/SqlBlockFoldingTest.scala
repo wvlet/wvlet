@@ -14,17 +14,15 @@
 package wvlet.lang.compiler.codegen
 
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.SmallStack
-import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.parser.SqlParser
 import wvlet.lang.compiler.parser.WvletParser
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.Limit
 import wvlet.lang.model.plan.Offset
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 
 /**
@@ -32,7 +30,7 @@ import wvlet.uni.test.UniTest
   * model in formal/WvletFormal/SqlFold proves the folding rules; SqlFoldConformanceTest replays
   * them. These cases pin the SQL text of the folds that used to change results.
   */
-class SqlBlockFoldingTest extends UniTest:
+class SqlBlockFoldingTest extends UniTest with SqlPrinting:
 
   private def config = CodeFormatterConfig(sqlDBType = DBType.DuckDB)
 
@@ -134,9 +132,7 @@ class SqlBlockFoldingTest extends UniTest:
         CompilationUnit.fromSqlString(text)
       else
         CompilationUnit.fromWvletString(text)
-    val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-      .compileSingleUnit(unit)
-    GenSQL.generateSQL(unit)(using result.context).replaceAll("\\s+", " ")
+    generateSQL(unit, dbType).replaceAll("\\s+", " ")
 
   test("parse LIMIT and OFFSET into a limit over an offset") {
     val plan  = SqlParser(CompilationUnit.fromSqlString("select * from t limit 3 offset 2")).parse()

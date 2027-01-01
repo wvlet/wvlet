@@ -13,14 +13,11 @@
  */
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
 
 /**
   * Column defaults on `table` declarations (#1997): `name: type = expr` fields render a DEFAULT
@@ -28,7 +25,7 @@ import wvlet.lang.compiler.WorkEnv
   * append-to auto-creation. Engines without column defaults (Trino) reject the create loudly
   * instead of dropping the semantics
   */
-class TableColumnDefaultsTest extends UniTest:
+class TableColumnDefaultsTest extends UniTest with SqlPrinting:
 
   private val usersTable =
     """table du_users = {
@@ -43,12 +40,7 @@ class TableColumnDefaultsTest extends UniTest:
       typeDefs: String,
       query: String,
       dbType: DBType = DBType.DuckDB
-  ): String =
-    val queryUnit = CompilationUnit.fromWvletString(query)
-    val compiler  = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val typeUnit  = CompilationUnit.fromWvletString(typeDefs)
-    val result    = compiler.compileMultipleUnits(List(typeUnit), queryUnit)
-    GenSQL.generateSQL(queryUnit)(using result.context)
+  ): String = generateSQL(typeDefs, query, dbType)
 
   test("should render declared defaults into an explicit create table") {
     val sql = compileToSQL(usersTable, "create table du_users\n")

@@ -14,25 +14,13 @@
 package wvlet.lang.compiler.codegen
 
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 
 /** DuckDB's list and array types after `::` are types, printed back as DuckDB reads them */
-class ListTypeSqlTest extends UniTest:
-  private def sql(q: String): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.DuckDB))
-    val unit     = CompilationUnit.fromSqlString(q)
-    val result   = compiler.compileSingleUnit(unit)
-    result.reportAllErrors
-    GenSQL
-      .generateSQL(unit)(using result.context)
-      .linesIterator
-      .filterNot(_.startsWith("--"))
-      .map(_.trim)
-      .mkString(" ")
+class ListTypeSqlTest extends UniTest with SqlPrinting:
+  private def sql(q: String): String = generateLine(CompilationUnit.fromSqlString(q), DBType.DuckDB)
 
   test("should print list, nested list, and fixed-size array types for DuckDB") {
     sql("select ['1', '2']::int[] as x") shouldContain "int[]"

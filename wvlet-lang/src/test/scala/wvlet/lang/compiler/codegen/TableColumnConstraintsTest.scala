@@ -13,13 +13,10 @@
  */
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
 
 /**
   * Column constraints on `table` declarations (#1997): `primary key`, `unique`, and `not null` as
@@ -27,7 +24,7 @@ import wvlet.lang.compiler.WorkEnv
   * `create table` actions and append-to auto-creation. Engines without key constraints (Trino)
   * reject the create loudly instead of dropping the semantics
   */
-class TableColumnConstraintsTest extends UniTest:
+class TableColumnConstraintsTest extends UniTest with SqlPrinting:
 
   private val usersTable =
     """table dc_users = {
@@ -42,12 +39,7 @@ class TableColumnConstraintsTest extends UniTest:
       typeDefs: String,
       query: String,
       dbType: DBType = DBType.DuckDB
-  ): String =
-    val queryUnit = CompilationUnit.fromWvletString(query)
-    val compiler  = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val typeUnit  = CompilationUnit.fromWvletString(typeDefs)
-    val result    = compiler.compileMultipleUnits(List(typeUnit), queryUnit)
-    GenSQL.generateSQL(queryUnit)(using result.context)
+  ): String = generateSQL(typeDefs, query, dbType)
 
   test("should render declared constraints into an explicit create table") {
     val sql = compileToSQL(usersTable, "create table dc_users\n")

@@ -20,13 +20,13 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.model.plan.Query
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 
-class TrinoDivisionTest extends UniTest:
-  private def generate(unit: CompilationUnit, dbType: DBType): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val result   = compiler.compileSingleUnit(unit)
-    GenSQL.generateSQL(unit)(using result.context).toLowerCase.replaceAll("\\s+", " ")
+class TrinoDivisionTest extends UniTest with SqlPrinting:
+  private def generate(unit: CompilationUnit, dbType: DBType): String = generateSQL(unit, dbType)
+    .toLowerCase
+    .replaceAll("\\s+", " ")
 
   private def flow(wv: String, dbType: DBType = DBType.Trino): String = generate(
     CompilationUnit.fromWvletString(wv),

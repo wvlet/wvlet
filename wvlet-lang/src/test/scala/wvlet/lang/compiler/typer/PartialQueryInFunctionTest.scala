@@ -2,26 +2,13 @@ package wvlet.lang.compiler.typer
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
-import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 
 /** Partial queries that the body of a function applies */
-class PartialQueryInFunctionTest extends UniTest:
-  private def toSQL(wv: String): String =
-    val unit = CompilationUnit.fromWvletString(wv)
-    val r    = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-      .compileSingleUnit(unit)
-    r.reportAllErrors
-    GenSQL
-      .generateSQL(unit)(using r.context)
-      .linesIterator
-      .filterNot(_.startsWith("--"))
-      .mkString(" ")
-      .replaceAll("\\s+", " ")
+class PartialQueryInFunctionTest extends UniTest with SqlPrinting:
+  private def toSQL(wv: String): String = generateLine(wv, DBType.DuckDB).replaceAll("\\s+", " ")
 
   private val defs =
     """model ev = { from [[1, 'a'], [2, 'b']] as t(id, name) }

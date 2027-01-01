@@ -14,23 +14,18 @@
 package wvlet.lang.compiler.codegen
 
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.SourceFile
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.lang.compiler.Symbol
-import wvlet.lang.compiler.WorkEnv
 import wvlet.uni.test.UniTest
 
-class SqlCommentTest extends UniTest:
+class SqlCommentTest extends UniTest with SqlPrinting:
 
+  // In the context of the unit, so that the header names its file
   private def sqlOf(unit: CompilationUnit, dbType: DBType): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val result   = compiler.compileSingleUnit(unit)
-    if result.hasFailures then
-      throw result.failureException
     GenSQL.generateSQL(unit)(using
-      result.context.withCompilationUnit(unit).newContext(Symbol.NoSymbol)
+      compile(unit, dbType).withCompilationUnit(unit).newContext(Symbol.NoSymbol)
     )
 
   private val dbTypes = Seq(DBType.DuckDB, DBType.Trino, DBType.Snowflake)

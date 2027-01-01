@@ -15,18 +15,15 @@ package wvlet.lang.compiler.codegen
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 
 /**
   * `extend X as edge[A]` and `extend X as interval[A]` let connected_components and the interval
   * operators take their columns from a mapping, given by `cast as X` or by a table named X
   */
-class TypeClassMappingSqlTest extends UniTest:
+class TypeClassMappingSqlTest extends UniTest with SqlPrinting:
   private val link =
     """extend link as edge[long] = {
       |  def edge_src = a
@@ -44,17 +41,7 @@ class TypeClassMappingSqlTest extends UniTest:
   private val edges = "from [[1, 2], [2, 3], [5, 6]] as e(a, b)"
   private val jobs  = "from [[1, 4], [3, 4]] as jobs(created_at, elapsed)"
 
-  private def sql(wv: String, dbType: DBType = DBType.DuckDB): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    result.reportAllErrors
-    GenSQL
-      .generateSQL(unit)(using result.context)
-      .linesIterator
-      .filterNot(_.startsWith("--"))
-      .map(_.trim)
-      .mkString(" ")
+  private def sql(wv: String, dbType: DBType = DBType.DuckDB): String = generateLine(wv, dbType)
 
   private def error(wv: String): WvletLangException = intercept[WvletLangException](sql(wv))
 

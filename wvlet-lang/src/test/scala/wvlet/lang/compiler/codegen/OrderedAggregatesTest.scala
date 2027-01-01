@@ -13,24 +13,15 @@
  */
 package wvlet.lang.compiler.codegen
 
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
-import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 
 /** Aggregates of SQL text over a sorted input */
-class OrderedAggregatesTest extends UniTest:
+class OrderedAggregatesTest extends UniTest with SqlPrinting:
 
-  private def sqlOf(aggregate: String): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.DuckDB))
-    val unit     = CompilationUnit.fromWvletString(
-      s"from [[1, 'a']] as t(k, x) order by k agg sql\"${aggregate}\" as s"
-    )
-    val result = compiler.compileSingleUnit(unit)
-    result.reportAllErrors
-    GenSQL.generateSQL(unit)(using result.context).replaceAll("\\s+", " ")
+  private def sqlOf(aggregate: String): String = generateSQL(
+    s"from [[1, 'a']] as t(k, x) order by k agg sql\"${aggregate}\" as s"
+  ).replaceAll("\\s+", " ")
 
   test("should put the order at the end of the call, whatever its quoted text holds") {
     for separator <- Seq("', '", "')'", "'('", "'it''s )'", "' order by '") do
