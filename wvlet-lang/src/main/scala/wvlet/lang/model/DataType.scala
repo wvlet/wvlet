@@ -212,9 +212,9 @@ object DataType extends LogSupport:
     * Serialize DataType as a single parseable string so that JSON/MessagePack round-trips preserve
     * the concrete type (e.g., decimal(10,2), array(string), timestamp with time zone). Without
     * this, derived weavers fall back to a structural encoding of the abstract class that degrades
-    * to a bare type name on read (#1891). `toString` is used because it keeps timestamp time-zone
-    * information, unlike `sqlExpr`; the trailing `?` that `typeDescription` appends for unresolved
-    * types is stripped before parsing.
+    * to a bare type name on read (#1891). `parseableText` keeps timestamp time-zone information,
+    * unlike `sqlExpr`; the trailing `?` that `typeDescription` appends for unresolved types is
+    * stripped before parsing.
     */
   given weaver: Weaver[DataType] =
     new Weaver[DataType]:
@@ -222,7 +222,7 @@ object DataType extends LogSupport:
         if v == null then
           p.packNil
         else
-          p.packString(v.toString)
+          p.packString(parseableText(v))
 
       override def unpack(u: Unpacker, context: WeaverContext): Unit =
         u.getNextValueType match
@@ -241,6 +241,16 @@ object DataType extends LogSupport:
             context.setError(
               IllegalArgumentException(s"Cannot convert ${other} to DataType, expected STRING")
             )
+
+  /** As toString, which writes the fields of a struct as `a:long`, but as `parse` reads them */
+  private def parseableText(t: DataType): String =
+    t match
+      case NamedType(name, fieldType) =>
+        s""""${name.name}" ${parseableText(fieldType)}"""
+      case _ if hasNamedField(t) =>
+        s"${t.typeName}(${t.typeParams.map(parseableText).mkString(",")})"
+      case _ =>
+        t.toString
 
   def parse(s: String): DataType =
     try
