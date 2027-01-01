@@ -13,27 +13,8 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /** SQL's `select *` and `t.*` over a GROUP BY, whose columns must all be group keys */
-class EngineSelectStarOverGroupsTest extends UniTest:
-  private val runner = DifferentialRunner()
-
-  override def afterAll: Unit = runner.close()
-
-  private def results(query: String): (String, String) = runner.results(
-    KnownDifferences.Entry("", "", KnownDifferences.Language.Sql, query, "", "")
-  )
-
-  private def rowsOf(result: String): String = result.drop(result.indexOf(':') + 1).trim
-
-  private def sameRows(query: String, expected: String): Unit =
-    val (duckdb, engine) = results(query)
-    rowsOf(duckdb) shouldBe expected
-    rowsOf(engine) shouldBe expected
-
+class EngineSelectStarOverGroupsTest extends DuckDBComparison:
   private def bothReject(query: String): Unit =
     val (duckdb, engine) = results(query)
     duckdb shouldContain "must appear in the GROUP BY clause"
@@ -43,15 +24,15 @@ class EngineSelectStarOverGroupsTest extends UniTest:
   private val tu = "(values (1, 2), (1, 2)) as t(a, b) join (values (1)) as u(c) on t.a = u.c"
 
   test("should read * over a grouping by every column as the group keys") {
-    sameRows(s"select * from ${t} group by a, b, c order by c", "(1, 2, 3) (1, 2, 4)")
-    sameRows(s"select distinct * from ${t} group by a, b, c order by c", "(1, 2, 3) (1, 2, 4)")
-    sameRows(s"select t.* from ${t} group by a, b, c order by c", "(1, 2, 3) (1, 2, 4)")
-    sameRows(
+    checkRows(s"select * from ${t} group by a, b, c order by c", "(1, 2, 3) (1, 2, 4)")
+    checkRows(s"select distinct * from ${t} group by a, b, c order by c", "(1, 2, 3) (1, 2, 4)")
+    checkRows(s"select t.* from ${t} group by a, b, c order by c", "(1, 2, 3) (1, 2, 4)")
+    checkRows(
       s"select *, count(*) as n from ${t} group by a, b, c order by c",
       "(1, 2, 3, 2) (1, 2, 4, 1)"
     )
-    sameRows(s"select t.*, count(*) from ${tu} group by t.a, t.b", "(1, 2, 2)")
-    sameRows(
+    checkRows(s"select t.*, count(*) from ${tu} group by t.a, t.b", "(1, 2, 2)")
+    checkRows(
       "select * from (values (1, 2), (1, 3)) as t(a, b) group by rollup (a, b) order by a nulls last, b nulls last",
       "(1, 2) (1, 3) (1, NULL) (NULL, NULL)"
     )

@@ -1,18 +1,7 @@
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /** Arguments of a type that a function or LIKE never takes fail, also when they are NULL */
-class ArgumentTypesTest extends UniTest:
-  private val runner          = DifferentialRunner()
-  override def afterAll: Unit = runner.close()
-
-  private def results(e: String): (String, String) = runner.results(
-    KnownDifferences.Entry(e, "", KnownDifferences.Language.Sql, s"select ${e} x", "", "")
-  )
-
+class ArgumentTypesTest extends DuckDBComparison:
   for (e, message) <- List(
       ("1 in (1) like 'true'", "LIKE needs text"),
       ("1 like '1'", "LIKE needs text"),
@@ -27,7 +16,7 @@ class ArgumentTypesTest extends UniTest:
     )
   do
     test(s"fail: ${e}") {
-      val (duckdb, engine) = results(e)
+      val (duckdb, engine) = results(s"select ${e} x")
       duckdb shouldContain "error"
       engine shouldContain "error"
       engine shouldContain message
@@ -47,7 +36,7 @@ class ArgumentTypesTest extends UniTest:
     )
   do
     test(s"accept: ${e}") {
-      val (duckdb, engine) = results(e)
+      val (duckdb, engine) = results(s"select ${e} x")
       duckdb shouldNotContain "error"
       // Without the types, as an untyped NULL has another name for its type in each engine
       def values(r: String) = r.substring(r.indexOf(": ") + 2)

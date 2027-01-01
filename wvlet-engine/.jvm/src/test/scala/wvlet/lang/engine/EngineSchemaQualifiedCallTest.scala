@@ -13,50 +13,24 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /**
   * Calls qualified by a schema of built-in functions, beside columns of that name, compared with
   * DuckDB
   */
-class EngineSchemaQualifiedCallTest extends UniTest:
-  private val runner          = DifferentialRunner()
-  override def afterAll: Unit = runner.close()
-
-  private def check(entries: KnownDifferences.Entry*): Unit =
-    val failures = entries.flatMap { e =>
-      val (d, g) = runner.results(e)
-      def same   =
-        if d.startsWith("error:") then
-          g.startsWith("error:") && !g.contains("SYNTAX_ERROR")
-        else
-          d == g
-      Option.when(!same)(s"${e.query}\n  duckdb: ${d}\n  engine: ${g}")
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
-
-  private def sql(q: String) = KnownDifferences.Entry(
-    q,
-    "",
-    KnownDifferences.Language.Sql,
-    q,
-    "",
-    ""
-  )
+class EngineSchemaQualifiedCallTest extends DuckDBComparison:
+  override protected def agrees(duckdb: String, engine: String): Boolean =
+    sameOrBothFail(duckdb, engine) && !engine.contains("SYNTAX_ERROR")
 
   test("should read main before a dot as the schema of built-in functions, as DuckDB does") {
     check(
-      sql("SELECT main.lower() FROM (VALUES ('Hello')) AS t(main)"),
-      sql("SELECT \"main\".lower() FROM (VALUES ('Hello')) AS t(main)"),
-      sql("SELECT MAIN.lower() FROM (VALUES ('Hello')) AS t(main)"),
-      sql("SELECT pg_catalog.lower() FROM (VALUES ('Hello')) AS t(pg_catalog)"),
-      sql("SELECT main.lower('ABC')"),
-      sql("SELECT main.lower(main) FROM (VALUES ('Hello')) AS t(main)"),
-      sql("SELECT v.lower() FROM (VALUES ('Hello')) AS t(v)"),
-      sql("SELECT (main).lower() FROM (VALUES ('Hello')) AS t(main)")
+      "SELECT main.lower() FROM (VALUES ('Hello')) AS t(main)",
+      "SELECT \"main\".lower() FROM (VALUES ('Hello')) AS t(main)",
+      "SELECT MAIN.lower() FROM (VALUES ('Hello')) AS t(main)",
+      "SELECT pg_catalog.lower() FROM (VALUES ('Hello')) AS t(pg_catalog)",
+      "SELECT main.lower('ABC')",
+      "SELECT main.lower(main) FROM (VALUES ('Hello')) AS t(main)",
+      "SELECT v.lower() FROM (VALUES ('Hello')) AS t(v)",
+      "SELECT (main).lower() FROM (VALUES ('Hello')) AS t(main)"
     )
   }
 

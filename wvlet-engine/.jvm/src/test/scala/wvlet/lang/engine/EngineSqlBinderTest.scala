@@ -13,29 +13,8 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /** SQL queries whose grouping, HAVING, or subqueries the engine must read as DuckDB does */
-class EngineSqlBinderTest extends UniTest:
-  private val runner = DifferentialRunner()
-
-  override def afterAll: Unit = runner.close()
-
-  private def results(query: String): (String, String) = runner.results(
-    KnownDifferences.Entry("", "", KnownDifferences.Language.Sql, query, "", "")
-  )
-
-  // The rows, without the type names (DuckDB's sum is a hugeint)
-  private def rowsOf(result: String): String = result.drop(result.indexOf(':') + 1).trim
-
-  /** The engine returns DuckDB's rows */
-  private def sameRows(query: String, expected: String): Unit =
-    val (duckdb, engine) = results(query)
-    rowsOf(duckdb) shouldBe expected
-    rowsOf(engine) shouldBe expected
-
+class EngineSqlBinderTest extends DuckDBComparison:
   /** DuckDB and the engine both reject the query */
   private def bothReject(query: String): Unit =
     val (duckdb, engine) = results(query)
@@ -47,12 +26,12 @@ class EngineSqlBinderTest extends UniTest:
     }
 
   test("should filter the single group with a HAVING without GROUP BY") {
-    sameRows("select count(*) as n from (values (1), (2)) as t(a) having 1 = 0", "")
-    sameRows("select count(*) as n from (values (1), (2)) as t(a) having 1 = 1", "(2)")
-    sameRows("select max(a) as m from (values (1), (2)) as t(a) having max(a) > 1", "(2)")
-    sameRows("select max(a) as m from (values (1), (2)) as t(a) having max(a) > 2", "")
-    sameRows("select sum(a) from (values (1), (2)) as t(a) having sum(a) > 1 order by 1", "(3)")
-    sameRows(
+    checkRows("select count(*) as n from (values (1), (2)) as t(a) having 1 = 0", "")
+    checkRows("select count(*) as n from (values (1), (2)) as t(a) having 1 = 1", "(2)")
+    checkRows("select max(a) as m from (values (1), (2)) as t(a) having max(a) > 1", "(2)")
+    checkRows("select max(a) as m from (values (1), (2)) as t(a) having max(a) > 2", "")
+    checkRows("select sum(a) from (values (1), (2)) as t(a) having sum(a) > 1 order by 1", "(3)")
+    checkRows(
       "select count(*) from (values (1), (2)) as t(a) where a > 5 having count(*) = 0",
       "(0)"
     )
@@ -70,26 +49,20 @@ class EngineSqlBinderTest extends UniTest:
     bothReject("select a, b, count(*) from (values (1, 2)) as t(a, b) group by a")
     bothReject("select a, count(*) from (values (1, 2)) as t(a, b) group by a having b > 0")
     bothReject("select a, count(*) from (values (1, 2)) as t(a, b) group by a order by b")
-    sameRows("select a + 1, count(*) from (values (1, 2), (1, 3)) as t(a, b) group by a", "(2, 2)")
-    sameRows("select t.a, max(b) from (values (1, 2), (1, 3)) as t(a, b) group by a", "(1, 3)")
+    checkRows("select a + 1, count(*) from (values (1, 2), (1, 3)) as t(a, b) group by a", "(2, 2)")
+    checkRows("select t.a, max(b) from (values (1, 2), (1, 3)) as t(a, b) group by a", "(1, 3)")
   }
 
   test("should read a column outside aggregates as a list in flow") {
-    val (_, engine) = runner.results(
-      KnownDifferences.Entry(
-        "",
-        "",
-        KnownDifferences.Language.Flow,
-        "from [[1, 2]] as t(a, b) group by a select a, b",
-        "",
-        ""
-      )
+    val (_, engine) = resultsOfFlow(
+      "from [[1, 2]] as t(a, b) group by a select a, b",
+      "select 1, [2]"
     )
     engine shouldContain "(1, [2])"
   }
 
   test("should read a HAVING without GROUP BY in EXISTS as a filter of the one group") {
-    sameRows(
+    checkRows(
       "select l.a from (values (1),(2)) as l(a) where exists (select count(*) from (values (1,10)) as r(b,c) having l.a > 1)",
       "(2)"
     )
@@ -136,21 +109,21 @@ class EngineSqlBinderTest extends UniTest:
   test("should accept the select lists of correlated EXISTS that SQL accepts") {
     val l = "(values (1),(2)) as l(a)"
     val r = "(values (1,10)) as r(b,c)"
-    sameRows(s"select l.a from ${l} where exists (select * from ${r} where r.b = l.a)", "(1)")
-    sameRows(s"select l.a from ${l} where exists (select r.* from ${r} where r.b = l.a)", "(1)")
-    sameRows(
+    checkRows(s"select l.a from ${l} where exists (select * from ${r} where r.b = l.a)", "(1)")
+    checkRows(s"select l.a from ${l} where exists (select r.* from ${r} where r.b = l.a)", "(1)")
+    checkRows(
       s"select l.a from ${l} where exists (select count(*) from ${r} where r.b = l.a)",
       "(1) (2)"
     )
-    sameRows(
+    checkRows(
       s"select l.a from ${l} where exists (select max(r.c + l.a) from ${r} where r.b = l.a)",
       "(1) (2)"
     )
-    sameRows(
+    checkRows(
       s"select l.a from ${l} where exists (select l.a, r.c, 1 from ${r} where r.b = l.a)",
       "(1)"
     )
-    sameRows(
+    checkRows(
       s"select l.a from ${l} where exists (select b, count(c) from ${r} group by b having b = l.a)",
       "(1)"
     )
@@ -158,14 +131,14 @@ class EngineSqlBinderTest extends UniTest:
 
   test("LIMIT and OFFSET apply in the order of the query, also with the largest limit") {
     val five = "(values (3), (1), (2), (5), (4)) t(x)"
-    sameRows(s"(select x from ${five} order by x limit 3) offset 2", "(3)")
-    sameRows(s"select x from (select x from ${five} order by x limit 3) offset 2", "(3)")
-    sameRows(s"select x from ${five} order by x limit 3 offset 2", "(3) (4) (5)")
-    sameRows(
+    checkRows(s"(select x from ${five} order by x limit 3) offset 2", "(3)")
+    checkRows(s"select x from (select x from ${five} order by x limit 3) offset 2", "(3)")
+    checkRows(s"select x from ${five} order by x limit 3 offset 2", "(3) (4) (5)")
+    checkRows(
       s"select x from ${five} order by x limit 9223372036854775807 offset 1",
       "(2) (3) (4) (5)"
     )
-    sameRows(
+    checkRows(
       s"select count(*) as n from (select x from ${five} limit 9223372036854775807 offset 1)",
       "(4)"
     )

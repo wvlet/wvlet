@@ -15,12 +15,10 @@ package wvlet.lang.engine
 
 /** Doubles as text, text as doubles, and NaN, compared with DuckDB */
 class EngineDoubleTextTest extends DuckDBComparison:
-  // The messages of errors differ
-  override protected def agrees(duckdb: String, engine: String): Boolean =
-    if duckdb.startsWith("error:") then
-      engine.startsWith("error:")
-    else
-      duckdb == engine
+  override protected def agrees(duckdb: String, engine: String): Boolean = sameOrBothFail(
+    duckdb,
+    engine
+  )
 
   test("should print doubles in fixed form from 1e-4 to below 1e16, and otherwise as 1.5e+16") {
     check(

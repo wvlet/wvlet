@@ -6,14 +6,9 @@ import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
 
 /** An exponent makes a number a DOUBLE, in flow and SQL, on the engine and as SQL on DuckDB */
-class ExponentLiteralTest extends UniTest:
-  private val runner = DifferentialRunner()
-
+class ExponentLiteralTest extends DuckDBComparison:
   for e <- List(
       "2.5e1",
       "1E3",
@@ -39,9 +34,7 @@ class ExponentLiteralTest extends UniTest:
     )
   do
     test(s"SQL: ${e}") {
-      val (duckdb, engine) = runner.results(
-        KnownDifferences.Entry(e, "", KnownDifferences.Language.Sql, s"select ${e} x", "", "")
-      )
+      val (duckdb, engine) = results(s"select ${e} x")
       duckdb shouldNotContain "error"
       engine.replaceFirst("^\\w+", "") shouldBe duckdb.replaceFirst("^\\w+", "")
     }
@@ -74,7 +67,5 @@ class ExponentLiteralTest extends UniTest:
         result.failureReport.headOption.foreach((_, e) => throw e)
       }.statusCode shouldBe StatusCode.SYNTAX_ERROR
   }
-
-  override def afterAll: Unit = runner.close()
 
 end ExponentLiteralTest

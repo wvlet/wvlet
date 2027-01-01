@@ -13,30 +13,14 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.lang.engine.generated.KnownDifferences.Language
-import wvlet.uni.test.UniTest
-
 /** SQL rejects an unqualified column name that more than one input has */
-class EngineAmbiguousColumnTest extends UniTest:
-  private val runner = DifferentialRunner()
-
-  override def afterAll: Unit = runner.close()
-
-  private def results(query: String, language: Language = Language.Sql): (String, String) = runner
-    .results(KnownDifferences.Entry("", "", language, query, "", ""))
-
+class EngineAmbiguousColumnTest extends DuckDBComparison:
   private val tu = "(values (1, 2)) as t(a, b), (values (3)) as u(a)"
 
   private def bothReject(query: String): Unit =
     val (duckdb, engine) = results(query)
     duckdb shouldContain "Ambiguous reference"
     engine shouldContain "Ambiguous column reference"
-
-  private def same(query: String): Unit =
-    val (duckdb, engine) = results(query)
-    engine shouldBe duckdb
 
   test("should reject a column name that two inputs have") {
     bothReject(s"select a from ${tu}")
@@ -48,26 +32,26 @@ class EngineAmbiguousColumnTest extends UniTest:
   }
 
   test("should read a qualified name, a USING key, and one input's duplicate names") {
-    same(s"select t.a, u.a, b from ${tu}")
-    same("select a from (values (1)) as t(a) join (values (1)) as u(a) using (a)")
-    same("select x from (select a as x, a as x from (values (1)) as t(a))")
-    same(
+    check(s"select t.a, u.a, b from ${tu}")
+    check("select a from (values (1)) as t(a) join (values (1)) as u(a) using (a)")
+    check("select x from (select a as x, a as x from (values (1)) as t(a))")
+    check(
       "select x from (select t.a as x, u.a as x from (values (1)) as t(a), (values (2)) as u(a))"
     )
-    same(s"select t.a as x, u.a as x from ${tu} order by x")
-    same(s"select t.a as a, u.a from ${tu} order by a")
-    same("select a from (select t.a, u.a from (values (1)) as t(a), (values (2)) as u(a))")
-    same(
+    check(s"select t.a as x, u.a as x from ${tu} order by x")
+    check(s"select t.a as a, u.a from ${tu} order by a")
+    check("select a from (select t.a, u.a from (values (1)) as t(a), (values (2)) as u(a))")
+    check(
       "select a from (values (1), (2)) as t(a) where exists " +
         "(select 1 from (values (1)) as u(a) where u.a = a)"
     )
-    same(
+    check(
       "select a, (select max(u.c) from (values (1, 5)) as u(a, c) where u.a = t.a) " +
         "from (values (1)) as t(a)"
     )
   }
 
-  private def flow(query: String): String = results(query, Language.Flow)._2
+  private def flow(query: String): String = resultsOfFlow(query, "select 1")._2
 
   test("should reject a column name that two inputs have in flow, suggesting qualified names") {
     flow("from [[1, 2]] as t(a, b) join [[3]] as u(a) on true select a") shouldContain
