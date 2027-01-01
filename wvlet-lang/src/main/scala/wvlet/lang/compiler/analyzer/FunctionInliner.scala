@@ -66,41 +66,58 @@ object FunctionInliner extends ContextLogSupport:
   )
 
   /**
-    * Find a member of a type, walking its `extends` parents (#2012) when the member is not defined
-    * in the type's own scope. Own defs shadow mixed-in ones, and later parents take precedence
-    * (`extends a, b` means b refines a), so parents are consulted right-to-left, depth-first.
-    * Cycle-guarded by the visited set of type names.
+    * The definitions whose methods a value of the type has: the one that the name means, then the
+    * standard library's, as another definition of a standard type adds to it. One with columns is a
+    * type of its own
     */
-  private def findMemberInHierarchy(
-      sym: Symbol,
+  private[analyzer] def typeDefinitions(name: Name, context: Context): List[Symbol] =
+    def hasColumns(sym: Symbol): Boolean =
+      sym.tree match
+        case t: TypeDef =>
+          t.isTableDef || t.elems.exists(_.isInstanceOf[FieldDef])
+        case _ =>
+          false
+    lookupType(name, context) match
+      case None =>
+        Nil
+      case Some(sym) if hasColumns(sym) =>
+        List(sym)
+      case Some(sym) =>
+        val standard = context.visibleDefinitions(name).find(_.unit.isPreset).map(_.symbol)
+        sym :: standard.filter(_ ne sym).toList
+
+  /**
+    * Find the definitions of a member in those of a type, walking its `extends` parents (#2012)
+    * when the member is not defined in the type's own scope. Own defs shadow mixed-in ones, and
+    * later parents take precedence (`extends a, b` means b refines a), so parents are consulted
+    * right-to-left, depth-first. Cycle-guarded by the visited set of type names.
+    */
+  private def findMembersInHierarchy(
+      typeName: Name,
       methodName: TermName,
       visited: Set[Name],
       context: Context
-  ): Option[SymbolInfo] =
+  ): List[SymbolInfo] = typeDefinitions(typeName, context).flatMap { sym =>
     val ownMember = sym.symbolInfo.findMember(methodName)
     if ownMember != Symbol.NoSymbol then
-      Some(ownMember.symbolInfo)
+      List(ownMember.symbolInfo)
     else
       sym.tree match
         case td: TypeDef =>
           td.parents
             .reverseIterator
-            .flatMap { p =>
-              val parentName = Name.typeName(p.leafName)
-              if visited.contains(parentName) then
-                None
-              else
-                lookupType(parentName, context).flatMap { parentSym =>
-                  findMemberInHierarchy(parentSym, methodName, visited + parentName, context)
-                }
-            }
-            .nextOption()
+            .map(p => Name.typeName(p.leafName))
+            .filterNot(visited.contains)
+            .map(p => findMembersInHierarchy(p, methodName, visited + p, context))
+            .find(_.nonEmpty)
+            .getOrElse(Nil)
         case _ =>
-          None
+          Nil
+  }
 
   /**
     * Collect every method member callable on the type named `typeName`, for LSP member completion
-    * and hover (#2018). Mirrors the precedence of [[findMemberInHierarchy]]: the type's own defs
+    * and hover (#2018). Mirrors the precedence of [[findMembersInHierarchy]]: the type's own defs
     * come first and shadow mixed-in ones, then `extends` parents are consulted right-to-left,
     * depth-first, cycle-guarded. Among same-name variants of one scope, definitions scoped to an
     * engine other than the compile target are dropped when a variant matching the target (or a
@@ -141,12 +158,12 @@ object FunctionInliner extends ContextLogSupport:
               val parentName = Name.typeName(p.leafName)
               if !visited.contains(parentName) then
                 visited += parentName
-                lookupType(parentName, context).foreach(loop)
+                typeDefinitions(parentName, context).foreach(loop)
             }
         case _ =>
     end loop
 
-    lookupType(typeName, context).foreach(loop)
+    typeDefinitions(typeName, context).foreach(loop)
     buf.result()
 
   end memberMethodsInHierarchy
@@ -343,7 +360,9 @@ object FunctionInliner extends ContextLogSupport:
         m
       }
     val pool = dialectCompatible(candidates, context).filter(_.isCallableWithoutArgs)
-    pool.sortBy(m => (m.ft.args.nonEmpty, variantRank(m, context))).headOption
+    pool
+      .sortBy(m => (m.compilationUnit.isPreset, m.ft.args.nonEmpty, variantRank(m, context)))
+      .headOption
 
   /**
     * The maximum depth of nested function/partial-query inlining, used as a safety net against
@@ -408,47 +427,45 @@ object FunctionInliner extends ContextLogSupport:
               case _ =>
                 DataType.AnyType
 
-        def memberOf(baseType: DataType): Option[MethodSymbolInfo] = lookupType(
-          baseType.typeName,
-          context
-        ).flatMap { sym =>
-            findMemberInHierarchy(sym, methodName, Set(baseType.typeName), context)
-          }
-          .flatMap { si =>
+        def memberOf(baseType: DataType): Option[MethodSymbolInfo] =
+          val typeName = baseType.typeName
+          val members  = findMembersInHierarchy(typeName, methodName, Set(typeName), context)
+          val selected =
             if bareMember then
-              selectBareMethodVariant(List(si), context)
+              selectBareMethodVariant(members, context)
             else
-              selectMethodVariant(List(si), knownArgs, context)
-          }
-          .map { mi =>
-            // Find the owner type of the method to build generic type mappings
-            lookupType(mi.owner.dataType.typeName, context).map(_.symbolInfo) match
-              case Some(ownerType: TypeSymbolInfo) =>
-                val typeMap: Map[TypeName, DataType] = ownerType
-                  .typeParams
-                  .zipAll(baseType.typeParams, UnknownType, UnknownType)
-                  .collect { case (t1: TypeParameter, t2) =>
-                    t1.typeName -> (
-                      if ownerType.name.name == "array" then
-                        AggregationFunctions.elementTypeFor(methodName.name, t2)
-                      else
-                        t2
-                    )
-                  }
-                  .toMap[TypeName, DataType]
-                if typeMap.isEmpty then
+              selectMethodVariant(members, knownArgs, context)
+          selected
+            .map { mi =>
+              // Find the owner type of the method to build generic type mappings
+              mi.owner.symbolInfo match
+                case ownerType: TypeSymbolInfo =>
+                  val typeMap: Map[TypeName, DataType] = ownerType
+                    .typeParams
+                    .zipAll(baseType.typeParams, UnknownType, UnknownType)
+                    .collect { case (t1: TypeParameter, t2) =>
+                      t1.typeName -> (
+                        if ownerType.name.name == "array" then
+                          AggregationFunctions.elementTypeFor(methodName.name, t2)
+                        else
+                          t2
+                      )
+                    }
+                    .toMap[TypeName, DataType]
+                  if typeMap.isEmpty then
+                    mi
+                  else
+                    val bounded = mi.bind(typeMap)
+                    context.logTrace(s"Bind ${mi} with typeMap: ${typeMap} => ${bounded}")
+                    bounded
+                case _ =>
                   mi
-                else
-                  val bounded = mi.bind(typeMap)
-                  context.logTrace(s"Bind ${mi} with typeMap: ${typeMap} => ${bounded}")
-                  bounded
-              case _ =>
-                mi
-          }
-          .map { m =>
-            context.logTrace(s"Resolved method ${baseType}.${methodName} => ${m}")
-            m
-          }
+            }
+            .map { m =>
+              context.logTrace(s"Resolved method ${baseType}.${methodName} => ${m}")
+              m
+            }
+        end memberOf
 
         // Fall back along the widening chain when the method is not a member of the qualifier's
         // own type: an int also has the methods of a long, and numeric values (int, long, float,

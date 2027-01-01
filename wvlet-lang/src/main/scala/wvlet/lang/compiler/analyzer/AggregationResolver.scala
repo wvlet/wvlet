@@ -37,13 +37,9 @@ object AggregationResolver extends ContextLogSupport:
     * Aggregation functions (members of the array type) that can be applied to a column or
     * expression via dot syntax, e.g. {{{(l_extendedprice * l_discount).sum}}}
     */
-  private def aggregationFunctions(ctx: Context): List[Symbol] = ctx
-    .findSymbolByName(Name.typeName("array"))
-    .map(_.symbolInfo)
-    .collect { case t: TypeSymbolInfo =>
-      t.members
-    }
-    .getOrElse(Nil)
+  private def aggregationFunctions(ctx: Context): List[Symbol] = FunctionInliner
+    .typeDefinitions(Name.typeName("array"), ctx)
+    .flatMap(_.symbolInfo.members)
 
   /**
     * Select an aggregation-shorthand definition for the member reference `d` with the given call
@@ -63,21 +59,21 @@ object AggregationResolver extends ContextLogSupport:
       val qualType = d.qualifier.dataType
       knownArgs.isEmpty && FunctionInliner.isStructField(d.qualifier, d.name) ||
       qualType.isResolved &&
-      ctx
-        .findSymbolByName(qualType.typeName)
+      FunctionInliner
+        .typeDefinitions(qualType.typeName, ctx)
         .exists(sym => !sym.symbolInfo.findMember(nme).isNoSymbol)
 
-    aggFunctions
-      .find(_.name == nme)
-      .filterNot(_ => hasOwnMember)
-      .flatMap { sym =>
+    val variants = aggFunctions.filter(_.name == nme).map(_.symbolInfo)
+    if variants.isEmpty || hasOwnMember then
+      None
+    else
+      val selected =
         knownArgs match
           case Some(args) =>
-            FunctionInliner.selectMethodVariant(List(sym.symbolInfo), args, ctx)
+            FunctionInliner.selectMethodVariant(variants, args, ctx)
           case None =>
-            FunctionInliner.selectBareMethodVariant(List(sym.symbolInfo), ctx)
-      }
-      .map(bindElementType(_, d.qualifier))
+            FunctionInliner.selectBareMethodVariant(variants, ctx)
+      selected.map(bindElementType(_, d.qualifier))
 
   /**
     * Whether [[resolveAggregations]] will replace `e` by an aggregation of the rows of its relation
@@ -152,9 +148,7 @@ object AggregationResolver extends ContextLogSupport:
     * Without a group by, the receiver is the row value itself rather than an array of it, and an
     * unbound return type would leave the next method of a chain (e.g. {{{x.sum.sqrt}}}) unresolved
     */
-  private def bindElementType(m: MethodSymbolInfo, qualifier: Expression)(using
-      ctx: Context
-  ): MethodSymbolInfo =
+  private def bindElementType(m: MethodSymbolInfo, qualifier: Expression): MethodSymbolInfo =
     val elemType: Option[DataType] =
       qualifier.dataType match
         case t if !t.isResolved =>
@@ -164,8 +158,8 @@ object AggregationResolver extends ContextLogSupport:
           None
         case t =>
           Some(AggregationFunctions.elementTypeFor(m.name.name, t))
-    (elemType, ctx.findSymbolByName(Name.typeName("array")).map(_.symbolInfo)) match
-      case (Some(elem), Some(t: TypeSymbolInfo)) =>
+    (elemType, m.owner.symbolInfo) match
+      case (Some(elem), t: TypeSymbolInfo) =>
         m.bind(
           t.typeParams
             .collect { case p: DataType.TypeParameter =>
@@ -246,11 +240,12 @@ object AggregationResolver extends ContextLogSupport:
           if d.name.leafName == "concat" && isUnknown && !isArray &&
             arg.value.dataType == DataType.StringType &&
             (!grouped || isAggregated(d.qualifier)) =>
-        ctx
-          .findSymbolByName(DataType.StringType.typeName)
+        val variants = FunctionInliner
+          .typeDefinitions(DataType.StringType.typeName, ctx)
           .map(_.symbolInfo.findMember(d.name.toTermName))
           .filterNot(_.isNoSymbol)
-          .flatMap(m => FunctionInliner.selectMethodVariant(List(m.symbolInfo), args, ctx))
+          .map(_.symbolInfo)
+        FunctionInliner.selectMethodVariant(variants, args, ctx)
       case _ =>
         None
 
