@@ -14,7 +14,7 @@
 package wvlet.lang.compiler
 
 import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.uni.test.UniTest
+import wvlet.uni.io.IOPath
 
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -22,10 +22,12 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.FileTime
 
-class SourceIOTest extends UniTest:
+class SourceIOTest extends TestFolders:
   private def newFolder(): Path =
     Files.createDirectories(Path.of("target"))
-    Files.createTempDirectory(Path.of("target"), "source-io-test")
+    val dir = Files.createTempDirectory(Path.of("target"), "source-io-test")
+    deleteAfterAll(IOPath.parse(dir.toString))
+    dir
 
   test("should read the last-modified time of a file, and 0 for a missing one") {
     val dir  = newFolder()

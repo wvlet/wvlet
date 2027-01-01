@@ -13,6 +13,7 @@
  */
 package wvlet.lang.access
 
+import wvlet.lang.access.TestGrants.grantOf
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Catalog
@@ -48,11 +49,6 @@ class ServedCatalogTest extends UniTest:
         Catalog.CreateMode.FAIL_IF_EXISTS
       )
     c
-
-  private def grantOf(s: String): Grant =
-    val (priv, rest)  = s.span(_ != ' ')
-    val Array(on, to) = rest.trim.stripPrefix("on ").split(" to ")
-    Grant(Privilege.parse(priv), SecurableObject.parse(on), Grantee.parse(to))
 
   // alice may read every catalog named here, including ones no connection serves
   private val policy = AccessPolicy(
