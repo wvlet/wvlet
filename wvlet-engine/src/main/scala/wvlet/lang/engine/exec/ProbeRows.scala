@@ -18,7 +18,7 @@ import wvlet.lang.engine.vector.*
 /**
   * Hash join outputs made from the first match of each probe row alone, without match pairs: semi
   * and anti joins, and the LEFT joins that emit only their unmatched rows
-  * ([[HashJoinOp.unmatchedOnly]], `unmatched_left_probe`). Kept out of Operators.scala, which
+  * ([[HashJoinOp.unmatchedOnly]], `unmatched_left_probe`). Kept out of HashJoinOp.scala, which
   * scalafmt reflows as a whole once it grows
   */
 private[exec] object ProbeRows:

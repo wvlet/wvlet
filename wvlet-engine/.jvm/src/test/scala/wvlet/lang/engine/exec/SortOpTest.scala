@@ -111,6 +111,10 @@ class SortOpTest extends UniTest:
         rows(SortOp(BatchesOp(s, input), ks, Some(limit)))
   }
 
+  /** The whole of every run, merged */
+  private def merge(runs: Array[Array[Int]], cmp: SortOp.RowComparator): Array[Int] = SortOp
+    .mergeRange(runs, cmp, new Array[Int](runs.length), runs.map(_.length))
+
   test("should merge sorted runs with ties going to the earlier run") {
     val v    = LongVec(PType.Int64, Array(1L, 2L, 2L, 1L, 2L, 3L), null)
     val cmp  = SortOp.comparator(Array(v), Seq(SortKey(ColRef(0, PType.Int64, "v"), true, false)))
@@ -119,8 +123,7 @@ class SortOpTest extends UniTest:
       Array.empty[Int],
       SortOp.sortRange(cmp, 3, 6, 3)
     )
-    SortOp.merge(runs, cmp, 6).toSeq shouldBe Seq(0, 3, 1, 2, 4, 5)
-    SortOp.merge(runs, cmp, 3).toSeq shouldBe Seq(0, 3, 1)
+    merge(runs, cmp).toSeq shouldBe Seq(0, 3, 1, 2, 4, 5)
   }
 
   /** 300 rows with many ties; runs of uneven sizes, one empty */
@@ -139,7 +142,7 @@ class SortOpTest extends UniTest:
   private val tieRuns =
     bounds.sliding(2).map(b => SortOp.sortRange(tieCmp, b(0), b(1), Int.MaxValue)).toArray
 
-  private val tieMerge = SortOp.merge(tieRuns, tieCmp, Int.MaxValue)
+  private val tieMerge = merge(tieRuns, tieCmp)
 
   test("should cut sorted runs at every rank of their merge") {
     val runOf = tieRuns.zipWithIndex.flatMap((run, r) => run.map(_ -> r)).toMap

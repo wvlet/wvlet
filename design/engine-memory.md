@@ -16,7 +16,7 @@ This page owns what an engine operator must do about memory: count what it holds
 - An aggregate whose state grows with the rows, such as `array_agg` or a DISTINCT one, reports the bytes in `Accumulator.heldBytes`, which `HashAggOp` reserves after each batch. A new one must extend `CollectingAccumulator` or override it.
 - Groups that a `BreakerSource` keeps for the pipeline above an aggregation count with `holdUnspillable` once the aggregation returns their reservation: against the limit and the pool, but not the spill threshold, as spilling others sooner frees none of them. Others spill sooner only when these groups leave less than the threshold below the limit.
 - Not counted, so a query can run out of heap under its limit:
-  - Batches in flight in scans and pipelines, and morsel outputs waiting for the consumer. They are bounded by the parallelism. `ScanDecodeBudget` bounds the Parquet row groups being decoded, process-wide, as a gauge that counts toward no limit or threshold.
+  - Batches in flight in scans and pipelines. They are bounded by the parallelism. `ScanDecodeBudget` bounds the Parquet row groups being decoded, process-wide, as a gauge that counts toward no limit or threshold.
   - While spilling: a refused join build's buffered rows until they are rerouted, up to 32 MB of pending rows per `JoinSpill` (one per tail task that splits its partition again), the probe rows each probe copy buffers (`ProbeRouter`), the blocks of a shared result in flight, and the blocks a sort merges.
 
 ## Failing and stopping

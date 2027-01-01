@@ -372,9 +372,6 @@ object RowKeyFilter:
   /** The most build rows of a [[largeBloom]], whose filter takes 128 MB */
   val MaxLargeBloomKeys: Int = 1 << 26
 
-  /** Large Bloom filters made (for tests and benches) */
-  val largeBlooms: AtomicLong = AtomicLong(0)
-
   /**
     * The words of a Bloom filter over n build rows: a power of two, at least two so that the word
     * index shift stays below 64
@@ -426,7 +423,6 @@ object RowKeyFilter:
         JoinBuildSteps.runAll(ch.length - 1, runner)(c => fill(c, i => a(i)))
       case _ =>
         return None
-    largeBlooms.incrementAndGet()
     Some(RowKeyFilter(Kind.Bloom, lo, hi, bits, shift, n))
 
   end largeBloom
