@@ -89,10 +89,10 @@ object DateTimeFunctions:
         throw StatusCode.INVALID_ARGUMENT.newException(s"time units ${unit} not recognized")
 
   /** The full English day name (Monday, ...) */
-  def dayName(micros: Long): String = dayNames(isoDow(dayOf(micros)) - 1)
+  def dayName(day: Int): String = dayNames(isoDow(day) - 1)
 
   /** The full English month name (January, ...) */
-  def monthName(micros: Long): String = monthNames(ValueOps.civilFromDays(dayOf(micros))._2 - 1)
+  def monthName(day: Int): String = monthNames(ValueOps.civilFromDays(day)._2 - 1)
 
   /** The ISO-8601 week, 1 to 53, of the year that [[isoYear]] gives */
   def isoWeek(day: Int): Long =
@@ -103,9 +103,7 @@ object DateTimeFunctions:
     ((thursday - jan1) / 7 + 1).toLong
 
   /** The ISO-8601 week-numbering year: the year of the Thursday in the same ISO week */
-  def isoYear(micros: Long): Long =
-    val day = dayOf(micros)
-    ValueOps.civilFromDays(day - isoDow(day) + 4)._1.toLong
+  def isoYear(day: Int): Long = ValueOps.civilFromDays(day - isoDow(day) + 4)._1.toLong
 
   /**
     * DuckDB's `date_sub(part, start, end)`: the number of complete parts from start to end
@@ -254,19 +252,19 @@ object DateTimeFunctions:
           else
             "PM"
         case 'B' =>
-          monthName(micros)
+          monthName(day)
         case 'b' =>
-          monthName(micros).take(3)
+          monthName(day).take(3)
         case 'A' =>
-          dayName(micros)
+          dayName(day)
         case 'a' =>
-          dayName(micros).take(3)
+          dayName(day).take(3)
         case 'u' =>
           monday.toString
         case 'w' =>
           (monday % 7).toString
         case 'G' =>
-          year(isoYear(micros).toInt)
+          year(isoYear(day).toInt)
         case 'V' =>
           two(isoWeek(day).toInt)
         case 'U' =>

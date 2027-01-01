@@ -118,18 +118,18 @@ object DateParts:
       val o = f.longs(dst)
       var i = 0
       while i < n do
-        // As the kernels: a date's microseconds, then its day and the rest
-        val micros =
+        // The microseconds of a far date don't fit in a long
+        o(i) =
           if date then
-            v(i).toInt.toLong * ValueOps.MicrosPerDay
+            partOfDay(v(i).toInt, 0L)
           else
-            v(i)
-        o(i) = partOfMicros(micros)
+            partOfDay(
+              Math.floorDiv(v(i), ValueOps.MicrosPerDay).toInt,
+              Math.floorMod(v(i), ValueOps.MicrosPerDay)
+            )
         i += 1
 
-    private def partOfMicros(micros: Long): Long =
-      val day  = Math.floorDiv(micros, ValueOps.MicrosPerDay).toInt
-      val rest = Math.floorMod(micros, ValueOps.MicrosPerDay)
+    private def partOfDay(day: Int, rest: Long): Long =
       part match
         case Year =>
           ValueOps.civilFromDays(day)._1
@@ -162,7 +162,7 @@ object DateParts:
           ((thursday - ValueOps.daysFromCivil(y, 1, 1)) / 7 + 1).toLong
       end match
 
-    end partOfMicros
+    end partOfDay
 
   end PartStep
 

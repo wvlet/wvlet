@@ -437,18 +437,21 @@ object ScalarFunctions:
     def apply(a: Array[Any]): Any = datePart(part, t, a(0))
 
   private def datePart(part: String, ptype: PType, v: Any): Long =
-    val micros: Long =
+    def ofMicros(micros: Long): (Int, Long) = (
+      Math.floorDiv(micros, ValueOps.MicrosPerDay).toInt,
+      Math.floorMod(micros, ValueOps.MicrosPerDay)
+    )
+    val (day, rest) =
       ptype match
         case PType.Date =>
-          v.asInstanceOf[Int].toLong * ValueOps.MicrosPerDay
+          // The microseconds of a far date don't fit in a long
+          (v.asInstanceOf[Int], 0L)
         case PType.Timestamp | PType.TimestampTz =>
-          v.asInstanceOf[Long]
+          ofMicros(v.asInstanceOf[Long])
         case PType.Str =>
-          ValueOps.parseTimestamp(v.asInstanceOf[String])
+          ofMicros(ValueOps.parseTimestamp(v.asInstanceOf[String]))
         case _ =>
           throw StatusCode.INVALID_ARGUMENT.newException(s"Cannot extract ${part} from ${ptype}")
-    val day      = Math.floorDiv(micros, ValueOps.MicrosPerDay).toInt
-    val rest     = Math.floorMod(micros, ValueOps.MicrosPerDay)
     lazy val ymd = ValueOps.civilFromDays(day)
     part.toLowerCase match
       case "year" | "years" | "y" =>
@@ -621,10 +624,17 @@ object ScalarFunctions:
       case other =>
         throw StatusCode.INVALID_ARGUMENT.newException(s"Unsupported date_diff unit: ${unit}")
 
+  /** The day of a date or a timestamp: a far date has no microseconds */
+  private def toDay(ptype: PType, v: Any): Int =
+    if ptype == PType.Date then
+      v.asInstanceOf[Int]
+    else
+      Math.floorDiv(toMicros(ptype, v), ValueOps.MicrosPerDay).toInt
+
   private def toMicros(ptype: PType, v: Any): Long =
     ptype match
       case PType.Date =>
-        v.asInstanceOf[Int].toLong * ValueOps.MicrosPerDay
+        ValueOps.addDaysAndMicros(0L, v.asInstanceOf[Int], 0L)
       case PType.Timestamp | PType.TimestampTz =>
         v.asInstanceOf[Long]
       case _ =>
@@ -1663,15 +1673,15 @@ object ScalarFunctions:
     toInterval("to_millennia", PType.Int64)(v => Interval.ofMonths(v.asInstanceOf[Long], 12000))
     reg("dayname")(exactly(1)) { args =>
       val t = args.head.ptype
-      fn("dayname", args, PType.Str)(a => DateTimeFunctions.dayName(toMicros(t, a(0))))
+      fn("dayname", args, PType.Str)(a => DateTimeFunctions.dayName(toDay(t, a(0))))
     }
     reg("monthname")(exactly(1)) { args =>
       val t = args.head.ptype
-      fn("monthname", args, PType.Str)(a => DateTimeFunctions.monthName(toMicros(t, a(0))))
+      fn("monthname", args, PType.Str)(a => DateTimeFunctions.monthName(toDay(t, a(0))))
     }
     reg("isoyear")(exactly(1)) { args =>
       val t = args.head.ptype
-      fn("isoyear", args, PType.Int64)(a => DateTimeFunctions.isoYear(toMicros(t, a(0))))
+      fn("isoyear", args, PType.Int64)(a => DateTimeFunctions.isoYear(toDay(t, a(0))))
     }
     def strptimeFn(name: String, failAsNull: Boolean): Unit =
       def emptyFormat = StatusCode
@@ -1831,8 +1841,7 @@ object ScalarFunctions:
     reg("last_day")(exactly(1)) { args =>
       val t = args.head.ptype
       fn("last_day", args, PType.Date) { a =>
-        val d         = Math.floorDiv(toMicros(t, a(0)), ValueOps.MicrosPerDay).toInt
-        val (y, m, _) = ValueOps.civilFromDays(d)
+        val (y, m, _) = ValueOps.civilFromDays(toDay(t, a(0)))
         ValueOps.daysFromCivil(y, m, ValueOps.daysInMonth(y, m))
       }
     }
