@@ -37,7 +37,7 @@ class ReachableQueryTest extends UniTest:
 
   private val options = OptimizerOptions().withValidatePlans(true)
 
-  private def run(query: String, engine: WvletEngine): (Seq[String], Seq[String]) =
+  private def compiled[A](query: String)(f: Context ?=> Relation => A): A =
     val unit = CompilationUnit.fromWvletString(query)
     val r    = compiler.compileSingleUnit(unit)
     r.reportAllErrors
@@ -50,8 +50,14 @@ class ReachableQueryTest extends UniTest:
           ts.flatMap(find).headOption
         case _ =>
           None
-    val q    = find(unit.executionPlan).getOrElse(fail(s"No query: ${unit.executionPlan}"))
-    val res  = engine.execute(GenSQL.expand(q, summon[Context]))
+    val q = find(unit.executionPlan).getOrElse(fail(s"No query: ${unit.executionPlan}"))
+    f(GenSQL.expand(q, summon[Context]))
+
+  private def explain(query: String, options: OptimizerOptions): String =
+    compiled(query)(WvletEngine(optimizer = options).explain(_))
+
+  private def run(query: String, engine: WvletEngine): (Seq[String], Seq[String]) =
+    val res  = compiled(query)(engine.execute(_))
     val rows =
       res
         .batches
@@ -84,9 +90,12 @@ class ReachableQueryTest extends UniTest:
   }
 
   test("should walk only from the nodes a filter on origin keeps") {
-    rows(
+    val query =
       s"${org} | reachable(manager, report) | where origin in ('bob', 'zed') and depth > 1"
-    ) shouldBe Seq("bob|eve|2")
+    rows(query) shouldBe Seq("bob|eve|2")
+    // The rows are the same when the filter runs after a walk from every node
+    explain(query, options) shouldContain ", origin: "
+    explain(query, options.withDisabled(Optimization.ReachableSeeds)) shouldNotContain ", origin: "
   }
 
   test("should end on cycles and list a start that a cycle returns to") {

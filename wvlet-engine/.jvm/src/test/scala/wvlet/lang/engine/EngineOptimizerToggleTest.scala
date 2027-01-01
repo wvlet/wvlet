@@ -838,7 +838,7 @@ class EngineOptimizerToggleTest extends UniTest:
     // EngineBoundExprSimplifierTest checks its scan filters and rows
     Optimization.UnwrapDateCasts ->
       "The golden-plan TPC-H and TPC-DS queries compare dates with date literals",
-    // ReachableQueryTest checks the rows with and without it
+    // ReachableQueryTest checks the plan and the rows with and without it
     Optimization.ReachableSeeds ->
       "Changes where reachable applies a filter on origin; no TPC-H or TPC-DS query has one",
     // ReachableOpTest checks the parallel searches' rows
@@ -849,7 +849,7 @@ class EngineOptimizerToggleTest extends UniTest:
     Optimization.SearchTextIndex -> "Changes how search computes; no TPC-H or TPC-DS query has one",
     Optimization.SearchTopK      ->
       "Changes what search returns to a sort; no TPC-H or TPC-DS query has one",
-    // NearestQueryTest checks the rows with and without it
+    // EngineNearestTest checks the rows of several parts with and without it
     Optimization.ParallelNearest ->
       "Changes how nearest computes; no TPC-H or TPC-DS query has one",
     // VectorIndexesTest checks the rows with and without it

@@ -66,4 +66,21 @@ class JoinOrderOptimizerTest extends UniTest:
     leaves(tree) shouldBe List(0, 1, 2)
   }
 
+  test("should add the inputs of a star in written order without reorder_joins") {
+    // Both joins are estimated at 1000 rows, and the search prefers the smaller dimension
+    val star = JoinGraph(
+      (0 to 2).map(i => Leaf(i): Tree),
+      IndexedSeq(1000.0, 1000.0, 10.0),
+      List(
+        JoinEdge("e1", Set(0, 1), Some(JoinEdge.Sides("l1", Set(0), "r1", Set(1)))),
+        JoinEdge("e2", Set(0, 2), Some(JoinEdge.Sides("l2", Set(0), "r2", Set(2))))
+      )
+    )
+    def order(options: OptimizerOptions): List[Int] = leaves(
+      JoinOrderOptimizer(options).greedyPlan(star, TreeSearch)._1
+    )
+    order(OptimizerOptions()) shouldBe List(0, 2, 1)
+    order(OptimizerOptions().withDisabled(Optimization.ReorderJoins)) shouldBe List(0, 1, 2)
+  }
+
 end JoinOrderOptimizerTest
