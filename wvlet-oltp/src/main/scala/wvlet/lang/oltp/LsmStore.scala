@@ -20,7 +20,6 @@ import wvlet.uni.io.FileSystem
 import wvlet.uni.io.FileSystemBase
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.NoSuchFileException
-import wvlet.uni.io.WriteOptions
 
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
@@ -713,10 +712,7 @@ object LsmStore:
       else
         manifestHeader
     val text = (head +: m.flushedVersion.toString +: runs).mkString("", "\n", "\n")
-    val tmp  = dir / (manifestName + ".tmp")
-    fs.writeBytes(tmp, text.getBytes(StandardCharsets.UTF_8), WriteOptions.default.withSync(true))
-    fs.atomicReplace(tmp, dir / manifestName)
-    fs.syncDirectory(dir)
+    DurableFile.replace(fs, dir / manifestName, text.getBytes(StandardCharsets.UTF_8))
 
   /**
     * The value of `key` at version `v` in `sources`, newest first: the first source with an entry
