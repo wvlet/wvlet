@@ -65,6 +65,12 @@ class StaticCatalogExporterTest extends UniTest:
     regenerated shouldBe source
   }
 
+  test("write the nested types of columns") {
+    val grid = tableDef("sales", "grid", "c" -> "array(array(integer))")
+    StaticCatalogExporter.generateSchemaSource("mydb", "sales", List(grid)) shouldContain
+      "c: array[array[int]]"
+  }
+
   test("keep the field names of a struct column in a comment") {
     val nested = tableDef("sales", "nested", "c" -> "row(xs array(integer))")
     StaticCatalogExporter.generateSchemaSource("mydb", "sales", List(nested)) shouldContain
