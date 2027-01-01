@@ -65,13 +65,19 @@ class SqlUpdateParserTest extends UniTest:
   test("should reject MERGE ON conditions other than same-named key columns") {
     intercept[wvlet.lang.api.WvletLangException] {
       parse("merge into users u using staged s on u.id = s.user_id when matched then delete")
-    }
+    }.getMessage shouldContain "same-named columns"
   }
 
   test("should reject an action its MERGE clause can't take") {
-    intercept[wvlet.lang.api.WvletLangException] {
-      parse("merge into users u using staged s on u.id = s.id when matched then insert values (1)")
-    }
+    for (clause, message) <- List(
+        "when matched then insert (id) values (s.id)" -> "takes update or delete, not insert",
+        "when not matched then delete"                -> "takes insert",
+        "when matched then insert values (1)"         -> "needs a column list"
+      )
+    do
+      intercept[wvlet.lang.api.WvletLangException] {
+        parse(s"merge into users u using staged s on u.id = s.id ${clause}")
+      }.getMessage shouldContain message
   }
 
   test("should take the source table's name as its MERGE alias by default") {

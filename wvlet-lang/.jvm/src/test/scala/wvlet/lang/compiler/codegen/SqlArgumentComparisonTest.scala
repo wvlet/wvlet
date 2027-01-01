@@ -202,13 +202,13 @@ class SqlArgumentComparisonTest extends UniTest:
 
   test("print trim with a compared or a second argument") {
     for q <- List(
-        "select trim(a = 'b') as r from (values ('b')) t(a)",
-        "select trim(both 'x' from (a = 'b')) as r from (values ('b')) t(a)",
+        "select trim((a = 'b')::varchar) as r from (values ('b')) t(a)",
+        "select trim(both 't' from (a = 'b')::varchar) as r from (values ('b')) t(a)",
         "select trim(leading x from s) as r from (values ('a', 'aab')) t(x, s)"
       )
     do
       val sql = fromSql(q)
-      (sql, scala.util.Try(rows(sql)).toOption) shouldBe (sql, scala.util.Try(rows(q)).toOption)
+      (sql, rows(sql)) shouldBe (sql, rows(q))
   }
 
   test("keep the option names of a table function") {

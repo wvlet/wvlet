@@ -65,16 +65,9 @@ class ParserFuzzTest extends UniTest:
         "99999999999999999999"
       )
 
-  private def isSyntaxError(e: Throwable): Boolean =
-    e match
-      case w: WvletLangException =>
-        w.statusCode.isUserError
-      case _ =>
-        false
-
   /** Reads the text as an editor does, then as a run does */
   private def parse(unit: => CompilationUnit): Unit =
-    ParserPhase.parseIntact(unit).errors.filterNot(isSyntaxError).foreach(e => throw e)
+    ParserPhase.parseIntact(unit).errors.filterNot(PrintedSql.isUserError).foreach(e => throw e)
     ParserPhase.parseOnly(unit)
 
   test("should end any .wv text in a plan or a syntax error") {
@@ -82,7 +75,7 @@ class ParserFuzzTest extends UniTest:
       .withSeeds(wvSpecs*)
       .withDictionary(dictionary(wvSpecs)*)
       .withExpectedCases {
-        case e if isSyntaxError(e) =>
+        case e if PrintedSql.isUserError(e) =>
       } { s =>
         parse(CompilationUnit.fromWvletString(s))
       }
@@ -93,7 +86,7 @@ class ParserFuzzTest extends UniTest:
       .withSeeds(sqlSpecs*)
       .withDictionary(dictionary(sqlSpecs)*)
       .withExpectedCases {
-        case e if isSyntaxError(e) =>
+        case e if PrintedSql.isUserError(e) =>
       } { s =>
         parse(CompilationUnit.fromSqlString(s))
       }
@@ -111,7 +104,7 @@ class ParserFuzzTest extends UniTest:
       .withSeeds(types*)
       .withDictionary(dictionary(types)*)
       .withExpectedCases {
-        case e if isSyntaxError(e) =>
+        case e if PrintedSql.isUserError(e) =>
       } { s =>
         DataTypeParser.parse(s)
       }
