@@ -1547,6 +1547,26 @@ object AccessCheck extends Phase("access-check"):
 
     end checkSave
 
+    // The location in the `table ... in` declaration of a target, if `q` doesn't name it already: a
+    // SQL database is given this name
+    private def boundTarget(q: QualifiedName): Option[QualifiedName] =
+      // A name with its catalog is the location itself
+      if g.isAdmin || q.nameParts.size > 2 || q.nameParts.exists(_.contains('.')) then
+        None
+      else
+        TableBindings
+          .declarationAtRun(q.fullName)
+          .flatMap(_.boundName)
+          .map(
+            _.qName
+              .map(NameExpr.fromString(_, q.span))
+              .reduceLeft[NameExpr](DotRef(_, _, DataType.NoType, q.span))
+          )
+          .collect { case bound: QualifiedName =>
+            bound
+          }
+          .filter(bound => targetTable(bound)._2 != targetTable(q, pinnedConnection)._2)
+
     // A save to an existing table needs `privilege` on it; to a new one, `create` on its schema
     private def saveTarget(target: TableOrFileName, privilege: Privilege, span: Span): Unit =
       target match
@@ -1555,6 +1575,7 @@ object AccessCheck extends Phase("access-check"):
         case q: QualifiedName if q.nameParts.size > 3 =>
           requireAdmin(s"write ${q.fullName}", span)
         case q: QualifiedName =>
+          boundTarget(q).foreach(saveTarget(_, privilege, span))
           val (cat, obj) = targetOf(q)
           obj match
             case t @ SecurableObject.Table(c, s, name) =>
@@ -1581,6 +1602,7 @@ object AccessCheck extends Phase("access-check"):
         case q: QualifiedName if q.nameParts.size > 3 =>
           requireAdmin(s"write ${q.fullName}", span)
         case q: QualifiedName =>
+          boundTarget(q).foreach(writeTarget(_, privilege, span))
           require(targetOf(q)._2, privilege, span)
 
     private def checkDDL(d: DDL): Unit =
