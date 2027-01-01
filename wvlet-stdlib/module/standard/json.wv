@@ -11,6 +11,7 @@ trait json = {
   -- Extract the value at the JSONPath expression as a plain string
   -- @example from [['{"a": {"b": "x"}}']] as t(j) select j.json_extract('$.a').json_extract_string('$.b')
   def json_extract_string(path:string) in duckdb: string = sql"json_extract_string(${this},${path})"
-  def json_extract_string(path:string) in trino: string = sql"json_extract_scalar(${this},${path})"
+  def json_extract_string(path:string) in trino: string = sql"coalesce(json_extract_scalar(${this},${path}), nullif(json_format(json_extract(${this},${path})), 'null'))"
+  def json_extract_string(path:string) in bigquery: string = sql"json_extract_scalar(${this},${path})"
   def json_extract_string(path:string) in hive: string = sql"get_json_object(${this},${path})"
 }

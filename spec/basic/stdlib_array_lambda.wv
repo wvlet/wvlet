@@ -61,3 +61,9 @@ select
 order by id
 test _.rows should be [[1, 1700], [2, 500]]
 ;
+
+-- An array of the same row
+from [[1, [1, 2, 2, null, 3], [3, null]], [2, [1], null]] as t(id, a, b)
+select id, a.exclude(b).mk_string(',') as rest
+order by id
+test _.rows should be [[1, '1,2,2'], [2, null]]

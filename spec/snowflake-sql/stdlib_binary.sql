@@ -2,7 +2,7 @@
 -- Regenerate with: ./sbt "langJVM/Test/runMain wvlet.lang.compiler.codegen.SnowflakeSqlGolden"
 select
   k,
-  cast(((cast(concat('0x', hex(unhex(substring(hex(unhex(sha256(to_utf8(cast(k as string))))), 2 * 1 - 1, 2 * 8)))) as hugeint) + 9223372036854775808) % 18446744073709551616) - 9223372036854775808 as bigint) as id
+  cast(((cast(concat('0x', hex(unhex(case when unhex(sha256(to_utf8(cast(k as string)))) is null or 8 is null then null when 8 < 0 or 1 = 0 or abs(1) > octet_length(unhex(sha256(to_utf8(cast(k as string))))) then '' else substring(hex(unhex(sha256(to_utf8(cast(k as string))))), case when 1 < 0 then 2 * 1 else 2 * 1 - 1 end, 2 * 8) end))) as hugeint) + 9223372036854775808) % 18446744073709551616) - 9223372036854775808 as bigint) as id
 from (values (1), (2)) as t(k)
 order by k
 ;
@@ -10,7 +10,7 @@ select
   lower(hex(unhex(sha256(to_utf8(s))))) as sha,
   lower(hex(unhex(md5(to_utf8(s))))) as md,
   octet_length(unhex(sha256(to_utf8(s)))) as n,
-  lower(hex(unhex(substring(hex(unhex(sha256(to_utf8(s)))), 2 * 1 - 1, 2 * 8)))) as head,
+  lower(hex(unhex(case when unhex(sha256(to_utf8(s))) is null or 8 is null then null when 8 < 0 or 1 = 0 or abs(1) > octet_length(unhex(sha256(to_utf8(s)))) then '' else substring(hex(unhex(sha256(to_utf8(s)))), case when 1 < 0 then 2 * 1 else 2 * 1 - 1 end, 2 * 8) end))) as head,
   to_base64(to_utf8('Hello')) as b64,
   replace(replace(to_base64(unhex('fbff')), '+', '-'), '/', '_') as b64url,
   replace(replace(to_base64(unhex('fbff')), '+', '-'), '/', '_') as b64url2,
@@ -26,4 +26,11 @@ select
   xor(cast(c as bigint), 10) as x,
   xor(cast(cast(c as bigint) as bigint), cast(10 as bigint)) as x2
 from (values (255, -2, 12)) as t(a, b, c)
+;
+select
+  lower(hex(unhex(case when to_utf8(s) is null or 2 is null then null when 2 < 0 or -2 = 0 or abs(-2) > octet_length(to_utf8(s)) then '' else substring(hex(to_utf8(s)), case when -2 < 0 then 2 * -2 else 2 * -2 - 1 end, 2 * 2) end))) as last_two,
+  lower(hex(unhex(case when to_utf8(s) is null or 2 is null then null when 2 < 0 or -3 = 0 or abs(-3) > octet_length(to_utf8(s)) then '' else substring(hex(to_utf8(s)), case when -3 < 0 then 2 * -3 else 2 * -3 - 1 end, 2 * 2) end))) as middle,
+  lower(hex(unhex(case when to_utf8(s) is null or 2 is null then null when 2 < 0 or 0 = 0 or abs(0) > octet_length(to_utf8(s)) then '' else substring(hex(to_utf8(s)), case when 0 < 0 then 2 * 0 else 2 * 0 - 1 end, 2 * 2) end))) as zero,
+  lower(hex(unhex(case when to_utf8(s) is null or 2 is null then null when 2 < 0 or -9 = 0 or abs(-9) > octet_length(to_utf8(s)) then '' else substring(hex(to_utf8(s)), case when -9 < 0 then 2 * -9 else 2 * -9 - 1 end, 2 * 2) end))) as before
+from (values ('Hello')) as t(s)
 ;

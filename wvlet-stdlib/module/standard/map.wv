@@ -5,7 +5,7 @@ trait map[K,V] = {
   -- Number of entries in the map
   -- @example map {"a": 1, "b": 2}.size
   def size: int = sql"cardinality(${this})"
-  def size in hive: int = sql"size(${this})"
+  def size in hive: int = sql"if(${this} is null, null, size(${this}))"
 
   -- Keys of the map as an array
   -- @example map {"a": 1, "b": 2}.keys

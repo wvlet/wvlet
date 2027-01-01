@@ -13,6 +13,7 @@ trait uuid extends string = {
 def uuid in duckdb: uuid = sql"cast(uuid() as varchar)"
 def uuid in trino: uuid = sql"cast(uuid() as varchar)"
 def uuid in snowflake: uuid = sql"uuid_string()"
+def uuid in hive: uuid = sql"uuid()"
 def uuid in bigquery: uuid = sql"generate_uuid()"
 
 -- A time-ordered version-7 UUID (RFC 9562) as a lowercase string. A new value for every row, and

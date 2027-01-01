@@ -631,7 +631,8 @@ object Binder:
       case RowFn("list" | "array", args, _, _, _, _) if !e.isConstant =>
         commonElementType(args.map(_.ptype))
       case RowFn(
-            "list_sort" | "list_reverse_sort" | "list_reverse" | "list_distinct" | "list_slice",
+            "list_sort" | "list_reverse_sort" | "list_reverse" | "list_distinct" | "list_slice" |
+            "list_exclude",
             args,
             _,
             _,

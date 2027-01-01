@@ -48,7 +48,6 @@ class HiveBasicSpec extends ConnectorSpecRunner("spec/basic", _ != "concat-value
         "stdlib_ids",
         "stdlib_map",
         "stdlib_map_agg",
-        "stdlib_now",
         "stdlib_range",
         "stdlib_to_array_ordered",
         "stdlib_units",

@@ -82,7 +82,7 @@ class TrinoPivotTest extends UniTest:
 
   test("filter each aggregate call of a function") {
     val s = sql(s"${rows}\n${on}\ngroup by id\nagg k.string_agg(')')")
-    s shouldContain "array_join(array_agg(k) filter (where s = 'a'),')')"
+    s shouldContain "array_join(array_agg(k) filter (where (k is not null) and (s = 'a')),')')"
     sql(s"${rows}\n${on}\ngroup by id\nagg k.skewness")
       .split("filter \\(where s = 'a'\\)")
       .length shouldBe 7
@@ -95,7 +95,7 @@ class TrinoPivotTest extends UniTest:
 
   test("filter an aggregate passed to another one") {
     sql(s"${rows}\n${on}\ngroup by id\nagg k.string_agg(s.max)") shouldContain
-      "array_join(array_agg(k) filter (where s = 'a'),max(s) filter (where s = 'a'))"
+      "array_join(array_agg(k) filter (where (k is not null) and (s = 'a')),max(s) filter (where s = 'a'))"
   }
 
   test("extend the FILTER clause of a function") {

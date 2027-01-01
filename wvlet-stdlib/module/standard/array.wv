@@ -7,14 +7,14 @@ trait array[A] = {
   -- @example [1, 2, 3].length
   def length in duckdb: int = sql"length(${this})"
   def length in trino: int = sql"cardinality(${this})"
-  def length in hive: int = sql"size(${this})"
+  def length in hive: int = sql"if(${this} is null, null, size(${this}))"
   def length in snowflake: int = sql"array_size(${this})"
   def length in bigquery: int = sql"array_length(${this})"
   -- Number of elements
   -- @example [1, 2, 3].size
   def size in duckdb: int = sql"length(${this})"
   def size in trino: int = sql"cardinality(${this})"
-  def size in hive: int = sql"size(${this})"
+  def size in hive: int = sql"if(${this} is null, null, size(${this}))"
   def size in snowflake: int = sql"array_size(${this})"
   def size in bigquery: int = sql"array_length(${this})"
   -- Element at the 1-origin index, the same as a[index]
@@ -33,10 +33,10 @@ trait array[A] = {
   -- Number of rows where the condition is true
   -- @example from [[1], [2], [3]] as t(x) agg x.count_if(x > 1)
   def count_if(cond:boolean): int = sql"count_if(${cond})"
-  -- DuckDB's count_if over no rows is NULL
+  -- Over no rows, DuckDB's count_if and Hive's sum are NULL
   def count_if(cond:boolean) in duckdb: int = sql"count(case when ${cond} then 1 end)"
   def count_if(cond:boolean) in wvlet: int = sql"count_if(${cond})"
-  def count_if(cond:boolean) in hive: int = sql"cast(sum(if(${cond},1,0)) as bigint)"
+  def count_if(cond:boolean) in hive: int = sql"count(case when ${cond} then 1 end)"
   def count_if(cond:boolean) in bigquery: int = sql"countif(${cond})"
 
   -- Fast and memory-efficient approximate counting of distinct elements
@@ -80,11 +80,11 @@ trait array[A] = {
   -- @example from [[3], [1], [2]] as t(x) agg x.max
   def max: A = sql"max(${this})"
 
-  -- Value of this column at the row where the given expression is smallest, skipping rows where either is NULL
+  -- Value of this column at the row where the given expression is smallest, skipping rows where either is NULL. Trino skips only NULLs of the expression
   -- @example from [['a', 3], ['b', 1]] as t(name, score) agg name.min_by(score)
   def min_by(expr: sql): A = sql"min_by(${this}, ${expr})"
   def min_by(expr:sql) in hive: A = sql"min(case when (${expr}) is not null and ${this} is not null then struct(${expr}, ${this}) end).col2"
-  -- Value of this column at the row where the given expression is largest, skipping rows where either is NULL
+  -- Value of this column at the row where the given expression is largest, skipping rows where either is NULL. Trino skips only NULLs of the expression
   -- @example from [['a', 3], ['b', 1]] as t(name, score) agg name.max_by(score)
   def max_by(expr: sql): A = sql"max_by(${this}, ${expr})"
   def max_by(expr:sql) in hive: A = sql"max(case when (${expr}) is not null and ${this} is not null then struct(${expr}, ${this}) end).col2"
@@ -97,7 +97,7 @@ trait array[A] = {
   def map_agg(value: sql) in duckdb: map[A,any] = sql"map(list(${this}) filter (where ${this} is not null), list(${value}) filter (where ${this} is not null))"
   def map_agg(value: sql) in trino: map[A,any] = sql"map_agg(${this}, ${value})"
 
-  -- Collect the values of the group into an array
+  -- Collect the values of the group into an array. Hive skips NULLs
   -- @example from [['a', 1], ['a', 2], ['b', 3]] as t(g, x) group by g agg x.to_array order by g
   def to_array: array[A] = sql"array_agg(${this})"
   def to_array in hive: array[A] = sql"collect_list(${this})"
@@ -122,17 +122,23 @@ trait array[A] = {
   def bool_or in snowflake: boolean = sql"boolor_agg(${this})"
   def bool_or in bigquery: boolean = sql"logical_or(${this})"
 
-  -- Concatenate grouped string values with the separator
+  -- Concatenate grouped string values with the separator, skipping NULLs. NULL when all are NULL
   -- @example from [['a'], ['b']] as t(s) agg s.string_agg(',')
   def string_agg(separator:string) in duckdb: string = sql"string_agg(${this},${separator})"
-  def string_agg(separator:string) in trino: string = sql"array_join(array_agg(${this}),${separator})"
-  def string_agg(separator:string) in hive: string = sql"concat_ws(${separator},collect_list(${this}))"
+  def string_agg(separator:string) in trino: string = sql"array_join(array_agg(${this}) filter (where ${this} is not null),${separator})"
+  def string_agg(separator:string) in hive: string = sql"case when count(${this}) > 0 then concat_ws(${separator},collect_list(${this})) end"
   def string_agg(separator:string) in snowflake: string = sql"listagg(${this},${separator})"
   def string_agg(separator:string) in bigquery: string = sql"string_agg(${this},${separator})"
 
+  -- The elements that are not in the given array, without NULLs. Duplicates stay. Hive keeps NULLs
+  -- and removes duplicates
   -- @example [1, 2, 3, 4].exclude([2, 4])
-  def exclude(arr: sql) in duckdb: array[A] = sql"array_filter(${this}, lambda x: NOT array_contains(${arr}, x))"
-  def exclude(arr: sql) in trino: array[A] = sql"array_except(${this}, ${arr})"
+  def exclude(arr: sql): array[A] = sql"array_except(${this}, ${arr})"
+  def exclude(arr: sql) in duckdb: array[A] = sql"case when ${arr} is not null then array_filter(${this}, lambda x: x is not null and not coalesce(array_contains(${arr}, x), false)) end"
+  -- zip_with passes the argument in, since a lambda can't contain an aggregate
+  def exclude(arr: sql) in trino: array[A] = sql"element_at(zip_with(array[${this}], array[${arr}], (__wv_a, __wv_b) -> case when __wv_b is not null then filter(__wv_a, __wv_x -> __wv_x is not null and not coalesce(contains(__wv_b, __wv_x), false)) end), 1)"
+  -- The engine has no lambdas over outer values
+  def exclude(arr: sql) in wvlet: array[A] = sql"list_exclude(${this}, ${arr})"
 
   def exists: boolean = sql"exists(${this})"
   def not_exists: boolean = sql"not exists(${this})"
@@ -140,7 +146,9 @@ trait array[A] = {
   -- True if the array contains the given element
   -- @example [1, 2, 3].contains(2)
   def contains(elem:A): boolean = sql"contains(${this},${elem})"
-  def contains(elem:A) in hive: boolean = sql"array_contains(${this},${elem})"
+  -- NULL elements don't count, as in DuckDB
+  def contains(elem:A) in trino: boolean = sql"case when ${this} is not null and ${elem} is not null then coalesce(contains(${this},${elem}), false) end"
+  def contains(elem:A) in hive: boolean = sql"case when ${this} is not null and ${elem} is not null then array_contains(${this},${elem}) end"
   def contains(elem:A) in snowflake: boolean = sql"array_contains(to_variant(${elem}),${this})"
   def contains(elem:A) in bigquery: boolean = sql"${elem} in unnest(${this})"
 
@@ -160,14 +168,15 @@ trait array[A] = {
   def mk_string(separator:string) in snowflake: string = sql"array_to_string(${this},${separator})"
   def mk_string(separator:string) in bigquery: string = sql"array_to_string(${this},${separator})"
 
-  -- Remove duplicate elements
+  -- Remove duplicate elements and NULLs. Hive keeps one NULL
   -- @example [3, 1, 3, 2].distinct.sort
   def distinct: array[A] = sql"array_distinct(${this})"
+  def distinct in trino: array[A] = sql"filter(array_distinct(${this}), __wv_x -> __wv_x is not null)"
 
   -- Flatten an array of arrays into a single array
   def flatten: A = sql"flatten(${this})"
 
-  -- Sort the elements in ascending order
+  -- Sort the elements in ascending order. NULLs come last, and first on Hive
   -- @example [3, 1, 2].sort
   def sort in duckdb: array[A] = sql"list_sort(${this})"
   def sort in trino: array[A] = sql"array_sort(${this})"
@@ -181,9 +190,10 @@ trait array[A] = {
   def reverse in snowflake: array[A] = sql"array_reverse(${this})"
   def reverse in bigquery: array[A] = sql"array_reverse(${this})"
 
-  -- 1-origin position of the first occurrence of the element (0 if not found)
+  -- 1-origin position of the first occurrence of the element (0 if not found), and NULL for a NULL
+  -- array or element
   -- @example ['a', 'b', 'c'].index_of('b')
-  def index_of(elem:A) in duckdb: int = sql"coalesce(list_position(${this},${elem}), 0)"
+  def index_of(elem:A) in duckdb: int = sql"case when ${this} is not null and ${elem} is not null then coalesce(list_position(${this},${elem}), 0) end"
   def index_of(elem:A) in trino: int = sql"array_position(${this},${elem})"
   def index_of(elem:A) in snowflake: int = sql"coalesce(array_position(to_variant(${elem}),${this}) + 1, 0)"
 
@@ -407,11 +417,11 @@ trait array[A of numeric] = {
 -- An empty array when stop <= start. Trino limits a range to 10000 elements
 -- @example range(1, 5)
 def range(start: long, stop: long) in duckdb: array[long] = sql"range(${start}, ${stop})"
-def range(start: long, stop: long) in trino: array[long] = sql"if(${start} < ${stop}, sequence(${start}, ${stop} - 1), array[])"
+def range(start: long, stop: long) in trino: array[long] = sql"case when ${start} < ${stop} then sequence(${start}, ${stop} - 1) when ${start} >= ${stop} then array[] end"
 
 -- Integers from start (inclusive) to stop (exclusive) in increments of step, e.g.
 -- range(0, 10, 3) = [0, 3, 6, 9] and range(3, 0, -1) = [3, 2, 1]. A step of 0 is an error
 -- on DuckDB and yields an empty array on Trino
 -- @example range(0, 10, 3)
 def range(start: long, stop: long, step: long) in duckdb: array[long] = sql"range(${start}, ${stop}, ${step})"
-def range(start: long, stop: long, step: long) in trino: array[long] = sql"if((${step} > 0 and ${start} < ${stop}) or (${step} < 0 and ${start} > ${stop}), sequence(${start}, ${stop} - sign(${step}), ${step}), array[])"
+def range(start: long, stop: long, step: long) in trino: array[long] = sql"case when (${step} > 0 and ${start} < ${stop}) or (${step} < 0 and ${start} > ${stop}) then sequence(${start}, ${stop} - sign(${step}), ${step}) when ${start} is not null and ${stop} is not null and ${step} is not null then array[] end"
