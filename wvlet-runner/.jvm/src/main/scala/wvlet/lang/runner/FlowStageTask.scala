@@ -195,7 +195,9 @@ object FlowStageTask:
       compileWith = connector.ConnectorCatalogs.compileWith(profile, workEnv),
       variables = task.variables,
       principal = task.access.fold(Principal.admin)(_.principal),
-      accessControl = task.access.fold(AccessControl.allowAll)(_.accessControl)
+      accessControl = task.access.fold(AccessControl.allowAll)(_.accessControl),
+      // The task has the grants of its stage alone. Its owner has checked the other statements
+      checksStagesOnly = true
     )
     val (unit, definition) = loaded.find(task.flowName)
     given ctx: Context     = loaded
@@ -257,7 +259,12 @@ object FlowStageTask:
                 tableOf(task.stage)
           // Not when the rows are there: what is checked depends on whether the target exists
           if !task.request.exists(w.session.committedRequest(target, _).isDefined) then
-            AccessCheck.checkStage(stage.stage, lowered.stageNames, w.session.hasTableNow)
+            AccessCheck.checkStage(
+              stage.stage,
+              lowered.stageNames,
+              w.session.hasTableNow,
+              routes = lowered.routesTo(stage.name)
+            )
           val outcome =
             query match
               case save: Save =>

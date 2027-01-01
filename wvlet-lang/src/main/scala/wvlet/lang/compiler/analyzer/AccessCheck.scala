@@ -78,9 +78,10 @@ object AccessCheck extends Phase("access-check"):
       unit
     else
       given Context = context
-      val checker   = Checker()
-      checker.checkRawSQL(unit.unresolvedPlan)
-      checker.checkStatements(unit.resolvedPlan)
+      if !g.checksStagesOnly then
+        val checker = Checker()
+        checker.checkRawSQL(unit.unresolvedPlan)
+        checker.checkStatements(unit.resolvedPlan)
       unit.resolvedPlan = rewriteGrants(unit.resolvedPlan)
       if !g.isAdmin then
         unit.resolvedPlan = rewriteShows(unit.resolvedPlan)
@@ -307,9 +308,12 @@ object AccessCheck extends Phase("access-check"):
 
   /**
     * Check a stage of a flow run before it runs, as the context's principal: `usage` on the
-    * connection it runs in, its body strictly (reads, `wait until` sensors, saves), then `run_job`.
-    * Names of the flow's stages read its own run tables. A no-op without a policy
+    * connection it runs in, and for raw SQL in the stage or in a definition it uses, its body
+    * strictly (reads, `wait until` sensors, saves), then `run_job`. Names of the flow's stages read
+    * its own run tables. A no-op without a policy
     *
+    * @param routes
+    *   The conditions of other stages that route their rows to this one, whose query applies them
     * @param targetExists
     *   Whether the table that a save of the stage names exists now on the engine that runs it. The
     *   catalogs that the flow was compiled with don't know: they may be empty, or older
@@ -322,14 +326,18 @@ object AccessCheck extends Phase("access-check"):
       stage: StageDef,
       stageNames: Set[String],
       targetExists: String => Boolean,
-      hasSaved: Boolean = false
+      hasSaved: Boolean = false,
+      routes: List[Expression] = Nil
   )(using ctx: Context): AccessNeeds =
     if ctx.global.isAccessControlled then
       val checker = Checker()
-      checker.checkStage(stage, stageNames, targetExists, hasSaved)
+      checker.checkStage(stage, stageNames, targetExists, hasSaved, routes)
       checker.needs
     else
       AccessNeeds()
+
+  /** Whether the plan has `sql"..."` that a user wrote, in a relation or an expression */
+  def hasRawSQL(plan: LogicalPlan): Boolean = RawSQLUse.hasSQL(plan)
 
   /**
     * Check the target of a stage's save again right before the write, as a table that was new in
@@ -642,7 +650,8 @@ object AccessCheck extends Phase("access-check"):
         stage: StageDef,
         stageNames: Set[String],
         targetExists: String => Boolean,
-        hasSaved: Boolean
+        hasSaved: Boolean,
+        routes: List[Expression]
     ): Unit =
       flowStages = stageNames
       stageTargetExists = Some(targetExists)
@@ -653,7 +662,10 @@ object AccessCheck extends Phase("access-check"):
           require(SecurableObject.connection(e.leafName), Privilege.usage, e.span)
           pinnedConnection = Some(e.leafName)
         }
+      if (RawSQLUse.of(stage) ++ routes.map(RawSQLUse.ofExpression)).exists(g.reachesRawSQL) then
+        requireConnection(None, stage.span)
       stage.body.foreach(visit)
+      routes.foreach(visitChildren)
       requireRunJob(stage.span)
 
     def checkStageSave(stage: StageDef, save: Save, targetExists: String => Boolean): Unit =

@@ -747,7 +747,7 @@ object FunctionInliner extends ContextLogSupport:
     // sql"count(${this})", other than a definition that uses `this` in another way
     def countsThis(body: Expression): Boolean =
       body match
-        case InterpolatedString(_, StringPart("count(", _) :: (_: This) :: rest, _, _, _) =>
+        case InterpolatedString(_, StringPart("count(", _) :: (_: This) :: rest, _, _, _, _) =>
           rest.forall {
             case s: StringPart =>
               s.value == ")"

@@ -265,6 +265,7 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   private var accessPrincipal: Principal  = Principal.admin
   private var accessPolicy: AccessControl = AccessControl.allowAll
   private var audit: AccessAudit          = AccessAudit.none
+  private var stagesOnly                  = false
 
   def principal: Principal         = accessPrincipal
   def accessControl: AccessControl = accessPolicy
@@ -274,11 +275,19 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   def isAccessControlled: Boolean = !accessPolicy.isAllowAll
   def isAdmin: Boolean            = accessPolicy.isAdmin(accessPrincipal)
 
+  /**
+    * Whether compiling checks no statement, since the process only runs flow stages, each of which
+    * `AccessCheck.checkStage` checks before it runs
+    */
+  def checksStagesOnly: Boolean = stagesOnly
+
   def setAccessControl(
       principal: Principal,
       accessControl: AccessControl,
-      accessAudit: AccessAudit = AccessAudit.none
+      accessAudit: AccessAudit = AccessAudit.none,
+      checksStagesOnly: Boolean = false
   ): Unit =
+    stagesOnly = checksStagesOnly
     accessPrincipal = principal
     accessPolicy = accessControl
     audit = accessAudit

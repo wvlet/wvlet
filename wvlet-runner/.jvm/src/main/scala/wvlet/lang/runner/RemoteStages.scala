@@ -344,13 +344,14 @@ private[runner] object RemoteStages:
         found(s"it reads ${t.name.fullName} of another connector")
       case t: TableFunctionCall if !pureTableFunctions.contains(t.name.fullName.toLowerCase) =>
         found(s"it calls the table function ${t.name.fullName}")
-      case r: RawSQL =>
-        found("it runs raw SQL")
       case m: ModelScan =>
         found(s"it reads model ${m.name.name}, which runs on its own connector")
     }
     end visit
     visit(query)
+    // Also in an expression, which the traversal doesn't visit
+    if AccessCheck.hasRawSQL(query) then
+      found("it runs raw SQL")
     if UdfCalls.inPlan(query) then
       found("it calls a user-defined function")
     why
