@@ -2119,6 +2119,16 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       }
     wl("with", Option.when(q.isRecursive)("recursive"), concat(subQueries, text(",") + linebreak))
 
+  /** `d` in the block: nested, or below the clauses of the block */
+  private def selectFrom(d: Doc, block: SQLBlock)(using sc: SyntaxContext): Doc =
+    if block.isEmpty then
+      if sc.isNested && !sc.inFromClause then
+        indentedParen(d)
+      else
+        d
+    else
+      selectAll(derivedTable(indentedParen(d)), block)
+
   /**
     * Print Relation nodes while tracking the parent nodes (e.g., filter, sort) for merging them
     * later into a single SELECT statement.
@@ -2129,14 +2139,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     * @return
     */
   def relation(r: Relation, block: SQLBlock)(using sc: SyntaxContext): Doc =
-    def selectExpr(d: Doc): Doc =
-      if block.isEmpty then
-        if sc.isNested && !sc.inFromClause then
-          indentedParen(d)
-        else
-          d
-      else
-        selectAll(derivedTable(indentedParen(d)), block)
+    def selectExpr(d: Doc): Doc = selectFrom(d, block)
 
     r match
       case SelectOverGroupsAt(rewritten) =>
@@ -2281,6 +2284,20 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             selectAll(tableValue(v, Some(alias), Some(s.columnTypes)), block)
           case _ =>
             selectAll(tableValue(v, None, None), block)
+      case other =>
+        combinedRelation(other, block)
+    end match
+
+  end relation
+
+  /**
+    * Aliases, braces, joins, set operations, and pivots, apart from `relation` for the size of its
+    * stack frame
+    */
+  private def combinedRelation(r: Relation, block: SQLBlock)(using sc: SyntaxContext): Doc =
+    def selectExpr(d: Doc): Doc = selectFrom(d, block)
+
+    r match
       case a: AliasedRelation =>
         val tableAlias: Doc = tableAliasOf(a)
 
@@ -2430,6 +2447,20 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           relation(d.child, block.copy(isDistinct = true))
         else
           nestedSelect(d, block)
+      case other =>
+        appliedRelation(other, block)
+    end match
+
+  end combinedRelation
+
+  /**
+    * Samples, table functions, and descriptions, apart from `relation` for the size of its stack
+    * frame
+    */
+  private def appliedRelation(r: Relation, block: SQLBlock)(using sc: SyntaxContext): Doc =
+    def selectExpr(d: Doc): Doc = selectFrom(d, block)
+
+    r match
       case s: Sample if s.method.contains(SamplingMethod.rendezvous) =>
         // A filter on the key hash, which is a function of the key values only
         val child = relation(s.child, SQLBlock())(using InFromClause)
@@ -2605,6 +2636,17 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               "as table_schema(column_name, column_type)"
             )
         selectExpr(sql)
+      case other =>
+        catalogRelation(other, block)
+    end match
+
+  end appliedRelation
+
+  /** SHOW statements and what is left, apart from `relation` for the size of its stack frame */
+  private def catalogRelation(r: Relation, block: SQLBlock)(using sc: SyntaxContext): Doc =
+    def selectExpr(d: Doc): Doc = selectFrom(d, block)
+
+    r match
       case r: RelationInspector =>
         // Skip relation inspector
         // TODO Dump output to the file logger
@@ -3092,7 +3134,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 //        unsupportedNode(s"relation ${other.nodeName}", other.span)
     end match
 
-  end relation
+  end catalogRelation
 
   /**
     * Fold an aggregation into `merged` (the block with any DISTINCT of `node` applied) when
@@ -5293,6 +5335,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           case None =>
             wl(base, window)
         end match
+      case other =>
+        operatorExpr(other)
+
+  /** Operators, literals, and names, apart from `expr` for the size of its stack frame */
+  private def operatorExpr(expression: Expression)(using sc: SyntaxContext): Doc =
+    expression match
       case f: FunctionArg =>
         val parts = List.newBuilder[Doc]
 
@@ -5484,6 +5532,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         expr(t.child)
       case p: ParenthesizedExpression =>
         paren(expr(p.child))
+      case other =>
+        compoundExpr(other)
+
+  /** Subqueries, lists, conditions, and JSON, apart from `expr` for the size of its stack frame */
+  private def compoundExpr(expression: Expression)(using sc: SyntaxContext): Doc =
+    expression match
       case i: InterpolatedString =>
         def textAt(k: Int): String =
           i.parts.lift(k) match
@@ -5664,6 +5718,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           args + ws + "->" + wsOrNL + expr(l.body)
         else
           paren(args) + ws + "->" + wsOrNL + expr(l.body)
+      case other =>
+        valueExpr(other)
+
+  /** Structs, maps, casts, and what is left, apart from `expr` for the size of its stack frame */
+  private def valueExpr(expression: Expression)(using sc: SyntaxContext): Doc =
+    expression match
       case s: StructValue
           if dbType == DBType.Trino &&
             !s.fields.forall(f => SqlGenerator.isNamedExactly(f.value.dataType)) =>
