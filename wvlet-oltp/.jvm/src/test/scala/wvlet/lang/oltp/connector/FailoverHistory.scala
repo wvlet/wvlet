@@ -88,13 +88,20 @@ object FailoverHistory:
       next
         .put((k, t.reads(k)), t.id)
         .foreach(o => found += s"${o} and ${t.id} both replaced what ${t.reads(k)} wrote to ${k}")
-    last.foreach { (k, w) =>
+    // A key that a kept transaction wrote may be missing, when only a part of it was applied
+    (last.keySet ++ done.flatMap(_.writes)).foreach { k =>
+      val w     = last.getOrElse(k, "")
       val chain = Iterator
         .iterate(Option(""))(_.flatMap(p => next.get((k, p))))
         .takeWhile(_.isDefined)
       val end = chain.take(txns.size + 1).foldLeft("")((_, p) => p.get)
       if end != w then
-        found += s"Key ${k} was last written by ${w}, but its writes end with ${end}"
+        found += (
+          if last.contains(k) then
+            s"Key ${k} was last written by ${w}, but its writes end with ${end}"
+          else
+            s"Key ${k} is missing, but ${end} wrote it"
+        )
     }
 
     // Each edge says that a transaction comes before another
