@@ -445,6 +445,12 @@ private[lang] object MissingColumnCheck:
           }
         case u: Unpivot =>
           u.unpivotKey.targetColumns.foreach(checkSharedKey(_, inputs, bound))
+        case e: ExcludeColumnsFromRelation =>
+          e.columnNames.foreach(visitExpr(_, inputs, bound))
+        case r: RenameColumnsFromRelation =>
+          r.renames.foreach((from, _) => visitExpr(from, inputs, bound))
+        case s: ShiftColumns =>
+          s.shiftItems.foreach(visitExpr(_, inputs, bound))
         case s: FlowShell if s.forEachKey.isDefined =>
           visitItems(s.forEachKey.toList ++ ShellStage.holesOf(s), inputs)
         case s: Sort =>
