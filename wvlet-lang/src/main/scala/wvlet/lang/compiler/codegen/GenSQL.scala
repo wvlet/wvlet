@@ -416,6 +416,23 @@ object GenSQL extends Phase("generate-sql"):
       case _ =>
         Some(names)
 
+  /**
+    * Whether `r` may have more columns than its list of aliases, as its input's are unknown. Trino
+    * takes only a full list
+    */
+  private[codegen] def hasOpenAliases(r: Relation, dbType: DBType)(using Context): Boolean =
+    r match
+      case AliasedRelation(child, _, Some(_), _) =>
+        dbType != DBType.Trino && outputColumnNamesOf(child).isEmpty
+      case _ =>
+        r.children
+          .exists {
+            case c: Relation =>
+              hasOpenAliases(c, dbType)
+            case _ =>
+              false
+          }
+
   /** The output column names of a query, with the stars over known columns expanded */
   private[compiler] def outputColumnNamesOf(r: Relation)(using ctx: Context): Option[List[String]] =
     r match
@@ -1187,20 +1204,54 @@ object GenSQL extends Phase("generate-sql"):
                 )
             // Columns that the rows don't have keep their values, or get their defaults
             val listed     = a.columns.map(_.leafName)
+            val rowColumns = outputColumnNamesOf(save.inputRelation).filterNot(_ =>
+              hasOpenAliases(save.inputRelation, context.dbType)
+            )
             val allColumns =
               if listed.nonEmpty then
                 listed.map(c => columnOf(c).getOrElse(c))
               else
-                outputColumnNamesOf(save.inputRelation)
+                rowColumns
                   // With a misspelled name, the database reports the column that is missing
                   .filter(_.forall(columnOf(_).isDefined))
                   .map(names => tableColumns.filter(c => names.exists(_.equalsIgnoreCase(c))))
                   .filter(columns => keys.forall(columns.contains))
                   .getOrElse(tableColumns)
+            if listed.nonEmpty then
+              val keysNotListed = keys.filterNot(allColumns.contains)
+              if keysNotListed.nonEmpty then
+                throw StatusCode
+                  .SYNTAX_ERROR
+                  .newException(
+                    s"Key column(s) ${keysNotListed.mkString(", ")} not found in the column list " +
+                      s"of append to ${a.targetName}",
+                    a.sourceLocation
+                  )
+              rowColumns
+                .filter(_.size != listed.size)
+                .foreach { names =>
+                  throw StatusCode
+                    .SYNTAX_ERROR
+                    .newException(
+                      s"${listed.size} target columns are given but the appended rows have " +
+                        s"${names.size}",
+                      a.sourceLocation
+                    )
+                }
             // A column list names the columns of the rows by position
             val source =
-              if listed.isEmpty then
+              if listed.isEmpty || rowColumns.exists(_.corresponds(listed)(_.equalsIgnoreCase(_)))
+              then
                 "src"
+              else if context.dbType == DBType.Hive then
+                // A subquery's alias has no column names there
+                throw StatusCode
+                  .NOT_IMPLEMENTED
+                  .newException(
+                    "Hive can't rename the columns of appended rows. Give them the names of the " +
+                      "listed columns in the query",
+                    a.sourceLocation
+                  )
               else
                 s"src(${allColumns.map(sqlColumn).mkString(", ")})"
             val updateColumns = allColumns.filterNot(keys.contains)

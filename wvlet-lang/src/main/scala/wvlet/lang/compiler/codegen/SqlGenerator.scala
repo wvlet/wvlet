@@ -3341,23 +3341,6 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case _ =>
         None
 
-  /**
-    * Whether `r` may have more columns than its list of aliases, as its input's are unknown. Trino
-    * takes only a full list
-    */
-  private def hasOpenAliases(r: Relation): Boolean =
-    r match
-      case AliasedRelation(child, _, Some(_), _) =>
-        dbType != DBType.Trino && GenSQL.outputColumnNamesOf(child)(using ctx).isEmpty
-      case _ =>
-        r.children
-          .exists {
-            case c: Relation =>
-              hasOpenAliases(c)
-            case _ =>
-              false
-          }
-
   /** The columns that exclude, rename, or shift keeps of `columns`, in order, with new names */
   private def editedColumns(
       s: Relation,
@@ -3525,7 +3508,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       child,
       newColumns,
       columnNames = groupColumns(child).orElse(
-        GenSQL.outputColumnNamesOf(child)(using ctx).filterNot(_ => hasOpenAliases(child))
+        GenSQL
+          .outputColumnNamesOf(child)(using ctx)
+          .filterNot(_ => GenSQL.hasOpenAliases(child, dbType)(using ctx))
       ),
       // `* replace` can't lose a column that the compiler doesn't know
       listsNames = !dbType.supportStarReplace,
