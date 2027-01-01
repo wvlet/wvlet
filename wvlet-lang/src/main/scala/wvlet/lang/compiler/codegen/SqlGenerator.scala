@@ -2572,21 +2572,28 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
 
         // The parts that the name leaves out are those of the connection, which the access check
         // takes too: other schemas and databases may have a table of this name
+        def sameName(column: String, value: String): Doc = text(
+          s"lower(${column}) = lower(${value})"
+        )
         val connectionSchema =
           Option.when(
             tableName.isDefined && schemaName.isEmpty && !(
               ctx eq Context.NoContext
             )
           ) {
-            val schema = dbType.stringLiteral(ctx.connectionSchema)
-            if dbType == DBType.Snowflake then
-              text(s"lower(table_schema) = lower(${schema})")
-            else
-              text(s"table_schema = ${schema}")
+            val schema =
+              if ctx.isConnectionSchemaKnown then
+                dbType.stringLiteral(ctx.connectionSchema)
+              else if dbType == DBType.Trino then
+                "current_schema"
+              else
+                "current_schema()"
+            sameName("table_schema", schema)
           }
+        // In any case: DuckDB gives the name as `use` wrote it
         val connectionDatabase =
           Option.when(tableName.isDefined && catalogName.isEmpty && dbType == DBType.DuckDB)(
-            text("table_catalog in (current_database(), 'temp')")
+            text("lower(table_catalog) in (lower(current_database()), 'temp')")
           )
 
         val conds = cond.result()

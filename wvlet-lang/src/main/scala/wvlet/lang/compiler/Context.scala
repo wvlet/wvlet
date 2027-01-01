@@ -619,6 +619,10 @@ case class Context(
     .orElse(global.connectionSchema)
     .getOrElse(global.defaultSchema)
 
+  /** False if no one told the compiler the connection's schema, as when it only prints SQL */
+  def isConnectionSchemaKnown: Boolean =
+    pinnedCatalog.isDefined || global.connectionSchema.isDefined
+
   def workEnv: WorkEnv = global.workEnv
 
   def withDebugRun(isDebug: Boolean): Context = this.copy(isDebugRun = isDebug)

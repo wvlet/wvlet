@@ -502,6 +502,10 @@ class DuckDBAccessAttackTest
     for name <- Seq("zz_there", "main.zz_there") do
       columnsOf(name) shouldBe Nil
     columnsOf("zz_temp").size shouldBe 1
+    // DuckDB gives the current database as `use` wrote it
+    run(Principal.admin, "execute sql\"use ZZ_OTHER\"")
+    try columnsOf("zz_there").size shouldBe 1
+    finally run(Principal.admin, "execute sql\"use memory\"")
   }
 
 end DuckDBAccessAttackTest
