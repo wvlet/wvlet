@@ -16,7 +16,7 @@ package wvlet.lang.compiler.typer
 import wvlet.uni.test.UniTest
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.model.DataType.*
-import wvlet.lang.model.expr.{FunctionArg, LongLiteral}
+import wvlet.lang.model.expr.{ArrayConstructor, FunctionArg, LongLiteral}
 
 class BuiltinFunctionsTest extends UniTest:
 
@@ -36,6 +36,13 @@ class BuiltinFunctionsTest extends UniTest:
   test("should type string functions as string") {
     BuiltinFunctions.returnTypeOf("concat", Nil) shouldBe Some(StringType)
     BuiltinFunctions.returnTypeOf("regexp_replace", Nil) shouldBe Some(StringType)
+  }
+
+  test("should type concat and reverse of an array as an array") {
+    val array = FunctionArg(None, ArrayConstructor(List(longArg.value), NoSpan), false, Nil, NoSpan)
+    for fn <- List("concat", "reverse") do
+      BuiltinFunctions.returnTypeOf(fn, List(array)) shouldBe Some(ArrayType(LongType))
+    BuiltinFunctions.returnTypeOf("upper", List(array)) shouldBe Some(StringType)
   }
 
   test("should type predicates as boolean and avg as double") {

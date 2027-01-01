@@ -36,6 +36,15 @@ object HiveRewriteFunctions extends Phase("hive-rewrite-functions"):
     unit.resolvedPlan = newPlan
     unit
 
+  /** Aggregates that skip a NULL in the first argument, and need constants in the other ones */
+  private val aggregatesWithConstants = Set(
+    "percentile",
+    "percentile_approx",
+    "percentile_cont",
+    "percentile_disc",
+    "histogram_numeric"
+  )
+
   private object rewriteFunctions extends RewriteRule:
     override def apply(context: Context): RewriteRule.PlanRewriter =
       plan =>
@@ -45,7 +54,12 @@ object HiveRewriteFunctions extends Phase("hive-rewrite-functions"):
             val funcWithFilterHandled =
               filter match
                 case Some(filterExpr) =>
-                  val newArgs = args.map { arg =>
+                  val (filtered, constants) =
+                    if aggregatesWithConstants(n.leafName.toLowerCase) then
+                      args.splitAt(1)
+                    else
+                      (args, Nil)
+                  val newArgs = filtered.map { arg =>
                     val valueExpr =
                       arg.value match
                         // count(*) becomes count(1) inside CASE
@@ -57,7 +71,7 @@ object HiveRewriteFunctions extends Phase("hive-rewrite-functions"):
                       IfExpr(filterExpr, valueExpr, NullLiteral(arg.value.span), arg.value.span)
                     )
                   }
-                  f.copy(args = newArgs, filter = None)
+                  f.copy(args = newArgs ++ constants, filter = None)
                 case None =>
                   f
 
