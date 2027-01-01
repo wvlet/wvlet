@@ -101,6 +101,11 @@ class EngineTextAndDecimalCastTest extends UniTest:
       ) ++
         Seq(
           "select 2.675::float::decimal(10,2), 0.1::float::decimal(38,20), 1e20::double::decimal(38,2)",
+          "select x::decimal(10,0) as a, x::decimal(20,1) as b from (values (0.49999999999999994::double), " +
+            "(-0.5::double), (0.5::double), (-2.5::double), (-0.04::double), (450359962.5::double), " +
+            "(0::double)) t(x)",
+          "select x::decimal(38,0) as a, x::decimal(38,2) as b from (values (9007199254740993::double), " +
+            "(-9007199254740992::double), (90071992547409.915::double), (1e25::double)) t(x)",
           "select try_cast(99999999.995::double as decimal(10,2)), try_cast('nan'::double as decimal(10,2))"
         )
     )

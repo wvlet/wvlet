@@ -206,7 +206,25 @@ object ValueOps:
     val scaled = d * DoublePow10(scale)
     if scaled.isNaN || scaled.isInfinite then
       throw castError(d, "decimal")
-    JBigDecimal(JBigDecimal(scaled).setScale(0, RoundingMode.HALF_UP).unscaledValue, scale)
+    val abs = math.abs(scaled)
+    if abs < (1L << 53) then
+      // The fraction is exact here, as adding 0.5 wouldn't be
+      val whole   = abs.toLong
+      val rounded =
+        if abs - whole >= 0.5 then
+          whole + 1
+        else
+          whole
+      JBigDecimal.valueOf(
+        if scaled < 0 then
+          -rounded
+        else
+          rounded
+        ,
+        scale
+      )
+    else
+      JBigDecimal(JBigDecimal(scaled).toBigInteger, scale)
 
   def rescale(v: JBigDecimal, scale: Int): JBigDecimal =
     if v.scale() == scale then
