@@ -19,6 +19,7 @@ import wvlet.lang.engine.catalog.lstore.LogSubscriptions
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.SubscriptionRecord
 import wvlet.lang.lstore.LogBranches
+import wvlet.lang.model.expr.DurationUnit
 import wvlet.uni.log.LogSupport
 
 /**
@@ -173,19 +174,10 @@ object GitSyncLoop:
       try
         text.trim.toLowerCase match
           case ShortPattern(n, unit) =>
-            val per =
-              unit match
-                case "ms" =>
-                  1L
-                case "s" =>
-                  1000L
-                case "m" =>
-                  60000L
-                case "h" =>
-                  3600000L
-                case _ =>
-                  86400000L
-            Math.multiplyExact(n.toLong, per)
+            Math.multiplyExact(
+              n.toLong,
+              DurationUnit.fromSuffix(unit).getOrElse(throw invalid).millis
+            )
           case _ =>
             LogSubscriptions.parseMaxLag(text)
       catch
