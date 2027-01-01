@@ -71,6 +71,30 @@ class EngineGuardedErrorsTest extends UniTest:
     )
   }
 
+  test("a constant that fails does so only when a row reaches it") {
+    val bad = Seq(
+      "cast('abc' as int)",
+      "cast('2024-13-01' as date)",
+      "cast('x' as double)",
+      "date '2024-13-01'",
+      "timestamp '2024-01-01 25:00:00'",
+      "year(timestamp_s '2024-13-01 00:00:00')",
+      "date '2024-01-01' < 'abc'",
+      "d < 'abc'",
+      "d in ('2024-01-01', 'abc')",
+      "d between '2023-01-01' and 'abc'"
+    )
+    val rows = "(values (0, date '2024-01-01'), (1, date '2024-01-02')) t(i, d)"
+    check(bad.map(b => s"select case when i >= 5 then ${b} end as x from ${rows}")*)
+    check(bad.map(b => s"select ${b} as x from ${rows} where i > 9")*)
+    for b <- bad do
+      val q      = s"select ${b} as x from ${rows}"
+      val (d, e) = runner.results(
+        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
+      )
+      (q, d.startsWith("error:"), e.startsWith("error:")) shouldBe (q, true, true)
+  }
+
   test("a BETWEEN over another BETWEEN reads the rows that its guard selects") {
     val people =
       "(values (1, '', 0), (2, '10.00', 999), (3, '10.00', 40), (4, '10.00', 20)) t(id, amount, age)"

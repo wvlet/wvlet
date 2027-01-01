@@ -356,6 +356,7 @@ typeof prints other names	sql_export/call_values.test	125	rows differ	0ea8f94b66
 typeof prints other names	sql_export/call_values.test	148	rows differ	ad85b467e9d3	2
 typeof prints other names	sql_export/call_values.test	171	rows differ	41823f9c94ac	2
 typeof prints other names	sql_export/constant_values.test	5	rows differ	85abf8c0e32d	1
+typeof prints other names	sql_export/icu_datepart_roundtrip.test	205	rows differ	9010c6e1a7d2	1
 typeof prints other names	sql_export/json_ordering.test	13	rows differ	ac4606a3d077	1
 typeof prints other names	sql_export/statement_verification.test	103	rows differ	2326c3471a29	1
 typeof prints other names	types/decimal/test_decimal_ops.test	316	rows differ	95402bb79eeb	1
