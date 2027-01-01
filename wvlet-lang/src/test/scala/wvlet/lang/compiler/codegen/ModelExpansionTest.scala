@@ -47,12 +47,14 @@ class ModelExpansionTest extends UniTest:
       "a = 7"
   }
 
-  test("report an unknown and a repeated argument") {
+  test("report an unknown, a repeated, and a missing argument") {
     val model = s"model m(x: int, y: int = 2) = { ${rows} where a = x and b = y }"
     for (call, message) <- Seq(
         "m(1, z = 1)" -> "has no parameter 'z'",
         "m(1, x = 2)" -> "is given twice",
-        "m(1, 2, 3)"  -> "takes 2 arguments, but 3 were given"
+        "m(1, 2, 3)"  -> "takes 2 arguments, but 3 were given",
+        "m"           -> "Missing argument for parameter 'x' of model m",
+        "m(y = 1)"    -> "Missing argument for parameter 'x' of model m"
       )
     do
       val e = intercept[WvletLangException](generateSQL(s"${model}\nfrom ${call}"))

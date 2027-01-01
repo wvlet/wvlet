@@ -22,6 +22,7 @@ test _.rows should be [[1]]
 ```
 
 A model without parameters is written `model m = { ... }` and read with `from m`.
+An argument can be left out only if its parameter has a default: `model m(year: int = 2026) = { ... }`.
 
 ## Materialized models and `wvlet build`
 

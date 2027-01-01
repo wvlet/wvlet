@@ -243,16 +243,6 @@ class ModelParameterScopeTest extends UniTest:
         "select id from t where v > 15"
       ),
       (
-        "an omitted argument named like a column",
-        "model a(v: int) = { from r0 where v > 15 }\nmodel m(v: int) = { from a select id where id < v }\nfrom m(100)",
-        "select id from t where v > 15"
-      ),
-      (
-        "an omitted argument named like a column, with parentheses",
-        "model a(p: int, v: int) = { from r0 where v > p }\nmodel m(v: int) = { from a(15) select id where id < v }\nfrom m(100)",
-        "select id from t where v > 15"
-      ),
-      (
         "a materialized model",
         "model a with { materialized: 'table' } = { from r0 where v > 15 }\nmodel m(v: int) = { from a select id where id < v }\nfrom m(100)",
         "select id from t where v > 15"
@@ -392,24 +382,20 @@ class ModelParameterScopeTest extends UniTest:
       e.statusCode shouldBe StatusCode.RECURSIVE_MODEL_REFERENCE
     }
 
-    test(s"don't read an omitted argument from the caller: ${route}") {
-      val result =
-        try
-          s"returned ${run(
-              "",
-              defs +
-                "model a(q0: int) = { from r0 where v > q0 }\nmodel m(q0: int) = { from a where id < q0 select id }\nfrom m(15)"
-            )}"
-        catch
-          case NonFatal(e) =>
-            e.getMessage
-      val error =
-        if route == "engine" then
-          "Column not found: q0"
-        else
-          "Referenced column \"q0\" not found"
-      result shouldContain error
-    }
+    // Also where the caller's parameter, a val, or a column has the name
+    for (place, flow) <- List(
+        "the caller" ->
+          "model a(q0: int) = { from r0 where v > q0 }\nmodel m(q0: int) = { from a where id < q0 }\nfrom m(15)",
+        "a val"    -> "val q0 = 15\nmodel a(q0: int) = { from r0 where v > q0 }\nfrom a",
+        "a column" -> "model a(v: int) = { from r0 where v > 15 }\nfrom a",
+        "no place" -> "model a(p: int, v: int) = { from r0 where v > p }\nfrom a(15)"
+      )
+    do
+      test(s"report an omitted argument, with its name in ${place}: ${route}") {
+        val e = intercept[WvletLangException](run("", defs + flow))
+        e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+        e.getMessage shouldContain "Missing argument for parameter"
+      }
 
   end for
 

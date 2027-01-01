@@ -2101,9 +2101,8 @@ object GenSQL extends Phase("generate-sql"):
     ctx.outersIterator.map(_.owner).filter(_.isModelDef).toList.reverse
 
   /**
-    * The value of each parameter of a model: the argument, or the default of the parameter. One
-    * without either isn't listed, and its name stays a val or a column in the body. The names in
-    * the arguments were bound where the model is read
+    * The value of each parameter of a model: the argument, or the default of the parameter. The
+    * names in the arguments were bound where the model is read
     */
   private def argumentsOf(m: ModelScan, md: ModelDef)(using
       ctx: Context
@@ -2130,10 +2129,16 @@ object GenSQL extends Phase("generate-sql"):
     def defaultOf(e: Expression): Expression =
       val (rename, bind) = bindingRules(Set.empty)(using contextOutsideModels)
       e.transformUpExpression(rename).transformUpExpression(bind)
-    for
-      p     <- md.params
-      value <- arguments.get(p.name.name).orElse(p.defaultValue.map(defaultOf))
-    yield p.name -> value
+    md.params
+      .map { p =>
+        p.name ->
+          arguments
+            .get(p.name.name)
+            .orElse(p.defaultValue.map(defaultOf))
+            .getOrElse(
+              fail(s"Missing argument for parameter '${p.name.name}' of model ${modelName}")
+            )
+      }
   end argumentsOf
 
   /**
