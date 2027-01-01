@@ -168,6 +168,8 @@ from 'my_query.wv'
 where c_mktsegment = 'BUILDING'
 ```
 
+Write the path of a file in a folder below the working folder, such as `from 'reports/my_query.wv'`. The name alone also works, unless several folders have a file of that name.
+
 The `wvlet` shell reads `.wv` files from the current folder. To read them from another folder, set the working folder with the `-w` option. To run a query file from the command line, use `wvlet run --file my_query.wv`.
 
 ## Define a model
