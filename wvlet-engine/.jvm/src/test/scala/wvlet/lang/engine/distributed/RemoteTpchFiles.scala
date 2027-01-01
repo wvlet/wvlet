@@ -19,6 +19,8 @@ import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.PlanAccelerator
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 
 import java.nio.file.Files
 import java.nio.file.Path
@@ -34,26 +36,27 @@ object RemoteTpchFiles:
   /** The files, by their names under the root that serves them */
   def files(): Seq[(String, Array[Byte])] =
     val dir = Files.createTempDirectory("wvlet-remote-tpch")
-    EngineTPCHBench
-      .tables
-      .flatMap { t =>
-        val source = s"spec/tpch/data/${t}.parquet"
-        if globs(t) then
-          val key = s"${t.head}_orderkey"
-          (0 until 2).map { i =>
-            val p = dir.resolve(s"${t}-${i}.parquet")
-            val c = DriverManager.getConnection("jdbc:duckdb:")
-            try c
-                .createStatement()
-                .execute(
-                  s"copy (from '${source}' where ${key} % 2 = ${i}) to '${p}' (format parquet)"
-                )
-            finally c.close()
-            s"${t}/part-${i}.parquet" -> Files.readAllBytes(p)
-          }
-        else
-          Seq(s"${t}.parquet" -> Files.readAllBytes(Path.of(source)))
-      }
+    try EngineTPCHBench
+        .tables
+        .flatMap { t =>
+          val source = s"spec/tpch/data/${t}.parquet"
+          if globs(t) then
+            val key = s"${t.head}_orderkey"
+            (0 until 2).map { i =>
+              val p = dir.resolve(s"${t}-${i}.parquet")
+              val c = DriverManager.getConnection("jdbc:duckdb:")
+              try c
+                  .createStatement()
+                  .execute(
+                    s"copy (from '${source}' where ${key} % 2 = ${i}) to '${p}' (format parquet)"
+                  )
+              finally c.close()
+              s"${t}/part-${i}.parquet" -> Files.readAllBytes(p)
+            }
+          else
+            Seq(s"${t}.parquet" -> Files.readAllBytes(Path.of(source)))
+        }
+    finally FileSystem.deleteRecursively(IOPath.parse(dir.toString))
 
   /** TPC-H over the files under `root`, compared with DuckDB over the local ones */
   def conformance(root: String, s3: S3Settings, accelerator: PlanAccelerator): EngineConformance =

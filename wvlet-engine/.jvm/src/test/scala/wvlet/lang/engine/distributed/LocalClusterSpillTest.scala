@@ -19,6 +19,8 @@ import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -26,6 +28,8 @@ import java.nio.file.Files
 /** [[LocalCluster]] workers keeping exchange pages within their memory share (`none` durability) */
 class LocalClusterSpillTest extends UniTest:
   private val spillDir = Files.createTempDirectory("wvlet-spill-test").toFile
+
+  override def afterAll: Unit = FileSystem.deleteRecursively(IOPath.parse(spillDir.getPath))
 
   private def engine(o: OptimizerOptions = OptimizerOptions()): WvletEngine =
     val e = WvletEngine(baseDir = "spec/tpch", optimizer = o).withSpillDirectory(spillDir.getPath)
