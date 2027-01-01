@@ -1166,7 +1166,8 @@ enum Optimization(val name: String):
   /**
     * A Parquet row group decoded in parallel (`parallel_column_decode`) builds the Strings of its
     * PLAIN string columns by row ranges, as tasks of their own after the columns are decoded. TPC-H
-    * q2's supplier scan built the 100K Strings of `s_comment` on one thread while the others waited
+    * q2's supplier scan built the 100K Strings of `s_comment` on one thread while the others
+    * waited. Scans that keep the bytes (`plain_string_bytes`, the default) build no Strings here
     */
   case ParallelStringDecode extends Optimization("parallel_string_decode")
 
