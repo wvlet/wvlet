@@ -36,8 +36,8 @@ import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.expr.AndExpr
 import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.OrExpr
+import wvlet.lang.engine.expr.Selection
 import wvlet.lang.engine.expr.VExpr
-import wvlet.lang.engine.plan.ScanFilters
 import wvlet.lang.engine.runtime.*
 import wvlet.lang.engine.runtime.RuntimePlan.*
 import wvlet.lang.engine.vector.*
@@ -2219,7 +2219,7 @@ private[gpu] object GpuPlans:
           if j.kind == JoinKind.Left && j.residual.isDefined &&
             streamOf(j.right, streamed).isDefined =>
         val rightIds      = j.right.output.map(_.id).toSet
-        val (moved, kept) = ScanFilters
+        val (moved, kept) = Selection
           .conjuncts(j.residual.get.expr)
           .partition { e =>
             val refs = BExpr(e).refs
@@ -2365,7 +2365,7 @@ private[gpu] object GpuPlans:
     val q = p.withChildren(p.children.map(impliedFilters))
     q match
       case f @ Filter(j: Join, cond, _) =>
-        val ors = ScanFilters
+        val ors = Selection
           .conjuncts(cond.expr)
           .collect { case o: OrExpr =>
             o
