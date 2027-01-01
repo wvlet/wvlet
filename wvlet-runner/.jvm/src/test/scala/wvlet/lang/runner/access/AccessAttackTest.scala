@@ -56,9 +56,9 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
     ConnectorCatalogs.register(c, profile, executor.getConnector, executor.isEngineConnector)
     c
 
-  private val catalog = newCompiler.getDefaultCatalog.catalogName
-  private val mallory = Principal("mallory", org = Some("acme"))
-  private val access  = InMemoryAccessControl(
+  private val catalog   = newCompiler.getDefaultCatalog.catalogName
+  protected val mallory = Principal("mallory", org = Some("acme"))
+  private val access    = InMemoryAccessControl(
     AccessPolicy(grants =
       Seq(
         Grant(Privilege.run_job, SecurableObject.org("acme"), Grantee.Org("acme")),
@@ -86,7 +86,7 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
     executor.close()
     provider.close()
 
-  private def run(
+  protected def run(
       principal: Principal,
       text: String,
       isSQL: Boolean = false,
@@ -482,7 +482,29 @@ class DuckDBAccessAttackTest
         "attacked",
         Seq(ConnectorConfig("d1", "duckdb", catalog = Some("memory"), schema = Some("main")))
       )
+    ):
+
+  test("should list the columns of a table in the connection's schema and database only") {
+    def columnsOf(name: String, who: Principal = Principal.admin) = run(
+      who,
+      s"show columns in ${name}"
     )
+    columnsOf("raw.zz_secret").size shouldBe 1
+    columnsOf("zz_secret", mallory) shouldBe Nil
+    columnsOf("mine", mallory).size shouldBe 1
+    run(
+      Principal.admin,
+      """execute sql"attach ':memory:' as zz_other"
+        |execute sql"create table zz_other.main.zz_there (a int)"
+        |execute sql"create temp table zz_temp (a int)"""".stripMargin
+    )
+    columnsOf("zz_other.main.zz_there").size shouldBe 1
+    for name <- Seq("zz_there", "main.zz_there") do
+      columnsOf(name) shouldBe Nil
+    columnsOf("zz_temp").size shouldBe 1
+  }
+
+end DuckDBAccessAttackTest
 
 class EngineAccessAttackTest extends AccessAttackCases(WvletEngineProfiles.of(Map.empty))
 

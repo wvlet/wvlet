@@ -2570,12 +2570,34 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             cond += Like(UnquotedIdentifier("column_name", NoSpan), p, None, NoSpan)
           }
 
-        val conds     = cond.result()
+        // The parts that the name leaves out are those of the connection, which the access check
+        // takes too: other schemas and databases may have a table of this name
+        val connectionSchema =
+          Option.when(
+            tableName.isDefined && schemaName.isEmpty && !(
+              ctx eq Context.NoContext
+            )
+          ) {
+            val schema = dbType.stringLiteral(ctx.connectionSchema)
+            if dbType == DBType.Snowflake then
+              text(s"lower(table_schema) = lower(${schema})")
+            else
+              text(s"table_schema = ${schema}")
+          }
+        val connectionDatabase =
+          Option.when(tableName.isDefined && catalogName.isEmpty && dbType == DBType.DuckDB)(
+            text("table_catalog in (current_database(), 'temp')")
+          )
+
+        val conds = cond.result()
+        val all   =
+          Option.when(conds.nonEmpty)(expr(Expression.concatWithAnd(conds))).toList ++
+            connectionSchema ++ connectionDatabase
         val wherePart =
-          if conds.isEmpty then
+          if all.isEmpty then
             empty
           else
-            group(wl("where", expr(Expression.concatWithAnd(conds))))
+            group(wl("where", all.reduceLeft((a, b) => wl(a, "and", b))))
 
         val sql = lines(
           List(
