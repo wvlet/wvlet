@@ -23,7 +23,6 @@ import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.TableWriter.ColumnSpec
 import wvlet.lang.engine.TableWriter.TableSpec
 import wvlet.lang.engine.WvletEngine
-import wvlet.lang.engine.SpooledResult
 import wvlet.lang.engine.catalog.IcebergTableTarget
 import wvlet.lang.engine.catalog.IcebergWarehouse
 import wvlet.lang.engine.catalog.IcebergWriter
@@ -32,7 +31,6 @@ import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.parquet.ParquetWriteMode
 import wvlet.lang.lstore.MemoryObjectStore
@@ -176,7 +174,7 @@ class ClusterIcebergWriteTest extends UniTest:
     .list()
     .count(_.endsWith(".metadata.json"))
 
-  // The rows DuckDB reads, or None when its iceberg extension can't be loaded
+  // The rows DuckDB reads, or None when its iceberg extension can't be loaded outside CI
   private def duckdb(sql: String): Option[Seq[Seq[String]]] =
     val c = DriverManager.getConnection("jdbc:duckdb:")
     try
@@ -187,7 +185,7 @@ class ClusterIcebergWriteTest extends UniTest:
           s.execute("load iceberg")
           true
         catch
-          case NonFatal(e) =>
+          case NonFatal(e) if sys.env.get("CI").forall(_.isEmpty) =>
             warn(s"DuckDB's iceberg extension is not available: ${e.getMessage}")
             false
       Option.when(loaded) {
@@ -541,16 +539,6 @@ class ClusterIcebergWriteTest extends UniTest:
     ids(w) shouldBe Seq(1L, 7L)
   }
 
-  private class OtherHosts(c: LocalCluster) extends QueryCluster:
-    def prepare(plan: RuntimePlan): ClusterPlan                      = c.prepare(plan)
-    def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult = c.run(plan, cancel)
-    def options: ClusterOptions                                      = c.options
-    def optimizer: OptimizerOptions                                  = c.optimizer
-    def write(plan: ClusterPlan, write: ClusterWrite, cancel: ClusterCancel): Unit =
-      val sink = write.sink
-      val away = sink.iceberg.map(d => d.copy(root = s"${d.root}-elsewhere"))
-      c.write(plan, ClusterWrite(sink.copy(iceberg = away), write.commit), cancel)
-
   test("should have the coordinator write when a worker doesn't see the table's folder") {
     withSession(
       { s =>
@@ -559,7 +547,10 @@ class ClusterIcebergWriteTest extends UniTest:
         stored(s.w).size shouldBe 1
         s.placed.last shouldContain "doesn't see the target's folder"
       },
-      on = OtherHosts(_)
+      on =
+        OtherHosts(_)(s =>
+          s.copy(iceberg = s.iceberg.map(d => d.copy(root = s"${d.root}-elsewhere")))
+        )
     )
   }
 

@@ -19,7 +19,6 @@ import wvlet.lang.compiler.*
 import wvlet.lang.compiler.query.QueryMetric
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.engine.EngineTPCHBench
-import wvlet.lang.engine.SpooledResult
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.TableWriter.ColumnSpec
 import wvlet.lang.engine.TableWriter.TableSpec
@@ -36,7 +35,6 @@ import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.exec.MemoryPool
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
@@ -285,11 +283,16 @@ class ClusterTableWriteTest extends UniTest:
     val target = LogTableTarget(w, "t", "01TESTPARTS", append = false)
     val sink   = target.sink(longSchema, IndexedSeq(0))
     val small  = sink.copy(database = sink.database.map(_.copy(fileBytes = 1L)))
-    val fs     = small.write("01TESTPARTS-0-0-", longSchema, (longs(1, 2) ++ longs(3)).iterator)
-    fs.map(_.rows).sum shouldBe 3L
-    fs.map(_.path).distinct.size shouldBe fs.size
+    // The first rows are read ahead to size the row groups, so a file has at least 16K of them
+    val all = 1L to 20000L
+    val fs  = small.write(
+      "01TESTPARTS-0-0-",
+      longSchema,
+      (longs(all.init*) ++ longs(all.last)).iterator
+    )
+    fs.map(_.rows) shouldBe Seq(19999L, 1L)
     target.publish(target.version(), fs) shouldBe PublishResult.Committed
-    ids(w) shouldBe Seq(1L, 2L, 3L)
+    ids(w) shouldBe all
   }
 
   test("should end an object's file early when the task's memory runs short") {
@@ -338,7 +341,7 @@ class ClusterTableWriteTest extends UniTest:
     }
   }
 
-  test("should leave the table and no files when the query fails or is cancelled") {
+  test("should leave the table when the query fails or is cancelled, and no files when it fails") {
     withSession { s =>
       s.save(s"${copy}\nwhere id < 10")
       val before = stored(s.w)
@@ -563,16 +566,6 @@ class ClusterTableWriteTest extends UniTest:
     target.files() shouldBe Nil
   }
 
-  private class OtherHosts(c: LocalCluster) extends QueryCluster:
-    def prepare(plan: RuntimePlan): ClusterPlan                      = c.prepare(plan)
-    def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult = c.run(plan, cancel)
-    def options: ClusterOptions                                      = c.options
-    def optimizer: OptimizerOptions                                  = c.optimizer
-    def write(plan: ClusterPlan, write: ClusterWrite, cancel: ClusterCancel): Unit =
-      val sink = write.sink
-      val away = sink.database.map(d => d.copy(root = s"${d.root}-elsewhere"))
-      c.write(plan, ClusterWrite(sink.copy(database = away), write.commit), cancel)
-
   test("should have the coordinator write when a worker doesn't see the database") {
     withSession(
       { s =>
@@ -581,7 +574,10 @@ class ClusterTableWriteTest extends UniTest:
         files(s.w).size shouldBe 1
         s.placed.last shouldContain "doesn't see the target's folder"
       },
-      on = OtherHosts(_)
+      on =
+        OtherHosts(_)(s =>
+          s.copy(database = s.database.map(d => d.copy(root = s"${d.root}-elsewhere")))
+        )
     )
   }
 

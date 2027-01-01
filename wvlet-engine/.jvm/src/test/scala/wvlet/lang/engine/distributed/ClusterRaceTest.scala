@@ -218,8 +218,14 @@ class ClusterRaceTest extends UniTest:
             def schema: Schema               = remote.schema
             protected def nextBatch(): Batch = throw failure
         QueryToken.asQuery(_ => RaceOp(local, remote).drain())
-      intercept[WvletLangException](run(overLimit)).statusCode shouldBe
-        StatusCode.RESOURCE_EXHAUSTED
+      // No task of the cluster ends before the race does
+      val ended = CountDownLatch(1)
+      cluster.setOnTaskStart((_, _, _, _) => ended.await(30, TimeUnit.SECONDS))
+      try
+        CompletableFuture
+          .supplyAsync(() => intercept[WvletLangException](run(overLimit)).statusCode)
+          .get(10, TimeUnit.SECONDS) shouldBe StatusCode.RESOURCE_EXHAUSTED
+      finally ended.countDown()
       awaitDropped(cluster)
       // The cluster's rows replace those of a local side that failed otherwise
       run(IllegalStateException("broken")).nonEmpty shouldBe true
@@ -230,8 +236,13 @@ class ClusterRaceTest extends UniTest:
   test("should stop both sides when the query's thread is interrupted") {
     val e       = engine()
     val cluster = LocalCluster(e, options)
+    val started = CountDownLatch(1)
+    val stopped = CountDownLatch(1)
     try
-      cluster.setOnTaskStart((_, _, _, _) => Thread.sleep(200))
+      cluster.setOnTaskStart { (_, _, _, _) =>
+        started.countDown()
+        stopped.await(30, TimeUnit.SECONDS)
+      }
       val remote = clusterOp(e, cluster)
       val local  =
         new Operator:
@@ -251,14 +262,18 @@ class ClusterRaceTest extends UniTest:
             failure.set(x)
       )
       t.start()
-      Thread.sleep(100)
+      // The cluster side runs, and can't win
+      started.await(10, TimeUnit.SECONDS) shouldBe true
       t.interrupt()
-      t.join(5_000)
+      t.join(10_000)
       t.isAlive shouldBe false
       failure.get().getMessage shouldContain "cancelled"
+      stopped.countDown()
       awaitDropped(cluster)
     finally
+      stopped.countDown()
       cluster.close()
+    end try
   }
 
   test("should race a query planned near the threshold") {

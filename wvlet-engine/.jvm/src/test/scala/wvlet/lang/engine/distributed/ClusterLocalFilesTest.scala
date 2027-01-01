@@ -39,7 +39,9 @@ import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.cloud.parquet.ParquetTableFormat
 import wvlet.uni.cloud.parquet.ParquetWriteMode
+import wvlet.uni.io.FileSystem
 import wvlet.uni.io.Gzip
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 import wvlet.uni.weaver.Weaver
 
@@ -89,7 +91,11 @@ class ClusterLocalFilesTest extends UniTest:
     try s.iterator().asScala.filter(Files.isRegularFile(_)).toVector.sorted
     finally s.close()
 
-  private def newDir(): Path = Files.createTempDirectory("wvlet-cluster-local")
+  private val base = Files.createTempDirectory("wvlet-cluster-local")
+
+  override def afterAll: Unit = FileSystem.deleteRecursively(IOPath.parse(base.toString))
+
+  private def newDir(): Path = Files.createTempDirectory(base, "")
 
   private def folder(): Path =
     val d = newDir()

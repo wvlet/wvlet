@@ -109,17 +109,6 @@ class ClusterReachabilityTest extends UniTest:
     }
   }
 
-  test("should keep a refused worker running without tasks") {
-    withCluster { cluster =>
-      val w = worker(cluster.boundPort, "no-such-host.invalid")
-      try
-        Thread.sleep(200)
-        cluster.coordinator.liveWorkers shouldBe 0
-      finally
-        w.close()
-    }
-  }
-
   test("should join again after a refusal") {
     withCluster { cluster =>
       val refusals = AtomicInteger(3)

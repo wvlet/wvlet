@@ -236,6 +236,9 @@ class ClusterLogTablesTest extends UniTest:
     aws.resolved shouldBe true
     aws.region shouldBe Some("eu-west-1")
     RemoteS3.config(aws).endpoint shouldBe aws.endpoint
+    val other = Some("http://other")
+    RemoteS3.endpointOf(S3Settings(), other) shouldBe other
+    RemoteS3.endpointOf(S3Settings().copy(resolved = true), other) shouldBe None
     LogDatabases.setStore("gs://cluster-lstore", MemoryObjectStore())
     val root = s"gs://cluster-lstore/${System.nanoTime()}"
     val w    = new LogWarehouse(root, LogWarehouse.create(root))
