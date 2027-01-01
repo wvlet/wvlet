@@ -26,6 +26,9 @@ import wvlet.lang.engine.vector.*
   * are the nodes with out-edges for which `seed`, an expression over a one-column batch of start
   * keys, holds. Rows come out by start in key order, then by depth.
   *
+  * Starts are searched in chunks, whose rows are held until they are read. A chunk has few starts
+  * at first, and twice as many as the one before while that one had few rows.
+  *
   * With `parallel` and a `runner` of more than one thread, the node ids are computed in parallel,
   * and the searches of a chunk of start nodes run as tasks.
   */
@@ -40,7 +43,9 @@ class ReachableOp(
     runner: TaskRunner = TaskRunner.Sequential,
     minParallelRows: Int = SortOp.MinParallelRows
 ) extends Operator:
-  private var result: Iterator[Batch]  = null
+  private var result: Iterator[Batch] = null
+  // The graph, and the rows of the current chunk of starts
+  private val memory                   = MemoryContext.current.child()
   override def children: Seq[Operator] = Seq(child)
 
   override def name: String =
@@ -85,7 +90,13 @@ class ReachableOp(
     if result.hasNext then
       result.next()
     else
+      result = Iterator.empty
+      memory.release()
       null
+
+  override def close(): Unit =
+    try super.close()
+    finally memory.release()
 
   private def walks(): Iterator[Batch] =
     val keyType = schema(0).ptype
@@ -94,12 +105,13 @@ class ReachableOp(
       keyType,
       parallel,
       runner,
-      minParallelRows
+      minParallelRows,
+      memory
     )
     val nodes = ids.nodes
     if nodes == 0 then
       return Iterator.empty
-    val adj    = GraphBuild.adjacency(ids.edges, nodes)
+    val adj    = GraphBuild.adjacency(ids.edges, nodes, memory)
     val starts = startIds(ids, adj)
     val limit  = maxDepth.map(d => math.min(d, Int.MaxValue.toLong).toInt).getOrElse(Int.MaxValue)
     val tasks  =
@@ -107,32 +119,40 @@ class ReachableOp(
         runner.parallelism * 4
       else
         1
-    // Each chunk's searches finish before its rows are emitted, so the output stays in start order
-    val chunk = math.max(1, ReachableOp.StartsPerTask * tasks)
     // One searcher per task, kept across chunks: its arrays are as long as the node count
     val searchers                              = new Array[ReachableOp.Searcher](tasks)
     def searcher(t: Int): ReachableOp.Searcher =
       if searchers(t) == null then
+        memory.reserve(2L * Integer.BYTES * nodes)
         searchers(t) = ReachableOp.Searcher(adj, nodes)
       searchers(t)
+    // Each chunk's searches finish before its rows are emitted, so the output stays in start order
     Iterator
-      .range(0, starts.length, chunk)
-      .flatMap { lo =>
-        QueryToken.check()
-        val hi    = math.min(starts.length, lo + chunk)
-        val parts =
-          if tasks > 1 && hi - lo > 1 then
-            val n = math.min(tasks, hi - lo)
-            TaskRunner.runAll(runner, n) { t =>
-              // Contiguous ranges keep the start order across tasks
-              val from = lo + (hi - lo) * t / n
-              val to   = lo + (hi - lo) * (t + 1) / n
-              searcher(t).search(starts, from, to, limit)
-            }
-          else
-            IndexedSeq(searcher(0).search(starts, lo, hi, limit))
-        parts.iterator.flatMap(_.batches(ids))
+      .unfold((0, tasks, IndexedSeq.empty[ReachableOp.Walks])) { (lo, chunk, emitted) =>
+        emitted.foreach(_.free())
+        Option.when(lo < starts.length) {
+          QueryToken.check()
+          val hi    = math.min(starts.length.toLong, lo.toLong + chunk).toInt
+          val parts =
+            if tasks > 1 && hi - lo > 1 then
+              val n = math.min(tasks, hi - lo)
+              TaskRunner.runAll(runner, n) { t =>
+                // Contiguous ranges keep the start order across tasks
+                val from = (lo + (hi - lo).toLong * t / n).toInt
+                val to   = (lo + (hi - lo).toLong * (t + 1) / n).toInt
+                searcher(t).search(starts, from, to, limit, memory.child())
+              }
+            else
+              IndexedSeq(searcher(0).search(starts, lo, hi, limit, memory.child()))
+          val next =
+            if parts.map(_.size.toLong).sum * 2 <= ReachableOp.RowsPerTask.toLong * tasks then
+              math.min(chunk * 2, ReachableOp.StartsPerTask * tasks)
+            else
+              math.max(tasks, chunk / 2)
+          (parts, (hi, next, parts))
+        }
       }
+      .flatMap(_.iterator.flatMap(_.batches(ids)))
 
   end walks
 
@@ -174,12 +194,40 @@ class ReachableOp(
 end ReachableOp
 
 object ReachableOp:
-  /** The start nodes each task searches from per chunk */
+  /** The start nodes each task searches from per chunk, at most */
   private val StartsPerTask = 256
 
+  /** The rows per task that a chunk of starts aims at */
+  private val RowsPerTask = 1 << 16
+
   /** The rows of the searches from some start nodes, as node ids and depths */
-  private final class Walks(val start: Array[Int], val node: Array[Int], val depth: Array[Int]):
-    def size: Int = start.length
+  private final class Walks(memory: MemoryContext):
+    private var start   = new Array[Int](64)
+    private var node    = new Array[Int](64)
+    private var depth   = new Array[Int](64)
+    private var count   = 0
+    private val growing = memory.growing(3L * Integer.BYTES)
+
+    def size: Int = count
+
+    /** Drop the rows, which nothing reads any more, and return their reservation */
+    def free(): Unit =
+      start = null
+      node = null
+      depth = null
+      memory.release()
+
+    def add(from: Int, to: Int, level: Int): Unit =
+      if count == start.length then
+        val n = math.min(count * 2L, Int.MaxValue - 8L).toInt
+        growing.ensure(n.toLong)
+        start = java.util.Arrays.copyOf(start, n)
+        node = java.util.Arrays.copyOf(node, n)
+        depth = java.util.Arrays.copyOf(depth, n)
+      start(count) = from
+      node(count) = to
+      depth(count) = level
+      count += 1
 
     def batches(ids: GraphBuild.Ids): Iterator[Batch] = Iterator
       .range(0, size, Batch.DefaultSize)
@@ -198,6 +246,8 @@ object ReachableOp:
         Batch(Array(ids.keys.gather(s, n), ids.keys.gather(v, n), LongVec(PType.Int64, d, null)), n)
       }
 
+  end Walks
+
   /**
     * Breadth-first searches over `adj`. A visit stamp per node, reset by bumping the stamp, lets
     * every search reuse one array
@@ -207,13 +257,15 @@ object ReachableOp:
     private val queue = new Array[Int](nodes)
     private var stamp = 0
 
-    /** The searches from `starts(from)` until `starts(to)`, following at most `limit` edges */
-    def search(starts: Array[Int], from: Int, to: Int, limit: Int): Walks =
-      val origin = IntBuffer()
-      val found  = IntBuffer()
-      val depths = IntBuffer()
-      var i      = from
+    /**
+      * The searches from `starts(from)` until `starts(to)`, following at most `limit` edges, with
+      * their rows reserved in `memory`
+      */
+    def search(starts: Array[Int], from: Int, to: Int, limit: Int, memory: MemoryContext): Walks =
+      val walks = Walks(memory)
+      var i     = from
       while i < to do
+        QueryToken.check()
         val s = starts(i)
         stamp += 1
         // The start is marked only when a path returns to it, so a cycle lists it at depth >= 1
@@ -233,31 +285,16 @@ object ReachableOp:
               val v = adj.targets(e)
               if seen(v) != stamp then
                 seen(v) = stamp
-                origin.add(s)
-                found.add(v)
-                depths.add(level)
+                walks.add(s, v, level)
                 if v != s then
                   queue(tail) = v
                   tail += 1
               e += 1
         i += 1
-      Walks(origin.result(), found.result(), depths.result())
+      walks
 
     end search
 
   end Searcher
-
-  /** A growing array of ints */
-  private final class IntBuffer:
-    private var values = new Array[Int](64)
-    private var size   = 0
-
-    def add(v: Int): Unit =
-      if size == values.length then
-        values = java.util.Arrays.copyOf(values, values.length * 2)
-      values(size) = v
-      size += 1
-
-    def result(): Array[Int] = java.util.Arrays.copyOf(values, size)
 
 end ReachableOp

@@ -60,7 +60,12 @@ class SourceFile(val file: VirtualFile):
   def lastUpdatedAt: Long            = file.lastUpdatedAt
 
   /** Whether the text was given by a host, such as a REPL's statement, rather than by a file */
-  def isInMemory: Boolean = file.isInstanceOf[MemoryFile]
+  def isInMemory: Boolean =
+    file match
+      case _: MemoryFile | LoadedFile(_: MemoryFile, _) =>
+        true
+      case _ =>
+        false
 
   private val isLoaded                = AtomicBoolean(false)
   private var content: IArray[Char]   = IArray.emptyCharIArray

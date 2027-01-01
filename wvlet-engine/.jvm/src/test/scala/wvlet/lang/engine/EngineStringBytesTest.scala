@@ -27,6 +27,7 @@ import wvlet.lang.engine.expr.CastExpr
 import wvlet.lang.engine.expr.InList
 import wvlet.lang.engine.expr.RowFn
 import wvlet.lang.engine.expr.VExpr
+import wvlet.lang.engine.generated.DuckDB
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.catalog.ParquetSource
@@ -35,6 +36,9 @@ import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.StrVec
 import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
+
+import java.nio.file.Files
+import scala.util.Using
 
 /**
   * `integer_text_bytes` writes integer casts to string as ASCII bytes, `string_key_bytes` groups
@@ -189,6 +193,28 @@ class EngineStringBytesTest extends UniTest:
     cs.filter(_.child.ptype == PType.Int64).nonEmpty shouldBe true
     cs.filter(_.child.ptype == PType.Int64).forall(_.textBytes) shouldBe true
     casts(physical(noText, q)).exists(_.textBytes) shouldBe false
+  }
+
+  test("reach the parts of a parallel DISTINCT when string_key_bytes is off") {
+    val file = Files.createTempFile("distinct", ".parquet")
+    try
+      Using.resource(DuckDB.connect()) { conn =>
+        DuckDB.execute(
+          conn,
+          s"copy (select (i % 1000)::varchar as s from range(300000) t(i)) to '${file}' (format parquet, row_group_size 50000)"
+        )
+      }
+      // The children of a parallel scan are built as each of its parts is
+      def partFlags(e: WvletEngine): Seq[Boolean] = operators(
+        physical(e, s"from '${file}'\nselect s\ndedup")
+      ).collect { case a: HashAggOp =>
+        a.stringKeyBytes
+      }
+      partFlags(on).contains(true) shouldBe true
+      partFlags(noKeys).nonEmpty shouldBe true
+      partFlags(noKeys).contains(true) shouldBe false
+    finally
+      Files.deleteIfExists(file)
   }
 
   test("group and join by key bytes only with string_key_bytes") {

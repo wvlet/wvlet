@@ -266,6 +266,7 @@ object SortSpill:
     def next(): Batch =
       if !hasNext then
         throw java.util.NoSuchElementException("No more sorted rows")
+      QueryToken.check()
       val n    = math.min(Batch.DefaultSize.toLong, limit - emitted).toInt
       val pick = new Array[Int](n)
       var o    = 0

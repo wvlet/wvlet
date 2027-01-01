@@ -87,9 +87,12 @@ class CompilerFuzzTest extends UniTest:
       val db     = CompiledText.dialects(random.nextInt(CompiledText.dialects.size))
       db -> tried.find(CompiledText.parses(_, isSql)).getOrElse(tried.last)
     }
-    fuzzGen(target, texts).withShrink(shrink(isSql)) { (db, text) =>
-      compile(text, isSql, db, counts)
-    }
+    fuzzGen(target, texts)
+      .withMaxLength(TextMutator.InputBytes)
+      .withSeedBytes(TextMutator.startInputs*)
+      .withShrink(shrink(isSql)) { (db, text) =>
+        compile(text, isSql, db, counts)
+      }
     info(s"${target}: ${counts}")
     // Fewer would mean that the changes only test the parser
     counts.sql >= atLeast shouldBe true

@@ -62,6 +62,14 @@ class DataTypeWeaverTest extends UniTest:
     roundTrip("array(interval)")
   }
 
+  test("round-trip the fields of structs") {
+    roundTrip("row(a bigint)")
+    roundTrip("row(a bigint, b array(varchar))")
+    roundTrip("struct(a decimal(10,2), t timestamp with time zone)")
+    roundTrip("array(row(x row(y varchar(3)), z map(varchar, row(k int))))")
+    roundTrip("""row("Mixed Case" bigint, "order" varchar, "a.b" int)""")
+  }
+
   test("round-trip timestamp types") {
     roundTrip("timestamp")
     roundTrip("timestamp(0) with time zone")

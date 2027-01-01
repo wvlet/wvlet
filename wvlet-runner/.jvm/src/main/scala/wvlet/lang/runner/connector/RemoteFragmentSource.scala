@@ -486,6 +486,8 @@ class JdbcFragmentSource(
         stmt.setFetchSize(ResultSetBatches.batchSize)
       catch
         case NonFatal(_) =>
+      // Stopped before the hook was there: a statement that doesn't run yet can't be cancelled
+      QueryToken.check()
       val rs                    = stmt.executeQuery(query)
       val handle: AutoCloseable =
         () =>

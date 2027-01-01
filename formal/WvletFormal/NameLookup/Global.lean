@@ -14,8 +14,8 @@ namespace Wvlet.NameLookup
 abbrev Pkg := List String
 
 /--
-A compilation unit as the index sees it. `file` ranks the source file basename (`f0.wv` sorts
-before `f1.wv`; two units may share a basename in different folders). `pkg = none` marks a preset
+A compilation unit as the index sees it. `file` ranks the source file (`fileRank`): by basename,
+then the standard library before other files, then by path. `pkg = none` marks a preset
 (standard library) unit, which every package sees. `defs` are the unit's top-level term names in
 registration order. `stmt` numbers the statements of a session in the order they ran
 (`CompilationUnit.sessionOrder`); it is `none` for a file.
@@ -26,6 +26,22 @@ structure Unit where
   defs : List Name
   stmt : Option Nat := none
 deriving Repr
+
+/--
+The rank of the file with the `path`-th of `paths` paths and the given basename. Only preset units
+share a rank: the files of two engines with one basename keep their order.
+-/
+def fileRank (paths basename path : Nat) (pkg : Option Pkg) : Nat :=
+  basename * (paths + 1) + if pkg.isNone then 0 else path + 1
+
+/-- Files that aren't presets have a rank of their own, which orders them by basename, then path. -/
+theorem fileRank_lt (paths b1 b2 p1 p2 : Nat) (g1 g2 : Pkg) (h1 : p1 < paths) :
+    (b1 < b2 ∨ b1 = b2 ∧ p1 < p2) → fileRank paths b1 p1 (some g1) < fileRank paths b2 p2 (some g2) := by
+  simp only [fileRank, Option.isNone_some, Bool.false_eq_true, ite_false]
+  rintro (h | ⟨rfl, h⟩)
+  · have := Nat.mul_le_mul_right (paths + 1) (Nat.succ_le_of_lt h)
+    rw [Nat.succ_mul] at this; omega
+  · omega
 
 /-- A top-level definition: the `idx`-th definition of unit `unit`. -/
 structure GEntry where
@@ -39,7 +55,7 @@ deriving Repr, DecidableEq
 
 /--
 `Entry.precedes` as a number: the smallest rank wins a lookup. The statements of a session come
-before every file, the newest one first; files follow by basename.
+before every file, the newest one first; files follow by `fileRank`.
 -/
 def GEntry.rank (e : GEntry) : Int :=
   match e.stmt with
@@ -228,8 +244,7 @@ theorem visibleEntries_head (units : List Unit) (n : Name) (cur : Pkg) (imports 
 /--
 Order independence: when one visible definition has a strictly smallest rank, it wins,
 whatever order the units were registered in. Registration order (newest first) breaks ties only
-among definitions with the same rank: in one file or statement, or in same-named files of
-different folders.
+among definitions with the same rank: in one file or statement, or in presets of one basename.
 -/
 theorem visibleEntries_unique_min (units : List Unit) (n : Name) (cur : Pkg)
     (imports : List Pkg) (w : GEntry) (hw : w ∈ entriesIn units n (visiblePackages cur imports))
@@ -272,7 +287,7 @@ theorem visibleEntries_newest_statement (units : List Unit) (n : Name) (cur : Pk
   | none => simp only [GEntry.rank, hk, h]; omega
   | some j => have := hnew e he hne j h; simp only [GEntry.rank, hk, h]; omega
 
-/-- Among files alone the rank is the basename, whatever ran in a session before. -/
+/-- Among files alone the rank is that of the file, whatever ran in a session before. -/
 theorem rank_file (e : GEntry) (h : e.stmt = none) : e.rank = e.file := by
   simp [GEntry.rank, h]
 

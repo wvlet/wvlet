@@ -151,8 +151,19 @@ trait PlannerAggregations:
           def selectItem(i: Int): Option[Attribute] = items.flatMap(_.lift(i))
           val e: Expression                         =
             k.child match
-              case l: LongLiteral if items.isDefined =>
-                selectItem(l.value.toInt - 1).getOrElse(k.child)
+              case LongLiteral(i, _, _) if items.isDefined =>
+                val n    = items.map(_.size).getOrElse(0)
+                val item =
+                  if i >= 1 && i <= n then
+                    selectItem(i.toInt - 1)
+                  else
+                    None
+                if item.isEmpty && sqlNames && !items.exists(_.exists(_.isInstanceOf[AllColumns]))
+                then
+                  throw StatusCode
+                    .SYNTAX_ERROR
+                    .newException(s"GROUP BY term out of range - should be between 1 and ${n}")
+                item.getOrElse(k.child)
               case other =>
                 other
           val bound =
@@ -681,7 +692,11 @@ trait PlannerAggregations:
         case NonFatal(_) =>
           -1
     lazy val tType = baseKeys(t).ptype
-    if t < 0 || !calls.forall(SharedGroups.mergeable) || tType == PType.Float64 then
+    // The groups are computed with the rows that the IN condition excludes, which must not fail
+    def isSafe =
+      baseKeys.forall(Selection.isSafe) &&
+        calls.forall(c => c.args.forall(Selection.isSafe) && c.filter.forall(Selection.isSafe))
+    if t < 0 || !calls.forall(SharedGroups.mergeable) || tType == PType.Float64 || !isSafe then
       None
     else
       looseInputKey(s.rest, schema).flatMap { (key, ids) =>

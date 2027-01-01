@@ -507,7 +507,7 @@ object PushDownFilters extends Pass:
             case _ =>
               None
         val conds       = conjuncts(j.residual.get.expr)
-        val (eqs, rest) = conds.partition(sides(_).isDefined)
+        val (eqs, rest) = conds.partition(e => !RowFn.drawsPerRow(e) && sides(e).isDefined)
         if eqs.isEmpty then
           j
         else
@@ -526,10 +526,11 @@ object PushDownFilters extends Pass:
 
   /**
     * Whether j is a LEFT join and one of the deterministic conditions over its output is never TRUE
-    * on a row whose right columns are NULL
+    * on a row whose right columns are NULL. A volatile ON condition keeps the join as it is, since
+    * an inner join tree would move it
     */
   private def rejected(j: Join, conds: Seq[VExpr]): Boolean =
-    j.kind == JoinKind.Left && {
+    j.kind == JoinKind.Left && !j.residual.exists(r => RowFn.drawsPerRow(r.expr)) && {
       val right = j.right.output.map(_.id).toSet
       conds.exists(c => isDeterministic(c) && rejectsNull(c, right))
     }
@@ -692,7 +693,7 @@ object PushDownFilters extends Pass:
   /**
     * For each deterministic `or` among the conditions of an inner join tree that reads more than
     * one of its `inputs`, and each input, the `or` over its branches of each branch's conjuncts
-    * that read only that input, when every branch has one:
+    * that read only that input and can't fail, when every branch has one:
     * `(p.brand = 'a' and l.qty < 10 and ...) or (p.brand = 'b' and l.qty < 20 and ...)` implies
     * `p.brand = 'a' or p.brand = 'b'` on the part input. Where the `or` is TRUE, some branch is,
     * and with it its conjuncts, so the implied condition is TRUE too; the `or` stays, so the join
@@ -717,7 +718,7 @@ object PushDownFilters extends Pass:
             .foreach { ids =>
               val local = branches.map(
                 _.collect {
-                  case (e, r) if r.nonEmpty && r.subsetOf(ids) =>
+                  case (e, r) if r.nonEmpty && r.subsetOf(ids) && Selection.isSafe(e) =>
                     e
                 }
               )

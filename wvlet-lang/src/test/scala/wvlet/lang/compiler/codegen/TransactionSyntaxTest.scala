@@ -110,6 +110,15 @@ class TransactionSyntaxTest extends UniTest:
     }.getMessage shouldContain "without COMMIT"
   }
 
+  test("should not convert a transaction that ends with ROLLBACK, which Wvlet can't write") {
+    def convert(end: String): String = WvletGenerator(fromSQL = true).print(
+      SqlParser(CompilationUnit.fromSqlString(s"BEGIN; INSERT INTO a VALUES (1); ${end};")).parse()
+    )
+    convert("COMMIT") shouldContain "transaction {"
+    intercept[WvletLangException](convert("ROLLBACK")).statusCode shouldBe
+      StatusCode.NOT_IMPLEMENTED
+  }
+
   test("should print BEGIN TRANSACTION and COMMIT in SQL") {
     val sql = SqlGenerator(CodeFormatterConfig(sqlDBType = DBType.DuckDB)).print(
       SqlParser(CompilationUnit.fromSqlString("BEGIN; INSERT INTO a VALUES (1); ROLLBACK;")).parse()

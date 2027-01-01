@@ -17,6 +17,7 @@ import wvlet.lang.engine.expr.AndExpr
 import wvlet.lang.engine.expr.CmpOp
 import wvlet.lang.engine.expr.Compare
 import wvlet.lang.engine.expr.OrExpr
+import wvlet.lang.engine.expr.Selection
 import wvlet.lang.engine.expr.ValueId
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.Optimization
@@ -95,21 +96,50 @@ object FactorOr extends Rule:
 
   private def and(es: List[VExpr]): VExpr = es.reduce((a, b) => AndExpr(a, b))
 
-  /** The factored conjuncts of an `or`, or None when no conjunct is common to every branch */
+  /**
+    * The conjuncts to take out of the branches of an `or`, and what is left of each branch, or None
+    * when no conjunct can be taken out. A conjunct with the same `key` in every branch is taken out
+    * when it can't fail, or when the first branch has only such conjuncts before it: `kind = 'a'`
+    * guards the cast in
+    * `(kind = 'a' and cast(v as int) > 5) or (kind = 'b' and cast(v as int) > 5)`
+    * (`WvletFormal/FactorOr/Guards.lean`)
+    */
+  private[engine] def takeOut[C, K](
+      branches: List[List[C]]
+  )(key: C => K, isSafe: C => Boolean): Option[(List[C], List[List[C]])] =
+    val keyed  = branches.map(_.map(c => key(c) -> c))
+    val common = keyed.map(_.map(_._1).toSet).reduce(_ intersect _)
+    var lead   = true
+    val taken  = keyed
+      .head
+      .filter { (k, c) =>
+        val take = common.contains(k) && (lead || isSafe(c))
+        lead &&= take
+        take
+      }
+    val keys = taken.map(_._1).toSet
+    Option.when(taken.nonEmpty)(
+      (
+        taken.map(_._2),
+        keyed.map(
+          _.collect {
+            case (k, c) if !keys.contains(k) =>
+              c
+          }
+        )
+      )
+    )
+
+  /** The factored conjuncts of an `or`, or None when no conjunct can be taken out */
   private def factor(e: VExpr): Option[List[VExpr]] =
     e match
       case o: OrExpr =>
-        val branches = disjuncts(o).map(conjuncts)
-        val common   = branches.map(_.map(ValueId.key).toSet).reduce(_ intersect _)
-        if common.isEmpty then
-          None
-        else
-          val commonExprs = branches.head.filter(c => common.contains(ValueId.key(c)))
-          val rest        = branches.map(_.filterNot(c => common.contains(ValueId.key(c))))
+        takeOut(disjuncts(o).map(conjuncts))(ValueId.key, Selection.isSafe).map { (taken, rest) =>
           if rest.exists(_.isEmpty) then
-            Some(commonExprs)
+            taken
           else
-            Some(commonExprs :+ rest.map(and).reduce((a, b) => OrExpr(a, b)))
+            taken :+ rest.map(and).reduce((a, b) => OrExpr(a, b))
+        }
       case _ =>
         None
 

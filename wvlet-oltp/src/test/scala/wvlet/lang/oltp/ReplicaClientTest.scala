@@ -102,9 +102,11 @@ class ReplicaClientTest extends UniTest:
     try
       var v = 0L
       (0 until 40).foreach(i => v = put(s.store, i % 7, i % 7 + 1, s"v${i}" * 50))
-      HeldLog.eventually("No checkpoint without the first versions")(
+      // Only a flush publishes a checkpoint, and the last one may come before the first merge
+      HeldLog.eventually("No checkpoint without the first versions") {
+        v = put(s.store, 0, 1, "more" * 50)
         s.checkpoints.latest.exists(_.horizon > 1)
-      )
+      }
       val client = s.connect()
       try
         val r = client.replica

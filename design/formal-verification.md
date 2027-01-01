@@ -83,7 +83,7 @@ For every row: update the Lean model first, regenerate the fixture with `cd form
 Term names and type names never compete. A bare identifier in an expression resolves to the first of:
 
 1. A binding of the current scope. `Scope.add` shadows; `Scope.enter` binds only an unbound name. A child scope sees a snapshot of its parent.
-2. The visible top-level definition (preset, default package, the unit's own package, an imported package or one of its enclosing packages) that comes first: those of a session's statements, the newest first, then those of files by basename (`GlobalSymbolIndex.Entry.lookupOrder`). Within a file the newest wins.
+2. The visible top-level definition (preset, default package, the unit's own package, an imported package or one of its enclosing packages) that comes first: those of a session's statements, the newest first, then those of files by basename, and by path for files of one basename (`GlobalSymbolIndex.Entry.lookupOrder`). Within a file the newest wins.
 3. After `import x`, a definition named `x` in any package, the first in the same order.
 4. A column of the input relation, including virtual columns: the one with the same case, or else, after a parameter, one in another case. Then, in the Typer, a parameter of the enclosing model, of its declared type (unknown for `any`).
 

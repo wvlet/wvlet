@@ -178,6 +178,15 @@ trait PhysicalSteps:
 
   end configureJoin
 
+  /** The toggles of a grouping that [[Parallelizer]] makes of a DISTINCT, as [[configureJoin]] */
+  private def configureAgg(a: HashAggOp): Unit =
+    if !enabled(Optimization.StringKeyBytes) then
+      a.withStringKeyBytes(false)
+    if !enabled(Optimization.DenseSelectedRows) then
+      a.withDenseSelected(false)
+    if !enabled(Optimization.AggScratchBuffers) then
+      a.withScratchBuffers(false)
+
   /** The physical passes over a lowered plan: column pruning (with scan filters), parallelism */
   private[plan] def optimizePhysical(op: Operator): Operator =
     val prunedOnly = ColumnPruner(
@@ -269,7 +278,8 @@ trait PhysicalSteps:
           boundedMergeOutput = enabled(Optimization.BoundedMergeJoinOutput),
           aboveWindows = enabled(Optimization.ParallelAboveWindows),
           topRowsBeforeSort = enabled(Optimization.TopRowsBeforeSort),
-          configureJoin = configureJoin
+          configureJoin = configureJoin,
+          configureAgg = configureAgg
         )
       else
         pruned

@@ -53,6 +53,19 @@ class UnknownColumnOperatorsTest extends UniTest:
       "select * exclude (l_orderkey), l_orderkey from lineitem"
   }
 
+  test("report a star of unknown columns below an operator without star modifiers") {
+    for
+      op     <- List("exclude y", "rename y as z", "shift y")
+      dbType <- List(DBType.Trino, DBType.Hive)
+    do
+      val e = intercept[WvletLangException](sql(s"from lineitem select *, x as y ${op}", dbType))
+      e.getMessage shouldContain "unknown"
+    val known = "from [[1, 10]] as t(id, k) select *, 1 as m"
+    sql(s"${known} exclude m", DBType.Trino) shouldContain "select id, k from"
+    sql(s"${known} rename m as n", DBType.Trino) shouldContain "select id, k, m as n from"
+    sql(s"${known} shift m", DBType.Trino) shouldContain "select m, id, k from"
+  }
+
   test("edit the named columns of a query whose columns are unknown") {
     for input <- List("from sql\"select 1, 2\" as t(a, b)", "from lineitem as t(a, b)") do
       sql(s"${input} exclude a") shouldContain "select * exclude (a) from"
@@ -71,12 +84,6 @@ class UnknownColumnOperatorsTest extends UniTest:
     sql(s"${join} rename o.id as oid", DBType.Trino) shouldContain
       "select l.id, x, o.id as oid, y from"
     sql("from lineitem unpivot v for m in (a, b) exclude m") shouldContain "select * exclude (m)"
-  }
-
-  test("don't quote a star of unknown columns") {
-    sql("from lineitem select *, x as y rename y as z", DBType.Trino) shouldContain
-      "select *, y as z from"
-    sql("from lineitem select *, x as y shift y", DBType.Trino) shouldContain "select y, * from"
   }
 
   test("use a star modifier for known columns that share a name") {

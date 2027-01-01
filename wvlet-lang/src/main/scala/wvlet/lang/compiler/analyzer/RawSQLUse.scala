@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler.analyzer
 
+import wvlet.lang.compiler.SourceIO
 import wvlet.lang.model.SyntaxTreeNode
 import wvlet.lang.model.Type
 import wvlet.lang.model.expr.*
@@ -118,8 +119,8 @@ private[compiler] object RawSQLUse:
       uses.flatMap(_.uses).toSet
     ) :: uses
 
-  // As `Context.findCompilationUnit` finds the file
-  private def fileKey(path: String): String = s"file:${path}"
+  // Covers every file that `Context.findCompilationUnit` may find for the path
+  private def fileKey(path: String): String = s"file:${SourceIO.fileName(path)}"
 
   private def ofFunction(f: FunctionDef): RawSQLUse = read(f).copy(defined =
     Set(f.name.name.toLowerCase)

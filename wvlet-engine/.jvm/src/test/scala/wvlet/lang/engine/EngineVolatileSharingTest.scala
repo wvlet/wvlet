@@ -57,7 +57,7 @@ class EngineVolatileSharingTest extends UniTest:
     * query with each `random()` replaced by a constant, which must share it
     */
   private def shares(query: String)(shares: String => Boolean): Boolean =
-    shares(explain(query.replace("random()", "abs(0.5)"))) shouldBe true
+    shares(explain(query.replace("random()", "0.5e0"))) shouldBe true
     shares(explain(query))
 
   private def computesGroups(plan: String): Boolean = plan

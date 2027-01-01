@@ -151,4 +151,39 @@ class EngineGuardedErrorsTest extends UniTest:
     }
   }
 
+  test("an OR of ANDs evaluates a condition of its branches only where their guards hold") {
+    val text = "(values ('a', '7'), ('b', '9'), ('c', 'zzz')) t(kind, v)"
+    val five = "cast(v as int) > 5"
+    check(
+      s"select v from ${text} where (kind = 'a' and ${five}) or (kind = 'b' and ${five}) order by v",
+      // Factored by the planner, as the branches have subqueries
+      s"select v from ${text} where (kind = 'a' and ${five} and exists (select 1)) or (kind = 'b' and ${five} and exists (select 1)) order by v",
+      // Nothing guards the condition of the first branch
+      "select v from (values ('7', 'a'), ('9', 'b'), ('1', 'a')) t(v, kind) where (cast(v as int) > 5 and kind = 'a') or (cast(v as int) > 5 and kind = 'b') order by v"
+    )
+  }
+
+  test("a correlated subquery finds its key in every branch of an OR") {
+    val s  = "(values (1, 1, 10), (2, 1, 20), (3, 1, 40), (2, 2, 5)) s(a, k, v)"
+    val t  = "(values (1), (2), (3)) t(k)"
+    val on = "(s.a = 1 and s.k = t.k) or (s.a = 2 and s.k = t.k)"
+    check(
+      s"select k, (select max(s.v) from ${s} where ${on}) as x from ${t} order by k",
+      s"select k from ${t} where exists (select 1 from ${s} where ${on}) order by k",
+      s"select k from ${t} where 20 in (select s.v from ${s} where ${on}) order by k"
+    )
+  }
+
+  test("an OR of ANDs over a join evaluates a condition only where its guards hold") {
+    // DuckDB fails on both: it moves the guarded condition
+    def rows(q: String) =
+      runner.results(KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", ""))._2
+    rows(
+      "select v from (values ('2', 'x'), ('0', 'y'), ('5', 'x')) t(v, w) where (cast(v as int) > 0 and 10 // cast(v as int) > 1) or (cast(v as int) > 0 and w = 'y') order by v"
+    ) shouldContain "(2) (5)"
+    rows(
+      "select a.id from (values (1, '7'), (2, 'x')) a(id, s) join (values (1, 'n'), (2, 's')) b(id, kind) on a.id = b.id where (b.kind = 'n' and cast(a.s as int) > 3) or (b.kind = 's' and a.s = 'x') order by 1"
+    ) shouldContain "(1) (2)"
+  }
+
 end EngineGuardedErrorsTest

@@ -490,4 +490,49 @@ class SpilledBuildTest extends UniTest:
     memory.close()
   }
 
+  test("should drop the bitmap of a spilled build with the build") {
+    val limit  = 256L << 20
+    val memory = MemoryPool().newQuery().withSpill(limit, spillRoot.getPath)
+    val hog    = memory.child()
+    hog.reserve(limit - (300L << 10))
+    val filter = RuntimeFilter(0, "k", (_, _) => None, rows = true)
+    val single = Schema(IndexedSeq(Field("k", PType.Int64)))
+    MemoryContext.withCurrent(memory) {
+      val j = HashJoinOp(
+        BatchesOp(single, Nil),
+        IteratorOp(single, () => manyKeys.iterator.map(longs), "build"),
+        IndexedSeq(key),
+        IndexedSeq(HookKey(() => hog.release())),
+        JoinKind.Inner,
+        None,
+        Schema(single.fields ++ single.fields),
+        runtimeFilters = Seq(filter)
+      ).withSpill(true)
+        .withUnspillUnevicted(false)
+        .withLargeRowFilters(true)
+        .withSpilledRowFilters(true)
+      j.joinBuild.ensureBuilt()
+      j.joinBuild.isSpilled shouldBe true
+      filter.rowFilter.kind shouldBe RowKeyFilter.Kind.Bitmap
+      try j.drain()
+      finally j.close()
+      // The range takes no memory and stays
+      Option(filter.rowFilter).exists(_.kind == RowKeyFilter.Kind.Bitmap) shouldBe false
+    }
+    memory.close()
+  }
+
+  test("should not hold the texts of a build, which set no filter") {
+    val f     = RuntimeFilter(0, "k", (_, _) => None, rows = true)
+    val texts = ColRef(0, PType.Str, "k")
+    val ks    = FilterKeys.of(Seq(f), IndexedSeq(texts), true, queryMemory())
+    ks.add(Batch(Array[Vec](StrVec(Array("a", "b"), null)), 2))
+    ks.heldKeys shouldBe 0L
+    ks.set(TaskRunner.Sequential)
+    Option(f.rowFilter) shouldBe None
+    val numbers = FilterKeys.of(Seq(f), IndexedSeq(key), true, queryMemory())
+    numbers.add(longs(Array(1L, 2L)))
+    numbers.heldKeys shouldBe 2L
+  }
+
 end SpilledBuildTest

@@ -291,9 +291,9 @@ enum Optimization(val name: String):
     * With `unwrap_casts`, a comparison of a cast that only adds fraction digits to an integer or
     * decimal `x` with a literal (`cast(x as decimal(38,12)) > 81029137.652468`) compares x with the
     * literal rounded to x's scale: down for `>` and `<=`, up for `>=` and `<`, since x's values lie
-    * on that grid. Such casts keep every value (the engine never enforces a decimal precision), so
-    * they unwrap even when the target has fewer integer digits. TPC-H q11's HAVING filter cast each
-    * of its plan-time groups through BigDecimal on the calling thread
+    * on that grid. Only casts that the binder adds are unwrapped, also to fewer integer digits:
+    * they keep every value, while an explicit cast fails past the target's precision. TPC-H q11's
+    * HAVING filter cast each of its plan-time groups through BigDecimal on the calling thread
     * ([[BoundExprSimplifier.unwrapCompare]])
     */
   case RoundUnwrappedLiterals extends Optimization("round_unwrapped_literals")

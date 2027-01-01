@@ -30,11 +30,22 @@ private[exec] object ParallelComponentIds:
 
   /**
     * The ids of the `edgeCount` edges of `pairs`, whose entries are cleared once the partitions'
-    * dictionaries hold the keys
+    * dictionaries hold the keys. What the ids hold stays reserved in `memory`
     */
-  def ids(pairs: Array[Pairs], edgeCount: Int, keyType: PType, runner: TaskRunner): GraphBuild.Ids =
-    val offsets = pairs.map(_.offset)
-    val parts   = GroupTable.partitionCount(runner.parallelism)
+  def ids(
+      pairs: Array[Pairs],
+      edgeCount: Int,
+      keyType: PType,
+      runner: TaskRunner,
+      memory: MemoryContext
+  ): GraphBuild.Ids =
+    // The positions by partition, and then the edges
+    val positions = memory.child()
+    positions.reserve(2L * Integer.BYTES * edgeCount)
+    memory.reserve(2L * Integer.BYTES * edgeCount)
+    val nodeBytes = pairs.headOption.map(p => GraphBuild.nodeBytes(p.src, p.size)).getOrElse(0L)
+    val offsets   = pairs.map(_.offset)
+    val parts     = GroupTable.partitionCount(runner.parallelism)
     // Each batch's endpoint positions by partition
     val splits = new Array[(Array[Array[Int]], Array[Array[Int]])](pairs.size)
     val tasks  = math.min(pairs.size, runner.parallelism * 4)
@@ -57,7 +68,8 @@ private[exec] object ParallelComponentIds:
     // The dictionary of each partition, which writes each endpoint's local id, and its keys sorted
     val dicts =
       TaskRunner.runAll(runner, parts) { part =>
-        val dict = GroupTable(IndexedSeq(keyType))
+        val dict  = GroupTable(IndexedSeq(keyType))
+        val bytes = memory.growing(nodeBytes)
         def assign(v: Vec, at: Array[Int], out: Array[Int], offset: Int): Unit =
           val n = at.length
           if n > 0 then
@@ -66,8 +78,10 @@ private[exec] object ParallelComponentIds:
             while k < n do
               out(offset + at(k)) = ids(k)
               k += 1
+            bytes.ensure(dict.numGroups)
         var i = 0
         while i < pairs.size do
+          QueryToken.check()
           val p = pairs(i)
           assign(p.src, splits(i)._1(part), from, p.offset)
           assign(p.dst, splits(i)._2(part), to, p.offset)
@@ -93,7 +107,9 @@ private[exec] object ParallelComponentIds:
       base(part + 1) = base(part) + dicts(part)._2.length
       part += 1
     val nodes = base(parts)
-    val keys  = Batch.concatVecs(keyType, dicts.map(_._1).filter(_ != null), nodes)
+    // The order and the rank of each node
+    memory.reserve(2L * Integer.BYTES * nodes)
+    val keys = Batch.concatVecs(keyType, dicts.map(_._1).filter(_ != null), nodes)
     // Each partition's sorted keys as indexes of `keys`
     val runs =
       TaskRunner
@@ -142,6 +158,7 @@ private[exec] object ParallelComponentIds:
         remap(splits(i)._2(part), to, offsets(i))
         i += 1
     }
+    positions.release()
     GraphBuild.Ids(keys, order, GraphBuild.Edges(from, to, edgeCount), nodes)
 
   end ids

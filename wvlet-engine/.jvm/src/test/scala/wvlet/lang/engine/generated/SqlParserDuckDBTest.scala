@@ -363,6 +363,26 @@ class SqlParserDuckDBTest extends UniTest:
     sameAsDuckDB(s"select ${(1 to 500).mkString(" + ")} as x")
   }
 
+  test("read a sign or a parameter right after an operator") {
+    sameAsDuckDB("select 2 =-1 as a, 3*-1 as b, 1+-1 as c, 1<-1 as d, 1>=-1 as e, 2<>-1 as f")
+    sameAsDuckDB("select 4/-2 as a, 2*+3 as b, 2-+1 as c")
+    sameAsDuckDB("select 2 =--comment\n2 as a, 3 *-- c\n 2 as b, 1 - -1 as c")
+  }
+
+  test("read ISNULL and NOTNULL after a value") {
+    val t = "from (values (1, 1), (null, 2)) as t(a, b)"
+    sameAsDuckDB(s"select b, a isnull as n, a notnull as m ${t} order by b")
+    sameAsDuckDB(s"select b, (a isnull) as x ${t} order by b")
+    sameAsDuckDB(s"select b ${t} where a isnull and b notnull")
+    sameAsDuckDB(s"select b, a = b isnull as n, a + 1 notnull as m ${t} order by b")
+    // They stay names where no value comes before them
+    sameAsDuckDB(s"select b, a as isnull ${t} order by b")
+  }
+
+  test("read a cast after the OVER of a call with IGNORE NULLS") {
+    sameAsDuckDB("select first_value(1 ignore nulls) over ()::varchar as s")
+  }
+
   test("need a key after partition by, and commas between keys") {
     def windowOf(spec: String): String =
       s"${lr}select a, x, count(*) over (${spec}) from l order by a, x"

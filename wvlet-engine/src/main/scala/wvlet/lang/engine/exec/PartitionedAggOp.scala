@@ -383,7 +383,7 @@ class PartitionedAggOp(
       parallel: Boolean,
       top: Boolean
   ): Iterator[Batch] =
-    val total = input.map(_.size).sum
+    val total = input.map(_.size.toLong).sum
     // The packed key column appended to the input columns
     val packedIn = Schema(child.schema.fields :+ Field("__packed_key", PType.Int64))
     val packedAt = ColRef(child.schema.size, PType.Int64, "__packed_key")

@@ -16,6 +16,7 @@ package wvlet.lang.compiler.analyzer
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
+import wvlet.lang.compiler.SmallStack
 import wvlet.lang.compiler.WorkEnv
 import wvlet.uni.test.UniTest
 
@@ -23,17 +24,10 @@ class LongChainTest extends UniTest:
 
   // With a stack that holds the chain. On a small one, the compiler stops before the work begins
   private def compile(text: String): Unit =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv(".")))
-    val thread   = Thread(
-      null,
-      () => compiler.compileSingleUnit(CompilationUnit.fromWvletString(text)),
-      "long-chain",
-      1L << 30
-    )
-    thread.setDaemon(true)
-    thread.start()
-    thread.join(20000)
-    thread.isAlive shouldBe false
+    val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
+    SmallStack.errorOf(text, stackBytes = 1L << 30) {
+      compiler.compileSingleUnit(CompilationUnit.fromWvletString(text)).reportAllErrors
+    } shouldBe null
 
   test("should take time in proportion to the length of a chain of names or calls") {
     compile(s"from t select a${".b" * 10000}")

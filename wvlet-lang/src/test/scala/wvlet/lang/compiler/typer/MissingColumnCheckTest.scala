@@ -64,6 +64,34 @@ class MissingColumnCheckTest extends UniTest:
     e.getMessage shouldContain message
     (e.sourceLocation.position.line, e.sourceLocation.position.column) shouldBe (line, column)
 
+  test("report names of exclude, rename, and shift that aren't columns") {
+    missing(s"${values}exclude name, nope", "nope", 2, 15)
+    missing(s"${values}rename nope as x", "nope", 2, 8)
+    missing(s"${values}shift nope", "nope", 2, 7)
+    missing(s"${values}shift to right nope", "nope", 2, 16)
+    // After an earlier operator took the column away
+    missing(s"${values}exclude name\nexclude name", "name", 3, 9)
+    missing(s"${values}rename name as n\nshift name", "name", 3, 7)
+    for op <- List("exclude ID", "rename Name as n, id as name", "shift name, id", "shift t.name")
+    do
+      compile(s"${values}${op}")
+    val join = "from [[1, 10]] as a(id, k) join [[7, 20]] as b(id, v) on a.id < b.id\n"
+    for op <- List("exclude id", "rename a.id as x", "shift b.id", "exclude k\nshift v") do
+      compile(s"${join}${op}")
+    // Every column of a shared name goes
+    compile(s"${join}group by a.id, b.id\nagg _.count as c\nexclude id")
+    // The other side of a join has the column
+    missing(
+      "from [[1, 10]] as a(id, k)\njoin {\n  from [[1, 20]] as b(id, v)\n  exclude k\n} on a.id = b.id",
+      "k",
+      4,
+      11
+    )
+    // Of unknown columns, and a warning without --strict
+    compile("from unknown_table\nexclude nope\nrename nope2 as x\nshift nope3")
+    compile(s"${values}exclude nope\nrename nope as x\nshift nope", strict = false)
+  }
+
   test("report a set operation over different numbers of columns, also without --strict") {
     for op <- List("concat", "intersect all", "except all") do
       val e = intercept[WvletLangException](

@@ -146,4 +146,23 @@ class EngineVolatileConformanceTest extends UniTest:
     )
   }
 
+  test("a volatile condition over a join keeps whole groups and filters each joined row") {
+    check(
+      // The counts of the groups it keeps are those without it
+      "select count(*) filter (where c <> 1000) as cut from (select k, count(*) as c from (select i % 3 as k from range(3000) t(i)) group by k) g join (values (0), (1), (2)) d(j) on k = j where random() < (k + 1) * 0.3"
+    )
+    // Every key keeps one of its 1,000 joined rows
+    check(
+      "select count(*) as n from (select distinct a.k from (select i as k from range(100) t(i)) a join (select i % 100 as j from range(100000) t(i)) b on a.k = b.j where random() < 0.5)",
+      "select count(distinct k) as n from (select k from (select i as k from range(100) t(i)) a left join (select i % 100 as k from range(100000) t(i)) b using (k) where random() < 0.5)"
+    )
+    // A draw per joined row keeps about half of 3,000 rows, and never all or none of a key's rows
+    val q =
+      "select count(distinct k) as keys, max(n) < 1000 as cut from (select k, count(*) as n from range(3000) e(i) join (values (0, 0.5), (1, 0.5), (2, 0.5)) r(k, rate) on i % 3 = k where random() < rate group by k)"
+    val (_, e) = runner.results(
+      KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
+    )
+    e shouldContain "(3, boolean true)"
+  }
+
 end EngineVolatileConformanceTest

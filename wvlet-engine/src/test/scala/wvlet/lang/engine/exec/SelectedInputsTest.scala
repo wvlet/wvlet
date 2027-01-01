@@ -227,4 +227,21 @@ class SelectedInputsTest extends UniTest:
     }
   }
 
+  test("should ignore the unspecified values of NULL rows in place") {
+    // Values under a NULL that overflow together
+    def column = LongVec(PType.Int64, Array(Long.MaxValue, 5L), Array(true, false))
+    val v      = ColRef(0, PType.Int64, "v")
+    val m      = ColRef(1, PType.Int64, "m")
+    val src    = Batch(Array[Vec](column, LongVec(PType.Int64, Array(Long.MinValue, 2L), null)), 2)
+      .take(Array(0, 1), 2)
+    for (op, expected) <- Seq(
+        Arith(ArithOp.Add, v, v, PType.Int64) -> 10L,
+        Arith(ArithOp.Sub, v, m, PType.Int64) -> 3L
+      )
+    do
+      val r = SelectedInputs.eval(op, src)
+      r.isNull(0) shouldBe true
+      r.get(1) shouldBe expected
+  }
+
 end SelectedInputsTest

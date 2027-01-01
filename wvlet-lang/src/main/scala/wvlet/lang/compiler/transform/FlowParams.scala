@@ -16,6 +16,7 @@ package wvlet.lang.compiler.transform
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.model.DataType
+import wvlet.lang.model.SyntaxTreeNode
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 
@@ -142,29 +143,46 @@ object FlowParams:
   /**
     * Collect the identifier instances of the body that occupy name positions rather than value
     * positions — table/stage/flow references, qualified-name members (`t.segment`), output aliases
-    * (`select x as segment`, `as t(...)`), config keys, and lambda parameters. The substitution
+    * (`select x as segment`, `as t(...)`), config keys, lambda parameters and their uses, names of
+    * functions, and qualifiers that name a relation of the body (`t` of `t.id`). The substitution
     * rule skips these instances (matched by object identity), so a flow parameter sharing a name
     * with one of them never corrupts the plan structure. The walk follows the same product-based
     * recursion as `transformUpExpressions`, so nested plans inside expressions (subqueries) are
     * covered
     */
-  private def collectProtectedNames(tree: Any): java.util.IdentityHashMap[Expression, Unit] =
+  private def collectProtectedNames(
+      tree: Any,
+      relations: Set[String]
+  ): java.util.IdentityHashMap[Expression, Unit] =
     val protectedNames               = java.util.IdentityHashMap[Expression, Unit]()
     def protect(e: Expression): Unit = protectedNames.put(e, ())
-    def walk(arg: Any): Unit         =
+    // The lambda parameters that an expression sees
+    var lambdaNames          = Set.empty[String]
+    def walk(arg: Any): Unit =
       arg match
+        case l: LambdaExpr =>
+          val outer = lambdaNames
+          lambdaNames ++= l.args.map(_.leafName)
+          l.productIterator.foreach(walk)
+          lambdaNames = outer
+        case i: Identifier if lambdaNames.contains(i.leafName) =>
+          protect(i)
         case e: Expression =>
           e match
             case d: DotRef =>
               protect(d.name)
+              d.qualifier match
+                case q: Identifier if relations.contains(q.leafName) =>
+                  protect(q)
+                case _ =>
+            case f: FunctionApply if f.base.isInstanceOf[Identifier] =>
+              protect(f.base)
             case s: SingleColumn =>
               protect(s.nameExpr)
             case a: Alias =>
               protect(a.nameExpr)
             case c: ConfigItem =>
               protect(c.key)
-            case l: LambdaExpr =>
-              l.args.foreach(protect)
             case _ =>
           e.productIterator.foreach(walk)
         case p: LogicalPlan =>
@@ -199,20 +217,49 @@ object FlowParams:
 
   end collectProtectedNames
 
+  /** The names by which the columns of the relations in `tree` can be qualified */
+  private def relationNamesOf(tree: Any): Set[String] =
+    val names                = Set.newBuilder[String]
+    def walk(arg: Any): Unit =
+      arg match
+        case n: SyntaxTreeNode =>
+          n match
+            case t: TableRef =>
+              names += t.name.leafName
+            case t: HasTableName =>
+              // A model's name can be qualified
+              names += t.name.name.split('.').last
+            case a: AliasedRelation =>
+              names += a.alias.leafName
+            case _ =>
+          n.productIterator.foreach(walk)
+        case xs: IterableOnce[?] =>
+          xs.iterator.foreach(walk)
+        case c: FlowRouteCase =>
+          walk(c.condition)
+        case _ =>
+    walk(tree)
+    names.result()
+
   /**
     * Substitute parameter references in a single expression tree with its own protected-name
     * collection. Identifiers are leaf nodes, so the bottom-up transform applies the rule to the
     * original instances and the identity-based protection stays valid
     */
-  private def substituteExpr(e: Expression, bindings: Map[String, Expression]): Expression =
-    val protectedNames = collectProtectedNames(e)
+  private def substituteExpr(
+      e: Expression,
+      bindings: Map[String, Expression],
+      relations: Set[String]
+  ): Expression =
+    val protectedNames = collectProtectedNames(e, relations)
     e.transformUpExpression {
       case i: Identifier if bindings.contains(i.leafName) && !protectedNames.containsKey(i) =>
         bindings(i.leafName)
     }
 
   private def substituteInBody(body: Relation, bindings: Map[String, Expression]): Relation =
-    val protectedNames                                = collectProtectedNames(body)
+    val relations                                     = relationNamesOf(body)
+    val protectedNames                                = collectProtectedNames(body, relations)
     val rule: PartialFunction[Expression, Expression] =
       case i: Identifier if bindings.contains(i.leafName) && !protectedNames.containsKey(i) =>
         bindings(i.leafName)
@@ -237,7 +284,9 @@ object FlowParams:
         .transformUp { case r: FlowRoute =>
           val newCases = r
             .cases
-            .map(c => c.copy(condition = c.condition.map(e => substituteExpr(e, bindings))))
+            .map(c =>
+              c.copy(condition = c.condition.map(e => substituteExpr(e, bindings, relations)))
+            )
           val changed = r
             .cases
             .zip(newCases)

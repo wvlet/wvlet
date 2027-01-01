@@ -16,7 +16,7 @@ package wvlet.lang.compiler
 /** Runs code on a stack as small as that of a server's thread */
 object SmallStack:
   /** What `body` fails with, or null. `text` names it in the error of a hang */
-  def errorOf(text: String)(body: => Unit): Throwable =
+  def errorOf(text: String, stackBytes: Long = 1024 * 1024)(body: => Unit): Throwable =
     var error: Throwable = null
     val run: Runnable    =
       () =>
@@ -25,7 +25,7 @@ object SmallStack:
         catch
           case e: Throwable =>
             error = e
-    val thread = Thread(null, run, "deep-text", 1024 * 1024)
+    val thread = Thread(null, run, "deep-text", stackBytes)
     thread.setDaemon(true)
     thread.start()
     thread.join(20000)

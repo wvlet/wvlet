@@ -1265,6 +1265,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     ) ||
       ctx.global.getContextUnit.getOrElse(ctx.compilationUnit).isSQL
 
+  /** Whether an interval has one unit, which follows its text: `interval '90' day` */
+  private def takesSingleUnits: Boolean = dbType == DBType.Trino || isHive
+
   /**
     * Whether Trino would drop the fraction of a flow's division, which it does for integers. SQL
     * text keeps Trino's own division: the Typer gives it an integer type
@@ -2748,7 +2751,16 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           ) && !isHive =>
         val baseQuery = List(
           group(wl("select distinct", "catalog_name as name")),
-          group(wl("from", "information_schema.schemata"))
+          // Each catalog of Trino has its own information_schema, which lists only that one
+          group(
+            wl(
+              "from",
+              if dbType == DBType.Trino then
+                "system.metadata.catalogs"
+              else
+                "information_schema.schemata"
+            )
+          )
         )
         val queryWithFilter =
           baseQuery ++
@@ -3595,7 +3607,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   ): Option[List[Attribute]] =
     val items = kept.map { (c, to) =>
       val sameNames = columns.filter(_.hasName(c.name))
-      val name      = NameExpr.ofField(c.name, s.span)
+      val name      = NameExpr.quotedName(c.name, s.span)
       val reference =
         // DuckDB reads a bare name as the key that a join merged. Others report that it's ambiguous
         if sameNames.size == 1 || (c.source.isEmpty && c.isMerged) then
@@ -3612,20 +3624,26 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   private def selectItemsOf(s: Selection)(using sc: SyntaxContext): List[Attribute] =
     // The items of exclude, rename, and shift
     def edited(child: Relation): List[Attribute] =
-      val group = groupColumns(child)
-      val input = group.map(_.map(InputColumn(_))).getOrElse(InputColumn.of(child))
+      val group  = groupColumns(child)
+      val isOpen = group.isEmpty && child.relationType.hasOpenColumns
+      // Without star modifiers, the names have to be listed, such as those of a list of aliases
+      val names =
+        if isOpen && dbType.starExcludeKeyword.isEmpty && !hasOpenAliases(child) then
+          GenSQL.outputColumnNamesOf(child)(using ctx)
+        else
+          group
+      val own   = InputColumn.of(child)
+      val input = names
+        .filterNot(ns => group.isEmpty && ns == own.map(_.name))
+        .map(_.map(InputColumn(_)))
+        .getOrElse(own)
       InputColumn.checkAmbiguity(editedNames(s), input, ctx.sourceLocationAt(_))
-      // Without star modifiers, a list of aliases tells the names
-      def hasAllNames =
-        dbType.starExcludeKeyword.isEmpty && !hasOpenAliases(child) &&
-          GenSQL.outputColumnNamesOf(child)(using ctx).contains(input.map(_.name))
-      val isListed = group.isEmpty && child.relationType.hasUnknownColumns && hasAllNames
-      if group.isEmpty && child.relationType.hasUnknownColumns && !isListed then
+      if child.relationType.hasUnknownColumns && names.isEmpty then
         s.selectItems
       else
         val columns = editedColumns(s, input)
         starItems(s, child, input, columns, isGrouped = group.isDefined).getOrElse {
-          if group.isEmpty && !isListed then
+          if names.isEmpty then
             s.selectItems
           else
             columns.map((c, to) =>
@@ -5083,6 +5101,14 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
                 s"list them, as in pivot on ${name} in ('a', 'b')",
               ctx.sourceLocationAt(p.span)
             )
+        else if dbType == DBType.Trino && p.groupingKeys.isEmpty then
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(
+              s"pivot needs a group by on ${dbType} when the columns of its input are unknown, " +
+                "since it groups by the others: add group by with the columns to keep",
+              ctx.sourceLocationAt(p.span)
+            )
         else if k.values.isEmpty then
           expr(k.name)
         else
@@ -5231,12 +5257,14 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             // window, filter or argument modifiers are left to the regular path
             expr(lowerOperatorMethodCall(f, qual, method.unquotedValue))
           case id: Identifier
-              if dbType == DBType.DuckDB && !ofSqlText &&
+              if (
+                dbType == DBType.DuckDB || isHive
+              ) && !ofSqlText &&
                 Set("count_if", "countif").contains(id.unquotedValue.toLowerCase) && f
                   .args
                   .size == 1 &&
                 f.args.forall(_.isPlainArg) =>
-            // DuckDB's count_if over no rows is NULL, and a flow's is 0
+            // DuckDB's count_if over no rows is NULL, and a flow's is 0. Hive has none
             val one   = LongLiteral(1, "1", f.span)
             val value = CaseExpr(
               None,
@@ -5477,7 +5505,20 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           DurationText
             .parse(g.value.unquotedValue)
             .flatMap(_.toSql(dbType))
-            .getOrElse(genericLiteral(g))
+            .getOrElse {
+              if takesSingleUnits then
+                throw StatusCode
+                  .NOT_IMPLEMENTED
+                  .newException(
+                    s"${dbType} has no single interval for ${g
+                        .value
+                        .sqlExpr}. Write whole months, " +
+                      "or days and smaller units, and add several durations one by one: " +
+                      "d + '1 month':duration + '2 days':duration",
+                    ctx.sourceLocationAt(g.span)
+                  )
+              genericLiteral(g)
+            }
         )
       case g: GenericLiteral =>
         text(genericLiteral(g))
@@ -5570,7 +5611,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         val sql = query(s.query, SQLBlock())(using InStatement)
         parenBlock(sql)
       case i: IfExpr =>
-        text("if") + paren(cl(expr(i.cond), expr(i.onTrue), expr(i.onFalse)))
+        if dbType.supportIfFunction then
+          text("if") + paren(cl(expr(i.cond), expr(i.onTrue), expr(i.onFalse)))
+        else
+          expr(CaseExpr(None, List(WhenClause(i.cond, i.onTrue, i.span)), Some(i.onFalse), i.span))
       case n: Not =>
         // Parenthesize and/or children: `not a or b` binds as `(not a) or b` in SQL
         wl("not", operand(n.child, SqlPrecedence.Not))
@@ -5801,6 +5845,22 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         )
       case e: Extract =>
         extract(e)
+      case Cast(s: StringLiteral, DataType.DurationType, _, span)
+          if takesSingleUnits && !ofSqlText =>
+        expr(GenericLiteral(DataType.DurationType, s, span))
+      case c: Cast if c.castType == DataType.DurationType && takesSingleUnits && !ofSqlText =>
+        // Hive multiplies only numbers
+        val hint =
+          if isHive then
+            ""
+          else
+            ". Multiply a literal instead: n * '1 day':duration"
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"${dbType} can't cast a value to a duration${hint}",
+            ctx.sourceLocationAt(c.span)
+          )
       case c: Cast =>
         val castKeyword =
           if c.tryCast then

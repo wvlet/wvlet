@@ -59,4 +59,18 @@ class QueryTokenCancelHookTest extends UniTest:
     stopped shouldBe 1
   }
 
+  test("should run a hook at once on a query already failed") {
+    var stopped = 0
+    intercept[WvletLangException] {
+      QueryToken.asQuery { t =>
+        t.abandon()
+        t.onCancel(() => stopped += 1)
+        // asQuery runs the hooks again when it ends
+        stopped shouldBe 1
+        QueryToken.check()
+      }
+    }
+    stopped shouldBe 1
+  }
+
 end QueryTokenCancelHookTest

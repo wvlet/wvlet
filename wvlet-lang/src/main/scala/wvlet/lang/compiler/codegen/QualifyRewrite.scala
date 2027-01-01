@@ -180,7 +180,7 @@ object QualifyRewrite:
         )
     def allColumns: List[NameExpr] =
       val input = q.child.child.relationType
-      if input.hasUnknownColumns || input.fields.exists(_.name.name == "*") then
+      if input.hasOpenColumns then
         unsupported("the columns of * are not known. List them")
       input.fields.map(f => NameExpr.fromString(f.name.name)).toList
     val names: List[NameExpr] = q

@@ -89,6 +89,24 @@ class EngineInSubqueryGroupsTest extends UniTest:
     filtersGroups(query) shouldBe true
   }
 
+  test("keep the filter below keys and calls that can fail on the rows it excludes") {
+    // The subquery keeps region 0. The other regions' names aren't numbers
+    val number = "cast(case when n_regionkey = 0 then '1' else n_name end as int)"
+    val kept   =
+      """n_regionkey in (
+        |  select n_regionkey from nation group by n_regionkey having min(n_nationkey) < 1
+        |)""".stripMargin
+    for sql <- Seq(
+        s"select n_regionkey, sum(${number}) as n from nation where ${kept} group by n_regionkey",
+        s"select n_regionkey, ${number} as k, sum(n_nationkey) as n from nation where ${kept} group by n_regionkey, ${number}",
+        s"select n_regionkey, sum(n_nationkey) filter (where ${number} = 1) as n from nation where ${kept} group by n_regionkey"
+      )
+    do
+      val r = conformance.compareSql(sql)
+      if !r.matched then
+        fail(s"${sql}: ${r.message}")
+  }
+
   test("filter the finest groups of a rollup") {
     val query =
       s"""from supplier, nation

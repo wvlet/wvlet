@@ -24,8 +24,9 @@ import scala.jdk.CollectionConverters.*
 
 /** The Slack client against a local HTTP server */
 class HttpSlackApiClientTest extends UniTest:
-  // Answers each request with `answer`, given the method and the form's fields
-  private def withServer[A](answer: (String, Map[String, String]) => String)(
+  // Answers each request with `answer`, given the method and the form's fields, and with the
+  // statuses in turn, then with 200
+  private def withServer[A](statuses: Int*)(answer: (String, Map[String, String]) => String)(
       body: (HttpSlackApiClient, () => Seq[Map[String, String]]) => A
   ): A =
     val requests = ConcurrentLinkedQueue[Map[String, String]]()
@@ -42,9 +43,10 @@ class HttpSlackApiClientTest extends UniTest:
               kv.take(i) -> URLDecoder.decode(kv.drop(i + 1), "UTF-8")
             }
             .toMap
+        val status = statuses.lift(requests.size).getOrElse(200)
         requests.add(form)
         val bytes = answer(ex.getRequestURI.getPath.stripPrefix("/"), form).getBytes("UTF-8")
-        ex.sendResponseHeaders(200, bytes.length)
+        ex.sendResponseHeaders(status, bytes.length)
         ex.getResponseBody.write(bytes)
         ex.close()
     )
@@ -55,13 +57,15 @@ class HttpSlackApiClientTest extends UniTest:
       )
     finally server.stop(0)
 
+  end withServer
+
   private def messages(texts: Seq[String], cursor: String): String =
     s"""{"ok":true,"messages":[${texts
         .map(t => s"""{"user":"U1","text":"${t}","ts":"1.0"}""")
         .mkString(",")}],"response_metadata":{"next_cursor":"${cursor}"}}"""
 
   test("should read the pages of a list by their cursors, up to the limit") {
-    withServer { (_, form) =>
+    withServer() { (_, form) =>
       form.get("cursor") match
         case None =>
           messages(Seq("a", "b"), "c=2")
@@ -78,17 +82,40 @@ class HttpSlackApiClientTest extends UniTest:
   }
 
   test("should stop at a cursor that repeats") {
-    withServer((_, _) => messages(Seq("a"), "same")) { (slack, requests) =>
+    withServer()((_, _) => messages(Seq("a"), "same")) { (slack, requests) =>
       slack.channelHistory("C1", 10).map(_.text) shouldBe List("a", "a")
       requests().size shouldBe 2
     }
   }
 
   test("should fail with the error that Slack names") {
-    withServer((_, _) => """{"ok":false,"error":"missing_scope"}""") { (slack, _) =>
+    withServer()((_, _) => """{"ok":false,"error":"missing_scope"}""") { (slack, _) =>
       val e = intercept[WvletLangException](slack.listUsers())
       e.getMessage shouldContain "users.list failed: missing_scope"
       e.getCause shouldBe SlackApiError("missing_scope")
+    }
+  }
+
+  private def ok(method: String, form: Map[String, String]): String = """{"ok":true}"""
+
+  test("should post a message once, also when the answer is an error") {
+    withServer(500)(ok) { (slack, requests) =>
+      intercept[Exception](slack.postMessage("C1", "hello & bye"))
+      requests() shouldBe Seq(Map("channel" -> "C1", "text" -> "hello & bye"))
+    }
+  }
+
+  test("should post a message again after the rate limit refused it") {
+    withServer(429)(ok) { (slack, requests) =>
+      slack.postMessage("C1", "hello")
+      requests().size shouldBe 2
+    }
+  }
+
+  test("should read again after an error of the server") {
+    withServer(500)(ok) { (slack, requests) =>
+      slack.listUsers() shouldBe Nil
+      requests().size shouldBe 2
     }
   }
 
