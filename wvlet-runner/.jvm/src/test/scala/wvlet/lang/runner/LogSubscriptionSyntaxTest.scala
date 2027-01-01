@@ -16,24 +16,18 @@ package wvlet.lang.runner
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.embedded.WvletEmbed
-import wvlet.uni.test.UniTest
 
 /**
   * Subscriptions in Wvlet: `create`, `advance`, and `drop subscription`, `show subscriptions`, and
   * `changes(t, since: subscription 's')`
   */
-class LogSubscriptionSyntaxTest extends UniTest:
+class LogSubscriptionSyntaxTest extends LogDatabaseFixture:
   private def withOrders[A](body: WvletEmbed => A): A =
-    val e    = WvletEmbed.open(".")
-    val root = s"target/engine-warehouse/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
-    try
-      e.query(s"create database '${root}' as prod")
-      e.query("use prod")
-      e.query("from [[1, 'a'], [2, 'b']] as t(id, v)\nsave to orders")
-      e.query("from [[1, 'x']] as t(id, v)\nsave to customers")
-      body(e)
-    finally
-      e.close()
+    withDatabase(
+      "use prod",
+      "from [[1, 'a'], [2, 'b']] as t(id, v)\nsave to orders",
+      "from [[1, 'x']] as t(id, v)\nsave to customers"
+    )((e, _) => body(e))
 
   private def codeOf(e: WvletEmbed, q: String): StatusCode =
     intercept[WvletLangException](e.query(q).rows).statusCode

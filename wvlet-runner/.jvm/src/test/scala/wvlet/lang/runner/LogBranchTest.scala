@@ -29,11 +29,8 @@ import java.nio.file.Files
   * Branches of an L-Store database (`create branch`, `use branch`, `from t at branch b`, `drop
   * branch`, `show branches`), and `wvlet build` committing all of its models at one version
   */
-class LogBranchTest extends UniTest:
+class LogBranchTest extends UniTest with NewWarehouses:
   private val workEnv = WorkEnv(".", logLevel = LogLevel.WARN)
-
-  private def newWarehouse(): String =
-    s"target/engine-warehouse/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
 
   private def profileOf(w: String): Profile = Profile(
     "test",

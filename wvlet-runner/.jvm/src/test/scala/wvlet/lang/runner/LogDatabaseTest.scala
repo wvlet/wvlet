@@ -36,10 +36,7 @@ import wvlet.uni.test.UniTest
   * `at version` and `at snapshot`, `create snapshot`, `create table ... clone`, and the `system.*`
   * relations
   */
-class LogDatabaseTest extends UniTest:
-  private def newWarehouse(): String =
-    s"target/engine-warehouse/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
-
+class LogDatabaseTest extends UniTest with NewWarehouses:
   // Runs a whole script in a new session of a connector whose tables live in L-Store database
   // `w`. The script compiles before it runs, without the session's catalog
   private def run(

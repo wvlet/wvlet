@@ -21,35 +21,21 @@ import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.msgpack.spi.Value.LongValue
 import wvlet.uni.msgpack.spi.Value.StringValue
-import wvlet.uni.test.UniTest
 
 /** `call add_files(...)` and `call remove_files(...)`: MPC1 files that an L-Store table reads */
-class LogAddFilesCallTest extends UniTest:
+class LogAddFilesCallTest extends LogDatabaseFixture:
   private def withEvents[A](create: String)(body: (WvletEmbed, String) => A): A =
-    val e   = WvletEmbed.open(".")
-    val n   = s"${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
-    val dir = s"target/engine-mpc1/${n}"
-    try
-      FileSystem.createDirectoryIfNotExists(IOPath.parse(dir))
-      Seq(2L -> "b", 3L -> "c").foreach { (id, name) =>
-        val w = MPC1.newWriter(MPC1WriteOptions.default)
-        w.addRow("id" -> LongValue(id), "name" -> StringValue(name))
-        FileSystem.writeBytes(s"${dir}/${name}.mpc1", w.toByteArray)
-      }
-      e.query(s"create database 'target/engine-warehouse/${n}' as prod")
-      e.query(create)
-      body(e, dir)
-    finally
-      e.close()
+    val dir = s"target/engine-mpc1/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
+    FileSystem.createDirectoryIfNotExists(IOPath.parse(dir))
+    Seq(2L -> "b", 3L -> "c").foreach { (id, name) =>
+      val w = MPC1.newWriter(MPC1WriteOptions.default)
+      w.addRow("id" -> LongValue(id), "name" -> StringValue(name))
+      FileSystem.writeBytes(s"${dir}/${name}.mpc1", w.toByteArray)
+    }
+    withDatabase(create)((e, _) => body(e, dir))
 
   private val save =
     "from [[1, 'a']] as t(id, name)\nselect id::long as id, name\n" + "save to prod.main.events"
-
-  private def call(e: WvletEmbed, q: String): String =
-    val rows = e.query(s"${q}\nselect connector, tool, status, content").rows
-    rows.size shouldBe 1
-    rows.head.take(3).last shouldBe "ok"
-    rows.head(3).toString
 
   test("add files by a relative path, query them with Parquet rows, and take them out") {
     withEvents(save) { (e, dir) =>

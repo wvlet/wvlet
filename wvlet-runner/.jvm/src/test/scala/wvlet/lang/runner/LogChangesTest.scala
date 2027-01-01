@@ -16,23 +16,17 @@ package wvlet.lang.runner
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.embedded.WvletEmbed
-import wvlet.uni.test.UniTest
 
 /** `changes(t, from: a)`: a table's row changes between versions, one transaction at a time */
-class LogChangesTest extends UniTest:
+class LogChangesTest extends LogDatabaseFixture:
+  // Version 1: two rows; 2: an append; 3: a copy-on-write delete; 4: a replace of every row
   private def withOrders[A](body: WvletEmbed => A): A =
-    val e    = WvletEmbed.open(".")
-    val root = s"target/engine-warehouse/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
-    try
-      e.query(s"create database '${root}' as prod")
-      // Version 1: two rows; 2: an append; 3: a copy-on-write delete; 4: a replace of every row
-      e.query("from [[1, 'a'], [2, 'b']] as t(id, v)\nsave to prod.main.orders")
-      e.query("from [[3, 'c']] as t(id, v)\nappend to prod.main.orders")
-      e.query("from prod.main.orders\nwhere id = 2\ndelete")
-      e.query("from [[1, 'z'], [3, 'c']] as t(id, v)\nsave to prod.main.orders")
-      body(e)
-    finally
-      e.close()
+    withDatabase(
+      "from [[1, 'a'], [2, 'b']] as t(id, v)\nsave to prod.main.orders",
+      "from [[3, 'c']] as t(id, v)\nappend to prod.main.orders",
+      "from prod.main.orders\nwhere id = 2\ndelete",
+      "from [[1, 'z'], [3, 'c']] as t(id, v)\nsave to prod.main.orders"
+    )((e, _) => body(e))
 
   private def errorOf(e: WvletEmbed, q: String): WvletLangException = intercept[WvletLangException](
     e.query(q).rows
