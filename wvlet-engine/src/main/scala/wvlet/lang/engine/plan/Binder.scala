@@ -301,6 +301,44 @@ object AggContext:
 
 object Binder:
   /**
+    * AVG, MEDIAN, and QUANTILE_CONT of dates and timestamps give a timestamp, and of times a time,
+    * as in DuckDB: AVG as an exact sum of micros over the count, the others interpolating micros.
+    * None for another aggregate
+    *
+    * @param add
+    *   registers an aggregate or window call of a name, arguments, and a result type
+    */
+  def temporalAggregate(name: String, args: Seq[VExpr])(
+      add: (String, Seq[VExpr], PType) => VExpr
+  ): Option[VExpr] =
+    args.headOption.map(_.ptype) match
+      case Some(t @ (PType.Date | PType.Timestamp | PType.TimestampTz | PType.TimeT)) =>
+        val arg = args.head
+        val out =
+          if t == PType.TimestampTz || t == PType.TimeT then
+            t
+          else
+            PType.Timestamp
+        name.toLowerCase match
+          case "avg" | "mean" =>
+            val micros =
+              RowFns("temporal_micros", Seq(arg), PType.decimal(38, 0))("temporal_micros", t, true)
+            val parts = Seq("sum" -> micros, "count" -> arg, "min" -> arg, "max" -> arg).map(
+              (f, x) => add(f, Seq(x), Aggregates.resultType(f, Seq(x.ptype)))
+            )
+            Some(RowFns("micros_timestamp", parts, out, nullSafe = true)("micros_timestamp", t))
+          case "median" | "quantile_cont" =>
+            val micros = RowFns("temporal_micros", Seq(arg), out)("temporal_micros", t, false)
+            Some(add(name, micros +: args.tail, out))
+          case _ =>
+            None
+      case _ =>
+        None
+    end match
+
+  end temporalAggregate
+
+  /**
     * The element types for which the body of a lambda over lists of unknown element types is bound
     * to key the call, the first that binds
     */
@@ -1073,50 +1111,17 @@ class Binder(
     val i = a.keys.indexWhere(_.id == x.id)
     Option.when(i >= 0)(i)
 
-  /**
-    * AVG, MEDIAN, and QUANTILE_CONT of dates and timestamps give a timestamp, and of times a time,
-    * as in DuckDB: AVG as an exact sum of micros over the count, the others interpolating micros
-    */
-  private def temporalAggregate(c: AggCall, a: AggContext): VExpr =
-    val name = c.name.toLowerCase
-    c.args.headOption.map(_.ptype) match
-      case Some(t @ (PType.Date | PType.Timestamp | PType.TimestampTz | PType.TimeT))
-          if Set("avg", "mean", "median", "quantile_cont").contains(name) =>
-        val out =
-          if t == PType.TimestampTz || t == PType.TimeT then
-            t
-          else
-            PType.Timestamp
-        val arg = c.args.head
-        if name == "avg" || name == "mean" then
-          val micros =
-            RowFns("temporal_micros", Seq(arg), PType.decimal(38, 0))("temporal_micros", t, true)
-          val sum = a.addAggregate(
-            // ORDER BY inside the call doesn't change an average
-            c.copy(
-              name = "sum",
-              args = Seq(micros),
-              order = Nil,
-              ptype = Aggregates.resultType("sum", Seq(micros.ptype))
-            )
-          )
-          val count = a.addAggregate(
-            c.copy(
-              name = "count",
-              args = Seq(arg),
-              order = Nil,
-              ptype = Aggregates.resultType("count", Seq(t))
-            )
-          )
-          RowFns("micros_timestamp", Seq(sum, count), out)("micros_timestamp")
+  private def temporalAggregate(c: AggCall, a: AggContext): VExpr = Binder
+    .temporalAggregate(c.name, c.args) { (name, args, ptype) =>
+      val order =
+        if name == c.name then
+          c.order
         else
-          val micros = RowFns("temporal_micros", Seq(arg), out)("temporal_micros", t, false)
-          a.addAggregate(c.copy(args = micros +: c.args.tail, ptype = out))
-      case _ =>
-        a.addAggregate(c)
-    end match
-
-  end temporalAggregate
+          // ORDER BY inside the call doesn't change an average
+          Nil
+      a.addAggregate(c.copy(name = name, args = args, order = order, ptype = ptype))
+    }
+    .getOrElse(a.addAggregate(c))
 
   /** Bind an aggregate function call (arguments over the aggregation input) */
   def aggCall(f: FunctionApply): AggCall =

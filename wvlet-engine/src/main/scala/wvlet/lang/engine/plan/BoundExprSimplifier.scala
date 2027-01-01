@@ -130,6 +130,12 @@ object BoundExprSimplifier:
     * The date a date `d` compares with for `d op micros` to equal `cast(d as timestamp) op micros`
     */
   private def dateOf(op: CmpOp, micros: Long): Option[Int] =
+    if ValueOps.isInfinite(micros) then
+      Some(ValueOps.timestampToDate(micros))
+    else
+      finiteDateOf(op, micros)
+
+  private def finiteDateOf(op: CmpOp, micros: Long): Option[Int] =
     val day      = Math.floorDiv(micros, ValueOps.MicrosPerDay)
     val midnight = Math.floorMod(micros, ValueOps.MicrosPerDay) == 0
     val d        =

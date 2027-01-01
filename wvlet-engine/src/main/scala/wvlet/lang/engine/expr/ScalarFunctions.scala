@@ -465,7 +465,7 @@ object ScalarFunctions:
         case PType.Timestamp | PType.TimestampTz =>
           ofMicros(v.asInstanceOf[Long])
         case PType.Str =>
-          ofMicros(ValueOps.parseTimestamp(v.asInstanceOf[String]))
+          ofMicros(ValueOps.parseFiniteTimestamp(v.asInstanceOf[String]))
         case _ =>
           throw StatusCode.INVALID_ARGUMENT.newException(s"Cannot extract ${part} from ${ptype}")
     lazy val ymd = ValueOps.civilFromDays(day)
@@ -559,8 +559,17 @@ object ScalarFunctions:
 
   end truncateFinite
 
-  /** Add an interval amount of the given unit to a date or timestamp */
+  /**
+    * Add an interval amount of the given unit to a date or timestamp. An infinite one stays
+    * infinite
+    */
   def addInterval(ptype: PType, v: Any, unit: String, amount: Long): Any =
+    if ValueOps.isInfiniteTime(ptype, v) then
+      v
+    else
+      addToFinite(ptype, v, unit, amount)
+
+  private def addToFinite(ptype: PType, v: Any, unit: String, amount: Long): Any =
     unit.toLowerCase.stripSuffix("s") match
       case "year" =>
         addMonthsTo(ptype, v, inUnits(amount, 12))
@@ -663,7 +672,7 @@ object ScalarFunctions:
       case PType.Timestamp | PType.TimestampTz =>
         v.asInstanceOf[Long]
       case _ =>
-        ValueOps.parseTimestamp(ValueOps.toStr(v))
+        ValueOps.parseFiniteTimestamp(ValueOps.toStr(v))
 
   // String.codePoints() returns a java.util.stream.IntStream, which Scala.js doesn't provide
   private def codePointArray(s: String): Array[Int] =

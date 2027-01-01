@@ -5,6 +5,7 @@ import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.generated.DifferentialRunner
 import wvlet.lang.engine.generated.KnownDifferences
 import wvlet.lang.engine.plan.ScanFilters
+import wvlet.lang.engine.udf.UdfTimeCompatImpl
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.TimeZones
 import wvlet.lang.engine.vector.ValueOps
@@ -344,7 +345,9 @@ class EngineDateRangeTest extends UniTest:
             "1677-09-21 00:12:43.145224",
             "2024-01-05 00:00:00",
             "2262-04-11 23:47:16.854775",
-            "2500-01-01 00:00:00"
+            "2500-01-01 00:00:00",
+            "infinity",
+            "-infinity"
           )
           c <- infiniteColumns
           // DuckDB fails on a TIMESTAMP that TIMESTAMP_NS can't hold, so the rows are those of ts
@@ -356,6 +359,15 @@ class EngineDateRangeTest extends UniTest:
           if duckdb != engine
         yield s"${c} ${op} ${bound}: ${engine} instead of ${duckdb}"
       wrong.mkString("\n") shouldBe ""
+      same(
+        (
+          for
+            c  <- infiniteColumns
+            op <- Seq("in", "not in")
+          yield s"""(select string_agg(i::varchar, ',' order by i) from ${file}
+                   |where ${c} ${op} (timestamp 'infinity', timestamp '2024-01-05'))""".stripMargin
+        )*
+      )
       // The keys of the other side filter the scan of a join too
       same(
         infiniteColumns.map(c =>
@@ -409,6 +421,171 @@ class EngineDateRangeTest extends UniTest:
         )*
       )
     }
+  }
+
+  // Constants, and texts of rows
+  private val infiniteTexts = Seq("infinity", "-infinity", "INFINITY", " -Infinity ")
+
+  test("should read infinity as a date or timestamp") {
+    same(
+      (
+        for
+          t <- Seq(
+            "date",
+            "timestamp",
+            "timestamptz",
+            "timestamp_s",
+            "timestamp_ms",
+            "timestamp_ns"
+          )
+          s <- infiniteTexts
+          x <- Seq(
+            s"cast('${s}' as ${t})",
+            s"try_cast(concat('${s}', repeat('x', i::int)) as ${t})"
+          )
+        yield x
+      )*
+    )
+    same(
+      "date 'infinity'",
+      "timestamp '-infinity'",
+      "'infinity'::date::timestamp",
+      "'-infinity'::timestamp::date",
+      "'infinity'::timestamptz::timestamp",
+      "date '2020-01-01' < 'infinity'",
+      "'infinity'::date = 'infinity'::timestamp",
+      "(select count(distinct d) from (values (date 'infinity'), ('INFINITY'::date)) t(d))",
+      "cast(['infinity', null, '2020-01-01'] as date[])",
+      "(select string_agg(d::varchar, ',' order by d) from (values ('infinity'::date), ('2020-01-01'), ('-infinity')) t(d))"
+    )
+    // Other texts around the word are still malformed, and a time of day has no infinity
+    same(
+      (
+        for
+          t <- Seq("date", "timestamp", "timestamptz")
+          s <- Seq(
+            "+infinity",
+            "- infinity",
+            "infinit",
+            "infinity x",
+            "infinity UTC",
+            "infinity+00"
+          )
+        yield s"try_cast('${s}' as ${t})"
+      )*
+    )
+    same("try_cast('infinity' as time)", "try_cast(timestamp 'infinity' as time)")
+  }
+
+  test("should read infinity and epoch by any format of strptime") {
+    same(
+      (
+        for
+          s <- infiniteTexts ++ Seq("epoch", " EPOCH ", "x", "-epoch", "infinity x", "2020-01-02")
+          f <- Seq("'%Y-%m-%d'", "'%Y-%m-%d %z'", "['%Y', '%d/%m/%Y']")
+        yield s"try_strptime(concat('${s}', repeat('x', i::int)), ${f})"
+      )*
+    )
+    same("strptime('-infinity', '%Y')", "strptime('epoch', '%d.%m.%Y')")
+  }
+
+  test("should give a user-defined function infinite timestamps and take them back") {
+    val udfTime = new UdfTimeCompatImpl {}
+    Seq(-Long.MaxValue, -Long.MaxValue + 1, -1500001L, -1000000L, -1L, 0L, 1L, Long.MaxValue)
+      .foreach { micros =>
+        udfTime.hostTimestampMicros(udfTime.timestampToHost(micros)) shouldBe Some(micros)
+      }
+  }
+
+  test("should keep infinite dates and timestamps in arithmetic") {
+    same(
+      (
+        for
+          v <- Seq("infinity", "-infinity")
+          t <- Seq("date", "timestamp", "timestamptz")
+          x <- Seq(
+            "x + interval 1 day",
+            "x - interval 1 day",
+            "x + interval 1 month",
+            "x - interval 13 month",
+            "x + interval 5 hour",
+            "x - interval 5 hour",
+            "date_add(x, interval 1 year)",
+            "greatest(x, '2020-01-01')",
+            "year(x)"
+          )
+        yield x.replace("x", s"(concat('${v}', repeat('x', i::int))::${t})")
+      )*
+    )
+    same(
+      "date 'infinity' + 1",
+      "date 'infinity' - 1",
+      "date '-infinity' + (i::int + 1)",
+      "date '-infinity' - (i::int + 1)",
+      "date 'infinity' + time '01:00:00'",
+      "'-infinity'::date + time '01:00:00'",
+      "(select median(d) from (values (date 'infinity'), (date '2020-01-01'), (date '-infinity')) t(d))",
+      "(select median(d) from (values (timestamp 'infinity'), (timestamp '2020-01-01')) t(d))",
+      "(select quantile_disc(d, 0.5) from (values (timestamp 'infinity'), (timestamp '2020-01-01')) t(d))"
+    )
+    val noValue =
+      for
+        x <- Seq(
+          "timestamp 'infinity' - timestamp '2020-01-01'",
+          "timestamp '2020-01-01' - timestamp '-infinity'",
+          "timestamp '2020-01-01' - date 'infinity'",
+          "timestamptz 'infinity' - timestamptz 'infinity'",
+          "len(range(timestamp '2020-01-01', timestamp 'infinity', interval 1 day))",
+          "len(generate_series(timestamp 'infinity', timestamp '2020-01-01', interval 1 month))",
+          "len(generate_series(timestamp '-infinity', timestamp '2020-01-01', interval 1 month))",
+          "(select count(*) from range(timestamp '2020-01-01', timestamp 'infinity', interval 1 day))",
+          "timestamp 'infinity'::time"
+        )
+        (d, e) = results(x)
+        if !d.startsWith("error:") || !e.startsWith("error:")
+      yield s"${x}: ${d}, ${e}"
+    noValue.mkString("\n") shouldBe ""
+  }
+
+  test("should average dates and timestamps to the infinity among them") {
+    val rows =
+      "(values (1, '2000-01-01'), (2, '-infinity'), (3, '2000-01-03'), (4, '2000-01-05')," +
+        " (5, null), (6, 'infinity'), (7, 'infinity'), (8, '2000-01-08')) v(i, s)"
+    same(
+      (
+        for
+          t <- Seq("date", "timestamp", "timestamptz")
+          x <- Seq(
+            "(select avg(d) from t)",
+            "(select avg(d) from t where i < 6)",
+            "(select avg(d) from t where i > 2)",
+            "(select avg(d) from t where i = 5)",
+            "(select avg(d) filter (where i in (1, 3)) from t)",
+            "(select avg(distinct d) from t where i in (6, 7, 8))",
+            "(select string_agg(coalesce(a::varchar, 'null'), ',' order by g) from (select i % 3 as g, avg(d) as a from t group by 1) u)",
+            "(select string_agg(coalesce(a::varchar, 'null'), ',' order by i) from (select i, avg(d) over (order by i rows between 1 preceding and current row) as a from t) u)",
+            "(select string_agg(coalesce(a::varchar, 'null'), ',' order by i) from (select i, avg(d) over (partition by i % 2) as a from t) u)",
+            "(select string_agg(coalesce(a::varchar, 'null'), ',' order by i) from (select i, median(d) over (partition by i % 2) as a from t where i in (1, 3, 4)) u)"
+          )
+        yield s"(with t as (select i, s::${t} as d from ${rows}) select ${x})"
+      )*
+    )
+    same(
+      "cast(timestamptz '2020-01-01 01:02:03.456789+00' as timestamptz_ns)",
+      "cast(timestamptz 'infinity' as timestamptz_ns)",
+      "try_cast(timestamptz '-infinity' as timestamptz_ns)"
+    )
+    // Each part of the average draws its own values of a volatile argument
+    val drawn = "avg(case when random() < 0.5 then timestamp '2020-01-01' end)"
+    Seq(
+      s"${drawn} as a from range(500) t(n) group by n",
+      s"${drawn} over (partition by n) as a from range(500) t(n)"
+    ).foreach(q => results(s"(select count(*) from (select ${q}) u)")._2 shouldContain "500")
+    // A time of day has no infinity
+    same(
+      "(select avg(d) from (values (time '01:00:00'), (time '03:00:00')) t(d))",
+      "(select max(a) from (select avg(d) over () as a from (values (time '01:00:00'), (time '03:00:00')) t(d)) u)"
+    )
   }
 
 end EngineDateRangeTest

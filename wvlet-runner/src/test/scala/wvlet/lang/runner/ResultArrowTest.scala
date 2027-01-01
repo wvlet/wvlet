@@ -93,6 +93,21 @@ class ResultArrowTest extends UniTest:
     decoded.rows(1).forall(_ == null) shouldBe true
   }
 
+  test("should print infinite dates and timestamps as DuckDB does") {
+    val types = IndexedSeq(PType.Date, PType.Timestamp, PType.TimestampTz)
+    val batch = Batch(
+      Array[Vec](
+        IntVec(PType.Date, Array(Int.MaxValue, -Int.MaxValue), null),
+        LongVec(PType.Timestamp, Array(Long.MaxValue, -Long.MaxValue), null),
+        LongVec(PType.TimestampTz, Array(Long.MaxValue, -Long.MaxValue), null)
+      ),
+      2
+    )
+    val bytes = encodeAll(types.indices.map(i => s"c${i}"), types, Seq(batch), 1L << 20).head._1
+    ResultArrow.decode(bytes).rows shouldBe
+      Seq(IndexedSeq.fill(3)("infinity"), IndexedSeq.fill(3)("-infinity"))
+  }
+
   test("should keep NaN and infinities in lists, maps, and structs") {
     val inf     = Double.PositiveInfinity
     val doubles = Seq(1.5, Double.NaN, inf, -inf, null)

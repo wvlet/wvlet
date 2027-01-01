@@ -52,8 +52,16 @@ class WindowCollector(
 
   def ref(binder: Binder, e: Expression): VExpr =
     val call = toCall(binder, e)
-    val id   = call.id
-    val i    =
+    Binder
+      .temporalAggregate(call.name, call.args)((name, args, ptype) =>
+        columnOf(call.copy(name = name, args = args, ptype = ptype))
+      )
+      .getOrElse(columnOf(call))
+
+  /** The column of a call, which the first pass registers */
+  private def columnOf(call: WindowCall): VExpr =
+    val id = call.id
+    val i  =
       if (call.args ++ call.partitionBy ++ call.orderBy.map(_.expr)).exists(RowFn.callsVolatile)
       then
         val n = volatileSeen.getOrElse(id, 0)

@@ -564,15 +564,15 @@ object ResultArrow:
           if c.isNull(i) then
             null
           else
-            ValueOps.formatDate(c.values(i))
+            ValueOps.toStr(c.values(i), PType.Date)
       case (ArrowType.Timestamp(_, tz), c: ColumnVector.LongColumn) =>
         i =>
           if c.isNull(i) then
             null
           else if tz.isDefined then
-            ValueOps.formatTimestampTz(c.values(i))
+            ValueOps.toStr(c.values(i), PType.TimestampTz)
           else
-            ValueOps.formatTimestamp(c.values(i))
+            ValueOps.toStr(c.values(i), PType.Timestamp)
       case (ArrowType.Decimal(_, s, _), c: ColumnVector.LongColumn) =>
         i =>
           if c.isNull(i) then
