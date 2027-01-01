@@ -14,9 +14,7 @@
 package wvlet.lang.runner
 
 import wvlet.lang.catalog.ConnectorConfig
-import wvlet.lang.catalog.LazyCatalog
 import wvlet.lang.catalog.Profile
-import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
@@ -66,15 +64,7 @@ class OltpMirrorQueryTest extends UniTest:
       CompilerOptions(sourceFolders = List("."), workEnv = workEnv, catalog = Some("wvlet"))
     )
 
-    compiler.addConnectorCatalog(
-      app.name,
-      LazyCatalog(
-        app.name,
-        app.dbType,
-        () => ConnectorCatalogs.catalogOf(provider.getConnector(app), app, app.name, "main")
-      ),
-      "main"
-    )
+    ConnectorCatalogs.register(compiler, profile, provider.getConnector, _ => false)
 
     compiler.setDefaultCatalog(
       ConnectorCatalogs.catalogOf(provider.getConnector(engine), engine, "wvlet", "main")
@@ -82,14 +72,7 @@ class OltpMirrorQueryTest extends UniTest:
 
     compiler.setDefaultSchema("main")
 
-    def run(statement: String): Seq[String] =
-      val unit   = CompilationUnit.fromWvletString(statement)
-      val result = compiler.compileSingleUnit(unit)
-      if result.hasFailures then
-        throw result.failureException
-      val all = executor.executeSingle(unit, result.context.withDebugRun(true)).flatten
-      all.flatMap(_.getError).headOption.foreach(throw _)
-      all.lastOption.map(_.toTSV.linesIterator.drop(1).filter(_.nonEmpty).toList).getOrElse(Nil)
+    def run(statement: String): Seq[String] = debugRows(compiler, executor, statement)
 
     /** What `explain` prints for `query` */
     def explain(query: String): String =

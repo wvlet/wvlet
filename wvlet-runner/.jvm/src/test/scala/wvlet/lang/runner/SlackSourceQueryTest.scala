@@ -14,7 +14,6 @@
 package wvlet.lang.runner
 
 import wvlet.lang.catalog.ConnectorConfig
-import wvlet.lang.catalog.LazyCatalog
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
@@ -82,21 +81,7 @@ abstract class SlackSourceQueryBase(engine: ConnectorConfig) extends UniTest:
     CompilerOptions(sourceFolders = List("."), workEnv = workEnv, catalog = Some("memory"))
   )
 
-  profile
-    .connectors
-    .foreach { c =>
-      val schema      = c.schema.getOrElse("main")
-      val catalogName = c.catalog.getOrElse(c.name)
-      compiler.addConnectorCatalog(
-        c.name,
-        LazyCatalog(
-          catalogName,
-          c.dbType,
-          () => ConnectorCatalogs.catalogOf(provider.getConnector(c), c, catalogName, schema)
-        ),
-        schema
-      )
-    }
+  ConnectorCatalogs.register(compiler, profile, provider.getConnector, _ => false)
 
   private val engineCatalog = engine.catalog.getOrElse(engine.name)
   compiler.setDefaultCatalog(

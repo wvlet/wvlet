@@ -19,13 +19,9 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.*
-import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.connector.ConnectorProvider
-import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
 
@@ -52,25 +48,9 @@ trait SeveralConnectors extends UniTest:
     )
   )
 
-  protected val engine   = profile.defaultEngine
   protected val provider = ConnectorProvider(workEnv)
   protected val executor = QueryExecutor(provider, profile, workEnv)
-  protected val compiler =
-    val c = Compiler(
-      CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = engine.dbType)
-    )
-    c.setDefaultCatalog(
-      ConnectorCatalogs.catalogOf(
-        executor.getConnector(engine),
-        engine,
-        "wvlet",
-        engine.schema.getOrElse("main")
-      )
-    )
-    engine.schema.foreach(c.setDefaultSchema)
-    c.setDefaultConnectionName(engine.name)
-    ConnectorCatalogs.register(c, profile, executor.getConnector, executor.isEngineConnector)
-    c
+  protected val compiler = compilerOf(profile, executor, workEnv)
 
   protected val catalogs = Seq("wvlet", "w2cat", "memory", "d2")
   protected val access   = InMemoryAccessControl(
@@ -90,13 +70,9 @@ trait SeveralConnectors extends UniTest:
     executor.close()
     provider.close()
 
-  protected def run(principal: Principal, text: String): Seq[String] =
-    compiler.setAccessControl(principal, access)
-    val unit   = CompilationUnit.fromWvletString(text)
-    val result = compiler.compileSingleUnit(unit)
-    if result.hasFailures then
-      throw result.failureException
-    rowsOf(executor.executeSingle(unit, result.context))
+  protected def run(principal: Principal, text: String): Seq[String] = rowsOf(
+    executeAs(compiler, executor, access, principal, CompilationUnit.fromWvletString(text))
+  )
 
   protected def owner(catalog: String): Principal = Principal(
     s"${catalog}_owner",
@@ -356,24 +332,9 @@ class ActiveConnectionTest extends UniTest:
     )
   )
 
-  private val engine   = profile.defaultEngine
   private val provider = ConnectorProvider(workEnv)
   private val executor = QueryExecutor(provider, profile, workEnv)
-  private val compiler =
-    val c = Compiler(
-      CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = engine.dbType)
-    )
-    c.setDefaultCatalog(
-      ConnectorCatalogs.catalogOf(
-        executor.getConnector(engine),
-        engine,
-        WvletEngineSession.defaultCatalogName(engine).getOrElse("memory"),
-        "main"
-      )
-    )
-    c.setDefaultConnectionName(engine.name)
-    ConnectorCatalogs.register(c, profile, executor.getConnector, executor.isEngineConnector)
-    c
+  private val compiler = compilerOf(profile, executor, workEnv)
 
   private val access = InMemoryAccessControl(
     AccessPolicy(grants =

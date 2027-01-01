@@ -82,13 +82,9 @@ abstract class TableNameAccessCases(storage: Option[String]) extends UniTest:
     executor.close()
     provider.close()
 
-  private def run(principal: Principal, text: String): Seq[Seq[Any]] =
-    compiler.setAccessControl(principal, access)
-    val unit   = CompilationUnit.fromWvletString(text)
-    val result = compiler.compileSingleUnit(unit)
-    if result.hasFailures then
-      throw result.failureException
-    lastRowsOf(executor.executeSingle(unit, result.context))
+  private def run(principal: Principal, text: String): Seq[Seq[Any]] = lastRowsOf(
+    executeAs(compiler, executor, access, principal, CompilationUnit.fromWvletString(text))
+  )
 
   private val aliases = Seq(
     "`secret/`",

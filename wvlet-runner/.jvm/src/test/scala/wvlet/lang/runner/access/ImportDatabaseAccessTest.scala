@@ -19,10 +19,8 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.*
-import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogLevel
@@ -55,24 +53,11 @@ abstract class ImportDatabaseAccessCases(profile: Profile) extends UniTest:
     )
   )
 
-  private def newCompiler: Compiler =
-    val c = Compiler(
-      CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = engine.dbType)
-    )
-    c.setDefaultCatalog(
-      ConnectorCatalogs.catalogOf(executor.getConnector(engine), engine, catalog, "main")
-    )
-    c.setDefaultConnectionName(engine.name)
-    ConnectorCatalogs.register(c, profile, executor.getConnector, executor.isEngineConnector)
-    c
+  private def newCompiler: Compiler = compilerOf(profile, executor, workEnv)
 
-  private def run(principal: Principal, text: String, compiler: Compiler): Seq[String] =
-    compiler.setAccessControl(principal, access)
-    val unit   = CompilationUnit.fromWvletString(text)
-    val result = compiler.compileSingleUnit(unit)
-    if result.hasFailures then
-      throw result.failureException
-    rowsOf(executor.executeSingle(unit, result.context))
+  private def run(principal: Principal, text: String, compiler: Compiler): Seq[String] = rowsOf(
+    executeAs(compiler, executor, access, principal, CompilationUnit.fromWvletString(text))
+  )
 
   override def beforeAll: Unit =
     val c = newCompiler

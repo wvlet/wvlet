@@ -16,9 +16,7 @@ package wvlet.lang.runner
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
-import wvlet.lang.catalog.LazyCatalog
 import wvlet.lang.catalog.Profile
-import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
@@ -80,20 +78,7 @@ class ConcurrentTransactionTest extends UniTest:
       CompilerOptions(sourceFolders = List("."), workEnv = workEnv, catalog = Some("memory"))
     )
 
-    profile
-      .connectors
-      .foreach { c =>
-        val name = c.catalog.getOrElse(c.name)
-        compiler.addConnectorCatalog(
-          c.name,
-          LazyCatalog(
-            name,
-            c.dbType,
-            () => ConnectorCatalogs.catalogOf(provider.getConnector(c), c, name, "main")
-          ),
-          "main"
-        )
-      }
+    ConnectorCatalogs.register(compiler, profile, provider.getConnector, _ => false)
 
     compiler.setDefaultCatalog(
       ConnectorCatalogs.catalogOf(
@@ -116,10 +101,7 @@ class ConcurrentTransactionTest extends UniTest:
         onEveryResult(body)
       }
 
-    def run(statement: String): Seq[String] = results(statement)
-      .lastOption
-      .map(_.toTSV.linesIterator.drop(1).filter(_.nonEmpty).toList)
-      .getOrElse(Nil)
+    def run(statement: String): Seq[String] = debugRows(compiler, executor, statement)
 
     /** Runs `statement`, adding the rows that its last query sends to a sink to `sent` */
     def runInto(statement: String, sent: ListBuffer[Any]): Seq[QueryResult] =
@@ -133,14 +115,7 @@ class ConcurrentTransactionTest extends UniTest:
       try results(statement)
       finally executor.setFinalQueryOutput(PlanExecutor.FinalQueryOutput.Display)
 
-    def results(statement: String): Seq[QueryResult] =
-      val unit   = CompilationUnit.fromWvletString(statement)
-      val result = compiler.compileSingleUnit(unit)
-      if result.hasFailures then
-        throw result.failureException
-      val all = executor.executeSingle(unit, result.context.withDebugRun(true)).flatten
-      all.flatMap(_.getError).headOption.foreach(throw _)
-      all
+    def results(statement: String): Seq[QueryResult] = debugResults(compiler, executor, statement)
 
     /**
       * Starts `statement`, and returns once its first query has run, with the rest held by `gate`

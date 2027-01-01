@@ -20,13 +20,10 @@ import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.*
-import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.connector.ConnectorProvider
-import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
 
@@ -44,17 +41,7 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
   private val provider              = ConnectorProvider(workEnv)
   private val engine                = profile.defaultEngine
   private val executor              = QueryExecutor(provider, profile, workEnv)
-  private def newCompiler: Compiler =
-    val c = Compiler(
-      CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = engine.dbType)
-    )
-    val catalogName = WvletEngineSession.defaultCatalogName(engine).getOrElse("memory")
-    c.setDefaultCatalog(
-      ConnectorCatalogs.catalogOf(executor.getConnector(engine), engine, catalogName, "main")
-    )
-    c.setDefaultConnectionName(engine.name)
-    ConnectorCatalogs.register(c, profile, executor.getConnector, executor.isEngineConnector)
-    c
+  private def newCompiler: Compiler = compilerOf(profile, executor, workEnv)
 
   private val catalog   = newCompiler.getDefaultCatalog.catalogName
   protected val mallory = Principal("mallory", org = Some("acme"))
@@ -92,16 +79,12 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
       isSQL: Boolean = false,
       compiler: Compiler = newCompiler
   ): Seq[String] =
-    compiler.setAccessControl(principal, access)
     val unit =
       if isSQL then
         CompilationUnit.fromSqlString(text)
       else
         CompilationUnit.fromWvletString(text)
-    val result = compiler.compileSingleUnit(unit)
-    if result.hasFailures then
-      throw result.failureException
-    rowsOf(executor.executeSingle(unit, result.context))
+    rowsOf(executeAs(compiler, executor, access, principal, unit))
 
   private def wv(s: String*)  = s.map("wv" -> _)
   private def sql(s: String*) = s.map("sql" -> _)
@@ -528,21 +511,11 @@ abstract class UseDatabaseAttackCases(storage: Option[String]) extends UniTest:
     storage.map(_ -> Files.createTempDirectory("wv-own").toString).toMap
   )
 
-  private val engine   = profile.defaultEngine
   private val executor = QueryExecutor(provider, profile, workEnv)
   private val folder   = Files.createTempDirectory("wv-dbs")
 
   // Like the compiler of a server's client, it doesn't know the databases that others imported
-  private def newCompiler: Compiler =
-    val c = Compiler(
-      CompilerOptions(sourceFolders = Nil, workEnv = workEnv, dbType = engine.dbType)
-    )
-    c.setDefaultCatalog(
-      ConnectorCatalogs.catalogOf(executor.getConnector(engine), engine, "wvlet", "main")
-    )
-    c.setDefaultConnectionName(engine.name)
-    ConnectorCatalogs.register(c, profile, executor.getConnector, executor.isEngineConnector)
-    c
+  private def newCompiler: Compiler = compilerOf(profile, executor, workEnv)
 
   private val admin                          = Principal.admin
   private val databases                      = Seq("wvlet", "d2", "d3")
@@ -571,13 +544,9 @@ abstract class UseDatabaseAttackCases(storage: Option[String]) extends UniTest:
       principal: Principal,
       text: String,
       compiler: Compiler = newCompiler
-  ): Seq[String] =
-    compiler.setAccessControl(principal, access)
-    val unit   = CompilationUnit.fromWvletString(text)
-    val result = compiler.compileSingleUnit(unit)
-    if result.hasFailures then
-      throw result.failureException
-    rowsOf(executor.executeSingle(unit, result.context))
+  ): Seq[String] = rowsOf(
+    executeAs(compiler, executor, access, principal, CompilationUnit.fromWvletString(text))
+  )
 
   // d2 has a schema named as database d3, and each database one that the others don't have
   private val tables = Seq(
@@ -1138,14 +1107,9 @@ abstract class UseDatabaseAttackCases(storage: Option[String]) extends UniTest:
   }
 
   test("should not read a table that has the name of an information_schema view") {
-    def runSQL(text: String): Unit =
-      val compiler = newCompiler
-      compiler.setAccessControl(admin, access)
-      val unit   = CompilationUnit.fromSqlString(text)
-      val result = compiler.compileSingleUnit(unit)
-      if result.hasFailures then
-        throw result.failureException
-      executor.executeSingle(unit, result.context).getError.foreach(e => throw e)
+    def runSQL(text: String): Unit = rowsOf(
+      executeAs(newCompiler, executor, access, admin, CompilationUnit.fromSqlString(text))
+    )
     val made = Seq[(String, () => Unit)](
       "table" -> { () =>
         run(admin, "from [['kept']] as t(v) save to information_schema.tables")
