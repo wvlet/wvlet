@@ -474,6 +474,23 @@ class NameLookupConformanceTest extends UniTest:
     }
   }
 
+  test("a typed column stays the qualifier when an earlier pass left a symbol") {
+    val sym = Symbol(1, NoSpan)
+    sym.symbolInfo = infoOf("function", sym)
+    val columns = SchemaType(
+      None,
+      Name.typeName("t"),
+      List(NamedType(Name.termName("b"), LongType))
+    )
+    val id = UnquotedIdentifier("n0", NoSpan)
+    id.symbol = sym
+    id.tpe = IntType
+    val ctx = Context(global = newGlobal, scope = Scope.newScope(0)).withInputType(
+      DataType.AliasedType(Name.typeName("n0"), columns)
+    )
+    TyperRules.identifierQualifierType(id)(using ctx) shouldBe IntType
+  }
+
   private def identify(column: DataType, argument: DataType): (Identifier, Symbol) =
     val scope = Scope.newScope(0)
     val sym   = Symbol(1, NoSpan)

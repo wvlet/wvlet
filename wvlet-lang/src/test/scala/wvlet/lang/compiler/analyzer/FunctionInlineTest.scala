@@ -333,4 +333,10 @@ class FunctionInlineTest extends UniTest:
       "length(u)"
   }
 
+  test("read the fields of a val beside a table of its name") {
+    generateSQL("""table t = { n: int }
+        |val t = {n: 'x'}
+        |from t select t.n.length as a""".stripMargin) shouldContain "length("
+  }
+
 end FunctionInlineTest

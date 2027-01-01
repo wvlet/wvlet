@@ -600,20 +600,28 @@ object TyperRules:
   }
 
   /**
-    * The type of `x` in `x.name`. A relation of the input named `x` hides the definitions of that
-    * name, as in the rest of the query, but not a column, a lambda's parameter, or a model's
-    * argument
+    * The type of `x` in `x.name`. A relation of the input named `x` hides the models, table values,
+    * and functions of that name, but not a column, a name that the query binds, or a `val` of a
+    * plain value, which GenSQL puts in place of its name
     */
   private[compiler] def identifierQualifierType(id: Identifier)(using ctx: Context): Type =
-    def isDefinition(sym: Symbol): Boolean =
-      sym.isCompleting || sym.tree.isInstanceOf[ValDef] ||
-        !sym.symbolInfo.isInstanceOf[ValSymbolInfo]
+    def isHidden(sym: Symbol): Boolean =
+      sym.isCompleting || (
+        sym.symbolInfo match
+          case v: ValSymbolInfo =>
+            sym.tree.isInstanceOf[ValDef] && v.dataType.isInstanceOf[RelationType]
+          case _ =>
+            true
+      )
     val mayNameRelation =
       id.tpe match
-        case _: ErrorType =>
+        case _: (ErrorType | Type.FunctionType) =>
           true
+        case _: RelationType | DataType.UnknownType =>
+          id.symbol != Symbol.NoSymbol && isHidden(id.symbol)
         case _ =>
-          id.symbol != Symbol.NoSymbol && isDefinition(id.symbol)
+          // A column, whose identifier may still have the symbol of an earlier pass
+          false
     Option
       .when(mayNameRelation)(id.unquotedValue)
       .flatMap(RelationType.findRelation(ctx.inputType, _))

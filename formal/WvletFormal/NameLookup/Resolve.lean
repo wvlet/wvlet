@@ -394,10 +394,12 @@ theorem relationSymbol_parameter (found : Option Info) (h : ∀ i, found = some 
 /-! ## Qualifiers of columns -/
 
 /--
-A name that the query itself binds, such as a lambda's parameter, or an argument of a model. Every
-other symbol is a definition outside the query's relations.
+A name that stays what it is beside a relation: one that the query binds, such as a lambda's
+parameter, an argument of a model, or a `val` of a plain value, which GenSQL puts in place of its
+name.
 -/
-def Info.isBound (i : Info) : Bool := (i.kind == .value || i.kind == .argument) && !i.completing
+def Info.isBound (i : Info) : Bool :=
+  (i.kind == .value || i.kind == .argument || i.kind == .constant) && !i.completing
 
 /-- What `x` in `x.name` denotes in an expression. -/
 inductive QualifierResult (α : Type) where
@@ -429,7 +431,7 @@ theorem qualifier_unrelated {α : Type} (found : Option α) (info : α → Info)
 
 /--
 A definition elsewhere never changes what the qualifier denotes: with a relation of that name and no
-column, adding a definition that isn't bound in the query leaves it the relation.
+column, adding a model, a table value, or a function of the name leaves it the relation.
 -/
 theorem qualifier_definition {α : Type} (found : Option α) (info : α → Info)
     (h : ∀ b, found = some b → (info b).isBound = false) :

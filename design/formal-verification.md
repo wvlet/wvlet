@@ -102,7 +102,7 @@ A session (`Compiler.compileStatement`) keeps these rules:
 - A `ModelScan` has the symbol it was typed with, and SQL generation, the access check, and the engine choice all ask `Context.findModelOf` for its body.
 - A statement is released once each of its names is defined again and no held statement could have read them.
 
-In an expression, `x` of `x.name` is a column, a lambda's parameter, or a model's argument of 1–4, or else the relation `x` of the input. Any other definition named `x`, such as a model, counts only without such a relation (`TyperRules.identifierQualifierType`), so an alias keeps its meaning whatever the project defines.
+In an expression, `x` of `x.name` is a column, a lambda's parameter, a model's argument, or a `val` of a plain value of 1–4, or else the relation `x` of the input. A model, table value, or function named `x` counts only without such a relation (`TyperRules.identifierQualifierType`), so an alias keeps its meaning whatever the project defines.
 
 `a.b` skips the symbol lookup. When `a` names a catalog of the session (a profile connector, or a database imported on the in-process engine, which carries site `engine` in its `ConnectorCatalogEntry`), `a.b.c` resolves in that catalog whatever connector is active and no table declaration binds it; otherwise a declaration bound to `a.b` and then the active connector's catalog.
 
