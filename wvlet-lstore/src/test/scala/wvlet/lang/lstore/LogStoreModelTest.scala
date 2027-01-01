@@ -24,14 +24,9 @@ import scala.util.Random
 
 /** A storage that runs the next of `beforeLogPuts` before each put of a log record */
 class RacingStorage(underlying: LogStorage) extends LogStorage:
+  export underlying.{putIfAbsent as _, *}
+
   val beforeLogPuts = scala.collection.mutable.Queue.empty[() => Unit]
-
-  override def read(path: String): Option[Array[Byte]] = underlying.read(path)
-  override def list(prefix: String, after: Option[String], limit: Int): Seq[String] = underlying
-    .list(prefix, after, limit)
-
-  override def put(path: String, bytes: Array[Byte]): Unit = underlying.put(path, bytes)
-  override def delete(path: String): Unit                  = underlying.delete(path)
 
   override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean =
     if path.startsWith("log/") then
@@ -202,10 +197,7 @@ class LogStoreModelTest extends UniTest:
     var lists   = 0
     val counted =
       new LogStorage:
-        override def read(path: String)                        = mem.read(path)
-        override def putIfAbsent(path: String, b: Array[Byte]) = mem.putIfAbsent(path, b)
-        override def put(path: String, b: Array[Byte]): Unit   = mem.put(path, b)
-        override def delete(path: String): Unit                = mem.delete(path)
+        export mem.{list as _, *}
         override def list(prefix: String, after: Option[String], limit: Int) =
           lists += 1
           mem.list(prefix, after, limit)
@@ -225,10 +217,7 @@ class LogStoreModelTest extends UniTest:
     var lists   = 0
     val counted =
       new LogStorage:
-        override def read(path: String)                        = mem.read(path)
-        override def putIfAbsent(path: String, b: Array[Byte]) = mem.putIfAbsent(path, b)
-        override def put(path: String, b: Array[Byte]): Unit   = mem.put(path, b)
-        override def delete(path: String): Unit                = mem.delete(path)
+        export mem.{list as _, *}
         override def list(prefix: String, after: Option[String], limit: Int) =
           lists += 1
           mem.list(prefix, after, limit)
@@ -260,14 +249,7 @@ class LogStoreModelTest extends UniTest:
     var outcomes = List(true, false)
     val flaky    =
       new LogStorage:
-        override def read(path: String)                                      = mem.read(path)
-        override def put(path: String, b: Array[Byte]): Unit                 = mem.put(path, b)
-        override def delete(path: String): Unit                              = mem.delete(path)
-        override def list(prefix: String, after: Option[String], limit: Int) = mem.list(
-          prefix,
-          after,
-          limit
-        )
+        export mem.{putIfAbsent as _, *}
         override def putIfAbsent(path: String, b: Array[Byte]) =
           outcomes match
             case landed :: rest =>
