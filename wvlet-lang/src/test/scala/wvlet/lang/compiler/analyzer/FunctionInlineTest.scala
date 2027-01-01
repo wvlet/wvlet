@@ -53,6 +53,16 @@ class FunctionInlineTest extends UniTest:
     sql shouldNotContain "other"
   }
 
+  test("end a variable-length argument at the next named one") {
+    val join = "def j(xs: string*, sep: string = ','): string = sql\"f(${xs}; ${sep})\"\n"
+    val sql  = generateSQL(s"${join}select j('a', 'b', sep = ';') as v")
+    sql shouldContain "'a'"
+    sql shouldContain "'b'"
+    sql shouldContain "; ';')"
+    generateSQL(s"${join}select j(xs = 'a', 'b', sep = ';') as v") shouldBe sql
+    generateSQL(s"${join}select j('a', 'b') as v") shouldContain "; ',')"
+  }
+
   test("find the methods of a list whose elements have no known type") {
     val sql = generateSQL("""from [[1]] as t(id)
         |select [no_type(id)] as xs
