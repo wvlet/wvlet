@@ -1117,7 +1117,12 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   private def activateParam(): FunctionArg = node {
     val t      = scanner.lookAhead()
     val isTest = startsWithIs()
-    val e      = expression()
+    val e      =
+      t.token match
+        case WvletToken.FROM | WvletToken.TO if isNextToken(WvletToken.COLON) =>
+          reserved()
+        case _ =>
+          expression()
     e match
       case i: Identifier if scanner.lookAhead().token == WvletToken.COLON =>
         consume(WvletToken.COLON)
@@ -3879,23 +3884,9 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       )
     items
 
-  /**
-    * Names separated by commas. After the first one, a keyword that isn't reserved may start what
-    * follows the list, so it is a name only before another comma
-    */
+  /** Names separated by commas. A keyword that isn't reserved is a name after a comma, too */
   private def nameList[A](item: () => A): List[A] =
-    var isFirst = true
-    commaSeparated(_ => isFirst && scanner.lookAhead().token.isName || isNameInList) { () =>
-      isFirst = false
-      item()
-    }
-
-  private def isNameInList: Boolean =
-    val t = scanner.lookAhead().token
-    t.tokenType != TokenType.Keyword ||
-    // `exclude a, count, b` counts the rows and joins b
-    t != WvletToken.COUNT &&
-    t.isNonReservedKeyword && scanner.peekAhead(2).lift(1).exists(_.token == WvletToken.COMMA)
+    commaSeparated(t => t.tokenType != TokenType.Keyword || t.isNonReservedKeyword)(item)
 
   private def columnList(): List[Identifier] = nameList(() => identifierSingle())
 
@@ -4074,10 +4065,13 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         values.result()
       end pivotValues
 
-      def pivotKeys(isFirst: Boolean): List[PivotKey] =
+      // Without a comma, a keyword that isn't reserved starts the next operator
+      def canBeKey = lastToken.token == WvletToken.ON || lastToken.token == WvletToken.COMMA
+
+      def pivotKeys: List[PivotKey] =
         val t = scanner.lookAhead()
         t.token match
-          case id if id.isIdentifier || id.isNonReservedKeyword && (isFirst || isNameInList) =>
+          case id if id.isIdentifier || id.isNonReservedKeyword && canBeKey =>
             val pivotKey = identifierSingle()
             scanner.lookAhead().token match
               case WvletToken.IN =>
@@ -4085,19 +4079,19 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
                 consume(WvletToken.L_PAREN)
                 val values = pivotValues
                 consume(WvletToken.R_PAREN)
-                PivotKey(pivotKey, values, spanFrom(t)) :: pivotKeys(isFirst = false)
+                PivotKey(pivotKey, values, spanFrom(t)) :: pivotKeys
               case _ =>
-                PivotKey(pivotKey, Nil, spanFrom(t)) :: pivotKeys(isFirst = false)
+                PivotKey(pivotKey, Nil, spanFrom(t)) :: pivotKeys
           case WvletToken.COMMA =>
             consume(WvletToken.COMMA)
-            pivotKeys(isFirst)
+            pivotKeys
           case _ =>
             Nil
       end pivotKeys
 
       val t = consume(WvletToken.PIVOT)
       consume(WvletToken.ON)
-      val keys = itemsOf(t)(pivotKeys(isFirst = true))
+      val keys = itemsOf(t)(pivotKeys)
 
       val groupByItems =
         scanner.lookAhead().token match
@@ -4186,10 +4180,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     * True if the next tokens are `x is`: `x is null` is also parsed as Eq, but it tests x and
     * doesn't name a column or an argument as `x = ...` does
     */
-  private def startsWithIs(): Boolean = scanner
-    .peekAhead(2)
-    .lift(1)
-    .exists(_.token == WvletToken.IS)
+  private def startsWithIs(): Boolean = isNextToken(WvletToken.IS)
 
   def selectItem(): SingleColumn = node {
     val t = scanner.lookAhead()
@@ -4209,7 +4200,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               SingleColumn(EmptyName, item, spanFrom(t))
 
     t.token match
-      case id if id.isIdentifier =>
+      case id if id.isName =>
         val isTest          = startsWithIs()
         val exprOrColumName = expression()
         exprOrColumName match
@@ -5527,7 +5518,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       case id
           if isNamed &&
             (id.isName || id == WvletToken.FROM || id == WvletToken.TO) &&
-            scanner.peekAhead(2).lift(1).exists(_.token == WvletToken.COLON) =>
+            isNextToken(WvletToken.COLON) =>
         // `x: v` names an argument of a table function call; `from` and `to` may be names here
         val name = consumeToken()
         consume(WvletToken.COLON)
@@ -5553,17 +5544,9 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           else
             expression()
         FunctionArg(Some(Name.termName(name.str)), value, isDistinct, Nil, spanFrom(t))
-      case id
-          if id.isIdentifier ||
-            id.isNonReservedKeyword &&
-            scanner
-              .peekAhead(2)
-              .lift(1)
-              .exists(n =>
-                n.token == WvletToken.R_DOUBLE_ARROW || n.token == WvletToken.COLON_EQ
-              ) =>
+      case id if id.isName =>
         // `x is null` is also parsed as Eq, but doesn't name an argument
-        val hasName = scanner.peekAhead(2).lift(1).exists(_.token == WvletToken.EQ)
+        val hasName = isNextToken(WvletToken.EQ)
         expression() match
           case i: Identifier
               if scanner.lookAhead().token == WvletToken.R_DOUBLE_ARROW ||

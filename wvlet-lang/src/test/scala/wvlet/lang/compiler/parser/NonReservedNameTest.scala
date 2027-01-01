@@ -2,6 +2,7 @@ package wvlet.lang.compiler.parser
 
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.model.expr.Cast
+import wvlet.lang.model.expr.FunctionArg
 import wvlet.lang.model.expr.WindowApply
 import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
@@ -34,6 +35,9 @@ class NonReservedNameTest extends UniTest:
           s"table t = {\n  a: int\n  ${w}: long\n}",
           s"select {${w}: 1, b: 2}",
           s"from t exclude ${w}",
+          s"from t exclude a, ${w}",
+          s"from t shift a, ${w}",
+          s"from t pivot on a, ${w}",
           s"from t shift ${w}",
           s"from t rename ${w} as n, ${w} as m",
           s"rename table ${w} to c"
@@ -48,23 +52,64 @@ class NonReservedNameTest extends UniTest:
     }
   }
 
+  test("name a column or an argument with such a word") {
+    for w <- List("count", "end", "stage") do
+      bodyOf(s"from t select ${w} = a.sum, b") shouldMatch { case p: Project =>
+        p.selectItems.map(_.fullName) shouldBe List(w, "b")
+      }
+      bodyOf(s"from daily(start = 1, ${w} = 2)") shouldMatch { case f: TableFunctionCall =>
+        f.args.map(_.name.map(_.name)) shouldBe List(Some("start"), Some(w))
+      }
+      bodyOf(s"from t select f(${w} = 1) as x") shouldMatch { case p: Project =>
+        p.collectExpressions { case f: FunctionArg =>
+            f.paramName.exists(_.name == w)
+          }
+          .size shouldBe 1
+      }
+  }
+
+  test("take to and from as names of the arguments of call and activate") {
+    for text <- List(
+        "call mail.send(to: 'x', from: 'y')",
+        "from t | activate('email', to: 'x', from: 'y')"
+      )
+    do
+      val args =
+        bodyOf(text) match
+          case c: CallTool =>
+            c.args
+          case a: FlowActivate =>
+            a.params
+              .collect { case f: FunctionArg =>
+                f
+              }
+          case other =>
+            fail(s"Unexpected plan: ${other}")
+      args.map(_.name.map(_.name)) shouldBe List(Some("to"), Some("from"))
+    // These start a typed literal
+    bodyOf("call f(null: string)") shouldMatch { case c: CallTool =>
+      c.args.map(_.name) shouldBe List(None)
+    }
+  }
+
   test("tell a column from the operator after a list") {
-    bodyOf("from t exclude a, stage, b") shouldMatch { case e: ExcludeColumnsFromRelation =>
-      e.columnNames.map(_.leafName) shouldBe List("a", "stage", "b")
+    bodyOf("from t exclude a, count") shouldMatch { case e: ExcludeColumnsFromRelation =>
+      e.columnNames.map(_.leafName) shouldBe List("a", "count")
     }
-    bodyOf("from t exclude a, count, b") shouldMatch { case Join(_, _: Count, _, _, _, _) =>
+    bodyOf("from t exclude a,\ncount") shouldMatch { case e: ExcludeColumnsFromRelation =>
+      e.columnNames.map(_.leafName) shouldBe List("a", "count")
     }
-    bodyOf("from t pivot on a\ncount, b") shouldMatch { case Join(_, _: Count, _, _, _, _) =>
+    bodyOf("from t shift a, count") shouldMatch { case s: ShiftColumns =>
+      s.shiftItems.map(_.leafName) shouldBe List("a", "count")
     }
-    bodyOf("from t exclude a\ncount") shouldMatch { case _: Count =>
+    bodyOf("from t pivot on a, count") shouldMatch { case p: Pivot =>
+      p.pivotKeys.map(_.name.fullName) shouldBe List("a", "count")
     }
-    bodyOf("from t exclude a,\ncount") shouldMatch { case _: Count =>
-    }
-    bodyOf("from t pivot on a\ncount") shouldMatch { case _: Count =>
-    }
-    bodyOf("from t pivot on stage") shouldMatch { case p: Pivot =>
-      p.pivotKeys.map(_.name.fullName) shouldBe List("stage")
-    }
+    for op <- List("exclude", "shift", "pivot on") do
+      bodyOf(s"from t ${op} a\ncount") shouldMatch { case _: Count =>
+      }
+      bodyOf(s"from t ${op} a,\n| count") shouldMatch { case _: Count =>
+      }
   }
 
   test("go on after a window without an argument list") {
