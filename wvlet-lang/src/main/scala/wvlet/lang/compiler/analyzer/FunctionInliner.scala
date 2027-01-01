@@ -743,7 +743,21 @@ object FunctionInliner extends ContextLogSupport:
           base
 
     def bind(definition: Expression, args: List[(TermName, Expression)]): Expression =
-      val e     = withOwnLambdas(definition)
+      val own = withOwnLambdas(definition)
+      val e   =
+        if LambdaNames.hasLambda(own) then
+          val values   = args.map((name, arg) => name.name -> (() => LambdaNames.freeNames(arg)))
+          val receiver =
+            base match
+              case _: DotRef =>
+                List(LambdaNames.Receiver -> (() => LambdaNames.freeNames(callerQualifier)))
+              case _ =>
+                Nil
+          own.transformUpExpression(
+            LambdaNames.renaming((values ++ receiver).toMap, args.map(_._1.name).toSet)
+          )
+        else
+          own
       val names = StructFields.nonReferences(e)
       e.transformUpExpression {
         case th: This =>
@@ -764,6 +778,7 @@ object FunctionInliner extends ContextLogSupport:
             case None =>
               i
       }
+    end bind
 
     // Parameters without an argument take their default values, which may read `this` and the
     // parameters before them
@@ -1148,18 +1163,32 @@ object FunctionInliner extends ContextLogSupport:
     */
   private def applyLambda(lambda: LambdaExpr, args: List[Expression]): Expression =
     val bindings = lambda.args.zip(args)
-    lambda
-      .body
-      .transformUpExpression { case id: Identifier =>
-        bindings
-          .collectFirst {
-            case (param, arg)
-                if (!param.symbol.isNoSymbol && (id.symbol eq param.symbol)) ||
-                  (param.symbol.isNoSymbol && id.leafName == param.leafName) =>
-              arg
-          }
-          .getOrElse(id)
-      }
+    val body     =
+      if LambdaNames.hasLambda(lambda.body) then
+        // A nested lambda that reuses a parameter's name is told apart by its symbol
+        val byName = lambda.args.filter(_.symbol.isNoSymbol).map(_.leafName).toSet
+        lambda
+          .body
+          .transformUpExpression(
+            LambdaNames.renaming(
+              bindings
+                .map((param, arg) => param.leafName -> (() => LambdaNames.freeNames(arg)))
+                .toMap,
+              byName
+            )
+          )
+      else
+        lambda.body
+    body.transformUpExpression { case id: Identifier =>
+      bindings
+        .collectFirst {
+          case (param, arg)
+              if (!param.symbol.isNoSymbol && (id.symbol eq param.symbol)) ||
+                (param.symbol.isNoSymbol && id.leafName == param.leafName) =>
+            arg
+        }
+        .getOrElse(id)
+    }
 
   /**
     * Inline a function application if a corresponding function definition is found; otherwise
@@ -1923,6 +1952,12 @@ object FunctionInliner extends ContextLogSupport:
 
     // Replace identifier references to parameters with their argument values
     body
+      .transformUpExpressions(
+        LambdaNames.renaming(
+          paramMap.map((name, arg) => name.name -> (() => LambdaNames.freeNames(arg))).toMap,
+          paramNames.map(_.name).toSet
+        )
+      )
       .transformUpExpressions {
         case i: Identifier if paramMap.contains(Name.termName(i.leafName)) =>
           paramMap(Name.termName(i.leafName))
