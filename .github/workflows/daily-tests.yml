@@ -114,9 +114,5 @@ jobs:
       - name: Open or update the issue
         env:
           GH_TOKEN: ${{ github.token }}
-          WORKFLOW: ${{ github.workflow }}
           RESULTS: ${{ toJSON(needs) }}
-          REPO: ${{ github.repository }}
-          SHA: ${{ github.sha }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: .github/scripts/report-scheduled-failure.sh
