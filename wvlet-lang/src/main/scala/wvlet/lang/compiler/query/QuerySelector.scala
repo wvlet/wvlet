@@ -129,10 +129,17 @@ object QuerySelector:
         unit.sourceFile.length - 1
       else
         val offset = unit.sourceFile.offsetAt(linePosition)
-        if selection == QuerySelection.Single then
-          statementNear(unit, offset).map(_.span.end).getOrElse(offset)
-        else
-          offset
+        selection match
+          case QuerySelection.Single =>
+            statementNear(unit, offset).map(_.span.end).getOrElse(offset)
+          case QuerySelection.AllBefore =>
+            // The span of a save starts at its own keyword, after its query
+            statements(unit.unresolvedPlan)
+              .find(_._2.containsInclusive(offset))
+              .map(_._1.span.end)
+              .getOrElse(offset)
+          case _ =>
+            offset
 
     selectQuery(unit.resolvedPlan, targetOffset, selection)
 

@@ -59,6 +59,9 @@ class DataFilePathTest extends UniTest:
     DuckDBAnalyzer.usesJsonAnalyzer("events.jsonl", jsonl) shouldBe true
     DuckDBAnalyzer.usesJsonAnalyzer("https://host/events.jsonl", jsonl) shouldBe false
     DuckDBAnalyzer.usesJsonAnalyzer("s3://bucket/events.jsonl", jsonl) shouldBe false
+    // DuckDB expands the wildcards
+    DuckDBAnalyzer.usesJsonAnalyzer("events-?.jsonl", jsonl) shouldBe false
+    DuckDBAnalyzer.usesJsonAnalyzer("events-*.jsonl", jsonl) shouldBe false
   }
 
   test("should route JSON family to JSONAnalyzer unless zstd-compressed") {

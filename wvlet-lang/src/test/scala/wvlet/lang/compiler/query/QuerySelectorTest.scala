@@ -53,12 +53,14 @@ class QuerySelectorTest extends UniTest:
   test("should select the statements up to the cursor, without the queries inside them") {
     val unit = CompilationUnit.fromWvletString(text)
     Compiler.default(".").compileSingleUnit(unit).hasFailures shouldBe false
-    QuerySelector.selectQuery(unit, LinePosition(6, 1), QuerySelection.AllBefore) match
-      case p: PackageDef =>
-        p.statements.map(s => text.take(s.span.end).linesIterator.toSeq.last) shouldBe
-          List("from [[1]] as t(a)", "save to second")
-      case other =>
-        fail(s"unexpected: ${other.nodeName}")
+    // In the query of the save, and at its keyword
+    for line <- List(5, 6) do
+      QuerySelector.selectQuery(unit, LinePosition(line, 1), QuerySelection.AllBefore) match
+        case p: PackageDef =>
+          p.statements.map(s => text.take(s.span.end).linesIterator.toSeq.last) shouldBe
+            List("from [[1]] as t(a)", "save to second")
+        case other =>
+          fail(s"unexpected: ${other.nodeName}")
   }
 
 end QuerySelectorTest
