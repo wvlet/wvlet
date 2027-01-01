@@ -171,6 +171,19 @@ def identifierCases : List String :=
     jobj (infoFields found ++ [("column", jstr (columnStr column)),
       ("result", identStr (identify found id column))])
 
+def qualifierStr : QualifierResult Info → String
+  | .relation => jstr "relation"
+  | .column => jstr "column"
+  | .symbol _ => jstr "symbol"
+  | .unresolved => jstr "unresolved"
+
+/-- `x` in `x.name`, with and without a relation `x` in the input. -/
+def qualifierCases : List String :=
+  infos.flatMap fun found => [Column.none, .untyped, .typed, .parameter].flatMap fun column =>
+    [false, true].map fun related =>
+      jobj (infoFields found ++ [("column", jstr (columnStr column)), ("related", jbool related),
+        ("result", qualifierStr (qualifier found id column related))])
+
 def relStr : RelResult → String
   | .localRelation => "local"
   | .keep => "keep"
@@ -236,6 +249,7 @@ def fixture : String :=
   "  \"scopes\": " ++ jarrayLines (programs.map scopeCase) ++ ",\n" ++
   "  \"globals\": " ++ jarrayLines globalCases ++ ",\n" ++
   "  \"identifiers\": " ++ jarrayLines identifierCases ++ ",\n" ++
+  "  \"qualifiers\": " ++ jarrayLines qualifierCases ++ ",\n" ++
   "  \"relations\": " ++ jarrayLines relationCases ++ ",\n" ++
   "  \"picks\": " ++ jarrayLines pickCases ++ ",\n" ++
   "  \"qualified\": " ++ jarrayLines qualifiedCases ++ "\n" ++

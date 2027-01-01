@@ -26,6 +26,7 @@ import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.IntType
 import wvlet.lang.model.DataType.LongType
 import wvlet.lang.model.DataType.NamedType
+import wvlet.lang.model.RelationType
 import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.Type.ErrorType
 import wvlet.lang.model.Type.FunctionType
@@ -391,37 +392,50 @@ class NameLookupConformanceTest extends UniTest:
           scope.add(n0, sym)
           body(Some(sym))
 
+  /** Type the identifier `n0` beside the case's symbol and column, and read what `of` asks of it */
+  private def withIdentifier[A](c: Map[String, JSONValue], relations: List[RelationType] = Nil)(
+      of: Context ?=> (Identifier, Option[Symbol], List[NamedType]) => A
+  ): A =
+    val scope = Scope.newScope(0)
+    val input =
+      c.str("column") match
+        case "typed" =>
+          List(NamedType(n0, IntType))
+        case "untyped" =>
+          List(NamedType(n0, DataType.UnknownType))
+        case "none" | "parameter" =>
+          // The input of a relation in the model's body has no column for the parameter
+          Nil
+        case other =>
+          fail(s"Unknown column: ${other}")
+    val outer     = Context(global = newGlobal, scope = scope)
+    val columns   = SchemaType(None, Name.typeName("input"), input)
+    val inputType =
+      if relations.isEmpty then
+        columns
+      else
+        DataType.ConcatType(Name.typeName("joined"), columns :: relations)
+    withSymbol(c, scope) { sym =>
+      val ctx =
+        if c.str("column") == "parameter" then
+          val owner = Symbol(2, NoSpan)
+          owner.tree = modelWithParameter
+          outer.newContext(owner)
+        else
+          outer
+      given Context = ctx.withInputType(inputType)
+      val id        = UnquotedIdentifier("n0", NoSpan)
+      TyperRules.identifierRules(id)
+      of(id, sym, input)
+    }
+
+  end withIdentifier
+
   test("replay bare identifiers") {
     val identifiers = cases("identifiers")
     identifiers.nonEmpty shouldBe true
     identifiers.foreach { c =>
-      val scope = Scope.newScope(0)
-      val input =
-        c.str("column") match
-          case "typed" =>
-            List(NamedType(n0, IntType))
-          case "untyped" =>
-            List(NamedType(n0, DataType.UnknownType))
-          case "none" | "parameter" =>
-            // The input of a relation in the model's body has no column for the parameter
-            Nil
-          case other =>
-            fail(s"Unknown column: ${other}")
-      val outer     = Context(global = newGlobal, scope = scope)
-      val inputType = SchemaType(None, Name.typeName("input"), input)
-      val (id, sym) =
-        withSymbol(c, scope) { sym =>
-          val ctx =
-            if c.str("column") == "parameter" then
-              val owner = Symbol(2, NoSpan)
-              owner.tree = modelWithParameter
-              outer.newContext(owner)
-            else
-              outer
-          val id = UnquotedIdentifier("n0", NoSpan)
-          TyperRules.identifierRules(using ctx.withInputType(inputType))(id)
-          (id, sym)
-        }
+      val (id, sym, input) = withIdentifier(c)((_, _, _))
       clue(s"case ${c}") {
         c.str("result") match
           case "column" =>
@@ -433,6 +447,29 @@ class NameLookupConformanceTest extends UniTest:
             id.tpe.isInstanceOf[ErrorType] shouldBe true
           case other =>
             fail(s"Unknown identifier result: ${other}")
+      }
+    }
+  }
+
+  test("replay the qualifiers of columns") {
+    val qualifiers = cases("qualifiers")
+    qualifiers.nonEmpty shouldBe true
+    val columns = SchemaType(
+      None,
+      Name.typeName("t"),
+      List(NamedType(Name.termName("b"), LongType))
+    )
+    val relation = DataType.AliasedType(Name.typeName("n0"), columns)
+    qualifiers.foreach { c =>
+      val relations = Option.when(c.bool("related"))(relation).toList
+      val (id, tpe) =
+        withIdentifier(c, relations)((id, _, _) => (id, TyperRules.identifierQualifierType(id)))
+      clue(s"case ${c}") {
+        if c.str("result") == "relation" then
+          tpe shouldBe columns
+        else
+          tpe shouldBe id.tpe
+          tpe shouldNotBe columns
       }
     }
   }

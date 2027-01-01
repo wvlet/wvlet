@@ -600,6 +600,26 @@ object TyperRules:
   }
 
   /**
+    * The type of `x` in `x.name`. A relation of the input named `x` hides the definitions of that
+    * name, as in the rest of the query, but not a column, a lambda's parameter, or a model's
+    * argument
+    */
+  private[compiler] def identifierQualifierType(id: Identifier)(using ctx: Context): Type =
+    def isDefinition(sym: Symbol): Boolean =
+      sym.isCompleting || sym.tree.isInstanceOf[ValDef] ||
+        !sym.symbolInfo.isInstanceOf[ValSymbolInfo]
+    val mayNameRelation =
+      id.tpe match
+        case _: ErrorType =>
+          true
+        case _ =>
+          id.symbol != Symbol.NoSymbol && isDefinition(id.symbol)
+    Option
+      .when(mayNameRelation)(id.unquotedValue)
+      .flatMap(RelationType.findRelation(ctx.inputType, _))
+      .getOrElse(id.tpe)
+
+  /**
     * Rules for typing DotRef expressions: field access on a schema-typed qualifier, or a method
     * reference (e.g. {{{x.to_double}}}) typed by the method's declared return type. Typing a method
     * reference lets an enclosing call resolve its qualifier type without inlining the reference
@@ -617,9 +637,8 @@ object TyperRules:
                   r
               }
               .getOrElse(row.tpe)
-          case (id: Identifier, _: (ErrorType | Type.FunctionType)) =>
-            // Not a column: the qualifier may name a relation in the input, which hides a function
-            RelationType.findRelation(ctx.inputType, id.unquotedValue).getOrElse(id.tpe)
+          case (id: Identifier, _) =>
+            identifierQualifierType(id)
           case (_, t) =>
             t
       val fieldName = dotRef.name.leafName
