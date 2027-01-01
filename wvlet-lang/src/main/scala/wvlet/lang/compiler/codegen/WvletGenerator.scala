@@ -146,6 +146,8 @@ class WvletGenerator(
               )
             ) + ws + indentedBrace(concatStmts(f.body))
           }
+        case t: TransactionBlock if t.rollback =>
+          unsupportedNode("A transaction that ends with ROLLBACK", t.span)
         case t: TransactionBlock =>
           code(t) {
             text("transaction") + ws + indentedBrace(concatStmts(t.body))
@@ -1787,7 +1789,7 @@ class WvletGenerator(
       if name.matches("[A-Za-z_][A-Za-z0-9_]*") && !WvletToken.keywords.exists(_.str == name) then
         name
       else
-        s"'${name.replace("'", "\\'")}'"
+        s"'${name.replace("'", "''")}'"
     wl(g.kind, quoted)
 
   /**

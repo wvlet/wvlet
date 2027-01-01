@@ -2748,7 +2748,16 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           ) && !isHive =>
         val baseQuery = List(
           group(wl("select distinct", "catalog_name as name")),
-          group(wl("from", "information_schema.schemata"))
+          // Each catalog of Trino has its own information_schema, which lists only that one
+          group(
+            wl(
+              "from",
+              if dbType == DBType.Trino then
+                "system.metadata.catalogs"
+              else
+                "information_schema.schemata"
+            )
+          )
         )
         val queryWithFilter =
           baseQuery ++
@@ -5570,7 +5579,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         val sql = query(s.query, SQLBlock())(using InStatement)
         parenBlock(sql)
       case i: IfExpr =>
-        text("if") + paren(cl(expr(i.cond), expr(i.onTrue), expr(i.onFalse)))
+        if dbType.supportIfFunction then
+          text("if") + paren(cl(expr(i.cond), expr(i.onTrue), expr(i.onFalse)))
+        else
+          expr(CaseExpr(None, List(WhenClause(i.cond, i.onTrue, i.span)), Some(i.onFalse), i.span))
       case n: Not =>
         // Parenthesize and/or children: `not a or b` binds as `(not a) or b` in SQL
         wl("not", operand(n.child, SqlPrecedence.Not))
