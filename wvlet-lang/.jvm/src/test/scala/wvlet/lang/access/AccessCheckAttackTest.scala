@@ -190,11 +190,20 @@ class AccessCheckAttackTest extends UniTest:
     // Long queries repeat what the short ones have
     .filter(_.text.length < 6000)
 
+  private def isTemplate(n: SyntaxTreeNode): Boolean =
+    n match
+      case s: InterpolatedString =>
+        s.prefix.leafName == "s"
+      case _ =>
+        false
+
   private def placesOf(q: Query): Seq[Place] =
     val places                                                   = Seq.newBuilder[Place]
     def loop(owner: SyntaxTreeNode, field: String, x: Any): Unit =
       x match
-        case n: SyntaxTreeNode =>
+        // Text put into s"..." stays text
+        case _: StringPart if isTemplate(owner) =>
+        case n: SyntaxTreeNode                  =>
           n match
             case e: Expression if e.span.exists && e.span.size > 0 && e.span.end <= q.text.length =>
               places +=

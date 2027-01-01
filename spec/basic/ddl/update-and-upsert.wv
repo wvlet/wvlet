@@ -54,6 +54,23 @@ test _.size should be 3
 
 drop table ddl3_accounts
 
+-- Texts of an update and of a merge clause are put together as in a query
+from [[1, 'a', 3], [2, null, 4]] as t(id, name, n)
+save to ddl3_texts
+
+from ddl3_texts
+update name = name + '_x'
+
+from [[2, 'b', 5]] as t(id, name, n)
+append to ddl3_texts on id
+  when matched then update name = s"${new.id}-${new.n}"
+
+from ddl3_texts
+order by id
+test _.rows should be [[1, 'a_x', 3], [2, '2-5', 4]]
+
+drop table ddl3_texts
+
 -- Updated columns whose names SQL has to quote
 from [[1, 10, 5, 0], [2, 20, 6, 0]] as t(id, `a b`, `order`, `Select`)
 save to ddl3_quoted

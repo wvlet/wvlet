@@ -83,7 +83,7 @@ trait Expression extends SyntaxTreeNode with LogSupport:
         false
 
   /** `f` applied to each element, in a loop that adds few frames per level of a deep expression */
-  private def mapElements(f: Any => AnyRef): IndexedSeq[AnyRef] =
+  protected def mapElements(f: Any => AnyRef): IndexedSeq[AnyRef] =
     val n    = productArity
     val args = Array.ofDim[AnyRef](n)
     var i    = 0
