@@ -377,7 +377,9 @@ object RowFns:
     },
     "map" -> { p =>
       val n = p(0).asInstanceOf[Int]
-      x => ListMap.from((0 until n).map(i => x(i) -> x(n + i)))
+      x =>
+        CollectionArguments.checkKeys(x.take(n))
+        ListMap.from((0 until n).map(i => x(i) -> x(n + i)))
     },
     "extract"  -> (p => extract(str(p(0)), ptype(p(1)), bool(p(2)))),
     "to_local" -> (_ => a => TimeZones.toLocal(a(0).asInstanceOf[Long], a(1).asInstanceOf[String])),

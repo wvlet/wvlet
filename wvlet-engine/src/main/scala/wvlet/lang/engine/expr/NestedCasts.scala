@@ -297,8 +297,7 @@ private[engine] object NestedCasts:
               // A key that fails makes the whole map NULL; a value that fails, only that value
               attempt(tryCast) {
                 val keys = m.keys.toList.map(castValue(_, k, tryCast = false))
-                if keys.distinct.size != keys.size then
-                  throw StatusCode.INVALID_ARGUMENT.newException("Map keys must be unique")
+                CollectionArguments.checkKeys(keys)
                 ListMap.from(keys.zip(m.values.map(castValue(_, vt, tryCast))))
               }
             case _: String =>
