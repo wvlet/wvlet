@@ -106,7 +106,12 @@ object BuiltinFunctions:
     else if booleanFunctions.contains(fn) then
       Some(BooleanType)
     else if stringFunctions.contains(fn) then
-      Some(StringType)
+      args.headOption.map(_.value.dataType) match
+        // Trino and DuckDB also have these functions for arrays
+        case Some(array: ArrayType) if fn == "concat" || fn == "reverse" =>
+          Some(array)
+        case _ =>
+          Some(StringType)
     else if doubleFunctions.contains(fn) then
       Some(DoubleType)
     else if firstArgTypeFunctions.contains(fn) then

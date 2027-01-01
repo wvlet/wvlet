@@ -11,9 +11,10 @@ import wvlet.uni.test.UniTest
 /** Hive SQL generated through the whole compiler, with the Hive rewrite phases */
 class HiveRewriteTest extends UniTest:
 
-  private def hiveSQL(wv: String): String =
+  private def hiveSQL(wv: String): String = hiveSQL(CompilationUnit.fromWvletString(wv))
+
+  private def hiveSQL(unit: CompilationUnit): String =
     val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.Hive))
-    val unit     = CompilationUnit.fromWvletString(wv)
     val result   = compiler.compileSingleUnit(unit)
     val ctx      = result.context.withCompilationUnit(unit).newContext(Symbol.NoSymbol)
     GenSQL.generateSQL(unit)(using ctx).replaceAll("\\s+", " ")
@@ -31,6 +32,24 @@ class HiveRewriteTest extends UniTest:
       "regexp(a, 'x') as m"
   }
 
+  test("should keep an unnest whose positions Hive can't give") {
+    def from(ordinality: String) = hiveSQL(
+      CompilationUnit.fromSqlString(s"select * from t cross join unnest(arr)${ordinality}")
+    )
+    from("") shouldContain "lateral view explode(arr)"
+    from(" with ordinality") shouldNotContain "explode"
+    from(" with ordinality") shouldContain "with ordinality"
+  }
+
+  test("should keep the constant arguments of an aggregate with a filter") {
+    def select(expr: String) = hiveSQL(
+      CompilationUnit.fromSqlString(s"select ${expr} filter (where c) from t")
+    )
+    for f <- List("percentile_approx", "percentile_cont") do
+      select(s"${f}(x, 0.5)") shouldContain s"${f}(if(c, x, null), 0.5)"
+    select("max_by(x, y)") shouldContain "max_by(if(c, x, null), if(c, y, null))"
+  }
+
   test("should rewrite cross join unnest to lateral view") {
     val sql = hiveSQL("""from [['a', [1, 2]]] as t(a, arr)
         |cross join unnest(arr) as u(x)
@@ -38,3 +57,5 @@ class HiveRewriteTest extends UniTest:
     sql shouldContain "lateral view explode(arr) u as x"
     sql shouldNotContain "unnest"
   }
+
+end HiveRewriteTest
