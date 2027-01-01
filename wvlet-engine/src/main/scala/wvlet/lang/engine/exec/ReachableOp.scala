@@ -128,12 +128,11 @@ class ReachableOp(
       searchers(t)
     // Each chunk's searches finish before its rows are emitted, so the output stays in start order
     Iterator
-      .unfold((0, tasks, MemoryContext.NoOp)) { (lo, chunk, emitted) =>
-        emitted.release()
+      .unfold((0, tasks, IndexedSeq.empty[ReachableOp.Walks])) { (lo, chunk, emitted) =>
+        emitted.foreach(_.free())
         Option.when(lo < starts.length) {
           QueryToken.check()
           val hi    = math.min(starts.length.toLong, lo.toLong + chunk).toInt
-          val rows  = memory.child()
           val parts =
             if tasks > 1 && hi - lo > 1 then
               val n = math.min(tasks, hi - lo)
@@ -141,16 +140,16 @@ class ReachableOp(
                 // Contiguous ranges keep the start order across tasks
                 val from = (lo + (hi - lo).toLong * t / n).toInt
                 val to   = (lo + (hi - lo).toLong * (t + 1) / n).toInt
-                searcher(t).search(starts, from, to, limit, rows)
+                searcher(t).search(starts, from, to, limit, memory.child())
               }
             else
-              IndexedSeq(searcher(0).search(starts, lo, hi, limit, rows))
+              IndexedSeq(searcher(0).search(starts, lo, hi, limit, memory.child()))
           val next =
             if parts.map(_.size.toLong).sum * 2 <= ReachableOp.RowsPerTask.toLong * tasks then
               math.min(chunk * 2, ReachableOp.StartsPerTask * tasks)
             else
               math.max(tasks, chunk / 2)
-          (parts, (hi, next, rows))
+          (parts, (hi, next, parts))
         }
       }
       .flatMap(_.iterator.flatMap(_.batches(ids)))
@@ -210,6 +209,13 @@ object ReachableOp:
     private val growing = memory.growing(3L * Integer.BYTES)
 
     def size: Int = count
+
+    /** Drop the rows, which nothing reads any more, and return their reservation */
+    def free(): Unit =
+      start = null
+      node = null
+      depth = null
+      memory.release()
 
     def add(from: Int, to: Int, level: Int): Unit =
       if count == start.length then

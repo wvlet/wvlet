@@ -38,7 +38,7 @@ A holder asks with `tryReserve`. False means that the query would pass its spill
 | Sort | Sorted runs, merged | `SortSpill` |
 | Window | Input rows by the PARTITION BY keys that all calls share. A top-N spills only the rows that its chunks keep (`WindowTopNInput`), each counted as it is ranked | `WindowSpill` |
 
-What doesn't spill: `HashAggOp` (global aggregates, morsel partials, and grouping on one thread), `DistinctOp`, INTERSECT and EXCEPT (`SetOpOp`), the query's result (except the embedded engine's cursors, which spool it past their budget or stream it: [embedding](embedding.md#result-contract)), nested-loop and as-of joins, windows without a shared key, and any holder with an `AnyT` column.
+What doesn't spill: `HashAggOp` (global aggregates, morsel partials, and grouping on one thread), `DistinctOp`, INTERSECT and EXCEPT (`SetOpOp`), the query's result (except the embedded engine's cursors, which spool it past their budget or stream it: [embedding](embedding.md#result-contract)), nested-loop and as-of joins, the graphs of `connected_components` and `reachable`, windows without a shared key, and any holder with an `AnyT` column.
 
 Rules for a holder that spills:
 
