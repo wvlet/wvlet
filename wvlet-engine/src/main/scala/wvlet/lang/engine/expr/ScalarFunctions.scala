@@ -489,7 +489,7 @@ object ScalarFunctions:
     val micros: Long =
       ptype match
         case PType.Date =>
-          v.asInstanceOf[Int].toLong * ValueOps.MicrosPerDay
+          ValueOps.dateToTimestamp(v.asInstanceOf[Int])
         case _ =>
           DateTimeFunctions.untypedTimestamp("date_trunc", v)
     val day                       = Math.floorDiv(micros, ValueOps.MicrosPerDay).toInt

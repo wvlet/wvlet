@@ -14,6 +14,7 @@
 package wvlet.lang.engine.vector
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 
 import java.math.BigDecimal as JBigDecimal
 import java.math.RoundingMode
@@ -72,7 +73,10 @@ object ValueOps:
           throw castError(d, "long")
         r.toLong
       case b: JBigDecimal =>
-        b.setScale(0, RoundingMode.HALF_UP).longValueExact()
+        val n = b.setScale(0, RoundingMode.HALF_UP).toBigInteger
+        if n.bitLength() > 63 then
+          throw castError(b.toPlainString, "long: it is out of the range of 64 bits")
+        n.longValue()
       case b: Boolean =>
         if b then
           1L
@@ -524,7 +528,7 @@ object ValueOps:
             case PType.Str =>
               parseDate(v.asInstanceOf[String])
             case PType.Timestamp | PType.TimestampTz =>
-              Math.floorDiv(v.asInstanceOf[Long], MicrosPerDay).toInt
+              timestampToDate(v.asInstanceOf[Long])
             case _ =>
               throw castError(v, "date")
         case PType.Timestamp =>
@@ -532,7 +536,7 @@ object ValueOps:
             case PType.Str =>
               parseTimestamp(v.asInstanceOf[String])
             case PType.Date =>
-              v.asInstanceOf[Int].toLong * MicrosPerDay
+              dateToTimestamp(v.asInstanceOf[Int])
             // The session time zone is UTC: the wall-clock time of an instant has the same micros
             case PType.TimestampTz =>
               v
@@ -543,7 +547,7 @@ object ValueOps:
             case PType.Str =>
               parseTimestampTz(v.asInstanceOf[String])
             case PType.Date =>
-              v.asInstanceOf[Int].toLong * MicrosPerDay
+              dateToTimestamp(v.asInstanceOf[Int])
             case PType.Timestamp =>
               v
             case _ =>
@@ -705,6 +709,23 @@ object ValueOps:
       throw StatusCode.INVALID_ARGUMENT.newException("Date and time not in timestamp range")
     micros
 
+  /** The midnight of a date, where an infinite date is an infinite timestamp */
+  private[engine] def dateToTimestamp(days: Int): Long =
+    if days == Int.MaxValue then
+      Long.MaxValue
+    else if days == -Int.MaxValue then
+      -Long.MaxValue
+    else
+      addDaysAndMicros(0L, days, 0L)
+
+  private def timestampToDate(micros: Long): Int =
+    if micros == Long.MaxValue then
+      Int.MaxValue
+    else if micros == -Long.MaxValue then
+      -Int.MaxValue
+    else
+      Math.floorDiv(micros, MicrosPerDay).toInt
+
   /** `micros + days + extra`, failing past DuckDB's timestamp range */
   def addDaysAndMicros(micros: Long, days: Long, extra: Long): Long =
     try
@@ -722,6 +743,9 @@ object ValueOps:
       s
     else
       ("0" * (width - s.length)) + s
+
+  private[vector] def isInfinite(micros: Long): Boolean =
+    micros == Long.MaxValue || micros == -Long.MaxValue
 
   /**
     * DuckDB's text of its infinite dates and timestamps, which it stores as the largest value of
@@ -822,6 +846,9 @@ object ValueOps:
   // An offset after a time: +05, +05:30, -0530, +05:30:15
   private val TimeOffset = """[+-](\d{2})(:?\d{2})?(:?\d{2})?""".r
 
+  // Of a timestamp also +9, which DuckDB doesn't read
+  private val HourOffset = """[+-]\d""".r
+
   /** Format an instant in the session time zone, UTC, as DuckDB does (`2024-01-01 01:00:00+00`) */
   def formatTimestampTz(micros: Long): String = s"${formatTimestamp(micros)}+00"
 
@@ -895,7 +922,7 @@ object ValueOps:
       case Some(z) =>
         parseOffsetSeconds(z) match
           case Some(sec) =>
-            local - sec * MicrosPerSecond
+            addDaysAndMicros(local, 0L, -sec * MicrosPerSecond)
           case None =>
             TimeZones.toInstant(local, z)
 
@@ -909,12 +936,12 @@ object ValueOps:
           -1L
         else
           1L
-      val digits = z.tail.filter(_ != ':')
-      if digits.isEmpty || digits.length > 6 || !digits.forall(_.isDigit) then
+      if !TimeOffset.matches(z) && !HourOffset.matches(z) then
         throw castError(z, "time zone offset")
-      val hh = digits.take(2).toLong
-      val mm = (digits.slice(2, 4) + "00").take(2).toLong
-      val ss = (digits.slice(4, 6) + "00").take(2).toLong
+      val digits = z.tail.filter(_ != ':')
+      val hh     = digits.take(2).toLong
+      val mm     = (digits.slice(2, 4) + "00").take(2).toLong
+      val ss     = (digits.slice(4, 6) + "00").take(2).toLong
       Some(sign * (hh * 3600L + mm * 60L + ss))
     else
       None
@@ -932,9 +959,9 @@ object ValueOps:
         parseTime(s, t.substring(i + 1).trim, "timestamp")
     // Past 294247-01-10 the micros don't fit a Long
     try
-      (Math.addExact(Math.multiplyExact(days.toLong, MicrosPerDay), micros), zone)
+      (addDaysAndMicros(0L, days, micros), zone)
     catch
-      case _: ArithmeticException =>
+      case _: WvletLangException =>
         throw castError(s, "timestamp")
 
   end parseLocalTimestamp

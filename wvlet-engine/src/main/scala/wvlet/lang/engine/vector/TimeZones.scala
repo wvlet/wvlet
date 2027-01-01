@@ -44,7 +44,10 @@ object TimeZones extends TimeZoneCompatImpl:
 
   /** The wall-clock time in `zone` of an instant (`tstz AT TIME ZONE zone`) */
   def toLocal(instantMicros: Long, zone: String): Long =
-    instantMicros + offsetMicros(zone, instantMicros)
+    if ValueOps.isInfinite(instantMicros) then
+      instantMicros
+    else
+      ValueOps.addDaysAndMicros(instantMicros, 0L, offsetMicros(zone, instantMicros))
 
   /**
     * The instant of a wall-clock time in `zone` (`ts AT TIME ZONE zone`). As in DuckDB, a time
@@ -52,22 +55,17 @@ object TimeZones extends TimeZoneCompatImpl:
     * New York is 07:30 UTC), and a repeated time uses the offset after the transition
     */
   def toInstant(localMicros: Long, zone: String): Long =
-    val day    = ValueOps.MicrosPerDay
-    val before = offsetMicros(zone, localMicros - day)
-    val after  = offsetMicros(zone, localMicros + day)
-    if before == after then
-      localMicros - before
+    val day                         = ValueOps.MicrosPerDay
+    def instant(offset: Long): Long = ValueOps.addDaysAndMicros(localMicros, 0L, -offset)
+    if ValueOps.isInfinite(localMicros) then
+      localMicros
     else
-      val i1      = localMicros - before
-      val i2      = localMicros - after
-      val i1Valid = offsetMicros(zone, i1) == before
-      val i2Valid = offsetMicros(zone, i2) == after
-      if i2Valid then
-        i2
-      else if i1Valid then
-        i1
+      val before = offsetMicros(zone, Math.max(localMicros, Long.MinValue + day) - day)
+      val after  = offsetMicros(zone, Math.min(localMicros, Long.MaxValue - day) + day)
+      if before != after && offsetMicros(zone, localMicros - after) == after then
+        instant(after)
       else
-        // In a gap: neither offset maps back to this wall-clock time
-        i1
+        // Also in a gap, where neither offset maps back to this wall-clock time
+        instant(before)
 
 end TimeZones

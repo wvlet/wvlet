@@ -204,17 +204,13 @@ a cast to a narrow DECIMAL is not checked	types/decimal/decimal_promotion.test	5
 a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	32	the engine accepts what must fail	3c0fe8538bb0	2
 a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	36	the engine accepts what must fail	6ca7b109d18b	2
 an ambiguous column is accepted	binder/duplicate_alias.test	34	the engine accepts what must fail	adfcc48be755	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	function/date/date_trunc_stats_out_of_range.test	21	the engine accepts what must fail	c72a14648f2e	1
 dates and timestamps: limits, infinity and BC	aggregate/aggregates/test_avg_timestamp_infinity.test	132	rows differ	6c76b1b4c65e	1
 dates and timestamps: limits, infinity and BC	aggregate/aggregates/test_avg_timestamp_infinity.test	73	rows differ	6c76b1b4c65e	1
 dates and timestamps: limits, infinity and BC	types/date/date_try_cast.test	120	rows differ	4ae6d4189892	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	130	rows differ	c5fa537ad963	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	151	rows differ	05c0680232ec	1
 dates and timestamps: limits, infinity and BC	types/date/date_try_cast.test	56	rows differ	4df71258ccb3	1
 dates and timestamps: limits, infinity and BC	types/date/date_try_cast.test	84	rows differ	c0c04402420d	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	94	rows differ	c8807da567b1	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/timestamp/timestamp_limits.test	68	the engine accepts what must fail	af9106dd31f3	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/timestamp/timestamp_offset_boundaries.test	5	rows differ	6906a209f6b9	1
 casts to narrow and unsigned integers are not checked	function/generic/test_barrier.test	48	the engine accepts what must fail	a92f06c71e93	1
 casts to narrow and unsigned integers are not checked	function/list/lambdas/reduce_initial.test	560	the engine accepts what must fail	4dbacfdf06e1	1
 casts to narrow and unsigned integers are not checked	function/numeric/test_round_integers.test	69	the engine accepts what must fail	b860fa3cf19e	1
@@ -239,15 +235,13 @@ dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test
 dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	155	rows differ	78c07d7566c8	1
 dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	161	rows differ	d1832142380d	3
 dates and timestamps: limits, infinity and BC	function/timestamp/test_timestamp_lower_bound.test	31	rows differ	b8e6270a06dd	1
-dates and timestamps: limits, infinity and BC	types/date/date_limits.test	140	the engine accepts what must fail	a79a959314dc	1
 dates and timestamps: limits, infinity and BC	types/date/test_bc_dates.test	31	rows differ	ef55031c5814	1
 dates and timestamps: limits, infinity and BC	types/date/test_bc_dates.test	67	rows differ	b330e6c69b39	1
-dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	209	rows differ	340d891fc017	1
+dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	209	rows differ	28236758ac78	1
 dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	281	rows differ	01a2300596e8	1
 dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	289	rows differ	e4b49b3f9e57	1
 dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	92	rows differ	475388600c2d	1
 dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	102	rows differ	dcf8f2f69328	1
-dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	87	rows differ	42d3e9e563f2	1
 decimal types, rounding and precision	function/numeric/decimal_mod.test	27	same values, other class	fb51f38290e8	1
 decimal types, rounding and precision	types/decimal/test_decimal.test	54	rows differ	e8bf4dd91e6d	1
 distances of FLOAT[] are computed in doubles	function/list/list_cosine_similarity.test	17	rows differ	209bdce87995	1

@@ -60,7 +60,7 @@ object RowFns:
   private def timestampMicros(t: PType, v: Any): Long =
     t match
       case PType.Date =>
-        v.asInstanceOf[Int].toLong * ValueOps.MicrosPerDay
+        ValueOps.dateToTimestamp(v.asInstanceOf[Int])
       case PType.Str =>
         ValueOps.parseTimestamp(v.asInstanceOf[String])
       case _ =>
@@ -137,7 +137,7 @@ object RowFns:
   private def toMicros(t: PType, v: Any): Long =
     t match
       case PType.Date =>
-        v.asInstanceOf[Int].toLong * ValueOps.MicrosPerDay
+        ValueOps.dateToTimestamp(v.asInstanceOf[Int])
       case _ =>
         v.asInstanceOf[Long]
 
