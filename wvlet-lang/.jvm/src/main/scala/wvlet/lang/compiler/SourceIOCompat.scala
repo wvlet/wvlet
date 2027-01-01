@@ -10,7 +10,6 @@ import wvlet.uni.io.WriteMode
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
-import java.nio.file.LinkOption
 import java.nio.file.Path
 
 trait SourceIOCompat:
@@ -44,12 +43,11 @@ trait SourceIOCompat:
       Nil
 
   // Every compile checks every source file, and IO.info also resolves the owner, group, and
-  // access flags: about 20x the cost of this one stat
+  // access flags: about 20x the cost of this one stat. The time of a link is that of its file, as
+  // the text is. On Native and Node.js, it is still the link's own
   def lastUpdatedAt(path: String): Long =
     try
-      Files
-        .getLastModifiedTime(Path.of(IOPath.parse(path).path), LinkOption.NOFOLLOW_LINKS)
-        .toMillis
+      Files.getLastModifiedTime(Path.of(IOPath.parse(path).path)).toMillis
     catch
       case _: IOException =>
         0L

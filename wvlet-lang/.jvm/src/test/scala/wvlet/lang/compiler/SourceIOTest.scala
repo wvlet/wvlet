@@ -35,6 +35,14 @@ class SourceIOTest extends UniTest:
     SourceIO.lastUpdatedAt(file.toString) shouldBe 1_700_000_000_000L
   }
 
+  test("should read the last-modified time of the file that a link leads to") {
+    val dir  = newFolder()
+    val file = Files.writeString(dir.resolve("a.wv"), "select 1")
+    val link = Files.createSymbolicLink(dir.resolve("link.wv"), file.toAbsolutePath)
+    Files.setLastModifiedTime(file, FileTime.fromMillis(1_700_000_000_000L))
+    SourceIO.lastUpdatedAt(link.toString) shouldBe 1_700_000_000_000L
+  }
+
   test("should list source files in natural order, numbers compared as numbers") {
     val dir = newFolder()
     List("q10.wv", "q2.wv", "q1.wv", "notes.txt").foreach(f =>
