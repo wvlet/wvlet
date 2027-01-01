@@ -783,7 +783,11 @@ object Typer extends Phase("typer") with LogSupport:
         )
         // The defs that the visited expression was inlined from in the earlier rounds
         var inlinePath: List[Symbol] = ctx.typerState.activeFunctions
-        val receivers                = FunctionInliner.Receivers()
+        // Whether the visited relation is one whose aggregations such as `x.avg` are resolved below
+        var hasAggregations = false
+        val receivers       = FunctionInliner.Receivers(e =>
+          hasAggregations && AggregationResolver.isAggregationShorthand(e)
+        )
         // The names that the lambdas around the visited expression bind
         var lambdaParams: Set[String]                      = Set.empty
         def inlineBare(id: Identifier): Option[Expression] =
@@ -938,6 +942,7 @@ object Typer extends Phase("typer") with LogSupport:
               t
             case r: Relation =>
               expandBareDefs = r.children.forall(_.relationType.isResolved)
+              hasAggregations = r.isInstanceOf[GeneralSelection]
               r.transformChildExpressions { case e: Expression =>
                 inlineExpr(e)
               }
