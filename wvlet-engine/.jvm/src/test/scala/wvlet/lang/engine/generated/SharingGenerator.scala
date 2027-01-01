@@ -260,7 +260,7 @@ object SharingGenerator:
             T.Str
           )
         case 3 =>
-          // Not lpad and rpad: see KnownDifferences, "lpad of a 4-byte character"
+          // Another function here changes the queries of the fixed seeds, and so their floors
           val to = const(pick(Seq("x", "y")), T.Str)
           E.Call("replace", List(s, const("a", T.Str), to), T.Str)
         case _ =>

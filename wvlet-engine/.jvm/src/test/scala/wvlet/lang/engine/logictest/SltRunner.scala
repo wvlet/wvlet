@@ -20,6 +20,7 @@ import wvlet.lang.compiler.codegen.WvletGenerator
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.fuzz.QuerySurvival
 import wvlet.lang.engine.generated.DifferentialRunner
 import wvlet.lang.engine.generated.DuckDB
 import wvlet.lang.engine.generated.Ran
@@ -43,10 +44,13 @@ enum SltOutcome(val label: String):
   case Skipped(reason: String)  extends SltOutcome("skipped")
   case TimedOut                 extends SltOutcome("timed out")
 
+  /** An error that is a bug of the compiler or the engine, also for a query that must fail */
+  case InternalError(message: String) extends SltOutcome("internal error")
+
   /** The file's values, in a column of another type class */
   case OtherClass(message: String) extends SltOutcome("same values, other class")
 
-  /** A query that must fail. Any error of the engine counts, so this is weak evidence */
+  /** A query that must fail. Any error for its author counts, so this is weak evidence */
   case BothFail extends SltOutcome("both fail")
 
   /** DuckDB rejects the query, as its file says, and the engine returns rows */
@@ -66,6 +70,8 @@ enum SltOutcome(val label: String):
       case Rejected(m) =>
         m
       case Crashed(m) =>
+        m
+      case InternalError(m) =>
         m
       case Skipped(m) =>
         m
@@ -711,6 +717,8 @@ class SltRunner(
               )
             case Ran.TimedOut =>
               SltOutcome.TimedOut
+            case f: Ran.Failed if QuerySurvival.isCrash(f.error) =>
+              SltRunner.failure(f)
             case _ =>
               SltOutcome.BothFail
         case Ran.Ok(_) =>
@@ -771,10 +779,8 @@ class SltRunner(
       runEngine(fault(sql)) match
         case Ran.TimedOut =>
           SltOutcome.TimedOut
-        case Ran.Failed(m, _: WvletLangException) =>
-          SltOutcome.Rejected(SltRunner.normalized(m))
-        case Ran.Failed(m, e) =>
-          SltOutcome.Crashed(SltRunner.normalized(s"${e.getClass.getSimpleName}: ${m}"))
+        case f: Ran.Failed =>
+          SltRunner.failure(f)
         case Ran.NotExpressible(m) =>
           SltOutcome.Crashed(m)
         case Ran.Ok(result) =>
@@ -827,10 +833,8 @@ class SltRunner(
           runEngine(fault(sql)) match
             case Ran.TimedOut =>
               SltOutcome.TimedOut
-            case Ran.Failed(m, _: WvletLangException) =>
-              SltOutcome.Rejected(SltRunner.normalized(m))
-            case Ran.Failed(m, e) =>
-              SltOutcome.Crashed(SltRunner.normalized(s"${e.getClass.getSimpleName}: ${m}"))
+            case f: Ran.Failed =>
+              SltRunner.failure(f)
             case Ran.Ok(rows) =>
               compare(q, rows) match
                 case None =>
@@ -1136,6 +1140,16 @@ object SltRunner:
     .replaceAll("'[^']*'|\"[^\"]*\"|`[^`]*`", "#")
     .replaceAll("-?[0-9]+", "N")
     .take(80)
+
+  /** The outcome of a query that the engine fails */
+  private[logictest] def failure(f: Ran.Failed): SltOutcome =
+    f.error match
+      case e if QuerySurvival.isCrash(e) =>
+        SltOutcome.InternalError(s"${e.getClass.getSimpleName}: ${f.message}")
+      case _: WvletLangException =>
+        SltOutcome.Rejected(normalized(f.message))
+      case e =>
+        SltOutcome.Crashed(normalized(s"${e.getClass.getSimpleName}: ${f.message}"))
 
   /** Lines and texts of the queries of records that aren't run */
   def queries(records: Seq[SltRecord]): Seq[(Int, String)] = records.flatMap {
