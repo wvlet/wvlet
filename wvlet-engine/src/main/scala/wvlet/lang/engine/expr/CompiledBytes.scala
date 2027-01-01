@@ -137,9 +137,7 @@ private[engine] object CompiledBytes:
         Some(Fn.Length(binary = false))
       case "length" if !r.nullSafe && r.ptype == PType.Int64 && args(PType.BinaryT) =>
         Some(Fn.Length(binary = true))
-      case "lower" | "upper"
-          if !r.nullSafe && r.ptype == PType.Str && args(PType.Str) &&
-            AsciiBytesKernel.asciiCaseIsRoot =>
+      case "lower" | "upper" if !r.nullSafe && r.ptype == PType.Str && args(PType.Str) =>
         Some(Fn.CaseMap(upper = r.name == "upper"))
       case "trim" | "ltrim" | "rtrim" if !r.nullSafe && r.ptype == PType.Str && args(PType.Str) =>
         Some(Fn.Trim(left = r.name != "rtrim", right = r.name != "ltrim"))

@@ -29,6 +29,12 @@ trait TextCompat:
     */
   def compileRegex(p: String, caseInsensitive: Boolean, dotAll: Boolean): Pattern
 
+  /**
+    * `upper` or `lower` of `s` by the platform's own function, or null where that may not map each
+    * code point alone, or is no faster
+    */
+  def platformCase(s: String, upper: Boolean): String
+
   /** Whether the platform's regex library has lookahead and lookbehind */
   def regexLookaround: Boolean
 
@@ -40,6 +46,38 @@ trait TextCompat:
   * Results against DuckDB are checked in EngineStdlibStringTest
   */
 object TextFunctions extends TextCompatImpl:
+
+  /**
+    * `upper` or `lower`, one code point at a time as in DuckDB and in every locale: `ß` is `ẞ`, not
+    * `SS`, and a sigma at the end of a word is `σ`
+    */
+  def mapCase(s: String, upper: Boolean): String =
+    val fast = platformCase(s, upper)
+    if fast != null then
+      fast
+    else
+      mapCodePoints(s, upper)
+
+  private def mapCodePoints(s: String, upper: Boolean): String =
+    def mapped(cp: Int): Int =
+      if !upper then
+        Character.toLowerCase(cp)
+      else if cp == 'ß' then
+        'ẞ'
+      else
+        Character.toUpperCase(cp)
+    // Both cases of a letter take the same number of characters
+    val out = s.toCharArray
+    var i   = 0
+    while i < out.length do
+      val c = out(i)
+      if Character.isHighSurrogate(c) && i + 1 < out.length then
+        Character.toChars(mapped(s.codePointAt(i)), out, i)
+        i += Character.charCount(s.codePointAt(i))
+      else
+        out(i) = mapped(c).toChar
+        i += 1
+    String(out)
 
   private def codePoints(s: String): Array[Int] =
     val out = Array.newBuilder[Int]

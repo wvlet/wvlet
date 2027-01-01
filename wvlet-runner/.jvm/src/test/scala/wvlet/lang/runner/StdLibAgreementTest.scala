@@ -36,6 +36,7 @@ class StdLibAgreementTest extends UniTest:
     "'a.b|c'.split('.')",
     "'a.b|c'.split('|')",
     "'a,,b,'.split(',')",
+    "'abc'.replace('', 'x')",
     "0.5.acosh",
     "2.0.atanh",
     "1.0.atanh",

@@ -19,6 +19,8 @@ import wvlet.lang.api.StatusCode
 
 /** Scala Native has no Unicode normalizer: ASCII text is already in NFC, other text is rejected */
 trait TextCompatImpl extends TextCompat:
+  def platformCase(s: String, upper: Boolean): String = null
+
   def nfcNormalize(s: String): String =
     if s.forall(_ < 0x80) then
       s

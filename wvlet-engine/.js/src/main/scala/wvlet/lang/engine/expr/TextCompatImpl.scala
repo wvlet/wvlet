@@ -18,6 +18,8 @@ import scala.scalajs.js
 
 /** Scala.js has no java.text.Normalizer: use JavaScript's String.prototype.normalize */
 trait TextCompatImpl extends TextCompat:
+  def platformCase(s: String, upper: Boolean): String = null
+
   def nfcNormalize(s: String): String = s
     .asInstanceOf[js.Dynamic]
     .normalize("NFC")
