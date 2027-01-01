@@ -69,20 +69,15 @@ case class CronSchedule(cron: CronExpression):
     val domMatch = daysOfMonth.contains(d.getDayOfMonth)
     // java.time: MONDAY=1 .. SUNDAY=7; cron: SUNDAY=0
     val dowMatch = daysOfWeek.contains(d.getDayOfWeek.getValue % 7)
-    (domRestricted, dowRestricted) match
-      case (true, true) =>
-        domMatch || dowMatch
-      case (true, false) =>
-        domMatch
-      case (false, true) =>
-        dowMatch
-      case (false, false) =>
-        true
+    if eitherDay then
+      domMatch || dowMatch
+    else
+      domMatch && dowMatch
 
   /** The first matching time strictly after the given time */
   def nextAfter(t: ZonedDateTime): ZonedDateTime =
     var candidate = t.truncatedTo(ChronoUnit.MINUTES).plusMinutes(1)
-    val limit     = t.plusYears(4)
+    val limit     = t.plusYears(CronSchedule.searchYears)
     while !matches(candidate) do
       // Skip in day steps while the date cannot match to keep the scan cheap
       candidate =
@@ -99,7 +94,7 @@ case class CronSchedule(cron: CronExpression):
   /** The most recent matching time at or before the given time */
   def prevAtOrBefore(t: ZonedDateTime): ZonedDateTime =
     var candidate = t.truncatedTo(ChronoUnit.MINUTES)
-    val limit     = t.minusYears(4)
+    val limit     = t.minusYears(CronSchedule.searchYears)
     while !matches(candidate) do
       // Skip in day steps while the date cannot match to keep the scan cheap
       candidate =
@@ -117,5 +112,8 @@ case class CronSchedule(cron: CronExpression):
 end CronSchedule
 
 object CronSchedule:
+  // February 29 falls on a given weekday every 28 years, or 40 around a year such as 2100
+  private val searchYears = 40
+
   /** Parse a five-field cron expression, e.g. `0 2 * * *` */
   def parse(expression: String): CronSchedule = CronSchedule(CronExpression.parse(expression))

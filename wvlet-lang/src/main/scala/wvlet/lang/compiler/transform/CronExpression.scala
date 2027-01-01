@@ -18,8 +18,9 @@ import wvlet.lang.api.StatusCode
 /**
   * A parsed five-field cron expression (minute, hour, day-of-month, month, day-of-week) supporting
   * `*`, values, ranges (`a-b`), steps (`*&#47;n`, `a-b/n`), and comma lists. Day-of-week accepts
-  * 0-7 with both 0 and 7 meaning Sunday. Following standard cron semantics, when both day fields
-  * are restricted a time matches if *either* field matches
+  * 0-7 with both 0 and 7 meaning Sunday. As in cron, a day field that starts with `*`, such as
+  * `*&#47;2`, isn't restricted: if both are restricted, a day matches *either* of them, and
+  * otherwise *both*
   */
 case class CronExpression(
     expression: String,
@@ -31,9 +32,12 @@ case class CronExpression(
     domRestricted: Boolean,
     dowRestricted: Boolean
 ):
+  /** Whether a day that matches one of the day fields is enough */
+  def eitherDay: Boolean = domRestricted && dowRestricted
+
   /** False for a day that none of the months has, such as February 30 */
   def canFire: Boolean =
-    dowRestricted ||
+    eitherDay ||
       months.exists { m =>
         val lastDay =
           m match
@@ -127,14 +131,28 @@ object CronExpression:
               val s = parseValue(step)
               if s <= 0 then
                 fail(s"step must be positive in '${part}'")
-              parseRange(range).by(s)
+              val values = parseRange(range)
+              if range != "*" && !range.contains("-") then
+                // 0 and 7 are both Sunday
+                val last =
+                  if max == 7 then
+                    6
+                  else
+                    max
+                val suggestion =
+                  if values.start < last then
+                    s"'${range}-${last}/${step}' to start at ${range}, or '${range}' for only that value"
+                  else
+                    s"'${range}'"
+                fail(s"a step needs a range. Instead of '${part}', write ${suggestion}")
+              values.by(s)
             case _ =>
               fail(s"cannot parse field part '${part}'")
         }
         .toSet
     if values.isEmpty then
       fail(s"field '${field}' matches no values")
-    (values, field != "*")
+    (values, !field.startsWith("*"))
 
   end parseField
 
