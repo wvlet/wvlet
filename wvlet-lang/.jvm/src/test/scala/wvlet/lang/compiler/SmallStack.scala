@@ -30,7 +30,11 @@ object SmallStack:
     thread.start()
     thread.join(20000)
     if thread.isAlive then
-      throw AssertionError(s"No result within 20 seconds for ${text.take(100)}...")
+      // Where the thread hangs, as the caller's own stack doesn't tell
+      val frames = thread.getStackTrace.take(40).mkString("\n  ")
+      throw AssertionError(
+        s"No result within 20 seconds for ${text.take(100)}...: ${thread.getState} at\n  ${frames}"
+      )
     error
 
 end SmallStack

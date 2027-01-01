@@ -243,6 +243,21 @@ object SlackConnectorFactory extends ConnectorFactory:
     val fetchLimit = config
       .properties
       .get("message_fetch_limit")
-      .map(_.toString.toInt)
+      .map { v =>
+        v.toString
+          .toIntOption
+          .getOrElse(
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                s"Slack connector '${config
+                    .name}': 'message_fetch_limit' must be an integer, but was '${v}'"
+              )
+          )
+      }
       .getOrElse(SlackConnector.DefaultMessageFetchLimit)
     SlackConnector(config.name, HttpSlackApiClient(token), fetchLimit)
+
+  end create
+
+end SlackConnectorFactory

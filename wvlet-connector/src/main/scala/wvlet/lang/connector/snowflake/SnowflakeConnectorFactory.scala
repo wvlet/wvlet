@@ -13,6 +13,7 @@
  */
 package wvlet.lang.connector.snowflake
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.connector.Connector
@@ -21,18 +22,16 @@ import wvlet.lang.connector.ConnectorFactory
 object SnowflakeConnectorFactory extends ConnectorFactory:
   override def connectorType: String = "snowflake"
 
+  private def missing(message: String) = StatusCode.INVALID_ARGUMENT.newException(message)
+
   override def create(config: ConnectorConfig, workEnv: WorkEnv): Connector = SnowflakeConnector(
     SnowflakeConfig(
       account = config
         .host
-        .getOrElse(
-          throw IllegalArgumentException("Snowflake connector requires 'host' (account identifier)")
-        ),
+        .getOrElse(throw missing("Snowflake connector requires 'host' (account identifier)")),
       database = config
         .catalog
-        .getOrElse(
-          throw IllegalArgumentException("Snowflake connector requires 'catalog' (database name)")
-        ),
+        .getOrElse(throw missing("Snowflake connector requires 'catalog' (database name)")),
       schema = config.schema.getOrElse("PUBLIC"),
       warehouse = config.properties.get("warehouse").map(_.toString),
       role = config.properties.get("role").map(_.toString),

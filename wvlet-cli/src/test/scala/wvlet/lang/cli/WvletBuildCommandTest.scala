@@ -41,11 +41,15 @@ class WvletBuildCommandTest extends UniTest:
   }
 
   test("build all materialized models on DuckDB with -t duckdb") {
-    WvletMain.main(s"build -t duckdb -w ${projectDir}")
+    val out = captureStdout(WvletMain.main(s"build -t duckdb -w ${projectDir}"))
+    out shouldContain "main.cli_src    2 rows"
+    out shouldContain "main.cli_names"
   }
 
   test("build a selection with its upstream models") {
-    WvletMain.main(s"build -t duckdb -s +cli_names -w ${projectDir}")
+    val out = captureStdout(WvletMain.main(s"build -t duckdb -s +cli_names -w ${projectDir}"))
+    out shouldContain "main.cli_src    2 rows"
+    out shouldContain "main.cli_names"
   }
 
   test("read a CTE, not the stage, when a CTE has a materialized model's name") {
@@ -61,7 +65,8 @@ class WvletBuildCommandTest extends UniTest:
         |}
         |""".stripMargin
     )
-    WvletMain.main(s"build -t duckdb -w ${dir}")
+    captureStdout(WvletMain.main(s"build -t duckdb -w ${dir}")) shouldContain
+      "main.cte_orders  1 row"
   }
 
   test("build table models on the wvlet engine by default into target/lstore") {

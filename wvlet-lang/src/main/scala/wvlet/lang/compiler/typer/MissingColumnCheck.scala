@@ -649,7 +649,7 @@ private[lang] object MissingColumnCheck:
       .name
       .equalsIgnoreCase(n.leafName)
 
-    // The typer matches names with their case, but engines don't
+    // Engines match names in any case
     private def hasColumn(columns: List[String], n: NameExpr): Boolean = columns.exists(
       _.equalsIgnoreCase(n.leafName)
     )

@@ -3,11 +3,12 @@ package wvlet.lang.skill
 import scala.scalajs.js
 
 /**
-  * Environment variables for the skill installer. `sys.env` is empty on Scala.js, so read Node's
-  * `process.env`.
+  * Environment variables, for code that also runs on Node.js. `sys.env` is empty on Scala.js, so
+  * read Node's `process.env`
   */
 private[lang] object SkillEnv:
-  def get(name: String): Option[String] =
+  /** The variable, also when it is set to an empty text */
+  def lookup(name: String): Option[String] =
     // A browser has no `process`
     if js.typeOf(js.Dynamic.global.process) == "undefined" then
       None
@@ -16,4 +17,7 @@ private[lang] object SkillEnv:
       if js.isUndefined(v) || v == null then
         None
       else
-        Some(v.toString).filter(_.nonEmpty)
+        Some(v.toString)
+
+  /** The variable, unless it is empty */
+  def get(name: String): Option[String] = lookup(name).filter(_.nonEmpty)

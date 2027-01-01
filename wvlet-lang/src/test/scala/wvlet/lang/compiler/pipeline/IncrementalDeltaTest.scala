@@ -1,6 +1,8 @@
 package wvlet.lang.compiler.pipeline
 
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.CompileResult
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
@@ -13,7 +15,9 @@ import wvlet.lang.model.plan.AliasedRelation
 import wvlet.lang.model.plan.Project
 import wvlet.lang.model.plan.Query
 import wvlet.lang.model.plan.Relation
+import wvlet.lang.model.expr.FalseLiteral
 import wvlet.lang.model.expr.InRelation
+import wvlet.lang.model.plan.Filter
 import wvlet.lang.model.plan.TableRef
 import wvlet.lang.api.Span
 import wvlet.uni.test.UniTest
@@ -238,6 +242,18 @@ class IncrementalDeltaTest extends UniTest:
       List(List("t_Inserted"))
   }
 
+  test("drop the constant rows of a side without rows") {
+    def isEmptied(wv: String): Boolean =
+      IncrementalDelta.noRows(queryOf(wv), _ => None) match
+        case Filter(_, _: FalseLiteral, _) =>
+          true
+        case _ =>
+          false
+    isEmptied("from [[1, 2]] as v(x, y)") shouldBe true
+    isEmptied("select 'none' as kind, 0 as amount") shouldBe true
+    isEmptied("from t") shouldBe false
+  }
+
   test("read only the left rows that a changed right side can affect") {
     def restricted(cond: String): Int =
       IncrementalDelta
@@ -302,6 +318,29 @@ class IncrementalDeltaTest extends UniTest:
       case other =>
         fail(s"Unexpected plan: ${other}")
     WvletGenerator().print(plan) shouldContain "model m extends a, b with"
+  }
+
+  test("accept any number for a column declared with a numeric type") {
+    def compiled(score: String): CompileResult =
+      val wv =
+        s"""type scored = {
+           |  id: int
+           |  score: double
+           |}
+           |
+           |model m extends scored = {
+           |  from [[1]] as t(id)
+           |  select id, ${score} as score
+           |}""".stripMargin
+      Compiler(CompilerOptions(workEnv = WorkEnv("."))).compileSingleUnit(
+        CompilationUnit.fromWvletString(wv)
+      )
+    for score <- List("2.5", "(if id = 1 then 1 else 2.5)", "(case when id = 1 then 1.5 else 2.75)")
+    do
+      compiled(score).hasFailures shouldBe false
+    intercept[WvletLangException] {
+      compiled("true")
+    }.getMessage shouldContain "it is declared as double"
   }
 
 end IncrementalDeltaTest

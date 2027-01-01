@@ -5,21 +5,25 @@ Conformance traces for the coercion model, exported as JSON so that a Scala test
 against the shipped `TypeInference`. Each `other n` of the model is bound to one concrete Scala
 type that no coercion rule mentions; `error` stands for any `ErrorType`.
 -/
-import WvletFormal.Typer.Coercion
+import WvletFormal.Typer.CommonType
 
 namespace Wvlet.Typer.Traces
 
 open Wvlet.Typer
 open Wvlet.Typer.Ty
+open Wvlet.Typer.Operators (Operand)
 
 /-- Fixture names of the `other n` representatives (`TypeCoercionConformanceTest` binds them). -/
-def otherNames : List String := ["short", "date", "decimal(10,2)", "decimal(5,1)", "varchar(10)"]
+def otherNames : List String := ["date", "varchar(10)"]
 
 def name : Ty → String
   | noType => "noType"
   | null => "null"
+  | byte => "byte"
+  | short => "short"
   | int => "int"
   | long => "long"
+  | real => "real"
   | float => "float"
   | double => "double"
   | boolean => "boolean"
@@ -29,7 +33,7 @@ def name : Ty → String
 
 /-- The replayed domain. -/
 def domain : List Ty :=
-  [noType, null, int, long, float, double, boolean, string] ++
+  [noType, null, byte, short, int, long, real, float, double, boolean, string] ++
     (List.range otherNames.length).map other ++ [error]
 
 private def jstr (s : String) : String := "\"" ++ s ++ "\""
@@ -68,6 +72,27 @@ def lists : List (List Ty) :=
 def commonTypeCases : List String :=
   lists.map fun ts => jobj [("types", jtypes ts), ("result", jstr (name (findCommonType ts)))]
 
+/-- Numbers with decimals, and types that have no common type with them. -/
+def decimalDomain : List Operand :=
+  [null, byte, short, int, long, real, float, double, boolean, string].map Operand.ty ++
+    [.decimal 2 1, .decimal 3 2, .decimal 10 2, .decimal 20 0, .decimal 38 0, .decimal 38 30]
+
+private def operandName : Operand → String
+  | .ty t => name t
+  | .decimal p s => s!"decimal({p},{s})"
+  | _ => "?"
+
+/-- Every list of length 2 and 3 with a decimal. -/
+def decimalLists : List (List Operand) :=
+  let l2 := decimalDomain.flatMap fun a => decimalDomain.map ([a, ·])
+  let l3 := l2.flatMap fun l => decimalDomain.map (l ++ [·])
+  (l2 ++ l3).filter (·.any CommonType.isDecimal)
+
+def decimalCases : List String :=
+  decimalLists.map fun ts =>
+    jobj [("types", "[" ++ ", ".intercalate (ts.map (jstr ∘ operandName)) ++ "]"),
+      ("result", jstr (operandName ((CommonType.withDecimals ts).getD (.ty error))))]
+
 /-- The fixture document. -/
 def fixture : String :=
   "{\n" ++
@@ -76,7 +101,8 @@ def fixture : String :=
   "  \"unify\": " ++ jarrayLines unifyCases ++ ",\n" ++
   "  \"canCoerce\": " ++ jarrayLines canCoerceCases ++ ",\n" ++
   "  \"widen\": " ++ jarrayLines widenCases ++ ",\n" ++
-  "  \"findCommonType\": " ++ jarrayLines commonTypeCases ++ "\n" ++
+  "  \"findCommonType\": " ++ jarrayLines commonTypeCases ++ ",\n" ++
+  "  \"decimals\": " ++ jarrayLines decimalCases ++ "\n" ++
   "}\n"
 
 end Wvlet.Typer.Traces

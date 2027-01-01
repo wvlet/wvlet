@@ -85,20 +85,20 @@ class TypeCoercionConformanceTest extends UniTest:
   private val modelError: Type = ErrorType("model error")
 
   private val types: Map[String, Type] = Map(
-    "noType"        -> NoType,
-    "null"          -> NullType,
-    "int"           -> IntType,
-    "long"          -> LongType,
-    "float"         -> FloatType,
-    "double"        -> DoubleType,
-    "boolean"       -> BooleanType,
-    "string"        -> StringType,
-    "short"         -> ShortType,
-    "date"          -> DateType,
-    "decimal(10,2)" -> DecimalType.of(10, 2),
-    "decimal(5,1)"  -> DecimalType.of(5, 1),
-    "varchar(10)"   -> VarcharType(Some(IntConstant(10))),
-    "error"         -> modelError
+    "noType"      -> NoType,
+    "null"        -> NullType,
+    "int"         -> IntType,
+    "long"        -> LongType,
+    "float"       -> FloatType,
+    "double"      -> DoubleType,
+    "boolean"     -> BooleanType,
+    "string"      -> StringType,
+    "byte"        -> ByteType,
+    "short"       -> ShortType,
+    "real"        -> RealType,
+    "date"        -> DateType,
+    "varchar(10)" -> VarcharType(Some(IntConstant(10))),
+    "error"       -> modelError
   )
 
   private def tpe(name: String): Type = types.getOrElse(name, fail(s"Unknown model type ${name}"))
@@ -159,6 +159,29 @@ class TypeCoercionConformanceTest extends UniTest:
       val clue  = s"findCommonType(${names.mkString(", ")})"
       (clue, describe(TypeInference.findCommonType(names.map(tpe)))) shouldBe
         (clue, c.str("result"))
+    }
+  }
+
+  test("findCommonType of decimals follows the model") {
+    val decimal                    = """decimal\((\d+),(\d+)\)""".r
+    def typeOf(name: String): Type =
+      name match
+        case decimal(p, s) =>
+          DecimalType.of(p.toInt, s.toInt)
+        case _ =>
+          tpe(name)
+    val all = cases("decimals")
+    all.size shouldBe 16 * 16 * 16 - 10 * 10 * 10 + 16 * 16 - 10 * 10
+    all.foreach { c =>
+      val names  = arr(c("types")).map(strOf)
+      val clue   = s"findCommonType(${names.mkString(", ")})"
+      val common =
+        TypeInference.findCommonType(names.map(typeOf)) match
+          case _: ErrorType =>
+            modelError
+          case t =>
+            t
+      (clue, common) shouldBe (clue, typeOf(c.str("result")))
     }
   }
 

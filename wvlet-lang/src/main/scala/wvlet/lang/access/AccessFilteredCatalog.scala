@@ -172,6 +172,16 @@ class AccessFilteredCatalog(
     .builtInCatalog(name)
     .map(AccessFilteredCatalog(_, principal, accessControl, served))
 
+  override def getTable(tableName: Catalog.TableName): Option[Catalog.TableDef] =
+    tableName.catalog match
+      case Some(other) if !other.equalsIgnoreCase(catalogName) =>
+        tableName
+          .schema
+          .filter(schemaVisible(other, _))
+          .flatMap(_ => underlying.getTable(tableName))
+      case _ =>
+        super.getTable(tableName)
+
   override def getTable(schemaName: String, tableName: String): Catalog.TableDef = findTable(
     schemaName,
     tableName

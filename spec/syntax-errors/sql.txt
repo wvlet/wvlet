@@ -404,6 +404,34 @@ select 1(2)
  1 | select 1(2)
    |        ^
 
+=== partition by without a key
+select sum(a) over (partition by) from t
+=>
+[SYNTAX_ERROR] Expected a partition key after 'by', but found ')'
+  --> query.sql:1:33
+   |
+ 1 | select sum(a) over (partition by) from t
+   |                                 ^ in the select list
+
+=== partition by without a key before order by
+select sum(a) over (partition by order by b) from t
+=>
+[SYNTAX_ERROR] Expected a partition key after 'by', but found 'order'
+  --> query.sql:1:34
+   |
+ 1 | select sum(a) over (partition by order by b) from t
+   |                                  ^^^^^ in the select list
+
+=== missing comma between partition keys
+select sum(a) over (partition by a b) from t
+=>
+[SYNTAX_ERROR] Expected ',' or ')' after 'a', but found 'b'
+  --> query.sql:1:36
+   |
+ 1 | select sum(a) over (partition by a b) from t
+   |                                    ^ in the select list
+   = hint: add ',' after a
+
 === limit within a window
 select sum(a) over (partition by a order by b limit 1) from t
 =>

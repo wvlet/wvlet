@@ -67,6 +67,15 @@ class RegexOptionsTest extends UniTest:
     failed.map(_._2.take(20)) shouldBe Nil
   }
 
+  test("keep a limited number of compiled patterns") {
+    val n       = RegexOptions.MaxPatterns * 3
+    val matched = (0 until n).count { i =>
+      value(lookup("regexp_matches", Seq(s"id${i}", s"^id${i}$$").map(const))) == true
+    }
+    matched shouldBe n
+    (RegexOptions.Default.keptPatterns <= RegexOptions.MaxPatterns) shouldBe true
+  }
+
   test("fail where DuckDB does") {
     val accepted = failing.filter { (name, args) =>
       try

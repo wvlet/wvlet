@@ -24,6 +24,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WvletHome
+import wvlet.lang.skill.SkillEnv
 import wvlet.uni.log.LogSupport
 import wvlet.uni.io.IO
 import scala.util.control.NonFatal
@@ -666,10 +667,9 @@ object Profile extends LogSupport:
     text,
     m =>
       val envVar = Option(m.group(1)).getOrElse(m.group(2))
-      val value  = sys
-        .env
+      val value  = SkillEnv
+        .lookup(envVar)
         .getOrElse(
-          envVar,
           throw StatusCode
             .INVALID_ARGUMENT
             .newException(
