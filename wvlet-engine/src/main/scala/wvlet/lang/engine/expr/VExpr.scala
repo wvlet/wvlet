@@ -380,6 +380,15 @@ case class InList(
       false
   }
 
+  // Equal intervals may have other fields: `1 month` and `30 days`
+  private val intervalKeys: Set[Interval.Key] =
+    if child.ptype == PType.IntervalT then
+      values.collect { case i: Interval =>
+        Interval.key(i)
+      }
+    else
+      Set.empty
+
   // The substring the values are compared against by region, when `substringRegions` applies
   private lazy val region: SubstringInList =
     if substringRegions then
@@ -434,6 +443,13 @@ case class InList(
                   d != d
                 case _ =>
                   false
+            ) ||
+            intervalKeys.nonEmpty && (
+              x match
+                case iv: Interval =>
+                  intervalKeys.contains(Interval.key(iv))
+                case _ =>
+                  false
             )
         if !found && hasNullValue then
           if nulls == null then
@@ -441,7 +457,9 @@ case class InList(
           nulls(i) = true
         else
           o(i) = found != negate
+      end if
       i += 1
+    end while
     BoolVec(o, nulls)
 
   end eachValue

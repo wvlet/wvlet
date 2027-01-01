@@ -18,33 +18,35 @@ import wvlet.lang.engine.vector.PType
 
 /**
   * What equal keys say about values. Keys that are equal in a group, a partition, or a join aren't
-  * always the same value: `-0.0` and `0.0` are equal, and `atan2(x, -1)` tells them apart. A
-  * rewrite that evaluates an expression on one row for all rows with equal keys, or moves it across
-  * a grouping, asks here
+  * always the same value: `-0.0` and `0.0` are equal, and `atan2(x, -1)` tells them apart, as are
+  * `1 month` and `30 days`, whose texts differ. A rewrite that evaluates an expression on one row
+  * for all rows with equal keys, or moves it across a grouping, asks here
   */
 private[engine] object EqualKeys:
   /**
-    * Whether equal values of type t are the same value. Not doubles, nor lists, maps, and structs,
-    * which may hold some
+    * Whether equal values of type t are the same value. Not doubles and intervals, nor lists, maps,
+    * and structs, which may hold some
     */
   def isExact(t: PType): Boolean =
     t match
-      case PType.Float64 | PType.AnyT | _: PType.ListT | _: PType.StructT | _: PType.MapT =>
+      case PType.Float64 | PType.IntervalT | PType.AnyT | _: PType.ListT | _: PType.StructT |
+          _: PType.MapT =>
         false
       case _ =>
         true
 
   /**
-    * Whether `e` has the same value for rows whose columns are equal: a comparison of a double
-    * does, an arithmetic expression over it doesn't
+    * Whether `e` has the same value for rows whose columns are equal: a comparison of doubles or of
+    * intervals does, another expression over one doesn't
     */
   def sameValue(e: VExpr): Boolean =
     e match
       case c: ColRef =>
         isExact(c.ptype)
       case _: Compare | _: NullSafeDistinct | _: InList | _: InExprs =>
-        // Doubles are compared by value, but with a value of another type perhaps by their text
-        e.children.forall(sameValue) || e.children.forall(c => c.ptype == PType.Float64 && isKey(c))
+        // They are compared by value, but with a value of another type perhaps by their text
+        def compares(t: PType) = e.children.forall(c => c.ptype == t && isKey(c))
+        e.children.forall(sameValue) || compares(PType.Float64) || compares(PType.IntervalT)
       case IsNullExpr(c, _, _) =>
         isKey(c)
       case _ =>
