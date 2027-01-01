@@ -196,7 +196,7 @@ object Values:
   /**
     * The types of the columns of `rows`: the common type of their numbers, or else the first type
     * that isn't NULL. Empty if the first row isn't an array. A column with a value that isn't typed
-    * yet has the type of the first row
+    * yet has the first type that isn't NULL
     */
   def columnTypesOf(rows: List[Expression]): List[DataType] =
     rows.headOption match
@@ -215,11 +215,10 @@ object Values:
 
   private def commonTypeOf(types: List[DataType]): DataType =
     val known = types.filter(_ != NullType)
-    if known.sizeIs <= 1 || !known.forall(_.isResolved) then
-      if types.forall(_.isResolved) then
-        known.headOption.getOrElse(NullType)
-      else
-        types.head
+    if known.isEmpty then
+      NullType
+    else if !known.forall(_.isResolved) then
+      known.head
     else if known.forall(TypeInference.isNumeric) then
       TypeInference.findCommonType(known) match
         case t: DataType =>

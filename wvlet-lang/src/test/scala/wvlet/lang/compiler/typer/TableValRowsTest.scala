@@ -76,6 +76,7 @@ class TableValRowsTest extends UniTest:
     )
     sqls("id, v", "[[1, null], [2, 'Abc']]", "v.lower").foreach(_ shouldContain "lower(v)")
     sqls("x", "[[1], [2.5]]", "x.to_int").foreach(_ shouldContain "trunc(x)")
+    sqls("id, v", "[[1, null], [2, 'Abc'.lower]]", "v.upper").foreach(_ shouldContain "upper(v)")
     sqls("x", "[[null], [1], [2.5]]", "x.to_int").foreach(_ shouldContain "trunc(x)")
   }
 
