@@ -67,9 +67,6 @@ object Type:
     override def typeDescription: String = s"package ${name}"
     override def isResolved: Boolean     = true
 
-  abstract class LazyType extends (Symbol => LazyType):
-    def apply(symbol: Symbol): LazyType
-
   case class FunctionType(
       name: Name,
       args: Seq[NamedType],
