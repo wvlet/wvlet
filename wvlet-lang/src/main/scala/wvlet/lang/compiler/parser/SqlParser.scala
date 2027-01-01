@@ -2858,7 +2858,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     e
 
   // Boolean and arithmetic operators parse with standard SQL precedence, each level
-  // left-associative: OR < AND < NOT < comparison/IS/IN/LIKE/BETWEEN < +,- < *,/,% < unary +/-.
+  // left-associative: OR < AND < NOT < IS < comparison < IN/LIKE/RLIKE/BETWEEN < +,- < *,/,% <
+  // unary +/-.
   // Every level of nesting calls them all, so each reads its first operand before it needs the
   // locals of its loop: a thread's stack of 1 MB has to hold hundreds of levels
   def booleanExpression(): Expression = orRest(andExpression())
