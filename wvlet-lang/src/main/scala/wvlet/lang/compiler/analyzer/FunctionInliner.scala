@@ -1435,6 +1435,33 @@ object FunctionInliner extends ContextLogSupport:
     best
 
   /**
+    * The definition of a partial query for the compile target. Files may each define the variants
+    * of some engines. In a session the last definition replaces the others
+    */
+  private def partialQueryOf(name: Name, context: Context): Option[Symbol] =
+    def bestScore(s: Symbol): Int =
+      s.symbolInfo match
+        case q: PartialQuerySymbolInfo =>
+          q.variants.map(v => contextScore(v.contextNames, context)).max
+        case _ =>
+          0
+    context.findAllSymbolsByName(name) match
+      case all @ (first :: _)
+          if first.tree.isInstanceOf[PartialQueryDef] &&
+            !context.visibleDefinitions(name).exists(_.isOfSession) =>
+        // By the tree, as the symbolInfo of a model would type its body here
+        val candidates  = all.filter(_.tree.isInstanceOf[PartialQueryDef])
+        val best        = candidates.maxBy(bestScore)
+        val isBestOfAll = candidates.count(bestScore(_) == bestScore(best)) == 1
+        if candidates.size > 1 && (isBestOfAll || (best ne first)) then
+          Some(best)
+        else
+          // Warns when the first of several definitions is used only for its place
+          lookupType(name, context)
+      case _ =>
+        lookupType(name, context)
+
+  /**
     * Inline the body of the partial query referenced by the given PartialQueryApply.
     * `activeQueries` tracks the partial-query symbols currently being inlined (innermost first) so
     * that recursive references are reported as user errors instead of looping forever.
@@ -1447,7 +1474,7 @@ object FunctionInliner extends ContextLogSupport:
     val partialQueryName = Name.termName(p.partialQueryRef.leafName)
     if applied.isTooMany() then
       throw tooLarge(s"Partial query ${partialQueryName}", p)
-    lookupType(partialQueryName, context) match
+    partialQueryOf(partialQueryName, context) match
       case Some(sym) =>
         sym.symbolInfo match
           case info: PartialQuerySymbolInfo =>

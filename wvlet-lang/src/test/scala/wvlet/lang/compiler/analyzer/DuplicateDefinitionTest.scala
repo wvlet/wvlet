@@ -18,6 +18,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
+import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.MemoryFile
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.SourceFile
@@ -107,6 +108,39 @@ class DuplicateDefinitionTest extends UniTest:
       .map(_.path)
     files.size shouldBe 2
     files shouldBe files.sorted.reverse
+  }
+
+  test("use the variant of a partial query for the target, whichever file defines it") {
+    def sqlFor(dbType: DBType, definitions: String*): String =
+      val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
+      val ref      = CompilationUnit.fromWvletString("from [[1], [25]] as t(age) | pq_v")
+      val result   = compiler.compileMultipleUnits(
+        definitions.map(CompilationUnit.fromWvletString(_)).toList,
+        contextUnit = ref
+      )
+      result.reportAllErrors
+      result.context.global.duplicateDefinitions.exists(_._1.name == "pq_v") shouldBe false
+      GenSQL.generateSQL(ref)(using result.context)
+    val duckdb = "def pq_v in duckdb = where age > 10"
+    val trino  = "def pq_v in trino = where age > 20"
+    val any    = "def pq_v = where age > 30"
+    for files <- List(duckdb, trino, any).permutations do
+      sqlFor(DBType.DuckDB, files*) shouldContain "age > 10"
+      sqlFor(DBType.Trino, files*) shouldContain "age > 20"
+      sqlFor(DBType.Snowflake, files*) shouldContain "age > 30"
+  }
+
+  test("not type a model that has the name of a partial query") {
+    val defs = CompilationUnit.fromWvletString("""def pq_w = where age > 10
+        |model m_w = { from [[1], [25]] as t(age) | pq_w }""".stripMargin)
+    val model  = CompilationUnit.fromWvletString("model pq_w = { from m_w }")
+    val ref    = CompilationUnit.fromWvletString("from m_w")
+    val result = Compiler(CompilerOptions(workEnv = WorkEnv("."))).compileMultipleUnits(
+      List(defs, model),
+      contextUnit = ref
+    )
+    result.reportAllErrors
+    GenSQL.generateSQL(ref)(using result.context) shouldContain "age > 10"
   }
 
 end DuplicateDefinitionTest
