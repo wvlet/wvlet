@@ -219,7 +219,7 @@ object DataType extends LogSupport:
         if v == null then
           p.packNil
         else
-          p.packString(v.toString)
+          p.packString(parseableText(v))
 
       override def unpack(u: Unpacker, context: WeaverContext): Unit =
         u.getNextValueType match
@@ -238,6 +238,18 @@ object DataType extends LogSupport:
             context.setError(
               IllegalArgumentException(s"Cannot convert ${other} to DataType, expected STRING")
             )
+
+  /** As toString, which writes the fields of a struct as `a:long`, but as `parse` reads them */
+  private def parseableText(t: DataType): String =
+    def hasFields(t: DataType): Boolean =
+      t.isInstanceOf[NamedType] || t.typeParams.exists(hasFields)
+    t match
+      case NamedType(name, fieldType) =>
+        s""""${name.name}" ${parseableText(fieldType)}"""
+      case _ if hasFields(t) =>
+        s"${t.typeName}(${t.typeParams.map(parseableText).mkString(",")})"
+      case _ =>
+        t.toString
 
   def parse(s: String): DataType =
     try
