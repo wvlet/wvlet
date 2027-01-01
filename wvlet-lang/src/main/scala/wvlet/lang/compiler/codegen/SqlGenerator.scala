@@ -2583,12 +2583,41 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             cond += Like(UnquotedIdentifier("column_name", NoSpan), p, None, NoSpan)
           }
 
-        val conds     = cond.result()
+        // The parts that the name leaves out are those of the connection, which the access check
+        // takes too: other schemas and databases may have a table of this name
+        def sameName(column: String, value: String): Doc = text(
+          s"lower(${column}) = lower(${value})"
+        )
+        val connectionSchema =
+          Option.when(
+            tableName.isDefined && schemaName.isEmpty && !(
+              ctx eq Context.NoContext
+            )
+          ) {
+            val schema =
+              if ctx.isConnectionSchemaKnown then
+                dbType.stringLiteral(ctx.connectionSchema)
+              else if dbType == DBType.Trino then
+                "current_schema"
+              else
+                "current_schema()"
+            sameName("table_schema", schema)
+          }
+        // In any case: DuckDB gives the name as `use` wrote it
+        val connectionDatabase =
+          Option.when(tableName.isDefined && catalogName.isEmpty && dbType == DBType.DuckDB)(
+            text("lower(table_catalog) in (lower(current_database()), 'temp')")
+          )
+
+        val conds = cond.result()
+        val all   =
+          Option.when(conds.nonEmpty)(expr(Expression.concatWithAnd(conds))).toList ++
+            connectionSchema ++ connectionDatabase
         val wherePart =
-          if conds.isEmpty then
+          if all.isEmpty then
             empty
           else
-            group(wl("where", expr(Expression.concatWithAnd(conds))))
+            group(wl("where", all.reduceLeft((a, b) => wl(a, "and", b))))
 
         val sql = lines(
           List(
