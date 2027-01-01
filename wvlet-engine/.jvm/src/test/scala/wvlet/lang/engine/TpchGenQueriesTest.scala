@@ -42,6 +42,13 @@ class TpchGenQueriesTest extends UniTest:
     .filter(f => f.getName.matches("q[0-9]+(-opt)?\\.wv"))
     .sortBy(_.getName)
 
+  /** Queries whose filters keep no row at this scale factor, with the reason */
+  private val emptyQueries: Map[String, String] = Map(
+    "q18.wv" -> "orders of more than 300 items",
+    "q19.wv" -> "parts of one brand, container, and size in a small quantity",
+    "q20.wv" -> "a supplier in Canada with a stock of 'forest' parts"
+  )
+
   queries.foreach { f =>
     test(s"should run TPC-H ${f.getName} on generated tables") {
       val unit = CompilationUnit.fromFile(f.getPath)
@@ -51,22 +58,12 @@ class TpchGenQueriesTest extends UniTest:
       val q                                  = EngineTPCHBench.queryOf(unit).get
       val res                                = engine.execute(GenSQL.expand(q, ctx))
       debug(s"${f.getName}: ${res.numRows} rows")
-      res.schema.size > 0 shouldBe true
+      // An aggregate without groups returns a row of NULLs and zeros over no input
+      val hasValues = res
+        .toExternalRows()
+        .exists(_.exists(v => v != null && !v.toString.toDoubleOption.contains(0.0)))
+      (f.getName, hasValues) shouldBe (f.getName, !emptyQueries.contains(f.getName))
     }
-  }
-
-  test("should return rows for the queries whose filters the generated values satisfy") {
-    // Queries with a selective filter on generated text may legitimately return no rows at a
-    // small scale; these must not
-    Seq("q1.wv", "q3.wv", "q5.wv", "q6.wv", "q10.wv", "q12.wv", "q13.wv", "q14.wv", "q18.wv")
-      .foreach { name =>
-        val unit                               = CompilationUnit.fromFile(s"spec/tpch/${name}")
-        val r                                  = compiler.compileSingleUnit(unit)
-        given ctx: wvlet.lang.compiler.Context = r.context
-        val res = engine.execute(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, ctx))
-        if name != "q18.wv" then
-          (name, res.numRows > 0) shouldBe (name, true)
-      }
   }
 
   test("should run TPC-H q1 at SF 1 by generating line items while scanning") {

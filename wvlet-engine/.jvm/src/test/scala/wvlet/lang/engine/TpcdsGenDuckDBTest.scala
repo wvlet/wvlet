@@ -71,7 +71,6 @@ class TpcdsGenDuckDBTest extends UniTest:
     .filterNot(s => exactTables.contains(s.name))
     .foreach { gen =>
       test(s"should generate ${gen.name} with dsdgen's columns, rows, and NULL shares") {
-        // Sales tables are large: compare their NULL shares on a sample
         val ref = ParquetSource(gen.name, s"${dsdgenDir}/${gen.name}.parquet")
         ref.schema.names shouldBe gen.schema.names
         ref.schema.types shouldBe gen.schema.types
