@@ -2248,14 +2248,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     val t = scanner.lookAhead()
     t.token match
       case SqlToken.TABLESAMPLE =>
-        // Handle TABLESAMPLE and continue with other relation operations
-        val sampledR = handleTableSample(r)
-        relationRest(
-          if consumeIfExist(SqlToken.AS) then
-            tableAlias(sampledR)
-          else
-            sampledR
-        )
+        // After a join condition or a LATERAL VIEW. The one of a table belongs to relation()
+        relationRest(sampled(r))
       case SqlToken.LATERAL =>
         // Save token position for span tracking
         val lateralToken = consume(SqlToken.LATERAL)
@@ -4803,19 +4797,32 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   end windowSpec
 
   def relation(): Relation =
-    val r = relationPrimary()
-    scanner.lookAhead().token match
-      case SqlToken.AS =>
-        consume(SqlToken.AS)
-        tableAlias(r)
-      case id
-          if (id.isIdentifier || id == SqlToken.DOUBLE_QUOTE_STRING) &&
-            !startsClauseAfterRelation && joinKindWord.isEmpty =>
-        tableAlias(r)
-      case _ =>
-        r
+    val r       = relationPrimary()
+    val aliased =
+      scanner.lookAhead().token match
+        case SqlToken.AS =>
+          consume(SqlToken.AS)
+          tableAlias(r)
+        case id
+            if (id.isIdentifier || id == SqlToken.DOUBLE_QUOTE_STRING) &&
+              !startsClauseAfterRelation && joinKindWord.isEmpty =>
+          tableAlias(r)
+        case _ =>
+          r
+    sampled(aliased)
 
   end relation
+
+  /** `r` with the TABLESAMPLE after it, which samples this table only and not a join before it */
+  private def sampled(r: Relation): Relation =
+    if scanner.lookAhead().token != SqlToken.TABLESAMPLE then
+      r
+    else
+      val s = handleTableSample(r)
+      if consumeIfExist(SqlToken.AS) then
+        tableAlias(s)
+      else
+        s
 
   /**
     * DuckDB's `semi`, `anti`, or `positional` before JOIN, which is the kind of the join, not the

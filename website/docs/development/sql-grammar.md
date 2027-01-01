@@ -309,7 +309,7 @@ tableExpression:
   |   tableExpression LATERAL VIEW [ OUTER ] functionName '(' expression [, expression ]* ')'
           tableAlias [ AS columnAlias [, columnAlias ]* ]
   |   tableExpression LATERAL '(' query ')'
-  |   tableExpression tableSample [ AS alias ]
+  |   tableExpression tableSample [ AS alias ]    // after a joinCondition or a LATERAL VIEW: samples the joined rows
 
 joinCondition:
       ON booleanExpression
@@ -327,6 +327,7 @@ sampleSize:
 tableReference:
       tablePrimary
       [ [ AS ] alias [ '(' typedColumn [, typedColumn ]* ')' ] ]
+      [ tableSample [ AS alias ] ]   // samples this table, not a join before it
 
 tablePrimary:
       qualifiedName

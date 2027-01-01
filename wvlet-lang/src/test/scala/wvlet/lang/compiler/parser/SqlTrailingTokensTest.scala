@@ -156,6 +156,21 @@ class SqlTrailingTokensTest extends UniTest:
     }
   }
 
+  test("should sample the table before TABLESAMPLE, not its join") {
+    Seq(
+      "a cross join b tablesample bernoulli (10)",
+      "a, b tablesample bernoulli (10)",
+      "a left join b tablesample bernoulli (10) on a.x = b.x"
+    ).foreach { from =>
+      query(s"select * from ${from}") shouldMatch {
+        case Project(Join(_, _, _: Sample, _, _, _), _, _) =>
+      }
+    }
+    query("select * from (a cross join b) tablesample bernoulli (10)") shouldMatch {
+      case Project(Sample(_: Join, _, _, _, _, _), _, _) =>
+    }
+  }
+
   test("should keep an alias after TABLESAMPLE") {
     query("select * from t tablesample bernoulli (20) as s") shouldMatch {
       case Project(_: AliasedRelation, _, _) =>

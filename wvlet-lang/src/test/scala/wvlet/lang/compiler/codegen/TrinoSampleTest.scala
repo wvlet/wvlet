@@ -73,4 +73,28 @@ class TrinoSampleTest extends UniTest:
     fromSql("tablesample bernoulli ((100 - 10))") shouldContain "tablesample bernoulli ((100 - 10))"
   }
 
+  test("should sample the rows of a join") {
+    def join(rest: String, dbType: DBType): String = generate(
+      CompilationUnit.fromWvletString(
+        s"from [[1], [2]] as a(x)\njoin [[1], [2]] as b(y) on a.x = b.y\n${rest}"
+      ),
+      dbType
+    )
+    join("sample 5", DBType.DuckDB) shouldContain "on a.x = b.y using sample reservoir (5 rows)"
+    join("sample bernoulli(50%)", DBType.DuckDB) shouldContain "using sample bernoulli (50%)"
+    // The names of the joined tables stay in scope
+    join("sample 5\nwhere a.x > 1\norder by a.x", DBType.DuckDB) shouldContain
+      "where a.x > 1 using sample reservoir (5 rows) order by a.x"
+    join("sample 50%", DBType.Trino) shouldContain "on a.x = b.y) tablesample bernoulli (50)"
+    join("sample 5", DBType.Snowflake) shouldContain "on a.x = b.y ) tablesample"
+  }
+
+  test("should keep the name of a sampled table in a join") {
+    val sql = "select b.x from a join b tablesample reservoir (2 rows) on a.x = b.x"
+    generate(CompilationUnit.fromSqlString(sql), DBType.Trino) shouldContain
+      "limit 2 ) as b on a.x = b.x"
+    generate(CompilationUnit.fromSqlString(sql), DBType.DuckDB) shouldContain
+      "join b tablesample reservoir (2) on a.x = b.x"
+  }
+
 end TrinoSampleTest

@@ -344,6 +344,21 @@ object SqlGenerator:
 
   end SQLBlock
 
+  /** Whether `r` is printed in FROM as a list of joined tables, without parentheses */
+  @scala.annotation.tailrec
+  private def printsAsJoin(r: Relation): Boolean =
+    r match
+      case _: Join =>
+        true
+      case q: Query =>
+        printsAsJoin(q.body)
+      case t: TestRelation =>
+        printsAsJoin(t.inputRelation)
+      case s: SelectAsAlias =>
+        printsAsJoin(s.child)
+      case _ =>
+        false
+
   /** A window in SQL text, such as `sql"row_number() over (order by x)"` */
   private val sqlWindow = "(?i)\\bover\\s*(\\(|[a-z_\"`]|$)".r.unanchored
 
@@ -2414,6 +2429,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           s.child match
             case a: AliasedRelation =>
               Some(expr(a.alias))
+            case t: TableRef if sc.inFromClause =>
+              Some(text(sqlName(NameExpr.quotedName(t.name.leafName))))
             case _ =>
               None
         if sc.inFromClause then
@@ -2423,14 +2440,22 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         else
           selectExpr(body)
       case s: Sample =>
+        // TABLESAMPLE would apply to the last table of the join
+        val samplesJoin   = SqlGenerator.printsAsJoin(s.child)
+        val samplesSelect =
+          dbType match
+            case DBType.DuckDB | DBType.InMemory | DBType.Wvlet =>
+              true
+            case _ =>
+              false
         val child =
           val c = relation(s.child, SQLBlock())(using InFromClause)
-          s.child match
-            case _: Join if dbType == DBType.Trino =>
-              // Otherwise TABLESAMPLE would apply to the last table of the join
-              paren(c)
-            case _ =>
-              c
+          if !samplesJoin || samplesSelect then
+            c
+          else if dbType == DBType.Trino then
+            paren(c)
+          else
+            derivedTable(indentedParen(wl("select", "*", "from", c)))
         val samplingMethod =
           s.method.getOrElse(reservoir) match
             case SamplingMethod.reservoir if dbType == DBType.Trino =>
@@ -2457,25 +2482,29 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               case PercentageExpr(e) =>
                 expr(e)
 
-          if sc.inFromClause then
-            group(wl(child, "tablesample", text(samplingMethod.toString), paren(percentage)))
+          val sample = wl(text(samplingMethod.toString), paren(percentage))
+          if samplesJoin && samplesSelect then
+            // Applies to the rows of FROM, before WHERE, and keeps the names of the joined tables
+            val size =
+              s.size match
+                case Rows(n) =>
+                  text(s"${n} rows")
+                case _ =>
+                  percentage
+            selectAll(
+              child,
+              block,
+              sample = Some(wl("using sample", text(samplingMethod.toString), paren(size)))
+            )
+          else if sc.inFromClause then
+            group(wl(child, "tablesample", sample))
           else
             // TODO: Use reservoir_sample in td-trino:
             //   group(wl("select", cl("*", s"reservoir_sample(${n}) over()"), "from", child))
-            group(
-              wl(
-                "select",
-                "*",
-                "from",
-                child,
-                "tablesample",
-                text(samplingMethod.toString),
-                paren(percentage)
-              )
-            )
+            group(wl("select", "*", "from", child, "tablesample", sample))
         end body
 
-        if sc.inFromClause then
+        if sc.inFromClause || samplesJoin && samplesSelect then
           body
         else
           selectExpr(body)
@@ -4344,7 +4373,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         items
     cl(keys.map(x => expr(x)))
 
-  private def selectAll(fromStmt: Doc, block: SQLBlock)(using sc: SyntaxContext): Doc =
+  /** @param sample a clause that samples the rows of `fromStmt` */
+  private def selectAll(fromStmt: Doc, block: SQLBlock, sample: Option[Doc] = None)(using
+      sc: SyntaxContext
+  ): Doc =
     def renderSelect(input: Doc): Doc =
       val selectItems =
         if block.selectItems.isEmpty then
@@ -4387,6 +4419,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         val cond = Expression.concatWithAnd(block.having.map(_.filterExpr))
         s += group(wl("having", indented(expr(cond))))
       block.qualify.foreach(cond => s += group(wl("qualify", indented(expr(cond)))))
+      s ++= sample
       if block.orderBy.nonEmpty then
         s += group(wl("order by", indented(sortKeys(block.orderBy))))
       val limit  = block.limit.map(x => group(wl("limit", indented(expr(x)))))
@@ -4415,7 +4448,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         sql
     end renderSelect
 
-    if block.isEmpty && sc.inFromClause then
+    if block.isEmpty && sample.isEmpty && sc.inFromClause then
       fromStmt
     else if sc == InNamedFromClause then
       indentedParen(renderSelect(fromStmt))
