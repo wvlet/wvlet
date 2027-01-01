@@ -58,7 +58,7 @@
 ## Docs
 
 - New features update `website/docs`, following [`website/AGENTS.md`](website/AGENTS.md): write for users, and keep internals in `design/` and `adr/`.
-- When syntax, operators, CLI commands, or options change, update `website/docs/for-ai-agents.md` and the bundled skill in `plugins/wvlet/skills/wvlet/` in the same PR. See [agent docs](design/agent-docs.md).
+- When syntax, operators, CLI commands, or options change, update the bundled skill in `plugins/wvlet/skills/wvlet/` in the same PR, and `website/docs/for-ai-agents.md` if the change makes it wrong or belongs in most queries. Details go on the reference pages, not there. See [agent docs](design/agent-docs.md).
 - Write markdown docs as one line per paragraph; prefer bullets and links over restating.
 
 ## Where the details live
@@ -88,4 +88,4 @@ Read the matching page before changing these areas.
 | Flow state | [`design/flow-state.md`](design/flow-state.md) | A rule every run store keeps goes in `FlowRunStoreSuite`; a change to the paths, operations, or root of `LogFlowRunStore` bumps its `FormatVersion` |
 | Access control | [`design/access-control.md`](design/access-control.md) | A new plan node that reads or writes a table, file, or connection needs a case in `AccessCheck`; with no policy the check must stay a no-op, and an admin's SQL must match (`AccessCheckConformanceTest`) |
 | SQL semantics | [`design/sql-semantics.md`](design/sql-semantics.md) | When engines disagree on a query's result, apply its rules in order: consensus, then DuckDB, fail closed; flow semantics and unsettled cases go to the maintainer |
-| Bundled skill | [`design/agent-docs.md`](design/agent-docs.md) | Syntax and CLI changes update `for-ai-agents.md` and the skill; `SkillSnippetTest` and `SkillFreshnessTest` gate them |
+| Bundled skill | [`design/agent-docs.md`](design/agent-docs.md) | Syntax and CLI changes update the skill, and `for-ai-agents.md` only for what most queries need; `SkillSnippetTest` and `SkillFreshnessTest` gate them |
