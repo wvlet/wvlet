@@ -13,15 +13,8 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /** SQL interval literals with a fraction, compared with DuckDB */
-class EngineIntervalLiteralTest extends UniTest:
-  private val runner          = DifferentialRunner()
-  override def afterAll: Unit = runner.close()
-
+class EngineIntervalLiteralTest extends DuckDBComparison:
   test("should drop the fraction of an interval literal above seconds, as DuckDB does") {
     Seq(
       "SELECT INTERVAL '1.5' DAY",
@@ -36,18 +29,14 @@ class EngineIntervalLiteralTest extends UniTest:
       "SELECT INTERVAL 1.5 YEAR",
       "SELECT DATE '2024-01-01' + INTERVAL '1.5' DAY"
     ).foreach { q =>
-      val (d, e) = runner.results(
-        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-      )
+      val (d, e) = results(q)
       e shouldBe d
     }
   }
 
   test("should keep the fraction of seconds") {
     val q      = "SELECT INTERVAL '1.5' SECOND"
-    val (d, e) = runner.results(
-      KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-    )
+    val (d, e) = results(q)
     e shouldBe d
     e shouldContain "00:00:01.5"
   }

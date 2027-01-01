@@ -13,7 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
 import wvlet.lang.engine.generated.KnownDifferences
 import wvlet.lang.engine.generated.KnownDifferences.Language
 import wvlet.uni.cloud.parquet.*
@@ -21,7 +20,6 @@ import wvlet.uni.cloud.parquet.format.LogicalType
 import wvlet.uni.cloud.parquet.format.PhysicalType
 import wvlet.uni.cloud.parquet.format.Repetition
 import wvlet.uni.io.IOPath
-import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 import java.nio.file.Paths
@@ -29,9 +27,7 @@ import java.sql.DriverManager
 import scala.util.Using
 
 /** Struct and map values have a static type, so they print and report their type as in DuckDB */
-class EngineStructMapTypeTest extends UniTest:
-  private val runner = DifferentialRunner()
-
+class EngineStructMapTypeTest extends DuckDBComparison:
   private def differences(cases: Seq[(Language, String, String)]): Seq[String] = cases.flatMap {
     (lang, q, oracle) =>
       val (d, e) = runner.results(KnownDifferences.Entry("t", "", lang, q, "", "", Some(oracle)))

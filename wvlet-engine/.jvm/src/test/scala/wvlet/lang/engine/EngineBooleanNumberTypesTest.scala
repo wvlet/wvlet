@@ -13,28 +13,13 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
 import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
 
 /**
   * A boolean beside a number in one column takes the number's type, as in DuckDB: in set operations
   * beside any number, in CASE, COALESCE, and VALUES beside an integer
   */
-class EngineBooleanNumberTypesTest extends UniTest:
-  private val runner          = DifferentialRunner()
-  override def afterAll: Unit = runner.close()
-
-  private def check(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = runner.results(
-        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-      )
-      Option.when(d != e)(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
-
+class EngineBooleanNumberTypesTest extends DuckDBComparison:
   test("set operations of a boolean and a number") {
     check(
       "select true as x union all select 1 order by x",

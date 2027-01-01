@@ -13,27 +13,13 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
 import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
 
 /**
   * An error in a row that CASE, AND, OR, COALESCE, or if() excludes doesn't fail the query: as in
   * DuckDB, a guarded expression runs only on the rows that reach it (rule 1 of SQL semantics)
   */
-class EngineGuardedErrorsTest extends UniTest:
-  private val runner = DifferentialRunner()
-
-  private def check(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = runner.results(
-        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-      )
-      Option.when(d != e)(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
-
+class EngineGuardedErrorsTest extends DuckDBComparison:
   private val t   = "(values (1::bigint, 0), (-5::bigint, 2)) t(a, b)"
   private val big = "9223372036854775807"
 
@@ -89,9 +75,7 @@ class EngineGuardedErrorsTest extends UniTest:
     check(bad.map(b => s"select ${b} as x from ${rows} where i > 9")*)
     for b <- bad do
       val q      = s"select ${b} as x from ${rows}"
-      val (d, e) = runner.results(
-        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-      )
+      val (d, e) = results(q)
       (q, d.startsWith("error:"), e.startsWith("error:")) shouldBe (q, true, true)
   }
 
@@ -143,9 +127,7 @@ class EngineGuardedErrorsTest extends UniTest:
       s"select b = 0 and (a + ${big})::varchar <> '' as x from ${t}",
       s"select b <> 0 or (a + ${big})::varchar <> '' as x from ${t}"
     ).foreach { q =>
-      val (d, e) = runner.results(
-        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-      )
+      val (d, e) = results(q)
       d shouldContain "Overflow"
       e shouldContain "out of the range"
     }
@@ -176,8 +158,7 @@ class EngineGuardedErrorsTest extends UniTest:
 
   test("an OR of ANDs over a join evaluates a condition only where its guards hold") {
     // DuckDB fails on both: it moves the guarded condition
-    def rows(q: String) =
-      runner.results(KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", ""))._2
+    def rows(q: String) = results(q)._2
     rows(
       "select v from (values ('2', 'x'), ('0', 'y'), ('5', 'x')) t(v, w) where (cast(v as int) > 0 and 10 // cast(v as int) > 1) or (cast(v as int) > 0 and w = 'y') order by v"
     ) shouldContain "(2) (5)"

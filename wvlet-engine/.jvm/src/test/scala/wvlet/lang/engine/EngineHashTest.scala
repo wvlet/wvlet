@@ -13,19 +13,10 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /** hash() values compared with DuckDB's (the type differs: DuckDB gives UBIGINT) */
-class EngineHashTest extends UniTest:
-  private val runner          = DifferentialRunner()
-  override def afterAll: Unit = runner.close()
-
+class EngineHashTest extends DuckDBComparison:
   private def values(q: String): (String, String) =
-    val (d, e) = runner.results(
-      KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-    )
+    val (d, e) = results(q)
     // Drop the type name before the rows
     (d.dropWhile(_ != ':'), e.dropWhile(_ != ':'))
 

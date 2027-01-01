@@ -13,27 +13,11 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /**
   * Higher moments give DuckDB's values. Results are rounded: the last digits of a double depend on
   * the order of summing
   */
-class EngineMomentsConformanceTest extends UniTest:
-  private val runner = DifferentialRunner()
-
-  private def check(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = runner.results(
-        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-      )
-      Option.when(d != e)(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
-
+class EngineMomentsConformanceTest extends DuckDBComparison:
   test("skewness and kurtosis of nearly equal values keep their precision") {
     check(
       "select round(skewness(x), 9) as s from (values (1000000.0), (1000000.0), (1000000.001)) as t(x)",

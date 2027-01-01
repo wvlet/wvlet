@@ -13,19 +13,8 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /** NULL and argument edge cases of list functions, compared with DuckDB */
-class EngineListEdgeCasesTest extends UniTest:
-  private val runner          = DifferentialRunner()
-  override def afterAll: Unit = runner.close()
-
-  private def results(q: String): (String, String) = runner.results(
-    KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-  )
-
+class EngineListEdgeCasesTest extends DuckDBComparison:
   test("should give DuckDB's rows") {
     Seq(
       "SELECT array_to_string([1, 2, 3], NULL)",

@@ -13,32 +13,13 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /**
   * Subscripts of text and casts to list types give DuckDB's rows. Column types aren't compared:
   * lists are untyped on the engine
   */
-class EngineSubscriptConformanceTest extends UniTest:
-  private val runner = DifferentialRunner()
-
-  private def rowsOf(text: String): String =
-    if text.startsWith("error:") then
-      "error"
-    else
-      text.substring(text.indexOf(':') + 1)
-
-  private def check(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = runner.results(
-        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-      )
-      Option.when(rowsOf(d) != rowsOf(e))(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
+class EngineSubscriptConformanceTest extends DuckDBComparison:
+  override protected def agrees(duckdb: String, engine: String): Boolean =
+    rowsOf(duckdb) == rowsOf(engine)
 
   test("a subscript of text is a code point, from the end when negative") {
     check(
@@ -67,9 +48,7 @@ class EngineSubscriptConformanceTest extends UniTest:
 
   test("a cast to a fixed-size ARRAY type fails, and isn't read as a subscript") {
     val q      = "select ['a', 'b', 'c']::VARCHAR[3] as x"
-    val (_, e) = runner.results(
-      KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-    )
+    val (_, e) = results(q)
     e shouldContain "fixed-size ARRAY"
   }
 

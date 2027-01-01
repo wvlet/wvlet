@@ -13,27 +13,11 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /**
   * A column of two decimals past 38 digits keeps the integer digits and rounds the scale, as in
   * DuckDB, while comparisons stay exact
   */
-class EngineDecimalCommonTypeTest extends UniTest:
-  private val runner = DifferentialRunner()
-
-  private def check(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = runner.results(
-        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-      )
-      Option.when(d != e)(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
-
+class EngineDecimalCommonTypeTest extends DuckDBComparison:
   private val bc =
     "(values (cast('0.0000000001' as decimal(38,10)), cast('0.00' as decimal(38,2)))) as t(b, c)"
 

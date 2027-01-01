@@ -13,20 +13,11 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /** Casts to TIMESTAMP_S, _MS, _US, _NS, and TIMESTAMPTZ_NS, compared with DuckDB */
-class EngineTimestampUnitTest extends UniTest:
-  private val runner          = DifferentialRunner()
-  override def afterAll: Unit = runner.close()
-
+class EngineTimestampUnitTest extends DuckDBComparison:
   // The engine holds these types as TIMESTAMP, so only the values are compared
   private def values(q: String): (String, String) =
-    val (d, e) = runner.results(
-      KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-    )
+    val (d, e)           = results(q)
     def strip(s: String) =
       if s.startsWith("error:") then
         "error"

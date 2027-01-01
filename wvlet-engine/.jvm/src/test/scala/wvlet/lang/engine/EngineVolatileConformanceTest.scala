@@ -13,27 +13,11 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /**
   * Calls of volatile functions give DuckDB's rows: each window call has its own draws, and lists of
   * draws keep their element type. Queries compare what doesn't depend on the drawn values
   */
-class EngineVolatileConformanceTest extends UniTest:
-  private val runner = DifferentialRunner()
-
-  private def check(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = runner.results(
-        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-      )
-      Option.when(d != e)(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
-
+class EngineVolatileConformanceTest extends DuckDBComparison:
   test("two window calls over a volatile function draw apart") {
     check(
       "select id_a = id_b as same from (select any_value(uuid()::varchar) over (partition by g) as id_a, any_value(uuid()::varchar) over (partition by g) as id_b from (values (1), (1)) as t(g))",
@@ -73,8 +57,7 @@ class EngineVolatileConformanceTest extends UniTest:
   }
 
   // The engine's rows alone: DuckDB refuses window keys such as random()
-  private def engineRows(q: String): String =
-    runner.results(KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", ""))._2
+  private def engineRows(q: String): String = results(q)._2
 
   test("the first rows by a volatile key are a fair sample of all rows") {
     // The last 5 rows are a batch of their own: 40 samples of 10 rows keep 0.5 of them on average
@@ -159,9 +142,7 @@ class EngineVolatileConformanceTest extends UniTest:
     // A draw per joined row keeps about half of 3,000 rows, and never all or none of a key's rows
     val q =
       "select count(distinct k) as keys, max(n) < 1000 as cut from (select k, count(*) as n from range(3000) e(i) join (values (0, 0.5), (1, 0.5), (2, 0.5)) r(k, rate) on i % 3 = k where random() < rate group by k)"
-    val (_, e) = runner.results(
-      KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-    )
+    val (_, e) = results(q)
     e shouldContain "(3, boolean true)"
   }
 

@@ -13,34 +13,13 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /**
   * Casts to DuckDB's unsigned and 128-bit integer types and of hexadecimal and binary text to
   * integers give DuckDB's rows. Column types aren't compared: the engine holds them in wider ones
   */
-class EngineIntegerTextCastConformanceTest extends UniTest:
-  private val runner = DifferentialRunner()
-
-  private def resultOf(q: String): (String, String) = runner.results(
-    KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-  )
-
-  private def rowsOf(text: String): String =
-    if text.startsWith("error:") then
-      "error"
-    else
-      text.substring(text.indexOf(':') + 1)
-
-  private def check(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = resultOf(q)
-      Option.when(rowsOf(d) != rowsOf(e))(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
+class EngineIntegerTextCastConformanceTest extends DuckDBComparison:
+  override protected def agrees(duckdb: String, engine: String): Boolean =
+    rowsOf(duckdb) == rowsOf(engine)
 
   test("UINT8 to UINT64 check their ranges") {
     check(
@@ -108,7 +87,7 @@ class EngineIntegerTextCastConformanceTest extends UniTest:
       "select '0xFFFFFFFFFFFFFFFF'::uhugeint as x"
     )
     val big = "select '99999999999999999999'::int128 as x"
-    resultOf(big)._2 shouldBe resultOf(big.replace("int128", "hugeint"))._2
+    results(big)._2 shouldBe results(big.replace("int128", "hugeint"))._2
   }
 
   test("a cast of a value to the NULL type fails") {
@@ -116,7 +95,7 @@ class EngineIntegerTextCastConformanceTest extends UniTest:
   }
 
   test("128-bit integers past 38 digits fail on the engine") {
-    val (_, e) = resultOf("select '340282366920938463463374607431768211455'::uhugeint as x")
+    val (_, e) = results("select '340282366920938463463374607431768211455'::uhugeint as x")
     e shouldContain "out of the range"
   }
 
