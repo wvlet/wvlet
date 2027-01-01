@@ -75,17 +75,27 @@ class StatementSecretsTest extends UniTest:
       "sh\"curl -H 'X-Api-Key: czNjcmV0LQ==' https://h/x\"" ->
         "sh\"curl -H 'X-Api-Key: ***' https://h/x\"",
       "sh\"curl -H 'Authorization: TD1 1234/s3cret-x' https://h/x\"" ->
-        "sh\"curl -H 'Authorization: ***' https://h/x\"",
+        "sh\"curl -H 'Authorization: TD1 ***' https://h/x\"",
       "sh\"curl -H 'X-Auth-Token: Bearer  s3cret-x' https://h/x\"" ->
         "sh\"curl -H 'X-Auth-Token: Bearer  ***' https://h/x\"",
       "val token: map[string, array[decimal(10,2)]] = 's3cret-x'" ->
         "val token: map[string, array[decimal(10,2)]] = '***'",
       "can't run: val token: string = 's3cret-x'"        -> "can't run: val token: string = '***'",
-      "select 'token: abc=', 'password=s3cret-x'"        -> "select 'token: abc=', 'password=***'",
+      "select 'token: abc=', 'password=s3cret-x'"        -> "select 'token: abc='***'password=***'",
       "from t select token: from_base64('czNjcmV0LQ==')" -> "from t select token: from_base64(***)",
       "authorization: token 's3cret-x'"                  -> "authorization: token '***'",
       "'{authorization: {password: \"s3cret-x\"}}'" -> "'{authorization: {password: \"***\"}}'",
       "\"api-key: get('s3cret-x')\""                -> "\"api-key: get(***)\"",
+      "> Authorization: Token token=\"s3cret-x\""   -> "> Authorization: Token ***\"***\"",
+      "sh\"curl -H 'Authorization: Digest username=\\\"b\\\", token=\\\"s3cret-x\\\"' https://h/x\"" ->
+        "sh\"curl -H 'Authorization: Digest ***\\\"b\\\", token=\\\"***\\\"'***",
+      "can't use api-key: abc, password = 's3cret-x'" -> "can't use api-key: ***'***'",
+      "'x-token: 1; password=''s3cret-x'''"           -> "'x-token: ***''***'''",
+      "'x-token: a password=' || 's3cret-x'"          -> "'x-token: ***' || '***'",
+      "select '{\"x-api-key\": null}' as \"a\", 'password=s3cret-x'" ->
+        "select '{\"x-api-key\": null}' as \"a\", 'password=***'",
+      "select 'token: id = ' || id, 'password=s3cret-x'" ->
+        "select 'token: id = '***'password=***'",
       // Cut, or its end isn't certain
       "alter user u password 's3cret-x"             -> "alter user u password '***",
       "alter user u password 'a\\' s3cret-x' "      -> "alter user u password '***",
@@ -207,6 +217,11 @@ class StatementSecretsTest extends UniTest:
       "--password 'x'\n",
       "password=' || 'x",
       "password: array[",
+      "password: a = f(",
+      "password: a = $a",
+      "password: a = '",
+      "a-token: a-",
+      "a-token: a ",
       "'Authorization: Bearer ",
       "'s3://bucket/path', ",
       "a://b,",
