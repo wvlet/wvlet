@@ -22,3 +22,12 @@ object OltpTestDirs:
     val base = IOPath.of("target", "oltp-test")
     FileSystem.createDirectoryIfNotExists(base)
     FileSystem.createTempDirectory(prefix, Some(base))
+
+  /**
+    * The bytes of a file. `FileSystem.readBytes` needs an array of 8 times its size on Scala
+    * Native, and a log segment has 4 MB from the start
+    */
+  def readFile(path: IOPath): Array[Byte] =
+    val in = FileSystem.readStream(path)
+    try in.readAllBytes()
+    finally in.close()

@@ -155,7 +155,7 @@ class RunFileTest extends UniTest:
     val es    = (0 until 300).map(i => Versioned(k(i), 1, Some(Bytes("x" * 100))))
     val run   = write(dir, es, BlockCache(), 1 << 30)
     val path  = run.files.head.path
-    val bytes = FileSystem.readBytes(path)
+    val bytes = OltpTestDirs.readFile(path)
     run.files.foreach(_.close())
     for at <- (0 until bytes.length by 997) ++ (bytes.length - 120 until bytes.length) do
       val damaged = bytes.clone()

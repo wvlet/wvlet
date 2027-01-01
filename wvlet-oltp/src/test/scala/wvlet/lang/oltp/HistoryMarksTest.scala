@@ -80,7 +80,7 @@ class HistoryMarksTest extends UniTest:
       FileSystem.createDirectory(dir / "log")
       FileSystem
         .list(other / "log")
-        .foreach(p => FileSystem.writeBytes(dir / "log" / p.fileName, FileSystem.readBytes(p)))
+        .foreach(p => FileSystem.writeBytes(dir / "log" / p.fileName, OltpTestDirs.readFile(p)))
       intercept[WvletLangException](OltpStore.open(dir)).statusCode
     openWithLogOf(newStore(9)) shouldBe StatusCode.CORRUPTED_LOG_RECORD
     openWithLogOf(newStore(2)) shouldBe StatusCode.CORRUPTED_LOG_RECORD

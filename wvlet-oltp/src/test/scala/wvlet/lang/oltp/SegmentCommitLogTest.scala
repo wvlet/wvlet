@@ -53,7 +53,7 @@ class SegmentCommitLogTest extends UniTest:
 
   // Writes `bytes` at `pos` of `seg` without changing anything else
   private def overwrite(seg: wvlet.uni.io.IOPath, pos: Int, bytes: Array[Byte]): Unit =
-    val content = FileSystem.readBytes(seg)
+    val content = OltpTestDirs.readFile(seg)
     System.arraycopy(bytes, 0, content, pos, bytes.length)
     FileSystem.writeBytes(seg, content)
 
@@ -64,12 +64,12 @@ class SegmentCommitLogTest extends UniTest:
     log.close()
     val seg  = log.segmentPaths.last
     val used = TxnRecordCodec.encode((1L to 3L).map(record)).length
-    (FileSystem.readBytes(seg).length >= used + 4096) shouldBe true
+    (FileSystem.info(seg).size >= used + 4096) shouldBe true
     val reopened = SegmentCommitLog(dir, preallocateBytes = 4096)
     reopened.lastVersion shouldBe 3L
     reopened.append(IndexedSeq(record(4)))
     reopened.close()
-    FileSystem.readBytes(seg).length shouldBe used + 4096
+    FileSystem.info(seg).size shouldBe used + 4096L
     SegmentCommitLog(dir).readFrom(1).map(_.version).toList shouldBe (1L to 4L).toList
   }
 
@@ -138,7 +138,7 @@ class SegmentCommitLogTest extends UniTest:
     log.close()
     (log.segmentPaths.size > 1) shouldBe true
     val seg   = log.segmentPaths.head
-    val bytes = FileSystem.readBytes(seg)
+    val bytes = OltpTestDirs.readFile(seg)
     // A byte in the first record's body
     bytes(20) = (bytes(20) ^ 1).toByte
     FileSystem.writeBytes(seg, bytes)
