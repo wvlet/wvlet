@@ -26,27 +26,21 @@ import scala.collection.mutable
   * `WVLET_DIFF_CASES=<n>` fresh ones, and `WVLET_DIFF_SEED=<n>` replays one
   */
 class RuleAblationTest extends UniTest:
+  import GeneratedSeeds.*
+
   wvlet.uni.log.Logger("wvlet.lang.compiler").setLogLevel(wvlet.uni.log.LogLevel.ERROR)
 
   private val runner          = DifferentialRunner()
   override def afterAll: Unit = runner.close()
 
-  private val full   = sys.env.get("WVLET_DIFF_FULL").contains("1")
-  private val replay = sys.env.get("WVLET_DIFF_SEED").map(_.toLong)
-  private val cases  = sys.env.get("WVLET_DIFF_CASES").map(_.toInt)
-  private val seeds  =
-    (replay, cases) match
-      case (Some(s), _) =>
-        Seq(s)
-      case (None, Some(n)) =>
-        val base = System.nanoTime()
-        (0 until n).map(base + _)
-      case _ if full =>
-        (0 until QueryGenerator.BaseSeeds).map(_.toLong) ++ QueryGenerator.correlatedSeeds(200) ++
-          QueryGenerator.sharingSeeds(2000)
-      case _ =>
-        (0 until 300).map(_.toLong) ++ QueryGenerator.sharingSeeds(40) ++
-          QueryGenerator.correlatedSeeds(20)
+  private val seeds = orElse {
+    if isFull then
+      (0 until QueryGenerator.BaseSeeds).map(_.toLong) ++ QueryGenerator.correlatedSeeds(200) ++
+        QueryGenerator.sharingSeeds(2000)
+    else
+      (0 until 300).map(_.toLong) ++ QueryGenerator.sharingSeeds(40) ++
+        QueryGenerator.correlatedSeeds(20)
+  }
 
   private val routes = Seq(Route.Sql, Route.Flow)
 
@@ -136,7 +130,7 @@ class RuleAblationTest extends UniTest:
         val held = counts.getOrElse((r.label, "holds"), 0)
         (r.label, held * 2 >= seeds.size) shouldBe (r.label, true)
       }
-      if full then
+      if isFull then
         checkedRules.diff(rules.keySet) shouldBe Set.empty
   }
 

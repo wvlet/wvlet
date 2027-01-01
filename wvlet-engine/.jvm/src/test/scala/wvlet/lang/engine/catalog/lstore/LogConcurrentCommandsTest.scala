@@ -24,6 +24,7 @@ import wvlet.lang.engine.TableWriter.AlterOp
 import wvlet.lang.engine.TableWriter.ColumnSpec
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.catalog.KeyValueTables
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.ObjectDatabases
 import wvlet.lang.engine.catalog.ScanSpec
@@ -53,22 +54,10 @@ import java.util.concurrent.atomic.AtomicInteger
   * A command of one process while another process's command commits between two of its storage
   * calls, wherever that is: both take effect, or the first one fails and changes nothing
   */
-class LogConcurrentCommandsTest extends UniTest:
+class LogConcurrentCommandsTest extends UniTest with KeyValueTables:
   import LogConcurrentCommandsTest.*
 
   private given Context = Context.NoContext
-
-  private val schema = Schema(IndexedSeq(Field("k", PType.Int64), Field("v", PType.Int64)))
-
-  private def batches(rows: (Long, Long)*): Seq[Batch] = Seq(
-    Batch(
-      Array(
-        Vec.fromValues(PType.Int64, rows.map(_._1)),
-        Vec.fromValues(PType.Int64, rows.map(_._2))
-      ),
-      rows.size
-    )
-  )
 
   private def contentOf(t: TableSource): Seq[(Long, Long)] =
     t.scan(ScanSpec())
@@ -327,10 +316,6 @@ class LogConcurrentCommandsTest extends UniTest:
         contentOf(w.table("t")) shouldBe Seq(1L -> 10L, 2L -> 20L, 9L -> 90L)
     }
   }
-
-  private def scan(name: String): Relation =
-    val types = schema.fields.map(f => NamedType(Name.termName(f.name), f.ptype.toDataType)).toList
-    TableScan(TableName(name), SchemaType(None, Name.typeName(name), types), types, NoSpan)
 
   // In one block, deletes the rows of `t` with key 2, and appends a row to `u`
   private def deleteInBlock(w: LogWarehouse, merge: Boolean): Unit =

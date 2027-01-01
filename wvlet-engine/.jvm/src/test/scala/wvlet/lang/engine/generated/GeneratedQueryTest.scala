@@ -26,6 +26,8 @@ import scala.collection.mutable
   * `WVLET_DIFF_SEED=<n>` replays one case
   */
 class GeneratedQueryTest extends UniTest:
+  import GeneratedSeeds.*
+
   // The typer's warnings about each query would drown the report
   wvlet.uni.log.Logger("wvlet.lang.compiler").setLogLevel(wvlet.uni.log.LogLevel.ERROR)
   private val QuickSeeds   = 300
@@ -48,26 +50,16 @@ class GeneratedQueryTest extends UniTest:
   /**
     * The full run has a workflow of its own (generated-queries.yml): PRs run the first seeds only
     */
-  private val full   = sys.env.get("WVLET_DIFF_FULL").contains("1")
-  private val replay = sys.env.get("WVLET_DIFF_SEED").map(_.toLong)
-  private val cases  = sys.env.get("WVLET_DIFF_CASES").map(_.toInt)
-  private val seeds  =
-    (replay, cases) match
-      case (Some(s), _) =>
-        Seq(s)
-      case (None, Some(n)) =>
-        val base = System.nanoTime()
-        (0 until n).map(base + _)
-      case _ =>
-        val (base, sharing, correlated) =
-          if full then
-            (QueryGenerator.BaseSeeds, FullSharing, FullCorrelated)
-          else
-            (QuickSeeds, QuickSharing, QuickCorrelated)
-        (0 until base).map(_.toLong) ++ QueryGenerator.sharingSeeds(sharing) ++
-          QueryGenerator.correlatedSeeds(correlated) ++
-          QueryGenerator.aggregatedSeeds(correlated) ++ QueryGenerator.nanSeeds(correlated) ++
-          QueryGenerator.volatileSeeds(correlated)
+  private val seeds = orElse {
+    val (base, sharing, correlated) =
+      if isFull then
+        (QueryGenerator.BaseSeeds, FullSharing, FullCorrelated)
+      else
+        (QuickSeeds, QuickSharing, QuickCorrelated)
+    (0 until base).map(_.toLong) ++ QueryGenerator.sharingSeeds(sharing) ++
+      QueryGenerator.correlatedSeeds(correlated) ++ QueryGenerator.aggregatedSeeds(correlated) ++
+      QueryGenerator.nanSeeds(correlated) ++ QueryGenerator.volatileSeeds(correlated)
+  }
 
   private val damagedSeeds = seeds.filter(QueryGenerator.isBase)
 
@@ -92,11 +84,11 @@ class GeneratedQueryTest extends UniTest:
     Files.writeString(path.resolveSibling("floors.txt"), report.floors)
     if report.failures.nonEmpty then
       fail(text)
-    if replay.isEmpty && cases.isEmpty && !full then
+    if replay.isEmpty && cases.isEmpty && !isFull then
       // Too few for the floors, but not nothing
       report.count(Outcome.OracleDisagrees) shouldBe 0
       (report.fewestCompared >= 195) shouldBe true
-    if full && replay.isEmpty && cases.isEmpty then
+    if isFull && replay.isEmpty && cases.isEmpty then
       // Only go up
       report.belowFloor shouldBe Nil
       report.notBothFailing shouldBe Nil

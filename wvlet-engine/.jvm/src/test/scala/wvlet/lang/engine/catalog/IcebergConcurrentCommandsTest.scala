@@ -16,18 +16,14 @@ package wvlet.lang.engine.catalog
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
-import wvlet.lang.compiler.Name
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.TableWriter.AlterOp
 import wvlet.lang.engine.TableWriter.ColumnSpec
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.distributed.PublishResult
 import wvlet.lang.engine.vector.*
-import wvlet.lang.model.DataType.NamedType
-import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 import wvlet.uni.cloud.iceberg.Iceberg
@@ -48,24 +44,12 @@ import scala.jdk.CollectionConverters.*
   * A command whose query reads the Iceberg table that it writes, while another writer commits
   * between the query and the commit: the other writer's rows stay, or the command fails
   */
-class IcebergConcurrentCommandsTest extends UniTest:
+class IcebergConcurrentCommandsTest extends UniTest with KeyValueTables:
   private val base = Files.createDirectories(
     Path.of(s"target/iceberg-race-test/${System.nanoTime()}")
   )
 
   private given Context = Context.testGlobalContext(".").getContextOf(CompilationUnit.empty)
-
-  private val schema = Schema(IndexedSeq(Field("k", PType.Int64), Field("v", PType.Int64)))
-
-  private def batches(rows: (Long, Long)*): Seq[Batch] = Seq(
-    Batch(
-      Array(
-        Vec.fromValues(PType.Int64, rows.map(_._1)),
-        Vec.fromValues(PType.Int64, rows.map(_._2))
-      ),
-      rows.size
-    )
-  )
 
   private def newRoot(): String = Files.createTempDirectory(base, "t").toString
 
@@ -110,10 +94,6 @@ class IcebergConcurrentCommandsTest extends UniTest:
     val engine = WvletEngine()
     w.tables.foreach(engine.catalog.register)
     TableWriter(engine, _ => Some(w))
-
-  private def scan(name: String): Relation =
-    val types = schema.fields.map(f => NamedType(Name.termName(f.name), f.ptype.toDataType)).toList
-    TableScan(TableName(name), SchemaType(None, Name.typeName(name), types), types, NoSpan)
 
   private def onlyKeys: Relation = Project(
     scan("t"),
@@ -211,14 +191,8 @@ class IcebergConcurrentCommandsTest extends UniTest:
       val w     = AfterCheck(root)
       val reads = w.table("t").read.toSeq
       if onWorkers then
-        val id     = "01TESTREADS"
-        val target = w.writeTarget("t", id, false, Map.empty, false, () => reads)
-        target.prepare()
-        val files = target
-          .sink(schema, IndexedSeq(0, 1))
-          .write(s"${id}-0-0-", schema, batches(after*).iterator)
-        target.publish(target.version(), files) shouldBe PublishResult.Committed
-        target.close()
+        val id = "01TESTREADS"
+        publish(w.writeTarget("t", id, false, Map.empty, false, () => reads), id, batches(after*))
       else
         w.replace("t", schema, batches(after*), Map.empty, reads)
       contentOf(root) shouldBe Seq(Seq(2L, 20L)) ++ after.map((k, v) => Seq(k, v))
@@ -509,21 +483,10 @@ class IcebergConcurrentCommandsTest extends UniTest:
 
   // A replace that keeps the columns, of the rows of `t` without that of key 1
   private def replaceOnWorkers(w: IcebergWarehouse): Unit =
-    val reads  = w.table("t").read.toSeq
-    val rows   = w.table("t").scan(ScanSpec()).toSeq
-    val id     = "01TESTREADS"
-    val target = w.writeTarget("t", id, false, Map.empty, false, () => reads)
-    target.prepare()
-    try
-      val files = target.sink(schema, IndexedSeq(0, 1)).write(s"${id}-0-0-", schema, rows.iterator)
-      target.publish(target.version(), files) match
-        case PublishResult.Refused(e) =>
-          throw e
-        case PublishResult.Committed =>
-        case r                       =>
-          fail(s"Unexpected ${r}")
-    finally
-      target.close()
+    val reads = w.table("t").read.toSeq
+    val rows  = w.table("t").scan(ScanSpec()).toSeq
+    val id    = "01TESTREADS"
+    publish(w.writeTarget("t", id, false, Map.empty, false, () => reads), id, rows)
 
   private val replacesOfItself: Seq[(String, IcebergWarehouse => Any)] = Seq(
     "save to of the same table" -> (w => writerOf(w).saveTo("t", scan("t"))),

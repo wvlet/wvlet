@@ -187,6 +187,32 @@ class EngineScanRowFiltersTest extends UniTest with QueryPlans:
     r shouldBe rows(off, query)
     r
 
+  /** The row filters that the scans of a query had once it ran: builds of joins set some */
+  private def scanRowFilters(e: WvletEngine, q: String): Seq[String] =
+    run(e, q) { r =>
+      val op = e.physicalPlan(r)
+      op.drain()
+      op.close()
+      def scans(o: Operator): Seq[ScanOp] =
+        o match
+          case s: ScanOp =>
+            Seq(s)
+          case other =>
+            other.children.flatMap(scans) ++ other.sharedInputs.flatMap(scans)
+      scans(op).flatMap(_.spec.rowFilter.map(_.toString))
+    }
+
+  /** The first column of a scan's rows */
+  private def scannedIds(s: ScanOp): Seq[Long] =
+    val out = Seq.newBuilder[Long]
+    var b   = s.next()
+    while b != null do
+      val v = b.column(0)
+      (0 until b.size).foreach(i => out += v.get(i).asInstanceOf[Long])
+      b = s.next()
+    s.close()
+    out.result()
+
   test("move exact conjuncts into the scan and keep the others in the filter") {
     val q =
       """from $t
@@ -268,20 +294,6 @@ class EngineScanRowFiltersTest extends UniTest with QueryPlans:
         |join { from $j where id % 997 = 0 and id < 9000 select d as bd } on a.d = bd
         |select a.id, a.mode, a.qty""".stripMargin
     )
-    // The row filters the scans read with, after running the plan (builds set the join filters)
-    def scanRowFilters(e: WvletEngine, q: String): Seq[String] =
-      run(e, q) { r =>
-        val op = e.physicalPlan(r)
-        op.drain()
-        op.close()
-        def scans(o: Operator): Seq[ScanOp] =
-          o match
-            case s: ScanOp =>
-              Seq(s)
-            case other =>
-              other.children.flatMap(scans) ++ other.sharedInputs.flatMap(scans)
-        scans(op).flatMap(_.spec.rowFilter.map(_.toString))
-      }
     queries.foreach { q =>
       debug(scanRowFilters(on, q))
       scanRowFilters(on, q).exists(_.contains("In(")) shouldBe true
@@ -305,17 +317,8 @@ class EngineScanRowFiltersTest extends UniTest with QueryPlans:
       ScanOp(src, src.schema, None, None, Seq(rf), rowFilter = Some(ParquetFilter.col("d") < days))
         .withRowFilterPassRate(passRate)
         .withJoinFiltersFirst(first)
-    def rowFilter(s: ScanOp): String     = s.spec.rowFilter.map(_.toString).getOrElse("")
-    def scannedIds(s: ScanOp): Seq[Long] =
-      val out = Seq.newBuilder[Long]
-      var b   = s.next()
-      while b != null do
-        val v = b.column(0)
-        (0 until b.size).foreach(i => out += v.get(i).asInstanceOf[Long])
-        b = s.next()
-      s.close()
-      out.result()
-    val joinFirst = rowFilter(scan(0.76, first = true))
+    def rowFilter(s: ScanOp): String = s.spec.rowFilter.map(_.toString).getOrElse("")
+    val joinFirst                    = rowFilter(scan(0.76, first = true))
     debug(joinFirst)
     joinFirst shouldContain "In("
     joinFirst.indexOf("In(") < joinFirst.indexOf("Compare(d,") shouldBe true
@@ -341,15 +344,6 @@ class EngineScanRowFiltersTest extends UniTest with QueryPlans:
       val splits = src.scanSplits(s.spec).getOrElse(fail("no splits"))
       splits.close()
       splits.parts.size
-    def scannedIds(s: ScanOp): Seq[Long] =
-      val out = Seq.newBuilder[Long]
-      var b   = s.next()
-      while b != null do
-        val v = b.column(0)
-        (0 until b.size).foreach(i => out += v.get(i).asInstanceOf[Long])
-        b = s.next()
-      s.close()
-      out.result()
     Seq(Array(5L, 12000L, 18000L), Array(5L, 12000L, 1000000L)).foreach { keys =>
       // Without the keys, only the row groups outside [min, max] are skipped
       parts(scan(keys, pruneByKeys = false)) shouldBe
@@ -443,18 +437,9 @@ class EngineScanRowFiltersTest extends UniTest with QueryPlans:
       None,
       Seq(filter("sk", sparse), filter("id", dense))
     ).withSparseKeyPassRates(sparseRates)
-    def rowFilter(s: ScanOp): String     = s.spec.rowFilter.map(_.toString).getOrElse("")
-    def scannedIds(s: ScanOp): Seq[Long] =
-      val out = Seq.newBuilder[Long]
-      var b   = s.next()
-      while b != null do
-        val v = b.column(0)
-        (0 until b.size).foreach(i => out += v.get(i).asInstanceOf[Long])
-        b = s.next()
-      s.close()
-      out.result()
-    val sparseFirst = rowFilter(scan(sparseRates = false))
-    val denseFirst  = rowFilter(scan(sparseRates = true))
+    def rowFilter(s: ScanOp): String = s.spec.rowFilter.map(_.toString).getOrElse("")
+    val sparseFirst                  = rowFilter(scan(sparseRates = false))
+    val denseFirst                   = rowFilter(scan(sparseRates = true))
     debug(denseFirst)
     sparseFirst.indexOf("In(sk") < sparseFirst.indexOf("In(id") shouldBe true
     denseFirst.indexOf("In(id") < denseFirst.indexOf("In(sk") shouldBe true
@@ -483,19 +468,7 @@ class EngineScanRowFiltersTest extends UniTest with QueryPlans:
       """from $j as a
         |join { from $j where id < 600 select id as bid } on a.id = bid
         |select a.id, a.mode""".stripMargin
-    val filters =
-      run(on, q) { r =>
-        val op = on.physicalPlan(r)
-        op.drain()
-        op.close()
-        def scans(o: Operator): Seq[ScanOp] =
-          o match
-            case s: ScanOp =>
-              Seq(s)
-            case other =>
-              other.children.flatMap(scans) ++ other.sharedInputs.flatMap(scans)
-        scans(op).flatMap(_.spec.rowFilter.map(_.toString))
-      }
+    val filters = scanRowFilters(on, q)
     filters.exists(_.contains("In(")) shouldBe false
     sameRows(q).size shouldBe 600
   }

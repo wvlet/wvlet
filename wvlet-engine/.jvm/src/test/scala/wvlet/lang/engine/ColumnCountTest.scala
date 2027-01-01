@@ -24,44 +24,12 @@ import scala.util.control.NonFatal
 
 /** `v.count` counts the values that aren't NULL, as `count(v)` does, and `_.count` counts rows */
 class ColumnCountTest extends UniTest:
+  import FlowRows.*
 
   private val t = "[[1, 'a', 10], [2, 'a', null], [3, 'b', null], [4, null, 5]] as t(id, k, v)"
 
   private val sqlT =
     "(values (1, 'a', 10), (2, 'a', null), (3, 'b', null), (4, null, 5)) t(id, k, v)"
-
-  private def duckdb(sql: String): List[String] =
-    val conn = DuckDB.connect()
-    try
-      DifferentialRunner.duckdb(conn, sql, 10000) match
-        case Ran.Ok(r) =>
-          r.rows.map(_.mkString(",")).sorted.toList
-        case other =>
-          throw IllegalStateException(s"${other}\n${sql}")
-    finally conn.close()
-
-  private def compiled[A](flow: String, db: DBType)(body: (CompilationUnit, Context) => A): A =
-    val unit = CompilationUnit.fromWvletString(flow)
-    val r    = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = db))
-      .compileSingleUnit(unit)
-    r.failureReport.headOption.foreach((_, e) => throw e)
-    body(unit, r.context)
-
-  private def engine(flow: String): List[String] =
-    compiled(flow, DBType.Wvlet) { (unit, context) =>
-      given Context = context
-      val q         = GenSQL.expand(EngineTPCHBench.queryOf(unit).get, context)
-      DifferentialRunner
-        .engineRows(WvletEngine().execute(q))
-        .rows
-        .map(_.mkString(","))
-        .sorted
-        .toList
-    }
-
-  private def generated(flow: String): List[String] = duckdb(
-    compiled(flow, DBType.DuckDB)((u, c) => GenSQL.generateSQL(u)(using c))
-  )
 
   for (flow, sql) <- List(
       s"from ${t}\nagg v.count as n"               -> s"select count(v) from ${sqlT}",
@@ -100,8 +68,8 @@ class ColumnCountTest extends UniTest:
     )
   do
     for (route, run) <- List[(String, String => List[String])](
-        "engine"        -> engine,
-        "generated SQL" -> generated
+        "engine"        -> (engine(_)),
+        "generated SQL" -> (generated(_))
       )
     do
       test(s"${flow.replace("\n", " | ").replace(t, "t")}: ${route}") {
