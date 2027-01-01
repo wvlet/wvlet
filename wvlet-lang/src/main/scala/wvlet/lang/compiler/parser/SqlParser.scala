@@ -2252,11 +2252,11 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           val lateralView = parseLateralViewRest(r, lateralToken)
           relationRest(lateralView)
         else
-          // Support for standalone LATERAL (subquery)
-          consume(SqlToken.L_PAREN)
-          val subQuery = query()
-          consume(SqlToken.R_PAREN)
-          relationRest(Lateral(subQuery, spanFrom(lateralToken)))
+          syntaxError(
+            "LATERAL needs a comma or a join before it",
+            lateralToken.span,
+            hint = "write ', LATERAL (...)' or 'CROSS JOIN LATERAL (...)'"
+          )
       case SqlToken.COMMA =>
         consume(SqlToken.COMMA)
         relationRest(joinAfterComma(r, relation()))
@@ -4865,42 +4865,40 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         unexpected(t, s"Duplicate table name ${r.fullName} in ${kind.toUpperCase} JOIN")
       case _ =>
     val cond =
-      // Unlike joinCriteria, ON reads a bare identifier as a condition, not as a USING key
-      if consumeIfExist(SqlToken.ON) then
-        booleanExpression()
-      else
-        joinCriteria() match
-          case JoinUsing(keys, span) =>
-            def qualifierOf(r: Relation): NameExpr = nameOf(r).getOrElse(
-              unexpected(t, s"${kind.toUpperCase} JOIN USING needs a name for each side")
-            )
-            val (l, r) = (qualifierOf(left), qualifierOf(right))
-            // A comment at the name would print once for each place of the same node
-            def copyOf(k: NameExpr): NameExpr =
-              k match
-                case DotRef(q: NameExpr, name, tpe, span) =>
-                  DotRef(copyOf(q), copyOf(name), tpe, span)
-                case u: UnquotedIdentifier =>
-                  u.copy()
-                case d: DoubleQuotedIdentifier =>
-                  d.copy()
-                case b: BackQuotedIdentifier =>
-                  b.copy()
-                case d: DigitIdentifier =>
-                  d.copy()
-                case other =>
-                  other
-            keys
-              .map[Expression] { k =>
-                Eq(
-                  DotRef(copyOf(r), copyOf(k), DataType.UnknownType, k.span),
-                  DotRef(copyOf(l), k, DataType.UnknownType, k.span),
-                  k.span
-                )
-              }
-              .reduce((a, b) => And(a, b, span))
-          case _ =>
-            unexpected(scanner.lookAhead(), s"${kind.toUpperCase} JOIN needs ON or USING")
+      joinCriteria() match
+        case JoinOn(on, _) =>
+          on
+        case JoinUsing(keys, span) =>
+          def qualifierOf(r: Relation): NameExpr = nameOf(r).getOrElse(
+            unexpected(t, s"${kind.toUpperCase} JOIN USING needs a name for each side")
+          )
+          val (l, r) = (qualifierOf(left), qualifierOf(right))
+          // A comment at the name would print once for each place of the same node
+          def copyOf(k: NameExpr): NameExpr =
+            k match
+              case DotRef(q: NameExpr, name, tpe, span) =>
+                DotRef(copyOf(q), copyOf(name), tpe, span)
+              case u: UnquotedIdentifier =>
+                u.copy()
+              case d: DoubleQuotedIdentifier =>
+                d.copy()
+              case b: BackQuotedIdentifier =>
+                b.copy()
+              case d: DigitIdentifier =>
+                d.copy()
+              case other =>
+                other
+          keys
+            .map[Expression] { k =>
+              Eq(
+                DotRef(copyOf(r), copyOf(k), DataType.UnknownType, k.span),
+                DotRef(copyOf(l), k, DataType.UnknownType, k.span),
+                k.span
+              )
+            }
+            .reduce((a, b) => And(a, b, span))
+        case _ =>
+          unexpected(scanner.lookAhead(), s"${kind.toUpperCase} JOIN needs ON or USING")
     val one      = LongLiteral(1, "1", spanFrom(t))
     val subQuery = Project(
       Filter(right, cond, spanFrom(t)),
@@ -5105,25 +5103,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       case SqlToken.ON =>
         consume(SqlToken.ON)
         val cond = reading("the join condition")(booleanExpression())
-        cond match
-          case i: Identifier =>
-            val joinKeys = List.newBuilder[NameExpr]
-            joinKeys += i
-
-            def nextKey: Unit =
-              val la = scanner.lookAhead()
-              la.token match
-                case SqlToken.COMMA =>
-                  consume(SqlToken.COMMA)
-                  val k = identifier()
-                  joinKeys += k
-                  nextKey
-                case other =>
-            // stop the search
-            nextKey
-            JoinUsing(joinKeys.result(), spanFrom(t))
-          case _ =>
-            JoinOn(cond, spanFrom(t))
+        JoinOn(cond, spanFrom(t))
       case SqlToken.USING =>
         consume(SqlToken.USING)
         consume(SqlToken.L_PAREN)

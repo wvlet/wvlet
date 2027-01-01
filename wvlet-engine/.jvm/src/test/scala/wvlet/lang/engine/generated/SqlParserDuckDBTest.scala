@@ -64,6 +64,18 @@ class SqlParserDuckDBTest extends UniTest:
     )
   }
 
+  test("should read a bare name after ON as a condition") {
+    val ab =
+      "with a(x) as (values (1), (2)), b(ok, y) as (values (true, 5), (false, 6), (null, 7)) "
+    for kind <- Seq("join", "left join", "right join", "full join") do
+      sameAsDuckDB(s"${ab}select x, y from a ${kind} b on ok")
+    // The comma starts another table
+    sameAsDuckDB(s"${ab}select x, y, z from a join b on ok, (values (7), (8)) as c(z)")
+    sameAsDuckDB(s"${ab}select x, y, z from (values (7)) as c(z), a join b on ok")
+    // The name has to be of one side only
+    rejected("select 1 from (values (true)) as a(x) join (values (true)) as b(x) on x", "x")
+  }
+
   test("should reject a SEMI JOIN of two relations of the same name") {
     rejected(s"${lr}select count(*) from l semi join l using (a)", "Duplicate table name l")
     rejected(

@@ -599,3 +599,13 @@ select reduce(xs, 0, (s x) -> s + x) from t
  1 | select reduce(xs, 0, (s x) -> s + x) from t
    |                         ^ in the select list
    = hint: add ',' after s
+
+=== LATERAL without a comma or a join
+select * from t lateral (select t.a + 1 as b)
+=>
+[SYNTAX_ERROR] LATERAL needs a comma or a join before it
+  --> query.sql:1:17
+   |
+ 1 | select * from t lateral (select t.a + 1 as b)
+   |                 ^^^^^^^
+   = hint: write ', LATERAL (...)' or 'CROSS JOIN LATERAL (...)'

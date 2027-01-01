@@ -308,12 +308,10 @@ tableExpression:
   |   tableExpression NATURAL [ INNER | { LEFT | RIGHT | FULL } [ OUTER ] ] JOIN tableReference
   |   tableExpression LATERAL VIEW [ OUTER ] functionName '(' expression [, expression ]* ')'
           tableAlias [ AS columnAlias [, columnAlias ]* ]
-  |   tableExpression LATERAL '(' query ')'
   |   tableExpression tableSample [ AS alias ]    // after a joinCondition or a LATERAL VIEW: samples the joined rows
 
 joinCondition:
       ON booleanExpression
-  |   ON column [, column ]*        // the same as USING
   |   USING '(' column [, column ]* ')'
 
 tableSample:
