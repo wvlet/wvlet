@@ -1293,9 +1293,9 @@ end SqlGenerator
   *   - Then recursively traverse and generate SQL strings by tracking the indentation level and SQL
   *     syntax context in SyntaxContext
   *   - As SQL requires to have a rigit structure of SELECT ... FROM .. WHERE .. GROUP BY ... HAVING
-  *     .. ORDER BY ... LIMIT, some we push some plan nodes to remainingParents stack
-  *   - When we find Selection node (Project, Agg, column-level operators), consolidate
-  *     remainingParents and child filters to form SQLSelect node.
+  *     .. ORDER BY ... LIMIT, collect the clauses of the operators in a SQLBlock on the way down
+  *   - Print the SQLBlock as one SELECT statement at the operator that it can't take in, which
+  *     becomes its FROM clause
   *
   * @param dbType
   * @param ctx
@@ -1811,7 +1811,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   /**
     * Print a query matching with SELECT statement in SQL
     * @param r
-    * @param remainingParents
+    * @param block
+    *   the clauses of the operators above `r` that the same SELECT statement takes
     * @param sc
     * @return
     */
@@ -2185,8 +2186,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     * Print Relation nodes while tracking the parent nodes (e.g., filter, sort) for merging them
     * later into a single SELECT statement.
     * @param r
-    * @param remainingParents
-    *   unprocessed parent nodes
+    * @param block
+    *   the clauses of the operators above `r` that aren't printed yet
     * @param sc
     * @return
     */
@@ -4058,7 +4059,6 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   private def sortOp(s: Sort, block: SQLBlock): FoldOp =
     // Only DuckDB keeps the order of a subquery. Elsewhere a nested ORDER BY would give the windows
     // no order either, and lose the order of the result
-    val keepsOrder       = Set(DBType.DuckDB, DBType.InMemory, DBType.Wvlet).contains(dbType)
     val windowsKeepOrder =
       !dbType.keepsSubqueryOrder || !block.selectItems.exists(hasInputOrderedWindow)
     val safe = windowsKeepOrder && s.orderBy.forall(k => scopeSafe(k.sortKey, block.selectItems))
