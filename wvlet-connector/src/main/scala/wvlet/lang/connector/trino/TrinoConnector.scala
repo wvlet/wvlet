@@ -119,6 +119,9 @@ class TrinoConnector(val config: TrinoConfig, workEnv: WorkEnv)
     sql
   )
 
+  // Trino takes the name of a catalog, schema, or table in any case, and lists it in lower case
+  private def nameLit(name: String): String = dbType.stringLiteral(name.toLowerCase)
+
   override def close(): Unit = ()
 
   def withConfig(newConfig: TrinoConfig): TrinoConnector = new TrinoConnector(newConfig, workEnv)
@@ -263,8 +266,9 @@ class TrinoConnector(val config: TrinoConfig, workEnv: WorkEnv)
     val r = listed(
       s"""select column_name, ordinal_position, data_type
          |from ${informationSchema(catalog)}.columns
-         |where table_catalog = ${dbType.stringLiteral(catalog)} and table_schema = ${dbType
-          .stringLiteral(schema)} and table_name = ${dbType.stringLiteral(table)}""".stripMargin
+         |where table_catalog = ${nameLit(catalog)} and table_schema = ${nameLit(
+          schema
+        )} and table_name = ${nameLit(table)}""".stripMargin
     )
     if r.rowCount == 0 then
       None
