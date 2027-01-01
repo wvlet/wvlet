@@ -243,7 +243,7 @@ object RelationRefResolver extends ContextLogSupport:
                   case arr: ArrayConstructor =>
                     // arr.values contains the rows - use them directly. The declared schema
                     // (val t1(id, name) = ...) carries no column types, so refine them from
-                    // the first row's values
+                    // the values of the rows
                     Values(arr.values, refineSchemaFromRows(schemaType, arr.values), arr.span)
                   case other =>
                     ref
@@ -516,28 +516,29 @@ object RelationRefResolver extends ContextLogSupport:
   end recordSavedTable
 
   /**
-    * Fill in unresolved column types of a table-value-constant schema from the literal values of
-    * the first row. Also used by SymbolLabeler so that references through the val's symbol (e.g.
-    * alias-qualified columns in joins) see the refined column types
+    * Fill in unresolved column types of a table-value-constant schema from the values of its rows.
+    * Also used by SymbolLabeler so that references through the val's symbol (e.g. alias-qualified
+    * columns in joins) see the refined column types
     */
   def refineSchemaFromRows(schema: SchemaType, rows: List[Expression]): SchemaType =
     if schema.isResolved then
       schema
     else
-      rows.headOption match
-        case Some(row: ArrayConstructor) if row.values.length == schema.columnTypes.length =>
-          val refined = schema
+      val types = Values.columnTypesOf(rows)
+      if types.size != schema.columnTypes.size then
+        schema
+      else
+        schema.copy(columnTypes =
+          schema
             .columnTypes
-            .zip(row.values)
-            .map { (col, v) =>
+            .zip(types)
+            .map { (col, tpe) =>
               if col.dataType.isResolved then
                 col
               else
-                DataType.NamedType(col.name, v.dataType)
+                DataType.NamedType(col.name, tpe)
             }
-          schema.copy(columnTypes = refined)
-        case _ =>
-          schema
+        )
 
   /**
     * `show tables in <connector>[[.<catalog>].<schema>]` and `show schemas in
