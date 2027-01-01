@@ -95,8 +95,7 @@ class QueryResourcesTest extends UniTest:
 
   test("should count a scan of unknown size for the limits as its rows come") {
     for isSplit <- Seq(false, true) do
-      def run(limit: Limit): (Untold, ResourceUsage) =
-        val source  = Untold(isSplit)
+      def run(limit: Limit, source: Untold = Untold(isSplit)): ResourceUsage =
         val counted = QueryResources(limit)
         QueryToken.asCountedQuery(counted)(_ =>
           val scan = ScanOp(source, source.schema, None, None)
@@ -108,14 +107,18 @@ class QueryResourcesTest extends UniTest:
           try op.drain()
           finally op.close()
         )
-        (source, counted.usage)
-      val all        = Limit(Long.MaxValue)
-      val (_, usage) = run(all)
+        counted.usage
+      val all   = Limit(Long.MaxValue)
+      val usage = run(all)
       all.sum.get() shouldBe 3200L
       // It isn't what the scan read, so the usage doesn't tell it
       usage.inputBytes shouldBe None
-      intercept[WvletLangException](run(Limit(800))).statusCode shouldBe
+      val stopped = Untold(isSplit)
+      intercept[WvletLangException](run(Limit(800), stopped)).statusCode shouldBe
         StatusCode.RESOURCE_EXHAUSTED
+      // The second batch is over the limit, and no other is read. Threads may read all splits first.
+      if !isSplit then
+        stopped.read.get() shouldBe 2
       run(Limit(3200))
   }
 
@@ -385,14 +388,15 @@ class QueryResourcesTest extends UniTest:
   }
 
   test("should charge a thread's time to one query at a time") {
+    val bean = java.lang.management.ManagementFactory.getThreadMXBean
+    // CPU time as it is compared below, whatever else the machine runs
     def spin(millis: Long): Unit =
-      val until = System.nanoTime() + millis * 1000000
-      while System.nanoTime() < until do
+      val until = bean.getCurrentThreadCpuTime + millis * 1000000
+      while bean.getCurrentThreadCpuTime < until do
         (
       )
     val outer = QueryResources()
     val inner = QueryResources()
-    val bean  = java.lang.management.ManagementFactory.getThreadMXBean
     val start = bean.getCurrentThreadCpuTime
     QueryToken.asCountedQuery(outer) { _ =>
       spin(30)

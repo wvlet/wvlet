@@ -35,6 +35,8 @@ import wvlet.lang.lstore.ObjectLogStorage
 import wvlet.uni.cloud.storage.ObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.cloud.storage.S3Config
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 import wvlet.uni.util.ULID
 
@@ -221,6 +223,7 @@ class S3CompatibleClusterTest extends UniTest with wvlet.uni.log.LogSupport:
       finally
         lake.close()
         fake.close()
+        FileSystem.deleteRecursively(IOPath.parse(source.toString))
         store
           .list(ObjectUri.parse(s"${root}/"), recursive = true)
           .toSeq

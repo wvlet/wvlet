@@ -716,6 +716,14 @@ class ParquetSource(
   @volatile
   private var checkedFolder: (Long, Long, Option[FolderListing], Option[FolderFiles], Long) = null
 
+  /** How many selections of a folder's row groups its scans share (for tests) */
+  private[engine] def keptSelections: Int =
+    folder match
+      case Some(f: ParquetFolder) =>
+        f.keptSelections
+      case _ =>
+        0
+
   /**
     * The files of a folder of Parquet files (plain, or Hive partitions), read as single-file
     * sources ([[ParquetFolder]], `folder_file_scans`), or of an Iceberg table, read one by one

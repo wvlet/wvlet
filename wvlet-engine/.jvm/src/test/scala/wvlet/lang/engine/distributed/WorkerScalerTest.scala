@@ -380,7 +380,7 @@ class WorkerScalerTest extends UniTest:
     }
   }
 
-  test("should replace a worker that doesn't join or dies") {
+  test("should replace a worker that doesn't join") {
     val stopped = AtomicInteger()
     withScaler(ScalingPolicy(maxWorkers = 1, minWorkers = 1), times.withStartTimeoutMillis(2_000)) {
       cluster =>
@@ -402,6 +402,42 @@ class WorkerScalerTest extends UniTest:
       eventually("a worker that joins")(cluster.coordinator.liveWorkers == 1)
       stopped.get() shouldBe 1
       eventually("no failure")(scaler.failure.isEmpty)
+    }
+  }
+
+  test("should replace a worker that stopped answering, though its process lives") {
+    val stops   = AtomicInteger()
+    var starter = Option.empty[InProcess]
+    withScaler(ScalingPolicy(maxWorkers = 1, minWorkers = 1)) { cluster =>
+      val good = InProcess(cluster)
+      starter = Some(good)
+      new WorkerStarter:
+        val slots                            = good.slots
+        val threads                          = good.threads
+        private var n                        = 0
+        def start(id: String): StartedWorker =
+          val w = good.start(id)
+          n += 1
+          if n > 1 then
+            w
+          else
+            new StartedWorker:
+              def isAlive: Boolean = stops.get() == 0
+              def stop(): Unit     =
+                stops.incrementAndGet()
+                w.stop()
+              def describe: String = "hangs"
+    } { (cluster, _) =>
+      val c = cluster.coordinator
+      eventually("the first worker")(c.liveWorkers == 1)
+      // It closes its port and sends no more heartbeats
+      starter.get.workers.peek().kill()
+      eventually("another worker")(
+        c.members.values.map(_._1).toSet ==
+          Set(ClusterWorkerStatus.LOST, ClusterWorkerStatus.ACTIVE)
+      )
+      eventually("the stop of the first")(stops.get() == 1)
+      c.members.size shouldBe 2
     }
   }
 

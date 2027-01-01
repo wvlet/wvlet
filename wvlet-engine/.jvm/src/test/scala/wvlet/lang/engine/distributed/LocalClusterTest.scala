@@ -21,6 +21,8 @@ import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.Stats
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 import java.util.concurrent.atomic.AtomicLong
 
@@ -499,6 +501,7 @@ class LocalClusterTest extends UniTest:
           roomy.close()
       finally
         cluster.close()
+        FileSystem.deleteRecursively(IOPath.parse(spill.getPath))
     }
   }
 

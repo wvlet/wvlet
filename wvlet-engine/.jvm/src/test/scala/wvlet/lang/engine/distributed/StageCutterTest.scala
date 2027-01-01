@@ -440,15 +440,16 @@ class StageCutterTest extends UniTest:
     val plan = sqlPlan("""with o as (
         |  select o_orderpriority as p, count(*) as c from orders group by o_orderpriority
         |)
-        |select a.c, b.c from o a join o b on a.p = b.p where a.c > 10
+        |select a.c, b.c from o a join o b on a.p = b.p where a.p = '1-URGENT'
         |union all select c, c from o""".stripMargin)
     val on = StageCutter(CutOptions.of(OptimizerOptions())).cut(plan)
     debug(on.explain)
     val shared = on.stages.filter(s => on.consumersOf(s.id).size > 1)
     shared.nonEmpty shouldBe true
-    on.stages
-      .filter(_.plan.explain.contains("orders"))
-      .foreach(s => s.plan.explain.contains("Filter") shouldBe false)
+    // A filter on the grouping column would move into the stage that scans the table
+    val scanning = on.stages.filter(_.plan.explain.contains("orders"))
+    scanning.size shouldBe 1
+    scanning.foreach(s => s.plan.explain.contains("Filter") shouldBe false)
   }
 
   test("should drop the duplicates of a shared stage whose readers read only its distinct rows") {

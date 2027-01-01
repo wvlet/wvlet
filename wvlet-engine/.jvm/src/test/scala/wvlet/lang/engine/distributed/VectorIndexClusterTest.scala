@@ -111,6 +111,13 @@ class VectorIndexClusterTest extends UniTest:
       case _ =>
         Nil
 
+  private def rowsIn(s: TableSource): Long =
+    s match
+      case t: LogTable =>
+        t.logFiles.map(_.rows).sum
+      case other =>
+        fail(s"Not a table of whole files: ${other}")
+
   private def numbered(ids: Range): Seq[Batch] = batch(
     schema,
     ids.map(i => Seq(i.toLong, Seq.tabulate(dimension)(d => math.sin(i * (d + 1.7)))))
@@ -167,6 +174,12 @@ class VectorIndexClusterTest extends UniTest:
       files.flatMap(filesIn).sorted shouldBe filesIn(t).sorted
       val sizes = files.map(filesIn(_).size)
       (sizes.max - sizes.min <= 1) shouldBe true
+    // Rows count, not files
+    w.replace("u", schema, numbered(0 until 400))
+    (4 until 8).foreach(f => w.append("u", schema, numbered(f * 100 until (f + 1) * 100)))
+    val u = w.table("u")
+    (0 until 2).map(i => SegmentLookup.filesOfTask(u, i, 2).get).map(rowsIn) shouldBe
+      Seq(400L, 400L)
   }
 
   test("should not mark a search of indexes as replayable") {
