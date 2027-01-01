@@ -1770,8 +1770,21 @@ class WvletGenerator(
       // The escape character would go on with the next operator
       case l: LikeExpression if l.escape.isDefined =>
         paren(expr(l))
+      // The inlined body of a def
+      case t: TypedExpression if SqlPrecedence.of(t) < SqlPrecedence.Atom =>
+        paren(expr(t))
       case _ =>
         expr(e)
+
+  /**
+    * An operand of `and`, `or`, or `not`. A rewrite puts an `or` below an `and` without parentheses
+    */
+  private def condition(e: Expression, precedence: Int)(using sc: SyntaxContext): Doc =
+    e match
+      case c: LogicalConditionalExpression if SqlPrecedence.of(c) < precedence =>
+        paren(expr(c))
+      case _ =>
+        operand(e)
 
   /** An item of `in (...)`, which takes no condition */
   private def listItem(e: Expression)(using sc: SyntaxContext): Doc =
@@ -2317,7 +2330,8 @@ class WvletGenerator(
             case _: NotRLike =>
               text("not") + ws + text("regexp_matches") + paren(cl(expr(r.left), expr(r.right)))
         case c: LogicalConditionalExpression =>
-          operand(c.left) + wsOrNL + text(c.operatorName) + ws + operand(c.right)
+          val p = SqlPrecedence.of(c)
+          condition(c.left, p) + wsOrNL + text(c.operatorName) + ws + condition(c.right, p)
         case ArithmeticBinaryExpr(BinaryExprType.DivideInt, l, r, _)
             if WvletGenerator.isInteger(l) && WvletGenerator.isInteger(r) =>
           receiver(l) + text(".div") + paren(expr(r))
@@ -2468,7 +2482,7 @@ class WvletGenerator(
         case n @ Not(_: Not, _) =>
           wl("not", paren(expr(n.child)))
         case n: Not =>
-          wl("not", operand(n.child))
+          wl("not", condition(n.child, SqlPrecedence.Not))
         case l: ListExpr =>
           cl(l.exprs.map(x => expr(x)))
         case d @ DotRef(qual: Expression, name: NameExpr, _, _) =>

@@ -72,6 +72,17 @@ class ModelExtractionDuckDBTest extends UniTest:
       "select a as k, count_if(b > 5) as big from t as x where x.c = 2 group by 1 having count(*) > 0 order by k limit 3",
       true
     ),
+    // A filter with an or before another filter
+    ExtractionInput(
+      "or1.wv",
+      "from t where a = 1 or b = 8 where e = 'y' group by d agg b.sum as s",
+      false
+    ),
+    ExtractionInput(
+      "or2.wv",
+      "from t where a = 1 or b = 8 where e = 'y' group by d agg b.max as m",
+      false
+    ),
     // An expression key named by its select item, and unnamed aggregates
     ExtractionInput(
       "e1.sql",
