@@ -37,7 +37,7 @@ class WvcMainTest extends UniTest:
     WvcMain.compileWvletQuery(Array("-w", "spec/basic", "-q", "from person")) shouldContain
       "spec/basic/person.json"
     Seq("-f", "--file").foreach { option =>
-      WvcMain.compileWvletQuery(Array("-w", "spec/basic", option, "spec/basic/add-to-left.wv")) shouldContain
+      WvcMain.compileWvletQuery(Array("-w", "spec/basic", option, "add-to-left.wv")) shouldContain
         "select"
     }
   }
