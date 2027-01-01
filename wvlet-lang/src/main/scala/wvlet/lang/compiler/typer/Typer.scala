@@ -1846,12 +1846,30 @@ object Typer extends Phase("typer") with LogSupport:
       case None =>
         throw StatusCode.FILE_NOT_FOUND.newException(s"${r.path} is not found")
       case Some(unit) =>
+        val outer   = ctx.global.readingQueryFiles
+        val readers =
+          if outer.headOption.exists(_ eq ctx.compilationUnit) then
+            outer
+          else
+            ctx.compilationUnit :: outer
+        if readers.exists(_ eq unit) then
+          val cycle = unit :: readers.takeWhile(_ ne unit).reverse ::: List(unit)
+          throw StatusCode
+            .CYCLIC_SYMBOL_REFERENCE
+            .newException(
+              s"Query files read each other in a cycle: ${cycle
+                  .map(_.sourceFile.fileName)
+                  .mkString(" -> ")}",
+              r.sourceLocation
+            )
         // compile the query
         val compiledUnit =
           if unit.isFinished(Typer) then
             unit
           else
-            run(unit, ctx.withCompilationUnit(unit))
+            ctx.global.readingQueryFiles = unit :: readers
+            try run(unit, ctx.withCompilationUnit(unit))
+            finally ctx.global.readingQueryFiles = outer
         // Replace with the resolved plan
         compiledUnit.resolvedPlan match
           case PackageDef(_, List(rel: Relation), _, _) =>
