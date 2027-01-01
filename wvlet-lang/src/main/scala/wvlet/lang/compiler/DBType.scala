@@ -61,6 +61,13 @@ enum DBType(
     // the name of a metadata table
     val supportCatalogNames: Boolean = true
 ):
+  /** `if(condition, a, b)` is a function. The others need `case when` */
+  def supportIfFunction: Boolean =
+    this match
+      case PostgreSQL | SQLite | Redshift | Snowflake | Oracle | SQLServer =>
+        false
+      case _ =>
+        true
 
   /**
     * The string literal of `s` in this database. All generated SQL must write text with this, as a

@@ -140,6 +140,10 @@ class GrantStatementParserTest extends UniTest:
     WvletGenerator().print(wv(text)) shouldContain text
     WvletGenerator().print(sql("REVOKE SELECT ON t FROM bob")) shouldContain
       "revoke read on table t from user bob"
+    val quoted = WvletGenerator().print(sql("GRANT SELECT ON t TO USER 'o''brien@x.com'"))
+    wv(quoted) shouldMatch { case g: GrantPrivileges =>
+      g.grantee shouldBe Grantee.User("o'brien@x.com")
+    }
     WvletGenerator().print(sql("SHOW GRANTS ON TABLE t")) shouldContain "show grants on table t"
     WvletGenerator().print(sql("REVOKE SELECT ON t FROM \"from\"")) shouldContain "from user 'from'"
   }

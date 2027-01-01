@@ -128,6 +128,13 @@ class HiveSqlGeneratorTest extends UniTest:
       .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
   }
 
+  test("should print case for if where the database has no such function") {
+    val query = "from [[1]] as t(x) select if x > 0 then 'a' else 'b' as y"
+    for dbType <- Seq(DBType.Snowflake, DBType.PostgreSQL) do
+      compiledSQL(query, dbType) shouldContain "case when x > 0 then 'a' else 'b' end as y"
+    compiledSQL(query, DBType.DuckDB) shouldContain "if(x > 0, 'a', 'b') as y"
+  }
+
   test("should count the elements of an array from 1") {
     val sql = compiledSQL(
       "from [[[10, 20], 2]] as t(a, i) select a[1] as x, a[i] as y, a[i + 1] as z"

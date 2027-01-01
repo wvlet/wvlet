@@ -350,6 +350,8 @@ class SqlTrinoStatementsTest extends UniTest:
     val wv = WvletGenerator().print(parse("show columns from t like 'a%'"))
     wv shouldContain "where column_name like 'a%'"
     WvletParser(CompilationUnit.fromWvletString(wv)).parse()
+    sql(DBType.Trino, "show catalogs") shouldContain "from system.metadata.catalogs"
+    sql(DBType.Snowflake, "show catalogs") shouldContain "from information_schema.schemata"
     sql(DBType.Trino, "show functions like 'a%'") shouldContain "show functions like 'a%'"
     sql(DBType.DuckDB, "show functions like 'a%'") shouldContain "function_name like 'a%'"
   }

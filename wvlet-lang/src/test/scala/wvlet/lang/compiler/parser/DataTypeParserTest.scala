@@ -92,6 +92,10 @@ class DataTypeParserTest extends UniTest:
     parse("decimal(10)") shouldBe DataType.DecimalType(IntConstant(10), IntConstant(0))
   }
 
+  test("parse the name of a field with a double quote") {
+    parse("struct(\"a\"\"b\" integer, \"c\" varchar)").toString shouldBe "struct(a\"b:int,c:string)"
+  }
+
   test("invalid decimal types") {
     intercept[WvletLangException] {
       parse("decimal(10,2,3)")
