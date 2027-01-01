@@ -82,6 +82,9 @@ class QueryRecorderTest extends UniTest:
     // Each run has its own time, and the wait of the first isn't the last one's
     last.wallMillis.get + first.wallMillis.get + 15 shouldBe 10_000L
     last.queuedMillis shouldBe Some(5L)
+    val total = QueryUsage.total(r.earlierUsage :+ last).get
+    total.queuedMillis shouldBe Some(20L)
+    total.wallMillis shouldBe Some(9_985L)
   }
 
   test("should count the wait for a worker as time in the queue") {
