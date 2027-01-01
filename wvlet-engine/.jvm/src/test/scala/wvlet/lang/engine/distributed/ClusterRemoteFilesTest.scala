@@ -179,13 +179,7 @@ class ClusterRemoteFilesTest extends UniTest:
     )
     val tpch = RemoteTpchFiles.conformance("s3://bucket/tpch", s3, ClusterAccelerator(cluster))
     try
-      val mismatches =
-        for
-          unit <- tpch.units
-          r    <- tpch.run(unit)
-          if !r.matched
-        yield s"${r.name}: ${r.message}"
-      mismatches shouldBe Nil
+      tpch.allMismatches shouldBe Nil
       cluster.stats.processBound.get() shouldBe 0L
     finally
       tpch.close()

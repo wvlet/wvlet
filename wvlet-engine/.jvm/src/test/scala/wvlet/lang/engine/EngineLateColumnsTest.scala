@@ -33,11 +33,8 @@ class EngineLateColumnsTest extends UniTest with QueryPlans:
   /** The query matches DuckDB with and without the rewrite, and returns both plans */
   private def check(query: String): (String, String) =
     withFlow(query) { sql =>
-      val on = conformance.compare(query, sql, target = conformance.engine)
-      on.matched shouldBe true
-      on.message.startsWith("skipped") shouldBe false
-      val off = conformance.compare(query, sql, target = disabled)
-      off.matched shouldBe true
+      conformance.assertMatches(query, sql, target = conformance.engine)
+      conformance.assertMatches(query, sql, target = disabled)
       (explainFlow(conformance.engine, query), explainFlow(disabled, query))
     }
 

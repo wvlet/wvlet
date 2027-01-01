@@ -35,11 +35,9 @@ class EngineSetOpJoinsTest extends UniTest with QueryPlans:
     * and its plan with `off` disabled
     */
   private def checkPlans(query: String, off: Optimization): (String, String) =
-    val on = conformance.compareQuery(query)
-    on.matched shouldBe true
-    on.message.startsWith("skipped") shouldBe false
+    conformance.assertFlowMatches(query)
     withFlow(query) { rel =>
-      conformance.compare(query, rel, target = disabled).matched shouldBe true
+      conformance.assertMatches(query, rel, target = disabled)
       val plan = conformance.engine.explain(rel)
       debug(plan)
       (plan, conformance.engine.withOptimizer(options.withDisabled(off)).explain(rel))
@@ -139,9 +137,7 @@ class EngineSetOpJoinsTest extends UniTest with QueryPlans:
         s"select 1.5::double as x union all select x from ${ids} except select 1.5::double"
       )
     do
-      val r = conformance.compareSql(sql)
-      if !r.matched then
-        fail(s"${sql}: ${r.message}")
+      conformance.assertSqlMatches(sql)
   }
 
   test("keep EXCEPT ALL and INTERSECT ALL as set operations") {

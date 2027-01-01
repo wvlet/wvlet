@@ -53,7 +53,7 @@ class EngineSqlArgumentsTest extends UniTest:
           catch
             case e: Exception =>
               fail(s"${e.getMessage}\n${q}")
-        if !result.matched || result.message.startsWith("skipped") then
+        if !result.matched then
           fail(s"${result.message}\n${q}")
       }
     }
@@ -68,11 +68,7 @@ class EngineSqlArgumentsTest extends UniTest:
       )
     do
       test(s"return DuckDB's rows for ${q}") {
-        sql(q) { rel =>
-          val result = conformance.compare(q, rel)
-          if !result.matched || result.message.startsWith("skipped") then
-            fail(s"${result.message}\n${q}")
-        }
+        sql(q)(conformance.assertMatches(q, _))
       }
 
   for q <- Seq(

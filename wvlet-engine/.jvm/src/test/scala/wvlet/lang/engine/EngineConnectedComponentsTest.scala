@@ -35,12 +35,7 @@ class EngineConnectedComponentsTest extends UniTest:
     s"""from [${rows.mkString(", ")}] as e(src, dst)
        |apply connected_components(src, dst)""".stripMargin
 
-  private def check(query: String): Unit =
-    val r = conformance.compareQuery(query)
-    if !r.matched then
-      fail(r.message)
-    if r.message.startsWith("skipped") then
-      fail(r.message)
+  private def check(query: String): Unit = conformance.assertFlowMatches(query)
 
   test("should match DuckDB for integer keys") {
     for seed <- 0 until 8 do

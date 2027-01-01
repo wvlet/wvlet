@@ -341,13 +341,7 @@ class ClusterLogTablesTest extends UniTest:
     )
     val tpch = LogTpchTables.conformance(w, ClusterAccelerator(cluster))
     try
-      val mismatches =
-        for
-          unit <- tpch.units
-          r    <- tpch.run(unit)
-          if !r.matched
-        yield s"${r.name}: ${r.message}"
-      mismatches shouldBe Nil
+      tpch.allMismatches shouldBe Nil
       cluster.stats.processBound.get() shouldBe 0L
     finally
       tpch.close()

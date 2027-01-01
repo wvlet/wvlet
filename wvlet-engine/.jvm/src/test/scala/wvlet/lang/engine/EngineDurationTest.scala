@@ -9,10 +9,7 @@ class EngineDurationTest extends UniTest:
   private val conformance     = EngineConformance(".", Nil, _ => ())
   override def afterAll: Unit = conformance.close()
 
-  private def check(query: String): Unit =
-    val r = conformance.compareQuery(query)
-    if r.message.startsWith("skipped") || !r.matched then
-      fail(s"${r.message}\n${query}")
+  private def check(query: String): Unit = conformance.assertFlowMatches(query)
 
   private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 

@@ -98,16 +98,8 @@ class S3CompatibleClusterTest extends UniTest with wvlet.uni.log.LogSupport with
   private def runTpch(open: ClusterAccelerator => EngineConformance): Unit =
     withCluster(3) { cluster =>
       val tpch = open(ClusterAccelerator(cluster))
-      try
-        val mismatches =
-          for
-            unit <- tpch.units
-            r    <- tpch.run(unit)
-            if !r.matched
-          yield s"${r.name}: ${r.message}"
-        mismatches shouldBe Nil
-      finally
-        tpch.close()
+      try tpch.allMismatches shouldBe Nil
+      finally tpch.close()
       cluster.stats.processBound.get() shouldBe 0L
       cluster.stats.tasks.get() > cluster.stats.queries.get() shouldBe true
     }

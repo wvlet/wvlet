@@ -54,11 +54,7 @@ class EngineGroupingSetsTest extends UniTest:
     test(s"${unit.sourceFile.fileName}${label}") {
       val results = c.run(unit)
       results.size shouldBe expectedQueries(unit.sourceFile.fileName)
-      results.foreach { r =>
-        debug(s"${r.name}: ${r.message}")
-        if !r.matched || r.message.startsWith("skipped") then
-          fail(s"${r.name}: ${r.message}")
-      }
+      EngineConformance.mismatches(results) shouldBe Nil
     }
 
   test("group each grouping set by its non-constant keys only") {
@@ -92,7 +88,7 @@ class EngineGroupingSetsTest extends UniTest:
       conformance.compareTo(reference, "group by distinct")(
         conformance.engine.execute(q)(using ctx)
       )
-    if !r.matched || r.message.startsWith("skipped") then
+    if !r.matched then
       fail(r.message)
   }
 

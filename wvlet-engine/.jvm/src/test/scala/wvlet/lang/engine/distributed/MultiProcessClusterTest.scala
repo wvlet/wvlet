@@ -99,18 +99,8 @@ class MultiProcessClusterTest extends UniTest:
         // From L-Store tables with several files, a delete file, and a renamed column
         LogTpchTables.conformance(LogTpchTables.create(), ClusterAccelerator(cluster))
       )
-      try
-        val mismatches =
-          for
-            c    <- suites
-            unit <- c.units
-            r    <- c.run(unit)
-            if !r.matched
-          yield s"${r.name}: ${r.message}"
-        if mismatches.nonEmpty then
-          fail(mismatches.mkString("\n"))
-      finally
-        suites.foreach(_.close())
+      try suites.flatMap(_.allMismatches) shouldBe Nil
+      finally suites.foreach(_.close())
       workers.forall(_.isAlive) shouldBe true
       cluster.stats.lostWorkers.get() shouldBe 0L
       cluster.stats.processBound.get() shouldBe 0L
@@ -142,12 +132,7 @@ class MultiProcessClusterTest extends UniTest:
       )
       try
         val unit = tpch.units.find(_.sourceFile.fileName == "q3.wv").get
-        tpch
-          .run(unit)
-          .foreach { r =>
-            if !r.matched then
-              fail(s"${r.name}: ${r.message}")
-          }
+        tpch.mismatches(unit) shouldBe Nil
       finally
         tpch.close()
       workers.count(!_.isAlive) shouldBe 1

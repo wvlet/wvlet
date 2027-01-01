@@ -96,8 +96,7 @@ class EngineIntervalTest extends UniTest:
       val e         = GenSQL.expand(q, summon[Context])
       Seq("default" -> engine, "spilled" -> spilled, "no optimization" -> plain).flatMap { (n, t) =>
         val r = conformance.compare(query, e, target = t, ordered = ordered)
-        // DuckDB must run the query, or nothing was compared
-        Option.when(!r.matched || r.message.startsWith("skipped"))(s"${n}: ${query}\n${r.message}")
+        Option.when(!r.matched)(s"${n}: ${query}\n${r.message}")
       }
     }
     if failures.nonEmpty then

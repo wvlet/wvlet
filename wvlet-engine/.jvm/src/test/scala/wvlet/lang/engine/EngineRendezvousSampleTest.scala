@@ -160,8 +160,7 @@ class EngineRendezvousSampleTest extends UniTest with QueryPlans:
       results.size shouldBe 6
       results.foreach { r =>
         debug(s"${r.name}: ${r.message}")
-        if !r.matched || r.message.startsWith("skipped") || r.message.contains("nondeterministic")
-        then
+        if !r.matched || r.message.contains("nondeterministic") then
           fail(s"${r.name}: ${r.message}")
       }
     finally

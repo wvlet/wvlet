@@ -84,12 +84,7 @@ class GpuStreamTest extends UniTest:
       requireGpu()
       val before    = GpuStats.streamedRanges
       val fallbacks = GpuStats.fallbacks
-      conformance
-        .run(unit)
-        .foreach { r =>
-          if !r.matched then
-            fail(s"${r.name}: ${r.message}")
-        }
+      conformance.mismatches(unit) shouldBe Nil
       // The CPU gives the same rows when the device fails
       GpuStats.fallbacks - fallbacks shouldBe 0L
       debug(s"${unit.sourceFile.fileName}: ${GpuStats.streamedRanges - before} range(s)")
@@ -99,12 +94,10 @@ class GpuStreamTest extends UniTest:
     requireGpu()
     val fallbacks = GpuStats.fallbacks
     // Every range of lineitem is empty after the filter: count is 0, the others NULL
-    val r = conformance.compareQuery("""from lineitem
+    conformance.assertFlowMatches("""from lineitem
         |where l_quantity < 0
         |select cnt = count(*), total = sum(l_extendedprice), mean = avg(l_discount),
         |  latest = max(l_shipdate)""".stripMargin)
-    if !r.matched then
-      fail(r.message)
     GpuStats.fallbacks - fallbacks shouldBe 0L
   }
 

@@ -49,14 +49,7 @@ class EngineTPCDSTest extends UniTest:
     test(s"${label}:${fileName}") {
       if knownGaps.contains(EngineTPCHBench.queryNumber(fileName)) then
         ignore("Not supported in the engine yet")
-      c.run(unit)
-        .foreach { r =>
-          debug(s"${r.name}: ${r.message}")
-          if !r.matched then
-            fail(s"${r.name}: ${r.message}")
-          if r.message.startsWith("skipped") then
-            fail(s"${r.name}: DuckDB rejected the query: ${r.message}")
-        }
+      c.mismatches(unit) shouldBe Nil
     }
 
   // Each spec set matching DuckDB doesn't show that both ask the same question

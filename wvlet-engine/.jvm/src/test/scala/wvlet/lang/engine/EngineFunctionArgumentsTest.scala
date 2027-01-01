@@ -95,7 +95,7 @@ class EngineFunctionArgumentsTest extends UniTest:
         catch
           case e: Exception =>
             fail(s"${e.getMessage}\n${q}")
-      if !result.matched || result.message.startsWith("skipped") then
+      if !result.matched then
         fail(s"${result.message}\n${q}")
     }
 

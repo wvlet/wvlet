@@ -65,12 +65,7 @@ class HttpClusterFaultTest extends ClusterSuite:
     )
     try
       val unit = tpch.units.find(_.sourceFile.fileName == s"${query}.wv").get
-      tpch
-        .run(unit)
-        .foreach { r =>
-          if !r.matched then
-            fail(s"${r.name}: ${r.message}")
-        }
+      tpch.mismatches(unit) shouldBe Nil
     finally
       tpch.close()
 

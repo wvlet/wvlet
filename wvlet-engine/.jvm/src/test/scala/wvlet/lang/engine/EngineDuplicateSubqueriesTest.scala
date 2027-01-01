@@ -37,12 +37,9 @@ class EngineDuplicateSubqueriesTest extends UniTest with QueryPlans:
     * as a shared CTE
     */
   private def sharesSubquery(query: String): Boolean =
-    val on = conformance.compareQuery(query)
-    on.matched shouldBe true
-    on.message.startsWith("skipped") shouldBe false
+    conformance.assertFlowMatches(query)
     withFlow(query) { q =>
-      val off = conformance.compare(query, q, target = disabled)
-      off.matched shouldBe true
+      conformance.assertMatches(query, q, target = disabled)
       readsCTE(explainFlow(disabled, query)) shouldBe false
       readsCTE(explainFlow(conformance.engine, query))
     }

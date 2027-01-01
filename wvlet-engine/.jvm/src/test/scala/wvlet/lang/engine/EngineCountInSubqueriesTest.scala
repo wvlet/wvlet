@@ -37,11 +37,9 @@ class EngineCountInSubqueriesTest extends UniTest with QueryPlans:
 
   /** The plan with the toggle on and off, after checking both return DuckDB's rows */
   private def plans(query: String): (String, String) =
-    val on = conformance.compareQuery(query)
-    on.matched shouldBe true
-    on.message.startsWith("skipped") shouldBe false
+    conformance.assertFlowMatches(query)
     withFlow(query) { sql =>
-      conformance.compare(query, sql, target = disabled).matched shouldBe true
+      conformance.assertMatches(query, sql, target = disabled)
       val plan = (conformance.engine.explain(sql), disabled.explain(sql))
       debug(plan)
       plan

@@ -35,8 +35,8 @@ class EnginePlanningMemoTest extends UniTest with QueryPlans:
   /** The correlation checks of planning the query, its plans, and whether its rows match DuckDB */
   private def check(query: String): (Int, Int) =
     withFlow(query) { sql =>
-      conformance.compare(query, sql, target = conformance.engine).matched shouldBe true
-      conformance.compare(query, sql, target = disabled).matched shouldBe true
+      conformance.assertMatches(query, sql, target = conformance.engine)
+      conformance.assertMatches(query, sql, target = disabled)
       conformance.engine.explain(sql) shouldBe disabled.explain(sql)
       def checks(e: WvletEngine): Int =
         val planner = e.newPlanner
