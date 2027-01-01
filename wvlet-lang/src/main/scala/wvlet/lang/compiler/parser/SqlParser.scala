@@ -3123,17 +3123,21 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     items
 
   /**
-    * Items separated by single commas, up to `end` (not consumed), with an optional trailing comma
-    * as in DuckDB: `(1 2)` and `(1, , 2)` are syntax errors, not lists of two
+    * Items separated by single commas, up to `end` or a token of `otherEnds` (not consumed), with
+    * an optional trailing comma as in DuckDB: `(1 2)` and `(1, , 2)` are syntax errors, not lists
+    * of two
     */
-  private def commaSeparated[A](end: SqlToken)(item: => A): List[A] =
-    val items = List.newBuilder[A]
-    var more  = scanner.lookAhead().token != end
+  private def commaSeparated[A](end: SqlToken, otherEnds: Set[SqlToken] = Set.empty)(
+      item: => A
+  ): List[A] =
+    def ends(token: SqlToken): Boolean = token == end || otherEnds.contains(token)
+    val items                          = List.newBuilder[A]
+    var more                           = !ends(scanner.lookAhead().token)
     while more do
       items += item
       val hasComma = consumeIfExist(SqlToken.COMMA)
       val next     = scanner.lookAhead()
-      more = next.token != end
+      more = !ends(next.token)
       if more && !hasComma then
         missingComma(end, next)
     items.result()
@@ -4476,26 +4480,16 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     */
   private def windowSpec(start: TokenData[SqlToken], isDefinition: Boolean = false): Window =
 
-    def partitionKeys(): List[Expression] =
-      val t = scanner.lookAhead()
-      t.token match
-        case SqlToken.R_PAREN | SqlToken.ORDER | SqlToken.RANGE | SqlToken.ROWS =>
-          Nil
-        case SqlToken.COMMA =>
-          consume(SqlToken.COMMA)
-          partitionKeys()
-        case _ =>
-          val e = expression()
-          e :: partitionKeys()
-      end match
-    end partitionKeys
-
     def partitionBy(): List[Expression] =
       scanner.lookAhead().token match
         case SqlToken.PARTITION =>
           consume(SqlToken.PARTITION)
           consume(SqlToken.BY)
-          partitionKeys()
+          val first = scanner.lookAhead()
+          val keys  = commaSeparated(SqlToken.R_PAREN, SqlParser.partitionKeyEnds)(expression())
+          if keys.isEmpty then
+            expected("a partition key", first)
+          keys
         case _ =>
           Nil
 
@@ -5547,6 +5541,9 @@ object SqlParser:
     SqlToken.LTEQ,
     SqlToken.GTEQ
   )
+
+  /** What may follow the keys of `PARTITION BY`, other than `)` */
+  private val partitionKeyEnds: Set[SqlToken] = Set(SqlToken.ORDER, SqlToken.RANGE, SqlToken.ROWS)
 
   private val joinKindWords = Set("semi", "anti", "positional")
 

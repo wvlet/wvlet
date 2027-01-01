@@ -1005,3 +1005,12 @@ from t select SQL"max(a)" as m
  1 | from t select SQL"max(a)" as m
    |               ^^^
    = hint: write s"..." for a string with ${...} in it, or sql"..." for raw SQL
+
+=== partition by without a key
+from t select sum(a) over (partition by order by b) as s
+=>
+[SYNTAX_ERROR] Expected a partition key after 'by', but found 'order'
+  --> query.wv:1:41
+   |
+ 1 | from t select sum(a) over (partition by order by b) as s
+   |                                         ^^^^^ in 'select'
