@@ -421,11 +421,17 @@ end PartialAgg
 /** Counters of the GPU executor, for tests and logs */
 object GpuStats:
   private val ranges = java.util.concurrent.atomic.AtomicLong()
+  private val fallen = java.util.concurrent.atomic.AtomicLong()
 
   /** The row ranges that streamed scans have run so far in this JVM */
   def streamedRanges: Long = ranges.get()
 
   private[gpu] def addRange(): Unit = ranges.incrementAndGet()
+
+  /** The plans that the CPU ran so far in this JVM, because their run on the device failed */
+  def fallbacks: Long = fallen.get()
+
+  private[gpu] def addFallback(): Unit = fallen.incrementAndGet()
 
 /** Plan-time support checks and device execution of runtime plan nodes */
 private[gpu] class GpuPlans(cache: GpuColumnCache, config: GpuConfig) extends LogSupport:
@@ -2440,6 +2446,8 @@ class GpuOp(
   override def name: String = "Gpu"
 
   override protected def details: String = s"[${GpuOp.describe(plan)}]"
+
+  override protected def onFallback(): Unit = GpuStats.addFallback()
 
   protected def offload(): Iterator[Batch] =
     val nano = System.nanoTime()

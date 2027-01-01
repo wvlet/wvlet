@@ -42,6 +42,9 @@ abstract class OffloadedOp(cpu: () => Operator, readsSharedResults: Boolean)
   /** The rows of the plan, computed on the device */
   protected def offload(): Iterator[Batch]
 
+  /** Called when the device failed and the CPU operators take over */
+  protected def onFallback(): Unit = ()
+
   /** Set how the planner finishes the CPU operators before they run: its physical passes */
   private[engine] def withPhysical(f: (() => Operator) => Operator): Unit = physical = f
 
@@ -56,6 +59,7 @@ abstract class OffloadedOp(cpu: () => Operator, readsSharedResults: Boolean)
           throw e
         case e: Throwable if NonFatal(e) || e.isInstanceOf[OutOfMemoryError] =>
           warn(s"${name} execution failed, running on the CPU instead: ${e.getMessage}")
+          onFallback()
           fallback = cpuPlan
     if fallback != null then
       fallback.next()

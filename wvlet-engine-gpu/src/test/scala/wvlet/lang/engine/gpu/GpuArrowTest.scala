@@ -62,13 +62,31 @@ class GpuArrowTest extends UniTest:
   }
 
   test("should stream only the given row groups") {
-    val pf = Parquet.open(s"${dataDir}/lineitem.parquet")
+    val file = java.io.File.createTempFile("groups", ".parquet")
     try
-      val in = Arrow.openStream(GpuArrow.stream(pf, "l_orderkey", IndexedSeq.empty))
-      try in.readBatches().size shouldBe 0
-      finally in.close()
+      val conn = java.sql.DriverManager.getConnection("jdbc:duckdb:")
+      try conn
+          .createStatement()
+          .execute(s"""copy (select i, 'v' || (i // 2048) as s from range(6144) t(i))
+               |to '${file.getPath}' (format parquet, row_group_size 2048)""".stripMargin)
+      finally conn.close()
+      val pf = Parquet.open(file.getPath)
+      try
+        pf.numRowGroups shouldBe 3
+        def values(stream: java.io.InputStream): Seq[Any] =
+          val in = Arrow.openStream(stream)
+          try in.readBatches().flatMap(b => (0 until b.numRows).map(b.columns(0).getValue)).toSeq
+          finally in.close()
+        values(GpuArrow.stream(pf, "i", IndexedSeq.empty)) shouldBe Nil
+        values(GpuArrow.stream(pf, "i", IndexedSeq(1, 2))) shouldBe (2048L until 6144L)
+        val (codes, dict) = GpuArrow.codeStream(pf, "s", IndexedSeq(1, 2))
+        values(codes).map(c => dict.entries(c.asInstanceOf[Int])) shouldBe
+          (2048 until 6144).map(i => s"v${i / 2048}")
+      finally
+        pf.close()
     finally
-      pf.close()
+      file.delete()
+    end try
   }
 
   test("should stream dictionary codes that index each row's string") {

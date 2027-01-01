@@ -82,18 +82,22 @@ class GpuStreamTest extends UniTest:
   for unit <- conformance.units do
     test(s"${unit.sourceFile.fileName} with streamed scans") {
       requireGpu()
-      val before = GpuStats.streamedRanges
+      val before    = GpuStats.streamedRanges
+      val fallbacks = GpuStats.fallbacks
       conformance
         .run(unit)
         .foreach { r =>
           if !r.matched then
             fail(s"${r.name}: ${r.message}")
         }
+      // The CPU gives the same rows when the device fails
+      GpuStats.fallbacks - fallbacks shouldBe 0L
       debug(s"${unit.sourceFile.fileName}: ${GpuStats.streamedRanges - before} range(s)")
     }
 
   test("merge global aggregates over ranges without rows") {
     requireGpu()
+    val fallbacks = GpuStats.fallbacks
     // Every range of lineitem is empty after the filter: count is 0, the others NULL
     val r = conformance.compareQuery("""from lineitem
         |where l_quantity < 0
@@ -101,6 +105,7 @@ class GpuStreamTest extends UniTest:
         |  latest = max(l_shipdate)""".stripMargin)
     if !r.matched then
       fail(r.message)
+    GpuStats.fallbacks - fallbacks shouldBe 0L
   }
 
   test("stream scans over several ranges") {
