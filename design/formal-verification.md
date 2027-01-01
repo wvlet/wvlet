@@ -5,7 +5,7 @@ This page owns the rules that keep the Scala code in sync with the Lean models u
 ## How it works
 
 - `formal/` is a standalone Lean 4 project, not part of sbt. Install [elan](https://github.com/leanprover/elan); `formal/lean-toolchain` pins the version.
-- Each model has a `lake exe <name>-traces` executable that writes a JSON fixture. A Scala conformance test replays the fixture against the real code.
+- Each model has a `lake exe <name>-traces` executable that writes a JSON fixture. A Scala conformance test reads it with `LeanFixture` (`wvlet-test-util`) and replays it against the real code.
 - `cd formal && lake build --wfail` checks every proof; warnings, including `sorry`, fail the build.
 - The `Formal` workflow fails when a committed fixture is stale.
 

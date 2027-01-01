@@ -16,6 +16,7 @@ package wvlet.lang.oltp
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.json.JSON.JSONBoolean
 import wvlet.uni.json.JSON.JSONNull
@@ -77,7 +78,7 @@ class OltpReplicaConformanceTest extends UniTest:
       checkpoints.publish(cp)
       cp
 
-    val List(f0, h0) = arr(c("checkpoint")).map(num)
+    val List(f0, h0) = arr(c("checkpoint")).map(long)
     val replica      = ClientReplica(checkpoints, publish(f0, h0))
 
     def read(v: Long, k: Long): String =
@@ -97,7 +98,7 @@ class OltpReplicaConformanceTest extends UniTest:
       .foreach { case ((s, e), i) =>
         val at                                = s"${name}, step ${i}"
         def nums(field: String): (Long, Long) =
-          val List(a, b) = arr(s(field)).map(num)
+          val List(a, b) = arr(s(field)).map(long)
           (a, b)
         def expectRead(actual: String): Unit =
           val want =
@@ -109,18 +110,18 @@ class OltpReplicaConformanceTest extends UniTest:
                   case _: JSONNull =>
                     "null"
                   case v =>
-                    num(v).toString
+                    long(v).toString
           s"${at}: ${actual}" shouldBe s"${at}: ${want}"
         if s.contains("tail") then
           val (first, last) = nums("tail")
           val ok            = replica.offer(log.slice(first.toInt - 1, last.toInt))
           s"${at}: ${ok} ${replica.appliedVersion}" shouldBe
-            s"${at}: ${(e("applied") == JSONBoolean(true))} ${num(e("version"))}"
+            s"${at}: ${(e("applied") == JSONBoolean(true))} ${long(e("version"))}"
         else if s.contains("switch") then
           val (f, h) = nums("switch")
           val ok     = replica.switchTo(publish(f, h))
           s"${at}: ${ok} ${replica.appliedVersion}" shouldBe
-            s"${at}: ${(e("applied") == JSONBoolean(true))} ${num(e("version"))}"
+            s"${at}: ${(e("applied") == JSONBoolean(true))} ${long(e("version"))}"
         else if s.contains("read") then
           val (v, k) = nums("read")
           expectRead(read(v, k))

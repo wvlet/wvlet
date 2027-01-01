@@ -32,15 +32,14 @@ import wvlet.lang.model.Type.ErrorType
 import wvlet.lang.model.Type.FunctionType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
-import wvlet.uni.json.JSON
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.*
 import wvlet.uni.log.LogLevel
 import wvlet.uni.log.Logger
 import wvlet.uni.test.UniTest
 
 import scala.collection.mutable.ArrayBuffer
-import scala.io.Source
-import scala.util.Using
 import scala.util.control.NonFatal
 
 /**
@@ -55,35 +54,10 @@ import scala.util.control.NonFatal
   */
 class NameLookupConformanceTest extends UniTest:
 
-  private val fixture: Map[String, JSONValue] =
-    val text =
-      Using.resource(
-        Source.fromInputStream(
-          getClass.getResourceAsStream("/wvlet/lang/compiler/lookup/name-lookup-traces.json")
-        )
-      )(_.mkString)
-    obj(JSON.parse(text))
-
-  private def obj(v: JSONValue): Map[String, JSONValue] =
-    v match
-      case JSONObject(entries) =>
-        entries.toMap
-      case other =>
-        fail(s"Expected a JSON object: ${other.toJSON}")
-
-  private def arr(v: JSONValue): List[JSONValue] =
-    v match
-      case JSONArray(elems) =>
-        elems.toList
-      case other =>
-        fail(s"Expected a JSON array: ${other.toJSON}")
-
-  private def strOf(v: JSONValue): String =
-    v match
-      case JSONString(s) =>
-        s
-      case other =>
-        fail(s"Expected a string: ${other.toJSON}")
+  private val fixture: Map[String, JSONValue] = LeanFixture.load(
+    getClass,
+    "/wvlet/lang/compiler/lookup/name-lookup-traces.json"
+  )
 
   // JSON null, matched by its rendering so that the check does not depend on how the JSON
   // library represents it
@@ -98,13 +72,11 @@ class NameLookupConformanceTest extends UniTest:
       case other =>
         fail(s"Expected a number or null: ${other.toJSON}")
 
-  private def cases(name: String): List[Map[String, JSONValue]] = arr(fixture(name)).map(obj)
+  private def cases(name: String): List[Map[String, JSONValue]] = fixture.objects(name)
 
   extension (m: Map[String, JSONValue])
-    private def str(key: String): String            = strOf(m(key))
-    private def strs(key: String): List[String]     = arr(m(key)).map(strOf)
-    private def bool(key: String): Boolean          = m(key) == JSONBoolean(true)
-    private def optStr(key: String): Option[String] = m.get(key).filterNot(isNull).map(strOf)
+    private def strs(key: String): List[String]     = arr(m(key)).map(str)
+    private def optStr(key: String): Option[String] = m.get(key).filterNot(isNull).map(str)
 
   private val n0 = Name.termName("n0")
 
@@ -203,12 +175,12 @@ class NameLookupConformanceTest extends UniTest:
         .zipWithIndex
         .foreach { (u, ui) =>
           val fields = arr(u)
-          val pkg    = Option(fields(1)).filterNot(isNull).map(strOf)
+          val pkg    = Option(fields(1)).filterNot(isNull).map(str)
           // Distinct folders, so that equal basenames are distinct files
-          val unit = unitIn(s"d${ui}/${strOf(fields(0))}", pkg)
+          val unit = unitIn(s"d${ui}/${str(fields(0))}", pkg)
           unit.sessionOrder = optInt(fields(3)).map(_.toLong)
           arr(fields(2))
-            .map(strOf)
+            .map(str)
             .zipWithIndex
             .foreach { (name, di) =>
               val sym = namedSymbol(1000 + ui * 10 + di, name)
@@ -241,7 +213,7 @@ class NameLookupConformanceTest extends UniTest:
           c.strs("visible")
         val unitOf = units.result()
         arr(c("current"))
-          .map(arr(_).map(strOf))
+          .map(arr(_).map(str))
           .foreach {
             case List(typedWith, current) =>
               val (unit, sym) = unitOf(typedWith)
@@ -286,7 +258,7 @@ class NameLookupConformanceTest extends UniTest:
         .map {
           case (List(isResult, place), i) =>
             val at =
-              strOf(place) match
+              str(place) match
                 case "before" =>
                   Place.Before
                 case "around" =>

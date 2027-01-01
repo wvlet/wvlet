@@ -29,18 +29,14 @@ import wvlet.lang.engine.runtime.RuntimeBinder
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.model.plan.RawSQL
 import wvlet.lang.model.plan.Relation
-import wvlet.uni.json.JSON
-import wvlet.uni.json.JSON.JSONArray
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONBoolean
 import wvlet.uni.json.JSON.JSONLong
 import wvlet.uni.json.JSON.JSONNull
-import wvlet.uni.json.JSON.JSONObject
 import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
-
-import scala.io.Source
-import scala.util.Using
 
 /**
   * Replays the traces of the Lean model of `FactorOr` (formal/, exported by
@@ -54,35 +50,10 @@ import scala.util.Using
   */
 class FactorOrConformanceTest extends UniTest:
 
-  private val fixture: Map[String, JSONValue] =
-    val text =
-      Using.resource(
-        Source.fromInputStream(
-          getClass.getResourceAsStream("/wvlet/lang/engine/runtime/factor-or-traces.json")
-        )
-      )(_.mkString)
-    obj(JSON.parse(text))
-
-  private def obj(v: JSONValue): Map[String, JSONValue] =
-    v match
-      case JSONObject(entries) =>
-        entries.toMap
-      case other =>
-        fail(s"Expected a JSON object: ${other.toJSON}")
-
-  private def arr(v: JSONValue): List[JSONValue] =
-    v match
-      case JSONArray(elems) =>
-        elems.toList
-      case other =>
-        fail(s"Expected a JSON array: ${other.toJSON}")
-
-  private def str(v: JSONValue): String =
-    v match
-      case JSONString(s) =>
-        s
-      case other =>
-        fail(s"Expected a string: ${other.toJSON}")
+  private val fixture: Map[String, JSONValue] = LeanFixture.load(
+    getClass,
+    "/wvlet/lang/engine/runtime/factor-or-traces.json"
+  )
 
   /**
     * A cell as a Wvlet literal: an integer, a boolean, a quoted string (so that the text `'null'`
@@ -118,7 +89,7 @@ class FactorOrConformanceTest extends UniTest:
     tableRows.zipWithIndex.map((r, i) => i.toString :: r.drop(2))
   )
 
-  private val cases = arr(fixture("cases")).map(obj)
+  private val cases = fixture.objects("cases")
 
   private val options     = OptimizerOptions().withValidatePlans(true)
   private val conformance = EngineConformance(".", Nil, _ => (), options)

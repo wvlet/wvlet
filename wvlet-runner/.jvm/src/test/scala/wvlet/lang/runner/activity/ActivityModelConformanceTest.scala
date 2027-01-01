@@ -13,18 +13,15 @@
  */
 package wvlet.lang.runner.activity
 
-import wvlet.uni.json.JSON
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONArray
-import wvlet.uni.json.JSON.JSONBoolean
-import wvlet.uni.json.JSON.JSONObject
-import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import scala.io.Source
 import scala.util.Using
 
 /**
@@ -35,43 +32,12 @@ import scala.util.Using
   */
 class ActivityModelConformanceTest extends UniTest:
 
-  private val fixture: Map[String, JSONValue] =
-    val text =
-      Using.resource(
-        Source.fromInputStream(
-          getClass.getResourceAsStream("/wvlet/lang/runner/activity/activity-traces.json")
-        )
-      )(_.mkString)
-    obj(JSON.parse(text))
+  private val fixture: Map[String, JSONValue] = LeanFixture.load(
+    getClass,
+    "/wvlet/lang/runner/activity/activity-traces.json"
+  )
 
-  private def obj(v: JSONValue): Map[String, JSONValue] =
-    v match
-      case JSONObject(entries) =>
-        entries.toMap
-      case other =>
-        fail(s"Expected a JSON object: ${other.toJSON}")
-
-  private def cases(name: String): List[Map[String, JSONValue]] =
-    fixture(name) match
-      case JSONArray(elems) =>
-        elems.map(obj).toList
-      case other =>
-        fail(s"Expected a JSON array: ${other.toJSON}")
-
-  extension (m: Map[String, JSONValue])
-    private def str(key: String): String =
-      m(key) match
-        case JSONString(s) =>
-          s
-        case other =>
-          fail(s"Expected a string at ${key}: ${other.toJSON}")
-
-    private def bool(key: String): Boolean =
-      m(key) match
-        case JSONBoolean(b) =>
-          b
-        case other =>
-          fail(s"Expected a boolean at ${key}: ${other.toJSON}")
+  private def cases(name: String): List[Map[String, JSONValue]] = fixture.objects(name)
 
   private def newSQLiteStore(): SQLiteItemStore = SQLiteItemStore(
     Files.createTempDirectory("wv-activity-model").resolve("items.db")

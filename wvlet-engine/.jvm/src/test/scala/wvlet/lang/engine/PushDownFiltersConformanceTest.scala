@@ -24,18 +24,13 @@ import wvlet.lang.engine.plan.SourceResolver
 import wvlet.lang.engine.runtime.*
 import wvlet.lang.model.plan.RawSQL
 import wvlet.lang.model.plan.Relation
-import wvlet.uni.json.JSON
-import wvlet.uni.json.JSON.JSONArray
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONBoolean
 import wvlet.uni.json.JSON.JSONLong
 import wvlet.uni.json.JSON.JSONNull
-import wvlet.uni.json.JSON.JSONObject
-import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
-
-import scala.io.Source
-import scala.util.Using
 
 /**
   * Replays the traces of the Lean model of filter pushdown through joins (formal/, exported by
@@ -49,35 +44,10 @@ import scala.util.Using
 class PushDownFiltersConformanceTest extends UniTest:
   import RuntimePlan.*
 
-  private val fixture: Map[String, JSONValue] =
-    val text =
-      Using.resource(
-        Source.fromInputStream(
-          getClass.getResourceAsStream("/wvlet/lang/engine/runtime/pushdown-filter-traces.json")
-        )
-      )(_.mkString)
-    obj(JSON.parse(text))
-
-  private def obj(v: JSONValue): Map[String, JSONValue] =
-    v match
-      case JSONObject(entries) =>
-        entries.toMap
-      case other =>
-        fail(s"Expected a JSON object: ${other.toJSON}")
-
-  private def arr(v: JSONValue): List[JSONValue] =
-    v match
-      case JSONArray(elems) =>
-        elems.toList
-      case other =>
-        fail(s"Expected a JSON array: ${other.toJSON}")
-
-  private def str(v: JSONValue): String =
-    v match
-      case JSONString(s) =>
-        s
-      case other =>
-        fail(s"Expected a JSON string: ${other.toJSON}")
+  private val fixture: Map[String, JSONValue] = LeanFixture.load(
+    getClass,
+    "/wvlet/lang/engine/runtime/pushdown-filter-traces.json"
+  )
 
   /** A cell of a row: an integer or NULL */
   private def cell(v: JSONValue): Option[Long] =
@@ -98,8 +68,8 @@ class PushDownFiltersConformanceTest extends UniTest:
   private val left  = inlineTable(rows(fixture("left")))
   private val right = inlineTable(rows(fixture("right")))
   private val third = inlineTable(rows(fixture("third")))
-  private val cases = arr(fixture("cases")).map(obj)
-  private val trees = arr(fixture("tree")).map(obj)
+  private val cases = fixture.objects("cases")
+  private val trees = fixture.objects("tree")
 
   private val options = OptimizerOptions().withValidatePlans(true)
   private val engine  = WvletEngine(optimizer = options)

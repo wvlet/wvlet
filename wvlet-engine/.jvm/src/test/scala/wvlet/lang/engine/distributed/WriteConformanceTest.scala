@@ -15,19 +15,14 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.uni.json.JSON
-import wvlet.uni.json.JSON.JSONArray
-import wvlet.uni.json.JSON.JSONBoolean
-import wvlet.uni.json.JSON.JSONLong
-import wvlet.uni.json.JSON.JSONObject
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
 
 import scala.collection.mutable
 import scala.collection.mutable.ArrayBuffer
-import scala.io.Source
-import scala.util.Using
 
 /**
   * Replays the write traces of the Lean model (`writes` in exchange-traces.json, from
@@ -37,51 +32,12 @@ import scala.util.Using
   */
 class WriteConformanceTest extends UniTest:
 
-  private def obj(v: JSONValue): Map[String, JSONValue] =
-    v match
-      case JSONObject(entries) =>
-        entries.toMap
-      case other =>
-        fail(s"Expected a JSON object: ${other.toJSON}")
+  private val fixture: Map[String, JSONValue] = LeanFixture.load(
+    getClass,
+    "/wvlet/lang/engine/distributed/exchange-traces.json"
+  )
 
-  private def arr(v: JSONValue): List[JSONValue] =
-    v match
-      case JSONArray(elems) =>
-        elems.toList
-      case other =>
-        fail(s"Expected a JSON array: ${other.toJSON}")
-
-  private def num(v: JSONValue): Int =
-    v match
-      case JSONLong(n) =>
-        n.toInt
-      case other =>
-        fail(s"Expected a number: ${other.toJSON}")
-
-  private def bool(v: JSONValue): Boolean =
-    v match
-      case JSONBoolean(b) =>
-        b
-      case other =>
-        fail(s"Expected a boolean: ${other.toJSON}")
-
-  private def str(v: JSONValue): String =
-    v match
-      case JSONString(s) =>
-        s
-      case other =>
-        fail(s"Expected a string: ${other.toJSON}")
-
-  private val fixture: Map[String, JSONValue] =
-    val text =
-      Using.resource(
-        Source.fromInputStream(
-          getClass.getResourceAsStream("/wvlet/lang/engine/distributed/exchange-traces.json")
-        )
-      )(_.mkString)
-    obj(JSON.parse(text))
-
-  private def traces(kind: String): List[Map[String, JSONValue]] = arr(fixture(kind)).map(obj)
+  private def traces(kind: String): List[Map[String, JSONValue]] = fixture.objects(kind)
   private val writes: List[Map[String, JSONValue]]               = traces("writes")
 
   private val writeId = "01-w"
@@ -166,7 +122,7 @@ class WriteConformanceTest extends UniTest:
     def apply(event: Map[String, JSONValue]): Boolean =
       str(event("event")) match
         case "start" =>
-          val task    = num(event("task"))
+          val task    = int(event("task"))
           val started = commit.start(task)
           started.foreach { n =>
             n shouldBe attempts.size
@@ -174,19 +130,19 @@ class WriteConformanceTest extends UniTest:
           }
           started.isDefined
         case "write" =>
-          val a = alive(num(event("run"))).filterNot(_.done)
+          val a = alive(int(event("run"))).filterNot(_.done)
           a.foreach { a =>
             target.store(pathOf(a.task, a.number, a.files)) = a.number
             a.files += 1
           }
           a.isDefined
         case "commit" =>
-          alive(num(event("run"))).exists { a =>
+          alive(int(event("run"))).exists { a =>
             a.done = true
             commit.complete(a.task, a.number, a.written)
           }
         case "lose" =>
-          val a = attempts.lift(num(event("run")))
+          val a = attempts.lift(int(event("run")))
           a.foreach(_.alive = false)
           a.isDefined
         case "rerun" =>
@@ -224,15 +180,15 @@ class WriteConformanceTest extends UniTest:
   end Write
 
   private def fileOf(v: JSONValue): String =
-    val f = arr(v).map(num)
+    val f = arr(v).map(int)
     pathOf(f(0), f(1), f(2))
 
   private def expected(s: Map[String, JSONValue]): State = State(
     str(s("phase")),
-    arr(s("markers")).map(arr(_).map(num)).map(m => m(0) -> (m(1), m(2))).toMap,
-    arr(s("store")).map(arr).map(p => fileOf(p(0)) -> num(p(1))).toMap,
-    num(s("version")),
-    num(s("commits")),
+    arr(s("markers")).map(arr(_).map(int)).map(m => m(0) -> (m(1), m(2))).toMap,
+    arr(s("store")).map(arr).map(p => fileOf(p(0)) -> int(p(1))).toMap,
+    int(s("version")),
+    int(s("commits")),
     arr(s("view")).map {
       case JSONString(other) =>
         other
@@ -246,7 +202,7 @@ class WriteConformanceTest extends UniTest:
     val phases = mutable.Map.empty[String, Int].withDefaultValue(0)
     writes.foreach { trace =>
       val name  = str(trace("name"))
-      val write = Write(str(trace("mode")) == "replace", num(trace("tasks")))
+      val write = Write(str(trace("mode")) == "replace", int(trace("tasks")))
       arr(trace("steps"))
         .map(obj)
         .zipWithIndex
@@ -323,11 +279,11 @@ class WriteConformanceTest extends UniTest:
     def apply(event: Map[String, JSONValue]): Boolean =
       str(event("event")) match
         case "write" =>
-          val f = arr(event("file")).map(num)
+          val f = arr(event("file")).map(int)
           target.store(pathOf(f(0), f(1), f(2))) = f(1)
           true
         case "commit" =>
-          val (t, a, n) = (num(event("task")), num(event("attempt")), num(event("files")))
+          val (t, a, n) = (int(event("task")), int(event("attempt")), int(event("files")))
           val commits   =
             t < tasks && !markers.contains(t) &&
               (0 until n).forall(i => target.store.contains(pathOf(t, a, i)))
@@ -342,7 +298,7 @@ class WriteConformanceTest extends UniTest:
           target.other(bool(event("replaces")))
           true
         case "forget" =>
-          forgotten = math.max(forgotten, math.min(num(event("commits")), target.log))
+          forgotten = math.max(forgotten, math.min(int(event("commits")), target.log))
           true
         case "send" =>
           sent().exists(_.phase == WriteCommit.Phase.Published)
@@ -390,7 +346,7 @@ class WriteConformanceTest extends UniTest:
     var landed = 0
     takeovers.foreach { trace =>
       val name  = str(trace("name"))
-      val write = Takeover(str(trace("mode")) == "replace", num(trace("tasks")))
+      val write = Takeover(str(trace("mode")) == "replace", int(trace("tasks")))
       arr(trace("steps"))
         .map(obj)
         .zipWithIndex
@@ -407,25 +363,25 @@ class WriteConformanceTest extends UniTest:
               case JSONString(_) =>
                 Some(WriteDecision.Fail)
               case base =>
-                Some(WriteDecision.Publish(num(base)))
+                Some(WriteDecision.Publish(int(base)))
           val want = Seq(
             decision,
-            arr(s("markers")).map(arr(_).map(num)).map(m => m(0) -> (m(1), m(2))).toMap,
+            arr(s("markers")).map(arr(_).map(int)).map(m => m(0) -> (m(1), m(2))).toMap,
             arr(s("store")).map(fileOf).toSet,
-            num(s("version")),
-            num(s("commits")),
+            int(s("version")),
+            int(s("commits")),
             arr(s("view")).map {
               case JSONString(other) =>
                 other
               case file =>
                 fileOf(file)
             },
-            num(s("forgotten"))
+            int(s("forgotten"))
           )
           if write.state != want then
             fail(s"${name} step ${i} ${event}:\n  model ${want}\n  code  ${write.state}")
           if i == arr(trace("steps")).size - 1 then
-            landed += num(s("commits"))
+            landed += int(s("commits"))
         }
     }
     (landed > 30) shouldBe true

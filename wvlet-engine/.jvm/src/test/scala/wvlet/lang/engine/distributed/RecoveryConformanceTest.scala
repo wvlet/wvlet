@@ -15,21 +15,15 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.cloud.storage.ObjectUri
-import wvlet.uni.json.JSON
-import wvlet.uni.json.JSON.JSONArray
-import wvlet.uni.json.JSON.JSONBoolean
-import wvlet.uni.json.JSON.JSONLong
 import wvlet.uni.json.JSON.JSONNull
-import wvlet.uni.json.JSON.JSONObject
-import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
 
 import java.nio.charset.StandardCharsets
 import scala.collection.mutable.ArrayBuffer
-import scala.io.Source
-import scala.util.Using
 
 /**
   * Replays the coordinator-recovery traces of the Lean model (`recoveries` in exchange-traces.json,
@@ -42,37 +36,11 @@ import scala.util.Using
   */
 class RecoveryConformanceTest extends UniTest:
 
-  private val recoveries: List[Map[String, JSONValue]] =
-    val text =
-      Using.resource(
-        Source.fromInputStream(
-          getClass.getResourceAsStream("/wvlet/lang/engine/distributed/exchange-traces.json")
-        )
-      )(_.mkString)
-    arr(obj(JSON.parse(text))("recoveries")).map(obj)
+  private val recoveries: List[Map[String, JSONValue]] = LeanFixture
+    .load(getClass, "/wvlet/lang/engine/distributed/exchange-traces.json")
+    .objects("recoveries")
 
-  private def obj(v: JSONValue): Map[String, JSONValue] =
-    v match
-      case JSONObject(entries) =>
-        entries.toMap
-      case other =>
-        fail(s"Expected a JSON object: ${other.toJSON}")
-
-  private def arr(v: JSONValue): List[JSONValue] =
-    v match
-      case JSONArray(elems) =>
-        elems.toList
-      case other =>
-        fail(s"Expected a JSON array: ${other.toJSON}")
-
-  private def num(v: JSONValue): Int =
-    v match
-      case JSONLong(n) =>
-        n.toInt
-      case other =>
-        fail(s"Expected a number: ${other.toJSON}")
-
-  private def nums(v: JSONValue): List[Int] = arr(v).map(num)
+  private def nums(v: JSONValue): List[Int] = arr(v).map(int)
 
   private def optNums(v: JSONValue): Option[List[Int]] =
     v match
@@ -86,21 +54,7 @@ class RecoveryConformanceTest extends UniTest:
       case _: JSONNull =>
         None
       case other =>
-        Some(num(other))
-
-  private def bool(v: JSONValue): Boolean =
-    v match
-      case JSONBoolean(b) =>
-        b
-      case other =>
-        fail(s"Expected a boolean: ${other.toJSON}")
-
-  private def str(v: JSONValue): String =
-    v match
-      case JSONString(s) =>
-        s
-      case other =>
-        fail(s"Expected a string: ${other.toJSON}")
+        Some(int(other))
 
   private val root   = ObjectUri("bucket", "exchange")
   private val schema = Schema(IndexedSeq(Field("k", PType.Int64)))
@@ -197,7 +151,7 @@ class RecoveryConformanceTest extends UniTest:
         }
 
     def apply(event: Map[String, JSONValue]): Boolean =
-      def at(key: String): Int = num(event(key))
+      def at(key: String): Int = int(event(key))
       // Whether the event's coordinator runs and `f` accepts it
       def running(f: PartialFunction[(Int, Coord), Boolean]): Boolean =
         val k = at("coord")
@@ -325,9 +279,9 @@ class RecoveryConformanceTest extends UniTest:
       .map { r =>
         val id = nums(r("id"))
         Run(
-          num(r("task")),
+          int(r("task")),
           (id(0), id(1)),
-          num(r("decision")),
+          int(r("decision")),
           bool(r("alive")),
           bool(r("wrote")),
           optNums(r("out"))
@@ -336,7 +290,7 @@ class RecoveryConformanceTest extends UniTest:
     State(
       arr(s("coords"))
         .map(obj)
-        .map(c => Coord(bool(c("up")), num(c("counter")), optNum(c("known")))),
+        .map(c => Coord(bool(c("up")), int(c("counter")), optNum(c("known")))),
       bool(s("ended")),
       bool(s("purged")),
       optNum(s("decision")),
@@ -350,7 +304,7 @@ class RecoveryConformanceTest extends UniTest:
     var finished = 0
     recoveries.foreach { trace =>
       val name    = str(trace("name"))
-      val cluster = Cluster(num(trace("tasks")))
+      val cluster = Cluster(int(trace("tasks")))
       arr(trace("steps"))
         .map(obj)
         .zipWithIndex

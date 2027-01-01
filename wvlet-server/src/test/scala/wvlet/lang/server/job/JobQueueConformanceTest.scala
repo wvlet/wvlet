@@ -26,22 +26,17 @@ import wvlet.lang.api.v1.job.TaskOutcome
 import wvlet.lang.api.v1.job.TaskSpec
 import wvlet.lang.api.v1.job.LaunchClaimRequest
 import wvlet.lang.server.auth.ApiKeyAuthenticator
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
-import wvlet.uni.json.JSON
-import wvlet.uni.json.JSON.JSONArray
-import wvlet.uni.json.JSON.JSONBoolean
 import wvlet.uni.json.JSON.JSONLong
-import wvlet.uni.json.JSON.JSONObject
-import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
 import wvlet.uni.util.ULID
 
 import java.time.Instant
 import scala.collection.mutable.ListBuffer
-import scala.io.Source
-import scala.util.Using
 
 /**
   * Replays the traces of the Lean model of job admission (formal/WvletFormal/JobQueue, exported by
@@ -51,56 +46,13 @@ import scala.util.Using
   */
 class JobQueueConformanceTest extends UniTest:
 
-  private val fixture: Map[String, JSONValue] =
-    val text =
-      Using.resource(
-        Source.fromInputStream(
-          getClass.getResourceAsStream("/wvlet/lang/server/job/job-queue-traces.json")
-        )
-      )(_.mkString)
-    obj(JSON.parse(text))
-
-  private def obj(v: JSONValue): Map[String, JSONValue] =
-    v match
-      case JSONObject(entries) =>
-        entries.toMap
-      case other =>
-        fail(s"Expected a JSON object: ${other.toJSON}")
+  private val fixture: Map[String, JSONValue] = LeanFixture.load(
+    getClass,
+    "/wvlet/lang/server/job/job-queue-traces.json"
+  )
 
   extension (m: Map[String, JSONValue])
-    private def list(key: String): List[JSONValue] =
-      m(key) match
-        case JSONArray(elems) =>
-          elems.toList
-        case other =>
-          fail(s"Expected an array at ${key}: ${other.toJSON}")
-
-    private def str(key: String): String =
-      m(key) match
-        case JSONString(s) =>
-          s
-        case other =>
-          fail(s"Expected a string at ${key}: ${other.toJSON}")
-
-    private def bool(key: String): Boolean =
-      m(key) match
-        case JSONBoolean(b) =>
-          b
-        case other =>
-          fail(s"Expected a boolean at ${key}: ${other.toJSON}")
-
-    private def intOpt(key: String): Option[Int] = m
-      .get(key)
-      .map {
-        case JSONLong(n) =>
-          n.toInt
-        case other =>
-          fail(s"Expected a number at ${key}: ${other.toJSON}")
-      }
-
-    private def int(key: String): Int = intOpt(key).getOrElse(fail(s"No ${key}"))
-
-  end extension
+    private def intOpt(key: String): Option[Int] = m.get(key).map(int)
 
   private def queueOf(q: Map[String, JSONValue]): (QueuePath, QueueLimits) =
     QueuePath.parse(q.str("path")) ->

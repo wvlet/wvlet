@@ -23,6 +23,7 @@ import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.Schema
 import wvlet.lang.oltp.OltpConformance
 import wvlet.lang.oltp.OltpStore
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
@@ -116,13 +117,13 @@ class FreshReadTest extends UniTest:
   end readings
 
   test("should read what the model reads, after every cut and version") {
-    val cases = arr(fixture("freshReads")).map(obj)
+    val cases = fixture.objects("freshReads")
     (cases.size >= 2) shouldBe true
     cases.foreach { c =>
       val log = arr(c("log")).map(writesOf)
       arr(c("reads"))
         .map(obj)
-        .groupBy(r => num(r("cut")))
+        .groupBy(r => long(r("cut")))
         .foreach { (cut, reads) =>
           val store = OltpStore.inMemory()
           val w     = newWarehouse("fresh-model")
@@ -139,9 +140,9 @@ class FreshReadTest extends UniTest:
                   case _: JSONNull =>
                     None
                   case v =>
-                    Some(num(v))
-              val expected = arr(r("rows")).map(arr(_).map(num)).map(r => r(0) -> r(1))
-              val tables   = fresh(reader, num(r("at"))).map(readings(_, x))
+                    Some(long(v))
+              val expected = arr(r("rows")).map(arr(_).map(long)).map(r => r(0) -> r(1))
+              val tables   = fresh(reader, long(r("at"))).map(readings(_, x))
               Seq(even, odd)
                 .zip(tables)
                 .foreach { (t, ways) =>

@@ -20,18 +20,14 @@ import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.*
 import wvlet.lang.model.plan.Relation
-import wvlet.uni.json.JSON
-import wvlet.uni.json.JSON.JSONArray
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONBoolean
 import wvlet.uni.json.JSON.JSONLong
 import wvlet.uni.json.JSON.JSONNull
-import wvlet.uni.json.JSON.JSONObject
 import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
-
-import scala.io.Source
-import scala.util.Using
 
 /**
   * Replays the traces of the Lean model of correlated scalar subqueries (formal/, exported by `lake
@@ -46,35 +42,10 @@ import scala.util.Using
 class ScalarSubqueryConformanceTest extends UniTest:
   import RuntimePlan.*
 
-  private val fixture: Map[String, JSONValue] =
-    val text =
-      Using.resource(
-        Source.fromInputStream(
-          getClass.getResourceAsStream("/wvlet/lang/engine/runtime/scalar-subquery-traces.json")
-        )
-      )(_.mkString)
-    obj(JSON.parse(text))
-
-  private def obj(v: JSONValue): Map[String, JSONValue] =
-    v match
-      case JSONObject(entries) =>
-        entries.toMap
-      case other =>
-        fail(s"Expected a JSON object: ${other.toJSON}")
-
-  private def arr(v: JSONValue): List[JSONValue] =
-    v match
-      case JSONArray(elems) =>
-        elems.toList
-      case other =>
-        fail(s"Expected a JSON array: ${other.toJSON}")
-
-  private def str(v: JSONValue): String =
-    v match
-      case JSONString(s) =>
-        s
-      case other =>
-        fail(s"Expected a JSON string: ${other.toJSON}")
+  private val fixture: Map[String, JSONValue] = LeanFixture.load(
+    getClass,
+    "/wvlet/lang/engine/runtime/scalar-subquery-traces.json"
+  )
 
   /** A cell: an integer, NULL, or an error, as text */
   private def cell(v: JSONValue): String =
@@ -167,7 +138,7 @@ class ScalarSubqueryConformanceTest extends UniTest:
   private def sub(c: Map[String, JSONValue]): String =
     s"(select ${str(c("agg"))} from ${right} as r(c, d) where ${str(c("where"))})"
 
-  private val cases = arr(fixture("cases")).map(obj)
+  private val cases = fixture.objects("cases")
 
   /**
     * The query's runtime plan has one left join, over an aggregation, and above it a `CASE WHEN key
@@ -228,7 +199,7 @@ class ScalarSubqueryConformanceTest extends UniTest:
       )
   }
 
-  private val itemCases = arr(fixture("itemCases")).map(obj)
+  private val itemCases = fixture.objects("itemCases")
 
   test("give unmatched outer rows NULL for an item without an aggregate call") {
     itemCases.size shouldBe 24
@@ -256,7 +227,7 @@ class ScalarSubqueryConformanceTest extends UniTest:
       rs.exists(r => r(0) == "null" && r(2) == "null") shouldBe true
   }
 
-  private val checkedCases = arr(fixture("checkedCases")).map(obj)
+  private val checkedCases = fixture.objects("checkedCases")
 
   test("fail for an outer row with several rows of an item without an aggregate call") {
     checkedCases.size shouldBe 24

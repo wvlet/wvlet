@@ -14,6 +14,7 @@
 package wvlet.lang.oltp
 
 import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.json.JSON.JSONBoolean
 import wvlet.uni.json.JSON.JSONValue
@@ -63,16 +64,16 @@ class CheckpointGcConformanceTest extends UniTest:
         val at                  = s"${name}, step ${i}"
         val applied             = e("applied") == JSONBoolean(true)
         def pair(field: String) =
-          val List(a, b) = arr(s(field)).map(num)
+          val List(a, b) = arr(s(field)).map(long)
           (a, b)
         def check(ok: Boolean): Unit = s"${at}: ${ok}" shouldBe s"${at}: ${applied}"
         if s.contains("publish") then
           val List(v, rs) = arr(s("publish"))
-          val version     = num(v)
+          val version     = long(v)
           check(checkpoints.versions.forall(_ < version))
           if applied then
             val refs = arr(rs)
-              .map(num)
+              .map(long)
               .map { r =>
                 checkpoints.publishRun(
                   Iterator(Versioned(Bytes("k"), version, Some(Bytes("v")))),
@@ -95,7 +96,7 @@ class CheckpointGcConformanceTest extends UniTest:
           val (r, v) = pair("release")
           reading(r.toString) = reading.getOrElse(r.toString, Set.empty) - v
         else if s.contains("expire") then
-          val r = num(s("expire")).toString
+          val r = long(s("expire")).toString
           leases.remove(r)
           reading.remove(r)
         else
@@ -111,9 +112,9 @@ class CheckpointGcConformanceTest extends UniTest:
           checkpoints.collect(current.fixFloor(floor))
         end if
         s"${at}: ${checkpoints.versions}" shouldBe
-          s"${at}: ${arr(e("checkpoints")).map(num).toIndexedSeq}"
+          s"${at}: ${arr(e("checkpoints")).map(long).toIndexedSeq}"
         s"${at}: ${checkpoints.runNames.sorted}" shouldBe
-          s"${at}: ${arr(e("runs")).map(num).map(runName).sorted}"
+          s"${at}: ${arr(e("runs")).map(long).map(runName).sorted}"
         for
           (r, vs) <- reading;
           v       <- vs

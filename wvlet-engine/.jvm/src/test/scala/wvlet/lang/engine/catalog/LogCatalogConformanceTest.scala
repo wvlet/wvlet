@@ -57,19 +57,14 @@ import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogValue
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.MemoryLogStorage
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON
-import wvlet.uni.json.JSON.JSONArray
-import wvlet.uni.json.JSON.JSONBoolean
 import wvlet.uni.json.JSON.JSONLong
 import wvlet.uni.json.JSON.JSONNull
-import wvlet.uni.json.JSON.JSONObject
-import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
 import wvlet.uni.util.ULID
-
-import scala.io.Source
-import scala.util.Using
 
 /** A catalog operation of the Lean model */
 enum LogOp:
@@ -123,57 +118,18 @@ case class CatalogRead(
   */
 class LogCatalogConformanceTest extends UniTest:
 
-  private lazy val fixture: Map[String, JSONValue] =
-    val text =
-      Using.resource(
-        Source.fromInputStream(
-          getClass.getResourceAsStream("/wvlet/lang/engine/catalog/log-catalog-traces.json")
-        )
-      )(_.mkString)
-    obj(JSON.parse(text))
+  private lazy val fixture: Map[String, JSONValue] = LeanFixture.load(
+    getClass,
+    "/wvlet/lang/engine/catalog/log-catalog-traces.json"
+  )
 
-  private def section(name: String): List[Map[String, JSONValue]] = arr(fixture(name)).map(obj)
+  private def section(name: String): List[Map[String, JSONValue]] = fixture.objects(name)
 
   private val cases: List[Map[String, JSONValue]]   = section("cases")
   private val pruning: List[Map[String, JSONValue]] = section("pruning")
 
-  private def obj(v: JSONValue): Map[String, JSONValue] =
-    v match
-      case JSONObject(entries) =>
-        entries.toMap
-      case other =>
-        fail(s"Expected a JSON object: ${other.toJSON}")
-
-  private def arr(v: JSONValue): List[JSONValue] =
-    v match
-      case JSONArray(elems) =>
-        elems.toList
-      case other =>
-        fail(s"Expected a JSON array: ${other.toJSON}")
-
-  private def str(v: JSONValue): String =
-    v match
-      case JSONString(s) =>
-        s
-      case other =>
-        fail(s"Expected a JSON string: ${other.toJSON}")
-
-  private def num(v: JSONValue): Long =
-    v match
-      case JSONLong(n) =>
-        n
-      case other =>
-        fail(s"Expected a JSON number: ${other.toJSON}")
-
-  private def bool(v: JSONValue): Boolean =
-    v match
-      case JSONBoolean(b) =>
-        b
-      case other =>
-        fail(s"Expected a JSON boolean: ${other.toJSON}")
-
   private def id(v: JSONValue): LogId =
-    arr(v).map(num) match
+    arr(v).map(long) match
       case List(seq, tx, ord) =>
         LogId(seq, tx.toInt, ord.toInt)
       case other =>
@@ -229,7 +185,7 @@ class LogCatalogConformanceTest extends UniTest:
         case other =>
           fail(s"Expected [id, table]: ${other}")
     }
-    (num(m("seq")), CatalogRead(tables, files, schemas))
+    (long(m("seq")), CatalogRead(tables, files, schemas))
 
   // The model lists rows in the order they were added; a catalog may list them in any order
   private def sorted(r: CatalogRead): CatalogRead = CatalogRead(
@@ -315,7 +271,7 @@ class LogCatalogConformanceTest extends UniTest:
       case JSONNull() =>
         LogValue.NullValue
       case other =>
-        LogValue.LongValue(num(other))
+        LogValue.LongValue(long(other))
 
   test("should prune files by statistics as the model does") {
     (pruning.size > 200) shouldBe true
@@ -323,18 +279,18 @@ class LogCatalogConformanceTest extends UniTest:
       val stats = arr(c("stats")).map { s =>
         arr(s) match
           case List(col, min, max, nulls) =>
-            ColumnStats(num(col).toInt, bound(min), bound(max), num(nulls))
+            ColumnStats(long(col).toInt, bound(min), bound(max), long(nulls))
           case other =>
             fail(s"Expected [col, min, max, nulls]: ${other}")
       }
       val predicate = arr(c("predicate")).map { r =>
         arr(r) match
           case List(col, lo, hi) =>
-            ColumnRange(num(col).toInt, bound(lo), bound(hi))
+            ColumnRange(long(col).toInt, bound(lo), bound(hi))
           case other =>
             fail(s"Expected [col, lo, hi]: ${other}")
       }
-      val file = DataFile("data/f.parquet", num(c("rows")), 1, stats)
+      val file = DataFile("data/f.parquet", long(c("rows")), 1, stats)
       val got  = CatalogSemantics.mayMatch(file, predicate)
       if got != bool(c("mayMatch")) then
         fail(s"pruning case ${index}: mayMatch is ${got}, but the model gives ${!got}")
@@ -343,7 +299,7 @@ class LogCatalogConformanceTest extends UniTest:
   private def statsOf(v: JSONValue): Seq[ColumnStats] = arr(v).map { s =>
     arr(s) match
       case List(col, min, max, nulls) =>
-        ColumnStats(num(col).toInt, bound(min), bound(max), num(nulls))
+        ColumnStats(long(col).toInt, bound(min), bound(max), long(nulls))
       case other =>
         fail(s"Expected [col, min, max, nulls]: ${other}")
   }
@@ -384,9 +340,9 @@ class LogCatalogConformanceTest extends UniTest:
         try
           str(op("op")) match
             case "add" =>
-              tx.stage(Seq(CatalogOp.AddFiles(table, 1, files(num(op("files"))))))
+              tx.stage(Seq(CatalogOp.AddFiles(table, 1, files(long(op("files"))))))
             case "attach" if pointers =>
-              val fs    = files(num(op("files")))
+              val fs    = files(long(op("files")))
               val path  = s"partition_sets/${table}/${seq}.parquet"
               val bytes = PartitionSets.encode(table.toString, 1, Seq(0 -> PType.Int64), fs)
               storage.put(path, bytes)
@@ -400,9 +356,9 @@ class LogCatalogConformanceTest extends UniTest:
                 )
               )
             case "attach" =>
-              tx.stage(Seq(CatalogOp.AddFiles(table, 1, files(num(op("files"))))))
+              tx.stage(Seq(CatalogOp.AddFiles(table, 1, files(long(op("files"))))))
             case "retire" =>
-              val List(o, n) = arr(op("file")).map(num): @unchecked
+              val List(o, n) = arr(op("file")).map(long): @unchecked
               tx.stage(Seq(CatalogOp.RetireFiles(table, Seq(FileId(o, 0, 0, n.toInt)))))
             case "retire_all" =>
               tx.stage(Seq(CatalogOp.RetireAll(table)))
@@ -450,7 +406,7 @@ class LogCatalogConformanceTest extends UniTest:
   private def fileIds(v: JSONValue): Set[(Long, Long)] =
     arr(v)
       .map(f =>
-        arr(f).map(num) match
+        arr(f).map(long) match
           case List(o, n) =>
             (o, n)
           case other =>
@@ -556,7 +512,7 @@ class LogCatalogConformanceTest extends UniTest:
     // under it replays them all
     for c <- section("horizon") do
       val (h, pins, at, ok) =
-        (num(c("horizon")), arr(c("pins")).map(num), num(c("seq")), bool(c("ok")))
+        (long(c("horizon")), arr(c("pins")).map(long), long(c("seq")), bool(c("ok")))
       val label   = s"horizon ${h}, pins ${pins}, read at ${at}"
       val storage = MemoryLogStorage()
       val catalog = LogCatalog.create(storage)
@@ -602,7 +558,7 @@ class LogCatalogConformanceTest extends UniTest:
         step.get("ids") match
           case Some(ks) =>
             val attempts = arr(ks).map { k =>
-              val tx = catalog.begin(requestId = Some(ids(num(k).toInt)))
+              val tx = catalog.begin(requestId = Some(ids(long(k).toInt)))
               tx.append(
                 CatalogOp.AddFiles(a, 1, Seq(DataFile(s"data/${tx.attemptId}-0.parquet", 1, 1)))
               )
@@ -610,18 +566,18 @@ class LogCatalogConformanceTest extends UniTest:
             }
             catalog.commitAll(attempts.map(_.toTransaction))
           case None =>
-            catalog.commit(Seq(CatalogOp.SetHorizon(num(step("horizon")))))
+            catalog.commit(Seq(CatalogOp.SetHorizon(long(step("horizon")))))
         if i % 2 == 1 then
           catalog.compact()
         val want = arr(step("committed")).map {
           case v: JSONLong =>
-            Some(num(v))
+            Some(long(v))
           case _ =>
             None
         }
         for c <- Seq(catalog, LogCatalog.open(storage)) do
           val got = (c.head, c.latest.files(a).size.toLong, ids.map(c.committedRequest).toList)
-          if got != (num(step("head")), num(step("commits")), want) then
+          if got != (long(step("head")), long(step("commits")), want) then
             fail(s"${label}: got ${got}, but the model says ${step}")
     end for
   }
@@ -645,14 +601,14 @@ class LogCatalogConformanceTest extends UniTest:
         val seq  = rootRuns(k - 1)
         val want = (arr(root("live")) ++ arr(root("hist")))
           .map(f =>
-            arr(f).map(num) match
+            arr(f).map(long) match
               case List(o, n) =>
                 (o, n)
               case other =>
                 fail(s"Expected [op, n]: ${other}")
           )
           .toSet
-        num(root("bound")) shouldBe seq + 1
+        long(root("bound")) shouldBe seq + 1
         val ids = rootIds(catalog, seq)
         if ids != want then
           fail(s"${label}: root ${seq} holds ${ids}, but the model gives ${want}")
@@ -674,11 +630,11 @@ class LogCatalogConformanceTest extends UniTest:
       runPartitionSets(arr(c("ops")).map(obj), pointers = true, dropSourceOnClone = true)
       val catalog = lastCatalog
       for e <- arr(c("expiry")).map(obj) do
-        val floor = num(e("floor"))
+        val floor = long(e("floor"))
         // The model's floor counts the operations applied; the table is created at version 1
         val kept      = CatalogExpiry.kept(catalog, BranchFloor(floor + 1), catalog.head)
         val wantFiles = fileIds(e("files"))
-        val wantSets  = arr(e("sets")).map(num).toSet
+        val wantSets  = arr(e("sets")).map(long).toSet
         val files     = dataIds(kept)
         val gotSets   = kept
           .filter(_.startsWith("partition_sets/"))
@@ -700,7 +656,7 @@ class LogCatalogConformanceTest extends UniTest:
       val catalog = lastCatalog
       for e <- arr(c("subscriptions")).map(obj) do
         // The model counts the operations applied at the cursor; the table is created at version 1
-        val cursor = num(e("cursor")) + 1
+        val cursor = long(e("cursor")) + 1
         val pin    = SubscriptionRecord("s", LogBranches.Main, Nil, cursor, Long.MaxValue, 0L)
         val floor  = CatalogExpiry.floorOf(
           catalog,
@@ -712,7 +668,7 @@ class LogCatalogConformanceTest extends UniTest:
           catalog.head,
           Seq(pin)
         )
-        floor.floor shouldBe num(e("floor")) + 1
+        floor.floor shouldBe long(e("floor")) + 1
         val kept = dataIds(CatalogExpiry.kept(catalog, floor, catalog.head))
         if kept != fileIds(e("files")) then
           fail(
@@ -729,9 +685,9 @@ class LogCatalogConformanceTest extends UniTest:
           case JSONNull() =>
             None
           case v =>
-            Some(num(v))
-      val grace = num(e("grace"))
-      val time  = num(e("time"))
+            Some(long(v))
+      val grace = long(e("grace"))
+      val time  = long(e("time"))
       val s     = SubscriptionRecord(
         "s",
         LogBranches.Main,
@@ -804,7 +760,7 @@ class LogCatalogConformanceTest extends UniTest:
       catalog.commit(Seq(CatalogOp.RestoreTable(id, row.name, before))) shouldBe
         CommitResult.Committed(before + 2)
       for e <- arr(c("restoredExpiry")).map(obj) do
-        val floor = num(e("floor"))
+        val floor = long(e("floor"))
         val want  = fileIds(e("files"))
         // The model's floor counts the steps applied; the table is created at version 1
         val kept = dataIds(CatalogExpiry.kept(catalog, BranchFloor(floor + 1), catalog.head))
@@ -829,7 +785,7 @@ class LogCatalogConformanceTest extends UniTest:
           .zip(rootRuns)
           .zip(results.map(_._1))
           .collect { case ((op, seq), true) =>
-            val n    = op.get("files").map(num).getOrElse(0L)
+            val n    = op.get("files").map(long).getOrElse(0L)
             val sets = storage.list("partition_sets/").filter(_.endsWith(s"/${seq}.parquet"))
             (0L until n).map(i => s"data/${seq}-${i}.parquet") ++ sets
           }
@@ -866,7 +822,7 @@ class LogCatalogConformanceTest extends UniTest:
         .zip(
           arr(c("reads")).map(r =>
             arr(r).map(f =>
-              arr(f).map(num) match
+              arr(f).map(long) match
                 case List(o, n) =>
                   (o, n)
                 case other =>
@@ -886,12 +842,12 @@ class LogCatalogConformanceTest extends UniTest:
     for (c, index) <- cases.zipWithIndex do
       val files = arr(c("files")).map { f =>
         val m = obj(f)
-        DataFile("data/f.parquet", num(m("rows")), 1, statsOf(m("stats")))
+        DataFile("data/f.parquet", long(m("rows")), 1, statsOf(m("stats")))
       }
       val predicate = arr(c("predicate")).map { r =>
         arr(r) match
           case List(col, lo, hi) =>
-            ColumnRange(num(col).toInt, bound(lo), bound(hi))
+            ColumnRange(long(col).toInt, bound(lo), bound(hi))
           case other =>
             fail(s"Expected [col, lo, hi]: ${other}")
       }
@@ -922,7 +878,7 @@ class LogCatalogConformanceTest extends UniTest:
       // The model's file (seq, n) is file n of the seq's add operation
       val ids               = scala.collection.mutable.Map.empty[(Long, Long), FileId]
       def key(v: JSONValue) =
-        arr(v).map(num) match
+        arr(v).map(long) match
           case List(q, n) =>
             (q, n)
           case other =>
@@ -933,7 +889,7 @@ class LogCatalogConformanceTest extends UniTest:
       def files(seq: Long, v: JSONValue): Seq[DataFile] = arr(v)
         .zipWithIndex
         .map { (f, i) =>
-          val vals = arr(f).map(num)
+          val vals = arr(f).map(long)
           DataFile(
             s"data/${seq}-${i}.parquet",
             vals.size,
@@ -963,8 +919,8 @@ class LogCatalogConformanceTest extends UniTest:
                 case _ =>
                   val range = ColumnRange(
                     0,
-                    LogValue.LongValue(num(op("lo"))),
-                    LogValue.LongValue(num(op("hi")))
+                    LogValue.LongValue(long(op("lo"))),
+                    LogValue.LongValue(long(op("hi")))
                   )
                   tx.stage(
                     Seq(CatalogOp.RetireFiles(table, arr(op("retire")).map(fileId))) ++
@@ -976,7 +932,7 @@ class LogCatalogConformanceTest extends UniTest:
                         .catalog
                         .lstore
                         .CatalogCondition
-                        .NoMatchingFileSince(table, num(op("base")), Seq(range))
+                        .NoMatchingFileSince(table, long(op("base")), Seq(range))
                     )
                   )
                   (1, true)
@@ -1019,7 +975,7 @@ class LogCatalogConformanceTest extends UniTest:
       case JSONNull() =>
         null
       case _ =>
-        val n = num(v)
+        val n = long(v)
         t match
           case PType.Int32 =>
             n.toInt
@@ -1147,7 +1103,7 @@ class LogCatalogConformanceTest extends UniTest:
       val rowsOf  = scala.collection.mutable.Map.empty[String, Seq[(Long, Long)]]
       val keysOf  = scala.collection.mutable.Map.empty[String, Set[Long]]
       def pairs(v: JSONValue): Seq[(Long, Long)] = arr(v).map(r =>
-        arr(r).map(num) match
+        arr(r).map(long) match
           case List(k, x) =>
             (k, x)
           case other =>
@@ -1166,7 +1122,7 @@ class LogCatalogConformanceTest extends UniTest:
         val path = s"data/${seq}-deletes.parquet"
         keysOf(path) = keys.toSet
         DataFile(path, keys.size, 1, stats(0, keys))
-      def ids(v: JSONValue): Seq[Long] = arr(v).map(num)
+      def ids(v: JSONValue): Seq[Long] = arr(v).map(long)
       // The visible rows, by the delete files that apply to each data file
       def visible(c: LogCatalog, seq: Long, pruning: Boolean): Seq[(Long, Long)] =
         val view    = c.at(seq)
@@ -1191,7 +1147,7 @@ class LogCatalogConformanceTest extends UniTest:
               case "append" =>
                 (Seq(CatalogOp.AddFiles(table, 1, Seq(dataFile(seq, pairs(op("rows")))))), Nil, 0)
               case "cut" =>
-                val keys = arr(op("keys")).map(num)
+                val keys = arr(op("keys")).map(long)
                 val rows = pairs(op("rows"))
                 val del  =
                   Option.when(keys.nonEmpty)(
@@ -1209,7 +1165,7 @@ class LogCatalogConformanceTest extends UniTest:
                       table,
                       ids(op("ids")).map(i => dataIds.getOrElse(i, FileId(i, 0, 9, 0))),
                       0,
-                      Some(num(op("since")))
+                      Some(long(op("since")))
                     )
                   ) ++
                     Option.when(rm.nonEmpty)(
@@ -1239,8 +1195,8 @@ class LogCatalogConformanceTest extends UniTest:
                 val rows  = pairs(op("rows"))
                 val range = ColumnRange(
                   0,
-                  LogValue.LongValue(num(op("lo"))),
-                  LogValue.LongValue(num(op("hi")))
+                  LogValue.LongValue(long(op("lo"))),
+                  LogValue.LongValue(long(op("hi")))
                 )
                 (
                   Seq(
@@ -1252,13 +1208,13 @@ class LogCatalogConformanceTest extends UniTest:
                     Option.when(rows.nonEmpty)(
                       CatalogOp.AddFiles(table, 1, Seq(dataFile(seq, rows)))
                     ),
-                  Seq(CatalogCondition.NoMatchingFileSince(table, num(op("base")), Seq(range))),
+                  Seq(CatalogCondition.NoMatchingFileSince(table, long(op("base")), Seq(range))),
                   1
                 )
               case _ =>
                 (
                   Seq(CatalogOp.AddFiles(table, 1, Seq(dataFile(seq, pairs(op("rows")))))),
-                  Seq(CatalogCondition.NoFileChangeSince(table, num(op("base")))),
+                  Seq(CatalogCondition.NoFileChangeSince(table, long(op("base")))),
                   0
                 )
           val staged =
@@ -1328,7 +1284,7 @@ class LogCatalogConformanceTest extends UniTest:
           .zipWithIndex
           .map { (e, k) =>
             val Seq(p, tag) = arr(e)
-            str(p) -> WorkspaceEntry(s"workspaces/w/${txId}-${k}", num(tag), 0L, "0" * 64)
+            str(p) -> WorkspaceEntry(s"workspaces/w/${txId}-${k}", long(tag), 0L, "0" * 64)
           }
       )
       // Model version v is seq v + 1: the workspace is created at seq 1
@@ -1350,7 +1306,7 @@ class LogCatalogConformanceTest extends UniTest:
                 commit(
                   txId,
                   Seq(puts(txId, op("entries"))),
-                  Seq(CatalogCondition.NoPathChangeSince(w, num(op("base")) + 1, paths))
+                  Seq(CatalogCondition.NoPathChangeSince(w, long(op("base")) + 1, paths))
                 )
           val accepted = result.isInstanceOf[CommitResult.Committed]
           if accepted then
@@ -1363,7 +1319,7 @@ class LogCatalogConformanceTest extends UniTest:
         (name, seq, accepted) shouldBe (name, seq, bool(step("ok")))
         val expected = arr(step("entries")).map { e =>
           val Seq(p, tag) = arr(e)
-          (str(p), num(tag))
+          (str(p), long(tag))
         }
         for c <- Seq(catalog, follower) do
           (name, seq, c.at(seq).entries(w).map((p, e) => (p, e.bytes)).toList) shouldBe
@@ -1390,7 +1346,7 @@ class LogCatalogConformanceTest extends UniTest:
           .map { (e, k) =>
             val Seq(p, tag) = arr(e)
             str(p) ->
-              WorkspaceEntry(s"workspaces/w/${txId}-${k}", num(tag), 0L, f"${num(tag) % 10}%064x")
+              WorkspaceEntry(s"workspaces/w/${txId}-${k}", long(tag), 0L, f"${long(tag) % 10}%064x")
           }
       )
       // The seq of each model version: the workspace is created at seq 1
@@ -1412,7 +1368,7 @@ class LogCatalogConformanceTest extends UniTest:
                 commit(
                   txId,
                   Seq(puts(txId, op("entries"))),
-                  Seq(CatalogCondition.NoPathChangeSince(w, num(op("base")) + 1, paths))
+                  Seq(CatalogCondition.NoPathChangeSince(w, long(op("base")) + 1, paths))
                 )
           result match
             case CommitResult.Committed(seq) =>
@@ -1424,7 +1380,7 @@ class LogCatalogConformanceTest extends UniTest:
         cs.map(c => (c.path, c.old.map(_.bytes), c.neu.map(_.bytes))).toList
       def expected(v: JSONValue): List[(String, Option[Long], Option[Long])] = arr(v).map { e =>
         val Seq(p, o, n)      = arr(e)
-        def tag(t: JSONValue) = Option.when(!t.isInstanceOf[JSON.JSONNull])(num(t))
+        def tag(t: JSONValue) = Option.when(!t.isInstanceOf[JSON.JSONNull])(long(t))
         (str(p), tag(o), tag(n))
       }
       val perTx = arr(run("changes")).map(expected)
@@ -1445,7 +1401,7 @@ class LogCatalogConformanceTest extends UniTest:
       (name, rendered(whole)) shouldBe (name, perTx.flatten)
       arr(run("net")).foreach { n =>
         val Seq(i, j, d) = arr(n)
-        val (a, b)       = (versions(num(i).toInt), versions(num(j).toInt))
+        val (a, b)       = (versions(long(i).toInt), versions(long(j).toInt))
         val got          = LogWorkspaces.diff(catalog.at(a).entries(w), catalog.at(b).entries(w))
         (name, a, b, rendered(got)) shouldBe (name, a, b, expected(d))
       }
@@ -1460,7 +1416,7 @@ class LogCatalogConformanceTest extends UniTest:
         case _: JSONNull =>
           None
         case x =>
-          Some(s"content ${num(x)}")
+          Some(s"content ${long(x)}")
     // One path per case, with a type that never merges by line
     val paths = cases.zipWithIndex.map((c, i) => f"p${i}%02d.png" -> c)
     val main  = LogCatalog.create(MemoryLogStorage())
@@ -1519,7 +1475,7 @@ class LogCatalogConformanceTest extends UniTest:
         c.commit(Seq(op)).isInstanceOf[CommitResult.Committed] shouldBe true
       arr(run("events")).foreach { e =>
         val ev = arr(e)
-        (str(ev.head), ev.tail.map(num)) match
+        (str(ev.head), ev.tail.map(long)) match
           case ("fork", Seq(b, from)) =>
             opened(from).createBranch(s"b${b}")
             opened(b) = main.onBranch(s"b${b}")
@@ -1543,13 +1499,13 @@ class LogCatalogConformanceTest extends UniTest:
         }
       val idOf                               = branches.map((b, c) => b -> c.branchId).toMap
       def node(v: JSONValue): (String, Long) =
-        val Seq(b, s) = arr(v).map(num)
+        val Seq(b, s) = arr(v).map(long)
         idOf(b) -> s
       val heads = branches.map((b, c) => b -> (c -> c.head)).toMap
       arr(run("heads"))
         .map(obj)
         .foreach { h =>
-          val (c, seq) = heads(num(h("branch")))
+          val (c, seq) = heads(long(h("branch")))
           // A branch forked from an empty log has no version
           val (_, want) = node(h("head"))
           (name, seq) shouldBe (name, want)
@@ -1569,7 +1525,7 @@ class LogCatalogConformanceTest extends UniTest:
               case v =>
                 val (b, s) = node(v)
                 MergeBase.At(b, s)
-          val (a, b) = (heads(num(p("a"))), heads(num(p("b"))))
+          val (a, b) = (heads(long(p("a"))), heads(long(p("b"))))
           (name, LogMerges.baseOf(a, b, branches.map(_._2))) shouldBe (name, expected)
           (name, LogMerges.baseOf(b, a, branches.map(_._2))) shouldBe (name, expected)
         }

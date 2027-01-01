@@ -33,15 +33,13 @@ import wvlet.lang.engine.catalog.StringKeyFilter
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.oltp.connector.OltpConnectorFactory
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.cloud.parquet.ParquetFilter
-import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONArray
-import wvlet.uni.json.JSON.JSONObject
 import wvlet.uni.test.UniTest
 
-import scala.io.Source
 import scala.util.Random
-import scala.util.Using
 
 /**
   * Build keys of engine hash joins narrowing probe scans of an OLTP table (`keyed_join_filters`):
@@ -351,23 +349,8 @@ class KeyedJoinFilterTest extends UniTest:
   }
 
   test("should return the rows of the formal model for lists of build keys") {
-    val fixture =
-      Using.resource(
-        Source.fromInputStream(
-          getClass.getResourceAsStream("/wvlet/lang/engine/join-key-filter-traces.json")
-        )
-      )(s => JSON.parse(s.mkString))
-    def field(v: JSON.JSONValue, name: String): Seq[JSON.JSONValue] =
-      v match
-        case JSONObject(fields) =>
-          fields
-            .collectFirst { case (`name`, JSONArray(xs)) =>
-              xs
-            }
-            .get
-        case other =>
-          fail(s"Expected an object: ${other}")
-    val table = OltpConnectorFactory.create(
+    val fixture = LeanFixture.load(getClass, "/wvlet/lang/engine/join-key-filter-traces.json")
+    val table   = OltpConnectorFactory.create(
       ConnectorConfig(
         name = "model",
         `type` = "oltp",
@@ -381,23 +364,25 @@ class KeyedJoinFilterTest extends UniTest:
     try
       val s = table.keyedTables.get
       val t = s.begin()
-      field(fixture, "right").foreach {
-        case JSONArray(Seq(k, id)) =>
-          val key = k.toString.toLongOption
-          t.put("indexed", Array[Any](id.toString.toLong, key.map(Long.box).orNull))
-          // Key columns are never NULL
-          key.foreach(k => t.put("prefixed", Array[Any](k, id.toString.toLong)))
-        case other =>
-          fail(s"Expected a row: ${other}")
-      }
+      fixture
+        .list("right")
+        .foreach {
+          case JSONArray(Seq(k, id)) =>
+            val key = k.toString.toLongOption
+            t.put("indexed", Array[Any](id.toString.toLong, key.map(Long.box).orNull))
+            // Key columns are never NULL
+            key.foreach(k => t.put("prefixed", Array[Any](k, id.toString.toLong)))
+          case other =>
+            fail(s"Expected a row: ${other}")
+        }
       t.commit()
-      val cases = field(fixture, "keyed")
+      val cases = fixture.list("keyed")
       cases.nonEmpty shouldBe true
       for
         c    <- cases
         name <- Seq("indexed", "prefixed")
       do
-        val keys = field(c, "keys").map(_.toString.toLong).toIndexedSeq
+        val keys = obj(c).list("keys").map(_.toString.toLong).toIndexedSeq
         val src  = KeyedFragmentSource(
           name,
           "model",
@@ -414,7 +399,7 @@ class KeyedJoinFilterTest extends UniTest:
         )
         try
           val ids = src.scan(spec).flatMap(b => (0 until b.size).map(b.columns(0).get(_))).toSeq
-          ids.map(_.toString.toLong).sorted shouldBe field(c, "ids").map(_.toString.toLong)
+          ids.map(_.toString.toLong).sorted shouldBe obj(c).list("ids").map(_.toString.toLong)
         finally
           src.close()
     finally

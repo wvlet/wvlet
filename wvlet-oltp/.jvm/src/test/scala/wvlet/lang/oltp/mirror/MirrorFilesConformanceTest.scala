@@ -22,6 +22,7 @@ import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.oltp.Bytes
 import wvlet.lang.oltp.OltpConformance
 import wvlet.lang.oltp.OltpStore
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.*
 import wvlet.uni.test.UniTest
 
@@ -119,21 +120,21 @@ class MirrorFilesConformanceTest extends UniTest:
             val (landed, newSeq) =
               a.keys.head match
                 case "mor" =>
-                  val List(f, t) = arr(a("mor")).map(num)
+                  val List(f, t) = arr(a("mor")).map(long)
                   (mor.applyBatch(f, t), true)
                 case "cow" =>
-                  val List(f, t) = arr(a("cow")).map(num)
+                  val List(f, t) = arr(a("cow")).map(long)
                   (cow.applyBatch(f, t), true)
                 case "reseed" =>
-                  (mor.reseed(num(a("reseed"))), true)
+                  (mor.reseed(long(a("reseed"))), true)
                 case "compact" =>
                   val op   = obj(a("compact"))
-                  val base = versions(num(op("base")).toInt)
-                  val ids  = arr(op("files")).map(num).flatMap(realSeq).toSet
+                  val base = versions(long(op("base")).toInt)
+                  val ids  = arr(op("files")).map(long).flatMap(realSeq).toSet
                   val src  = w.catalog.at(base).files(tableId).map(_._1).filter(f => ids(f.seq))
-                  (rewrite(base, src, deletesOf(arr(op("retire")).map(num))), true)
+                  (rewrite(base, src, deletesOf(arr(op("retire")).map(long))), true)
                 case "retire" =>
-                  (rewrite(w.catalog.head, Nil, deletesOf(arr(a("retire")).map(num))), false)
+                  (rewrite(w.catalog.head, Nil, deletesOf(arr(a("retire")).map(long))), false)
                 case other =>
                   fail(s"Unexpected attempt: ${other}")
             (at, landed) shouldBe (at, e("applied") == JSONBoolean(true))
@@ -151,7 +152,7 @@ class MirrorFilesConformanceTest extends UniTest:
             def model(r: Long): Long = modelSeq.getOrElse(r, fail(s"${at}: seq ${r} isn't mapped"))
             val expectedFiles        =
               arr(e("files"))
-                .map(f => arr(f).map(num))
+                .map(f => arr(f).map(long))
                 .collect {
                   case List(id, since) if !empty(id) =>
                     (id, since)
@@ -167,7 +168,7 @@ class MirrorFilesConformanceTest extends UniTest:
               arr(e("deletes"))
                 .map(arr)
                 .map { case List(s, ks) =>
-                  num(s) -> arr(ks).map(num).sorted
+                  long(s) -> arr(ks).map(long).sorted
                 }
                 .sorted
             val deletes =
@@ -176,9 +177,9 @@ class MirrorFilesConformanceTest extends UniTest:
                 .deleteFiles(tableId)
                 .map((f, p) => model(f.seq) -> deleteKeys(w, p.file.path))
                 .sorted
-            (at, mor.version) shouldBe (at, Some(num(e("cursor"))))
+            (at, mor.version) shouldBe (at, Some(long(e("cursor"))))
             (at, tableRows(w)) shouldBe
-              (at, arr(e("rows")).map(r => arr(r).map(num)).map(r => r(0) -> r(1)).sorted)
+              (at, arr(e("rows")).map(r => arr(r).map(long)).map(r => r(0) -> r(1)).sorted)
             (at, files) shouldBe (at, expectedFiles)
             (at, deletes) shouldBe (at, expectedDeletes)
           }
