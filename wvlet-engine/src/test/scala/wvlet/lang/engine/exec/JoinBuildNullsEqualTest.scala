@@ -21,30 +21,9 @@ import wvlet.uni.test.UniTest
   * Join builds whose NULL keys match NULL probe keys (`IS NOT DISTINCT FROM`), for set operations
   */
 class JoinBuildNullsEqualTest extends UniTest:
-  private def nullsOf(xs: Seq[Any]): Array[Boolean] =
-    if xs.contains(null) then
-      xs.map(_ == null).toArray
-    else
-      null
+  private def ints(xs: Any*): Vec = Vec.fromValues(PType.Int32, xs)
 
-  private def ints(xs: Any*): Vec = IntVec(
-    PType.Int32,
-    xs.map {
-        case null =>
-          0
-        case i: Int =>
-          i
-      }
-      .toArray,
-    nullsOf(xs)
-  )
-
-  private def strs(xs: String*): Vec = StrVec(xs.toArray, nullsOf(xs))
-
-  /** Runs tasks on the calling thread but reports parallelism, so hashed builds partition */
-  private object PartitioningRunner extends TaskRunner:
-    def parallelism: Int                               = 4
-    def submit[A](task: () => A): TaskRunner.Handle[A] = TaskRunner.Sequential.submit(task)
+  private def strs(xs: String*): Vec = Vec.fromValues(PType.Str, xs)
 
   private def firstMatches(
       build: Array[Vec],
@@ -100,7 +79,7 @@ class JoinBuildNullsEqualTest extends UniTest:
       )
     )
     val probe   = Array(ints(null, 5, 1007, n + 1))
-    val (jb, m) = firstMatches(build, probe, nullsEqual = true, PartitioningRunner)
+    val (jb, m) = firstMatches(build, probe, nullsEqual = true, FourAtATime)
     m shouldBe Seq(7, 5, -1, -1)
     jb.uniqueKeys shouldBe false
   }

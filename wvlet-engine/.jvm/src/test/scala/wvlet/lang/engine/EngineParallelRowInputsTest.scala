@@ -97,11 +97,6 @@ class EngineParallelRowInputsTest extends UniTest:
     }
   }
 
-  /** Runs each task when it is submitted, but plans as if tasks ran four at a time */
-  private object FourAtATime extends TaskRunner:
-    def parallelism: Int                               = 4
-    def submit[A](task: () => A): TaskRunner.Handle[A] = TaskRunner.Sequential.submit(task)
-
   test("should read the input of a table function in parallel") {
     val twice =
       UserFunction.tableRows("twice", Seq("x" -> "long"), Seq("y" -> "long"))(args =>
