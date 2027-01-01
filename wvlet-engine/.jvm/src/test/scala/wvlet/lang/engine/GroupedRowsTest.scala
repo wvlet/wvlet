@@ -451,6 +451,20 @@ class GroupedRowsTest extends UniTest:
 
   end for
 
+  for (name, select) <- List(
+      ("a column of the field's name", "select k, f"),
+      ("the struct left out", "exclude s"),
+      ("the struct kept", "select k, s, f")
+    )
+  do
+    test(s"keep the order by a field of a struct, with ${name}") {
+      val flow =
+        "from [['a', {f: 2}, 1], ['a', {f: 1}, 2]] as t(k, s, f)\norder by s.f\n" +
+          s"${select}\ngroup by k\nagg f.to_array as fs\nselect fs"
+      FlowRows.engine(flow) shouldBe FlowRows.engine("select [2, 1] as fs")
+      FlowRows.generated(flow) shouldBe FlowRows.engine("select [2, 1] as fs")
+    }
+
   test("keep the structs of a join whose input has the name of a column") {
     val flow =
       s"${defs}from t as k\njoin u as b on k.k = b.k\norder by k.n desc\nexclude n\ngroup by w"
