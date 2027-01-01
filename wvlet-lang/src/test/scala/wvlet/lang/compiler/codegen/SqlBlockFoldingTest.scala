@@ -17,6 +17,7 @@ import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.SmallStack
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.parser.SqlParser
 import wvlet.lang.compiler.parser.WvletParser
@@ -291,6 +292,23 @@ class SqlBlockFoldingTest extends UniTest:
       .toString shouldContain "ParenthesizedExpression"
     unchanged("(select max(v) from t2)")
     unchanged("id in (select v from t2)")
+  }
+
+  test("print more filters in a row than a small stack has room for") {
+    val n    = 900
+    val plan = WvletParser(CompilationUnit.fromWvletString(s"from t${"\nwhere a = 1" * n}")).parse()
+    var sql  = ""
+    val failed =
+      SmallStack.errorOf("filters in a row") {
+        sql = SqlGenerator(config).print(plan)
+      }
+    failed shouldBe null
+    selects(sql) shouldBe 1
+    "a = 1".r.findAllIn(sql).size shouldBe n
+    wvletToSQL("from t where a or b where c and (d or e) where f").replaceAll(
+      "\\s+",
+      " "
+    ) shouldContain "where (a or b) and c and (d or e) and f"
   }
 
 end SqlBlockFoldingTest
