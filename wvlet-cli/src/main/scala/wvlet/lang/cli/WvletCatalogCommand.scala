@@ -17,7 +17,6 @@ import wvlet.uni.cli.launcher.command
 import wvlet.uni.cli.launcher.option
 import wvlet.uni.control.Control
 import wvlet.lang.api.StatusCode
-import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.catalog.SchemaDriftDetector
@@ -83,16 +82,6 @@ class WvletCatalogCommand(opts: WvletCliGlobalOption)
     "Usage: wvlet catalog (import|diff) [--profile p] [--catalog c] [--schema s], " +
       "or wvlet catalog (compact-catalog|rewrite-files|export-iceberg|check|expire|remove-orphans) <database path> [--aws-profile <name>]"
   )
-
-  private def handleError[U](body: => U): U =
-    try
-      body
-    catch
-      case e: WvletLangException =>
-        WvletCliCommands.printError(e)
-        if !WvletMain.isInSbt then
-          System.exit(1)
-        throw e
 
   private def resolveCatalogName(
       engine: ConnectorConfig,
@@ -184,7 +173,7 @@ class WvletCatalogCommand(opts: WvletCliGlobalOption)
   @command(description =
     "Check table declarations against the connected catalog and print reshape migrations on drift"
   )
-  def diff(diffOpts: WvletCatalogDiffOption): Unit = handleError {
+  def diff(diffOpts: WvletCatalogDiffOption): Unit = WvletMain.handleError {
     // Default to the DuckDB profile: the generic profile carries no catalog, which would leave
     // nothing to diff against, and the wvlet engine is not a catalog-backed SQL connector.
     // Without the DuckDB connector module, this reports how to install it
