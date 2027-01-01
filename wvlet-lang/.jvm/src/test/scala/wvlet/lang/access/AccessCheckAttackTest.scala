@@ -147,6 +147,7 @@ class AccessCheckAttackTest extends UniTest:
     "DeallocateStatement.name",
     "DescribeInput.name",
     "DescribeOutput.name",
+    "ExcludeColumnsFromRelation.columnNames",
     "ExecuteStatement.name",
     "ExecuteStatement.parameters",
     "Filter.filterExpr",
