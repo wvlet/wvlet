@@ -50,6 +50,8 @@ A single colon gives a type to something you declare. A double colon converts a 
 - `:` is a **type annotation**, in declarations such as `param: int` and `val name: string`. After a string literal, it makes a typed literal: `'2025-01-01':date` is a date, and `'7 days':duration` is a duration.
 - `::` is a **type cast**. `expr::type` converts a value to the target type, the same as `cast(expr as type)` in SQL: `'2025-01-01'::date`, `price::int`. The SQL forms `cast(expr as type)` and `try_cast(expr as type)` also work; `try_cast` returns NULL when the value can't be converted.
 
+`hugeint` holds 64 bits in Wvlet, as `bigint` does, and a cast of a larger number to it fails. Use a decimal for whole numbers of up to 38 digits: `99999999999999999999::decimal[38,0]`.
+
 ```wvlet run
 select
   '2025-01-01':date as d,
