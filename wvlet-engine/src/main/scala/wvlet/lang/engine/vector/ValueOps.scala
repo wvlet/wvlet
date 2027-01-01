@@ -80,18 +80,15 @@ object ValueOps:
           0L
       case s: String =>
         try
-          numberText(s).toLong
+          val t = numberText(s)
+          t.toLongOption.getOrElse(toLong(exactText(t)))
         catch
           case _: NumberFormatException =>
-            try
-              toLong(exactText(numberText(s)))
-            catch
-              case _: NumberFormatException =>
-                radixInteger(s) match
-                  case Some(n) if n.bitLength() < 64 =>
-                    n.longValue()
-                  case _ =>
-                    throw castError(s, "long")
+            radixInteger(s) match
+              case Some(n) if n.bitLength() < 64 =>
+                n.longValue()
+              case _ =>
+                throw castError(s, "long")
       case other =>
         throw castError(other, "long")
 
@@ -201,9 +198,12 @@ object ValueOps:
       case other =>
         throw castError(other, "decimal")
 
+  /** 10^i as the nearest double, for each scale of a DECIMAL. Up to 10^22 it is exact */
+  private[engine] val DoublePow10: Array[Double] = Array.tabulate(39)(i => s"1e${i}".toDouble)
+
   /** A double as a DECIMAL of this scale: DuckDB rounds the product with 10^scale, a double too */
   private def doubleToDecimal(d: Double, scale: Int): JBigDecimal =
-    val scaled = d * s"1e${scale}".toDouble
+    val scaled = d * DoublePow10(scale)
     if scaled.isNaN || scaled.isInfinite then
       throw castError(d, "decimal")
     JBigDecimal(JBigDecimal(scaled).setScale(0, RoundingMode.HALF_UP).unscaledValue, scale)

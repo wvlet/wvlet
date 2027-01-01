@@ -1565,8 +1565,6 @@ object Kernels:
       o
 
   // Powers of ten exactly representable as doubles (10^22 is the largest)
-  private val DoublePow10: Array[Double] = Array.tabulate(23)(i => s"1e${i}".toDouble)
-
   /**
     * Decimal values as doubles, or null when some |unscaled| exceeds 2^53. Below that bound both
     * the unscaled value and 10^scale are exact doubles, so one division rounds the decimal value
@@ -1576,7 +1574,7 @@ object Kernels:
     if scale > 22 then
       null
     else
-      val p     = DoublePow10(scale)
+      val p     = ValueOps.DoublePow10(scale)
       val limit = 1L << 53
       val o     = new Array[Double](values.length)
       var k     = 0
