@@ -1,0 +1,12 @@
+-- A quoted name is a column's, also when it is the word of a literal
+from [[10, 20]] as t(`true`, `false`)
+select `true`, `false`, true as yes, false as no
+test _.rows should be [[10, 20, true, false]]
+
+-- A pivot over a boolean makes such columns
+from [[1, true, 10], [1, false, 20]] as t(id, flag, v)
+pivot on flag in (true, false)
+group by id
+agg v.sum
+select id, `true`, `false`
+test _.rows should be [[1, 10, 20]]
