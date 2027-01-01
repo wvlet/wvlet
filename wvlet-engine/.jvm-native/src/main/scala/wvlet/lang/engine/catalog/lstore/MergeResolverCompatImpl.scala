@@ -29,9 +29,10 @@ trait MergeResolverCompatImpl extends MergeResolverCompat:
 
   private val ChunkBytes: Int = 64 * 1024
 
-  // Reads a stream on a daemon thread, up to `max` bytes. It keeps them in small arrays, since Scala
-  // Native may have no room for a large one even when most of its heap is free
-  private final class Capture(in: InputStream, max: Int, name: String):
+  // Reads a stream on a daemon thread, and keeps up to `max` bytes. Past them it stops, or reads on
+  // without keeping more. The bytes are in small arrays, since Scala Native may have no room for a
+  // large one even when most of its heap is free
+  private final class Capture(in: InputStream, max: Int, name: String, stopsAtMax: Boolean):
     private val chunks = mutable.ArrayBuffer.empty[Array[Byte]]
     private var size   = 0
     @volatile
@@ -46,12 +47,16 @@ trait MergeResolverCompatImpl extends MergeResolverCompat:
         try
           val b = new Array[Byte](8192)
           var n = in.read(b)
-          while n >= 0 && !overflowed do
-            if size + n > max then
+          while n >= 0 do
+            if overflowed || size + n > max then
               overflowed = true
             else
               append(b, n)
-              n = in.read(b)
+            n =
+              if overflowed && stopsAtMax then
+                -1
+              else
+                in.read(b)
         catch
           case e: java.io.IOException =>
             throw e
@@ -116,8 +121,13 @@ trait MergeResolverCompatImpl extends MergeResolverCompat:
       .OPERATION_TIMED_OUT
       .newException(s"The merge resolver ran over ${timeoutMillis / 1000} seconds: ${command}")
     try
-      val out = Capture(shell.output, MaxOutputBytes, "wvlet-merge-resolver-out")
-      val err = Capture(proc.getErrorStream, 64 * 1024, "wvlet-merge-resolver-err")
+      val out = Capture(shell.output, MaxOutputBytes, "wvlet-merge-resolver-out", stopsAtMax = true)
+      val err = Capture(
+        proc.getErrorStream,
+        64 * 1024,
+        "wvlet-merge-resolver-err",
+        stopsAtMax = false
+      )
       // A resolver may read its input slowly, or not at all
       daemon("wvlet-merge-resolver-in") {
         val stdin = proc.getOutputStream

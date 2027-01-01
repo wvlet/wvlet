@@ -63,6 +63,11 @@ class MergeResolverCommandTest extends UniTest:
     e.getMessage shouldContain "why"
   }
 
+  test("should return the output of a command that writes many errors") {
+    val errors = "head -c 1000000 /dev/zero | tr '\\0' e >&2"
+    MergeResolver.runCommand(s"${errors}; echo x", Nil, 60000) shouldBe Seq("x")
+  }
+
   test("should fail when a command writes without end") {
     statusOf("yes", 60000) shouldBe StatusCode.INVALID_ARGUMENT
   }
