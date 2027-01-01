@@ -13,7 +13,6 @@
  */
 package wvlet.lang.cli
 
-import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.LogWorkspaces.Upload
 import wvlet.lang.engine.catalog.lstore.git.GitSync
 import wvlet.uni.io.IOPath
@@ -29,78 +28,10 @@ import java.nio.file.Files
   */
 class GitRemoteHelperTest extends UniTest:
   private val root = File(s"target/git-remote-test/${System.nanoTime()}").getAbsoluteFile
-  private val bin  = File(root, "bin")
 
-  // The forked test JVM loads the classes through sbt's class loaders, not java.class.path
-  private def classpath: String =
-    val urls =
-      Iterator
-        .iterate(getClass.getClassLoader)(_.getParent)
-        .takeWhile(_ != null)
-        .collect { case u: java.net.URLClassLoader =>
-          u.getURLs.toSeq
-        }
-        .flatten
-        .map(u => java.nio.file.Paths.get(u.toURI).toString)
-        .toSeq
-    (urls :+ sys.props("java.class.path")).distinct.mkString(File.pathSeparator)
-
-  bin.mkdirs()
-  locally {
-    val java   = s"${sys.props("java.home")}/bin/java"
-    val helper = File(bin, "git-remote-wvlet")
-    Files.write(
-      helper.toPath,
-      s"""#!/bin/sh
-         |exec "${java}" -cp "${classpath}" wvlet.lang.cli.WvletMain git-remote-helper "$$@"
-         |""".stripMargin.getBytes(StandardCharsets.UTF_8)
-    )
-    helper.setExecutable(true)
-  }
-
-  private case class Out(code: Int, out: String, err: String)
-
-  // git with this test's helper on the path, and no user or system configuration
-  private def run(dir: File, args: String*): Out =
-    val pb = ProcessBuilder(
-      (
-        Seq(
-          "git",
-          "-c",
-          "user.name=Test",
-          "-c",
-          "user.email=test@example.com",
-          "-c",
-          "init.defaultBranch=main"
-        ) ++ args
-      )*
-    )
-    pb.directory(dir)
-    val env = pb.environment()
-    env.put("PATH", s"${bin.getPath}:${env.getOrDefault("PATH", "/usr/bin:/bin")}")
-    env.put("HOME", root.getPath)
-    env.put("GIT_CONFIG_NOSYSTEM", "1")
-    env.put("GIT_CONFIG_GLOBAL", "/dev/null")
-    env.put("GIT_TERMINAL_PROMPT", "0")
-    val out = File.createTempFile("git-out", ".txt", root)
-    val err = File.createTempFile("git-err", ".txt", root)
-    pb.redirectOutput(out)
-    pb.redirectError(err)
-    pb.redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
-    val code = pb.start().waitFor()
-    Out(
-      code,
-      String(Files.readAllBytes(out.toPath), StandardCharsets.UTF_8).trim,
-      String(Files.readAllBytes(err.toPath), StandardCharsets.UTF_8).trim
-    )
-
-  end run
-
-  private def git(dir: File, args: String*): String =
-    val o = run(dir, args*)
-    if o.code != 0 then
-      throw IllegalStateException(s"git ${args.mkString(" ")}: ${o.err}")
-    o.out
+  private val helped = GitWithRemoteHelper(root, "wvlet.lang.cli.WvletMain git-remote-helper")
+  import helped.git
+  import helped.run
 
   private def write(dir: File, path: String, content: String): Unit =
     val f = File(dir, path)
@@ -117,19 +48,8 @@ class GitRemoteHelperTest extends UniTest:
     git(dir, "commit", "-q", "-m", message)
     git(dir, "rev-parse", "HEAD")
 
-  // A database with workspace `src`
-  private class Db(props: Map[String, String] = Map.empty):
-    val path = File(root, s"db-${System.nanoTime()}").getPath
-    LogWarehouse(path)
-    on("main").createWorkspace("src", props, ifNotExists = false)
-
+  private class Db(props: Map[String, String] = Map.empty) extends TestSourceDb(root, props):
     def url: String = s"wvlet::${path}#src"
-
-    def on(branch: String): LogWarehouse =
-      val w = new LogWarehouse(path, LogWarehouse.open(path))
-      if branch != "main" then
-        w.useBranch(branch)
-      w
 
     def put(branch: String, message: Option[String], files: (String, String)*): Unit =
       val w = on(branch)
@@ -272,7 +192,7 @@ class GitRemoteHelperTest extends UniTest:
   }
 
   test("should refuse a push to a main that takes merges only, and take a branch") {
-    val db = Db(Map("workspace.main_commits" -> "merges"))
+    val db = Db(TestSourceDb.MergesOnly)
     db.branch("agent")
     db.put("agent", Some("Start"), "README.md" -> "# Project\n")
     db.on("main").mergeBranch("agent", None, Some("Merge agent"))
@@ -292,7 +212,7 @@ class GitRemoteHelperTest extends UniTest:
   }
 
   test("should agree on ids with workspace sync, for exports and imports") {
-    val db = Db(Map("workspace.main_commits" -> "merges"))
+    val db = Db(TestSourceDb.MergesOnly)
     db.branch("agent")
     db.put("agent", Some("Start"), "README.md" -> "# Project\n")
     db.on("main").mergeBranch("agent", None, Some("Merge start"))

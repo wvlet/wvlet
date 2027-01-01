@@ -3,7 +3,6 @@ package wvlet.lang.cli
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ScanSpec
-import wvlet.lang.engine.catalog.lstore.LogChangesets
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.LogWorkspaces.Upload
 import wvlet.lang.engine.catalog.lstore.git.*
@@ -24,71 +23,13 @@ import java.util.concurrent.TimeUnit
   * as the oracle for trees and histories
   */
 class GitSyncTest extends UniTest:
+  import TestGit.git
+
   private val root = File(s"target/git-sync-test/${System.nanoTime()}").getAbsoluteFile
 
   private def text(b: Array[Byte]): String = String(b, StandardCharsets.UTF_8)
 
-  private def git(dir: File, args: String*): String =
-    val o = GitProcessCompat.run(
-      Seq(
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.com",
-        "-c",
-        "init.defaultBranch=main",
-        // Not the signing or the hooks of the developer's own configuration
-        "-c",
-        "commit.gpgsign=false",
-        "-c",
-        "core.hooksPath=/dev/null"
-      ) ++ args,
-      Some(dir.getPath),
-      Array.emptyByteArray
-    )
-    if o.exitCode != 0 then
-      throw IllegalStateException(s"git ${args.mkString(" ")}: ${o.stderr}")
-    o.text.trim
-
-  // A bare repository and a work tree that pushes to it
-  private class Repo(name: String):
-    val bare = File(root, s"${name}.git")
-    val work = File(root, name)
-    bare.mkdirs()
-    work.mkdirs()
-    git(bare, "init", "--bare", "-q")
-    git(work, "init", "-q")
-    git(work, "remote", "add", "origin", bare.getPath)
-
-    def write(path: String, content: String): Unit =
-      val f = File(work, path)
-      f.getParentFile.mkdirs()
-      Files.write(f.toPath, content.getBytes(StandardCharsets.UTF_8))
-
-    def commit(message: String): String =
-      git(work, "add", "-A")
-      git(work, "commit", "-q", "--allow-empty", "-m", message)
-      git(work, "rev-parse", "HEAD")
-
-    def push(rev: String = "HEAD"): Unit = git(
-      work,
-      "push",
-      "-q",
-      "-f",
-      "origin",
-      s"${rev}:refs/heads/main"
-    )
-
-    def pull(): Unit =
-      git(work, "fetch", "-q", "origin")
-      git(work, "reset", "-q", "--hard", "origin/main")
-
-    def tip: String = git(bare, "rev-parse", "main")
-
-    def chain: Seq[String] = git(bare, "rev-list", "--first-parent", "main").linesIterator.toSeq
-
-    def tree(c: String): String = git(bare, "rev-parse", s"${c}^{tree}")
-
+  private class Repo(name: String) extends TestRepo(root, name):
     def show(path: String): String = git(bare, "show", s"main:${path}")
 
     def messages: Seq[String] =
@@ -105,22 +46,7 @@ class GitSyncTest extends UniTest:
 
   end Repo
 
-  // A database with source workspace `src`, whose main takes merges only
-  private class Db:
-    val path = File(root, s"db-${System.nanoTime()}").getPath
-    LogWarehouse(path)
-    on("main").createWorkspace(
-      "src",
-      Map("workspace.main_commits" -> "merges"),
-      ifNotExists = false
-    )
-
-    def on(branch: String): LogWarehouse =
-      val w = new LogWarehouse(path, LogWarehouse.open(path))
-      if branch != "main" then
-        w.useBranch(branch)
-      w
-
+  private class Db extends TestSourceDb(root, TestSourceDb.MergesOnly):
     def sync(repo: Repo, options: GitSync.Options = GitSync.Options()): GitSync.Result = GitSync(
       on("main"),
       "src",
@@ -128,28 +54,14 @@ class GitSyncTest extends UniTest:
       options
     ).round()
 
-    // An agent's change: a commit on a branch, merged into main
-    def agent(message: String, files: (String, String)*): Unit =
-      val m = on("main")
-      if !m.catalog.branches.exists(_.name == "agent") then
-        m.catalog.createBranch("agent")
-      val a = on("agent")
-      a.mergeBranch("main")
-      a.putFiles(
-        "src",
-        files.map((p, s) => Upload(p, s.getBytes(StandardCharsets.UTF_8))),
-        Some(message)
-      )
-      m.mergeBranch("agent", None, Some(s"Merge ${message}"))
+    def agent(message: String, files: (String, String)*): Unit = commitAsAgent(
+      message,
+      files.map((p, s) => p -> s.getBytes(StandardCharsets.UTF_8))
+    )
 
-    def files(branch: String = "main"): Map[String, String] =
-      val w    = on(branch)
-      val head = w.catalog.head
-      w.catalog
-        .latest
-        .entries(w.workspaceIdAt("src", head).get)
-        .map((p, _) => p -> text(w.readFile("src", p, head)._2))
-        .toMap
+    def files(branch: String = "main"): Map[String, String] = contents(branch).map((p, b) =>
+      p -> text(b)
+    )
 
     def syncRows(branch: String): Seq[(String, String, String)] =
       val w = on(branch)
@@ -166,39 +78,11 @@ class GitSyncTest extends UniTest:
         )
         .toSeq
 
-    def importedCommits: Seq[String] =
-      val c = on(GitSync.importBranchOf("main")).catalog
-      LogChangesets.read(c, 0, c.head).flatMap(_.message).flatMap(GitTrailers.gitCommit).map(_.hex)
-
   end Db
-
-  // A history with adds, edits, deletes, an executable, a rename, nested folders, and a merge
-  private def history(repo: Repo): Seq[String] =
-    repo.write("README.md", "# Project\n")
-    repo.write("src/a.wv", "from t\n")
-    val c1 = repo.commit("Start")
-    repo.write("src/a.wv", "from t\nwhere x > 1\n")
-    repo.write("docs/guide/intro.md", "Intro\n")
-    val c2 = repo.commit("Add a guide\n\nWith a body line.")
-    Files.write(File(repo.work, "run.sh").toPath, "#!/bin/sh\necho hi\n".getBytes)
-    File(repo.work, "run.sh").setExecutable(true)
-    val c3 = repo.commit("Add a script")
-    git(repo.work, "mv", "docs/guide/intro.md", "docs/intro.md")
-    new File(repo.work, "README.md").delete()
-    val c4 = repo.commit("Move the guide")
-    git(repo.work, "checkout", "-q", "-b", "side")
-    repo.write("src/b.wv", "from u\n")
-    repo.commit("Side work")
-    git(repo.work, "checkout", "-q", "main")
-    repo.write("src/a.wv", "from t\nwhere x > 2\n")
-    repo.commit("Edit on main")
-    git(repo.work, "merge", "-q", "--no-ff", "-m", "Merge side", "side")
-    val c6 = git(repo.work, "rev-parse", "HEAD")
-    Seq(c1, c2, c3, c4, git(repo.work, "rev-parse", "HEAD~1"), c6)
 
   test("should import a history and export it to a fresh repository with equal trees") {
     val a       = Repo("import-a")
-    val commits = history(a)
+    val commits = a.history()
     val db      = Db()
     // One round per commit, so main has a changeset per commit
     commits.foreach { c =>
