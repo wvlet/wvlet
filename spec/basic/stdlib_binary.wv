@@ -48,3 +48,13 @@ test _.rows should be [[
   6,
   6,
 ]]
+
+-- A negative start counts from the end
+from [['Hello']] as t(s)
+select
+  s.to_utf8.substring(-2, 2).to_hex as last_two,
+  s.to_utf8.substring(-3, 2).to_hex as middle,
+  s.to_utf8.substring(0, 2).to_hex as zero,
+  s.to_utf8.substring(-9, 2).to_hex as before
+
+test _.rows should be [['6c6f', '6c6c', '', '']]

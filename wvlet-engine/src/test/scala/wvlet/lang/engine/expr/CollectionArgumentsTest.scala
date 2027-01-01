@@ -70,4 +70,41 @@ class CollectionArgumentsTest extends UniTest:
     call("list_reverse", (null, PType.AnyT)) shouldBe null
   }
 
+  test("should exclude the elements of another list") {
+    val ints                                               = PType.ListT(PType.Int64)
+    def exclude(a: Any, at: PType, b: Any, bt: PType): Any = call("list_exclude", (a, at), (b, bt))
+    // Duplicates stay, and NULLs go, also when the other list holds one
+    exclude(List(1L, 1L, null, 2L, 3L), ints, List(3L, null), ints) shouldBe List(1L, 1L, 2L)
+    exclude(List(1L, null), ints, Nil, ints) shouldBe List(1L)
+    exclude(null, ints, List(1L), ints) shouldBe null
+    exclude(List(1L), ints, null, ints) shouldBe null
+    exclude(List(1L, 2L), ints, List(1.0, 2.5), PType.ListT(PType.Float64)) shouldBe List(2L)
+    exclude(
+      List(1.0, Double.NaN),
+      PType.ListT(PType.Float64),
+      List(Double.NaN),
+      PType.ListT(PType.Float64)
+    ) shouldBe List(1.0)
+    exclude(List("a", 1L), PType.AnyT, List("a"), PType.AnyT) shouldBe List(1L)
+    exclude(List(List(1L), List(2L)), PType.ListT(ints), List(List(2L)), PType.ListT(ints)) shouldBe
+      List(List(1L))
+    failure("list_exclude", list, str) shouldContain "list_exclude needs a list"
+  }
+
+  test("should exclude dates given as text, and the other way around") {
+    val dates   = PType.ListT(PType.Date)
+    val texts   = PType.ListT(PType.Str)
+    val asDates = CastExpr(Const(List("2026-01-01", "2026-01-02"), texts), dates)
+    val asTexts = Const(List("2026-01-01"), texts)
+    def run(a: VExpr, b: VExpr): Any = ScalarFunctions
+      .lookup("list_exclude", Seq(a, b))
+      .get
+      .eval(Batch.ofRows(1))
+      .get(0)
+    val kept = CastExpr(Const(List("2026-01-02"), texts), dates).eval(Batch.ofRows(1)).get(0)
+    run(asDates, asTexts) shouldBe kept
+    run(Const(List("2026-01-01", "2026-01-02"), texts), CastExpr(asTexts, dates)) shouldBe
+      List("2026-01-02")
+  }
+
 end CollectionArgumentsTest

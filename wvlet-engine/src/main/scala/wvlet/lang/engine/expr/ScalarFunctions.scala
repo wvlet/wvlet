@@ -1988,6 +1988,34 @@ object ScalarFunctions:
     listFn("list_distinct", "array_distinct")((s, _) =>
       s.filter(_ != null).distinctBy(Doubles.boxedKey)
     )
+    // array.exclude of the standard library: duplicates stay, and NULLs go
+    reg("list_exclude")(exactly(2)) { args =>
+      args.foreach(CollectionArguments.requireList("list_exclude", _))
+      val (keys, excluded) = CollectionArguments.comparableLists(args(0), args(1))
+      // The elements keep their type when they are compared as another one
+      val compared =
+        if keys eq args(0) then
+          Nil
+        else
+          Seq(keys)
+      nullSafeFn("list_exclude", Seq(args(0), excluded) ++ compared, sameList(args(0))) { a =>
+        if a.contains(null) then
+          null
+        else
+          val xs = CollectionArguments.list("list_exclude", args(0), a(0))
+          val ys = CollectionArguments.list("list_exclude", excluded, a(1)).filter(_ != null)
+          val ks =
+            if compared.isEmpty then
+              xs
+            else
+              CollectionArguments.list("list_exclude", keys, a(2))
+          xs.zip(ks)
+            .collect {
+              case (x, k) if x != null && !ys.exists(ValueOps.compare(k, _) == 0) =>
+                x
+            }
+      }
+    }
     reg("list_concat", "array_concat", "array_cat", "list_cat")(atLeast(0)) { args =>
       // NULL lists are skipped; as in DuckDB, only untyped NULLs alone give NULL
       if args.nonEmpty && args.forall(_.ptype == PType.Null) then

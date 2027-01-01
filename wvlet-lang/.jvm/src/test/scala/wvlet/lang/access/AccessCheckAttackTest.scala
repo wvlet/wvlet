@@ -174,6 +174,7 @@ class AccessCheckAttackTest extends UniTest:
     "ShowQuery.name",
     "Sort.orderBy",
     "TableFunctionCall.args",
+    "Unnest.columns",
     "UnresolvedLimit.limit",
     "ValDef.expr",
     "Values.rows"

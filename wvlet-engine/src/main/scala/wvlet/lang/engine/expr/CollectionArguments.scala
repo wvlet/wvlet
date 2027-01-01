@@ -51,17 +51,29 @@ private[engine] object CollectionArguments:
     */
   def comparable(args: Seq[VExpr]): Seq[VExpr] =
     (args(0).ptype, args(1).ptype) match
-      case (PType.ListT(element), needle)
-          if element != PType.Str && needle != PType.Null && !element.isNested &&
-            !needle.isNested &&
-            !(element.isNumeric && needle.isNumeric) =>
-        PType.common(element, needle) match
-          case PType.AnyT =>
-            args
-          case t =>
-            Seq(castTo(args(0), PType.ListT(t)), castTo(args(1), t))
+      case (PType.ListT(element), needle) if element != PType.Str =>
+        comparedAs(element, needle).fold(args)(t =>
+          Seq(castTo(args(0), PType.ListT(t)), castTo(args(1), t))
+        )
       case _ =>
         args
+
+  /** Two lists whose elements are compared, cast as [[comparable]] does, also from text */
+  def comparableLists(a: VExpr, b: VExpr): (VExpr, VExpr) =
+    (a.ptype, b.ptype) match
+      case (PType.ListT(x), PType.ListT(y)) =>
+        comparedAs(x, y).fold((a, b))(t => (castTo(a, PType.ListT(t)), castTo(b, PType.ListT(t))))
+      case _ =>
+        (a, b)
+
+  /** The type to cast values of two types to, if they don't compare as they are */
+  private def comparedAs(a: PType, b: PType): Option[PType] =
+    if a == PType.Null || b == PType.Null || a.isNested || b.isNested ||
+      (a.isNumeric && b.isNumeric)
+    then
+      None
+    else
+      Some(PType.common(a, b)).filter(_ != PType.AnyT)
 
   private def castTo(e: VExpr, t: PType): VExpr =
     if e.ptype == t then

@@ -4,11 +4,13 @@ trait any = {
   -- Cast to a string
   -- @example 42.to_string
   def to_string: string = sql"cast(${this} as varchar)"
-  -- Cast to a 64-bit integer. A fraction is truncated toward zero (2.5 -> 2, -2.5 -> -2), so use round to round
+  -- Cast to a 64-bit integer. A fraction is truncated toward zero (2.5 -> 2, -2.5 -> -2), except for a
+  -- column of an unknown type, which each engine casts its own way. Use round to round
   -- @example '42'.to_int
   def to_int: int = sql"cast(${this} as bigint)"
   def to_int in bigquery: int = sql"cast(${this} as int64)"
-  -- Cast to a 64-bit integer. A fraction is truncated toward zero (2.5 -> 2, -2.5 -> -2), so use round to round
+  -- Cast to a 64-bit integer. A fraction is truncated toward zero (2.5 -> 2, -2.5 -> -2), except for a
+  -- column of an unknown type, which each engine casts its own way. Use round to round
   def to_long: long = sql"cast(${this} as bigint)"
   def to_long in bigquery: long = sql"cast(${this} as int64)"
   -- Cast to a 64-bit floating-point number
