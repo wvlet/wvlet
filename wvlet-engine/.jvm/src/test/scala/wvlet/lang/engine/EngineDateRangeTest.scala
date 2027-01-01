@@ -5,7 +5,12 @@ import wvlet.lang.engine.generated.KnownDifferences
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.TimeZones
 import wvlet.lang.engine.vector.ValueOps
+import wvlet.lang.engine.generated.DuckDB
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
+
+import java.nio.file.Files
 
 /** Dates and timestamps that the calendar or their type doesn't have fail, as in DuckDB */
 class EngineDateRangeTest extends UniTest:
@@ -218,6 +223,30 @@ class EngineDateRangeTest extends UniTest:
       (unit, engine(s"date_add('${unit}', 4611686018427387904 + i, date '2024-01-31')")) shouldMatch {
         case (_, s: String) if s.contains("range") =>
       }
+  }
+
+  test("should tell infinite dates and timestamps of a file from finite ones") {
+    val dir  = Files.createTempDirectory("wvlet-infinite-dates")
+    val file = dir.resolve("t.parquet")
+    try
+      val conn = DuckDB.connect()
+      try DuckDB.execute(
+          conn,
+          s"""copy (select i, v::date as d, v::timestamp as ts, v::timestamptz as tz
+             |from (values (1, 'infinity'), (2, '-infinity'), (3, '2024-01-05'), (4, null)) t(i, v))
+             |to '${file}' (format parquet)""".stripMargin
+        )
+      finally conn.close()
+      same(
+        (
+          for
+            f <- Seq("isfinite", "isinf")
+            c <- Seq("d", "ts", "tz")
+          yield s"(select string_agg(coalesce(${f}(${c})::varchar, 'null'), ',' order by i) from '${file}')"
+        )*
+      )
+    finally
+      FileSystem.deleteRecursively(IOPath.parse(dir.toString))
   }
 
 end EngineDateRangeTest

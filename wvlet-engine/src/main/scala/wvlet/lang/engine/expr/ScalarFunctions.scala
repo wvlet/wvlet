@@ -2131,11 +2131,24 @@ object ScalarFunctions:
     }
 
     // ---- floating point ----
+    def infinityIf(infinite: Boolean): Double =
+      if infinite then
+        Double.PositiveInfinity
+      else
+        0.0
     def dblPredicate(names: String*)(f: Double => Boolean): Unit =
       reg(names*)(exactly(1)) { args =>
         args.head.ptype match
           case PType.Float64 =>
             fn(names.head, args, PType.Bool)(a => f(a(0).asInstanceOf[Double]))
+          case PType.Date =>
+            fn(names.head, args, PType.Bool)(a =>
+              f(infinityIf(ValueOps.isInfiniteDate(a(0).asInstanceOf[Int])))
+            )
+          case PType.Timestamp | PType.TimestampTz =>
+            fn(names.head, args, PType.Bool)(a =>
+              f(infinityIf(ValueOps.isInfinite(a(0).asInstanceOf[Long])))
+            )
           case _ =>
             // Integers and decimals are always finite
             fn(names.head, args, PType.Bool)(_ => f(0.0))
