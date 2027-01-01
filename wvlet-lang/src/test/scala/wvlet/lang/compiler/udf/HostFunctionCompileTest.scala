@@ -23,6 +23,7 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.model.DataType
+import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.expr.NativeExpression
 import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
@@ -148,6 +149,28 @@ class HostFunctionCompileTest extends UniTest:
       compile("from [['a']] as t(text) apply tokens(text)", DBType.Wvlet, hostUnit = false)
     }
     e.getMessage shouldContain "Only a user-defined table function"
+  }
+
+  test("should find calls below the last operator of a subquery") {
+    def callsUdf(condition: String): Boolean =
+      val unit = CompilationUnit.fromWvletString(
+        s"from [['a']] as t(x) where x in (from [['a']] as u(text) | where ${condition} | select text)"
+      )
+      Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = DBType.Wvlet))
+        .compileMultipleUnits(List(CompilationUnit.ofHostFunctions(declarations)), unit)
+        .reportAllErrors
+      val filters = List.newBuilder[Expression]
+      unit
+        .resolvedPlan
+        .traverse { case f: Filter =>
+          filters += f.filterExpr
+        }
+      val inFilter = UdfCalls.in(filters.result().head)
+      UdfCalls.inPlan(unit.resolvedPlan) shouldBe inFilter
+      inFilter
+
+    callsUdf("score(text) > 0.5") shouldBe true
+    callsUdf("text = 'a'") shouldBe false
   }
 
 end HostFunctionCompileTest

@@ -46,8 +46,6 @@ class WvletCompiler(
 ) extends LogSupport
     with AutoCloseable:
 
-  private def currentProfile: Profile = profile
-
   // Closing the provider closes every cached connector, including the default engine, the
   // in-process engine for local file reads, and the scratch DuckDB connector for exports
   override def close(): Unit = dbConnectorProvider.close()
@@ -56,16 +54,16 @@ class WvletCompiler(
     val dbType = compilerOption
       .targetDBType
       .map(DBType.ofTarget)
-      .getOrElse(currentProfile.defaultEngine.dbType)
+      .getOrElse(profile.defaultEngine.dbType)
 
     val options = CompilerOptions(
       sourceFolders = List(compilerOption.workFolder),
       workEnv = workEnv,
-      catalog = currentProfile.defaultEngine.catalog,
-      schema = currentProfile.defaultEngine.schema,
+      catalog = profile.defaultEngine.catalog,
+      schema = profile.defaultEngine.schema,
       dbType = dbType,
       failOnTypeErrors = compilerOption.strict,
-      schemaFiles = currentProfile.schemaFiles,
+      schemaFiles = profile.schemaFiles,
       variableValues = compilerOption.variableValues
     )
 
@@ -77,7 +75,7 @@ class WvletCompiler(
     // Set catalog from connector. The in-process wvlet engine needs no catalog setting: its
     // registered tables form the `wvlet` catalog. Without the engine's connector module (e.g.
     // DuckDB in the CLI), compile still generates the engine's SQL, with no catalog
-    val defaultEngine = currentProfile.defaultEngine
+    val defaultEngine = profile.defaultEngine
     WvletEngineSession
       .defaultCatalogName(defaultEngine)
       .filter { _ =>
@@ -101,7 +99,7 @@ class WvletCompiler(
         )
       }
 
-    currentProfile
+    profile
       .defaultEngine
       .schema
       .foreach { schema =>
@@ -113,7 +111,7 @@ class WvletCompiler(
     // Non-default connectors get a LazyCatalog so they only connect on first reference.
     ConnectorCatalogs.register(
       compiler,
-      currentProfile,
+      profile,
       dbConnectorProvider.getConnector,
       c => dbConnectorProvider.isEngineType(c.`type`)
     )
@@ -179,7 +177,7 @@ class WvletCompiler(
       Control.withResource(
         QueryExecutor(
           dbConnectorProvider,
-          currentProfile,
+          profile,
           workEnv,
           QueryExecutorConfig().withItemStore(itemStore).withFinalQueryAllRows(allRows)
         )

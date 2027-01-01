@@ -1047,9 +1047,9 @@ case class GroupBy(
   private def keyColumn(key: Expression): Option[DataType.KeyColumn] =
     val input = child.relationType
 
-    def column(relation: Option[String], r: RelationType, name: NameExpr) = r
-      .fields
-      .find(_.name.name == name.leafName)
+    def column(relation: Option[String], r: RelationType, name: NameExpr) = DataType
+      .NamedType
+      .named(name.leafName, r.fields)
       .map(DataType.KeyColumn(relation, _))
 
     key match

@@ -118,7 +118,8 @@ class JobStoreTest extends UniTest with Eventually:
         }
     }
 
-  private def rows(path: String, table: String): Seq[Seq[Any]] =
+  /** The rows of `table` in the mirror database at `path` */
+  private def mirrorRows(path: String, table: String): Seq[IndexedSeq[Any]] =
     val w = new LogWarehouse(path, LogWarehouse.open(path))
     w.refresh()
     w.table(table)
@@ -439,8 +440,9 @@ class JobStoreTest extends UniTest with Eventually:
       }
     FileSystem.readString(IOPath.parse(config.dir) / "format.json") shouldContain
       s"${JobStore.FormatVersion}"
-    rows(mirror, "jobs").map(_.head.toString).toSet shouldBe Set("done", "running", "waits", "task")
-    rows(mirror, "job_tasks") shouldBe
+    mirrorRows(mirror, "jobs").map(_.head.toString).toSet shouldBe
+      Set("done", "running", "waits", "task")
+    mirrorRows(mirror, "job_tasks") shouldBe
       Seq(Seq("task", "big", "make test", null, 4L, 1L << 30, 3600L, true, 2L))
     withStore(keep)(_.movedAside shouldBe None)
   }
@@ -482,9 +484,9 @@ class JobStoreTest extends UniTest with Eventually:
       }
     FileSystem.readString(IOPath.parse(config.dir) / "format.json") shouldContain
       s"${JobStore.FormatVersion}"
-    rows(mirror, "jobs").map(_.head.toString).toSet shouldBe before.keySet + "named"
-    rows(mirror, "job_tasks").size shouldBe 4
-    rows(mirror, "job_labels").toSet shouldBe
+    mirrorRows(mirror, "jobs").map(_.head.toString).toSet shouldBe before.keySet + "named"
+    mirrorRows(mirror, "job_tasks").size shouldBe 4
+    mirrorRows(mirror, "job_labels").toSet shouldBe
       Set(
         Seq("named/name", "named", "name", "All tests"),
         Seq("named/pr", "named", "pr", "12"),
@@ -505,7 +507,7 @@ class JobStoreTest extends UniTest with Eventually:
       s.sweep(t0.plus(Duration.ofDays(36501)))
       s.cut()
     }
-    rows(mirror, "job_labels") shouldBe Nil
+    mirrorRows(mirror, "job_labels") shouldBe Nil
   }
 
   test("should keep changed queue limits over a restart until the queue's configuration changes") {
@@ -697,15 +699,6 @@ class JobStoreTest extends UniTest with Eventually:
     }
   }
 
-  /** The rows of `table` in the mirror database at `path` */
-  private def mirrorRows(path: String, table: String): Seq[IndexedSeq[Any]] =
-    val w = new LogWarehouse(path, LogWarehouse.open(path))
-    w.refresh()
-    w.table(table)
-      .scan(ScanSpec())
-      .flatMap(b => (0 until b.size).map(i => (0 until b.numColumns).map(b.column(_).get(i))))
-      .toSeq
-
   // Job id, state, and attempt of every mirrored job
   private def mirroredJobs(path: String): Seq[(Any, Any, Any)] = mirrorRows(path, "jobs")
     .map(r => (r(0), r(2), r(5)))
@@ -815,7 +808,7 @@ class JobStoreTest extends UniTest with Eventually:
     val keep   = config.withRetention(Duration.ofDays(36500))
     val folder = IOPath.parse(config.dir)
     val before =
-      rows(s"${config.dir}/${JobStore.MirrorDatabase}", "jobs").map(_.head.toString).toSet
+      mirrorRows(s"${config.dir}/${JobStore.MirrorDatabase}", "jobs").map(_.head.toString).toSet
     before shouldContain "named"
     withStore(keep) { s =>
       s.movedAside shouldBe None
@@ -864,7 +857,7 @@ class JobStoreTest extends UniTest with Eventually:
         mirroredJobs(s.mirrorPath) shouldBe storedJobs(s)
         s.mirrorPath
       }
-    rows(mirror, "query_runs").map(_(1)) shouldBe Seq("new")
+    mirrorRows(mirror, "query_runs").map(_(1)) shouldBe Seq("new")
     FileSystem.readString(IOPath.parse(config.dir) / "format.json") shouldContain
       s"${JobStore.FormatVersion}"
     withStore(keep)(_.runsOf(template).map(_.jobId) shouldBe Seq("new"))
@@ -886,8 +879,8 @@ class JobStoreTest extends UniTest with Eventually:
         mirroredJobs(s.mirrorPath) shouldBe storedJobs(s)
         s.mirrorPath
       }
-    rows(mirror, "query_usage").map(_.head) shouldBe Seq("new")
-    rows(mirror, "query_runs").map(_(1)).toSet shouldBe Set("query-v8", "new")
+    mirrorRows(mirror, "query_usage").map(_.head) shouldBe Seq("new")
+    mirrorRows(mirror, "query_runs").map(_(1)).toSet shouldBe Set("query-v8", "new")
     FileSystem.readString(IOPath.parse(config.dir) / "format.json") shouldContain "9"
     FileSystem
       .list(IOPath.parse(config.dir))
@@ -939,7 +932,7 @@ class JobStoreTest extends UniTest with Eventually:
         )
       ) shouldBe Seq(true, true, false, true, false)
       s.cut()
-      rows(s.mirrorPath, "query_usage").sortBy(_.head.toString) shouldBe
+      mirrorRows(s.mirrorPath, "query_usage").sortBy(_.head.toString) shouldBe
         Seq(
           Seq("canceled", (t0.getEpochSecond + 9) * 1000000, "bob", null, "", "CANCELED") ++
             Seq(9L, null, null, null, null, null, null, null),
@@ -977,7 +970,7 @@ class JobStoreTest extends UniTest with Eventually:
       s.sweep(t0.plus(Duration.ofDays(2))) shouldBe n
       usages(s).map(_.jobId) shouldBe Seq("new")
       s.cut()
-      rows(s.mirrorPath, "query_usage").map(_.head) shouldBe Seq("new")
+      mirrorRows(s.mirrorPath, "query_usage").map(_.head) shouldBe Seq("new")
     }
   }
 
@@ -1123,7 +1116,7 @@ class JobStoreTest extends UniTest with Eventually:
       run(s, "old", QueryEngine.Local)
       run(s, "new", QueryEngine.Local, t0.plus(Duration.ofDays(2)))
       s.cut()
-      val shown = rows(s.mirrorPath, "query_runs").sortBy(_(3).toString)
+      val shown = mirrorRows(s.mirrorPath, "query_runs").sortBy(_(3).toString)
       shown.map(r => (r(0), r(1), r(3), r(4), r(5))) shouldBe
         Seq(
           ("1/abc/1", "old", 1L, "local", "FINISHED"),
@@ -1134,7 +1127,7 @@ class JobStoreTest extends UniTest with Eventually:
       s.sweep(t0.plus(Duration.ofDays(2))) shouldBe 1
       s.runsOf(template).map(_.jobId) shouldBe Seq("new")
       s.cut()
-      rows(s.mirrorPath, "query_runs").map(_(1)) shouldBe Seq("new")
+      mirrorRows(s.mirrorPath, "query_runs").map(_(1)) shouldBe Seq("new")
     }
   }
 

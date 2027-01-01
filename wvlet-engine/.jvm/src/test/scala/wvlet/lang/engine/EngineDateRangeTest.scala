@@ -1,0 +1,119 @@
+package wvlet.lang.engine
+
+import wvlet.lang.engine.generated.DifferentialRunner
+import wvlet.lang.engine.generated.KnownDifferences
+import wvlet.uni.test.UniTest
+
+/** Dates and timestamps that the calendar or their type doesn't have fail, as in DuckDB */
+class EngineDateRangeTest extends UniTest:
+  private val runner          = DifferentialRunner()
+  override def afterAll: Unit = runner.close()
+
+  private def results(x: String): (String, String) =
+    // Over rows too, so that the functions don't run on constants only
+    val q = s"select (${x})::varchar as x from range(1) t(i)"
+    runner.results(KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", ""))
+
+  private def same(xs: String*): Unit =
+    val wrong = xs.flatMap { x =>
+      val (d, e) = results(x)
+      Option.when(d != e || d.startsWith("error:"))(s"${x}\n  duckdb: ${d}\n  engine: ${e}")
+    }
+    wrong.mkString("\n") shouldBe ""
+
+  private def fails(xs: String*): Unit =
+    val wrong = xs.flatMap { x =>
+      val (d, e) = results(x)
+      Option.unless(
+        d.startsWith("error:") && (e.contains("out of range") || e.contains("not in timestamp"))
+      )(s"${x}\n  duckdb: ${d}\n  engine: ${e}")
+    }
+    wrong.mkString("\n") shouldBe ""
+
+  test("should add days to a date only within the range of dates") {
+    same("date '2024-01-01' + 100000", "date '2024-01-01' - 30", "date '2024-02-28' + (i::int + 2)")
+    fails(
+      "date '2024-01-01' + 2147483647",
+      "date '2024-01-01' + (i::int + 2147463924)",
+      "date '2024-01-01' - (-2147483648)"
+    )
+  }
+
+  test("should make only dates that the calendar has") {
+    same(
+      "make_date(2024, 2, 29)",
+      "make_date(2000, 2, 29 + i::int)",
+      "make_date(5881580, 7, 10)",
+      "make_date(1969, 12, 31)",
+      "make_date(1970, 1, 1)"
+    )
+    fails(
+      "make_date(2024, 2, 30)",
+      "make_date(2023, 2, 29 + i::int)",
+      "make_date(1900, 2, 29)",
+      "make_date(2024, 13, 1)",
+      "make_date(2024, 2, 0)",
+      "make_date(5881580, 7, 11)",
+      "make_date(5881580, 12, 31)",
+      "make_date(-5877641, 6, 24)"
+    )
+  }
+
+  test("should make only times that a day has") {
+    same(
+      "make_timestamp(2024, 1, 1, 23, 59, 59.5)",
+      "make_timestamp(2024, 1, 1, 24, 0, 0)",
+      "make_timestamp(2024, 1, 1, 0, 0, 60)",
+      "make_timestamp(2024, 1, 1, 0, 0, 60.5)",
+      "make_timestamp(2024, 1, 1, 0, 0, 59.9999999)",
+      "make_timestamp(2024, 1, 1, 0, 0, 60.9999999)"
+    )
+    fails(
+      "make_timestamp(2024, 1, 1, 25 + i::int, 0, 0)",
+      "make_timestamp(2024, 1, 1, 24, 0, 0.5)",
+      "make_timestamp(2024, 1, 1, 0, 60, 0)",
+      "make_timestamp(2024, 1, 1, 0, 0, 61.0)",
+      "make_timestamp(2024, 1, 1, 0, 0, 61.5)",
+      "make_timestamp(2024, 1, 1, 0, 0, -1)",
+      "make_timestamp(2024, 2, 30, 0, 0, 0)",
+      "make_timestamp(300000, 1, 1, 0, 0, 0)",
+      "make_timestamp(9223372036854775807)"
+    )
+  }
+
+  test("should read epochs only within the range of timestamps") {
+    same("epoch_ms(9223372036854775)", "epoch_ms(-1)", "epoch_ms(i)")
+    fails(
+      "epoch_ms(1704067200123456789)",
+      "to_timestamp('nan'::double)",
+      "to_timestamp(1e300)",
+      "to_timestamp('infinity'::double)"
+    )
+  }
+
+  test("should fail for an interval past the range in Trino's date_add") {
+    def engine(x: String) =
+      val q = s"select ${x} as x from range(1) t(i)"
+      runner
+        .results(
+          KnownDifferences.Entry(
+            q,
+            "",
+            KnownDifferences.Language.Sql,
+            q,
+            "",
+            "",
+            oracle = Some("select 1")
+          )
+        )
+        ._2
+    engine("date_add('month', 1, date '2024-01-31')") shouldContain "2024-02-29"
+    engine("date_add('day', 1, date '2024-01-31')") shouldContain "2024-02-01"
+    engine("date_add('hour', 1, timestamp '2024-01-31 00:00:00')") shouldContain "01:00"
+    for unit <- Seq("year", "month", "week", "day", "hour", "second") do
+      (unit, engine(s"date_add('${unit}', 4611686018427387904 + i, date '2024-01-31')")) shouldMatch {
+        case (_, s: String) if s.contains("range") =>
+      }
+  }
+
+end EngineDateRangeTest

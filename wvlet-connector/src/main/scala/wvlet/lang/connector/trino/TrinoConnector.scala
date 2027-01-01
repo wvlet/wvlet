@@ -24,6 +24,7 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.analyzer.trino.TrinoConfig as TrinoXPConfig
 import wvlet.lang.compiler.analyzer.trino.TrinoSqlConnector
 import wvlet.lang.compiler.connector.QueryResult
+import wvlet.lang.compiler.connector.QueryResultRow
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.connector.SqlConnector
@@ -118,8 +119,8 @@ class TrinoConnector(val config: TrinoConfig, workEnv: WorkEnv)
     sql
   )
 
-  /** SQL-safe literal escaping for the values we interpolate into information_schema queries. */
-  private def lit(s: String): String = s"'${s.replace("'", "''")}'"
+  // Trino takes the name of a catalog, schema, or table in any case, and lists it in lower case
+  private def nameLit(name: String): String = dbType.stringLiteral(name.toLowerCase)
 
   override def close(): Unit = ()
 
@@ -223,13 +224,10 @@ class TrinoConnector(val config: TrinoConfig, workEnv: WorkEnv)
 
   override def listSchemas(catalog: String): List[TableSchema] =
     val r = listed(
-      s"select schema_name from ${informationSchema(catalog)}.schemata where catalog_name = ${lit(
-          catalog
-        )}"
+      s"select schema_name from ${informationSchema(catalog)}.schemata where catalog_name = ${dbType
+          .stringLiteral(catalog)}"
     )
     r.rows.flatMap(_.values.headOption.flatten).map(name => TableSchema(Some(catalog), name)).toList
-
-  override def listSchemaNames(catalog: String): List[String] = listSchemas(catalog).map(_.name)
 
   override def getSchema(catalog: String, schema: String): Option[TableSchema] = listSchemas(
     catalog
@@ -237,9 +235,8 @@ class TrinoConnector(val config: TrinoConfig, workEnv: WorkEnv)
 
   override def listTables(catalog: String, schema: String): List[TableName] =
     val r = listed(
-      s"select table_name from ${informationSchema(catalog)}.tables where table_catalog = ${lit(
-          catalog
-        )} and table_schema = ${lit(schema)}"
+      s"select table_name from ${informationSchema(catalog)}.tables where table_catalog = ${dbType
+          .stringLiteral(catalog)} and table_schema = ${dbType.stringLiteral(schema)}"
     )
     r.rows
       .flatMap(_.values.headOption.flatten)
@@ -247,22 +244,17 @@ class TrinoConnector(val config: TrinoConfig, workEnv: WorkEnv)
       .toList
 
   override def listTableDefs(catalog: String, schema: String): List[Catalog.TableDef] =
-    val r = listed(s"""select table_name, column_name, ordinal_position, data_type
+    val r = listed(
+      s"""select table_name, column_name, ordinal_position, data_type
          |from ${informationSchema(catalog)}.columns
-         |where table_catalog = ${lit(catalog)} and table_schema = ${lit(schema)}""".stripMargin)
+         |where table_catalog = ${dbType.stringLiteral(catalog)} and table_schema = ${dbType
+          .stringLiteral(schema)}""".stripMargin
+    )
     val idx = columnIndex(r)
     r.rows
       .groupBy(row => stringAt(row, idx, "table_name").getOrElse(""))
       .map { case (table, rows) =>
-        val columns = rows
-          .sortBy(row => stringAt(row, idx, "ordinal_position").flatMap(_.toIntOption).getOrElse(0))
-          .map { row =>
-            TableColumn(
-              stringAt(row, idx, "column_name").getOrElse(""),
-              DataType.parse(stringAt(row, idx, "data_type").getOrElse("any").toLowerCase)
-            )
-          }
-        Catalog.TableDef(TableName(Some(catalog), Some(schema), table), columns = columns)
+        tableDefOf(TableName(Some(catalog), Some(schema), table), rows, idx)
       }
       .toList
 
@@ -274,24 +266,14 @@ class TrinoConnector(val config: TrinoConfig, workEnv: WorkEnv)
     val r = listed(
       s"""select column_name, ordinal_position, data_type
          |from ${informationSchema(catalog)}.columns
-         |where table_catalog = ${lit(catalog)} and table_schema = ${lit(
+         |where table_catalog = ${nameLit(catalog)} and table_schema = ${nameLit(
           schema
-        )} and table_name = ${lit(table)}""".stripMargin
+        )} and table_name = ${nameLit(table)}""".stripMargin
     )
     if r.rowCount == 0 then
       None
     else
-      val idx     = columnIndex(r)
-      val columns = r
-        .rows
-        .sortBy(row => stringAt(row, idx, "ordinal_position").flatMap(_.toIntOption).getOrElse(0))
-        .map { row =>
-          TableColumn(
-            stringAt(row, idx, "column_name").getOrElse(""),
-            DataType.parse(stringAt(row, idx, "data_type").getOrElse("any").toLowerCase)
-          )
-        }
-      Some(Catalog.TableDef(TableName(Some(catalog), Some(schema), table), columns = columns))
+      Some(tableDefOf(TableName(Some(catalog), Some(schema), table), r.rows, columnIndex(r)))
 
   /**
     * Trino's `show functions` over HTTP. Result columns are addressed by name rather than position
@@ -341,13 +323,26 @@ class TrinoConnector(val config: TrinoConfig, workEnv: WorkEnv)
   /** Without the catalog, Trino reads the one of the session, which lists only its own tables */
   private def informationSchema(catalog: String): String = quoted(catalog, "information_schema")
 
+  /** A table from its rows of `information_schema.columns` */
+  private def tableDefOf(
+      name: TableName,
+      rows: Seq[QueryResultRow],
+      idx: Map[String, Int]
+  ): Catalog.TableDef =
+    val columns = rows
+      .sortBy(row => stringAt(row, idx, "ordinal_position").flatMap(_.toIntOption).getOrElse(0))
+      .map { row =>
+        TableColumn(
+          stringAt(row, idx, "column_name").getOrElse(""),
+          DataType.parse(stringAt(row, idx, "data_type").getOrElse("any").toLowerCase)
+        )
+      }
+    Catalog.TableDef(name, columns = columns)
+
   private def columnIndex(r: QueryResult): Map[String, Int] =
     r.columns.map(_.name.name.toLowerCase).zipWithIndex.toMap
 
-  private def stringAt(
-      row: wvlet.lang.compiler.connector.QueryResultRow,
-      idx: Map[String, Int],
-      name: String
-  ): Option[String] = idx.get(name.toLowerCase).flatMap(row.values.lift).flatten
+  private def stringAt(row: QueryResultRow, idx: Map[String, Int], name: String): Option[String] =
+    idx.get(name.toLowerCase).flatMap(row.values.lift).flatten
 
 end TrinoConnector

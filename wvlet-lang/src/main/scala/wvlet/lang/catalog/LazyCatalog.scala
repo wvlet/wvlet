@@ -71,6 +71,9 @@ class LazyCatalog(
 
   override def builtInCatalog(name: String): Option[Catalog] = underlying.builtInCatalog(name)
 
+  override def getTable(tableName: Catalog.TableName): Option[Catalog.TableDef] = underlying
+    .getTable(tableName)
+
   override def getTable(schemaName: String, tableName: String): Catalog.TableDef = underlying
     .getTable(schemaName, tableName)
 

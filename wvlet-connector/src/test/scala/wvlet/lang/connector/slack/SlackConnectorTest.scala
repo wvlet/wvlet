@@ -152,6 +152,17 @@ class SlackConnectorTest extends UniTest:
     }.statusCode shouldBe StatusCode.INVALID_ARGUMENT
   }
 
+  test("should name a message_fetch_limit that isn't a number") {
+    val config = ConnectorConfig(
+      name = "slack",
+      `type` = "slack",
+      properties = Map("token" -> "t", "message_fetch_limit" -> "many")
+    )
+    val e = intercept[WvletLangException](SlackConnectorFactory.create(config, WorkEnv()))
+    e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    e.getMessage shouldContain "'message_fetch_limit' must be an integer, but was 'many'"
+  }
+
   test("should require a token in the factory") {
     val exception = intercept[WvletLangException] {
       SlackConnectorFactory.create(ConnectorConfig(name = "slack", `type` = "slack"), WorkEnv())

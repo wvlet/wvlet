@@ -41,4 +41,26 @@ class WvletHomeEnvTest extends UniTest:
       FileSystem.deleteRecursively(home)
   }
 
+  test("should read the variables of a profile") {
+    val dir = FileSystem.createTempDirectory("wvlet-profile")
+    try
+      FileSystem.writeString(
+        dir / "profiles.json",
+        """{"profiles": [{"name": "p", "connectors": [
+          |{"name": "t", "type": "trino", "host": "h", "user": "${WVLET_TEST_USER}", "password": "${WVLET_TEST_EMPTY}"}
+          |]}]}""".stripMargin
+      )
+      env("WVLET_TEST_USER") = "alice"
+      env("WVLET_TEST_EMPTY") = ""
+      try
+        val connector = Profile.requireProfile("p", dir.path).connectors.head
+        connector.user shouldBe Some("alice")
+        connector.password shouldBe Some("")
+      finally
+        env.remove("WVLET_TEST_USER")
+        env.remove("WVLET_TEST_EMPTY")
+    finally
+      FileSystem.deleteRecursively(dir)
+  }
+
 end WvletHomeEnvTest

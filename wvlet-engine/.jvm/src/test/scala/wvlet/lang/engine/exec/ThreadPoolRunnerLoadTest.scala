@@ -9,9 +9,12 @@ class ThreadPoolRunnerLoadTest extends UniTest:
 
   private def eventually(cond: => Boolean): Unit =
     val deadline = System.currentTimeMillis() + 10000
-    while !cond && System.currentTimeMillis() < deadline do
+    // Seen once is enough: the pool may be idle for a moment between two tasks
+    var seen = cond
+    while !seen && System.currentTimeMillis() < deadline do
       Thread.sleep(10)
-    cond shouldBe true
+      seen = cond
+    seen shouldBe true
 
   private def checkLoad(runner: ThreadPoolRunner, submit: (() => Unit) => Unit): Unit =
     val gate = CountDownLatch(1)
