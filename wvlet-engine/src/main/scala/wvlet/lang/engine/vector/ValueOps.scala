@@ -136,6 +136,8 @@ object ValueOps:
       case other =>
         throw castError(other, "double")
 
+  private inline def isDigit(c: Char): Boolean = c >= '0' && c <= '9'
+
   /**
     * The number in `s` without the spaces around it and the `_` between its digits, which DuckDB
     * reads. Fails for what Java's parsers take beyond that: the digits of other scripts, `0x1p3`,
@@ -143,15 +145,17 @@ object ValueOps:
     */
   private def numberText(s: String): String =
     val t                      = s.trim
-    def digit(i: Int): Boolean = i >= 0 && i < t.length && t.charAt(i) >= '0' && t.charAt(i) <= '9'
+    def digit(i: Int): Boolean = i >= 0 && i < t.length && isDigit(t.charAt(i))
     var underscore             = false
     var i                      = 0
     while i < t.length do
       val c = t.charAt(i)
-      if c == '_' && digit(i - 1) && digit(i + 1) then
-        underscore = true
-      else if !digit(i) && "+-.eE".indexOf(c) < 0 then
-        throw NumberFormatException(s"Not a number: ${s}")
+      // Called for each row of a cast
+      if !isDigit(c) && c != '.' && c != '-' && c != '+' && c != 'e' && c != 'E' then
+        if c == '_' && digit(i - 1) && digit(i + 1) then
+          underscore = true
+        else
+          throw NumberFormatException(s"Not a number: ${s}")
       i += 1
     if underscore then
       t.replace("_", "")
