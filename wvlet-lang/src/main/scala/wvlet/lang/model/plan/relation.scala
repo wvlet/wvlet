@@ -27,7 +27,6 @@ import wvlet.lang.model.DataType.*
 import wvlet.lang.model.expr.*
 import wvlet.uni.log.LogSupport
 
-import scala.collection.immutable.ListMap
 import scala.collection.mutable
 
 trait Relation extends LogicalPlan:
@@ -2017,13 +2016,6 @@ case class Describe(child: Relation, span: Span) extends RelationInspector:
       NamedType(Name.termName("column_type"), DataType.StringType)
     )
   )
-
-  def descRows: Seq[ListMap[String, Any]] = child
-    .relationType
-    .fields
-    .map { f =>
-      ListMap("column_name" -> f.name.name, "column_type" -> f.dataType.typeDescription)
-    }
 
 /**
   * Sample rows of `child`. With [[SamplingMethod.rendezvous]], `keys` are the sampling keys and

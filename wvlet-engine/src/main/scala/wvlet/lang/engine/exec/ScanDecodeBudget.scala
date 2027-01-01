@@ -62,9 +62,6 @@ final class ScanDecodeBudget(val capacityBytes: Long):
     if bytes > 0 then
       inFlight.addAndGet(-bytes)
 
-  /** Forget the peak (for tests and benches) */
-  def resetPeak(): Unit = peak.set(inFlight.get())
-
   override def toString: String =
     s"ScanDecodeBudget(${inFlightBytes} of ${capacityBytes} bytes in flight, peak ${peakBytes})"
 

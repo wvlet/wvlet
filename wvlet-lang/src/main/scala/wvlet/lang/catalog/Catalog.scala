@@ -124,18 +124,6 @@ trait Catalog extends LogSupport:
   def tableExists(schemaName: String, tableName: String): Boolean
   def createTable(tableName: Catalog.TableDef, createMode: Catalog.CreateMode): Unit
 
-  def findTableFromQName(contextDatabase: String, qname: NameExpr): Option[Catalog.TableDef] =
-    qname.fullName.split(".").toList match
-      case catalog :: schema :: tbl :: Nil =>
-        if catalog == catalogName then
-          findTable(schema, tbl)
-        else
-          None
-      case schema :: tbl :: Nil =>
-        findTable(schema, tbl)
-      case _ =>
-        findTable(contextDatabase, qname.toString)
-
   def listFunctions: Seq[SQLFunction]
 
   def updateColumns(schemaName: String, tableName: String, columns: Seq[Catalog.TableColumn]): Unit

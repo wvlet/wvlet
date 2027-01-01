@@ -555,8 +555,6 @@ case class Context(
     // statements that run after a build
     persistedModelOf: ModelScan => Option[Relation] = _ => None
 ) extends LogSupport:
-  def isGlobalContext: Boolean = compilationUnit.isPreset || owner.isNoSymbol
-
   /**
     * Iterate this context and its enclosing (outer) contexts, innermost first
     */

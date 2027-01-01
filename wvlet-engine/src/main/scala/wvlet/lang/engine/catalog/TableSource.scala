@@ -3384,9 +3384,6 @@ class EngineCatalog private (
   /** The user-defined function `name`, if registered */
   def findFunction(name: String): Option[UserFunction] = functions.synchronized(functions.get(name))
 
-  /** The registered user-defined functions, in registration order */
-  def userFunctions: Seq[UserFunction] = functions.synchronized(functions.values.toSeq)
-
   /**
     * The script functions (`= native '<path>'`) of this session, whose processes the host stops
     * with `scriptFunctions.stopIdle()` when a statement ends
