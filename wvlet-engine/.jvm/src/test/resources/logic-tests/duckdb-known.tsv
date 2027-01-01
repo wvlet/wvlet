@@ -60,7 +60,6 @@ JSON functions and casts	json/scalar/test_json_create.test	382	rows differ	be59b
 JSON functions and casts	json/scalar/test_json_decimal_no_integer_digits.test	52	rows differ	a26f40823ece	1
 JSON functions and casts	json/scalar/test_json_value.test	28	rows differ	8c040b550529	1
 JSON functions and casts	json/scalar/test_json_value.test	33	rows differ	491e533d2980	1
-JSON functions and casts	json/test_json_cast.test	133	same values, other class	e8e401e0eecc	1
 JSON is kept as text	json/issues/internal_issue391.test	10	same values, other class	50a7f53cc58d	1
 JSON is kept as text	json/issues/issue15038.test	49	same values, other class	1aec712f218d	1
 JSON is kept as text	json/issues/issue15038.test	61	same values, other class	6b5e5dcc3315	1

@@ -97,7 +97,7 @@ object RewriteExpr extends Phase("rewrite-expr"):
     * Cast a non-string expression to varchar
     */
   private def asVarchar(e: Expression): Expression =
-    if e.dataType == DataType.StringType then
+    if e.dataType == DataType.StringType || e.dataType.isInstanceOf[DataType.VarcharType] then
       e
     else
       val c = Cast(e, DataType.StringType, tryCast = false, e.span)
@@ -119,7 +119,7 @@ object RewriteExpr extends Phase("rewrite-expr"):
   object RewriteStringConcat extends ExpressionRewriteRule:
     override def apply(context: Context) =
       case a @ ArithmeticBinaryExpr(BinaryExprType.Add, left, right, _)
-          if left.dataType == DataType.StringType || right.dataType == DataType.StringType =>
+          if left.dataType.isText || right.dataType.isText =>
         call("concat", List(toText(left), toText(right)), a.span)
 
   /**

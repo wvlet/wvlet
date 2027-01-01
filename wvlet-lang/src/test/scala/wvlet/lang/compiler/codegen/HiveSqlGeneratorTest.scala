@@ -1,5 +1,7 @@
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.model.plan.DDL
+import wvlet.lang.model.plan.PackageDef
 import wvlet.uni.test.UniTest
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
@@ -111,6 +113,21 @@ class HiveSqlGeneratorTest extends UniTest:
       .compileSingleUnit(unit)
     GenSQL.generateSQL(unit)(using result.context).replaceAll("\\s+", " ")
 
+  test("should not drop the table whose columns its replacement copies") {
+    def trino(sql: String): String =
+      val unit   = CompilationUnit.fromSqlString(sql)
+      val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.Trino))
+        .compileSingleUnit(unit)
+      unit.resolvedPlan match
+        case PackageDef(_, List(ddl: DDL), _, _) =>
+          GenSQL.generateDDLSQL(ddl, result.context).mkString(";")
+        case other =>
+          fail(s"Not a DDL statement: ${other}")
+    trino("create or replace table t (like u, b int)") shouldContain "drop table if exists t"
+    intercept[WvletLangException](trino("create or replace table t (like t, b int)"))
+      .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+  }
+
   test("should count the elements of an array from 1") {
     val sql = compiledSQL(
       "from [[[10, 20], 2]] as t(a, i) select a[1] as x, a[i] as y, a[i + 1] as z"
@@ -123,6 +140,38 @@ class HiveSqlGeneratorTest extends UniTest:
     // It may be an array or a map
     intercept[WvletLangException](compiledSQL("from missing_t select a[1] as x"))
       .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+  }
+
+  test("should count the elements of an array from 1 in Snowflake too, and keep keys") {
+    def sql(wvlet: String) = compiledSQL(wvlet, DBType.Snowflake)
+    val arrays             = sql("from [[[10, 20], 2]] as t(a, i) select a[1] as x, a[i] as y")
+    arrays shouldContain "a[0] as x"
+    arrays shouldContain "a[i - 1] as y"
+    // The catalog gives an array without the type of its elements
+    val events = sql("""table events = {
+        |  tags: array
+        |  info: variant
+        |  doc: json
+        |  attrs: object
+        |  k: string
+        |}
+        |from events
+        |select tags[1] as a, info[1] as b, info['k'] as c, doc[1] as d, info['k'][1] as e,
+        |  tags[1][2] as f, attrs[k] as g, tags.reverse[1] as h""".stripMargin)
+    events shouldContain "tags[0] as a"
+    events shouldContain "info[1] as b"
+    events shouldContain "info['k'] as c"
+    events shouldContain "doc[1] as d"
+    events shouldContain "info['k'][1] as e"
+    events shouldContain "tags[0][2] as f"
+    events shouldContain "attrs[k] as g"
+    events shouldContain "[0] as h"
+    intercept[WvletLangException](sql("from missing_t select a[1] as x")).getMessage shouldContain
+      "unknown type"
+    val unit   = CompilationUnit.fromSqlString("select a[1] as x from t")
+    val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.Snowflake))
+      .compileSingleUnit(unit)
+    GenSQL.generateSQL(unit)(using result.context) shouldContain "a[1] as x"
   }
 
   test("should keep the array indexes and the order of NULLs of SQL written for Hive") {

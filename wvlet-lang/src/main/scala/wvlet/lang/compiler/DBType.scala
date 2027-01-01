@@ -93,6 +93,14 @@ enum DBType(
     else
       identifierQuote(part)
 
+  /** Whether the engine puts NULLs first in a descending order that doesn't place them */
+  def sortsNullsHigh: Boolean =
+    this match
+      case Hive | Snowflake | PostgreSQL | Redshift | Oracle =>
+        true
+      case _ =>
+        false
+
   /**
     * True if a subquery's ORDER BY decides the order its rows reach the outer query. SQL lets an
     * engine drop it

@@ -327,14 +327,14 @@ object TyperRules:
       case _ if isDeferredOperand(leftTpe) || isDeferredOperand(rightTpe) =>
         NoType
       // SQL's + has no string concatenation, as in DuckDB
-      case (BinaryExprType.Add, StringType, _) | (BinaryExprType.Add, _, StringType) if sql =>
+      case (BinaryExprType.Add, l, r) if sql && (l.isText || r.isText) =>
         ErrorType(
           s"Type error in ${op}: ${leftTpe} ${op} ${rightTpe}: cast the text, or concatenate with concat()"
         )
       // A date or a timestamp takes an interval or days, never a string to concatenate
-      case (BinaryExprType.Add, l, StringType) if isInstant(l) =>
+      case (BinaryExprType.Add, l, r) if isInstant(l) && r.isText =>
         ErrorType(s"Type error in ${op}: ${leftTpe} ${op} ${rightTpe}")
-      case (BinaryExprType.Add, StringType, r) if isInstant(r) =>
+      case (BinaryExprType.Add, l, r) if l.isText && isInstant(r) =>
         ErrorType(s"Type error in ${op}: ${leftTpe} ${op} ${rightTpe}")
       case (BinaryExprType.Divide, l, r)
           if exactDivision && isNumberOrNull(l) && isNumberOrNull(r) =>
@@ -362,7 +362,7 @@ object TyperRules:
         d
       // A flow's string concatenation for Add: a string operand absorbs the other side, which is
       // coerced to string (see RewriteExpr.RewriteStringConcat)
-      case (BinaryExprType.Add, StringType, _) | (BinaryExprType.Add, _, StringType) =>
+      case (BinaryExprType.Add, l, r) if l.isText || r.isText =>
         StringType
       // Type error between two resolved, incompatible operand types
       case _ =>
@@ -482,14 +482,14 @@ object TyperRules:
       case (l, r) if TypeInference.isNumeric(l) && TypeInference.isNumeric(r) =>
         BooleanType
       // String comparisons
-      case (StringType, StringType) =>
+      case (l, r) if l.isText && r.isText =>
         BooleanType
       // Dates and timestamps compare with each other, and like times with strings that hold them
       case (l, r) if isInstant(l) && isInstant(r) =>
         BooleanType
-      case (l, StringType) if isInstant(l) || isTime(l) =>
+      case (l, r) if (isInstant(l) || isTime(l)) && r.isText =>
         BooleanType
-      case (StringType, r) if isInstant(r) || isTime(r) =>
+      case (l, r) if l.isText && (isInstant(r) || isTime(r)) =>
         BooleanType
       // Same types (for custom types that support ordering)
       case (l, r) if l == r && l != BooleanType =>

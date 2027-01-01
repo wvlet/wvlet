@@ -198,9 +198,12 @@ createTable:
 tableElement:
       LIKE qualifiedName [ { INCLUDING | EXCLUDING } PROPERTIES ]
   |   column type [ columnAttribute ]*
+  |   [ CONSTRAINT identifier ] { PRIMARY KEY | UNIQUE } '(' column ')'
 
 columnAttribute:
       NOT NULL
+  |   PRIMARY KEY
+  |   UNIQUE
   |   COMMENT stringLiteral
   |   DEFAULT expression
   |   WITH '(' property [, property ]* ')'
@@ -410,7 +413,7 @@ primaryExpression:
   |   MAP '(' [ expression [, expression ]* ] ')'
   |   INTERVAL [ '+' | '-' ] literal [ intervalField [ TO intervalField ] ]
   |   { DATE | TIME | TIMESTAMP } stringLiteral
-  |   DECIMAL literal
+  |   DECIMAL literal             // a string or a number
   |   JSON stringLiteral
   |   typeName stringLiteral        // e.g., IPADDRESS '10.0.0.1'
 

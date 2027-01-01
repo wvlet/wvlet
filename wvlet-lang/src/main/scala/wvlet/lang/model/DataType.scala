@@ -690,7 +690,6 @@ object DataType extends LogSupport:
     * data type names that will be mapped to GenericType
     */
   val knownGenericTypeNames: Set[TypeName] = Set(
-    "char",
     // trino-specific types
     "bingtile",
     "ipaddress",
@@ -708,12 +707,12 @@ object DataType extends LogSupport:
 
   val knownTypeNames: Set[String] = (
     primitiveTypeTable.map(_._1.name) ++ knownGenericTypeNames.map(_.name) ++
-      // decimal and time are parsed with dedicated grammar rules, so they are not in the
+      // char, decimal, and time are parsed with dedicated grammar rules, so they are not in the
       // primitive type table, but they must not be mistaken for type variables when they
       // appear nested in type parameters, e.g., array(decimal(10,2)). record has no dedicated
       // grammar (it parses as GenericType), but recognizing the name keeps nested forms like
       // array(record(int,string)) parseable
-      Set("array", "map", "row", "struct", "decimal", "time", "record")
+      Set("array", "map", "row", "struct", "char", "decimal", "time", "record")
   ).toSet
 
   def isKnownTypeName(s: String): Boolean = knownTypeNames.contains(s)
@@ -773,11 +772,15 @@ object DataType extends LogSupport:
 
   case class CharType(length: Option[DataType])
       extends DataType(Name.typeName("char"), length.toList):
+    override def isText: Boolean     = true
     override def isResolved: Boolean = length.forall(_.isResolved)
 
-  case object StringType extends PrimitiveType("string")
+  case object StringType extends PrimitiveType("string"):
+    override def isText: Boolean = true
+
   case class VarcharType(length: Option[DataType])
       extends DataType(Name.typeName("varchar"), length.toList):
+    override def isText: Boolean     = true
     override def isResolved: Boolean = length.forall(_.isResolved)
 
   case class DecimalType(precision: TypeParameter, scale: TypeParameter)

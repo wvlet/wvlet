@@ -71,6 +71,15 @@ class QueryFusionTest extends UniTest:
     modelText(r.models.head) shouldContain "where e = 'x' and (c = 1 or c = 2)"
   }
 
+  test("keep an or of a filter apart from the next filter") {
+    val filters = "from t where a = 1 or b = 2 where c = 3 group by e"
+    val r       = extract(
+      wv("q1.wv", s"${filters} agg b.sum as s"),
+      wv("q2.wv", s"${filters} agg b.max as m")
+    )
+    modelText(r.models.head) shouldContain "where (a = 1 or b = 2) and c = 3"
+  }
+
   test("fuse aggregations over all rows without a group count") {
     val r = extract(
       sql("q1.sql", "select count(*) as c1, avg(b) as a1 from t where c between 1 and 20"),

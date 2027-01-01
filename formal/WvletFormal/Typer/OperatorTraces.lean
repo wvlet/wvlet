@@ -3,7 +3,7 @@ Licensed under the Apache License, Version 2.0.
 
 Conformance traces for the operator typing model, exported as JSON so that a Scala test can replay
 them against the shipped `TyperRules`. The operand sample covers every case the rules distinguish:
-each `Ty` constructor, an `other` type, the date types, decimals below and past the precision cap, and the
+each `Ty` constructor, two `other` types, the date types, a varchar(n), decimals below and past the precision cap, and the
 deferred operands.
 -/
 import WvletFormal.Typer.Operators
@@ -39,6 +39,7 @@ def name : Operand → String
   | timestamp => "timestamp"
   | time => "time"
   | duration => "duration"
+  | varchar => "varchar(20)"
   | decimal p s => s!"decimal({p},{s})"
   | decimalUnresolved => "decimal(p,s)"
   | unresolved => "unresolved"
@@ -47,7 +48,7 @@ def name : Operand → String
 /-- The replayed operand sample. -/
 def domain : List Operand :=
   [noType, null, byte, short, int, long, real, float, double, boolean, string].map ty ++
-    (List.range otherNames.length).map (ty ∘ other) ++ [date, timestamp, time, duration] ++
+    (List.range otherNames.length).map (ty ∘ other) ++ [date, timestamp, time, duration, varchar] ++
     [decimal 10 2, decimal 20 4, decimal 30 0, decimal 38 10, decimalUnresolved, unresolved, fnRef,
       ty error]
 

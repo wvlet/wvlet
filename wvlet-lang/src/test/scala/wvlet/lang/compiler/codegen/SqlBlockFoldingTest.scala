@@ -14,7 +14,10 @@
 package wvlet.lang.compiler.codegen
 
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.Compiler
+import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.parser.SqlParser
 import wvlet.lang.compiler.parser.WvletParser
 import wvlet.lang.api.Span.NoSpan
@@ -124,6 +127,16 @@ class SqlBlockFoldingTest extends UniTest:
     selects(sqlToSQL("select a as b from t order by a")) shouldBe 1
   }
 
+  private def compiledFor(dbType: DBType, text: String, isSQL: Boolean): String =
+    val unit =
+      if isSQL then
+        CompilationUnit.fromSqlString(text)
+      else
+        CompilationUnit.fromWvletString(text)
+    val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
+      .compileSingleUnit(unit)
+    GenSQL.generateSQL(unit)(using result.context).replaceAll("\\s+", " ")
+
   test("parse LIMIT and OFFSET into a limit over an offset") {
     val plan  = SqlParser(CompilationUnit.fromSqlString("select * from t limit 3 offset 2")).parse()
     var found = false
@@ -138,6 +151,24 @@ class SqlBlockFoldingTest extends UniTest:
     selects(sql) shouldBe 1
     sql shouldContain "limit 3"
     sql shouldContain "offset 2"
+  }
+
+  test("print OFFSET before LIMIT for Trino, which reads no other order") {
+    val sql = "select * from t order by x limit 3 offset 2"
+    compiledFor(DBType.Trino, sql, isSQL = true) shouldContain "order by x offset 2 limit 3"
+    for t <- List(DBType.DuckDB, DBType.Snowflake) do
+      compiledFor(t, sql, isSQL = true) shouldContain "order by x limit 3 offset 2"
+  }
+
+  test("put NULLs last in a flow's descending order, and keep the order of SQL text") {
+    for t <- List(DBType.Snowflake, DBType.PostgreSQL, DBType.Redshift, DBType.Oracle) do
+      compiledFor(t, "from t order by x desc, y", isSQL = false) shouldContain
+        "order by x desc nulls last, y"
+      compiledFor(t, "from t order by x desc nulls first", isSQL = false) shouldContain
+        "x desc nulls first"
+      compiledFor(t, "select * from t order by x desc", isSQL = true) shouldNotContain "nulls last"
+    for t <- List(DBType.Trino, DBType.DuckDB) do
+      compiledFor(t, "from t order by x desc", isSQL = false) shouldNotContain "nulls last"
   }
 
   test("nest an offset after a limit") {
@@ -187,6 +218,50 @@ class SqlBlockFoldingTest extends UniTest:
     selects(sqlToSQL("select a, rank() over (order by b) r from t order by r limit 3")) shouldBe 1
     selects(sqlToSQL("select row_number() over () n from t where a > 0 order by a")) shouldBe 1
     selects(sqlToSQL("select a from t order by rank() over (order by b) limit 3")) shouldBe 1
+  }
+
+  test("nest a select of one table's columns below a filter that reads them by their bare names") {
+    val join = "from c join o on c.id = o.id"
+    for q <- List(
+        s"${join} select c.* where id > 1",
+        s"${join} select c.* where id.to_string = '1'",
+        s"${join} select c.* order by id + 1 limit 1",
+        // A field of each row
+        "from t select s.* where x > 1"
+      )
+    do
+      selects(wvletToSQL(q)) shouldBe 2
+    for q <- List(
+        s"${join} select c.* where c.id > 1",
+        s"${join} where x > 1 select c.*",
+        // A subquery would hide the table that another clause names
+        s"${join} select c.* where c.id > 1 where x > 2",
+        s"${join} select c.* where x > 1 order by c.y limit 10",
+        "from 'c.parquet' join 'o.parquet' on c.id = o.id select c.* where c.id > 1",
+        s"${join} order by x select c.*",
+        s"${join} select c.* order by id",
+        s"${join} select * where x > 1",
+        "from t select t.* where x > 1",
+        "from t as a where x > 1 select a.* where y > 1"
+      )
+    do
+      selects(wvletToSQL(q)) shouldBe 1
+    // The columns are known, and only one table has x. Each VALUES has a select of its own
+    val known = "from [[1, 2]] as c(id, x) join { from [[1, 3]] as o0(id, y) } as o on c.id = o.id"
+    selects(wvletToSQL(s"${known} select c.* where x > 1")) shouldBe
+      selects(wvletToSQL(s"${known} select c.*"))
+    selects(wvletToSQL(s"${known} select c.* where id > 1")) shouldBe
+      selects(wvletToSQL(s"${known} select c.*")) + 1
+    // A subquery in the filter has a select of its own, and names of its own
+    selects(
+      wvletToSQL(s"${join} select c.* where exists { from p where p.cid = c.id select p.cid }")
+    ) shouldBe 2
+    selects(wvletToSQL(s"${join} select c.* where id in (from o select o.id)")) shouldBe 3
+    def trino(wv: String): String = SqlGenerator(CodeFormatterConfig(sqlDBType = DBType.Trino))
+      .print(WvletParser(CompilationUnit.fromWvletString(wv)).parse())
+    // Trino would lose the order of a subquery
+    selects(trino(s"${join} order by c.x desc select c.* where y > 1 limit 10")) shouldBe 1
+    selects(trino(s"${join} select c.* where id > 1")) shouldBe 2
   }
 
   test("find a window in SQL text") {

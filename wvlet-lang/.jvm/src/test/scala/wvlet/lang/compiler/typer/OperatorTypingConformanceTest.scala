@@ -93,6 +93,7 @@ class OperatorTypingConformanceTest extends UniTest:
     "timestamp"      -> TimestampType(TimestampField.TIMESTAMP, withTimeZone = false),
     "time"           -> TimestampType(TimestampField.TIME, withTimeZone = false),
     "duration"       -> DurationType,
+    "varchar(20)"    -> VarcharType(Some(IntConstant(20))),
     "decimal(10,2)"  -> DecimalType.of(10, 2),
     "decimal(20,4)"  -> DecimalType.of(20, 4),
     "decimal(30,0)"  -> DecimalType.of(30, 0),

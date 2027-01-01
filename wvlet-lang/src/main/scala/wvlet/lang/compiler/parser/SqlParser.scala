@@ -551,19 +551,14 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         val columnName  = identifier()
         val dataType    = typeName()
 
-        // Parse optional column attributes
-        val (notNull, comment, defaultValue, properties, position) = parseColumnAttributes()
-
-        val columnDef = ColumnDef(
-          columnName,
-          dataType,
-          span,
-          notNull = notNull,
-          comment = comment,
-          defaultValue = defaultValue,
-          properties = properties,
-          position = position
-        )
+        val columnDef = withColumnAttributes(ColumnDef(columnName, dataType, span))
+        if columnDef.primaryKey || columnDef.unique then
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(
+              "ADD COLUMN with a PRIMARY KEY or UNIQUE constraint is not yet supported",
+              columnToken.sourceLocation(using compilationUnit)
+            )
         AlterTable(
           tableName,
           tableIfExists,
@@ -781,68 +776,57 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       elements += parseElement()
     elements.result()
 
-  def parseColumnAttributes(): (
-      Boolean,
-      Option[String],
-      Option[Expression],
-      List[(NameExpr, Expression)],
-      Option[ColumnPosition]
-  ) =
-    @scala.annotation.tailrec
-    def loop(
-        notNull: Boolean,
-        comment: Option[String],
-        defaultValue: Option[Expression],
-        properties: List[(NameExpr, Expression)],
-        position: Option[ColumnPosition]
-    ): (
-        Boolean,
-        Option[String],
-        Option[Expression],
-        List[(NameExpr, Expression)],
-        Option[ColumnPosition]
-    ) =
-      scanner.lookAhead().token match
-        case SqlToken.NOT =>
-          consume(SqlToken.NOT)
-          consume(SqlToken.NULL)
-          loop(true, comment, defaultValue, properties, position)
-        case SqlToken.COMMENT =>
-          consume(SqlToken.COMMENT)
-          val commentLiteral = literal()
-          val newComment     =
-            commentLiteral match
-              case s: StringLiteral =>
-                Some(s.unquotedValue)
-              case _ =>
-                unexpected(commentLiteral, "COMMENT must be followed by a string literal")
-          loop(notNull, newComment, defaultValue, properties, position)
-        case SqlToken.DEFAULT =>
-          consume(SqlToken.DEFAULT)
-          val newDefaultValue = Some(expression())
-          loop(notNull, comment, newDefaultValue, properties, position)
-        case SqlToken.WITH =>
-          consume(SqlToken.WITH)
-          consume(SqlToken.L_PAREN)
-          val newProperties = parsePropertyList()
-          consume(SqlToken.R_PAREN)
-          loop(notNull, comment, defaultValue, newProperties, position)
-        case SqlToken.FIRST =>
-          consume(SqlToken.FIRST)
-          loop(notNull, comment, defaultValue, properties, Some(ColumnPosition.First))
-        case SqlToken.LAST =>
-          consume(SqlToken.LAST)
-          loop(notNull, comment, defaultValue, properties, Some(ColumnPosition.Last))
-        case SqlToken.AFTER =>
-          consume(SqlToken.AFTER)
-          val afterColumn = identifier()
-          loop(notNull, comment, defaultValue, properties, Some(ColumnPosition.After(afterColumn)))
-        case _ =>
-          (notNull, comment, defaultValue, properties, position)
-    end loop
+  /** `column` with the attributes that follow its type */
+  @scala.annotation.tailrec
+  private def withColumnAttributes(column: ColumnDef): ColumnDef =
+    scanner.lookAhead().token match
+      case SqlToken.NOT =>
+        consume(SqlToken.NOT)
+        consume(SqlToken.NULL)
+        withColumnAttributes(column.copy(notNull = true))
+      case SqlToken.PRIMARY =>
+        consume(SqlToken.PRIMARY)
+        consume(SqlToken.KEY)
+        withColumnAttributes(column.copy(primaryKey = true))
+      case SqlToken.UNIQUE =>
+        consume(SqlToken.UNIQUE)
+        withColumnAttributes(column.copy(unique = true))
+      case SqlToken.COMMENT =>
+        consume(SqlToken.COMMENT)
+        literal() match
+          case s: StringLiteral =>
+            withColumnAttributes(column.copy(comment = Some(s.unquotedValue)))
+          case other =>
+            unexpected(other, "COMMENT must be followed by a string literal")
+      case SqlToken.DEFAULT =>
+        consume(SqlToken.DEFAULT)
+        withColumnAttributes(column.copy(defaultValue = Some(columnDefault())))
+      case SqlToken.WITH =>
+        consume(SqlToken.WITH)
+        consume(SqlToken.L_PAREN)
+        val properties = parsePropertyList()
+        consume(SqlToken.R_PAREN)
+        withColumnAttributes(column.copy(properties = properties))
+      case SqlToken.FIRST =>
+        consume(SqlToken.FIRST)
+        withColumnAttributes(column.copy(position = Some(ColumnPosition.First)))
+      case SqlToken.LAST =>
+        consume(SqlToken.LAST)
+        withColumnAttributes(column.copy(position = Some(ColumnPosition.Last)))
+      case SqlToken.AFTER =>
+        consume(SqlToken.AFTER)
+        withColumnAttributes(column.copy(position = Some(ColumnPosition.After(identifier()))))
+      case _ =>
+        column
 
-    loop(notNull = false, comment = None, defaultValue = None, properties = Nil, position = None)
-  end parseColumnAttributes
+  /** True in the DEFAULT of a column, which ends before the column's own NOT NULL */
+  private var inColumnDefault = false
+
+  private def columnDefault(): Expression =
+    val enclosing = inColumnDefault
+    inColumnDefault = true
+    try expression()
+    finally inColumnDefault = enclosing
 
   def parsePropertyList(): List[(NameExpr, Expression)] = parseCommaSeparatedList(() =>
     parseProperty()
@@ -1175,64 +1159,98 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         case _ =>
           SqlToken.TABLE // default to table
 
+    def likeTableDef(): LikeTableDef =
+      val t         = consume(SqlToken.LIKE)
+      val tableName = qualifiedName()
+      // Default is EXCLUDING PROPERTIES
+      val includeProperties = consumeIfExist(SqlToken.INCLUDING)
+      if includeProperties || consumeIfExist(SqlToken.EXCLUDING) then
+        consume(SqlToken.PROPERTIES)
+      LikeTableDef(tableName, includeProperties, spanFrom(t))
+
+    /** The elements between the parentheses of CREATE TABLE, with the keys in their columns */
     def tableElems(): List[TableElement] =
-      val t = scanner.lookAhead()
-      t.token match
-        case SqlToken.LIKE =>
-          val likeToken = consume(SqlToken.LIKE)
-          val tableName = qualifiedName()
+      val elems = List.newBuilder[TableElement]
+      val keys  = List.newBuilder[TableKey]
 
-          // Check for optional INCLUDING/EXCLUDING PROPERTIES
-          val includeProperties =
-            scanner.lookAhead().token match
-              case SqlToken.INCLUDING =>
-                consume(SqlToken.INCLUDING)
-                consume(SqlToken.PROPERTIES)
-                true
-              case SqlToken.EXCLUDING =>
-                consume(SqlToken.EXCLUDING)
-                consume(SqlToken.PROPERTIES)
-                false
-              case _ =>
-                false // Default is EXCLUDING PROPERTIES
-
-          val likeTableDef = LikeTableDef(tableName, includeProperties, spanFrom(likeToken))
-
-          scanner.lookAhead().token match
-            case SqlToken.COMMA =>
-              consume(SqlToken.COMMA)
-              likeTableDef :: tableElems()
+      @tailrec
+      def loop(): Unit =
+        val t    = scanner.lookAhead()
+        val read =
+          t.token match
+            case SqlToken.LIKE =>
+              elems += likeTableDef()
+              true
+            case SqlToken.PRIMARY | SqlToken.UNIQUE | SqlToken.CONSTRAINT if startsTableKey() =>
+              keys += tableKey()
+              true
+            case id if id.isIdentifier || id.isStringLiteral =>
+              val col = identifier()
+              elems += withColumnAttributes(ColumnDef(col, typeName(), spanFrom(col.span)))
+              true
             case _ =>
-              List(likeTableDef)
+              false
+        if read && consumeIfExist(SqlToken.COMMA) then
+          loop()
 
-        case id if id.isIdentifier || id.isStringLiteral =>
-          val col = identifier()
-          val tpe = typeName()
+      loop()
+      keys.result().foldLeft(elems.result())(withTableKey)
 
-          // Parse optional column attributes
-          val (notNull, comment, defaultValue, properties, position) = parseColumnAttributes()
-
-          val cd = ColumnDef(
-            col,
-            tpe,
-            spanFrom(col.span),
-            notNull = notNull,
-            comment = comment,
-            defaultValue = defaultValue,
-            properties = properties,
-            position = position
-          )
-
-          scanner.lookAhead().token match
-            case SqlToken.COMMA =>
-              consume(SqlToken.COMMA)
-              cd :: tableElems()
-            case _ =>
-              List(cd)
-        case _ =>
-          Nil
-      end match
     end tableElems
+
+    /** Whether `PRIMARY KEY (`, `UNIQUE (`, or one of them after `CONSTRAINT name` comes next */
+    def startsTableKey(): Boolean =
+      def isKey(tokens: List[SqlToken]): Boolean =
+        tokens.startsWith(List(SqlToken.PRIMARY, SqlToken.KEY, SqlToken.L_PAREN)) ||
+          tokens.startsWith(List(SqlToken.UNIQUE, SqlToken.L_PAREN))
+      val next = scanner.peekTokens(5)
+      isKey(next) || next.head == SqlToken.CONSTRAINT && isKey(next.drop(2))
+
+    def tableKey(): TableKey =
+      if consumeIfExist(SqlToken.CONSTRAINT) then
+        identifier()
+      val t         = consumeToken()
+      val isPrimary = t.token == SqlToken.PRIMARY
+      if isPrimary then
+        consume(SqlToken.KEY)
+      consume(SqlToken.L_PAREN)
+      val columns = parseIdentifierList()
+      consume(SqlToken.R_PAREN)
+      columns match
+        case List(column) =>
+          TableKey(column, isPrimary)
+        case _ =>
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(
+              "A key of several columns is not yet supported",
+              t.sourceLocation(using compilationUnit)
+            )
+
+    def withTableKey(elems: List[TableElement], key: TableKey): List[TableElement] =
+      def isKeyColumn(c: ColumnDef) = c.columnName.leafName.equalsIgnoreCase(key.column.leafName)
+      val isKnown                   = elems.exists {
+        case c: ColumnDef =>
+          isKeyColumn(c)
+        case _ =>
+          false
+      }
+      if !isKnown then
+        throw StatusCode
+          .COLUMN_NOT_FOUND
+          .newException(
+            s"The key column ${key.column.leafName} is not defined in the table",
+            key.column.sourceLocationOfCompilationUnit(using compilationUnit)
+          )
+      elems.map {
+        case c: ColumnDef if isKeyColumn(c) =>
+          if key.isPrimary then
+            c.copy(primaryKey = true)
+          else
+            c.copy(unique = true)
+        case other =>
+          other
+      }
 
     def parseCreateStatement(): LogicalPlan =
       val t       = consume(SqlToken.CREATE)
@@ -1378,6 +1396,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
                 columnDefs,
                 properties,
                 spanFrom(t),
+                replace = createMode == CreateMode.Replace,
                 comment = comment
               )
           end match
@@ -1474,20 +1493,23 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         false
 
   def assignments(): List[UpdateAssignment] =
-    val t = scanner.lookAhead()
-    t.token match
-      case id if id.isIdentifier =>
+    val lst = List.newBuilder[UpdateAssignment]
+
+    @tailrec
+    def loop(): Unit =
+      val t = scanner.lookAhead()
+      if t.token.isIdentifier || t.token == SqlToken.DOUBLE_QUOTE_STRING then
         val target = identifier()
         consume(SqlToken.EQ)
-        val value = expression()
-        scanner.lookAhead().token match
-          case SqlToken.COMMA =>
-            consume(SqlToken.COMMA)
-            UpdateAssignment(target, value, spanFrom(t)) :: assignments()
-          case _ =>
-            List(UpdateAssignment(target, value, spanFrom(t)))
-      case _ =>
-        Nil
+        lst += UpdateAssignment(target, expression(), spanFrom(t))
+        if consumeIfExist(SqlToken.COMMA) then
+          loop()
+
+    loop()
+    val result = lst.result()
+    if result.isEmpty then
+      expected("an assignment", scanner.lookAhead())
+    result
 
   def prepareStatement(): PrepareStatement =
     val t    = consume(SqlToken.PREPARE)
@@ -1548,7 +1570,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     def optionalAlias(): Option[Identifier] =
       consumeIfExist(SqlToken.AS)
       scanner.lookAhead().token match
-        case id if id.isIdentifier =>
+        case id if id.isIdentifier || id == SqlToken.DOUBLE_QUOTE_STRING =>
           Some(identifier())
         case _ =>
           None
@@ -2907,7 +2929,10 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
   def valueExpression(): Expression =
     /** @param after the predicate `expr` ends with, which can't be followed by another one */
     def valueExpressionRest(expr: Expression, after: Chained = Chained.Nothing): Expression =
-      val t       = scanner.lookAhead()
+      val t           = scanner.lookAhead()
+      val endsDefault =
+        inColumnDefault && t.token == SqlToken.NOT &&
+          scanner.peekTokens(2) == List(SqlToken.NOT, SqlToken.NULL)
       val chained =
         after match
           case Chained.Comparison =>
@@ -2922,12 +2947,14 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
               .contains(SqlToken.DISTINCT)
           case Chained.Between =>
             Set(SqlToken.IN, SqlToken.NOT, SqlToken.LIKE, SqlToken.RLIKE, SqlToken.BETWEEN)
-              .contains(t.token)
+              .contains(t.token) && !endsDefault
           case Chained.Nothing =>
             false
       if chained then
         unexpected(t, "Chained comparisons are not supported, use AND to combine comparisons")
       t.token match
+        case _ if endsDefault =>
+          expr
         case SqlToken.EQ =>
           consume(SqlToken.EQ)
           val right = additiveExpression()
@@ -3629,6 +3656,14 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     primaryExpressionRest(expr, isTimeZone)
 
   private def otherPrimaryExpression(t: TokenData[SqlToken], isTimeZone: Boolean): Expression =
+    /** A literal such as `json '{}'` if one of `values` follows, or the name of a column */
+    def typedLiteralOrName(values: Set[SqlToken])(create: Literal => Expression): Expression =
+      val t = consumeToken()
+      if values.contains(scanner.lookAhead().token) then
+        create(literal())
+      else
+        UnquotedIdentifier(t.str, spanFrom(t))
+
     def parseFunctionCallOrLiteral(
         createLiteral: (TokenData[SqlToken], Literal) => GenericLiteral
     ): Expression =
@@ -3694,13 +3729,11 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           )
         }
       case SqlToken.DECIMAL =>
-        consume(SqlToken.DECIMAL)
-        val i = literal()
-        DecimalLiteral(i.unquotedValue, s"DECIMAL ${i.stringValue}", spanFrom(t))
+        typedLiteralOrName(SqlParser.decimalValueTokens) { i =>
+          DecimalLiteral(i.unquotedValue, s"DECIMAL ${i.stringValue}", spanFrom(t))
+        }
       case SqlToken.JSON =>
-        consume(SqlToken.JSON)
-        val i = literal()
-        JsonLiteral(i.unquotedValue, spanFrom(t))
+        typedLiteralOrName(SqlParser.stringTokens)(i => JsonLiteral(i.unquotedValue, spanFrom(t)))
       case SqlToken.INTERVAL =>
         intervalOrIdentifier()
       case SqlToken.EXTRACT =>
@@ -5612,6 +5645,21 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 end SqlParser
 
 object SqlParser:
+  /** A PRIMARY KEY or UNIQUE constraint of CREATE TABLE, given beside the columns */
+  private case class TableKey(column: NameExpr, isPrimary: Boolean)
+
+  private val stringTokens = Set(SqlToken.SINGLE_QUOTE_STRING, SqlToken.TRIPLE_QUOTE_STRING)
+
+  private val decimalValueTokens =
+    stringTokens ++
+      Set(
+        SqlToken.INTEGER_LITERAL,
+        SqlToken.DECIMAL_LITERAL,
+        SqlToken.EXP_LITERAL,
+        SqlToken.FLOAT_LITERAL,
+        SqlToken.DOUBLE_LITERAL
+      )
+
   private val comparisonTokens = Set(
     SqlToken.EQ,
     SqlToken.NEQ,
