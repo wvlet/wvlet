@@ -55,6 +55,19 @@ class EngineSharedCTEFiltersTest extends UniTest:
     .takeWhile(_.startsWith("    "))
     .mkString("\n")
 
+  /** The filters in the bodies of all shared CTEs of a plan */
+  private def allBodyFilters(plan: String): Seq[String] =
+    val lines               = plan.linesIterator.toIndexedSeq
+    def indent(i: Int): Int = lines(i).segmentLength(_ == ' ')
+    val inBodies: Seq[Int]  =
+      lines
+        .indices
+        .filter(i => lines(i).trim.startsWith("(shared)"))
+        // A body is indented more than its header, and may hold the body of another CTE
+        .flatMap(i => (i + 1 until lines.size).takeWhile(indent(_) > indent(i)))
+        .distinct
+    inBodies.map(lines(_).trim).filter(_.startsWith("↓ Filter"))
+
   private def bodyFilters(e: WvletEngine, query: String): Seq[String] =
     sharedBody(explain(e, query)).linesIterator.map(_.trim).filter(_.startsWith("↓ Filter")).toSeq
 
@@ -260,10 +273,17 @@ class EngineSharedCTEFiltersTest extends UniTest:
          |join t c on c.l_linestatus = a.l_linestatus
          |where a.l_linestatus = 'O' and b.l_linestatus = 'O' and c.l_returnflag = 'N'"""
         .stripMargin
-    val plan = explain(engine, query)
     // t's readers are u's body (l_returnflag = 'N') and c; u's are a and b (l_linestatus = 'O')
-    plan shouldContain "lit(N:string)"
-    plan shouldContain "lit(O:string)"
+    val on                                              = allBodyFilters(explain(engine, query))
+    val off                                             = allBodyFilters(explain(disabled, query))
+    def count(filters: Seq[String], value: String): Int = filters.count(
+      _.contains(s"lit(${value}:string)")
+    )
+    // The body of u has a filter on N of its own
+    count(off, "N") shouldBe 1
+    count(off, "O") shouldBe 0
+    count(on, "N") shouldBe 2
+    count(on, "O") shouldBe 2
     sameRows(query)
   }
 

@@ -128,7 +128,10 @@ class EngineReduceSemiJoinsTest extends UniTest:
         |  and o_totalprice > ({ from t select count(*) as c })
         |select count(*) as n
         |""".stripMargin
-    check(query) shouldNotContain "residual="
+    val plan = check(query)
+    plan shouldNotContain "residual="
+    // A reduced self join of the default options
+    plan shouldNotContain "agg:min("
   }
 
   test("keep a shared CTE's duplicates when one reader joins it") {
@@ -143,7 +146,10 @@ class EngineReduceSemiJoinsTest extends UniTest:
         |  and o_orderkey in ({ from t select l_orderkey })
         |select count(*) as n
         |""".stripMargin
-    check(query) shouldNotContain "residual="
+    val plan = check(query)
+    plan shouldNotContain "residual="
+    // A reduced self join of the default options
+    plan shouldNotContain "agg:min("
   }
 
   test("reduce the joins under DISTINCT") {

@@ -35,8 +35,9 @@ class EngineStrptimeTest extends UniTest:
       e.split(": ", 2)(1) shouldBe d.split(": ", 2)(1)
     }
     Seq("+5", "+053", "+05:3", "+0", "+000", "+05:").foreach { z =>
-      val (_, e) = results(zoned(z))
+      val (d, e) = results(zoned(z))
       e shouldContain "(NULL)"
+      e.split(": ", 2)(1) shouldBe d.split(": ", 2)(1)
     }
   }
 
@@ -73,7 +74,8 @@ class EngineStrptimeTest extends UniTest:
   test("should fail an empty format, also for NULL input") {
     Seq("SELECT strptime('', '')", "SELECT strptime(NULL, '')", "SELECT try_strptime(NULL, '')")
       .foreach { q =>
-        val (_, e) = results(q)
+        val (d, e) = results(q)
+        d shouldContain "error"
         e shouldContain "empty format string"
       }
   }
@@ -87,7 +89,10 @@ class EngineStrptimeTest extends UniTest:
       val (d, e) = results(q)
       e shouldBe d
     }
-    results("SELECT strptime('2020-01-01', [])")._2 shouldContain "must not be empty"
+    val (d, e) = results("SELECT strptime('2020-01-01', [])")
+    d shouldContain "error"
+    e shouldContain "must not be empty"
+    // DuckDB reads the NULL as the format 'NULL', so it returns a date here
     results("SELECT strptime('2020-01-01', ['%Y-%m-%d', NULL])")._2 shouldContain "non-NULL strings"
   }
 

@@ -40,6 +40,9 @@ class EngineStdlibStringTest extends UniTest:
 
   test("normalize returns NFC as DuckDB") {
     check("from [['e' + 'x'], ['abc'], [''], [null]] as t(s)\n" + "select s, s.normalize as n")
+    // An e and a combining accent, which become one character
+    val decomposed = "nfc_normalize(concat('e', chr(769)))"
+    conformance.assertSqlMatches(s"select ${decomposed} as n, length(${decomposed}) as c")
   }
 
   test("regexp_extract_all returns every match as DuckDB") {

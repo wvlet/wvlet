@@ -123,14 +123,15 @@ class EngineSetOpJoinsTest extends UniTest:
   }
 
   test("compare columns of different types in the set operation's types") {
-    check("""from orders
+    // BIGINT and INTEGER
+    val plan = check("""from orders
         |select o_custkey
         |intersect {
         |  from customer
-        |  where c_acctbal > 5000
-        |  select c_nationkey::bigint * 10 as o_custkey
+        |  select c_nationkey as o_custkey
         |}
         |""".stripMargin)
+    plan shouldContain "HashJoin[Semi]"
   }
 
   test("return a value once when several values are equal in the set operation's types") {
@@ -151,15 +152,17 @@ class EngineSetOpJoinsTest extends UniTest:
   }
 
   test("keep EXCEPT ALL and INTERSECT ALL as set operations") {
-    val plan = check(s"""from nation
-         |${nullableKeys}
-         |except all {
-         |  from nation
-         |  where n_nationkey > 20
-         |  ${nullableKeys}
-         |}
-         |""".stripMargin)
-    plan shouldContain "Except"
+    for (op, name) <- Seq("except all" -> "Except", "intersect all" -> "Intersect") do
+      val plan = check(s"""from nation
+           |${nullableKeys}
+           |${op} {
+           |  from nation
+           |  where n_nationkey > 20
+           |  ${nullableKeys}
+           |}
+           |""".stripMargin)
+      plan shouldContain name
+      plan shouldNotContain "HashJoin"
   }
 
 end EngineSetOpJoinsTest

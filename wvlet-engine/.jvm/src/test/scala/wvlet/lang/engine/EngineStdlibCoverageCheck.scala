@@ -200,6 +200,11 @@ class EngineStdlibCoverageCheck extends UniTest:
     else
       Right((Outcome.Mismatch, s"${res.message} (query: ${q.replace('\n', ' ')})"))
 
+  /**
+    * Accepted by DuckDB with other rows than the engine's, for functions that another probe covers
+    */
+  private val otherMismatches = Seq.newBuilder[String]
+
   private def run(fn: StdLibFunctionDoc): (Outcome, String) =
     val probes = probesOf(fn)
     if probes.isEmpty then
@@ -207,6 +212,12 @@ class EngineStdlibCoverageCheck extends UniTest:
     else
       // The first covered probe wins; otherwise report the first probe DuckDB accepted
       val results = probes.iterator.map(q => runQuery(q)).toSeq
+      if results.exists(_.exists(_._1 == Outcome.Covered)) then
+        results.foreach {
+          case Right((Outcome.Mismatch, m)) =>
+            otherMismatches += s"${fn.ownerType}.${fn.name}: ${m}"
+          case _ =>
+        }
       results
         .collectFirst { case Right(r @ (Outcome.Covered, _)) =>
           r
@@ -227,6 +238,9 @@ class EngineStdlibCoverageCheck extends UniTest:
               .getOrElse("")
           )
         )
+    end if
+
+  end run
 
   /** Stdlib functions the engine's dialect sees: dialect-neutral ones and DuckDB variants */
   private lazy val engineFunctions: Seq[StdLibFunctionDoc] = StdLibIndex
@@ -278,6 +292,7 @@ class EngineStdlibCoverageCheck extends UniTest:
     val out = Path.of("target/engine-stdlib-coverage.txt")
     Files.createDirectories(out.getParent)
     Files.writeString(out, report + "\n")
+    otherMismatches.result() shouldBe Nil
     val gaps = results.collect { case (f, (Outcome.KnownGap, _)) =>
       s"${f.ownerType}.${f.name}"
     }

@@ -75,14 +75,14 @@ class EnginePushDownFiltersTest extends UniTest:
     .lift(p)
     .orElse(p.children.iterator.flatMap(find(_)(f)).nextOption())
 
-  private def count(e: WvletEngine, query: String): Long =
-    withQuery(query)(q => e.execute(q).batches.map(_.size.toLong).sum)
+  private def rows(e: WvletEngine, query: String): Seq[String] =
+    withQuery(query)(q => e.execute(q).rows.map(_.mkString("|")).toSeq.sorted)
 
   /** The query returns the same rows with the pass and without it */
   private def sameRows(query: String, o: OptimizerOptions = options): Unit =
     val on = engine.withOptimizer(o)
-    count(on, query) shouldBe
-      count(on.withOptimizer(o.withDisabled(Optimization.PushDownFilters)), query)
+    rows(on, query) shouldBe
+      rows(on.withOptimizer(o.withDisabled(Optimization.PushDownFilters)), query)
 
   test("push a filter through a projection to the scan") {
     val query =
@@ -119,7 +119,7 @@ class EnginePushDownFiltersTest extends UniTest:
         |where (n_nationkey, n_regionkey) in (from nation where n_regionkey = 1 select n_nationkey, n_regionkey)
         |  and (n_nationkey, n_regionkey) in (from nation where n_nationkey < 10 select n_nationkey, n_regionkey)
         |select n_name""".stripMargin
-    count(engine, query) shouldBe 3
+    rows(engine, query).size shouldBe 3
     sameRows(query)
   }
 
@@ -465,17 +465,19 @@ class EnginePushDownFiltersTest extends UniTest:
   test("push a filter into both inputs of intersect and except") {
     for op <- Seq("intersect", "intersect all", "except", "except all") do
       val query =
-        s"""from orders
-           |select o_custkey as k
+        // A third of the customers have no order
+        s"""from customer
+           |select c_custkey as k
            |${op} {
-           |  from customer
-           |  select c_custkey as k
+           |  from orders
+           |  select o_custkey as k
            |}
            |where k < 100""".stripMargin
       val (p, _) = pushed(bound(query))
       p shouldMatch { case _: SetOp =>
       }
       filtersEveryInput(p) shouldBe true
+      rows(engine, query).nonEmpty shouldBe true
       sameRows(query)
   }
 
