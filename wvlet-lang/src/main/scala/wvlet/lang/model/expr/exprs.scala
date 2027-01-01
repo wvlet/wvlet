@@ -219,6 +219,13 @@ object NameExpr:
   /** Whether the name is made only of letters, digits, and underscores */
   def isPlainName(s: String): Boolean = s.matches("[_a-zA-Z][_a-zA-Z0-9]*")
 
+  /** The name as it is written in Wvlet, in quotes unless it reads as one word */
+  def inWvlet(s: String): String =
+    if isPlainName(s) && !isWvletReserved(s) then
+      s
+    else
+      quotedInWvlet(s)
+
   /** The name in the first kind of quotes that it doesn't have in it */
   def quotedInWvlet(s: String): String =
     val quote = "`\"'".find(q => !s.contains(q)).getOrElse('`')

@@ -278,9 +278,9 @@ enum TablePin:
       case AtVersion(v) =>
         s"at version ${v}"
       case AtSnapshot(n) =>
-        s"at snapshot ${n}"
+        s"at snapshot ${NameExpr.inWvlet(n)}"
       case AtBranch(n) =>
-        s"at branch ${n}"
+        s"at branch ${NameExpr.inWvlet(n)}"
       case c: Changes =>
         s"changes(${c.args})"
       case f: Files =>
@@ -316,7 +316,7 @@ object TablePin:
     /** The arguments after the table, e.g. `from: 120, net: true` */
     def args: String =
       val key =
-        c.key match
+        c.key.map(NameExpr.inWvlet) match
           case Seq() =>
             Nil
           case Seq(k) =>
@@ -324,7 +324,7 @@ object TablePin:
           case ks =>
             Seq(s"key: [${ks.mkString(", ")}]")
       (
-        c.since.fold(s"from: ${c.from}")(s => s"since: subscription '${s}'") +:
+        c.since.fold(s"from: ${c.from}")(s => s"since: subscription '${s.replace("'", "''")}'") +:
           (c.to.map(t => s"to: ${t}").toSeq ++ Option.when(c.net)("net: true") ++ key)
       ).mkString(", ")
 

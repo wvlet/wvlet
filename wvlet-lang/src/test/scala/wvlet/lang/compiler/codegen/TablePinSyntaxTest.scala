@@ -88,6 +88,22 @@ class TablePinSyntaxTest extends UniTest:
       print(s).trim shouldBe s
   }
 
+  test("should keep the quotes of names in pins") {
+    for s <- Seq(
+        "from t at snapshot `2026-01`",
+        "from t at snapshot `v1.2`",
+        "from t at branch `select`",
+        "restore table t at snapshot `a b`",
+        "from changes(t, from: 1, key: `a b`)",
+        "from changes(t, from: 1, key: [id, `order no`])",
+        "from changes(t, since: subscription 'it''s')"
+      )
+    do
+      val printed = print(s)
+      printed.trim shouldBe s
+      pinsOf(parse(printed)) shouldBe pinsOf(parse(s))
+  }
+
   test("should parse restore as a plain name outside restore table") {
     statements("restore table restore") match
       case List(r: RestoreTable) =>

@@ -2879,11 +2879,7 @@ class WvletGenerator(
     keyName(name)
 
   /** The key of a struct, which can also be in single quotes */
-  private def keyName(name: String): Doc =
-    if NameExpr.isPlainName(name) && !NameExpr.isWvletReserved(name) then
-      text(name)
-    else
-      text(NameExpr.quotedInWvlet(name))
+  private def keyName(name: String): Doc = text(NameExpr.inWvlet(name))
 
   /** A relation to print in braces, without those of its own */
   private def subquery(r: Relation): Doc =
