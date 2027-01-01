@@ -29,11 +29,11 @@ trait TextCompat:
     */
   def compileRegex(p: String, caseInsensitive: Boolean, dotAll: Boolean): Pattern
 
-  /** Java's upper case of a text, in no locale */
-  def rootUpperCase(s: String): String
-
-  /** Java's lower case of a text, in no locale */
-  def rootLowerCase(s: String): String
+  /**
+    * `upper` or `lower` of `s` by the platform's own function, or null where that may not map each
+    * code point alone, or is no faster
+    */
+  def platformCase(s: String, upper: Boolean): String
 
   /** Whether the platform's regex library has lookahead and lookbehind */
   def regexLookaround: Boolean
@@ -52,18 +52,11 @@ object TextFunctions extends TextCompatImpl:
     * `SS`, and a sigma at the end of a word is `σ`
     */
   def mapCase(s: String, upper: Boolean): String =
-    // Java maps ASCII texts the same way, and faster. Without a branch, this loop costs little
-    var all = 0
-    var i   = 0
-    while i < s.length do
-      all |= s.charAt(i)
-      i += 1
-    if all >= 128 then
-      mapCodePoints(s, upper)
-    else if upper then
-      rootUpperCase(s)
+    val fast = platformCase(s, upper)
+    if fast != null then
+      fast
     else
-      rootLowerCase(s)
+      mapCodePoints(s, upper)
 
   private def mapCodePoints(s: String, upper: Boolean): String =
     def mapped(cp: Int): Int =
