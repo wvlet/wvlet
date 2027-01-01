@@ -77,6 +77,7 @@ class EngineGuardedErrorsTest extends UniTest:
       "cast('2024-13-01' as date)",
       "cast('x' as double)",
       "date '2024-13-01'",
+      "decimal 'abc'",
       "timestamp '2024-01-01 25:00:00'",
       "year(timestamp_s '2024-13-01 00:00:00')",
       "date '2024-01-01' < 'abc'",

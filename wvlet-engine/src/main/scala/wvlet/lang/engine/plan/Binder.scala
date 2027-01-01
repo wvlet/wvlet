@@ -1824,7 +1824,14 @@ class Binder(
     Coalesce(bound, ScalarFunctions.valueType(bound.map(_.ptype)))
 
   private def decimalConst(d: DecimalLiteral): VExpr =
-    val v = JBigDecimal(d.value)
+    try
+      decimalConst(JBigDecimal(d.value), d)
+    catch
+      case _: NumberFormatException =>
+        // Other text fails like a cast of it, when a row reaches it
+        CastExpr(Const(d.value, PType.Str), PType.Decimal(18, 3), checked = true)
+
+  private def decimalConst(v: JBigDecimal, d: DecimalLiteral): VExpr =
     if v.precision() > 38 && d.value.forall(_.isDigit) then
       throw StatusCode
         .INVALID_ARGUMENT
