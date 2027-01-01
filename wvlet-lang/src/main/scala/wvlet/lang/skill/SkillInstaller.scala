@@ -368,7 +368,7 @@ object SkillInstaller:
     path.nonEmpty && !path.startsWith("/") && !path.contains('\\') && !path.contains(':') &&
       path.split('/').forall(part => part.nonEmpty && part != "." && part != "..")
 
-  private def hash(files: Seq[(String, String)]): String =
+  private[skill] def hash(files: Seq[(String, String)]): String =
     MurmurHash3.orderedHash(files.sortBy(_._1).map((p, c) => s"${p}\u0000${c}")).toHexString
 
   /**

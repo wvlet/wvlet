@@ -111,6 +111,21 @@ class IncrementalQueryTest extends UniTest:
       Left("calls random()")
   }
 
+  test("rebuild a model whose time window filters other rows than those of a source") {
+    of("from t left join { from u where d > now() } as r on t.x = r.x")
+      .sources
+      .left
+      .toOption
+      .get
+      .shouldContain("filters the right side of a left join by")
+    of("from t group by x agg d.max as m | where m > now()")
+      .sources
+      .left
+      .toOption
+      .get
+      .shouldContain("filters an aggregation by")
+  }
+
   test("rebuild a model whose CTE names could mean something else to the engine") {
     of("with t as { from t } from t").sources shouldBe Left("reads t where the CTE t isn't defined")
     of("with a as { from b } with b as { from t } from a").sources shouldBe
