@@ -212,8 +212,6 @@ class SltRunnerTest extends UniTest:
     // The file's value by chance, where the file divides as integers: DuckDB has 0.5
     val half = "SELECT a / 2 FROM t1 WHERE a = 1"
     query(half, "0", _.replace("a / 2", "cast(0 as double)")) shouldBe "rows differ"
-    // Nor is an untyped column excused before its rows are compared
-    query(half, "0", _.replace("a / 2", "cast(0 as float8)")) shouldBe "rows differ"
     // Exact values aren't compared with a tolerance
     run("query R nosort\nSELECT 12345678901.00\n----\n12345678901\n", _.replace("901.00", "902.00"))
       .map(_.label) shouldBe List("rows differ")
@@ -321,11 +319,6 @@ class SltRunnerTest extends UniTest:
     accepted(cast, SltOutcome.Differs(s"${m}; DuckDB agrees with the file")) shouldBe false
     accepted(cast, SltOutcome.OtherClass(s"${m}. Unlike DuckDB: integer is decimal")) shouldBe false
     accepted(cast, SltOutcome.TimedOut) shouldBe false
-    val zero = "random/expr/slt_good_89.slt:41011"
-    val z    = "expected [NULL], but got [29]"
-    accepted(zero, SltOutcome.Differs(s"${z}; DuckDB agrees with the file")) shouldBe true
-    accepted(zero, SltOutcome.Differs(s"${z}; DuckDB has other rows: x")) shouldBe false
-    accepted(zero, SltOutcome.OnlyFileDiffers(z)) shouldBe false
   }
 
   test("report an internal error as a failure, and other errors as rejected queries") {

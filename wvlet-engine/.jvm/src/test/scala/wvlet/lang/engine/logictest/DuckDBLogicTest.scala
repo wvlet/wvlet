@@ -87,6 +87,8 @@ class DuckDBLogicTest extends UniTest:
       fail(text.substring(text.lastIndexOf(s"\n${report.failures.size} failures")))
     verdict.below shouldBe Nil
     if full then
+      // Without a floor, all queries of a folder could stop working unseen
+      report.compared.filter(_._2 > 0).keySet.diff(floors.keySet) shouldBe Set.empty
       DuckDBDialect.excluded.keySet.diff(names) shouldBe Set.empty
     verdict.unlike shouldBe Nil
   }

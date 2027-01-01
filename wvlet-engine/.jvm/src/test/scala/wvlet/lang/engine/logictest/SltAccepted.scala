@@ -39,25 +39,9 @@ object SltAccepted:
       onlyFile("random/expr/slt_good_14.slt:50056" -> "expected [1141], but got [1167]")
     ),
     Entry(
-      "FLOAT8 is an unknown type",
-      "wvlet-correctness-float8-is-an-unknown-type: the values are right, the column is untyped",
-      r =>
-        otherClass(r) && r.sql.toUpperCase.contains("FLOAT8") &&
-          r.outcome.detail.endsWith(". Unlike DuckDB: double is untyped")
-    ),
-    Entry(
       "INT overflow",
-      "wvlet-correctness-int32-overflow: DuckDB fails, the engine widens as SQLite does",
+      "DuckDB fails on a product the engine doesn't need, as in a bound of NULL BETWEEN a * b AND c",
       r => otherClass(r) && r.outcome.detail.contains("Overflow in multiplication of INT32")
-    ),
-    Entry(
-      "-0.0 is not 0",
-      "wvlet-correctness-negative-zero-equality",
-      wrong(
-        "random/expr/slt_good_61.slt:21617"   -> "expected [-40], but got [NULL]",
-        "random/expr/slt_good_89.slt:41011"   -> "expected [NULL], but got [29]",
-        "random/groupby/slt_good_7.slt:61460" -> "expected [-81 NULL], but got [-81 0]"
-      )
     )
   )
 
@@ -68,14 +52,6 @@ object SltAccepted:
     val expected = places.toMap
     r =>
       expected.get(s"${r.file}:${r.line}").exists(m => r.outcome == SltOutcome.OnlyFileDiffers(m))
-
-  /** One query of one wrong result */
-  private def wrong(places: (String, String)*): SltResult => Boolean =
-    val expected = places.toMap
-    r =>
-      expected
-        .get(s"${r.file}:${r.line}")
-        .exists(m => r.outcome == SltOutcome.Differs(s"${m}; DuckDB agrees with the file"))
 
   private def otherClass(r: SltResult): Boolean =
     r.outcome match

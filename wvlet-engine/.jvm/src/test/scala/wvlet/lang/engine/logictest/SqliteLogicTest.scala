@@ -92,6 +92,9 @@ abstract class SqliteLogicSuite(
     // The first only go up, the second only down
     verdict.below shouldBe Nil
     verdict.above shouldBe Nil
+    // An accepted difference that is gone could come back unseen
+    if runsFull then
+      report.accepted shouldBe ceilings
   }
 
   test("replay one query") {
