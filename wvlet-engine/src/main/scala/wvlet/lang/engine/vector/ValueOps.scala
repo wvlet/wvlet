@@ -797,8 +797,12 @@ object ValueOps:
     else
       ("0" * (width - s.length)) + s
 
-  private[vector] def isInfinite(micros: Long): Boolean =
+  private[engine] def isInfinite(micros: Long): Boolean =
     micros == Long.MaxValue || micros == -Long.MaxValue
+
+  /** Whether `days` is one of DuckDB's infinite dates */
+  private[engine] def isInfiniteDate(days: Int): Boolean =
+    days == Int.MaxValue || days == -Int.MaxValue
 
   /**
     * DuckDB's text of its infinite dates and timestamps, which it stores as the largest value of
