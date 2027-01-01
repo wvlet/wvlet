@@ -25,22 +25,27 @@ import scala.util.Try
 class SqlParserStackTest extends UniTest:
   private val stackSize = 640 * 1024
 
+  private def parseOnSmallStack(sql: String): Unit =
+    var result: Option[Try[Any]] = None
+    val thread                   = Thread(
+      null,
+      () => result = Some(Try(SqlParser(CompilationUnit.fromSqlString(sql)).parse())),
+      "nested-expression",
+      stackSize
+    )
+    thread.start()
+    thread.join()
+    result.foreach(_.get)
+    result.isDefined shouldBe true
+
   for (open, close) <- Seq("(" -> ")", "abs(" -> ")", "[" -> "]") do
     test(s"should parse 200 nested ${open}${close} on a stack of 640 KB") {
-      val sql                         = s"select ${open * 200}1${close * 200} as x"
-      var result: Option[Try[String]] = None
-      val thread                      = Thread(
-        null,
-        () =>
-          result = Some(
-            Try(SqlParser(CompilationUnit.fromSqlString(sql)).parse().getClass.getName)
-          ),
-        "nested-expression",
-        stackSize
-      )
-      thread.start()
-      thread.join()
-      result.get.get shouldContain "PackageDef"
+      parseOnSmallStack(s"select ${open * 200}1${close * 200} as x")
+    }
+
+  for link <- Seq("[1]", ".a", ".abs()", "::int") do
+    test(s"should parse a chain of 5000 ${link} on a stack of 640 KB") {
+      parseOnSmallStack(s"select x${link * 5000} as x")
     }
 
 end SqlParserStackTest
