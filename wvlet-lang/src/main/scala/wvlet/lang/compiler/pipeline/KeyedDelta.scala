@@ -79,7 +79,7 @@ object KeyedDelta:
     // `post`: whether operators run over the key-local one, so its rows aren't the model's rows
     def find(r: Relation, post: Boolean): Option[Either[String, KeyedDelta]] =
       r match
-        case w @ (_: Query | _: BracedRelation | _: NamedRelation) =>
+        case w @ (_: Query | _: BracedRelation) =>
           find(w.asInstanceOf[UnaryRelation].child, post)
         // The name of a subquery or an inlined CTE changes neither its rows nor its columns
         case a: AliasedRelation if a.columnNames.isEmpty =>

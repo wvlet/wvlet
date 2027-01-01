@@ -145,20 +145,6 @@ case class AliasedRelation(
 
 end AliasedRelation
 
-case class NamedRelation(child: Relation, name: NameExpr, span: Span)
-    extends UnaryRelation
-    with Selection:
-  override def toString: String = s"NamedRelation[${name.fullName}](${child})"
-
-  override def selectItems: List[Attribute] =
-    // Produce a dummy AllColumns node for SQLGenerator
-    List(AllColumns(Wildcard(NoSpan), None, NoSpan))
-
-  override def relationType: RelationType = AliasedType(
-    Name.typeName(name.leafName),
-    child.relationType
-  )
-
 case class Values(rows: List[Expression], schema: RelationType = EmptyRelationType, span: Span)
     extends Relation
     with LeafPlan:
@@ -181,19 +167,6 @@ case class Values(rows: List[Expression], schema: RelationType = EmptyRelationTy
             typeOfRows = Some(rowType)
           rowType
       }
-
-//  override def outputAttributes: Seq[Attribute] =
-//    val values = rows.map { row =>
-//      row match
-//        case r: RowConstructor =>
-//          r.values
-//        case other =>
-//          Seq(other)
-//    }
-//    val columns = (0 until values.head.size).map { i =>
-//      MultiSourceColumn(EmptyName, values.map(_(i)), None)
-//    }
-//    columns
 
 object Values:
   /**
@@ -638,32 +611,6 @@ object Project:
   end columnName
 
 end Project
-
-/**
-  * Transform a subset of columns in the input relation
-  * @param child
-  * @param transformItems
-  * @param nodeLocation
-  */
-case class Transform(child: Relation, transformItems: List[Attribute], span: Span)
-    extends UnaryRelation
-    with Selection
-    with LogSupport:
-  override def toString: String = s"Transform[${transformItems.mkString(", ")}](${child})"
-  override def selectItems: List[Attribute] = transformItems
-
-  override lazy val relationType: RelationType =
-    val inputRelation = child.relationType
-    val newColumns    = List.newBuilder[NamedType]
-    // Detect newly added columns
-    transformItems.foreach { x =>
-      if inputRelation.fields.exists(p => p.name.name != x.fullName) then
-        newColumns += NamedType(Name.termName(x.nameExpr.leafName), x.dataType)
-    }
-    RelationType.projectColumns(
-      newColumns.result() ++ child.relationType.fields,
-      child.relationType
-    )
 
 /**
   * Application of a partial query to an input relation. This is an intermediate representation that
@@ -1202,87 +1149,7 @@ case class UnpivotKey(
   /** Get the value column name, using "value" as default if not specified */
   def getValueColumnName: Identifier = valueColumnName.getOrElse(UnquotedIdentifier("value", span))
 
-/**
-  * Tradtional SQL aggregation node with SELECT clause
-  * @param child
-  * @param selectItems
-  * @param groupingKeys
-  * @param having
-  * @param nodeLocation
-  */
-case class SQLSelect(
-    child: Relation,
-    selectItems: List[Attribute],
-    groupingKeys: List[GroupingKey],
-    having: List[Filter],
-    filters: List[Filter],
-    orderBy: Seq[SortItem],
-    limit: Option[Expression],
-    span: Span
-) extends UnaryRelation
-    with Selection:
-  override def toString =
-    s"AggregateSelect[${groupingKeys.mkString(",")}](Select[${selectItems.mkString(
-        ", "
-      )}](${child}))"
-
-  override lazy val relationType: RelationType = ProjectedType(
-    Name.typeName(RelationType.newRelationTypeName),
-    selectItems.map {
-      case n: NamedType =>
-        n
-      case a =>
-        NamedType(Name.termName(a.nameExpr.leafName), a.dataType)
-    },
-    child.relationType
-  )
-
-/**
-  * SQL statement categories for classification purposes. This is separate from the Update trait
-  * which is used for JDBC execution routing (executeUpdate() vs executeQuery()).
-  *
-  * Categories are based on SQL standard classifications:
-  *   - DDL: Data Definition Language - schema modifications (CREATE, ALTER, DROP)
-  *   - DML: Data Manipulation Language - data modifications (INSERT, UPDATE, DELETE)
-  *   - DQL: Data Query Language - data retrieval (SELECT)
-  *   - DCL: Data Control Language - access control and session management (GRANT, REVOKE, PREPARE)
-  *   - TCL: Transaction Control Language - transaction management (COMMIT, ROLLBACK)
-  *   - Utility: Database utilities (SHOW, DESCRIBE, EXPLAIN, USE)
-  *   - Others: Unclassified statements
-  */
-enum StatementCategory:
-  case DDL     // Data Definition Language: CREATE, ALTER, DROP, etc.
-  case DML     // Data Manipulation Language: INSERT, UPDATE, DELETE, etc.
-  case DQL     // Data Query Language: SELECT
-  case DCL     // Data Control Language: GRANT, REVOKE, prepared statements
-  case TCL     // Transaction Control Language: COMMIT, ROLLBACK, etc.
-  case Utility // Utility commands: SHOW, DESCRIBE, EXPLAIN, USE, etc.
-  case Others  // Unclassified statements
-
 trait TopLevelStatement extends LogicalPlan:
-  /**
-    * Statement category for privilege checks and optimization. The default is Others. This is
-    * purely informational and separate from the Update trait which determines JDBC routing.
-    *
-    * Examples:
-    *   - A statement can be category=DDL but still require executeUpdate() (e.g., Truncate,
-    *     CreateTableAs)
-    *   - The category reflects the semantic purpose of the statement per SQL standards
-    *   - Use requiresExecuteUpdate to check if JDBC executeUpdate() is needed
-    *
-    * @return
-    *   the statement category
-    */
-  def category: StatementCategory = StatementCategory.Others
-
-  /** Helper method to check if this is a DDL statement */
-  def isDDL: Boolean = category == StatementCategory.DDL
-
-  /** Helper method to check if this is a DML statement */
-  def isDML: Boolean = category == StatementCategory.DML
-
-  /** Helper method to check if this is a DQL statement */
-  def isDQL: Boolean = category == StatementCategory.DQL
 
   /** Helper method to check if this statement requires executeUpdate() for JDBC */
   def requiresExecuteUpdate: Boolean = false
@@ -1296,8 +1163,7 @@ trait TopLevelStatement extends LogicalPlan:
   *   - PREPARE, EXECUTE, DEALLOCATE (prepared statements)
   */
 trait DCL extends TopLevelStatement with LeafPlan:
-  override def relationType: RelationType  = EmptyRelationType
-  override def category: StatementCategory = StatementCategory.DCL
+  override def relationType: RelationType = EmptyRelationType
 
 trait QueryStatement extends UnaryRelation with TopLevelStatement
 
@@ -1308,8 +1174,7 @@ case class Query(body: Relation, span: Span) extends QueryStatement with Filteri
     b += body
     b.result()
 
-  override def relationType: RelationType  = body.relationType
-  override def category: StatementCategory = StatementCategory.DQL
+  override def relationType: RelationType = body.relationType
 
 // Joins
 case class Join(
@@ -1327,23 +1192,6 @@ case class Join(
 
   override def toString: String          = s"${joinType}[${cond}](left:${left}, right:${right})"
   def withCond(cond: JoinCriteria): Join = this.copy(cond = cond)
-
-//
-//  override def outputAttributes: Seq[Attribute] =
-//    cond match
-//      case ju: ResolvedJoinUsing =>
-//        val joinKeys = ju.keys
-//        val otherAttributes = inputAttributes
-//          // Expand AllColumns here
-//          .flatMap(_.outputAttributes)
-//          .filter { x =>
-//            !joinKeys.exists(jk => jk.nameExpr == x.nameExpr)
-//          }
-//        // report join keys (merged) and other attributes
-//        joinKeys ++ otherAttributes
-//      case _ =>
-//        // Report including duplicated name columns
-//        inputAttributes
 
   /**
     * The names of the columns that a NATURAL join matches: those of the left input that the right
@@ -1449,63 +1297,6 @@ sealed trait SetOperation extends Relation with LogSupport:
         UnresolvedRelationType(RelationType.newRelationTypeName)
       case head :: rest =>
         SetOperation.mergeTypes(head, rest)
-
-//  override def outputAttributes: Seq[Attribute] = mergeOutputAttributes
-//  protected def mergeOutputAttributes: Seq[Attribute] =
-//    // Collect all input attributes
-//    def collectInputAttributes(rels: Seq[Relation]): Seq[Seq[Attribute]] = rels.flatMap {
-//      case s: SetOperation =>
-//        collectInputAttributes(s.children)
-//      case other =>
-//        Seq(
-//          other
-//            .outputAttributes
-//            .flatMap {
-//              case a: AllColumns =>
-//                a.inputAttributes
-//              case other =>
-//                other.inputAttributes match
-//                  case x if x.length <= 1 =>
-//                    x
-//                  case inputs =>
-//                    Seq(MultiSourceColumn(EmptyName, inputs, None))
-//            }
-//        )
-//    }
-//
-//    val outputAttributes: Seq[Seq[Attribute]] = collectInputAttributes(children)
-//
-//    // Verify all relations have the same number of columns
-////    require(
-////      outputAttributes.map(_.size).distinct.size == 1,
-////      "All relations in set operation must have the same number of columns",
-////      nodeLocation
-////    )
-//
-//    // Transpose a set of relation columns into a list of same columns
-//    // relations: (Ra(a1, a2, ...), Rb(b1, b2, ...))
-//    // column lists: ((a1, b1, ...), (a2, b2, ...)
-//    val sameColumnList = outputAttributes.transpose
-//    sameColumnList.map { columns =>
-//      val head = columns.head
-//      // val qualifiers = columns.m
-//      val distinctColumnNames = columns.map(_.nameExpr).distinctBy(_.leafName)
-//      val col = MultiSourceColumn(
-//        // If all column has the same name, use it
-//        if distinctColumnNames.size == 1 then
-//          distinctColumnNames.head
-//        else
-//          EmptyName
-//        ,
-//        inputs = columns.toSeq,
-//        None
-//      )
-//        // In set operations, if different column names are merged into one column, the first column name will be used
-//        .withAlias(head.nameExpr)
-//      col
-//    }
-//
-//  end mergeOutputAttributes
 
 end SetOperation
 
@@ -1857,13 +1648,6 @@ case class Unnest(columns: Seq[Expression], withOrdinality: Boolean, span: Span)
   override lazy val relationType: RelationType =
     // TODO
     UnresolvedRelationType(RelationType.newRelationTypeName)
-
-//  override def outputAttributes: Seq[Attribute] = columns.map {
-//    case arr: ArrayConstructor =>
-//      ResolvedAttribute(Name.termName(ULID.newULIDString), arr.elementType, None, arr.nodeLocation)
-//    case other =>
-//      SingleColumn(EmptyName, other, other.nodeLocation)
-//  }
 
 case class Lateral(query: Relation, span: Span) extends UnaryRelation:
   override def child: Relation = query

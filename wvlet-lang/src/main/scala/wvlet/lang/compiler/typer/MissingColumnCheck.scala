@@ -423,8 +423,6 @@ private[lang] object MissingColumnCheck:
           visitItems(a.newColumns, inputs)
         case p: PrependColumnsToRelation =>
           visitItems(p.newColumns, inputs)
-        case t: Transform =>
-          visitItems(t.transformItems, inputs)
         case g: GroupBy =>
           // A select that repeats the key's name isn't an alias for it
           g.groupingKeys
@@ -505,12 +503,6 @@ private[lang] object MissingColumnCheck:
           visitPlan(i.in, scope, bound)
         case i: NotInRelation =>
           visit(i.a)
-          visitPlan(i.in, scope, bound)
-        case i: TupleInRelation =>
-          visit(i.tuple)
-          visitPlan(i.in, scope, bound)
-        case i: TupleNotInRelation =>
-          visit(i.tuple)
           visitPlan(i.in, scope, bound)
         case l: LambdaExpr =>
           visitExpr(l.body, scope, bound ++ l.args.map(_.leafName.toLowerCase))

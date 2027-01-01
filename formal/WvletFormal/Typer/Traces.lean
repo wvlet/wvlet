@@ -58,10 +58,6 @@ def canCoerceCases : List String :=
   pairs.map fun (a, b) =>
     jobj [("from", jstr (name a)), ("to", jstr (name b)), ("result", jbool (canCoerce a b))]
 
-def widenCases : List String :=
-  pairs.map fun (a, b) =>
-    jobj [("from", jstr (name a)), ("to", jstr (name b)), ("result", jstr (name (widen a b)))]
-
 /-- Every list of length 0 to 3 over the domain. -/
 def lists : List (List Ty) :=
   let l1 := domain.map ([·])
@@ -100,7 +96,6 @@ def fixture : String :=
   "  \"types\": " ++ jtypes domain ++ ",\n" ++
   "  \"unify\": " ++ jarrayLines unifyCases ++ ",\n" ++
   "  \"canCoerce\": " ++ jarrayLines canCoerceCases ++ ",\n" ++
-  "  \"widen\": " ++ jarrayLines widenCases ++ ",\n" ++
   "  \"findCommonType\": " ++ jarrayLines commonTypeCases ++ ",\n" ++
   "  \"decimals\": " ++ jarrayLines decimalCases ++ "\n" ++
   "}\n"

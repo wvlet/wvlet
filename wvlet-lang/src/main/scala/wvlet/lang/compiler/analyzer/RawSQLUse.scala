@@ -91,8 +91,6 @@ private[compiler] object RawSQLUse:
           functions.collect { case f: FunctionDef =>
             ofFunction(f)
           }
-      case a: TypeAlias =>
-        List(read(a).copy(defined = Set(lower(a.alias.leafName))))
       case i: Import =>
         i.alias.map(a => read(i).copy(defined = Set(lower(a.leafName)))).toList
       case v: ValDef =>

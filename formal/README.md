@@ -9,7 +9,7 @@ Machine-checked models of Wvlet behavior where example-based tests sample poorly
 - The activity item state machine: the fenced `ItemStore` operations, `TaskQueue` restarts and
   lease expiry, and `BatchExecutor` restart reconciliation.
 - The compiler's common-type and coercion rules (`TypeInference` in wvlet-lang): `unify`,
-  `findCommonType`, `canCoerce`, and `widen`.
+  `findCommonType`, and `canCoerce`.
 - The typer's operator result types (`TyperRules` in wvlet-lang): sign prefixes, arithmetic,
   `=` / `!=`, ordering comparisons, and `and` / `or`.
 - `wvlet build` ordering (`ModelOrder` in wvlet-lang): edges through ephemeral models, selector
@@ -127,7 +127,7 @@ lake exe oltp-traces        # regenerate the OLTP conformance fixture
 | `WvletFormal/Activity/Store.lean` | `claimItem`, `markCancelling`, `reportResult` | stale attempts and final items are never changed; attempts are never changed by the store; the transition table (`StoreEdge`) |
 | `WvletFormal/Activity/Protocol.lean` | new attempts, lease expiry, `TaskQueue.recover`, `BatchExecutor.recoverItems`, the interruption of a batch | work that outlives its batch is found again by a resumed one (`detached_then_resumed`); a restart never re-executes an in-flight attempt; reruns need their policy flag; `claimed_nodup`: no attempt is ever claimed twice, under any interleaving |
 | `WvletFormal/Activity/Traces.lean`, `Main.lean` | — | exports the activity conformance fixture |
-| `WvletFormal/Typer/Coercion.lean` | `unify`, `findCommonType`, `canCoerce`, `widen` over a type domain where `other n` stands for every type no rule mentions | `unify` is the least upper bound of a widening order (`unify_isLub`), hence commutative, associative, and idempotent, with NoType as identity and `error` absorbing; `findCommonType_eq_foldl`: on NoType-free lists, `findCommonType` is a fold of `unify`, so `CASE` typing ignores branch order; `unify_upper_canCoerce` / `unify_least_canCoerce`: the result relates to `canCoerce` as an upper bound, and as the least one once the string-concatenation rule is excluded |
+| `WvletFormal/Typer/Coercion.lean` | `unify`, `findCommonType`, `canCoerce` over a type domain where `other n` stands for every type no rule mentions | `unify` is the least upper bound of a widening order (`unify_isLub`), hence commutative, associative, and idempotent, with NoType as identity and `error` absorbing; `findCommonType_eq_foldl`: on NoType-free lists, `findCommonType` is a fold of `unify`, so `CASE` typing ignores branch order; `unify_upper_canCoerce` / `unify_least_canCoerce`: the result relates to `canCoerce` as an upper bound, and as the least one once the string-concatenation rule is excluded |
 | `WvletFormal/Typer/CommonType.lean` | `findCommonType` of a list with decimals | the common type of integers and decimals holds the digits of every branch (`withDecimals_holds`) and is the smallest that does (`withDecimals_least`) up to 38 digits, whatever the order of the branches |
 | `WvletFormal/Typer/Traces.lean`, `TyperTraces.lean` | — | exports the typer conformance fixture |
 | `WvletFormal/Typer/Operators.lean` | `arithmeticType`, `equalityType`, `comparisonType`, `logicalType` over the coercion model's `Ty` plus dates, timestamps, times, durations, known and unresolved decimals, unresolved types, and function references | operand order matters only for subtraction and division (`d - 5`, `i / 2`): `arith_comm`, `compare_comm`, `logical_comm`; `arithIn_divide`: an exact `/` of numbers (DuckDB, the engine) is a REAL, FLOAT, or DOUBLE; `arith_numeric`: otherwise, on numeric and NULL operands arithmetic is `unify`, hence their least upper bound (`arith_numeric_isLub`); an error operand yields an error (`arith_error_left`, `compare_error_left`, `logical_error_left`, and their right-hand versions); `arith_noType_iff`: arithmetic is untyped exactly while an operand is untyped and none is an error (likewise `logical_deferred`), and a comparison is boolean or an error, never untyped (`compare_cases`); `arith_decimal`: a decimal result keeps the larger scale and, below 38 digits, the larger integer part |
@@ -258,7 +258,7 @@ behavior as traces:
   `InMemoryItemStore`, `SQLiteItemStore`, `TaskQueue`, and `BatchExecutor.recoverItems`.
 - `lake exe typer-traces` writes
   `wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/typer/typer-traces.json`: every pair of
-  the domain for `unify`, `canCoerce`, and `widen`, and every list of up to three types for
+  the domain for `unify` and `canCoerce`, and every list of up to three types for
   `findCommonType`, with lists of decimals and other numbers. `TypeCoercionConformanceTest` (langJVM) replays it against `TypeInference`,
   binding each `other n` to a concrete type (date and varchar) and comparing errors
   by error-ness, since the model abstracts error messages.

@@ -18,17 +18,6 @@ case class AlterVariable(
     span: Span
 ) extends DDL
 
-//enum DescribeTarget:
-//  case DATABASE
-//  case CATALOG
-//  case SCHEMA
-//  case TABLE
-//
-//case class DescribeStmt(target: DescribeTarget, name: QualifiedName, span: Span)
-//    extends TopLevelStatement
-//    with LeafPlan:
-//  override def relationType: RelationType = EmptyRelationType
-
 case class UpdateRows(
     target: TableOrFileName,
     assignments: List[UpdateAssignment],

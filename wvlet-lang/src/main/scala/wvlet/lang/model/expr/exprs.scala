@@ -98,8 +98,6 @@ case class TypedExpression(
 ) extends UnaryExpression:
   override protected def structuralType: DataType = targetType
 
-case class TableAlias(name: NameExpr, alias: NameExpr, span: Span) extends LeafExpression
-
 /**
   * variable name, function name, type name, etc. The name might have a qualifier.
   */
@@ -459,26 +457,9 @@ sealed trait JoinOnTheSameColumns extends JoinCriteria:
 case class JoinUsing(columns: List[NameExpr], span: Span) extends JoinOnTheSameColumns:
   override def children: Seq[Expression] = columns
 
-case class ResolvedJoinUsing(keys: List[MultiSourceColumn], span: Span)
-    extends JoinOnTheSameColumns:
-  override def columns: List[NameExpr] = keys.map { k =>
-    k.nameExpr
-  }
-
-  override def children: Seq[Expression] = columns
-  override lazy val resolved: Boolean    = true
-
 case class JoinOn(expr: Expression, span: Span) extends JoinCriteria with UnaryExpression:
   override def child: Expression = expr
   override def toString: String  = s"JoinOn(${expr})"
-
-/**
-  * Join condition used only when join keys are resolved
-  */
-case class JoinOnEq(keys: Seq[Expression], span: Span) extends JoinCriteria with LeafExpression:
-  // require(keys.forall(_.resolved), s"all keys of JoinOnEq must be resolved: ${keys}", nodeLocation)
-
-  override def children: Seq[Expression] = keys
 
 case class SortItem(
     sortKey: Expression,
@@ -642,8 +623,6 @@ sealed trait ConditionalExpression extends Expression:
   // Statically known type, assigned at construction (issue #71)
   this.tpe = DataType.BooleanType
 
-case class NoOp(span: Span) extends ConditionalExpression with LeafExpression
-
 case class Eq(left: Expression, right: Expression, span: Span)
     extends ConditionalExpression
     with BinaryExpression:
@@ -722,14 +701,6 @@ case class TupleNotIn(tuple: Expression, list: List[Expression], span: Span)
     extends ConditionalExpression:
   override def children: Seq[Expression] = Seq(tuple) ++ list
 
-case class TupleInRelation(tuple: Expression, in: Relation, span: Span)
-    extends ConditionalExpression:
-  override def children: Seq[Expression] = Seq(tuple) ++ in.childExpressions
-
-case class TupleNotInRelation(tuple: Expression, in: Relation, span: Span)
-    extends ConditionalExpression:
-  override def children: Seq[Expression] = Seq(tuple) ++ in.childExpressions
-
 sealed trait LikeExpression extends ConditionalExpression:
   def left: Expression
   def right: Expression
@@ -756,11 +727,6 @@ case class RLike(left: Expression, right: Expression, span: Span) extends RLikeE
 
 case class NotRLike(left: Expression, right: Expression, span: Span) extends RLikeExpression:
   override def operatorName: String = "not rlike"
-
-case class Contains(left: Expression, right: Expression, span: Span)
-    extends ConditionalExpression
-    with BinaryExpression:
-  override def operatorName: String = "contains"
 
 case class DistinctFrom(left: Expression, right: Expression, span: Span)
     extends ConditionalExpression
@@ -979,18 +945,6 @@ enum Sign(val symbol: String):
   case Positive extends Sign("+")
   case Negative extends Sign("-")
 
-// Set quantifier
-sealed trait SetQuantifier extends LeafExpression:
-  def isDistinct: Boolean
-  override def toString: String = getClass.getSimpleName
-
-case class All(span: Span) extends SetQuantifier:
-  override def isDistinct: Boolean = false
-
-case class DistinctSet(span: Span) extends SetQuantifier:
-  override def toString: String    = "DISTINCT"
-  override def isDistinct: Boolean = true
-
 case class This(givenDataType: DataType, span: Span) extends LeafExpression:
   override protected def structuralType: DataType = givenDataType
 
@@ -1081,11 +1035,6 @@ case class JsonLiteral(value: String, span: Span) extends Literal with LeafExpre
   this.tpe = DataType.JsonType
   override def stringValue: String = value
 
-case class TimeLiteral(value: String, span: Span) extends Literal with LeafExpression:
-  // Statically known type, assigned at construction (issue #71)
-  this.tpe = DataType.TimestampType(TimestampField.TIME, false)
-  override def stringValue: String = value
-
 case class TimestampLiteral(value: String, span: Span) extends Literal with LeafExpression:
   // Statically known type, assigned at construction (issue #71)
   this.tpe = DataType.TimestampType(TimestampField.TIMESTAMP, false)
@@ -1116,11 +1065,6 @@ case class DecimalLiteral(value: String, override val stringValue: String, span:
           TypeVariable(Name.typeName("precision")),
           TypeVariable(Name.typeName("scale"))
         )
-
-case class CharLiteral(value: String, span: Span) extends Literal with LeafExpression:
-  // Statically known type, assigned at construction (issue #71)
-  this.tpe = DataType.CharType(None)
-  override def stringValue: String = value
 
 case class DoubleLiteral(value: Double, override val stringValue: String, span: Span)
     extends Literal
@@ -1437,17 +1381,11 @@ enum JsonObjectModifier(val expr: String):
 
 abstract sealed class CurrentTimeBase(name: String, precision: Option[Int]) extends LeafExpression
 
-case class CurrentTime(precision: Option[Int], span: Span)
-    extends CurrentTimeBase("current_time", precision)
-
 case class CurrentDate(precision: Option[Int], span: Span)
     extends CurrentTimeBase("current_date", precision)
 
 case class CurrentTimestamp(precision: Option[Int], span: Span)
     extends CurrentTimeBase("current_timestamp", precision)
-
-case class CurrentLocalTime(precision: Option[Int], span: Span)
-    extends CurrentTimeBase("localtime", precision)
 
 case class CurrentLocalTimeStamp(precision: Option[Int], span: Span)
     extends CurrentTimeBase("localtimestamp", precision)
@@ -1468,9 +1406,6 @@ case class Cast(expr: Expression, castType: DataType, tryCast: Boolean = false, 
     extends UnaryExpression:
   override def child: Expression                  = expr
   override protected def structuralType: DataType = castType
-
-case class SchemaProperty(key: NameExpr, value: Expression, span: Span) extends Expression:
-  override def children: Seq[Expression] = Seq(key, value)
 
 sealed trait TableElement extends Expression
 

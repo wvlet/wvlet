@@ -72,9 +72,8 @@ object FoldReachableSeeds extends Phase("fold-reachable-seeds"):
               case b =>
                 ok(b)
           base && f.window.isEmpty && f.filter.isEmpty && f.args.forall(a => ok(a.value))
-        case _: SubQueryExpression | _: InRelation | _: NotInRelation | _: TupleInRelation |
-            _: TupleNotInRelation | _: Exists | _: DotRef | _: ContextInputRef | _: LambdaExpr |
-            _: Window =>
+        case _: SubQueryExpression | _: InRelation | _: NotInRelation | _: Exists | _: DotRef |
+            _: ContextInputRef | _: LambdaExpr | _: Window =>
           false
         case other =>
           other.children.forall(ok)

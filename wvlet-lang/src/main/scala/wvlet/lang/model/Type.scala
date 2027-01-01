@@ -54,13 +54,6 @@ object Type:
     override def isResolved: Boolean     = false
 
   /**
-    * Represents the unit type (no value produced)
-    */
-  case object UnitType extends Type:
-    override def typeDescription: String = "Unit"
-    override def isResolved: Boolean     = true
-
-  /**
     * Type variable for type inference (future use)
     */
   case class TypeVar(id: Int) extends Type:

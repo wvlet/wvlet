@@ -50,9 +50,6 @@ class WindowCollector(
     input.fields ++ calls.zipWithIndex.map((c, i) => Field(s"__wv_win${i}", c.ptype))
   )
 
-  /** The window operator over `op`, whose schema is the collector's input */
-  def build(op: Operator): Operator = WindowOp(op, calls.toIndexedSeq, schema)
-
   def ref(binder: Binder, e: Expression): VExpr =
     val call = toCall(binder, e)
     val id   = call.id

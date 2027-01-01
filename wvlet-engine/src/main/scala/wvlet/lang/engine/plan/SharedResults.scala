@@ -280,8 +280,6 @@ trait SharedResults:
     private lazy val uniqueNames  = body.schema.names.distinct.size == body.schema.size
     private lazy val bodyPosition = body.schema.names.zipWithIndex.toMap
 
-    def isFinalized: Boolean = finalized.nonEmpty
-
     /** Record that a reader reads these body output positions */
     def need(positions: Iterable[Int]): Unit = needed ++= positions
 

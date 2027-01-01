@@ -335,7 +335,6 @@ object DataType extends LogSupport:
       * Produces a double-quoted (SQL) or backquoted name (Wvlet) name if necessary
       * @return
       */
-    def toSQLAttributeName: String   = name.toSQLAttributeName
     def toWvletAttributeName: String = name.toWvletAttributeName
 
   /** `t` as a Wvlet query declares it. Unlike `wvExpr`, it keeps the time zone of a timestamp */
@@ -731,9 +730,6 @@ object DataType extends LogSupport:
   ).toSet
 
   def isKnownTypeName(s: String): Boolean = knownTypeNames.contains(s)
-
-  def isKnownGenericTypeName(s: String): Boolean   = isKnownGenericTypeName(Name.typeName(s))
-  def isKnownGenericTypeName(s: TypeName): Boolean = knownGenericTypeNames.contains(s)
 
   def isPrimitiveTypeName(s: String): Boolean         = isPrimitiveTypeName(Name.typeName(s))
   def isPrimitiveTypeName(tpeName: TypeName): Boolean = primitiveTypeTable.contains(tpeName)

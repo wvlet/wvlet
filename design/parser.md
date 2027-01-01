@@ -1,6 +1,6 @@
 # Scanners and parsers
 
-`wvlet.lang.compiler.parser` turns the text of a unit into an unresolved plan. `WvletScanner` and `SqlScanner` share `ScannerBase`, and the hand-written `WvletParser` and `SqlParser` share `SyntaxErrorReporter`. The Markdown parser is separate and accepts any text.
+`wvlet.lang.compiler.parser` turns the text of a unit into an unresolved plan. `WvletScanner` and `SqlScanner` share `ScannerBase`, and the hand-written `WvletParser` and `SqlParser` share `SyntaxErrorReporter`.
 
 ## Strict parsing
 

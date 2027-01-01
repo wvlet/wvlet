@@ -41,13 +41,6 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
     extends ScannerBase[WvletToken](sourceFile, config):
   import WvletToken.*
 
-  def inStringInterpolation: Boolean =
-    currentRegion match
-      case _: InString =>
-        true
-      case _ =>
-        false
-
   // The last result of peekAhead, the offset it starts from, and the region there
   private var peeked: Array[TokenData[WvletToken]] = Array.empty
   private var peekedFrom: Int                      = -1

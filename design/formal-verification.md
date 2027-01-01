@@ -43,7 +43,7 @@ For every row: update the Lean model first, regenerate the fixture with `cd form
 | When changing | Model | Regenerate | Run |
 | --- | --- | --- | --- |
 | Activity state transitions (`ItemStore`, `TaskQueue`, `BatchExecutor.recoverItems`) | `WvletFormal/Activity/` | `activity-traces` | `./sbt "runnerJVM/testOnly *ActivityModelConformanceTest"` |
-| `unify`, `findCommonType`, `canCoerce`, or `widen` in `TypeInference` | `WvletFormal/Typer/Coercion.lean`, and `CommonType.lean` for decimals | `typer-traces` | `./sbt "langJVM/testOnly *TypeCoercionConformanceTest"` |
+| `unify`, `findCommonType`, or `canCoerce` in `TypeInference` | `WvletFormal/Typer/Coercion.lean`, and `CommonType.lean` for decimals | `typer-traces` | `./sbt "langJVM/testOnly *TypeCoercionConformanceTest"` |
 | `arithmeticType`, `equalityType`, `comparisonType`, or `logicalType` in `TyperRules` | `WvletFormal/Typer/Operators.lean` | `operator-traces` | `./sbt "langJVM/testOnly *OperatorTypingConformanceTest"` |
 | `ModelOrder` (edges through ephemeral models, selectors, `buildOrder`, `findCycle`) | `WvletFormal/ModelBuild/` | `model-build-traces` | `./sbt "langJVM/testOnly *ModelBuildConformanceTest"` |
 | `SQLBlock.accepts`, or which plan node maps to which `FoldOp` in `SqlGenerator.relation` | `WvletFormal/SqlFold/` | `sql-fold-traces` | `./sbt "langJVM/testOnly *SqlFoldConformanceTest"` |

@@ -3,7 +3,7 @@ Licensed under the Apache License, Version 2.0.
 
 Model of the common-type and coercion rules of `wvlet.lang.compiler.typer.TypeInference`
 (wvlet-lang/src/main/scala/wvlet/lang/compiler/typer/TypeInference.scala): `unify`,
-`findCommonType`, `canCoerce`, and `widen`. Each definition mirrors the order of the Scala `match`.
+`findCommonType`, and `canCoerce`. Each definition mirrors the order of the Scala `match`.
 -/
 
 namespace Wvlet.Typer
@@ -80,10 +80,6 @@ def canCoerce (src dst : Ty) : Bool :=
       | some i, some j => i ≤ j
       | some _, none => b = string
       | _, _ => false
-
-/-- `TypeInference.widen`. -/
-def widen (src dst : Ty) : Ty :=
-  if canCoerce src dst then dst else error
 
 /-- `TypeInference.findNumericCommonType`: the widest numeric type present. -/
 def findNumericCommonType (ts : List Ty) : Option Ty :=
@@ -234,13 +230,6 @@ theorem unify_counterexample_string :
     canCoerce int string = true ∧ canCoerce boolean string = true ∧
       unify int boolean = error := by
   decide
-
-/-! ## `widen` -/
-
-theorem widen_spec (a b : Ty) : widen a b = if canCoerce a b then b else error := rfl
-
-theorem widen_ok (a b : Ty) (h : widen a b ≠ error) : canCoerce a b = true ∧ widen a b = b := by
-  unfold widen at *; split at * <;> simp_all
 
 /-! ## `findCommonType` is a fold of `unify` -/
 

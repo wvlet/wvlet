@@ -4843,8 +4843,7 @@ class WvletEngineSession private (
         checkNotHosted(t.targetName, "truncate")
         registerSchema(writer.truncate(tableKey(t.targetName)))
       case c: CreateSchema
-          if c.location.isEmpty && c.options.isEmpty && c.properties.isEmpty &&
-            logSchema(c.schema.fullName).isDefined =>
+          if c.location.isEmpty && c.options.isEmpty && logSchema(c.schema.fullName).isDefined =>
         val (w, name, prefix) = logSchema(c.schema.fullName).get
         if w.hasSchema(name) then
           if !c.ifNotExists then
@@ -4871,7 +4870,7 @@ class WvletEngineSession private (
           schemaWriter(w, s"${prefix}${name}").dropSchema(name, d.cascade).foreach(unregisterTable)
       case r: RenameDatabase =>
         renameSchema(r)
-      case c: CreateSchema if c.location.isEmpty && c.options.isEmpty && c.properties.isEmpty =>
+      case c: CreateSchema if c.location.isEmpty && c.options.isEmpty =>
         val name = schemaKey(c.schema.fullName)
         checkNotAlias(name)
         if hasSchema(name) && !c.ifNotExists then

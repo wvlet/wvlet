@@ -398,8 +398,6 @@ object QueryBlock:
             BlockItem(name, s.expr)
       case al: Alias =>
         BlockItem(Some(al.nameExpr.leafName.toLowerCase), al.expr)
-      case u: UnresolvedAttribute =>
-        BlockItem(Some(u.nameExpr.leafName.toLowerCase), u.nameExpr)
       case other =>
         unsupported(s"select item ${other.nodeName}")
 

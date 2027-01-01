@@ -440,14 +440,10 @@ object IncrementalSources:
 
   private def currentTimeName(c: CurrentTimeBase): String =
     c match
-      case _: CurrentTime =>
-        "current_time"
       case _: CurrentDate =>
         "current_date"
       case _: CurrentTimestamp =>
         "current_timestamp"
-      case _: CurrentLocalTime =>
-        "localtime"
       case _: CurrentLocalTimeStamp =>
         "localtimestamp"
 
@@ -514,7 +510,7 @@ object IncrementalDelta:
         case f: Filter =>
           exprRule(f.filterExpr).orElse(rel(f.child))
         case p @ (
-              _: Project | _: Transform | _: AddColumnsToRelation | _: PrependColumnsToRelation |
+              _: Project | _: AddColumnsToRelation | _: PrependColumnsToRelation |
               _: ExcludeColumnsFromRelation | _: RenameColumnsFromRelation | _: ShiftColumns
             ) =>
           p.childExpressions
@@ -527,7 +523,7 @@ object IncrementalDelta:
           rel(c.left).orElse(rel(c.right))
         case j: Join if hasJoinRule(j) =>
           joinCond(j.cond).orElse(rel(j.left)).orElse(rel(j.right))
-        case w @ (_: Query | _: BracedRelation | _: AliasedRelation | _: NamedRelation) =>
+        case w @ (_: Query | _: BracedRelation | _: AliasedRelation) =>
           rel(w.asInstanceOf[UnaryRelation].child)
         case other =>
           Some(operatorName(other))
@@ -536,8 +532,6 @@ object IncrementalDelta:
       c match
         case JoinOn(e, _) =>
           exprRule(e)
-        case JoinOnEq(keys, _) =>
-          keys.flatMap(exprRule(_)).headOption
         case _ =>
           None
 
@@ -570,8 +564,7 @@ object IncrementalDelta:
           Some("a window function")
         case f: FunctionApply if f.window.isDefined =>
           Some("a window function")
-        case _: SubQueryExpression | _: InRelation | _: NotInRelation | _: TupleInRelation |
-            _: TupleNotInRelation | _: Exists =>
+        case _: SubQueryExpression | _: InRelation | _: NotInRelation | _: Exists =>
           Some("a subquery")
         case _ if !allowAggregates && AggregationFunctions.operandsOf(e).isDefined =>
           Some("an aggregation")

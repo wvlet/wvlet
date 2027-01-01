@@ -68,10 +68,6 @@ enum WvletToken(val tokenType: TokenType, val str: String):
   // doc comment enclosed with --- (triple hyphen)
   case DOC_COMMENT extends WvletToken(Doc, "<doc comment>")
 
-  // For indentation
-  case INDENT  extends WvletToken(Control, "<indent>")
-  case OUTDENT extends WvletToken(Control, "<outdent>")
-
   // Literals
   case INTEGER_LITERAL     extends WvletToken(Literal, "<integer literal>")
   case DECIMAL_LITERAL     extends WvletToken(Literal, "<decimal literal>")
@@ -108,7 +104,6 @@ enum WvletToken(val tokenType: TokenType, val str: String):
 
   case SINGLE_QUOTE extends WvletToken(Quote, "'")
   case DOUBLE_QUOTE extends WvletToken(Quote, "\"")
-  case BACK_QUOTE   extends WvletToken(Quote, "`")
 
   // Parentheses
   case L_PAREN   extends WvletToken(Op, "(")

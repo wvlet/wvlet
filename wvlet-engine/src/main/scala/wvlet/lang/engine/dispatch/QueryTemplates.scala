@@ -205,8 +205,6 @@ private[dispatch] class NormalForm:
         val in      = rowsOf(p.child, env)
         val options = p.partitionWriteOptions.map(field(_, List(in), env))
         in.sealedBy(s"hint[${options.mkString(",")}]", newId()).copy(order = in.order)
-      case n: NamedRelation =>
-        rowsOf(n.child, env).qualifiedBy(lower(n.name))
       case s: SelectAsAlias =>
         rowsOf(s.child, env).qualifiedBy(s.target.leafName.toLowerCase)
       case a: AliasedRelation =>
@@ -293,9 +291,6 @@ private[dispatch] class NormalForm:
       case a: PrependColumnsToRelation =>
         val (in, added) = newColumns(a.child, a.newColumns, env)
         in.copy(cols = added.filterNot(c => in.has(c.name)) ++ replaced(in.cols, added))
-      case t: Transform =>
-        val (in, items) = newColumns(t.child, t.transformItems, env)
-        in.copy(cols = items.filterNot(c => in.has(c.name)) ++ replaced(in.cols, items))
       case e: ExcludeColumnsFromRelation if !e.child.relationType.hasUnknownColumns =>
         val in = rowsOf(e.child, env)
         in.copy(cols = e.keep(in.cols.toList)(_.name).toVector, hidden = Vector.empty)
@@ -467,8 +462,6 @@ private[dispatch] class NormalForm:
           pairs(u.columns.map(lower))
         case JoinOn(e, _) =>
           (conjuncts(e).map(expr(_, l.beside(r, level), env)), both.cols)
-        case JoinOnEq(keys, _) =>
-          (keys.toList.map(expr(_, l.beside(r, level), env)), both.cols)
         case n: NaturalJoin =>
           j.naturalKeys
             .map(ks => pairs(ks.map(_.toLowerCase)))

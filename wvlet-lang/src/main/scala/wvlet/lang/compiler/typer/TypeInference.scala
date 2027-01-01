@@ -13,7 +13,6 @@
  */
 package wvlet.lang.compiler.typer
 
-import wvlet.lang.compiler.TypeName
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.*
 import wvlet.lang.model.Type
@@ -30,7 +29,7 @@ import wvlet.lang.model.Type.TypeVar
   *   - Type unification (for generic type instantiation)
   *   - NULL type handling
   *
-  * `unify`, `findCommonType`, `canCoerce`, and `widen` are modelled in Lean
+  * `unify`, `findCommonType`, and `canCoerce` are modelled in Lean
   * (formal/WvletFormal/Typer/Coercion.lean, and CommonType.lean for decimals), which proves their
   * laws; `TypeCoercionConformanceTest` replays the model's traces against this object. Update the
   * model first when changing them.
@@ -183,22 +182,6 @@ object TypeInference:
           false
 
   /**
-    * Widen a type to a target type if coercion is allowed.
-    *
-    * @param from
-    *   source type
-    * @param to
-    *   target type
-    * @return
-    *   the widened type, or ErrorType if coercion is not allowed
-    */
-  def widen(from: Type, to: Type): Type =
-    if canCoerce(from, to) then
-      to
-    else
-      ErrorType(s"Cannot coerce ${from} to ${to}")
-
-  /**
     * Unify two types, returning their common supertype or an error.
     *
     * This is used for:
@@ -247,25 +230,5 @@ object TypeInference:
         // No unification possible
         case _ =>
           ErrorType(s"Cannot unify types: ${t1} and ${t2}")
-
-  /**
-    * Bind type variables in a type using a substitution map.
-    *
-    * @param tpe
-    *   the type to bind
-    * @param substitution
-    *   mapping from type variable IDs to concrete types
-    * @return
-    *   the type with variables substituted
-    */
-  def bindTypeVars(tpe: Type, substitution: Map[Int, Type]): Type =
-    tpe match
-      case TypeVar(id) =>
-        substitution.getOrElse(id, tpe)
-      case dt: DataType =>
-        // DataType has its own bind method for TypeName-based binding
-        dt
-      case _ =>
-        tpe
 
 end TypeInference
