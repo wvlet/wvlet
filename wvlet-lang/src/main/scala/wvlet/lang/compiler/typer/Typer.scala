@@ -1868,7 +1868,7 @@ object Typer extends Phase("typer") with LogSupport:
             unit
           else
             ctx.global.readingQueryFiles = unit :: readers
-            try runOnUnit(unit, ctx)
+            try run(unit, ctx.withCompilationUnit(unit))
             finally ctx.global.readingQueryFiles = outer
         // Replace with the resolved plan
         compiledUnit.resolvedPlan match
