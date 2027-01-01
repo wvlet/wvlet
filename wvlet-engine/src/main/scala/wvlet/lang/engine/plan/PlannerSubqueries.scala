@@ -1111,8 +1111,15 @@ trait PlannerSubqueries:
 
   end bindTupleInSubquery
 
-  def bindExists(binder: Binder, e: Exists): VExpr =
-    val op = Planner.nested(this).plan(subqueryRelation(e.child))
-    Const(op.next() != null, PType.Bool)
+  def bindExists(binder: Binder, e: Exists): VExpr = Const(
+    Planner.nested(this).hasRows(subqueryRelation(e.child)),
+    PType.Bool
+  )
+
+  /** Whether an uncorrelated subquery has a row, reading no more batches than it takes to know */
+  private[engine] def hasRows(sub: Relation): Boolean =
+    val op = plan(sub)
+    try Iterator.continually(op.next()).takeWhile(_ != null).exists(_.size > 0)
+    finally op.close()
 
 end PlannerSubqueries

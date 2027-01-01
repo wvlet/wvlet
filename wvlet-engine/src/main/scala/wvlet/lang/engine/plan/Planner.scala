@@ -1302,7 +1302,7 @@ class Planner(
             (0 until b.size)
               .map(vec.get)
               .filter(_ != null)
-              .distinct
+              .distinctBy(Doubles.boxedKey)
               .sortWith((x, y) => ValueOps.compare(x, y) < 0)
         (col, values)
       }

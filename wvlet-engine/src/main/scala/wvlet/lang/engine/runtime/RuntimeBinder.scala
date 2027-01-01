@@ -1535,8 +1535,7 @@ class RuntimeBinder(planner: Planner):
           )
         case SubqueryConjunct.Exists(sub, negate) =>
           // A constant condition, decided at plan time
-          val rows = Operator.materialize(planner.plan(sub)).size
-          if (rows > 0) != negate then
+          if planner.hasRows(sub) != negate then
             p
           else
             none
