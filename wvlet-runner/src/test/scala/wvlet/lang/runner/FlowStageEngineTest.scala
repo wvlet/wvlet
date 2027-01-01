@@ -326,6 +326,19 @@ class FlowStageEngineTest extends UniTest:
     }
   }
 
+  test("wvlet: should call methods in the clauses of a merge") {
+    withWvlet { engine =>
+      runStages(
+        engine,
+        """  stage a = from [['a', 1]] as t(x, n) save to merged
+          |  stage b = from [['a', -5], ['b', -6]] as t(x, n) append to merged on x
+          |    when matched and new.x.upper = 'A' then delete
+          |    when unmatched then insert x = new.x.upper, n = new.n.abs""".stripMargin
+      )
+      engine.savedRowCount("merged") shouldBe Some(1L)
+    }
+  }
+
   test("duckdb: should read decimals, dates, and lists as JSON") {
     withDuckDB { engine =>
       val ctx = runStages(

@@ -61,6 +61,16 @@ object EngineFunctionValidator extends Phase("engine-function-validator"):
         found = true
       case m: ModelScan if !m.schema.isResolved =>
         found = true
+      // The clauses of a merge read the table's row by its name
+      case a: AppendTo if a.isMerge =>
+        a.childExpressions
+          .foreach(
+            _.traverseExpressions {
+              case d @ DotRef(q: Identifier, _, _, _)
+                  if q.leafName.equalsIgnoreCase(a.mergeAlias) && !d.dataType.isResolved =>
+                found = true
+            }
+          )
     }
     found
 

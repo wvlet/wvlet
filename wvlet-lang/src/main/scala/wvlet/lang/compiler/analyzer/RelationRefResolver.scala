@@ -155,21 +155,28 @@ object RelationRefResolver extends ContextLogSupport:
     end match
   end lookupRelation
 
+  private def resolveAsTable(ref: TableRef)(using context: Context): Relation = resolveTableType(
+    ref,
+    context
+  ).orElse(resolveConnectorQualifiedRef(ref, context))
+    .getOrElse(resolveFromDefaultCatalog(ref, context))
+
+  /** The table that a write to `ref` changes, which is never a model or a local relation */
+  def resolveStoredTable(ref: TableRef)(using context: Context): Option[Relation] = Some(
+    resolveAsTable(ref)
+  ).filter(_.relationType.isResolved)
+
   /**
     * Resolve a TableRef into a ModelScan, Values (table value constant), aliased relation, or
     * TableScan using the symbols in scope and the catalog
     */
   def resolveTableRef(ref: TableRef)(using context: Context): Relation =
-    def resolveAsTable: Relation = resolveTableType(ref, context)
-      .orElse(resolveConnectorQualifiedRef(ref, context))
-      .getOrElse(resolveFromDefaultCatalog(ref, context))
-
     ref.pin match
       case Some(pin) =>
         // A pinned read names a stored table at a version, never a model or a local relation
         resolveAt(ref, pin, context)
       case None =>
-        resolveUnpinned(ref, resolveAsTable)
+        resolveUnpinned(ref, resolveAsTable(ref))
 
   // `changes(t, ...)` has the change columns after the table's
   private def withChanges(pin: TablePin)(tbl: Catalog.TableDef): Catalog.TableDef =
