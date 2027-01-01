@@ -72,6 +72,12 @@ class ModelExtractionDuckDBTest extends UniTest:
       "select a as k, count_if(b > 5) as big from t as x where x.c = 2 group by 1 having count(*) > 0 order by k limit 3",
       true
     ),
+    // Each of having and limit cuts a group
+    ExtractionInput(
+      "g5.sql",
+      "select a as k, sum(b) as total from t as x where x.d is not null group by 1 having count(*) > 1 order by k desc limit 1",
+      true
+    ),
     // A filter with an or before another filter
     ExtractionInput(
       "or1.wv",
@@ -147,8 +153,13 @@ class ModelExtractionDuckDBTest extends UniTest:
     result.reportAllErrors
     GenSQL.generateSQL(unit)(using result.context)
 
-  private def rows(conn: DuckDBSqlConnector, sql: String): List[String] =
-    conn.execute(sql).rows.map(_.values.map(_.getOrElse("NULL")).mkString("|")).toList.sorted
+  /** The rows, in order only if the query sorts them */
+  private def rows(conn: DuckDBSqlConnector, sql: String, isSorted: Boolean): List[String] =
+    val result = conn.execute(sql).rows.map(_.values.map(_.getOrElse("NULL")).mkString("|")).toList
+    if isSorted then
+      result
+    else
+      result.sorted
 
   test("return the same rows from each query and its rewrite") {
     if !DuckDB.canExecute then
@@ -175,12 +186,14 @@ class ModelExtractionDuckDBTest extends UniTest:
           else
             compile(input.text)
         val rewritten = compile(s"${gen.print(m.modelDef)}\n\n${gen.print(q.rewritten)}")
-        val expected  = rows(conn, original)
+        val isSorted  = input.text.contains("order by")
+        val expected  = rows(conn, original, isSorted)
         expected.nonEmpty shouldBe true
-        if rows(conn, rewritten) != expected then
+        val actual = rows(conn, rewritten, isSorted)
+        if actual != expected then
           fail(
             s"${input.name} differs through ${m
-                .name}:\n${rewritten}\nexpected ${expected}, got ${rows(conn, rewritten)}"
+                .name}:\n${rewritten}\nexpected ${expected}, got ${actual}"
           )
     finally
       conn.close()

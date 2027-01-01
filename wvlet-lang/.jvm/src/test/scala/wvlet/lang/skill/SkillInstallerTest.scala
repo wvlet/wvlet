@@ -94,6 +94,26 @@ class SkillInstallerTest extends UniTest:
     installer.list().map(_.status) shouldBe Seq("current")
   }
 
+  test("update an untouched older install, and drop the files that are no longer shipped") {
+    val (installer, project, _) = newInstaller()
+    val root                    = project.resolve(".agents/skills/wvlet")
+    val files                   = Seq("SKILL.md" -> "old skill", "references/legacy.md" -> "old")
+    files.foreach { (path, text) =>
+      Files.createDirectories(root.resolve(path).getParent)
+      Files.writeString(root.resolve(path), text)
+    }
+    val marker = SkillMarker("0.9", SkillInstaller.hash(files), files.map(_._1))
+    Files.writeString(
+      root.resolve(SkillInstaller.markerFile),
+      wvlet.uni.weaver.Weaver.of[SkillMarker].toJson(marker)
+    )
+    installer.list().map(_.status) shouldBe Seq("outdated")
+    statuses(installer.install(Seq(SkillAgent.Codex))) shouldBe Seq("updated")
+    Files.exists(root.resolve("references/legacy.md")) shouldBe false
+    Files.readString(root.resolve("SKILL.md")) shouldBe Skill.read("SKILL.md")
+    installer.list().map(_.status) shouldBe Seq("current")
+  }
+
   test("keep folders the user created or edited") {
     val (installer, project, _) = newInstaller()
     val own                     = project.resolve(".claude/skills/wvlet")
