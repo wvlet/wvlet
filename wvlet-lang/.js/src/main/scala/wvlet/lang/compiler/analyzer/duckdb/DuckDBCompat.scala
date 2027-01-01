@@ -8,7 +8,6 @@ import wvlet.lang.compiler.connector.QueryResultRow
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.EmptyRelationType
 import wvlet.lang.model.DataType.NamedType
-import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.RelationType
 
 import scala.scalajs.js
@@ -30,13 +29,7 @@ trait DuckDBCompat:
     if !fileExists(path) then
       EmptyRelationType
     else
-      DuckDBApi.instance match
-        case None =>
-          throw new UnsupportedOperationException(
-            s"${DuckDBApi.notAvailableMessage} (path: ${path})"
-          )
-        case Some(api) =>
-          schemaOfWith(api, path)
+      DuckDB.describeFile(path)
 
   def canExecute: Boolean = DuckDBApi.instance.isDefined
 
@@ -283,50 +276,6 @@ trait DuckDBCompat:
     val u8  = js.Dynamic.global.Uint8Array.from(bytes)
     val dec = js.Dynamic.newInstance(js.Dynamic.global.TextDecoder)("utf-8")
     dec.decode(u8).toString
-
-  private def schemaOfWith(api: DuckDBApi, path: String): RelationType =
-    val dbBox = js.Array[js.Any](null)
-    if asInt(api.duckdb_open.call(null, null, dbBox)) != 0 then
-      throw StatusCode.NOT_IMPLEMENTED.newException("duckdb_open failed")
-    val db = dbBox(0)
-
-    try
-      val conBox = js.Array[js.Any](null)
-      if asInt(api.duckdb_connect.call(null, db, conBox)) != 0 then
-        throw StatusCode.NOT_IMPLEMENTED.newException("duckdb_connect failed")
-      val con = conBox(0)
-
-      try
-        val result = js.Object()
-        // Path is interpolated inline because DuckDB doesn't parameterize FROM clauses. The
-        // fileExists check above pins the path to a real file, and `DuckDB.escapeSqlString`
-        // doubles single quotes so paths like `O'Reilly.parquet` produce valid SQL.
-        val sql = s"select * from '${DuckDB.escapeSqlString(path)}' limit 0"
-        if asInt(api.duckdb_query.call(null, con, sql, result)) != 0 then
-          val err = api.duckdb_result_error.call(null, result).toString
-          api.duckdb_destroy_result.call(null, result)
-          throw StatusCode.NOT_IMPLEMENTED.newException(s"duckdb_query failed for ${path}: ${err}")
-
-        try
-          val n       = bigIntToLong(api.duckdb_column_count.call(null, result))
-          val columns = (0L until n)
-            .map { i =>
-              val idx      = longToBigInt(i)
-              val rawName  = api.duckdb_column_name.call(null, result, idx).toString
-              val rawType  = asInt(api.duckdb_column_type.call(null, result, idx))
-              val dataType = mapType(rawType)
-              NamedType(Name.termName(rawName), dataType)
-            }
-            .toList
-          SchemaType(None, Name.typeName(RelationType.newRelationTypeName), columns)
-        finally
-          api.duckdb_destroy_result.call(null, result)
-      finally
-        api.duckdb_disconnect.call(null, js.Array[js.Any](con))
-    finally
-      api.duckdb_close.call(null, js.Array[js.Any](db))
-    end try
-  end schemaOfWith
 
   /**
     * Map DuckDB's C-API type enum to a wvlet `DataType` via the same string-parse path the JVM

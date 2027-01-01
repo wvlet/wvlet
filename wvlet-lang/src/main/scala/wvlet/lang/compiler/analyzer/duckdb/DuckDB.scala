@@ -1,5 +1,9 @@
 package wvlet.lang.compiler.analyzer.duckdb
 
+import wvlet.lang.compiler.Name
+import wvlet.lang.model.DataType
+import wvlet.lang.model.DataType.NamedType
+import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.RelationType
 
 /**
@@ -22,5 +26,22 @@ object DuckDB extends DuckDBCompat:
     * `O''Reilly.parquet`). The caller is still expected to wrap the result in single quotes.
     */
   def escapeSqlString(s: String): String = s.replace("'", "''")
+
+  /**
+    * The columns of a file that exists, with their types as DuckDB names them. Its C API has only a
+    * number for a column's type, without the precision of a decimal or the elements of a list
+    */
+  private[duckdb] def describeFile(path: String): RelationType =
+    val columns =
+      execute(s"describe select * from '${escapeSqlString(path)}'")
+        .rows
+        .map { row =>
+          NamedType(
+            Name.termName(row.values(0).getOrElse("")),
+            DataType.parse(row.values(1).getOrElse("any").toLowerCase)
+          )
+        }
+        .toList
+    SchemaType(None, Name.typeName(RelationType.newRelationTypeName), columns)
 
 end DuckDB
