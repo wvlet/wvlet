@@ -19,8 +19,9 @@ open Wvlet.Typer.Ty
 
 /--
 Operand and result types. `ty t` is a type of the coercion model; there `other n` stands for the
-types no operator rule mentions (json, varchar, ...). `date`, `timestamp`, `time` (of a
-day), and `duration` are the types of date arithmetic (a duration is an interval). `decimal p s` is a decimal with
+types no operator rule mentions (json, arrays, ...). `date`, `timestamp`, `time` (of a
+day), and `duration` are the types of date arithmetic (a duration is an interval). `varchar` is
+a text with a declared length, such as varchar(20) or char(2). `decimal p s` is a decimal with
 known precision and scale, `decimalUnresolved` one whose precision or scale is an unbound type
 parameter, `unresolved` any other data type that is not resolved yet (an unknown column, an
 unbound generic type), and `fnRef` a reference to a function definition (a `FunctionType`, not a
@@ -32,6 +33,7 @@ inductive Operand where
   | timestamp
   | time
   | duration
+  | varchar
   | decimal (p s : Nat)
   | decimalUnresolved
   | unresolved
@@ -57,6 +59,11 @@ def isError : Operand → Bool
 /-- Operands whose type is not known yet: the operator result must wait for them. -/
 def isDeferred : Operand → Bool
   | ty noType | decimalUnresolved | unresolved | fnRef => true
+  | _ => false
+
+/-- Texts, with or without a declared length. -/
+def isText : Operand → Bool
+  | ty string | varchar => true
   | _ => false
 
 /-- A point in time. -/
@@ -91,7 +98,7 @@ def decimalLub (p s q t : Nat) : Operand :=
 
 /-- The string-concatenation rule of `+`, or a type error. -/
 def concatOrError (op : ArithOp) (l r : Operand) : Operand :=
-  if op = .add && (l = ty string || r = ty string) then ty string else ty error
+  if op = .add && (l.isText || r.isText) then ty string else ty error
 
 /-- Numbers, by which a duration is multiplied or divided. -/
 def isNumber : Operand → Bool
@@ -144,7 +151,7 @@ def arith (op : ArithOp) (l r : Operand) : Operand :=
   if l.isError || r.isError then ty error
   else if l.isDeferred || r.isDeferred then ty noType
   -- A date or a timestamp takes an interval or days, never a string to concatenate
-  else if op = .add && (l.isInstant && r = ty string || l = ty string && r.isInstant) then ty error
+  else if op = .add && (l.isInstant && r.isText || l.isText && r.isInstant) then ty error
   else (temporal op l r).getD (arithValue op l r)
 
 /-- Numbers and NULL, the operands of a quotient. -/
@@ -162,7 +169,7 @@ def quotient (l r : Operand) : Operand :=
 fraction (`exact`) or divides integers, as Trino does. SQL's `+` has no string concatenation, as in
 DuckDB, so a string side is a type error once both operands are typed. -/
 def arithIn (sql exact : Bool) (op : ArithOp) (l r : Operand) : Operand :=
-  if sql && op = .add && !(l.isDeferred || r.isDeferred) && (l = ty string || r = ty string) then
+  if sql && op = .add && !(l.isDeferred || r.isDeferred) && (l.isText || r.isText) then
     ty error
   else if exact && op = .divide && isNumberOrNull l && isNumberOrNull r then quotient l r
   else arith op l r
@@ -172,9 +179,9 @@ def equality (_ _ : Operand) : Operand := ty boolean
 
 /-- Operand pairs an ordering comparison accepts. -/
 def comparable (l r : Operand) : Bool :=
-  (l.isOrderedNumeric && r.isOrderedNumeric) || (l = ty string && r = ty string) ||
+  (l.isOrderedNumeric && r.isOrderedNumeric) || (l.isText && r.isText) ||
     (l = r && l ≠ ty boolean) || (l.isInstant && r.isInstant) ||
-    ((l.isInstant || l = time) && r = ty string) || (l = ty string && (r.isInstant || r = time))
+    ((l.isInstant || l = time) && r.isText) || (l.isText && (r.isInstant || r = time))
 
 /-- `TyperRules.comparisonType`, for each of `<`, `<=`, `>`, `>=`. -/
 def compare (l r : Operand) : Operand :=
@@ -209,22 +216,27 @@ theorem arithValue_comm (op : ArithOp) (l r : Operand) :
 /-- The order of the operands matters only for a subtraction and a division (`d - 5`, `i / 2`). -/
 theorem temporal_comm (op : ArithOp) (l r : Operand) (h : op ≠ .subtract) (h' : op ≠ .divide) :
     temporal op l r = temporal op r l := by
-  rcases l with a | _ | _ | _ | _ | _ | _ | _ | _ <;> (try cases a) <;>
-    rcases r with b | _ | _ | _ | _ | _ | _ | _ | _ <;> (try cases b) <;>
-    cases op <;> simp_all [temporal, isDays, isInstant, isTemporal, isNumber, isNumeric, numRank]
+  cases op with
+  | subtract => exact absurd rfl h
+  | divide => exact absurd rfl h'
+  | add | multiply | divideInt | modulus =>
+    clear h h'
+    rcases l with a | _ | _ | _ | _ | _ | _ | _ | _ <;> (try cases a) <;>
+      rcases r with b | _ | _ | _ | _ | _ | _ | _ | _ <;> (try cases b) <;>
+      simp [temporal, isDays, isInstant, isTemporal, isNumber, isNumeric, numRank]
 
 theorem arith_comm (op : ArithOp) (l r : Operand) (h : op ≠ .subtract) (h' : op ≠ .divide) :
     arith op l r = arith op r l := by
-  have hs : (l.isInstant && decide (r = ty string) || decide (l = ty string) && r.isInstant) =
-      (r.isInstant && decide (l = ty string) || decide (r = ty string) && l.isInstant) := by
-    cases l.isInstant <;> cases r.isInstant <;> cases decide (l = ty string) <;>
-      cases decide (r = ty string) <;> rfl
+  have hs : (l.isInstant && r.isText || l.isText && r.isInstant) =
+      (r.isInstant && l.isText || r.isText && l.isInstant) := by
+    cases l.isInstant <;> cases r.isInstant <;> cases l.isText <;>
+      cases r.isText <;> rfl
   simp only [arith, hs, Bool.or_comm l.isError, Bool.or_comm l.isDeferred, arithValue_comm,
     temporal_comm op l r h h']
 
 theorem arithIn_comm (sql exact : Bool) (op : ArithOp) (l r : Operand) (h : op ≠ .subtract)
     (h' : op ≠ .divide) : arithIn sql exact op l r = arithIn sql exact op r l := by
-  simp only [arithIn, Bool.or_comm l.isDeferred, Bool.or_comm (decide (l = ty string)),
+  simp only [arithIn, Bool.or_comm l.isDeferred, Bool.or_comm (l.isText),
     arith_comm op l r h h']
   simp [h']
 
@@ -267,7 +279,7 @@ theorem comparable_comm (l r : Operand) : comparable l r = comparable r l := by
   · have h' : r ≠ l := fun e => h e.symm
     simp only [h, h', Bool.and_comm, decide_false, Bool.false_and, Bool.or_false]
     cases l.isOrderedNumeric <;> cases r.isOrderedNumeric <;> cases l.isInstant <;>
-      cases r.isInstant <;> cases decide (l = ty string) <;> cases decide (r = ty string) <;>
+      cases r.isInstant <;> cases l.isText <;> cases r.isText <;>
       cases decide (l = time) <;> cases decide (r = time) <;> rfl
 
 theorem compare_comm (l r : Operand) : compare l r = compare r l := by
