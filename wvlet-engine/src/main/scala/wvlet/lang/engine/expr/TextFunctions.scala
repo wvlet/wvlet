@@ -46,6 +46,40 @@ object TextFunctions extends TextCompatImpl:
     * `SS`, and a sigma at the end of a word is `σ`
     */
   def mapCase(s: String, upper: Boolean): String =
+    val from =
+      if upper then
+        'a'
+      else
+        'A'
+    val to      = from + 25
+    var ascii   = true
+    var changes = false
+    var i       = 0
+    while ascii && i < s.length do
+      val c = s.charAt(i)
+      if c >= 128 then
+        ascii = false
+      else if c >= from && c <= to then
+        changes = true
+      i += 1
+    if !ascii then
+      mapCodePoints(s, upper)
+    else if !changes then
+      s
+    else
+      val out = s.getBytes(StandardCharsets.ISO_8859_1)
+      i = 0
+      while i < out.length do
+        val c = out(i)
+        if c >= from && c <= to then
+          // The cases of an ASCII letter differ in this bit only
+          out(i) = (c ^ 0x20).toByte
+        i += 1
+      String(out, StandardCharsets.ISO_8859_1)
+
+  end mapCase
+
+  private def mapCodePoints(s: String, upper: Boolean): String =
     def mapped(cp: Int): Int =
       if !upper then
         Character.toLowerCase(cp)
