@@ -19,15 +19,18 @@ trait TextCompatImpl extends TextCompat:
   // Java maps some letters by their neighbors or to several letters. The latter make the text longer
   // (`ß` to `SS`), and of the former only a sigma at the end of a word doesn't
   def platformCase(s: String, upper: Boolean): String =
-    val mapped =
-      if upper then
-        s.toUpperCase(java.util.Locale.ROOT)
-      else
-        s.toLowerCase(java.util.Locale.ROOT)
-    if mapped.length == s.length && (upper || s.indexOf('Σ') < 0) then
-      mapped
-    else
+    if !upper && s.indexOf('Σ') >= 0 then
       null
+    else
+      val mapped =
+        if upper then
+          s.toUpperCase(java.util.Locale.ROOT)
+        else
+          s.toLowerCase(java.util.Locale.ROOT)
+      if mapped.length == s.length then
+        mapped
+      else
+        null
 
   def nfcNormalize(s: String): String = java
     .text
