@@ -5174,7 +5174,7 @@ class WvletEngineSession private (
       case l: DoubleLiteral =>
         Some(l.value)
       case l: DecimalLiteral =>
-        Some(java.math.BigDecimal(l.stringValue))
+        Some(java.math.BigDecimal(l.value))
       case _: TrueLiteral =>
         Some(true)
       case _: FalseLiteral =>

@@ -280,6 +280,24 @@ abstract class WarehouseCases(property: String) extends UniTest:
     )
   }
 
+  test("read a decimal default with separators between its digits") {
+    val w = newWarehouse()
+    run(
+      w,
+      """table prices = {
+        |  id: int
+        |  price: decimal[8,2] = 1_000.5
+        |}
+        |create table prices
+        |append to prices (id) {
+        |  from [[1]] as t(id)
+        |}
+        |from prices
+        |select id, price = price::string
+        |test _.rows should be [[1, '1000.50']]""".stripMargin
+    )
+  }
+
   test("keep declared defaults and constraints across sessions") {
     val w = newWarehouse()
     run(
