@@ -61,7 +61,7 @@ object SqlGenerator:
           loop(q.child, found)
         case b: BracedRelation =>
           loop(b.child, found)
-        case _: TableInput | _: LeafPlan =>
+        case _: TableInput =>
           found
         case other =>
           unsupported(other)
