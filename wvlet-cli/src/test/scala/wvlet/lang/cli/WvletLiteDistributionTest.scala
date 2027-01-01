@@ -15,6 +15,7 @@ package wvlet.lang.cli
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.connector.slack.SlackConnectorFactory
@@ -23,6 +24,8 @@ import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.engine.WvletEngineConnectorFactory
 import wvlet.uni.control.Control
 import wvlet.uni.test.UniTest
+
+import java.nio.file.Files
 
 /** The CLI without the optional DuckDB and Snowflake connector modules */
 class WvletLiteDistributionTest extends UniTest:
@@ -61,6 +64,25 @@ class WvletLiteDistributionTest extends UniTest:
       Profile.defaultWvletProfile
     ) { compiler =>
       compiler.run()
+    }
+  }
+
+  test("run a query of a local file with the functions of the wvlet engine for a Trino profile") {
+    val file = Files.createTempFile("wvlet-ages", ".json")
+    Files.writeString(file, """[{"id": 1, "age": 24}]""")
+    val trino = ConnectorConfig(
+      name = "trino",
+      `type` = "trino",
+      default = true,
+      host = Some("localhost"),
+      port = Some(1)
+    )
+    // Trino's array_except, which the engine lacks
+    withLiteCompiler(
+      WvletCliCompileOption(query = Some(s"from '${file}' select [1, 2, 3].exclude([2]) as v")),
+      Profile("remote", Seq(trino))
+    ) { compiler =>
+      compiler.execute().toTSV shouldContain "[1, 3]"
     }
   }
 

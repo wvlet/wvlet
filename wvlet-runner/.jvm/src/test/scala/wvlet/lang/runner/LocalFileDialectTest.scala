@@ -25,8 +25,11 @@ import wvlet.lang.connector.Connector
 import wvlet.lang.connector.ConnectorFactory
 import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.SQLFunction
+import wvlet.lang.connector.DBConnector
 import wvlet.lang.connector.hive.HiveConfig
 import wvlet.lang.connector.hive.HiveConnector
+import wvlet.lang.connector.trino.TrinoConfig
+import wvlet.lang.connector.trino.TrinoConnector
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
@@ -44,19 +47,27 @@ class LocalFileDialectTest extends UniTest:
   Files.writeString(dir.resolve("one.json"), """[{"id": 1, "age": 24}]""")
   Files.writeString(dir.resolve("ages.json"), """[{"id": 1, "age": 10}, {"id": 2, "age": 24}]""")
 
-  // Hive's driver connects when Wvlet lists the tables. This one has none, and a statement fails
-  private object EmptyHive extends ConnectorFactory:
-    override def connectorType: String                                        = "hive"
+  // Databases without tables that fail each statement, as nothing listens at port 1
+  private trait NoTables extends DBConnector:
+    override def sharedCatalogKey: Option[String]                            = None
+    override def getCatalogNames: List[String]                               = List("main")
+    override def listSchemas(catalog: String): List[Catalog.TableSchema]     = Nil
+    override def listFunctions(catalog: String): List[SQLFunction]           = Nil
+    override def listTables(c: String, s: String): List[Catalog.TableName]   = Nil
+    override def listTableDefs(c: String, s: String): List[Catalog.TableDef] = Nil
+    override def getTableDef(c: String, s: String, t: String): Option[Catalog.TableDef] = None
+
+  private class Databases(override val connectorType: String) extends ConnectorFactory:
     override def create(config: ConnectorConfig, workEnv: WorkEnv): Connector =
       val connector =
-        new HiveConnector(HiveConfig(host = "localhost", port = 1), workEnv):
-          override def sharedCatalogKey: Option[String]                                       = None
-          override def listSchemas(catalog: String): List[Catalog.TableSchema]                = Nil
-          override def listFunctions(catalog: String): List[SQLFunction]                      = Nil
-          override def listTables(c: String, s: String): List[Catalog.TableName]              = Nil
-          override def listTableDefs(c: String, s: String): List[Catalog.TableDef]            = Nil
-          override def getTableDef(c: String, s: String, t: String): Option[Catalog.TableDef] = None
+        connectorType match
+          case "hive" =>
+            new HiveConnector(HiveConfig(host = "localhost", port = 1), workEnv) with NoTables
+          case "trino" =>
+            new TrinoConnector(TrinoConfig("main", "default", "localhost:1"), workEnv) with NoTables
       connector.withName(config.name)
+
+  private val standIns = List("hive", "trino").map(Databases(_))
 
   private class Session(dbType: String) extends AutoCloseable:
     private val workEnv = WorkEnv(dir.toString, logLevel = LogLevel.WARN)
@@ -66,15 +77,7 @@ class LocalFileDialectTest extends UniTest:
         if dbType == "wvlet" then
           ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true)
         else
-          // Port 1 never answers
-          ConnectorConfig(
-            name = dbType,
-            `type` = dbType,
-            default = true,
-            host = Some("localhost"),
-            port = Some(1),
-            user = Some("test")
-          )
+          ConnectorConfig(name = dbType, `type` = dbType, default = true)
         ,
         ConnectorConfig(
           name = "app",
@@ -86,7 +89,9 @@ class LocalFileDialectTest extends UniTest:
 
     private val provider = ConnectorProvider(
       workEnv,
-      ConnectorProvider.defaultFactories.filterNot(_.connectorType == "hive") :+ EmptyHive
+      ConnectorProvider
+        .defaultFactories
+        .filterNot(f => standIns.exists(_.connectorType == f.connectorType)) ++ standIns
     )
 
     private val threads = ThreadManager()
@@ -95,8 +100,8 @@ class LocalFileDialectTest extends UniTest:
       WvletScriptRunnerConfig(
         interactive = false,
         profile = profile,
-        catalog = None,
-        schema = None,
+        catalog = Option.when(dbType != "wvlet")("main"),
+        schema = Option.when(dbType != "wvlet")("default"),
         precompileSourcePaths = false
       ),
       QueryExecutor(provider, profile, workEnv),
@@ -104,7 +109,12 @@ class LocalFileDialectTest extends UniTest:
     )
 
     /** The rows of the last query, as TSV lines without the header */
-    def run(q: String, selection: QuerySelection = QuerySelection.All, line: Int = 0): Seq[String] =
+    def run(
+        q: String,
+        selection: QuerySelection = QuerySelection.All,
+        line: Int = 0,
+        groupPreview: Boolean = false
+    ): Seq[String] =
       val position =
         if line == 0 then
           LinePosition.NoPosition
@@ -112,7 +122,12 @@ class LocalFileDialectTest extends UniTest:
           LinePosition(line, 1)
       val r =
         runner.runStatement(
-          QueryRequest(query = q, querySelection = selection, linePosition = position)
+          QueryRequest(
+            query = q,
+            querySelection = selection,
+            linePosition = position,
+            groupPreview = groupPreview
+          )
         )(using QueryProgressMonitor.noOp)
       r.getAllErrors.headOption.foreach(throw _)
       r.toTSV.linesIterator.filter(_.nonEmpty).drop(1).toSeq
@@ -214,7 +229,12 @@ class LocalFileDialectTest extends UniTest:
       // 24 / 5 rounds to 5, which would end the loop after its first iteration
       db.run("""for i in [1, 2] until (from 'ages.json' where (age / 5).to_int = 5) {
         |  from 'one.json' select i as v
-        |}""".stripMargin) shouldBe Seq("2")
+        |}""".stripMargin) shouldBe Seq("1", "v", "2")
+    }
+
+    test(s"should preview the groups of a file as the engine does under ${name}") {
+      val query = "from 'ages.json' group by (age / 5).to_int as n"
+      db.run(query, groupPreview = true) shouldBe engine.run(query, groupPreview = true)
     }
 
     test(s"should save to the file that a loop names under ${name}") {

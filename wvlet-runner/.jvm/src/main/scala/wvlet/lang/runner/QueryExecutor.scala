@@ -20,6 +20,7 @@ import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.api.LinePosition
 import wvlet.lang.compiler.PinnedModels
 import wvlet.lang.compiler.analyzer.AccessCheck
+import wvlet.lang.compiler.analyzer.GroupedRows
 import wvlet.lang.compiler.udf.UdfCalls
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.Span
@@ -822,7 +823,12 @@ class QueryExecutor(
     workEnv.trace(s"Executing save: ${context.hideSecrets(save.pp)}")
     keyedTargetOf(save) match
       case Some((connector, store, table)) =>
-        val (written, ctx) = forEngine(save)
+        // The engine has DuckDB's functions, and a compile per write would undo the plan cache
+        val (written, ctx) =
+          if context.dbType == DBType.DuckDB then
+            (save, context)
+          else
+            forEngine(save)
         shippingForSave(executeKeyedSave(written, connector, store, table)(using ctx))
       case None =>
         executeSaveOnActive(save)
@@ -1563,16 +1569,16 @@ class QueryExecutor(
       : Option[(CompilationUnit, String, DBType, Context) => Option[(CompilationUnit, Context)]] =
     None
 
-  private case class Recompiled(
-      unit: CompilationUnit,
+  // What a unit compiles to again, by its text, dialect, and the part of it that runs
+  private case class Recompile(
       text: String,
       dbType: DBType,
-      selection: Option[(QuerySelection, LinePosition)],
-      result: Option[(ExecutionPlan, Context)]
+      selection: Option[(QuerySelection, LinePosition)]
   )
 
-  // The last unit compiled again, so a script's federated statements share one recompile
-  private var recompiled: Option[Recompiled] = None
+  // Of the last unit compiled again, so a script's statements and loop iterations share them
+  private var recompiled: (CompilationUnit, Map[Recompile, Option[(ExecutionPlan, Context)]]) =
+    (CompilationUnit.empty, Map.empty)
 
   /**
     * Compile statements again with `compiler` when they run on an engine with another dialect. The
@@ -2423,17 +2429,24 @@ class QueryExecutor(
       }
     text.toString
 
+  private def isPreview(plan: LogicalPlan): Boolean =
+    var found = false
+    plan.traverse { case g: GroupBy =>
+      found ||= g.isPreview
+    }
+    found
+
   private def compiledAs(plan: LogicalPlan, dbType: DBType, text: String)(using
       context: Context
   ): Option[(LogicalPlan, Context)] =
-    val unit   = context.compilationUnit
-    val result =
-      recompiled match
-        case Some(r)
-            if (r.unit eq unit) && r.dbType == dbType && r.selection == runningSelection &&
-              r.text == text =>
-          r.result
-        case _ =>
+    val unit = context.compilationUnit
+    if !(recompiled._1 eq unit) then
+      recompiled = (unit, Map.empty)
+    val key    = Recompile(text, dbType, runningSelection)
+    val result = recompiled
+      ._2
+      .getOrElse(
+        key, {
           val c = recompiler
             .flatMap(_(unit, text, dbType, context))
             .map { (newUnit, newContext) =>
@@ -2442,12 +2455,21 @@ class QueryExecutor(
                 newContext.withPinnedModels(context.pinnedModels)
               )
             }
-          recompiled = Some(Recompiled(unit, text, dbType, runningSelection, c))
+          recompiled = (unit, recompiled._2.updated(key, c))
           c
+        }
+      )
     result.flatMap { (executionPlan, newContext) =>
       sameStatement(plan, executionPlan)
         .orElse(sameRelation(plan, newContext.compilationUnit))
-        .map(_ -> withBoundNames(newContext))
+        .map { p =>
+          val shown =
+            if isPreview(plan) then
+              GroupedRows.preview(p)
+            else
+              p
+          shown -> withBoundNames(newContext)
+        }
     }
 
   end compiledAs
