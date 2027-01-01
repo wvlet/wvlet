@@ -2132,6 +2132,18 @@ class WvletEngineSession private (
         tableName.name
       )
 
+      override def findTableAt(
+          tableName: Catalog.TableName,
+          defaultSchema: String,
+          pin: TablePin
+      ): Option[Catalog.TableDef] =
+        val schema = tableName.schema.getOrElse(defaultSchema)
+        catalog.findTableAt(
+          Catalog.TableName(Some(name), Some(schema), tableName.name),
+          schema,
+          pin
+        )
+
       override def listTables(schemaName: String): Seq[Catalog.TableDef] =
         val schema = s"${name}.${schemaName}"
         if catalog.schemaExists(schema) then

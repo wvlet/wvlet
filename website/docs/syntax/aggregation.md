@@ -342,7 +342,7 @@ group by o_orderstatus
 agg _.count;
 ```
 
-To choose which values become columns, add `in`. Trino needs this list, because it can't find the values itself, and a `pivot` without it is a compile error there:
+To choose which values become columns, add `in`. Trino needs this list, because it can't find the values itself, and a `pivot` without it is a compile error there. Trino also needs a `group by` when Wvlet doesn't know the columns of the input, as with raw SQL:
 
 ```wvlet run
 from orders

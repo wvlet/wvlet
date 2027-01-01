@@ -29,9 +29,10 @@ import wvlet.lang.model.plan.*
 /**
   * Rewrite pivot relations to group by queries for engines not supporting pivot function (e.g.,
   * Trino). A pivot key without values has no group-by form, as its columns are known only once the
-  * query runs, so its pivot stays for SqlGenerator to report. The Lean model
-  * `formal/WvletFormal/Pivot/` proves that the group by keeps the rows of the pivot. It doesn't
-  * cover the SQL templates of inlined functions, nor columns outside every aggregate call
+  * query runs, so its pivot stays for SqlGenerator to report, as one without a group by over an
+  * input of unknown columns does. The Lean model `formal/WvletFormal/Pivot/` proves that the group
+  * by keeps the rows of the pivot. It doesn't cover the SQL templates of inlined functions, nor
+  * columns outside every aggregate call
   */
 object TrinoRewritePivot extends Phase("rewrite-pivot"):
   private def rewriteRules: List[RewriteRule] = List(rewritePivotAggForTrino, rewritePivotForTrino)
@@ -49,18 +50,22 @@ object TrinoRewritePivot extends Phase("rewrite-pivot"):
 
   private object rewritePivotAggForTrino extends RewriteRule:
     override def apply(context: Context): PlanRewriter =
-      case a @ Agg(p: Pivot, _, _, _) if context.dbType == DBType.Trino && hasValues(p) =>
+      case a @ Agg(p: Pivot, _, _, _) if context.dbType == DBType.Trino && canRewrite(p) =>
         rewritePivot(p, a.selectItems)
 
   private object rewritePivotForTrino extends RewriteRule:
     override def apply(context: Context): PlanRewriter =
-      case p: Pivot if context.dbType == DBType.Trino && hasValues(p) =>
+      case p: Pivot if context.dbType == DBType.Trino && canRewrite(p) =>
         rewritePivot(p, Nil)
     end apply
 
   end rewritePivotForTrino
 
-  private def hasValues(p: Pivot): Boolean = p.pivotKeys.forall(_.values.nonEmpty)
+  // Without a group by, the other columns of the input are the grouping keys
+  private def canRewrite(p: Pivot): Boolean =
+    val input           = p.child.relationType
+    def hasKnownColumns = !input.hasUnknownColumns && !input.fields.exists(_.name.name == "*")
+    p.pivotKeys.forall(_.values.nonEmpty) && (p.groupingKeys.nonEmpty || hasKnownColumns)
 
   /**
     * A group by with one filtered aggregate per combination of the keys' values and aggregate,

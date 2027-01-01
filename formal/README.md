@@ -590,7 +590,8 @@ The model proves today's behavior. These are left for follow-ups:
   or a `group by`, avoids it.
 - Values are equal only when they are the same value: no collations, padding, NaN, or casts of a
   listed value to the type of its key.
-- A pivot that lists no values isn't rewritten, and Trino reports it.
+- A pivot that lists no values isn't rewritten, and Trino reports it. So is a pivot without a group by over an
+  input of unknown columns.
 - DuckDB rejects a value listed twice, and only Trino takes an expression over several aggregates;
   the fixture names these cases, and the test checks that they fail.
 
