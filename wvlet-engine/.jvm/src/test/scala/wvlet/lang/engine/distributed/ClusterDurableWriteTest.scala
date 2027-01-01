@@ -15,11 +15,9 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.*
 import wvlet.lang.compiler.query.QueryMetric
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.compiler.query.ResumedWrite
-import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.IcebergWarehouse
@@ -28,7 +26,6 @@ import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.StoreAccess
-import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.plan.Optimization
@@ -39,7 +36,6 @@ import wvlet.uni.cloud.iceberg.Iceberg
 import wvlet.uni.cloud.storage.ObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.http.HttpMethod
-import wvlet.uni.test.UniTest
 import wvlet.uni.util.ULID
 
 import java.nio.file.Files
@@ -47,7 +43,6 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributeView
 import java.nio.file.attribute.FileTime
-import java.sql.DriverManager
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -56,23 +51,16 @@ import scala.jdk.CollectionConverters.*
 import scala.util.Try
 
 /** Durable writes of a cluster, which another coordinator finishes after the first one stopped */
-class ClusterDurableWriteTest extends UniTest:
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-  private val dir      = Files.createTempDirectory("wvlet-durable-write").toRealPath()
-  private val Rows     = 8_000
-  private val root     = ObjectUri("bucket", "exchange")
+class ClusterDurableWriteTest extends ClusterWriteSuite:
+  private val dir  = Files.createTempDirectory("wvlet-durable-write").toRealPath()
+  private val Rows = 8_000
+  private val root = ObjectUri("bucket", "exchange")
 
-  private val source =
-    val d = Files.createDirectory(dir.resolve("source"))
-    val c = DriverManager.getConnection("jdbc:duckdb:")
-    try (0 until 4).foreach { i =>
-        c.createStatement()
-          .execute(s"""copy (select i::bigint as id, (i % 7)::bigint as k
-               |from range(${i * Rows / 4}, ${(i + 1) * Rows / 4}) t(i))
-               |to '${d}/part-${i}.parquet' (format parquet, row_group_size 2048)""".stripMargin)
-      }
-    finally c.close()
-    d
+  private val source = writeSource(
+    dir.resolve("source"),
+    Rows,
+    columns = "i::bigint as id, (i % 7)::bigint as k"
+  )
 
   private val copy     = s"from '${source}' select id, k"
   private val grouped  = s"from '${source}' group by id select id, k.sum as k"
@@ -185,11 +173,6 @@ class ClusterDurableWriteTest extends UniTest:
     def rows: Seq[Seq[Long]]
     // What the write leaves besides the target
     def leftovers: Seq[String]
-
-  private def relation(query: String): (wvlet.lang.model.plan.Relation, Context) =
-    val unit = CompilationUnit.fromWvletString(query)
-    val r    = compiler.compileSingleUnit(unit)
-    (EngineTPCHBench.queryOf(unit).get, r.context)
 
   // Row sums and small literals may have other integer types
   private def rowsOf(batches: Iterator[Batch]): Seq[Seq[Long]] = batches

@@ -19,10 +19,8 @@ import wvlet.lang.api.v1.query.QueryEngine
 import wvlet.lang.api.v1.query.QueryHistory
 import wvlet.lang.api.v1.query.QueryOutcome
 import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.query.QueryMetric
 import wvlet.lang.compiler.query.QueryProgressMonitor
-import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.plan.Optimization
@@ -33,7 +31,6 @@ import wvlet.lang.engine.runtime.SharedCTE
 import wvlet.lang.engine.vector.Schema
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
-import wvlet.uni.test.UniTest
 
 import java.util.concurrent.ConcurrentHashMap
 
@@ -41,30 +38,9 @@ import java.util.concurrent.ConcurrentHashMap
   * [[ModeSelector]] and [[ClusterAccelerator]]: which queries a cluster runs
   * (`distributed_mode_selection`)
   */
-class ClusterModeTest extends UniTest:
-  private val compiler = Compiler(
-    CompilerOptions(sourceFolders = List("spec/tpch"), workEnv = WorkEnv("spec/tpch"))
-  )
-
-  private def engine(o: OptimizerOptions = OptimizerOptions()): WvletEngine =
-    val e = WvletEngine(baseDir = "spec/tpch", optimizer = o)
-    EngineTPCHBench
-      .tables
-      .foreach(t => e.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
-    e
-
-  private def withQuery[A](name: String)(f: Context ?=> wvlet.lang.model.plan.Relation => A): A =
-    val unit      = compiler.localCompilationUnits.find(_.sourceFile.fileName == s"${name}.wv").get
-    given Context = compiler.compileSingleUnit(unit).context
-    f(EngineTPCHBench.queryOf(unit).get)
-
-  private def rows(e: WvletEngine, query: String): Seq[String] =
-    withQuery(query)(q =>
-      e.execute(GenSQL.expand(q, summon[Context])).toExternalRows().map(_.mkString("|")).sorted
-    )
-
+class ClusterModeTest extends TpchClusterSuite:
   private def inputOf(e: WvletEngine, query: String): InputSize =
-    withQuery(query)(q => InputSize.of(e.runtimePlan(GenSQL.expand(q, summon[Context]))))
+    withQuery(query)(q => InputSize.of(e.runtimePlan(q)))
 
   // Cluster estimates that send every sized query to the cluster
   private val eager = ModeOptions()
@@ -74,7 +50,7 @@ class ClusterModeTest extends UniTest:
     .withLocalThreads(1)
 
   test("should size a query's input from its scans") {
-    val e  = engine()
+    val e  = tpchEngine()
     val q6 = inputOf(e, "q6")
     q6.scans shouldBe 1
     q6.unknown shouldBe 0
@@ -83,9 +59,8 @@ class ClusterModeTest extends UniTest:
     val q1 = inputOf(e, "q1")
     (q1.bytes > q6.bytes) shouldBe true
     // A shared CTE counts once however many relations read it
-    val scan =
-      withQuery("q6")(q => InputSize.scansOf(e.runtimePlan(GenSQL.expand(q, summon[Context]))).head)
-    val cte =
+    val scan = withQuery("q6")(q => InputSize.scansOf(e.runtimePlan(q)).head)
+    val cte  =
       new SharedCTE:
         def name: String      = "c"
         def body: RuntimePlan = scan
@@ -97,8 +72,8 @@ class ClusterModeTest extends UniTest:
   }
 
   test("should keep small queries on the local engine") {
-    val local   = rows(engine(), "q3")
-    val e       = engine()
+    val local   = rows(tpchEngine(), "q3")
+    val e       = tpchEngine()
     val cluster = LocalCluster(e, ClusterOptions().withWorkers(2).withWorkerThreads(2))
     try
       val a = ClusterAccelerator(cluster, ModeOptions())
@@ -109,8 +84,8 @@ class ClusterModeTest extends UniTest:
   }
 
   test("should run queries on the cluster when it is expected to be faster") {
-    val local   = rows(engine(), "q3")
-    val e       = engine()
+    val local   = rows(tpchEngine(), "q3")
+    val e       = tpchEngine()
     val cluster = LocalCluster(e, ClusterOptions().withWorkers(2).withWorkerThreads(2))
     try
       rows(e.withAccelerator(ClusterAccelerator(cluster, eager)), "q3") shouldBe local
@@ -120,7 +95,7 @@ class ClusterModeTest extends UniTest:
   }
 
   test("should follow an explicit mode") {
-    val e       = engine()
+    val e       = tpchEngine()
     val cluster = LocalCluster(e, ClusterOptions().withWorkers(2).withWorkerThreads(2))
     try
       rows(
@@ -135,7 +110,7 @@ class ClusterModeTest extends UniTest:
   }
 
   test("should run every query on the cluster without distributed_mode_selection") {
-    val e       = engine(OptimizerOptions().withDisabled(Optimization.DistributedModeSelection))
+    val e       = tpchEngine(OptimizerOptions().withDisabled(Optimization.DistributedModeSelection))
     val cluster = LocalCluster(e, ClusterOptions().withWorkers(2).withWorkerThreads(2))
     try
       rows(e.withAccelerator(ClusterAccelerator(cluster, ModeOptions())), "q6")
@@ -295,7 +270,7 @@ class ClusterModeTest extends UniTest:
       "q22" -> Seq("customer", "orders", "customer")
     )
     read.foreach { (query, tables) =>
-      val e       = engine()
+      val e       = tpchEngine()
       val cluster = LocalCluster(e, ClusterOptions().withWorkers(2).withWorkerThreads(2))
       def run(runs: Seq[PastRun]): Knowing =
         val a = e.withAccelerator(
@@ -306,9 +281,7 @@ class ClusterModeTest extends UniTest:
         )
         val m = Knowing(runs)
         withQuery(query) { q =>
-          a.execute(GenSQL.expand(q, summon[Context]))(using
-            summon[Context].withQueryProgressMonitor(m)
-          )
+          a.execute(q)(using summon[Context].withQueryProgressMonitor(m))
         }
         m
       try
@@ -359,25 +332,21 @@ class ClusterModeTest extends UniTest:
       _.copy(endedAt = System.currentTimeMillis() - 1000)
     )
     def run(o: OptimizerOptions, query: String): (Long, String, String) =
-      val e       = engine(o)
+      val e       = tpchEngine(o)
       val cluster = LocalCluster(e, ClusterOptions().withWorkers(2).withWorkerThreads(2))
       try
         val a = e.withAccelerator(ClusterAccelerator(cluster, ModeOptions().withClusterThreads(4)))
         val m = Knowing(runs)
         val explain =
           withQuery(query) { q =>
-            a.explainWithEstimates(GenSQL.expand(q, summon[Context]))(using
-              summon[Context].withQueryProgressMonitor(Knowing(runs))
-            )
+            a.explainWithEstimates(q)(using summon[Context].withQueryProgressMonitor(Knowing(runs)))
           }
         // Only the subqueries that a plan needs run
         val explained = cluster.stats.queries.get()
         (query, explained > 0) shouldBe
           (query, query != "q6" && o.isEnabled(Optimization.DistributedLearnedModes))
         withQuery(query) { q =>
-          a.execute(GenSQL.expand(q, summon[Context]))(using
-            summon[Context].withQueryProgressMonitor(m)
-          )
+          a.execute(q)(using summon[Context].withQueryProgressMonitor(m))
         }
         (cluster.stats.queries.get() - explained, m.placed.last, explain.linesIterator.next())
       finally
@@ -399,12 +368,11 @@ class ClusterModeTest extends UniTest:
 
   test("should plan a query kept local as the local engine does") {
     // q15 reads a shared CTE, which the local engine computes at plan time to re-plan its joins
-    val e       = engine()
+    val e       = tpchEngine()
     val cluster = LocalCluster(e, ClusterOptions().withWorkers(2).withWorkerThreads(2))
     try
       val withCluster = e.withAccelerator(ClusterAccelerator(cluster, ModeOptions()))
-      withQuery("q15") { q =>
-        val r = GenSQL.expand(q, summon[Context])
+      withQuery("q15") { r =>
         withCluster.explain(r) shouldBe e.explain(r)
       }
     finally
@@ -464,10 +432,10 @@ class ClusterModeTest extends UniTest:
   }
 
   test("should run each query at the durability chosen for it") {
-    val local   = rows(engine(), "q3")
+    val local   = rows(tpchEngine(), "q3")
     val store   = MemoryObjectStore()
     val root    = ObjectUri("bucket", "exchange")
-    val e       = engine()
+    val e       = tpchEngine()
     val cluster = LocalCluster(
       e,
       ClusterOptions()
@@ -495,7 +463,7 @@ class ClusterModeTest extends UniTest:
   }
 
   test("should refuse a durable query on a cluster without an exchange store") {
-    val e       = engine()
+    val e       = tpchEngine()
     val cluster = LocalCluster(e, ClusterOptions().withWorkers(2).withWorkerThreads(2))
     try
       val forced = ModeOptions.distributed.withDurability(ExchangeDurability.Durable)

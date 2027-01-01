@@ -38,7 +38,6 @@ import wvlet.lang.engine.exec.ScanOp
 import wvlet.lang.engine.exec.ThreadPoolRunner
 import wvlet.lang.engine.vector.*
 import wvlet.lang.model.plan.Relation
-import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 import java.nio.file.Path
@@ -49,18 +48,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import scala.jdk.CollectionConverters.*
 
 /** What the engine counts of a query's resources, on this process and on a cluster */
-class QueryResourcesTest extends UniTest:
-  private val compiler = Compiler(
-    CompilerOptions(sourceFolders = List("spec/tpch"), workEnv = WorkEnv("spec/tpch"))
-  )
-
-  private def engine(): WvletEngine =
-    val e = WvletEngine(baseDir = "spec/tpch")
-    EngineTPCHBench
-      .tables
-      .foreach(t => e.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
-    e
-
+class QueryResourcesTest extends TpchClusterSuite:
   private class Counting(meter: InputMeter = InputMeter.none) extends QueryProgressMonitor:
     val counted                                            = QueryResources(meter)
     override def resources: Option[QueryResources]         = Some(counted)
@@ -171,29 +159,29 @@ class QueryResourcesTest extends UniTest:
     counted(query)(q => e.execute(q))
 
   private def rowsOf(tables: String*): Long =
-    val e = engine()
+    val e = tpchEngine()
     tables.map(t => e.catalog.find(t).get.estimatedRows.get).sum
 
   test("should count the rows of the tables that a query reads, once each") {
-    usageOf(engine(), "q3").inputRows shouldBe Some(rowsOf("customer", "orders", "lineitem"))
+    usageOf(tpchEngine(), "q3").inputRows shouldBe Some(rowsOf("customer", "orders", "lineitem"))
   }
 
   test("should count a query whose rows are pulled one batch at a time") {
-    val e        = engine()
+    val e        = tpchEngine()
     val streamed =
       counted("q3") { q =>
         val stream = e.openStream(q)
         Iterator.continually(stream.next()).takeWhile(_ != null).foreach(_ => ())
         stream.close()
       }
-    streamed.inputRows shouldBe usageOf(engine(), "q3").inputRows
+    streamed.inputRows shouldBe usageOf(tpchEngine(), "q3").inputRows
     streamed.cpuNanos.exists(_ > 0) shouldBe true
     streamed.peakMemoryBytes.exists(_ > 0) shouldBe true
   }
 
   test("should read the same input on a cluster as on this process") {
-    val local   = Seq("q1", "q3", "q15").map(q => q -> usageOf(engine(), q))
-    val e       = engine()
+    val local   = Seq("q1", "q3", "q15").map(q => q -> usageOf(tpchEngine(), q))
+    val e       = tpchEngine()
     val cluster = LocalCluster(e, ClusterOptions().withWorkers(2).withWorkerThreads(2))
     try
       val distributed = e.withAccelerator(ClusterAccelerator(cluster, ModeOptions.distributed))
@@ -243,7 +231,7 @@ class QueryResourcesTest extends UniTest:
   }
 
   test("should not tell what a query used when a task was lost with its worker") {
-    val e       = engine()
+    val e       = tpchEngine()
     val cluster = LocalCluster(e, ClusterOptions().withWorkers(2).withWorkerThreads(2))
     val lost    = AtomicBoolean()
     cluster.setOnAttemptStart((_, i) =>
@@ -266,7 +254,7 @@ class QueryResourcesTest extends UniTest:
   private def usageWithReports(query: String, threads: Int, folder: Option[Path] = None)(
       report: (AttemptId, () => Unit) => Unit
   ): ResourceUsage =
-    val e                             = engine()
+    val e                             = tpchEngine()
     val o                             = ClusterOptions().withWorkers(1).withWorkerThreads(threads)
     var worker: Option[ClusterWorker] = None
     val transport                     =
@@ -338,7 +326,7 @@ class QueryResourcesTest extends UniTest:
   }
 
   private def shouldCountLateReports(query: String, folder: => Option[Path]): Unit =
-    val local  = usageOf(engine(), query).inputRows
+    val local  = usageOf(tpchEngine(), query).inputRows
     val stages = ConcurrentHashMap.newKeySet[Int]()
     usageWithReports(query, 4, folder) { (a, report) =>
       stages.add(a.stage)
@@ -377,7 +365,7 @@ class QueryResourcesTest extends UniTest:
     def run(limit: Limit): Unit =
       val unit = compiler.localCompilationUnits.find(_.sourceFile.fileName == "q1.wv").get
       val ctx  = compiler.compileSingleUnit(unit).context.withQueryProgressMonitor(Counting(limit))
-      engine().execute(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, ctx))(using ctx)
+      tpchEngine().execute(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, ctx))(using ctx)
     val all = Limit(Long.MaxValue)
     run(all)
     (all.sum.get() > 0) shouldBe true

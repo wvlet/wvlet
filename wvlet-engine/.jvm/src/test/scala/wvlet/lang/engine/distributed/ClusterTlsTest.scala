@@ -15,14 +15,8 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.engine.EngineTPCHBench
-import wvlet.lang.engine.WvletEngine
-import wvlet.uni.test.UniTest
 
 import java.io.File
-import java.net.URI
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.KeyStore
@@ -32,7 +26,7 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLSocket
 
 /** An [[HttpCluster]] whose connections are encrypted */
-class ClusterTlsTest extends UniTest:
+class ClusterTlsTest extends TpchClusterSuite:
   private val token = ClusterToken("tls-token")
 
   private lazy val dir: Path = Files.createTempDirectory("cluster-tls")
@@ -87,12 +81,7 @@ class ClusterTlsTest extends UniTest:
   private lazy val rsa   = certificate("rsa", "ip:127.0.0.1", "RSA")
   private lazy val other = certificate("other", "dns:other.example", "EC")
 
-  private val engine: WvletEngine =
-    val e = WvletEngine(baseDir = "spec/tpch")
-    EngineTPCHBench
-      .tables
-      .foreach(t => e.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
-    e
+  private val engine = tpchEngine()
 
   private def withCluster(c: ClusterTlsConfig)(f: (HttpCluster, String) => Unit): Unit =
     val cluster = HttpCluster(
@@ -107,18 +96,7 @@ class ClusterTlsTest extends UniTest:
     finally cluster.close()
 
   private def worker(id: String, uri: String, tls: Option[ClusterTls]): HttpClusterWorker =
-    HttpClusterWorker(
-      id,
-      WvletEngine(),
-      uri,
-      "127.0.0.1",
-      0,
-      "127.0.0.1",
-      token,
-      ClusterOptions().withSlots(2).withHeartbeatMillis(20),
-      None,
-      tls
-    )
+    localWorker(id, uri, token, ClusterOptions().withSlots(2).withHeartbeatMillis(20), tls = tls)
 
   private def lease(uri: String, tls: Option[ClusterTls]): Unit = HttpCoordinatorClient(
     uri,
@@ -134,20 +112,12 @@ class ClusterTlsTest extends UniTest:
     .mkString("; ")
 
   test("should run a query over encrypted connections") {
-    val compiler = Compiler(
-      CompilerOptions(sourceFolders = List("spec/tpch"), workEnv = WorkEnv("spec/tpch"))
-    )
-    val unit      = compiler.localCompilationUnits.find(_.sourceFile.fileName == "q3.wv").get
-    val result    = compiler.compileSingleUnit(unit)
-    given Context = result.context
-    val q         = GenSQL.expand(EngineTPCHBench.queryOf(unit).get, summon[Context])
     withCluster(local) { (cluster, uri) =>
       val workers = Seq("w1", "w2").map(worker(_, uri, Some(ClusterTls(local))))
       try
         workers.foreach(_.info.address shouldContain "https://")
         val e = engine.withAccelerator(ClusterAccelerator(cluster))
-        e.execute(q).toExternalRows().map(_.mkString("|")).sorted shouldBe
-          engine.execute(q).toExternalRows().map(_.mkString("|")).sorted
+        rows(e, "q3") shouldBe rows(engine, "q3")
         cluster.stats.tasks.get() > 0 shouldBe true
       finally
         workers.foreach(_.close())

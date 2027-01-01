@@ -13,40 +13,22 @@
  */
 package wvlet.lang.engine.distributed
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
-import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 
 /** [[LocalCluster]] workers keeping exchange pages within their memory share (`none` durability) */
-class LocalClusterSpillTest extends UniTest:
+class LocalClusterSpillTest extends TpchClusterSuite:
   private val spillDir = Files.createTempDirectory("wvlet-spill-test").toFile
 
   override def afterAll: Unit = FileSystem.deleteRecursively(IOPath.parse(spillDir.getPath))
 
-  private def engine(o: OptimizerOptions = OptimizerOptions()): WvletEngine =
-    val e = WvletEngine(baseDir = "spec/tpch", optimizer = o).withSpillDirectory(spillDir.getPath)
-    EngineTPCHBench
-      .tables
-      .foreach(t => e.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
-    e
-
-  private def rows(e: WvletEngine, query: String): Seq[String] =
-    val compiler = Compiler(
-      CompilerOptions(sourceFolders = List("spec/tpch"), workEnv = WorkEnv("spec/tpch"))
-    )
-    val unit      = compiler.localCompilationUnits.find(_.sourceFile.fileName == s"${query}.wv").get
-    val result    = compiler.compileSingleUnit(unit)
-    given Context = result.context
-    val q = EngineTPCHBench.queryOf(unit).getOrElse(fail(s"${query}: ${result.failureException}"))
-    e.execute(GenSQL.expand(q, summon[Context])).toExternalRows().map(_.mkString("|")).sorted
+  private def engine(o: OptimizerOptions = OptimizerOptions()): WvletEngine = tpchEngine(o)
+    .withSpillDirectory(spillDir.getPath)
 
   private val queries = Seq("q3", "q5", "q9", "q18", "q21")
 

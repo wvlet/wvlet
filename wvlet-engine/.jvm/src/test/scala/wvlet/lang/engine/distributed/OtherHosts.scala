@@ -17,16 +17,21 @@ import wvlet.lang.engine.SpooledResult
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.RuntimePlan
 
-/** The cluster `c`, whose workers see the target of a write as `seen` changes it */
-class OtherHosts(c: LocalCluster)(seen: WriteSink => WriteSink) extends QueryCluster:
+/** The cluster `c`, for tests that change one of its steps */
+class DelegateCluster(c: LocalCluster) extends QueryCluster:
   def prepare(plan: RuntimePlan): ClusterPlan                      = c.prepare(plan)
   def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult = c.run(plan, cancel)
   def options: ClusterOptions                                      = c.options
   def optimizer: OptimizerOptions                                  = c.optimizer
   def write(plan: ClusterPlan, write: ClusterWrite, cancel: ClusterCancel): Unit = c.write(
     plan,
-    ClusterWrite(seen(write.sink), write.commit),
+    write,
     cancel
   )
 
-end OtherHosts
+end DelegateCluster
+
+/** The cluster `c`, whose workers see the target of a write as `seen` changes it */
+class OtherHosts(c: LocalCluster)(seen: WriteSink => WriteSink) extends DelegateCluster(c):
+  override def write(plan: ClusterPlan, write: ClusterWrite, cancel: ClusterCancel): Unit = super
+    .write(plan, ClusterWrite(seen(write.sink), write.commit), cancel)
