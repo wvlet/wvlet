@@ -3482,7 +3482,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   ): Option[List[Attribute]] =
     val items = kept.map { (c, to) =>
       val sameNames = columns.filter(_.hasName(c.name))
-      val name      = NameExpr.quotedName(c.name, s.span)
+      val name      = NameExpr.ofField(c.name, s.span)
       val reference =
         // DuckDB reads a bare name as the key that a join merged. Others report that it's ambiguous
         if sameNames.size == 1 || (c.source.isEmpty && c.isMerged) then

@@ -895,7 +895,7 @@ case class ExcludeColumnsFromRelation(child: Relation, columnNames: List[NameExp
       List(allColumnsWithModifiers("exclude", inputRelationType, columnNames, Nil, span))
     else
       outputColumns.map { c =>
-        val name = NameExpr.quotedName(c.name.name, span)
+        val name = NameExpr.ofField(c.name.name, span)
         SingleColumn(NameExpr.EmptyName, name, span)
       }
 
@@ -932,11 +932,7 @@ case class RenameColumnsFromRelation(child: Relation, columnAliases: List[Alias]
     .zipWithIndex
     .map { (f, i) =>
       val alias = inputNewNames.get(i).map(n => NameExpr.quotedName(n.leafName, span))
-      SingleColumn(
-        alias.getOrElse(NameExpr.EmptyName),
-        NameExpr.quotedName(f.name.name, span),
-        span
-      )
+      SingleColumn(alias.getOrElse(NameExpr.EmptyName), NameExpr.ofField(f.name.name, span), span)
     }
 
   override lazy val relationType: RelationType = RelationType.projectColumns(
@@ -970,7 +966,7 @@ case class ShiftColumns(
         rest :: shifted
     else
       outputColumns.map { c =>
-        val name = NameExpr.quotedName(c.name.name, span)
+        val name = NameExpr.ofField(c.name.name, span)
         SingleColumn(NameExpr.EmptyName, name, span)
       }
 
