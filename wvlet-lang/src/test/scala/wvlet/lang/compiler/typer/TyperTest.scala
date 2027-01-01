@@ -20,7 +20,10 @@ import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.BooleanType
 import wvlet.lang.model.DataType.IntType
 import wvlet.lang.model.DataType.LongType
+import wvlet.lang.model.DataType.DecimalType
 import wvlet.lang.model.DataType.DoubleType
+import wvlet.lang.model.DataType.FloatType
+import wvlet.lang.model.DataType.UnknownType
 import wvlet.lang.model.DataType.StringType
 import wvlet.lang.model.DataType.NullType
 import wvlet.lang.model.DataType.SchemaType
@@ -98,6 +101,25 @@ class TyperTest extends UniTest:
 
     val typed = TyperRules.binaryOpRules.apply(addOp)
     typed.tpe shouldBe LongType
+
+  test("arithmetic should have the wider type of its operands before typing"):
+    val decimal                          = DecimalType.of(10, 2)
+    def typeOf(l: DataType, r: DataType) =
+      val List(left, right) = List(l, r).map { t =>
+        val e = LongLiteral(1, "1", Span.NoSpan)
+        e.tpe = t
+        e
+      }
+      ArithmeticBinaryExpr(BinaryExprType.Add, left, right, Span.NoSpan).dataType
+
+    val widths = List(BooleanType, IntType, LongType, FloatType, DoubleType)
+    for
+      (l, i) <- widths.zipWithIndex
+      (r, j) <- widths.zipWithIndex
+    do
+      typeOf(l, r) shouldBe widths(i.max(j))
+    widths.map(typeOf(_, decimal)) shouldBe List(decimal, decimal, decimal, FloatType, DoubleType)
+    typeOf(StringType, IntType) shouldBe UnknownType
 
   test("TyperRules should type comparison operations"):
     given ctx: Context = testContext

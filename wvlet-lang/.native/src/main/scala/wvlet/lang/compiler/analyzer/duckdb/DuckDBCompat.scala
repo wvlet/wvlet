@@ -4,7 +4,6 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.connector.QueryResult
 import wvlet.lang.compiler.connector.QueryResultRow
-import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.EmptyRelationType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.RelationType
@@ -115,7 +114,7 @@ trait DuckDBCompat:
         val rawType = DuckDBApi.duckdb_column_type(result, idx)
         rawTypes(i) = rawType
         val name = fromCString(DuckDBApi.duckdb_column_name(result, idx))
-        columns(i) = NamedType(Name.termName(name), mapType(rawType))
+        columns(i) = NamedType(Name.termName(name), DuckDBType.dataTypeOf(rawType))
         i += 1
 
       val rows = List.newBuilder[QueryResultRow]
@@ -236,38 +235,6 @@ trait DuckDBCompat:
       bytes(i) = !(ptr + i)
       i += 1
     new String(bytes, "UTF-8")
-
-  /**
-    * Map DuckDB's C-API type enum to a wvlet `DataType` via the same string-parse path the JVM
-    * backend uses (`DataType.parse(jdbcLowerCaseName)`). Keeps both backends consistent and lets
-    * `DataType.parse` own the resolution of compound types like `timestamp`.
-    */
-  private def mapType(t: DuckDBApi.duckdb_type): DataType =
-    val name =
-      t match
-        case DuckDBType.BOOLEAN =>
-          "boolean"
-        case DuckDBType.TINYINT | DuckDBType.UTINYINT =>
-          "tinyint"
-        case DuckDBType.SMALLINT | DuckDBType.USMALLINT =>
-          "smallint"
-        case DuckDBType.INTEGER | DuckDBType.UINTEGER =>
-          "integer"
-        case DuckDBType.BIGINT | DuckDBType.UBIGINT =>
-          "bigint"
-        case DuckDBType.FLOAT =>
-          "real"
-        case DuckDBType.DOUBLE =>
-          "double"
-        case DuckDBType.VARCHAR =>
-          "varchar"
-        case DuckDBType.DATE =>
-          "date"
-        case DuckDBType.TIMESTAMP =>
-          "timestamp"
-        case _ =>
-          "any"
-    DataType.parse(name)
 
   /**
     * `Zone`-aware string allocation. Scala Native's `c"..."` only works with literals; runtime

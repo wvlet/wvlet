@@ -323,7 +323,7 @@ object ValTableTypes:
       case _ =>
         None
 
-  private def isDate(y: Int, m: Int, d: Int): Boolean =
+  private[compiler] def isDate(y: Int, m: Int, d: Int): Boolean =
     val isLeap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
     val days   =
       m match

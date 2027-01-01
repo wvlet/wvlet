@@ -761,12 +761,15 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     else
       None
 
-  private def parseCommaSeparatedList[T](parseElement: () => T): List[T] =
+  /**
+    * One or more elements with a comma between them. Inlined, so that nesting takes no more stack
+    */
+  private inline def parseCommaSeparatedList[T](inline parseElement: T): List[T] =
     val elements = List.newBuilder[T]
-    elements += parseElement()
+    elements += parseElement
     while scanner.lookAhead().token == SqlToken.COMMA do
       consume(SqlToken.COMMA)
-      elements += parseElement()
+      elements += parseElement
     elements.result()
 
   /** `column` with the attributes that follow its type */
@@ -821,9 +824,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     try expression()
     finally inColumnDefault = enclosing
 
-  def parsePropertyList(): List[(NameExpr, Expression)] = parseCommaSeparatedList(() =>
-    parseProperty()
-  )
+  def parsePropertyList(): List[(NameExpr, Expression)] = parseCommaSeparatedList(parseProperty())
 
   def parseProperty(): (NameExpr, Expression) =
     val name = identifier()
@@ -831,9 +832,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     val value = expression()
     (name, value)
 
-  def parseParameterList(): List[(NameExpr, Expression)] = parseCommaSeparatedList(() =>
-    parseParameter()
-  )
+  def parseParameterList(): List[(NameExpr, Expression)] = parseCommaSeparatedList(parseParameter())
 
   def parseParameter(): (NameExpr, Expression) =
     val name = identifier()
@@ -843,7 +842,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     val value = expression()
     (name, value)
 
-  def parseIdentifierList(): List[NameExpr] = parseCommaSeparatedList(() => identifier())
+  def parseIdentifierList(): List[NameExpr] = parseCommaSeparatedList(identifier())
 
   def explain(): ExplainPlan =
     val t = consume(SqlToken.EXPLAIN)
@@ -877,7 +876,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
   private def parseExplainOptions(): List[ExplainOption] =
     consume(SqlToken.L_PAREN)
-    val options = parseCommaSeparatedList(() => parseExplainOption())
+    val options = parseCommaSeparatedList(parseExplainOption())
     consume(SqlToken.R_PAREN)
     options
 
@@ -1794,15 +1793,11 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           val nextToken = scanner.lookAhead()
           if nextToken.token == SqlToken.L_PAREN && item.isInstanceOf[FunctionApply] then
             consume(SqlToken.L_PAREN)
-            val aliases = List.newBuilder[Identifier]
-            aliases += identifier()
-            while scanner.lookAhead().token == SqlToken.COMMA do
-              consume(SqlToken.COMMA)
-              aliases += identifier()
+            val aliases = parseCommaSeparatedList(identifier())
             consume(SqlToken.R_PAREN)
             // Update the FunctionApply with column aliases
             val f        = item.asInstanceOf[FunctionApply]
-            val udtfCall = f.copy(columnAliases = Some(aliases.result()))
+            val udtfCall = f.copy(columnAliases = Some(aliases))
             SingleColumn(EmptyName, udtfCall, spanFrom(t))
           else
             // Regular AS alias
@@ -2430,9 +2425,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       more = consumeIfExist(SqlToken.COMMA)
     sets.result()
 
-  def parseGroupingKeyList(): List[GroupingKey] = parseCommaSeparatedList(() =>
-    groupingKeyOrExpression()
-  )
+  def parseGroupingKeyList(): List[GroupingKey] = parseCommaSeparatedList(groupingKeyOrExpression())
 
   def having(input: Relation): Relation =
     val t = scanner.lookAhead()
@@ -2633,23 +2626,11 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             case e =>
               e
 
-    def valueList(): List[Expression] =
-      @tailrec
-      def loop(acc: List[Expression]): List[Expression] =
-        val v = value()
-        scanner.lookAhead().token match
-          case SqlToken.COMMA =>
-            consume(SqlToken.COMMA)
-            loop(v :: acc)
-          case _ =>
-            (v :: acc).reverse
-      loop(Nil)
-
     val t = scanner.lookAhead()
     t.token match
       case SqlToken.VALUES =>
         consume(t.token)
-        val values = valueList()
+        val values = parseCommaSeparatedList(value())
         Values(values, EmptyRelationType, spanFrom(t))
       case _ =>
         unexpected(t)
@@ -2807,18 +2788,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     val schema = qualifiedName()
     UseSchema(schema, spanFrom(t))
 
-  def expressionList(): List[Expression] =
-    @tailrec
-    def next(acc: List[Expression]): List[Expression] =
-      val e = expression()
-      scanner.lookAhead().token match
-        case SqlToken.COMMA =>
-          consume(SqlToken.COMMA)
-          next(e :: acc)
-        case _ =>
-          (e :: acc).reverse
-
-    next(Nil)
+  def expressionList(): List[Expression] = parseCommaSeparatedList(expression())
 
   def expression(): Expression = booleanExpression()
 
@@ -3212,23 +3182,13 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     *   have no argument names in SQL: it is a comparison
     */
   def functionArgs(isNamed: Boolean = false): List[FunctionArg] =
-    @tailrec
-    def parseArgs(acc: List[FunctionArg]): List[FunctionArg] =
-      val arg = functionArg(isNamed)
-      scanner.lookAhead().token match
-        case SqlToken.COMMA =>
-          consume(SqlToken.COMMA)
-          parseArgs(arg :: acc)
-        case _ =>
-          (arg :: acc).reverse
-
     val t = scanner.lookAhead()
     t.token match
       case SqlToken.R_PAREN =>
         // ok
         Nil
       case _ =>
-        parseArgs(Nil)
+        parseCommaSeparatedList(functionArg(isNamed))
 
   /** Whether the pairs end here, or go on with a clause such as `NULL ON NULL` */
   private def endsJsonParams(): Boolean =
@@ -4262,14 +4222,10 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
     scanner.lookAhead().token match
       case id
           if id.isIdentifier || id == SqlToken.UNDERSCORE || id == SqlToken.DOUBLE_QUOTE_STRING =>
-        val args = List.newBuilder[Identifier]
-        args += identifier()
-        while scanner.lookAhead().token == SqlToken.COMMA do
-          consume(SqlToken.COMMA)
-          args += identifier()
+        val args = parseCommaSeparatedList(identifier())
         consume(SqlToken.COLON)
         val body = expression()
-        LambdaExpr(args.result(), body, spanFrom(t))
+        LambdaExpr(args, body, spanFrom(t))
       case _ =>
         lambda
 
@@ -4361,28 +4317,18 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
       consume(SqlToken.L_PAREN)
       // Support both two-array form: map(keys, values)
       // and variadic key-value pairs: map(k1, v1, k2, v2, ...)
-      val args = List.newBuilder[FunctionArg]
-
-      if scanner.lookAhead().token != SqlToken.R_PAREN then
-        var continueParsing = true
-        while continueParsing do
-          val e = expression()
-          refuseWildcard(e, "map")
-          args += FunctionArg(None, e, isDistinct = false, orderBy = Nil, spanFrom(t))
-          if scanner.lookAhead().token == SqlToken.COMMA then
-            consume(SqlToken.COMMA)
-          else
-            continueParsing = false
+      val args =
+        if scanner.lookAhead().token == SqlToken.R_PAREN then
+          Nil
+        else
+          parseCommaSeparatedList {
+            val e = expression()
+            refuseWildcard(e, "map")
+            FunctionArg(None, e, isDistinct = false, orderBy = Nil, spanFrom(t))
+          }
 
       consume(SqlToken.R_PAREN)
-      FunctionApply(
-        UnquotedIdentifier("map", spanFrom(t)),
-        args.result(),
-        None,
-        None,
-        None,
-        spanFrom(t)
-      )
+      FunctionApply(UnquotedIdentifier("map", spanFrom(t)), args, None, None, None, spanFrom(t))
 
     scanner.lookAhead().token match
       case SqlToken.L_BRACE =>
@@ -4575,7 +4521,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         case _ =>
           None
 
-    parseCommaSeparatedList { () =>
+    parseCommaSeparatedList {
       val expr      = expression()
       val order     = sortOrder()
       val nullOrder = nullOrdering()
@@ -5539,7 +5485,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
 
   end typeParamsWithAngleBrackets
 
-  def identifierList(): List[QualifiedName] = parseCommaSeparatedList(() => identifier())
+  def identifierList(): List[QualifiedName] = parseCommaSeparatedList(identifier())
 
   def identifier(): Identifier =
     val t = scanner.lookAhead()

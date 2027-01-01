@@ -815,6 +815,15 @@ enum BinaryExprType(val expr: String):
 sealed trait ArithmeticExpression extends Expression
 
 object ArithmeticBinaryExpr:
+  // The result has the type of the operand that comes later here
+  private val widths = IndexedSeq(
+    DataType.BooleanType,
+    DataType.IntType,
+    DataType.LongType,
+    DataType.FloatType,
+    DataType.DoubleType
+  )
+
   /** The error of `DIV` with a fraction, which means the whole part only in Hive and MySQL */
   def divOfFraction: WvletLangException = StatusCode
     .INVALID_ARGUMENT
@@ -849,83 +858,17 @@ case class ArithmeticBinaryExpr(
     (whole(left), whole(right))
 
   override protected def structuralType: DataType =
-    left.dataType match
-      case l if l == right.dataType =>
+    val (l, r) = (left.dataType, right.dataType)
+    val (i, j) = (ArithmeticBinaryExpr.widths.indexOf(l), ArithmeticBinaryExpr.widths.indexOf(r))
+    (l, r) match
+      case _ if l == r =>
         l
-      case DataType.IntType =>
-        right.dataType match
-          case DataType.BooleanType =>
-            DataType.IntType
-          case DataType.IntType =>
-            DataType.IntType
-          case DataType.LongType =>
-            DataType.LongType
-          case DataType.FloatType =>
-            DataType.FloatType
-          case DataType.DoubleType =>
-            DataType.DoubleType
-          case DataType.DecimalType(_, _) =>
-            right.dataType
-          case _ =>
-            DataType.UnknownType
-      case DataType.LongType =>
-        right.dataType match
-          case DataType.BooleanType =>
-            DataType.LongType
-          case DataType.IntType =>
-            DataType.LongType
-          case DataType.LongType =>
-            DataType.LongType
-          case DataType.FloatType =>
-            DataType.FloatType
-          case DataType.DoubleType =>
-            DataType.DoubleType
-          case DataType.DecimalType(_, _) =>
-            right.dataType
-          case _ =>
-            DataType.UnknownType
-      case DataType.FloatType =>
-        right.dataType match
-          case DataType.BooleanType =>
-            DataType.FloatType
-          case DataType.IntType =>
-            DataType.FloatType
-          case DataType.LongType =>
-            DataType.FloatType
-          case DataType.DoubleType =>
-            DataType.DoubleType
-          case DataType.DecimalType(_, _) =>
-            DataType.FloatType
-          case _ =>
-            DataType.UnknownType
-      case DataType.DoubleType =>
-        right.dataType match
-          case DataType.BooleanType =>
-            DataType.DoubleType
-          case DataType.IntType =>
-            DataType.DoubleType
-          case DataType.LongType =>
-            DataType.DoubleType
-          case DataType.FloatType =>
-            DataType.DoubleType
-          case DataType.DecimalType(_, _) =>
-            right.dataType
-          case _ =>
-            DataType.UnknownType
-      case DataType.BooleanType =>
-        right.dataType match
-          case DataType.IntType =>
-            DataType.IntType
-          case DataType.LongType =>
-            DataType.LongType
-          case DataType.FloatType =>
-            DataType.FloatType
-          case DataType.DoubleType =>
-            DataType.DoubleType
-          case DataType.DecimalType(_, _) =>
-            right.dataType
-          case _ =>
-            DataType.UnknownType
+      case _ if i >= 0 && j >= 0 =>
+        ArithmeticBinaryExpr.widths(i.max(j))
+      case (DataType.FloatType | DataType.DoubleType, _: DataType.DecimalType) =>
+        l
+      case (_, _: DataType.DecimalType) if i >= 0 =>
+        r
       case _ =>
         DataType.UnknownType
 
