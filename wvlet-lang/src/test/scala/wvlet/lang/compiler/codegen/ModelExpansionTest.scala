@@ -32,7 +32,10 @@ class ModelExpansionTest extends UniTest:
     generateSQL(s"${model}\nfrom m") shouldContain "a = 1 and b = 2"
     generateSQL(s"${model}\nfrom m(5)") shouldContain "a = 5 and b = 2"
     generateSQL(s"${model}\nfrom m(y = 5)") shouldContain "a = 1 and b = 5"
-    // A val in a default
+    // A val in a default, and a function with the name of a val
+    generateSQL(
+      s"val abs = 7\nmodel m(x: int = abs(-3)) = { ${rows} where a = x }\nfrom m"
+    ) shouldContain "a = abs(-3)"
     generateSQL(s"val k = 7\nmodel m(x: int = k) = { ${rows} where a = x }\nfrom m") shouldContain
       "a = 7"
   }

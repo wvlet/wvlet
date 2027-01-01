@@ -553,6 +553,15 @@ class AccessCheckTest extends UniTest:
     sinkCode(Principal.admin, "rebuild_mirror") shouldBe None
   }
 
+  test("should check the default of a model's parameter where the model uses it") {
+    val model = "model m(x: string = getenv('HOME')) = { from daily select x as y }"
+    failure(newCompiler(alice), s"${model}\nfrom m").statusCode shouldBe
+      StatusCode.PERMISSION_DENIED
+    // The default isn't used
+    planOf(newCompiler(alice), s"${model}\nfrom m('a')")
+    planOf(newCompiler(alice), s"${model}\nfrom m(x = 'a')")
+  }
+
   test("should need usage on the connection for functions that take names as text") {
     val queries = Seq(
       "select get_ddl('table', 'raw.events')",

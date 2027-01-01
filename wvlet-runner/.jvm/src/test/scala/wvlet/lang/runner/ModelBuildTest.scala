@@ -115,9 +115,9 @@ class ModelBuildTest extends UniTest:
           |  from [[1], [2], [3]] as t(id)
           |}
           |
-          |model dp_from(first: int = 2) = {
+          |model dp_from(min_id: int = 2) = {
           |  from dp_src
-          |  where id >= first
+          |  where id >= min_id
           |}
           |
           |model dp_out with { materialized: 'table' } = {

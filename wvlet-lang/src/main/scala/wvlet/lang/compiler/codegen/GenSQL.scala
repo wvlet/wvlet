@@ -1896,13 +1896,15 @@ object GenSQL extends Phase("generate-sql"):
       if passed.count(_._1 == name) > 1 then
         fail(s"The parameter '${name}' of model ${modelName} is given twice")
     }
-    val arguments       = passed.toMap
-    lazy val outerScope = contextBindingRule(Set.empty)(using contextOutsideModels)
+    val arguments                            = passed.toMap
+    def defaultOf(e: Expression): Expression =
+      val (rename, bind) = bindingRules(Set.empty)(using contextOutsideModels)
+      e.transformUpExpression(rename).transformUpExpression(bind)
     md.params
       .map { p =>
         val value = arguments
           .get(p.name.name)
-          .orElse(p.defaultValue.map(_.transformUpExpression(outerScope)))
+          .orElse(p.defaultValue.map(defaultOf))
           .getOrElse(fail(s"The parameter '${p.name.name}' of model ${modelName} needs a value"))
         p.name -> value
       }
