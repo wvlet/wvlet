@@ -21,7 +21,6 @@ import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.parser.WvletToken
 import wvlet.lang.compiler.query.QueryProgressMonitor
-import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
 
@@ -38,37 +37,20 @@ class StatementPlanCacheTest extends UniTest:
     )
   )
 
-  private val profile  = Profile("dev", Seq(ConnectorConfig(name = "wvlet", `type` = "wvlet"), app))
-  private val provider = ConnectorProvider(workEnv)
-  private val threads  = ThreadManager()
-  private val runner   = WvletScriptRunner(
-    workEnv,
-    WvletScriptRunnerConfig(
-      interactive = false,
-      profile = profile,
-      catalog = None,
-      schema = None,
-      precompileSourcePaths = false
-    ),
-    QueryExecutor(provider, profile, workEnv),
-    threads
-  )
+  private val profile = Profile("dev", Seq(ConnectorConfig(name = "wvlet", `type` = "wvlet"), app))
+  private val session = TestScriptRunner(profile, workEnv)
+  import session.runner
 
   locally {
-    val t = provider.getConnector(app).keyedTables.get.begin()
+    val t = session.provider.getConnector(app).keyedTables.get.begin()
     (1L to 20L).foreach(i => t.put("accounts", Array[Any](i, s"u${i}", i * 100)))
     t.commit()
   }
 
-  override def afterAll: Unit =
-    runner.close()
-    threads.close()
-    provider.close()
+  override def afterAll: Unit = session.close()
 
   private def run(q: String): Seq[String] =
-    val r = runner.runStatement(QueryRequest(query = q))(using QueryProgressMonitor.noOp)
-    r.getError.foreach(e => throw e)
-    r.toTSV.linesIterator.filter(_.nonEmpty).toSeq
+    session.run(QueryRequest(query = q)).toTSV.linesIterator.filter(_.nonEmpty).toSeq
 
   test("should mask the literals of a statement's shape") {
     val s = StatementShape.of("from t where id = 42 and name = 'bob' and x = '' select 1.5").get

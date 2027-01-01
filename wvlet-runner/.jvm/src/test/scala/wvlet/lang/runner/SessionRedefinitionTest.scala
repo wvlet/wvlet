@@ -27,7 +27,6 @@ import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.query.QueryProgressMonitor
-import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
@@ -56,28 +55,11 @@ class SessionRedefinitionTest extends UniTest:
       try body(runner)
       finally runner.close()
     else
-      val engine   = ConnectorConfig(name = name, `type` = name)
-      val profile  = Profile("dev", engine :: List(app).filter(_ => name == "wvlet"))
-      val provider = ConnectorProvider(workEnv)
-      val threads  = ThreadManager()
-      val runner   = WvletScriptRunner(
-        workEnv,
-        WvletScriptRunnerConfig(
-          interactive = false,
-          profile = profile,
-          catalog = None,
-          schema = None,
-          precompileSourcePaths = false
-        ),
-        QueryExecutor(provider, profile, workEnv),
-        threads
-      )
-      try
-        body(runner)
-      finally
-        runner.close()
-        threads.close()
-        provider.close()
+      val engine  = ConnectorConfig(name = name, `type` = name)
+      val profile = Profile("dev", engine :: List(app).filter(_ => name == "wvlet"))
+      val runner  = TestScriptRunner(profile, workEnv)
+      try body(runner.runner)
+      finally runner.close()
     end if
 
   end withRunner

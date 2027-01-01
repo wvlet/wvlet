@@ -13,14 +13,11 @@
  */
 package wvlet.lang.runner
 
-import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.query.QueryProgressMonitor
-import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
 
@@ -61,32 +58,18 @@ class SchemaFileInWorkFolderTest extends UniTest:
     "absolute" -> SourceIO.absolutePath(s"${folder}/schema.sql")
   ).foreach { (kind, path) =>
     test(s"should run queries in a folder with the schema file, by its ${kind} path") {
-      val profile  = profileWith(path)
-      val provider = ConnectorProvider(workEnv)
-      val threads  = ThreadManager()
-      val runner   = WvletScriptRunner(
+      val runner = TestScriptRunner(
+        profileWith(path),
         workEnv,
-        WvletScriptRunnerConfig(
-          interactive = false,
-          profile = profile,
-          catalog = None,
-          schema = None
-        ),
-        QueryExecutor(provider, profile, workEnv),
-        threads
+        configure = _.copy(precompileSourcePaths = true)
       )
-      def run(q: String): Seq[String] =
-        val r = runner.runStatement(QueryRequest(query = q))(using QueryProgressMonitor.noOp)
-        r.getError.foreach(e => throw e)
-        r.toTSV.linesIterator.filter(_.nonEmpty).drop(1).toSeq
+      import runner.rows
       try
-        run("append to app.accounts { from [[1, 10]] as t(id, balance) }")
-        run("from app.accounts select balance") shouldBe Seq("10")
-        run("from answer") shouldBe Seq("42")
+        rows("append to app.accounts { from [[1, 10]] as t(id, balance) }")
+        rows("from app.accounts select balance") shouldBe Seq("10")
+        rows("from answer") shouldBe Seq("42")
       finally
         runner.close()
-        threads.close()
-        provider.close()
     }
   }
 

@@ -15,24 +15,17 @@ package wvlet.lang.runner.federation
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.api.v1.query.QueryRequest
-import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.query.QueryProgressMonitor
-import wvlet.lang.runner.QueryExecutor
 import wvlet.lang.runner.QueryResult
-import wvlet.lang.runner.ThreadManager
-import wvlet.lang.runner.WvletScriptRunner
-import wvlet.lang.runner.WvletScriptRunnerConfig
-import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.runner.TestScriptRunner
+import wvlet.lang.runner.TestScriptRunner.duckdb
 import wvlet.lang.runner.connector.RemoteEstimate
 import wvlet.lang.runner.connector.RemotePartStats
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
 
-import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import scala.concurrent.duration.FiniteDuration
@@ -48,14 +41,6 @@ class RemotePartStatsTest extends UniTest:
 
   private val workEnv = WorkEnv(dir, logLevel = LogLevel.WARN)
 
-  private def duckdb(name: String, properties: Map[String, Any] = Map.empty) = ConnectorConfig(
-    name = name,
-    `type` = "duckdb",
-    catalog = Some("memory"),
-    schema = Some("main"),
-    properties = properties
-  )
-
   private val small   = duckdb("small")
   private val large   = duckdb("large")
   private val guarded = duckdb("guarded", Map("maxRemoteRows" -> 1000))
@@ -65,21 +50,9 @@ class RemotePartStatsTest extends UniTest:
     Seq(ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true), small, large, guarded)
   )
 
-  private val provider = ConnectorProvider(workEnv)
-  private val executor = QueryExecutor(provider, profile, workEnv)
-  private val threads  = ThreadManager()
-  private val runner   = WvletScriptRunner(
-    workEnv,
-    WvletScriptRunnerConfig(
-      interactive = false,
-      profile = profile,
-      catalog = None,
-      schema = None,
-      precompileSourcePaths = false
-    ),
-    executor,
-    threads
-  )
+  private val runner = TestScriptRunner(profile, workEnv)
+  import runner.executor
+  import runner.provider
 
   provider
     .getDBConnector(small)
@@ -93,23 +66,9 @@ class RemotePartStatsTest extends UniTest:
     .getDBConnector(guarded)
     .execute("create table events as select range % 10 as k from range(5000)")
 
-  override def afterAll: Unit =
-    runner.close()
-    threads.close()
-    provider.close()
+  override def afterAll: Unit = runner.close()
 
-  private def run(q: String): QueryResult =
-    val result =
-      runner.runStatement(
-        QueryRequest(query = q, querySelection = QuerySelection.All, isDebugRun = true)
-      )(using QueryProgressMonitor.noOp)
-    result.getError.foreach(e => throw e)
-    result
-
-  private def output(q: String): String =
-    val out = ByteArrayOutputStream()
-    Console.withOut(out)(run(q))
-    out.toString
+  private def run(q: String): QueryResult = runner.runAll(q)
 
   private def withStats[A](stats: RemotePartStats)(body: => A): A =
     executor.setRemoteStats(stats)
@@ -143,16 +102,16 @@ class RemotePartStatsTest extends UniTest:
       "large"
 
   test("should show each part's estimate in explain") {
-    val text = output(s"explain ${join}")
+    val text = runner.output(s"explain ${join}")
     text shouldContain "part 1 on small (~10 rows)"
     text shouldContain "part 2 on large (~60000 rows)"
     text shouldContain "engine plan"
   }
 
   test("should build the hash table on the part estimated smaller") {
-    buildSite(output(s"explain ${join}")) shouldBe "small"
+    buildSite(runner.output(s"explain ${join}")) shouldBe "small"
     withOptions(FederationOptions().withDisabled(FederationOption.RemoteStats)) {
-      val text = output(s"explain ${join}")
+      val text = runner.output(s"explain ${join}")
       text shouldContain "rows unknown"
       buildSite(text) shouldBe "large"
     }
@@ -171,7 +130,7 @@ class RemotePartStatsTest extends UniTest:
     withStats(slow) {
       val started = System.nanoTime()
       run(join).toTSV shouldContain "6000\t179727000"
-      output(s"explain ${join}") shouldContain "part 2 on large (rows unknown)"
+      runner.output(s"explain ${join}") shouldContain "part 2 on large (rows unknown)"
       (System.nanoTime() - started) < TimeUnit.SECONDS.toNanos(20) shouldBe true
       // An estimate that is canceled before its thread starts isn't counted
       calls.get() <= 4 shouldBe true
