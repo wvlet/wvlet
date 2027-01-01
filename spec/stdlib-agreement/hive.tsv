@@ -53,6 +53,9 @@ error	[1.0, 0.0].cosine_similarity([1.0, 1.0]).round(4)
 error	[1.0, 0.0].cosine_distance([0.0, 1.0])
 error	range(1, 5)
 error	range(0, 10, 3)
+error	42.to_json
+error	'blue whale'.to_json
+error	[1, 2, 3].to_json
 error	'019078E5-3F6A-7B1C-8D4E-2F9A0B1C3D5E'.to_uuid
 error	'a b&c'.url_encode
 error	'a%20b%26c'.url_decode
@@ -70,4 +73,7 @@ differs	[3, null, 3, 1].distinct.sort
 error	[1, null].index_of(2)
 differs	[3, null, 1].sort
 error	from [[1], [null]] as t(a) select range(a, 3) as r order by a
+error	'2024-03-15 10:30:45'.to_timestamp.to_json
+error	1.5.to_double.to_json
+error	true.to_json
 differs	1 / 3.0
