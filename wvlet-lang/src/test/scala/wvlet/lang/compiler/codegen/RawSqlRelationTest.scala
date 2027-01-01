@@ -51,11 +51,23 @@ class RawSqlRelationTest extends UniTest:
         "select * from ( select * from b limit 5 ) as t union all"
     // The parenthesis isn't part of the comment
     generateSQL("""from a except { from sql"select 1 as x -- one" }""") shouldContain "-- one\n"
+    generateSQL(
+      """from a concat { from sql"select 1 as x -- one" test _.size should be 1 }"""
+    ) shouldContain "-- one\n"
   }
 
   test("should put rows that Trino samples in parentheses as an input of a set operation") {
     flat(generateSQL("from a concat { from b sample 5 }", DBType.Trino)) shouldContain
       "union all (select * from b order by random() limit 5)"
+  }
+
+  test("should keep the name of a sampled table for the operators that read it") {
+    flat(
+      generateSQL(
+        "from edges as e sample 100 apply reachable(e.src, e.dst, max_depth = 3)",
+        DBType.Trino
+      )
+    ) shouldContain "limit 100 ) as e"
   }
 
 end RawSqlRelationTest

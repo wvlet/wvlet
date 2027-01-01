@@ -866,22 +866,22 @@ object SqlGenerator:
   /**
     * The set operation, WITH, or ORDER BY / LIMIT that the text of `x` may end with or expose to a
     * set operation around it. Looks below the operators that fold into the same SELECT, or print
-    * only their input
+    * only their input. As an `input` of a set operation, `x` may also be raw SQL, which may end in
+    * any of these clauses, or a sample of rows, which Trino has as an ORDER BY with a LIMIT
     */
   @scala.annotation.tailrec
-  private def exposed(x: Relation): Option[Relation] =
+  private def exposed(x: Relation, input: Boolean = false): Option[Relation] =
     x match
-      case _: SetOperation | _: WithQuery | _: Sort | _: Limit | _: Offset | _: PartitioningHint |
-          _: RawSQL =>
-        // Raw SQL may end in any of these clauses
+      case _: RawSQL if input =>
         Some(x)
-      case s: Sample if s.size.isInstanceOf[SamplingSize.Rows] =>
-        // Trino has it as an ORDER BY with a LIMIT
+      case s: Sample if input && s.size.isInstanceOf[SamplingSize.Rows] =>
+        Some(x)
+      case _: SetOperation | _: WithQuery | _: Sort | _: Limit | _: Offset | _: PartitioningHint =>
         Some(x)
       case _: BracedRelation | _: AliasedRelation =>
         None
       case u: UnaryRelation =>
-        exposed(u.child)
+        exposed(u.child, input)
       case _ =>
         None
 
@@ -1089,7 +1089,7 @@ object SqlGenerator:
 
   /** True if `x` can be the left input of `s` without parentheses */
   private def bindsFirst(x: Relation, s: SetOperation): Boolean =
-    exposed(x) match
+    exposed(x, input = true) match
       case None =>
         true
       case Some(_: Intersect) =>
@@ -1101,7 +1101,7 @@ object SqlGenerator:
 
   /** True if `x` can be the right input of `s` without parentheses */
   private def bindsAfter(x: Relation, s: SetOperation): Boolean =
-    exposed(x) match
+    exposed(x, input = true) match
       case None =>
         true
       case Some(_: Intersect) =>
@@ -2178,8 +2178,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case s: SetOperation =>
         def setOperand(x: Relation, needsParens: Boolean): Doc =
           // Only the rule below puts an operand in parentheses, not the context of the operation
-          val d        = query(x, SQLBlock())(using InStatement)
-          val isRaw    = x.isInstanceOf[RawSQL]
+          val d = query(x, SQLBlock())(using InStatement)
+          // Also below a test, which prints only its input
+          val isRaw    = SqlGenerator.exposed(x, input = true).exists(_.isInstanceOf[RawSQL])
           val inParens =
             if isRaw then
               // It may end in a comment, which would take a parenthesis on its line
