@@ -14,19 +14,7 @@
 package wvlet.lang.runner.engine
 
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.catalog.ConnectorConfig
-import wvlet.lang.catalog.Profile
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
-import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.Symbol
-import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.engine.IcebergInDuckDB
-import wvlet.lang.runner.PlanExecutor
-import wvlet.lang.runner.connector.SqlConnectorProvider
-import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -43,38 +31,10 @@ class WvletEngineWarehouseDuckDBTest extends UniTest:
       .toAbsolutePath
       .toString
 
-  private def run(query: String): Unit =
-    val profile = Profile(
-      "test",
-      List(
-        ConnectorConfig(
-          name = "wvlet",
-          `type` = "wvlet",
-          default = true,
-          properties = Map("warehouse" -> warehouse)
-        )
-      )
-    )
-    val workEnv  = WorkEnv(".", logLevel = LogLevel.WARN)
-    val compiler = Compiler(
-      CompilerOptions(sourceFolders = List("."), workEnv = workEnv, dbType = DBType.Wvlet)
-    )
-    val unit   = CompilationUnit.fromWvletString(query)
-    val result = compiler.compileSingleUnit(unit)
-    result.reportAllErrors
-    val ctx = result
-      .context
-      .withCompilationUnit(unit)
-      .withDebugRun(true)
-      .newContext(Symbol.NoSymbol)
-    val provider = SqlConnectorProvider(profile)
-    try PlanExecutor(provider, profile, workEnv)
-        .execute(ExecutionPlanner.plan(unit, ctx), ctx)
-        .getError
-        .foreach(e => throw e)
-    finally provider.close()
-
-  end run
+  private def run(query: String): Unit = EngineRuns
+    .runOnEngine(query, ".", Map("warehouse" -> warehouse))
+    .getError
+    .foreach(e => throw e)
 
   // The rows DuckDB reads from a warehouse table, or None when the extension can't be loaded
   // (no network to download it)

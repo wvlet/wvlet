@@ -16,15 +16,10 @@ package wvlet.lang.runner
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
-import wvlet.lang.runner.connector.SqlConnectorProvider
+import wvlet.lang.runner.engine.EngineRuns
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
 
@@ -53,25 +48,10 @@ class LogBranchTest extends UniTest:
   )
 
   // Runs a whole script in a new session of a connector whose tables live in L-Store database `w`
-  private def run(w: String, query: String): Unit =
-    val profile  = profileOf(w)
-    val compiler = Compiler(
-      CompilerOptions(sourceFolders = List("."), workEnv = workEnv, dbType = DBType.Wvlet)
-    )
-    val unit   = CompilationUnit.fromWvletString(query)
-    val result = compiler.compileSingleUnit(unit)
-    result.reportAllErrors
-    val ctx = result
-      .context
-      .withCompilationUnit(unit)
-      .withDebugRun(true)
-      .newContext(Symbol.NoSymbol)
-    val provider = SqlConnectorProvider(profile)
-    try PlanExecutor(provider, profile, workEnv)
-        .execute(ExecutionPlanner.plan(unit, ctx), ctx)
-        .getError
-        .foreach(e => throw e)
-    finally provider.close()
+  private def run(w: String, query: String): Unit = EngineRuns
+    .runOnEngine(query, ".", Map("lstore" -> w))
+    .getError
+    .foreach(e => throw e)
 
   test("keep the writes of a branch off main") {
     val w = newWarehouse()
