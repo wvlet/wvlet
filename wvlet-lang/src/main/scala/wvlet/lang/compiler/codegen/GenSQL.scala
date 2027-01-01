@@ -391,7 +391,7 @@ object GenSQL extends Phase("generate-sql"):
         s"insert into ${target}\n${query.sql}"
 
   // Unnamed columns have placeholder names such as <empty>
-  private def isUnnamed(column: String): Boolean =
+  private[codegen] def isUnnamed(column: String): Boolean =
     column.isEmpty || column == "*" || column.startsWith("<")
 
   /** Tells the column names of a SQL query by asking the database, without reading its rows */
@@ -400,7 +400,7 @@ object GenSQL extends Phase("generate-sql"):
   /**
     * The output column names, known also when the columns' types aren't. None if some are unknown
     */
-  private def columnNamesOf(t: RelationType): Option[List[String]] =
+  private[codegen] def columnNamesOf(t: RelationType): Option[List[String]] =
     val names = t.fields.map(_.name.name)
     t match
       case a: DataType.AliasedType =>
