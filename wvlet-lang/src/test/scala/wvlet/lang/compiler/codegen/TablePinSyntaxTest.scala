@@ -16,10 +16,8 @@ package wvlet.lang.compiler.codegen
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
@@ -29,7 +27,7 @@ import wvlet.uni.test.UniTest
   * snapshot`, `create table ... clone`, branches, and reads `at version` / `at snapshot` / `at
   * branch`
   */
-class TablePinSyntaxTest extends UniTest:
+class TablePinSyntaxTest extends UniTest, SqlPrinting:
   private def parse(wv: String): LogicalPlan = ParserPhase.parseOnly(
     CompilationUnit.fromWvletString(wv)
   )
@@ -400,11 +398,6 @@ class TablePinSyntaxTest extends UniTest:
   }
 
   test("should reject use database, use device, and workspaces off the wvlet engine") {
-    def compileToSQL(query: String): String =
-      val unit     = CompilationUnit.fromWvletString(query)
-      val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.DuckDB))
-      val result   = compiler.compileSingleUnit(unit)
-      GenSQL.generateSQL(unit)(using result.context)
     for s <- Seq(
         "use database prod",
         "use device gpu",
@@ -417,7 +410,7 @@ class TablePinSyntaxTest extends UniTest:
       )
     do
       intercept[WvletLangException] {
-        compileToSQL(s)
+        generateSQL(s)
       }.getMessage shouldContain "supported only by the wvlet engine"
   }
 

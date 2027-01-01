@@ -13,14 +13,9 @@
  */
 package wvlet.lang.compiler.fusion
 
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
-import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.lang.compiler.analyzer.duckdb.DuckDB
 import wvlet.lang.compiler.analyzer.duckdb.DuckDBSqlConnector
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.codegen.WvletGenerator
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.uni.test.UniTest
@@ -29,7 +24,7 @@ import wvlet.uni.test.UniTest
   * Run every query and its rewrite over an extracted model on DuckDB, and compare their rows. The
   * data has NULLs in filter and key columns, and groups that only one query's filter keeps.
   */
-class ModelExtractionDuckDBTest extends UniTest:
+class ModelExtractionDuckDBTest extends UniTest, SqlPrinting:
   private given QueryProgressMonitor = QueryProgressMonitor.noOp
 
   private val setup = List(
@@ -146,13 +141,6 @@ class ModelExtractionDuckDBTest extends UniTest:
     )
   )
 
-  private def compile(wv: String): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.DuckDB))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    result.reportAllErrors
-    GenSQL.generateSQL(unit)(using result.context)
-
   /** The rows, in order only if the query sorts them */
   private def rows(conn: DuckDBSqlConnector, sql: String, isSorted: Boolean): List[String] =
     val result = conn.execute(sql).rows.map(_.values.map(_.getOrElse("NULL")).mkString("|")).toList
@@ -184,8 +172,8 @@ class ModelExtractionDuckDBTest extends UniTest:
           if input.isSQL then
             input.text
           else
-            compile(input.text)
-        val rewritten = compile(s"${gen.print(m.modelDef)}\n\n${gen.print(q.rewritten)}")
+            generateSQL(input.text)
+        val rewritten = generateSQL(s"${gen.print(m.modelDef)}\n\n${gen.print(q.rewritten)}")
         val isSorted  = input.text.contains("order by")
         val expected  = rows(conn, original, isSorted)
         expected.nonEmpty shouldBe true

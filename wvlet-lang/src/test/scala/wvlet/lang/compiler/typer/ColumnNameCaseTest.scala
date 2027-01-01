@@ -1,19 +1,11 @@
 package wvlet.lang.compiler.typer
 
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
-import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 
 /** Names of columns are read in any case, as the engines do */
-class ColumnNameCaseTest extends UniTest:
-  private def sqlOf(wv: String): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv(".")))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    GenSQL.generateSQL(unit)(using result.context).replaceAll("\\s+", " ")
+class ColumnNameCaseTest extends UniTest, SqlPrinting:
+  private def sqlOf(wv: String): String = generateSQL(wv).replaceAll("\\s+", " ")
 
   test("give a column its type in another case") {
     sqlOf("from [['a', 'b']] as t(Name, Suffix) select name + suffix as x") shouldContain "concat("

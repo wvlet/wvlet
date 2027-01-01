@@ -1,27 +1,11 @@
 package wvlet.lang.compiler.analyzer
 
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.codegen.GenSQL
 
 /** Standard library methods must resolve for each primitive column type */
-class StdLibProbeTest extends UniTest:
-
-  private def generateSQL(wv: String, dbType: DBType = DBType.DuckDB): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    if result.hasFailures then
-      result
-        .failureReport
-        .foreach { case (u, e) =>
-          info(s"Failure in ${u.sourceFile.fileName}: ${e}")
-        }
-    GenSQL.generateSQL(unit)(using result.context)
+class StdLibProbeTest extends UniTest, SqlPrinting:
 
   test("resolve methods on a negative integer column") {
     val sql = generateSQL("from [[-5]] as t(i)\nselect i.abs as a\n")

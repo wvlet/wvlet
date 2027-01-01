@@ -1,19 +1,15 @@
 package wvlet.lang.compiler.codegen
 
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 
-class HiddenTableNameTest extends UniTest:
+class HiddenTableNameTest extends UniTest, SqlPrinting:
 
-  private def compiledSQL(wvlet: String, dbType: DBType = DBType.Hive): String =
-    val unit   = CompilationUnit.fromWvletString(wvlet)
-    val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-      .compileSingleUnit(unit)
-    GenSQL.generateSQL(unit)(using result.context).replaceAll("\\s+", " ")
+  private def compiledSQL(wvlet: String, dbType: DBType = DBType.Hive): String = generateSQL(
+    wvlet,
+    dbType
+  ).replaceAll("\\s+", " ")
 
   test("should keep the name of a table after operators that open a subquery") {
     for dbType <- List(DBType.DuckDB, DBType.Trino, DBType.Hive) do
