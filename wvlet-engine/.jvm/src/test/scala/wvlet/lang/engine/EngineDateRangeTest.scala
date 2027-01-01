@@ -1,7 +1,10 @@
 package wvlet.lang.engine
 
+import wvlet.lang.engine.catalog.ParquetSource
+import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.generated.DifferentialRunner
 import wvlet.lang.engine.generated.KnownDifferences
+import wvlet.lang.engine.plan.ScanFilters
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.TimeZones
 import wvlet.lang.engine.vector.ValueOps
@@ -226,19 +229,23 @@ class EngineDateRangeTest extends UniTest:
   }
 
   /** Runs `body` with a file of DuckDB that has both infinities, a finite value, and NULL */
+  private def withDuckDB(sql: String): Unit =
+    val conn = DuckDB.connect()
+    try DuckDB.execute(conn, sql)
+    finally conn.close()
+
+  /** Writes `rows` of a number and a time, which the file holds in each type and unit */
+  private def writeTimes(file: String, rows: String): Unit = withDuckDB(
+    s"""copy (select i, v::date as d, v::timestamp as ts, v::timestamptz as tz,
+       |  v::timestamp_s as s, v::timestamp_ms as ms, v::timestamp_ns as ns
+       |from (values ${rows}) t(i, v)) to ${file} (format parquet)""".stripMargin
+  )
+
   private def withInfinities(body: String => Unit): Unit =
     val dir  = Files.createTempDirectory("wvlet-infinite-dates")
     val file = dir.resolve("t.parquet")
     try
-      val conn = DuckDB.connect()
-      try DuckDB.execute(
-          conn,
-          s"""copy (select i, v::date as d, v::timestamp as ts, v::timestamptz as tz,
-             |  v::timestamp_s as s, v::timestamp_ms as ms, v::timestamp_ns as ns
-             |from (values (1, 'infinity'), (2, '-infinity'), (3, '2024-01-05'), (4, null)) t(i, v))
-             |to '${file}' (format parquet)""".stripMargin
-        )
-      finally conn.close()
+      writeTimes(s"'${file}'", "(1, 'infinity'), (2, '-infinity'), (3, '2024-01-05'), (4, null)")
       body(s"'${file}'")
     finally
       FileSystem.deleteRecursively(IOPath.parse(dir.toString))
@@ -357,6 +364,24 @@ class EngineDateRangeTest extends UniTest:
             .stripMargin
         )*
       )
+    }
+  }
+
+  test("should find the infinite timestamps of a file by a range of keys up to them") {
+    withInfinities { file =>
+      Seq("infinity" -> Long.MaxValue, "-infinity" -> -Long.MaxValue).foreach { (v, micros) =>
+        // No finite value, whose statistics would keep the rows
+        val one = file.replace("t.parquet", s"${v}.parquet")
+        writeTimes(one, s"(1, '${v}')")
+        val source = ParquetSource("one", one.replace("'", ""))
+        for
+          c    <- infiniteColumns.filter(_ != "d")
+          keys <- Seq(Seq(micros), Seq(0L, micros))
+        do
+          val t      = source.schema.fields.find(_.name == c).get.ptype
+          val filter = ScanFilters.valuesFilter(c, t, keys)
+          (c, source.scan(ScanSpec(filter = filter)).map(_.size).sum) shouldBe (c, 1)
+      }
     }
   }
 

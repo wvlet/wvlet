@@ -120,7 +120,6 @@ JSON is kept as text	sql_export/json_ordering.test	26	same values, other class	f
 JSON is kept as text	types/variant/json_cast.test	113	same values, other class	aacddb45a5c0	1
 JSON is kept as text	json/test_json_empty_object.test	42	rows differ	de3d3609327e	1
 LIKE and regular expressions	error/test_try_constant_regex.test	54	the engine accepts what must fail	cb00ff999fcf	1
-LIKE and regular expressions	function/string/regex_extract.test	157	the engine accepts what must fail	5bd4dc1ddaa1	1
 LIKE and regular expressions	function/string/regex_extract.test	62	the engine accepts what must fail	ce6c43a65d00	1
 LIKE and regular expressions	function/string/regex_extract.test	85	the engine accepts what must fail	c5d26c2b0475	1
 LIKE and regular expressions	function/string/regex_extract_all.test	539	the engine accepts what must fail	6d85f0ac6a02	1
@@ -232,8 +231,6 @@ dates and timestamps: limits, infinity and BC	function/timestamp/test_timestamp_
 dates and timestamps: limits, infinity and BC	types/date/test_bc_dates.test	31	rows differ	ef55031c5814	1
 dates and timestamps: limits, infinity and BC	types/date/test_bc_dates.test	67	rows differ	b330e6c69b39	1
 dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	209	rows differ	28236758ac78	1
-dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	281	rows differ	01a2300596e8	1
-dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	289	rows differ	e4b49b3f9e57	1
 dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	92	rows differ	475388600c2d	1
 dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	102	rows differ	dcf8f2f69328	1
 decimal types, rounding and precision	function/numeric/decimal_mod.test	27	same values, other class	fb51f38290e8	1
@@ -255,28 +252,9 @@ integer arithmetic does not overflow	function/string/test_substring.test	280	the
 integer arithmetic does not overflow	function/string/test_substring.test	285	the engine accepts what must fail	167df8aa6668	1
 integer arithmetic does not overflow	function/string/test_substring.test	290	the engine accepts what must fail	0d133123f2cc	1
 integer arithmetic does not overflow	function/struct/struct_extract_null_struct.test	36	the engine accepts what must fail	5f6c68588b8e	1
-integer arithmetic does not overflow	overflow/test_numeric_overflow.test	70	rows differ	abdd4bfc6b4a	1
 integer arithmetic does not overflow	types/decimal/decimal_arithmetic.test	177	the engine accepts what must fail	e4b0e96dc74c	1
 integer arithmetic does not overflow	types/nested/list/test_list_extract.test	194	the engine accepts what must fail	a57a94ba7530	1
 integer arithmetic does not overflow	types/nested/list/test_list_extract.test	199	the engine accepts what must fail	9b81192c8db2	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	202	rows differ	7266bab237b6	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	207	rows differ	03b6e66e79a7	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	234	rows differ	889df45e4d88	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	239	rows differ	36534fa1672c	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	244	rows differ	960073d51c9a	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	344	rows differ	cb6626bc3c41	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	354	rows differ	1ccbe77b7573	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	378	rows differ	5028a73e6378	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	383	rows differ	fd0bbb6fa2fd	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	395	rows differ	e3293f072a30	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	62	rows differ	daae7ab1083e	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	67	rows differ	380b406088c8	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	72	rows differ	3dc2de4845a7	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	77	rows differ	28c6f904f757	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	84	rows differ	e22e59fd741a	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	94	rows differ	274d66c0d393	1
-intervals: months, days and fractions	optimizer/monotone_preimage_tz.test	24	rows differ	d3a2ec53b13d	1
-intervals: months, days and fractions	optimizer/monotone_preimage_tz.test	29	rows differ	e9f32518dd08	1
 lists: printing, contains, position, concat and order	function/array/array_value_size_mismatch.test	5	the engine accepts what must fail	a330e669e25a	1
 lists: printing, contains, position, concat and order	function/list/list_distinct.test	133	rows differ	39c1d0caaadb	1
 lists: printing, contains, position, concat and order	function/list/list_distinct.test	133	rows differ	cc6581a3317c	1

@@ -536,6 +536,20 @@ object ScanFilters:
       case _ =>
         f
 
+  /**
+    * The filter of `column op infinity`, or `-infinity` unless `positive`. The units of a file have
+    * different infinities, so no instant stands for it: what it doesn't rule out passes
+    */
+  private def infiniteCompare(column: String, op: CmpOp, positive: Boolean): ParquetFilter =
+    val col = ParquetFilter.col(column)
+    op match
+      case CmpOp.Eq | CmpOp.Ge if positive =>
+        col >= Instant.ofEpochSecond(MaxNanosSecond)
+      case CmpOp.Eq | CmpOp.Le if !positive =>
+        col <= Instant.ofEpochSecond(-MaxNanosSecond)
+      case _ =>
+        ParquetFilter.IsNotNull(column)
+
   private def compare(
       column: String,
       t: PType,
@@ -548,6 +562,8 @@ object ScanFilters:
       None
     else if numeric && t == PType.Float64 then
       realCompare(column, op, k.value)
+    else if t.isTimestamp && ValueOps.isInfiniteTime(t, k.value) then
+      Option.when(infiniteNanos)(infiniteCompare(column, op, ValueOps.toLong(k.value) > 0))
     else
       val value: Option[Any] =
         t match
