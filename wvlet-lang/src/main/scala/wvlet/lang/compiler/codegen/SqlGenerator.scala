@@ -45,6 +45,29 @@ import wvlet.lang.model.plan.SamplingMethod.reservoir
 import scala.collection.immutable.ListMap
 
 object SqlGenerator:
+  /**
+    * The condition of the rows that `input` selects of its table, all its filters joined by `and`,
+    * for an update or a delete. `unsupported` reports an operator that isn't a filter
+    */
+  private[codegen] def rowCondition(input: LogicalPlan)(
+      unsupported: LogicalPlan => Nothing
+  ): Option[Expression] =
+    @scala.annotation.tailrec
+    def loop(r: LogicalPlan, found: List[Expression]): List[Expression] =
+      r match
+        case f: Filter =>
+          loop(f.child, f.filterExpr :: found)
+        case q: Query =>
+          loop(q.child, found)
+        case b: BracedRelation =>
+          loop(b.child, found)
+        case _: TableInput =>
+          found
+        case other =>
+          unsupported(other)
+    val conditions = loop(input, Nil)
+    Option.when(conditions.nonEmpty)(Expression.concatWithAnd(conditions))
+
   /** The name without quotes that is `word` in any case */
   private def isWord(e: Expression, word: String): Boolean =
     e match
@@ -1925,27 +1948,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           )
         )
       case d: Delete =>
-        @scala.annotation.tailrec
-        def conditions(r: LogicalPlan, found: List[Expression]): List[Expression] =
-          r match
-            case f: Filter =>
-              conditions(f.child, f.filterExpr :: found)
-            case q: Query =>
-              conditions(q.child, found)
-            case b: BracedRelation =>
-              conditions(b.child, found)
-            case _: TableInput =>
-              found
-            case other =>
-              // Without its condition, the statement would delete every row
-              unsupportedNode(s"DELETE over ${other.nodeName}", other.span)
-
-        val filteringQuery =
-          conditions(d.child, Nil) match
-            case Nil =>
-              None
-            case conds =>
-              Some(wl(maybeNewline + "where", expr(Expression.concatWithAnd(conds))))
+        // Without its condition, the statement would delete every row
+        val cond =
+          SqlGenerator.rowCondition(d.child)(other =>
+            unsupportedNode(s"DELETE over ${other.nodeName}", other.span)
+          )
+        val filteringQuery = cond.map(c => wl(maybeNewline + "where", expr(c)))
 
         group(wl("delete", "from", writtenName(d.target), filteringQuery))
 

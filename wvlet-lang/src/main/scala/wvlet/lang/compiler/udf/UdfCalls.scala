@@ -26,18 +26,33 @@ object UdfCalls:
     e.traverseExpressions { case _: UserFunctionCall =>
       found = true
     }
+    if !found then
+      e.traversePlan { case p: LogicalPlan =>
+        found ||= callsIn(p)
+      }
     found
 
   /** Whether `p` calls a user-defined scalar or table function anywhere */
   def inPlan(p: LogicalPlan): Boolean =
     var found = false
-    p.traverse { case _: UserTableFunctionApply =>
-      found = true
+    p.traverse { case q: LogicalPlan =>
+      found ||= callsIn(q)
     }
-    if !found then
-      p.traverseExpressions { case _: UserFunctionCall =>
-        found = true
-      }
     found
+
+  /** Whether the operator `p` itself calls one */
+  private def callsIn(p: LogicalPlan): Boolean =
+    p match
+      case _: UserTableFunctionApply =>
+        true
+      case _ =>
+        var found = false
+        p.childExpressions
+          .foreach(
+            _.traverseExpressions { case _: UserFunctionCall =>
+              found = true
+            }
+          )
+        found
 
 end UdfCalls

@@ -78,6 +78,18 @@ private[engine] object CollectionArguments:
       case _ =>
         mismatch(name, "map", arg.ptype, v)
 
+  /**
+    * Fail for keys that a map can't hold: NULL, and a key twice, as doubles and intervals compare
+    */
+  def checkKeys(keys: Iterable[Any]): Unit =
+    val seen = scala.collection.mutable.HashSet.empty[AnyRef]
+    keys.foreach { k =>
+      if k == null then
+        throw StatusCode.INVALID_ARGUMENT.newException("Map keys must not be NULL")
+      if !seen.add(Doubles.boxedKey(k)) then
+        throw StatusCode.INVALID_ARGUMENT.newException("Map keys must be unique")
+    }
+
   private def mismatch(name: String, expected: String, argType: PType, v: Any): Nothing =
     throw StatusCode
       .INVALID_ARGUMENT

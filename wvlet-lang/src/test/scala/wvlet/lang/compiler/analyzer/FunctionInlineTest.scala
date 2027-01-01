@@ -53,6 +53,23 @@ class FunctionInlineTest extends UniTest:
     sql shouldNotContain "other"
   }
 
+  test("find the methods of a list whose elements have no known type") {
+    val sql = generateSQL("""from [[1]] as t(id)
+        |select [no_type(id)] as xs
+        |where xs.size > 1
+        |""".stripMargin)
+    sql shouldNotContain "xs.size"
+  }
+
+  test("keep a lambda's parameter of an unknown type apart from a val of its name") {
+    val sql = generateSQL("""val e = 1.7
+        |def f(x: any) = (if x is null then x else x).to_int
+        |from missing_table
+        |select [a].transform(e -> f(e)) as xs
+        |""".stripMargin)
+    sql shouldNotContain "trunc"
+  }
+
   test("report a user error for a self-recursive function reference") {
     val e = intercept[WvletLangException] {
       generateSQL("""def rec_f(x: int): int = rec_f(x)
@@ -202,6 +219,78 @@ class FunctionInlineTest extends UniTest:
       DBType.Trino
     )
     sql shouldContain "length(x)"
+  }
+
+  private val lists = "from [[[1, 2], 10]] as t(ys, x)"
+
+  test("not read a lambda's parameter where an argument reads a column of the same name") {
+    generateSQL(s"""def add_to(xs: array[int], n: int) = xs.transform(x -> x + n)
+        |${lists} select add_to(ys, x) as v
+        |""".stripMargin) shouldContain "lambda x_1: x_1 + x"
+    generateSQL(s"""type array = {
+        |  def add_this(o: array[int]) = o.transform(this_1 -> this_1 + this[1])
+        |}
+        |from [[[1, 2]]] as t(this_1) select this_1.add_this([1]) as v
+        |""".stripMargin) shouldContain "lambda this_1_1: this_1_1 + "
+    generateSQL(s"""def f(n: int) = select ys.transform(x -> x + n) as v
+        |${lists} | f(x)
+        |""".stripMargin) shouldContain "lambda x_1: x_1 + x"
+    generateSQL(s"""def f(xs: any, n: int) = sql"list_transform($${xs}, lambda x: x + $${n})"
+        |${lists} select f(ys, x) as v
+        |""".stripMargin) shouldContain "lambda x_1: x_1 + x"
+  }
+
+  test("not replace a lambda's parameter with the argument of the same name") {
+    generateSQL("""def f(xs: array[int], x: int) = xs.transform(x -> x + 1)
+        |from [[[1, 2]]] as t(ys) select f(ys, 5) as v
+        |""".stripMargin) shouldContain "lambda x_1: x_1 + 1"
+  }
+
+  test("keep the elements of nested calls of zip_with apart") {
+    val sql = generateSQL(
+      "select [[1]].zip_with([[10]], (a, b) -> a.zip_with(b, (c, d) -> c + d)) as v"
+    )
+    sql shouldContain "lambda __wv_i:"
+    sql shouldContain "lambda __wv_i_1:"
+    sql shouldContain "([[1]][__wv_i_1][__wv_i] + [[10]][__wv_i_1][__wv_i])"
+  }
+
+  test("rename a lambda's parameter in the SQL text that reads it") {
+    def call(body: String): String = generateSQL(s"""def f(xs: any, n: int) = ${body}
+         |${lists} select f(ys, x) as v
+         |""".stripMargin)
+    call("""xs.transform(x -> sql"abs(x) + ${n}")""") shouldContain "lambda x_1: abs(x_1) + x"
+    val text = call(
+      "sql\"${x} + x, list_transform(${xs}, lambda x: {x: x, 'x': x::x + ${n} + x(x) + t.x}," +
+        " '${n} x ', x)\""
+    )
+    text shouldContain "x + x, list_transform("
+    text shouldContain "lambda x_1: {x: x_1, 'x': x_1::x + x + x(x_1) + t.x}, 'x x ', x_1)"
+    // The value of a string, not SQL
+    call("""s"lambda x: x + ${n}"""") shouldContain "lambda x: x + "
+  }
+
+  test("find a new name that no lambda has") {
+    generateSQL(s"""def f(xs: array[int], n: int) = xs.zip_with(xs, (x, x_1) -> x + n)
+        |${lists} select f(ys, x) as v
+        |""".stripMargin) shouldContain "+ x)"
+    val nested = generateSQL(
+      s"""def f(xs: array[int], n: int) = xs.transform(x -> xs.transform(x_1 -> x + n))
+         |${lists} select f(ys, x) as v
+         |""".stripMargin
+    )
+    nested shouldContain "lambda x_2:"
+    nested shouldContain "lambda x_1:"
+    nested shouldContain "x_2 + x)"
+  }
+
+  test("keep the names of lambdas that hide nothing") {
+    generateSQL(s"""def inc(xs: array[int], n: int) = xs.transform(x -> x + n)
+        |from [[[1, 2], 10]] as t(x, y) select inc(x, y) as v
+        |""".stripMargin) shouldContain "lambda x: x + y"
+    generateSQL(s"""def add_to(xs: array[int], n: int) = xs.transform(e -> e + n)
+        |${lists} select add_to(ys, x) as v
+        |""".stripMargin) shouldContain "lambda e: e + x"
   }
 
 end FunctionInlineTest

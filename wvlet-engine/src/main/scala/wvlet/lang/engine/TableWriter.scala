@@ -1659,13 +1659,13 @@ class TableWriter private (
     else
       val m        = mergeInput(name, schema, result, columns, keys, defaults)
       val keyNames = m.keyIdx.map(schema(_).name)
-      val keySet   = m.incoming.flatMap(m.keyOf).toSet
+      val keySet   = keyed(m.incoming.map(m.valuesOf))
       // Statistics skip the files whose key columns can't hold an incoming key
       val keyFilter = keyNames
         .indices
         .flatMap { k =>
           val f = schema(m.keyIdx(k))
-          ScanFilters.valuesFilter(f.name, f.ptype, keySet.iterator.map(_(k)).toSeq)
+          ScanFilters.valuesFilter(f.name, f.ptype, keySet.valuesIterator.map(_(k)).toSeq)
         }
         .reduceOption(_ && _)
       val catalogFilter  = keyFilter.filter(_ => catalogPruning && !hasOtherKeys(name, keys))
@@ -1679,7 +1679,9 @@ class TableWriter private (
             part
               .scan(ScanSpec(columns = Some(keyNames), filter = keyFilter))
               .flatMap(b =>
-                Iterator.range(0, b.size).map(i => keyNames.indices.map(k => b.column(k).get(i)))
+                Iterator
+                  .range(0, b.size)
+                  .map(i => keyNames.indices.map(k => Doubles.boxedKey(b.column(k).get(i))))
               )
               .filter(keySet.contains)
               .toSet
@@ -1695,7 +1697,7 @@ class TableWriter private (
         val written  =
           touched.map(t => toBatch(schema, t._2.toIndexedSeq)) ++
             Option.when(inserted.nonEmpty)(toBatch(schema, inserted))
-        val newKeys   = InsertedKeys(keyNames, inserted.flatMap(m.keyOf).toSet)
+        val newKeys   = InsertedKeys(keyNames, keyed(inserted.map(m.valuesOf)).values.toSet)
         val untouched =
           if specOf(name).exists(_.uniqueKeys.nonEmpty) then
             val replaced = touched.map(_._1).toSet
@@ -1767,17 +1769,17 @@ class TableWriter private (
     // The incoming keys in the table's key types; NULL keys never match
     val keySet =
       val src = keys.map(indexOfColumn(result.schema.names, _))
-      result
-        .rows
-        .map(r =>
-          keyIdx
-            .indices
-            .map(k =>
-              ValueOps.cast(r(src(k)), result.schema(src(k)).ptype, schema(keyIdx(k)).ptype)
-            )
-        )
-        .filterNot(_.contains(null))
-        .toSet
+      keyed(
+        result
+          .rows
+          .map(r =>
+            keyIdx
+              .indices
+              .map(k =>
+                ValueOps.cast(r(src(k)), result.schema(src(k)).ptype, schema(keyIdx(k)).ptype)
+              )
+          )
+      )
     table match
       case m: WarehouseTable =>
         val keyNames  = keyIdx.map(schema(_).name)
@@ -1789,7 +1791,7 @@ class TableWriter private (
               .indices
               .flatMap { k =>
                 val f = schema(keyIdx(k))
-                ScanFilters.valuesFilter(f.name, f.ptype, keySet.iterator.map(_(k)).toSeq)
+                ScanFilters.valuesFilter(f.name, f.ptype, keySet.valuesIterator.map(_(k)).toSeq)
               }
               .reduceOption(_ && _)
         val movesKeys = clauses.exists(c =>
@@ -1811,7 +1813,9 @@ class TableWriter private (
               .exists(b =>
                 Iterator
                   .range(0, b.size)
-                  .exists(i => keySet.contains(keyNames.indices.map(k => b.column(k).get(i))))
+                  .exists(i =>
+                    keySet.contains(keyNames.indices.map(k => Doubles.boxedKey(b.column(k).get(i))))
+                  )
               )
           }
           val groups = candidates.map { part =>
@@ -1837,10 +1841,10 @@ class TableWriter private (
               )
               val values =
                 if insertsByName then
-                  inserted.iterator.map(keyOf).filterNot(_.contains(null)).toSet
+                  keyed(inserted.map(keyOf)).values
                 else
                   // A row may get another key than the incoming one that the table didn't have
-                  keySet -- groups.iterator.flatten.map(keyOf).filter(keySet.contains)
+                  (keySet -- groups.iterator.flatten.map(r => comparable(keyOf(r)))).values
               InsertedKeys(keyNames, values.toSet)
             }
           val touched = changed.keys.toSeq.sorted
@@ -1859,8 +1863,8 @@ class TableWriter private (
           val commitFilter = catalogFilter.filterNot(_ =>
             hasUniqueKeys(name) &&
               inserted.exists { r =>
-                val key = keyIdx.map(r(_)).toIndexedSeq
-                !key.contains(null) && !keySet.contains(key)
+                val key = keyOf(r)
+                !key.contains(null) && !keySet.contains(comparable(key))
               }
           )
           if commitFilter == catalogFilter then
@@ -2199,10 +2203,19 @@ class TableWriter private (
       keyIdx: Seq[Int],
       incoming: IndexedSeq[Array[Any]]
   ):
+    def valuesOf(r: Array[Any]): Seq[Any] = keyIdx.map(r(_))
+
     // NULL never equals NULL in a MERGE condition, so rows with a NULL key never match
     def keyOf(r: Array[Any]): Option[Seq[Any]] =
-      val k = keyIdx.map(r(_))
-      Option.when(!k.contains(null))(k)
+      val k = valuesOf(r)
+      Option.when(!k.contains(null))(comparable(k))
+
+  /** A key whose `==` finds NaN equal to NaN, as joins and unique constraints do */
+  private def comparable(key: Seq[Any]): Seq[Any] = key.map(Doubles.boxedKey)
+
+  /** The keys without a NULL, by what they compare as */
+  private def keyed(keys: IterableOnce[Seq[Any]]): Map[Seq[Any], Seq[Any]] =
+    keys.iterator.filterNot(_.contains(null)).map(k => comparable(k) -> k).toMap
 
   private def mergeInput(
       name: String,
@@ -2347,7 +2360,7 @@ class TableWriter private (
           batches.foreach { b =>
             var r = 0
             while r < b.size do
-              val k = idx.map(i => b.column(i).get(r))
+              val k = idx.map(i => Doubles.boxedKey(b.column(i).get(r)))
               // NULLs never collide in a unique constraint
               if !k.contains(null) && !seen.add(k) then
                 throw StatusCode

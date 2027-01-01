@@ -43,8 +43,10 @@ class SharedREPLTest extends UniTest:
       }
 
   test("read inputs until the end of input") {
-    runRepl("select 1 as answer;\r").map { r =>
-      r.screen shouldContain "wv> select 1 as answer;"
+    val saved = IO.path(IO.createTempDirectory(prefix = "shared-repl-test").path, "answer.csv")
+    val query = s"from [[42]] as t(answer) save to '${saved.path}';"
+    runRepl(s"${query}\r").map { r =>
+      IO.readString(saved).linesIterator.toList shouldBe List("answer", "42")
       r.io.isRawMode shouldBe false
     }
   }
