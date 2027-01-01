@@ -14,6 +14,7 @@
 package wvlet.lang.compiler.fusion
 
 import wvlet.lang.api.Span
+import wvlet.lang.compiler.pipeline.IncrementalSources
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.LogicalPlan
@@ -28,19 +29,7 @@ object ExprKey:
   private class NoKey extends Exception(null, null, false, false)
 
   /** Functions whose value changes per call, which a fused query must not evaluate once for all */
-  private val volatileFunctions = Set(
-    "random",
-    "rand",
-    "uuid",
-    "gen_random_uuid",
-    "now",
-    "current_timestamp",
-    "current_date",
-    "current_time",
-    "localtimestamp",
-    "localtime",
-    "shuffle"
-  )
+  private val volatileFunctions = IncrementalSources.volatileFunctions + "shuffle"
 
   /**
     * The key of `e`, or None when e holds a subquery, a volatile call, or a context reference whose
@@ -73,6 +62,19 @@ object ExprKey:
       case c: Cast =>
         sb.append(s"Cast(${c.castType},${c.tryCast},")
         write(c.expr, sb)
+        sb.append(')')
+      // The type that the query names is a part of the value. Other types may be inferred ones
+      case g: GenericLiteral =>
+        sb.append(s"GenericLiteral(${g.literalType},")
+        write(g.value, sb)
+        sb.append(')')
+      case j: JsonPathFunction =>
+        sb.append(s"returning(${j.returning},")
+        j.productIterator
+          .foreach { x =>
+            write(x, sb)
+            sb.append(',')
+          }
         sb.append(')')
       case p: Product =>
         sb.append(p.productPrefix).append('(')

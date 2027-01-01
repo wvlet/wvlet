@@ -81,14 +81,15 @@ case class ExtractionReport(models: List[FusedModel], skipped: List[(String, Str
     * rewritten query, by path relative to the output folder
     */
   def files: List[(String, String)] =
+    // In lower case, since some file systems ignore the case of a name
     val used                         = mutable.HashSet.empty[String]
     def unique(base: String): String =
       var n = base
       var i = 2
-      while used.contains(n) do
+      while used.contains(n.toLowerCase) do
         n = s"${base}_${i}"
         i += 1
-      used += n
+      used += n.toLowerCase
       n
     models.flatMap { m =>
       val model   = s"${unique(m.name)}.wv" -> (m.printModel.trim + "\n")

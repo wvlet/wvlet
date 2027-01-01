@@ -13,7 +13,10 @@
  */
 package wvlet.lang.compiler.fusion
 
+import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.compiler.codegen.WvletGenerator
+import wvlet.lang.model.DataType
+import wvlet.lang.model.expr.*
 import wvlet.uni.test.UniTest
 
 class QueryFusionTest extends UniTest:
@@ -301,6 +304,58 @@ class QueryFusionTest extends UniTest:
       sql("q2.sql", "select max(b) as m from t group by cast(a as varchar)")
     )
     r.models shouldBe Nil
+  }
+
+  test("don't take typed literals of different types as the same expression") {
+    val r = extract(
+      sql("q1.sql", "select sum(b) as s from t group by a / bigint '2'"),
+      sql("q2.sql", "select max(b) as m from t group by a / double '2'")
+    )
+    r.models shouldBe Nil
+    val same = extract(
+      sql("q1.sql", "select sum(b) as s from t group by a / bigint '2'"),
+      sql("q2.sql", "select max(b) as m from t group by a / bigint '2'")
+    )
+    same.models.size shouldBe 1
+  }
+
+  test("don't take JSON functions that return different types as the same expression") {
+    def key(returning: DataType) = ExprKey.of(
+      JsonPathFunction(
+        isQuery = false,
+        input = UnquotedIdentifier("a", NoSpan),
+        path = UnquotedIdentifier("p", NoSpan),
+        returning = Some(returning),
+        wrapper = JsonWrapper.Without,
+        omitQuotes = false,
+        onEmpty = JsonBehavior.Null,
+        onEmptyDefault = None,
+        onError = JsonBehavior.Null,
+        onErrorDefault = None,
+        span = NoSpan
+      )
+    )
+    key(DataType.LongType) shouldBe key(DataType.LongType)
+    key(DataType.LongType) shouldNotBe key(DataType.DoubleType)
+  }
+
+  test("don't share a call that gives another value each time") {
+    for f <- List("uuid", "uuidv7", "nanoid", "ulid_string", "shuffle") do
+      val r = extract(
+        sql("q1.sql", s"select sum(b) as s from t group by ${f}()"),
+        sql("q2.sql", s"select max(b) as m from t group by ${f}()")
+      )
+      r.models shouldBe Nil
+  }
+
+  test("write files whose names differ in more than case") {
+    val r = extract(
+      sql("Daily.sql", "select a, sum(b) as s from t group by a"),
+      sql("daily.sql", "select a, max(b) as m from t group by a")
+    )
+    val paths = r.files.map(_._1)
+    paths.size shouldBe 3
+    paths.map(_.toLowerCase).distinct.size shouldBe 3
   }
 
 end QueryFusionTest
