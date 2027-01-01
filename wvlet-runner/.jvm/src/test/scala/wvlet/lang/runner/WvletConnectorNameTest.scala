@@ -16,7 +16,6 @@ package wvlet.lang.runner
 import wvlet.lang.access.*
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
@@ -24,9 +23,7 @@ import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.runner.connector.ConnectorCatalogs
-import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
 
@@ -47,27 +44,15 @@ class WvletConnectorNameTest extends UniTest:
       properties = Map("lstore" -> dir.resolve(s"lake-${name}").toString)
     )
 
-    val profile         = Profile("named", Seq(engine("local", true), engine("other", false)))
-    val provider        = ConnectorProvider(workEnv)
-    val executor        = QueryExecutor(provider, profile, workEnv)
-    private val threads = ThreadManager()
-    private val runner  = WvletScriptRunner(
+    val profile        = Profile("named", Seq(engine("local", true), engine("other", false)))
+    private val runner = TestScriptRunner(
+      profile,
       workEnv,
-      WvletScriptRunnerConfig(
-        interactive = false,
-        profile = profile,
-        catalog = None,
-        schema = None
-      ),
-      executor,
-      threads
+      configure = _.copy(precompileSourcePaths = true)
     )
 
-    /** The rows of one statement, as TSV lines without the header */
-    def run(q: String): Seq[String] =
-      val r = runner.runStatement(QueryRequest(query = q))(using QueryProgressMonitor.noOp)
-      r.getAllErrors.headOption.foreach(throw _)
-      r.toTSV.linesIterator.filter(_.nonEmpty).drop(1).toSeq
+    export runner.{executor, rows as run}
+    import runner.provider
 
     def newCompiler(): Compiler =
       val compiler = Compiler(
@@ -85,10 +70,7 @@ class WvletConnectorNameTest extends UniTest:
       )
       compiler
 
-    override def close(): Unit =
-      runner.close()
-      threads.close()
-      provider.close()
+    override def close(): Unit = runner.close()
 
   end Session
 

@@ -15,24 +15,18 @@ package wvlet.lang.runner.federation
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.api.v1.query.QueryRequest
-import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.model.DataType
-import wvlet.lang.runner.QueryExecutor
 import wvlet.lang.runner.QueryResult
-import wvlet.lang.runner.ThreadManager
-import wvlet.lang.runner.WvletScriptRunner
-import wvlet.lang.runner.WvletScriptRunnerConfig
-import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.runner.TestScriptRunner
+import wvlet.lang.runner.TestScriptRunner.duckdb
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
 
-import java.io.ByteArrayOutputStream
 import scala.util.Try
 
 /**
@@ -47,14 +41,6 @@ class FederationShippingTest extends UniTest:
   java.io.File(dir).mkdirs()
 
   private val workEnv = WorkEnv(dir, logLevel = LogLevel.WARN)
-
-  private def duckdb(name: String, properties: Map[String, Any] = Map.empty) = ConnectorConfig(
-    name = name,
-    `type` = "duckdb",
-    catalog = Some("memory"),
-    schema = Some("main"),
-    properties = properties
-  )
 
   private val local    = Map[String, Any]("acceptLocalRows" -> true)
   private val duck     = duckdb("duck", local)
@@ -88,22 +74,14 @@ class FederationShippingTest extends UniTest:
     )
   )
 
-  private val provider = ConnectorProvider(workEnv)
-  private val executor = QueryExecutor(provider, profile, workEnv)
-  private val threads  = ThreadManager()
-  private val runner   = WvletScriptRunner(
+  private val runner = TestScriptRunner(
+    profile,
     workEnv,
-    WvletScriptRunnerConfig(
-      interactive = false,
-      profile = profile,
-      catalog = None,
-      schema = None,
-      precompileSourcePaths = false,
-      resultLimit = Int.MaxValue
-    ),
-    executor,
-    threads
+    configure = _.copy(resultLimit = Int.MaxValue)
   )
+
+  import runner.executor
+  import runner.provider
 
   private val facts =
     "create table facts as select range as id, range % 100 as k, " +
@@ -128,23 +106,9 @@ class FederationShippingTest extends UniTest:
       .mkString("from [", ", ", "] as t(k, label)") + "\nsave to dims.main.labels"
   )
 
-  override def afterAll: Unit =
-    runner.close()
-    threads.close()
-    provider.close()
+  override def afterAll: Unit = runner.close()
 
-  private def run(q: String): QueryResult =
-    val result =
-      runner.runStatement(
-        QueryRequest(query = q, querySelection = QuerySelection.All, isDebugRun = true)
-      )(using QueryProgressMonitor.noOp)
-    result.getError.foreach(e => throw e)
-    result
-
-  private def output(q: String): String =
-    val out = ByteArrayOutputStream()
-    Console.withOut(out)(run(q))
-    out.toString
+  private def run(q: String): QueryResult = runner.runAll(q)
 
   private def withOptions[A](options: FederationOptions)(body: => A): A =
     executor.setFederationOptions(options)
@@ -188,7 +152,7 @@ class FederationShippingTest extends UniTest:
   }
 
   test("should show each shipment in explain") {
-    val text = output(s"explain ${labelTotals}")
+    val text = runner.output(s"explain ${labelTotals}")
     text shouldContain "-- ships dims.main.labels into duck as inline VALUES"
     text shouldContain "1,000 rows"
     text shouldContain "rows of dims.main.labels, read at run time"
@@ -288,42 +252,26 @@ class FederationShippingTest extends UniTest:
         duckdb("limited", Map("shipRows" -> true, "maxRemoteRows" -> 100))
       )
     )
-    val twoProvider = ConnectorProvider(workEnv)
-    val twoRunner   = WvletScriptRunner(
+    val two = TestScriptRunner(
+      profileOfTwo,
       workEnv,
-      WvletScriptRunnerConfig(
-        interactive = false,
-        profile = profileOfTwo,
-        catalog = None,
-        schema = None,
-        precompileSourcePaths = false,
-        resultLimit = Int.MaxValue
-      ),
-      QueryExecutor(twoProvider, profileOfTwo, workEnv),
-      threads
+      configure = _.copy(resultLimit = Int.MaxValue)
     )
-    def runTwo(q: String): QueryResult =
-      val result =
-        twoRunner.runStatement(
-          QueryRequest(query = q, querySelection = QuerySelection.All, isDebugRun = true)
-        )(using QueryProgressMonitor.noOp)
-      result.getError.foreach(e => throw e)
-      result
     try
-      twoProvider
+      two
+        .provider
         .getDBConnector(profileOfTwo.connectors.last)
         .execute("create table many as select range as x from range(500)")
-      runTwo("use connector w2")
-      runTwo("from [['second']] as t(v) save to on_w2")
-      runTwo("use connector duck")
-      runTwo("model big in duck = { from limited.many }\nfrom big save to all_of_many")
-      runTwo("from all_of_many agg _.count as n").toTSV shouldContain "500"
+      two.runAll("use connector w2")
+      two.runAll("from [['second']] as t(v) save to on_w2")
+      two.runAll("use connector duck")
+      two.runAll("model big in duck = { from limited.many }\nfrom big save to all_of_many")
+      two.runAll("from all_of_many agg _.count as n").toTSV shouldContain "500"
       // An input on the engine that isn't the profile's first
-      runTwo("model from_w2 in duck = { from w2.on_w2 }\nfrom from_w2 save to copy_of_w2")
-      runTwo("from copy_of_w2").toTSV shouldContain "second"
+      two.runAll("model from_w2 in duck = { from w2.on_w2 }\nfrom from_w2 save to copy_of_w2")
+      two.runAll("from copy_of_w2").toTSV shouldContain "second"
     finally
-      twoRunner.close()
-      twoProvider.close()
+      two.close()
   }
 
   test("should refuse to save SQL of another connector") {
@@ -463,11 +411,11 @@ class FederationShippingTest extends UniTest:
   }
 
   test("should say in explain which local inputs stay, and how to send them") {
-    val text = output(s"explain ${labelTotals.replace("duck.", "closed.")}")
+    val text = runner.output(s"explain ${labelTotals.replace("duck.", "closed.")}")
     text shouldNotContain "-- ships"
     text shouldContain "-- keeps the rows and join keys of dims.main.labels out of closed"
     text shouldContain "acceptLocalRows"
-    output(s"explain ${labelTotals}") shouldNotContain "-- keeps"
+    runner.output(s"explain ${labelTotals}") shouldNotContain "-- keeps"
   }
 
   test("should name acceptLocalRows when a kept input makes a connector send too many rows") {

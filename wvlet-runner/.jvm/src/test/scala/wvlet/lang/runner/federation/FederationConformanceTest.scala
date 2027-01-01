@@ -13,26 +13,19 @@
  */
 package wvlet.lang.runner.federation
 
-import wvlet.lang.api.v1.query.QueryRequest
-import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.runner.QueryExecutor
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.TableRows
-import wvlet.lang.runner.ThreadManager
-import wvlet.lang.runner.WvletScriptRunner
-import wvlet.lang.runner.WvletScriptRunnerConfig
-import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.runner.TestScriptRunner
+import wvlet.lang.runner.TestScriptRunner.duckdb
 import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
 
-import java.io.ByteArrayOutputStream
 import java.math.BigDecimal as JBigDecimal
 
 /**
@@ -58,10 +51,17 @@ abstract class FederationConformanceSuite(
 
   java.io.File(dir).mkdirs()
 
-  private val workEnv  = WorkEnv(dir, logLevel = LogLevel.WARN)
-  private val profile  = profileOf(connectors)
-  private val provider = ConnectorProvider(workEnv)
-  private val executor = QueryExecutor(provider, profile, workEnv)
+  private val workEnv = WorkEnv(dir, logLevel = LogLevel.WARN)
+  private val profile = profileOf(connectors)
+  private val runner  = TestScriptRunner(
+    profile,
+    workEnv,
+    configure = _.copy(resultLimit = Int.MaxValue)
+  )
+
+  import runner.executor
+  import runner.provider
+
   executor.setFederationOptions(options)
   // DuckDB connectors have no estimates yet: every partial aggregation counts as worth pushing
   executor.setPartEstimator((_, _, _) => Some(PartEstimate(rows = 2, groups = 1)))
@@ -72,21 +72,6 @@ abstract class FederationConformanceSuite(
       case other =>
         fail(s"Expected the wvlet engine connector: ${other}")
   }
-
-  private val threads = ThreadManager()
-  private val runner  = WvletScriptRunner(
-    workEnv,
-    WvletScriptRunnerConfig(
-      interactive = false,
-      profile = profile,
-      catalog = None,
-      schema = None,
-      precompileSourcePaths = false,
-      resultLimit = Int.MaxValue
-    ),
-    executor,
-    threads
-  )
 
   private def connector(name: String) = provider.getDBConnector(
     profile.connectors.find(_.name == name).get
@@ -113,30 +98,16 @@ abstract class FederationConformanceSuite(
     connector("oracle").execute(sql)
   }
 
-  override def afterAll: Unit =
-    runner.close()
-    threads.close()
-    provider.close()
+  override def afterAll: Unit = runner.close()
 
-  private def runResult(q: String): QueryResult =
-    runner.runStatement(
-      QueryRequest(query = q, querySelection = QuerySelection.All, isDebugRun = true)
-    )(using QueryProgressMonitor.noOp)
-
-  private def run(q: String): QueryResult =
-    val result = runResult(q)
-    result.getError.foreach(e => throw e)
-    result
+  private def run(q: String): QueryResult = runner.runAll(q)
 
   /** The rows of a statement's last query, failing on its error */
   private def rowsOf(q: String): TableRows =
     val r = run(q)
     r.lastTableRows.getOrElse(throw AssertionError(s"No rows from:\n${q}\nresult: ${r}"))
 
-  private def explain(q: String): String =
-    val out = ByteArrayOutputStream()
-    Console.withOut(out)(run(s"explain ${q}"))
-    out.toString
+  private def explain(q: String): String = runner.output(s"explain ${q}")
 
   private def onConnector[A](name: String)(body: => A): A =
     run(s"use ${name}")
@@ -383,15 +354,7 @@ abstract class FederationConformanceSuite(
   }
 
   /** The SQL of each part of a federated query's `explain`, by its connector */
-  private def partsOf(q: String): Seq[(String, String)] = explain(q)
-    .split("\n-- engine plan:")
-    .head
-    .split("-- part ")
-    .toSeq
-    .drop(1)
-    .map { p =>
-      p.takeWhile(_ != '(').split(" on ").last.trim.stripSuffix(":") -> p.dropWhile(_ != '\n').trim
-    }
+  private def partsOf(q: String): Seq[(String, String)] = ExplainedParts.of(explain(q))
 
   private def on(o: FederationOption): Boolean = options.isEnabled(o)
 
@@ -717,14 +680,6 @@ object FederationConformance:
     "part"     -> "dims",
     "supplier" -> "dims",
     "region"   -> lstore
-  )
-
-  private def duckdb(name: String, properties: Map[String, Any] = Map.empty) = ConnectorConfig(
-    name = name,
-    `type` = "duckdb",
-    catalog = Some("memory"),
-    schema = Some("main"),
-    properties = properties
   )
 
   /** The engine (default), the two connectors holding the split tables, and the oracle */

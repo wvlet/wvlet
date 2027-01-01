@@ -13,19 +13,13 @@
  */
 package wvlet.lang.runner.connector.trino
 
-import wvlet.lang.api.v1.query.QueryRequest
-import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.connector.trino.TrinoConfig
 import wvlet.lang.connector.trino.TrinoConnector
-import wvlet.lang.runner.QueryExecutor
-import wvlet.lang.runner.ThreadManager
-import wvlet.lang.runner.WvletScriptRunner
-import wvlet.lang.runner.WvletScriptRunnerConfig
-import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.runner.TestScriptRunner
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -86,36 +80,16 @@ class TrinoOtherCatalogTest extends UniTest:
     )
 
     def rowsOn(connectors: ConnectorConfig*)(queries: String*): List[List[String]] =
-      val workEnv  = WorkEnv(Files.createTempDirectory("trino-other-catalog").toString)
-      val profile  = Profile("test", connectors)
-      val provider = ConnectorProvider(workEnv)
-      val threads  = ThreadManager()
-      val runner   = WvletScriptRunner(
+      val workEnv = WorkEnv(Files.createTempDirectory("trino-other-catalog").toString)
+      val profile = Profile("test", connectors)
+      val runner  = TestScriptRunner(
+        profile,
         workEnv,
-        WvletScriptRunnerConfig(
-          interactive = false,
-          profile = profile,
-          catalog = profile.defaultEngine.catalog,
-          schema = profile.defaultEngine.schema,
-          precompileSourcePaths = false
-        ),
-        QueryExecutor(provider, profile, workEnv),
-        threads
+        configure =
+          _.copy(catalog = profile.defaultEngine.catalog, schema = profile.defaultEngine.schema)
       )
-      try
-        queries
-          .toList
-          .map { q =>
-            val r = runner.runStatement(
-              QueryRequest(query = q, querySelection = QuerySelection.All, isDebugRun = true)
-            )
-            r.getError.foreach(e => throw e)
-            r.toTSV.linesIterator.drop(1).toList.sorted
-          }
-      finally
-        runner.close()
-        threads.close()
-        provider.close()
+      try queries.toList.map(q => runner.runAll(q).toTSV.linesIterator.drop(1).toList.sorted)
+      finally runner.close()
     end rowsOn
 
     // On Trino itself

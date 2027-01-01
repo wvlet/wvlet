@@ -20,7 +20,6 @@ import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.lsp.StdLibReference
-import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.connector.Connector
 import wvlet.lang.connector.ConnectorFactory
 import wvlet.lang.catalog.Catalog
@@ -89,25 +88,17 @@ class LocalFileDialectTest extends UniTest:
       )
     )
 
-    private val provider = ConnectorProvider(
+    private val runner = TestScriptRunner(
+      profile,
       workEnv,
       ConnectorProvider
         .defaultFactories
-        .filterNot(f => standIns.exists(_.connectorType == f.connectorType)) ++ standIns
-    )
-
-    private val threads = ThreadManager()
-    private val runner  = WvletScriptRunner(
-      workEnv,
-      WvletScriptRunnerConfig(
-        interactive = false,
-        profile = profile,
-        catalog = Option.when(dbType != "wvlet")("main"),
-        schema = Option.when(dbType != "wvlet")("default"),
-        precompileSourcePaths = false
-      ),
-      QueryExecutor(provider, profile, workEnv),
-      threads
+        .filterNot(f => standIns.exists(_.connectorType == f.connectorType)) ++ standIns,
+      configure =
+        _.copy(
+          catalog = Option.when(dbType != "wvlet")("main"),
+          schema = Option.when(dbType != "wvlet")("default")
+        )
     )
 
     /** The rows of the last query, as TSV lines without the header */
@@ -122,22 +113,17 @@ class LocalFileDialectTest extends UniTest:
           LinePosition.NoPosition
         else
           LinePosition(line, 1)
-      val r =
-        runner.runStatement(
-          QueryRequest(
-            query = q,
-            querySelection = selection,
-            linePosition = position,
-            groupPreview = groupPreview
-          )
-        )(using QueryProgressMonitor.noOp)
-      r.getAllErrors.headOption.foreach(throw _)
+      val r = runner.run(
+        QueryRequest(
+          query = q,
+          querySelection = selection,
+          linePosition = position,
+          groupPreview = groupPreview
+        )
+      )
       r.toTSV.linesIterator.filter(_.nonEmpty).drop(1).toSeq
 
-    override def close(): Unit =
-      runner.close()
-      threads.close()
-      provider.close()
+    override def close(): Unit = runner.close()
 
   end Session
 

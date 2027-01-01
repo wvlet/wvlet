@@ -15,21 +15,14 @@ package wvlet.lang.runner.udf
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.api.v1.query.QueryRequest
-import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.runner.ModelBuildPlan
-import wvlet.lang.runner.QueryExecutor
 import wvlet.lang.runner.QueryResult
-import wvlet.lang.runner.ThreadManager
-import wvlet.lang.runner.WvletScriptRunner
-import wvlet.lang.runner.WvletScriptRunnerConfig
-import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.runner.TestScriptRunner
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
 
@@ -97,27 +90,12 @@ class ScriptUdfTest extends UniTest:
       |""".stripMargin
 
   private val workEnv  = WorkEnv(dir.toString, logLevel = LogLevel.WARN)
-  private val threads  = ThreadManager()
-  private val provider = ConnectorProvider(workEnv)
-
-  private def runnerFor(profile: Profile) = WvletScriptRunner(
-    workEnv,
-    WvletScriptRunnerConfig(
-      interactive = false,
-      profile = profile,
-      catalog = None,
-      schema = None,
-      precompileSourcePaths = false
-    ),
-    QueryExecutor(provider, profile, workEnv),
-    threads
+  private val onEngine = TestScriptRunner(
+    Profile("engine", Seq(ConnectorConfig(name = "wvlet", `type` = "wvlet"))),
+    workEnv
   )
 
-  private val onEngine = runnerFor(
-    Profile("engine", Seq(ConnectorConfig(name = "wvlet", `type` = "wvlet")))
-  )
-
-  private val onDuckDB = runnerFor(
+  private val onDuckDB = TestScriptRunner(
     Profile(
       "duckdb",
       Seq(
@@ -128,7 +106,8 @@ class ScriptUdfTest extends UniTest:
           schema = Some("main")
         )
       )
-    )
+    ),
+    workEnv
   )
 
   private val allowed = UdfPolicy.default.withAllowedDirs(Seq(udf.toString))
@@ -142,18 +121,10 @@ class ScriptUdfTest extends UniTest:
     UdfPolicy.resetProcessPolicyForTest()
     onEngine.close()
     onDuckDB.close()
-    threads.close()
-    provider.close()
 
-  private def run(q: String, runner: WvletScriptRunner = onEngine): QueryResult =
-    val result =
-      runner.runStatement(
-        QueryRequest(query = q, querySelection = QuerySelection.All, isDebugRun = true)
-      )(using QueryProgressMonitor.noOp)
-    result.getError.foreach(e => throw e)
-    result
+  private def run(q: String, runner: TestScriptRunner = onEngine): QueryResult = runner.runAll(q)
 
-  private def failure(q: String, runner: WvletScriptRunner = onEngine): WvletLangException =
+  private def failure(q: String, runner: TestScriptRunner = onEngine): WvletLangException =
     intercept[WvletLangException](run(q, runner))
 
   private def withPolicy[A](p: UdfPolicy)(body: => A): A =
@@ -197,11 +168,12 @@ class ScriptUdfTest extends UniTest:
       s"open('${pids}', 'a').write(str(os.getpid()) + '\\n')\n" + perLine("row['x'] == 2")
     script("is_two.py", record)
     val lake   = dir.resolve(s"lake-${System.nanoTime()}").toString
-    val runner = runnerFor(
+    val runner = TestScriptRunner(
       Profile(
         "lake",
         Seq(ConnectorConfig(name = "wvlet", `type` = "wvlet", properties = Map("lstore" -> lake)))
-      )
+      ),
+      workEnv
     )
     try
       run("def is_two(x: long): boolean = native 'udf/is_two.py'", runner)

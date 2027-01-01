@@ -14,8 +14,6 @@
 package wvlet.lang.runner.connector.hive
 
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.api.v1.query.QueryRequest
-import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
@@ -27,13 +25,9 @@ import wvlet.lang.connector.hive.HiveConnector
 import wvlet.lang.connector.hive.HiveConnectorFactory
 import wvlet.lang.model.DataType
 import wvlet.lang.runner.HiveTestEnv
-import wvlet.lang.runner.QueryExecutor
 import wvlet.lang.runner.QueryResult
-import wvlet.lang.runner.ThreadManager
-import wvlet.lang.runner.WvletScriptRunner
-import wvlet.lang.runner.WvletScriptRunnerConfig
-import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.SqlTableRows
+import wvlet.lang.runner.TestScriptRunner
 import wvlet.uni.test.UniTest
 
 import java.sql.SQLException
@@ -150,37 +144,11 @@ class HiveConnectorTest extends UniTest:
   }
 
   private def withRunner[A](connectors: ConnectorConfig*)(body: (String => QueryResult) => A): A =
-    val workEnv  = WorkEnv(s"target/hive-connector-test/${System.nanoTime()}")
-    val profile  = Profile("hive-test", connectors)
-    val provider = ConnectorProvider(workEnv)
-    val threads  = ThreadManager()
-    val runner   = WvletScriptRunner(
-      workEnv,
-      WvletScriptRunnerConfig(
-        interactive = false,
-        profile = profile,
-        catalog = None,
-        schema = None,
-        precompileSourcePaths = false
-      ),
-      QueryExecutor(provider, profile, workEnv),
-      threads
-    )
-    try
-      body { q =>
-        val r =
-          runner.runStatement(
-            QueryRequest(query = q, querySelection = QuerySelection.All, isDebugRun = true)
-          )(using QueryProgressMonitor.noOp)
-        r.getError.foreach(e => throw e)
-        r
-      }
-    finally
-      runner.close()
-      threads.close()
-      provider.close()
-
-  end withRunner
+    val workEnv = WorkEnv(s"target/hive-connector-test/${System.nanoTime()}")
+    val profile = Profile("hive-test", connectors)
+    val runner  = TestScriptRunner(profile, workEnv)
+    try body(runner.runAll(_))
+    finally runner.close()
 
   test("should join a Hive table with other rows on the Wvlet engine", Integration) {
     hive.execute(s"create table ${schema}.fed_t as select 1 as id, 'open' as status, 5 as `order`")

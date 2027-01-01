@@ -94,11 +94,11 @@ class DocPagesTest extends UniTest:
     UdfPolicy.resetProcessPolicyForTest(
       UdfPolicy.default.withAllowedDirs(Seq(folder.resolve("udf").toString))
     )
-    var session = Session(workEnv, profile)
+    var session = newSession(workEnv, profile)
 
     def startSession(): Unit =
       session.close()
-      session = Session(workEnv, profile)
+      session = newSession(workEnv, profile)
 
     def run(code: String): Either[String, QueryResult] =
       try
@@ -231,31 +231,13 @@ end DocPagesTest
 
 object DocPagesTest:
   /** What a new process of the CLI has: its own connectors, and no definitions */
-  private class Session(workEnv: WorkEnv, profile: Profile) extends AutoCloseable:
-    private val provider = ConnectorProvider(
-      workEnv,
-      factories =
-        ConnectorProvider.defaultFactories.filterNot(_.connectorType == "slack") :+
-          FixedSlackFactory
-    )
-
-    private val threads = ThreadManager()
-    val runner          = WvletScriptRunner(
-      workEnv,
-      WvletScriptRunnerConfig(
-        interactive = false,
-        profile = profile,
-        catalog = None,
-        schema = None
-      ),
-      QueryExecutor(provider, profile, workEnv),
-      threads
-    )
-
-    override def close(): Unit =
-      runner.close()
-      threads.close()
-      provider.close()
+  private def newSession(workEnv: WorkEnv, profile: Profile) = TestScriptRunner(
+    profile,
+    workEnv,
+    factories =
+      ConnectorProvider.defaultFactories.filterNot(_.connectorType == "slack") :+ FixedSlackFactory,
+    configure = _.copy(precompileSourcePaths = true)
+  )
 
   private val otherConnectors: List[ConnectorConfig] =
     List("td", "sf", "local").map(name =>

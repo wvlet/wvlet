@@ -15,26 +15,18 @@ package wvlet.lang.runner.federation
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.api.v1.query.QueryRequest
-import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.query.QueryProgressMonitor
-import wvlet.lang.runner.QueryExecutor
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.QueryResultList
 import wvlet.lang.runner.TableRows
-import wvlet.lang.runner.ThreadManager
-import wvlet.lang.runner.WvletScriptRunner
-import wvlet.lang.runner.WvletScriptRunnerConfig
-import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.runner.TestScriptRunner
+import wvlet.lang.runner.TestScriptRunner.duckdb
 import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
-
-import java.io.ByteArrayOutputStream
 
 /**
   * Statements over tables of several connectors: the in-process wvlet engine (active, with an
@@ -46,14 +38,6 @@ class FederatedQueryTest extends UniTest:
   java.io.File(dir).mkdirs()
 
   private val workEnv = WorkEnv(dir, logLevel = LogLevel.WARN)
-
-  private def duckdb(name: String, properties: Map[String, Any] = Map.empty) = ConnectorConfig(
-    name = name,
-    `type` = "duckdb",
-    catalog = Some("memory"),
-    schema = Some("main"),
-    properties = properties
-  )
 
   private val east   = duckdb("east")
   private val west   = duckdb("west")
@@ -72,21 +56,9 @@ class FederatedQueryTest extends UniTest:
     )
   )
 
-  private val provider = ConnectorProvider(workEnv)
-  private val executor = QueryExecutor(provider, profile, workEnv)
-  private val threads  = ThreadManager()
-  private val runner   = WvletScriptRunner(
-    workEnv,
-    WvletScriptRunnerConfig(
-      interactive = false,
-      profile = profile,
-      catalog = None,
-      schema = None,
-      precompileSourcePaths = false
-    ),
-    executor,
-    threads
-  )
+  private val runner = TestScriptRunner(profile, workEnv)
+  import runner.executor
+  import runner.provider
 
   provider
     .getDBConnector(east)
@@ -114,23 +86,12 @@ class FederatedQueryTest extends UniTest:
       "create table rates as select * from (values (1, 0.5::double), (2, 'nan'::double)) t(o_id, rate)"
     )
 
-  override def afterAll: Unit =
-    runner.close()
-    threads.close()
-    provider.close()
+  override def afterAll: Unit = runner.close()
 
-  private def run(q: String, language: Option[String] = None): QueryResult =
-    val result =
-      runner.runStatement(
-        QueryRequest(
-          query = q,
-          querySelection = QuerySelection.All,
-          isDebugRun = true,
-          language = language
-        )
-      )(using QueryProgressMonitor.noOp)
-    result.getError.foreach(e => throw e)
-    result
+  private def run(q: String, language: Option[String] = None): QueryResult = runner.runAll(
+    q,
+    language
+  )
 
   private def engineTables: Seq[String] =
     provider.getConnector(profile.connectors.head) match
@@ -138,11 +99,6 @@ class FederatedQueryTest extends UniTest:
         w.session.tableNames
       case other =>
         fail(s"Unexpected connector: ${other}")
-
-  private def output(q: String): String =
-    val out = ByteArrayOutputStream()
-    Console.withOut(out)(run(q))
-    out.toString
 
   test("should list the tables and schemas of another connector") {
     for in <- Seq("east", "east.main") do
@@ -159,7 +115,7 @@ class FederatedQueryTest extends UniTest:
 
   test("should run a statement whose tables are on another connector there whole") {
     run("from east.orders order by o_id").toTSV shouldContain "100.25"
-    output("explain from east.orders") shouldContain "runs whole on east"
+    runner.output("explain from east.orders") shouldContain "runs whole on east"
   }
 
   // On its own connector, whole on another one, and over two connectors
@@ -327,7 +283,7 @@ class FederatedQueryTest extends UniTest:
   }
 
   test("should show the SQL of each remote part in explain") {
-    val text = output(
+    val text = runner.output(
       "explain from east.orders as o join west.customers as c on o.c_id = c.c_id select o.o_id, c.name"
     )
     text shouldContain "federated"
@@ -384,7 +340,7 @@ class FederatedQueryTest extends UniTest:
           |order by name""".stripMargin).toTSV
     tsv shouldContain "alice\tnorth"
     tsv shouldContain "bob\tsouth"
-    output("""explain from regions.main.areas as a
+    runner.output("""explain from regions.main.areas as a
         |join sql"select c_id, name from customers" in west as c on a.c_id = c.c_id
         |select c.name""".stripMargin) shouldContain "part 1 on west"
   }
@@ -506,7 +462,8 @@ class FederatedQueryTest extends UniTest:
       val tsv = run(west).toTSV
       tsv shouldContain "alice\tgold"
       tsv shouldContain "bob\tsilver"
-      output(west.replace("from on_west", "explain from on_west")) shouldContain "part 1 on west"
+      runner.output(west.replace("from on_west", "explain from on_west")) shouldContain
+        "part 1 on west"
       run(s"""${models}from on_east as o
           |join grades.main.tiers as t on o.c_id = t.c_id
           |select o.o_id, t.tier
@@ -521,16 +478,9 @@ class FederatedQueryTest extends UniTest:
   }
 
   /** The parts of a statement's `explain`, by their connector */
-  private def parts(q: String): List[(String, String)] = output(s"explain ${q}")
-    .split("\n-- engine plan:")
-    .head
-    .split("-- part ")
-    .toList
-    .drop(1)
-    .map { p =>
-      val site = p.takeWhile(_ != '(').split(" on ").last.trim.stripSuffix(":")
-      site -> p.dropWhile(_ != '\n').trim
-    }
+  private def parts(q: String): List[(String, String)] = ExplainedParts.of(
+    runner.output(s"explain ${q}")
+  )
 
   /** The parts of a statement that has some */
   private def allParts(q: String): List[(String, String)] =

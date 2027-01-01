@@ -15,18 +15,11 @@ package wvlet.lang.runner.connector.trino
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.api.v1.query.QueryRequest
-import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.query.QueryProgressMonitor
-import wvlet.lang.runner.QueryExecutor
 import wvlet.lang.runner.QueryResult
-import wvlet.lang.runner.ThreadManager
-import wvlet.lang.runner.WvletScriptRunner
-import wvlet.lang.runner.WvletScriptRunnerConfig
-import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.runner.TestScriptRunner
 import wvlet.uni.control.Control
 import wvlet.uni.log.LogLevel
 import wvlet.uni.test.UniTest
@@ -61,22 +54,14 @@ class TrinoPinnedCopyTest extends UniTest:
     Seq(ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true), td, tdStaged)
   )
 
-  private val provider = ConnectorProvider(workEnv)
-  private val executor = QueryExecutor(provider, profile, workEnv)
-  private val threads  = ThreadManager()
-  private val runner   = WvletScriptRunner(
+  private val runner = TestScriptRunner(
+    profile,
     workEnv,
-    WvletScriptRunnerConfig(
-      interactive = false,
-      profile = profile,
-      catalog = None,
-      schema = None,
-      precompileSourcePaths = false,
-      resultLimit = Int.MaxValue
-    ),
-    executor,
-    threads
+    configure = _.copy(resultLimit = Int.MaxValue)
   )
+
+  import runner.executor
+  import runner.provider
 
   private val trinoDb = provider.getDBConnector(td)
   trinoDb.createSchema("memory", "main")
@@ -89,15 +74,9 @@ class TrinoPinnedCopyTest extends UniTest:
       .mkString("from [", ", ", "] as t(k, label, score)") + "\nsave to dims.main.labels"
   )
 
-  override def afterAll: Unit = Control.closeResources(runner, threads, provider, server)
+  override def afterAll: Unit = Control.closeResources(runner, server)
 
-  private def run(q: String): QueryResult =
-    val result =
-      runner.runStatement(
-        QueryRequest(query = q, querySelection = QuerySelection.All, isDebugRun = true)
-      )(using QueryProgressMonitor.noOp)
-    result.getError.foreach(e => throw e)
-    result
+  private def run(q: String): QueryResult = runner.runAll(q)
 
   private def model(connector: String): String =
     s"""model label_counts in ${connector} = {
