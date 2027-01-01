@@ -190,7 +190,13 @@ object JsonText:
           sb.append('.').append(digits.tail)
         sb.append('e').append(exp)
 
-  private def appendString(sb: StringBuilder, s: String): Unit =
+  /** A JSON string of the text `s`, with its quotes */
+  private[engine] def quoted(s: String): String =
+    val sb = StringBuilder()
+    appendString(sb, s)
+    sb.result()
+
+  private[engine] def appendString(sb: StringBuilder, s: String): Unit =
     sb.append('"')
     s.foreach {
       case '"' =>

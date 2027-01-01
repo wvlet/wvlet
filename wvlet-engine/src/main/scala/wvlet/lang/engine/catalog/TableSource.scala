@@ -34,6 +34,7 @@ import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
 import wvlet.lang.model.DataType
 import wvlet.uni.cloud.parquet.*
+import wvlet.uni.cloud.parquet.format.ColumnChunkMeta
 import wvlet.uni.cloud.parquet.format.LogicalType
 import wvlet.uni.cloud.parquet.format.PhysicalType
 import wvlet.uni.cloud.parquet.format.RowGroupMeta
@@ -1400,22 +1401,8 @@ class ParquetSource(
         val ranges = rowGroupMeta.map { rg =>
           rg.columns
             .lift(p.columnIndex)
-            .flatMap { c =>
-              c.statistics
-                .flatMap { s =>
-                  if s.nullCount.contains(c.numValues) then
-                    Some(None)
-                  else if s.isMinExact.contains(false) || s.isMaxExact.contains(false) then
-                    None
-                  else
-                    for
-                      min <- s.min
-                      if min.length == n
-                      max <- s.max
-                      if max.length == n
-                    yield Some(ColumnPartRange(bound(min), bound(max), rg.numRows))
-                }
-            }
+            .flatMap(ParquetSource.exactBounds(_, n))
+            .map(_.map((min, max) => ColumnPartRange(bound(min), bound(max), rg.numRows)))
         }
         if ranges.exists(_.isEmpty) then
           None
@@ -2116,6 +2103,25 @@ object ParquetSource:
         false
 
   /**
+    * The smallest and largest values of a column chunk as `width` bytes each: Some(None) when it
+    * has only NULLs, and None when its statistics don't say. Inexact statistics are no bounds
+    */
+  private def exactBounds(
+      c: ColumnChunkMeta,
+      width: Int
+  ): Option[Option[(Array[Byte], Array[Byte])]] = c
+    .statistics
+    .flatMap { s =>
+      if s.nullCount.contains(c.numValues) then
+        Some(None)
+      else if s.isMinExact.contains(false) || s.isMaxExact.contains(false) then
+        None
+      else
+        val min = s.min.filter(_.length == width)
+        min.zip(s.max.filter(_.length == width)).map(Some(_))
+    }
+
+  /**
     * The smallest and largest values of a signed integer or date column, when every row group with
     * a non-null value has both statistics. Not for unsigned integers, whose order differs, nor
     * types that the engine reads as other values (decimals, times)
@@ -2137,9 +2143,7 @@ object ParquetSource:
         case _ =>
           None
     width.flatMap { (i, n) =>
-      def valueOf(b: Option[Array[Byte]]): Option[Long] = b
-        .filter(_.length == n)
-        .map(DecimalStats.littleEndian(_, n))
+      def valueOf(b: Array[Byte]): Long = DecimalStats.littleEndian(b, n)
       // None: unknown; Some(None): no value
       val groups = f
         .rowGroups
@@ -2147,17 +2151,8 @@ object ParquetSource:
         .map { g =>
           g.columns
             .lift(i)
-            .flatMap { c =>
-              c.statistics
-                .flatMap { s =>
-                  if s.nullCount.contains(c.numValues) then
-                    Some(None)
-                  else if s.isMinExact.contains(false) || s.isMaxExact.contains(false) then
-                    None
-                  else
-                    valueOf(s.min).zip(valueOf(s.max)).map(Some(_))
-                }
-            }
+            .flatMap(exactBounds(_, n))
+            .map(_.map((min, max) => (valueOf(min), valueOf(max))))
         }
       val known = groups.flatten.flatten
       Option.when(groups.forall(_.isDefined) && known.nonEmpty)(

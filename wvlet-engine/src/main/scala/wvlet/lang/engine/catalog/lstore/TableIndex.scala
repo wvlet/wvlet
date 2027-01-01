@@ -13,8 +13,13 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.vector.Batch
+import wvlet.lang.engine.vector.PType
 import wvlet.lang.lstore.LogStorage
+import wvlet.lang.lstore.index.IndexFiles
 import wvlet.lang.lstore.index.IndexSettings
 import wvlet.uni.json.JSON
 
@@ -115,7 +120,54 @@ trait TableIndex:
     * returns its size. The columns are read by id, whatever the table's columns are now, so that
     * the segment of a file depends only on the file and `settings`
     */
-  def build(storage: LogStorage, file: DataFile, location: String, settings: Settings): Long
+  final def build(storage: LogStorage, file: DataFile, location: String, settings: Settings): Long =
+    val path = IndexFiles
+      .pathOf(file.path, settings)
+      .getOrElse(
+        throw StatusCode.NOT_IMPLEMENTED.newException(s"${file.path} can't have a ${kind} index")
+      )
+    val columns = settings.columnIds.map(id => LogColumn(id, s"c${id}", columnType.name))
+    val source  = LogTableFiles.part(
+      s"${kind}_index",
+      location.stripSuffix(file.path),
+      file.copy(path = location),
+      older = true,
+      columns
+    )
+    var rows    = 0L
+    val counted = source
+      .scan(ScanSpec(columns = Some(columns.map(_.name))))
+      .map { b =>
+        rows += b.size
+        b
+      }
+    def checkRows(): Iterator[Batch] =
+      if rows != file.rows then
+        throw StatusCode
+          .CORRUPTED_DATA_FILE
+          .newException(s"${file.path} has ${rows} rows, but its entry records ${file.rows}")
+      Iterator.empty
+    // Checked at the end of the batches, before the segment is complete, so that a wrong one never
+    // exists
+    writeSegment(storage, path, settings, counted ++ checkRows())
+    storage.info(path).map(_.size).getOrElse(0L)
+
+  end build
+
+  /** The type that the columns of an index are read as */
+  protected def columnType: PType
+
+  /**
+    * Writes a segment of the rows in `batches`, which have the columns of `settings` in order. It
+    * must have read all of them before it completes the segment, since their end fails for a
+    * damaged file
+    */
+  protected def writeSegment(
+      storage: LogStorage,
+      path: String,
+      settings: Settings,
+      batches: Iterator[Batch]
+  ): Unit
 
   /**
     * Whether this build knows every setting that a segment with `suffix` can have, so that it can
