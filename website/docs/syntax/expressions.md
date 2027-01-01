@@ -325,7 +325,7 @@ A duration literal (SQL's interval) supports these units: day, days, hour, hours
 - Hour units: `'1 hour'`, `'24 hours'`
 - Minute and second units: `'30 minutes'`, `'45 seconds'`
 - Month and year units: `'1 month'`, `'3 months'`, `'1 year'`, `'2 years'`
-- Several units: `'1 year 2 months'`, `'1 day 2 hours'`. Trino and Hive have no duration of both months and days, such as `'1 month 2 days'`; add two durations to the date instead.
+- Several units: `'1 year 2 months'`, `'1 day 2 hours'`. Trino and Hive have no duration of both months and days, such as `'1 month 2 days'`, and it is a compile error there; add two durations to the date instead. They also can't cast a text column to a duration.
 
 A date plus a duration is a timestamp on the Wvlet engine and DuckDB. Trino gives a date and accepts only day, month, and year durations there.
 
