@@ -186,7 +186,10 @@ class EngineWindowRewritesTest extends UniTest:
   }
 
   test("drop the comparison above the window when it bounds whole partitions") {
-    val plan = fires(partition)(yearly("o_orderdate >= '1996-01-01':date"))
+    val plan =
+      fires(partition)(
+        yearly("o_orderdate >= '1996-01-01':date", "date_trunc('year', o_orderdate)")
+      )
     // The scan is filtered, and no filter reads the window
     plan shouldContain "o_orderdate"
     plan.linesIterator.count(_.contains("Filter")) <= 1 shouldBe true

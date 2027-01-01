@@ -110,24 +110,43 @@ object DateParts:
         case _ =>
           -1
 
-  /** The part of each row's date (days) or timestamp (microseconds) in src, into dst */
+  /**
+    * The part of each row's date (days) or timestamp (microseconds) in src, into dst. An infinite
+    * one has no parts, so it gives NULL
+    */
   final class PartStep(src: Int, dst: Int, part: Int, date: Boolean) extends Step:
     def run(f: Frame, s: Int, n: Int): Unit =
       copyNulls(f, src, dst, n)
-      val v = f.longs(src)
-      val o = f.longs(dst)
+      val v        = f.longs(src)
+      val o        = f.longs(dst)
+      val infinite =
+        if date then
+          Int.MaxValue.toLong
+        else
+          Long.MaxValue
       var i = 0
       while i < n do
-        // The microseconds of a far date don't fit in a long
-        o(i) =
-          if date then
-            partOfDay(v(i).toInt, 0L)
-          else
-            partOfDay(
-              Math.floorDiv(v(i), ValueOps.MicrosPerDay).toInt,
-              Math.floorMod(v(i), ValueOps.MicrosPerDay)
-            )
+        val x = v(i)
+        if x == infinite || x == -infinite then
+          setNull(f, dst, i, n)
+        else
+          // The microseconds of a far date don't fit in a long
+          o(i) =
+            if date then
+              partOfDay(x.toInt, 0L)
+            else
+              partOfDay(
+                Math.floorDiv(x, ValueOps.MicrosPerDay).toInt,
+                Math.floorMod(x, ValueOps.MicrosPerDay)
+              )
         i += 1
+
+    private def setNull(f: Frame, reg: Int, i: Int, n: Int): Unit =
+      val nulls = f.nulls(reg)
+      if !f.has(reg) then
+        java.util.Arrays.fill(nulls, 0, n, false)
+        f.has(reg) = true
+      nulls(i) = true
 
     private def partOfDay(day: Int, rest: Long): Long =
       part match

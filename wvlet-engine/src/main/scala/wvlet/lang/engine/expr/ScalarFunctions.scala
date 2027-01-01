@@ -435,7 +435,22 @@ object ScalarFunctions:
     * ([[DateParts]]). Equal only to itself, as the closure it replaces was
     */
   final class DatePartFn(val part: String, val t: PType) extends (Array[Any] => Any):
-    def apply(a: Array[Any]): Any = datePart(part, t, a(0))
+    def apply(a: Array[Any]): Any =
+      if ValueOps.isInfiniteTime(t, a(0)) then
+        null
+      else
+        datePart(part, t, a(0))
+
+  /**
+    * A function of dates and timestamps of types `ts` that is NULL for an infinite one, as in
+    * DuckDB: an infinite date has no year, and no distance to another date
+    */
+  private[expr] def ofFinite(ts: PType*)(f: Array[Any] => Any): Array[Any] => Any =
+    a =>
+      if ts.indices.exists(i => ValueOps.isInfiniteTime(ts(i), a(i))) then
+        null
+      else
+        f(a)
 
   private def datePart(part: String, ptype: PType, v: Any): Long =
     def ofMicros(micros: Long): (Int, Long) = (
@@ -490,6 +505,15 @@ object ScalarFunctions:
   end datePart
 
   def dateTrunc(part: String, ptype: PType, v: Any): Any =
+    if ValueOps.isInfiniteTime(ptype, v) then
+      if ptype == PType.Date && !DateTimeFunctions.isDateUnit(part) then
+        ValueOps.dateToTimestamp(v.asInstanceOf[Int])
+      else
+        v
+    else
+      truncateFinite(part, ptype, v)
+
+  private def truncateFinite(part: String, ptype: PType, v: Any): Any =
     val micros: Long =
       ptype match
         case PType.Date =>
@@ -533,7 +557,7 @@ object ScalarFunctions:
                 .newException(s"Unsupported date_trunc unit: ${other}")
         Math.floorDiv(micros, unit) * unit
 
-  end dateTrunc
+  end truncateFinite
 
   /** Add an interval amount of the given unit to a date or timestamp */
   def addInterval(ptype: PType, v: Any, unit: String, amount: Long): Any =
@@ -1581,7 +1605,9 @@ object ScalarFunctions:
           ValueOps.toLong(a(0)).toDouble / ValueOps.MicrosPerSecond
         )
       else
-        fn("epoch", args, PType.Float64)(a => toMicros(t, a(0)).toDouble / ValueOps.MicrosPerSecond)
+        fn("epoch", args, PType.Float64)(
+          ofFinite(t)(a => toMicros(t, a(0)).toDouble / ValueOps.MicrosPerSecond)
+        )
     reg("date_part", "datepart")(exactly(2)) { args =>
       val part = Const
         .textOf(args.head)
@@ -1597,7 +1623,7 @@ object ScalarFunctions:
             DateTimeFunctions.timePart(part, ValueOps.toLong(a(0)))
           )
         case "year" | "years" | "y" =>
-          fn("date_part", Seq(args(1)), PType.Int64)(DateBucket("year")(DatePartFn(part, t)))
+          fn("date_part", Seq(args(1)), PType.Int64)(DateBucket.ofPart("year")(DatePartFn(part, t)))
         case _ =>
           fn("date_part", Seq(args(1)), PType.Int64)(DatePartFn(part, t))
     }
@@ -1607,7 +1633,7 @@ object ScalarFunctions:
         if t == PType.TimeT then
           fn(name, args, PType.Int64)(a => DateTimeFunctions.timePart(name, ValueOps.toLong(a(0))))
         else if name == "year" then
-          fn(name, args, PType.Int64)(DateBucket("year")(DatePartFn(name, t)))
+          fn(name, args, PType.Int64)(DateBucket.ofPart("year")(DatePartFn(name, t)))
         else
           fn(name, args, PType.Int64)(DatePartFn(name, t))
       }
@@ -1675,15 +1701,17 @@ object ScalarFunctions:
     toInterval("to_millennia", PType.Int64)(v => Interval.ofMonths(v.asInstanceOf[Long], 12000))
     reg("dayname")(exactly(1)) { args =>
       val t = args.head.ptype
-      fn("dayname", args, PType.Str)(a => DateTimeFunctions.dayName(toDay(t, a(0))))
+      fn("dayname", args, PType.Str)(ofFinite(t)(a => DateTimeFunctions.dayName(toDay(t, a(0)))))
     }
     reg("monthname")(exactly(1)) { args =>
       val t = args.head.ptype
-      fn("monthname", args, PType.Str)(a => DateTimeFunctions.monthName(toDay(t, a(0))))
+      fn("monthname", args, PType.Str)(
+        ofFinite(t)(a => DateTimeFunctions.monthName(toDay(t, a(0))))
+      )
     }
     reg("isoyear")(exactly(1)) { args =>
       val t = args.head.ptype
-      fn("isoyear", args, PType.Int64)(a => DateTimeFunctions.isoYear(toDay(t, a(0))))
+      fn("isoyear", args, PType.Int64)(ofFinite(t)(a => DateTimeFunctions.isoYear(toDay(t, a(0)))))
     }
     def strptimeFn(name: String, failAsNull: Boolean): Unit =
       def emptyFormat = StatusCode
@@ -1815,8 +1843,8 @@ object ScalarFunctions:
         )
       val t1 = args(1).ptype
       val t2 = args(2).ptype
-      fn("date_diff", Seq(args(1), args(2)), PType.Int64)(a =>
-        dateDiff(unit, toMicros(t1, a(0)), toMicros(t2, a(1)))
+      fn("date_diff", Seq(args(1), args(2)), PType.Int64)(
+        ofFinite(t1, t2)(a => dateDiff(unit, toMicros(t1, a(0)), toMicros(t2, a(1))))
       )
     }
     reg("strftime")(exactly(2)) { args =>
@@ -1824,11 +1852,14 @@ object ScalarFunctions:
       // As DuckDB, a constant format fails also when there are no rows
       Const.textOf(args(1)).foreach(DateTimeFunctions.strftime(0L, _, zoned = false))
       fn("strftime", Seq(args(0), str(args(1))), PType.Str)(a =>
-        DateTimeFunctions.strftime(
-          toMicros(t, a(0)),
-          a(1).asInstanceOf[String],
-          zoned = t == PType.TimestampTz
-        )
+        if ValueOps.isInfiniteTime(t, a(0)) then
+          ValueOps.toStr(a(0), t)
+        else
+          DateTimeFunctions.strftime(
+            toMicros(t, a(0)),
+            a(1).asInstanceOf[String],
+            zoned = t == PType.TimestampTz
+          )
       )
     }
     reg("make_date")(exactly(3)) { args =>
@@ -1842,10 +1873,12 @@ object ScalarFunctions:
     }
     reg("last_day")(exactly(1)) { args =>
       val t = args.head.ptype
-      fn("last_day", args, PType.Date) { a =>
-        val (y, m, _) = ValueOps.civilFromDays(toDay(t, a(0)))
-        ValueOps.daysFromCivil(y, m, ValueOps.daysInMonth(y, m))
-      }
+      fn("last_day", args, PType.Date)(
+        ofFinite(t) { a =>
+          val (y, m, _) = ValueOps.civilFromDays(toDay(t, a(0)))
+          ValueOps.daysFromCivil(y, m, ValueOps.daysInMonth(y, m))
+        }
+      )
     }
     // Epoch seconds to an instant, rounded to the nearest microsecond as DuckDB does
     reg("to_timestamp")(exactly(1)) { args =>
@@ -1861,7 +1894,9 @@ object ScalarFunctions:
     reg("epoch_ms")(exactly(1)) { args =>
       args.head.ptype match
         case t @ (PType.Date | PType.Timestamp | PType.TimestampTz) =>
-          fn("epoch_ms", args, PType.Int64)(a => Math.floorDiv(toMicros(t, a(0)), 1000L))
+          fn("epoch_ms", args, PType.Int64)(
+            ofFinite(t)(a => Math.floorDiv(toMicros(t, a(0)), 1000L))
+          )
         case _ =>
           fn("epoch_ms", Seq(toLong(args.head)), PType.Timestamp)(a =>
             ValueOps.checkTimestamp(inUnits(a(0).asInstanceOf[Long], 1000L))

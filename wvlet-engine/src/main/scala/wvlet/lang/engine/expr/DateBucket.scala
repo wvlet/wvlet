@@ -17,20 +17,29 @@ package wvlet.lang.engine.expr
   * The row function of `year(x)` or `date_trunc(unit, x)`: it maps a date or timestamp to its
   * calendar bucket of `unit`, never decreasing as x grows. Planning recognizes these functions by
   * it, as a [[RowFn]]'s name doesn't hold the unit. Buckets of one unit are equal, so that the same
-  * call bound twice is one expression: a RowFn compares its name, arguments, and type too
+  * call bound twice is one expression: a RowFn compares its name, arguments, and type too.
+  *
+  * @param isPart
+  *   whether the value is a date part, which is NULL for both infinite dates, as `year(x)`. Then
+  *   they share a group with NULL, while `date_trunc` keeps them as they are
   */
-final class DateBucket(val unit: String, val f: Array[Any] => Any) extends KeyedFn:
+final class DateBucket(val unit: String, val isPart: Boolean, val f: Array[Any] => Any)
+    extends KeyedFn:
   override def key: String                  = unit
   override def apply(args: Array[Any]): Any = f(args)
   override def hashCode: Int                = unit.hashCode
   override def equals(o: Any): Boolean      =
     o match
       case b: DateBucket =>
-        b.unit == unit
+        b.unit == unit && b.isPart == isPart
       case _ =>
         false
 
 object DateBucket:
   /** The function `f` as a bucket of `unit` (singular, in lower case) */
   def apply(unit: String)(f: Array[Any] => Any): DateBucket =
-    new DateBucket(unit.toLowerCase.stripSuffix("s"), f)
+    new DateBucket(unit.toLowerCase.stripSuffix("s"), isPart = false, f)
+
+  /** The function `f` as a date part whose values are buckets of `unit` */
+  def ofPart(unit: String)(f: Array[Any] => Any): DateBucket =
+    new DateBucket(unit, isPart = true, f)

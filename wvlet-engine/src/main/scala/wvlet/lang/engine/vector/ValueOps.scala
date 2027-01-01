@@ -805,6 +805,48 @@ object ValueOps:
     days == Int.MaxValue || days == -Int.MaxValue
 
   /**
+    * The microseconds of a TIMESTAMP(NANOS) value, rounded down. DuckDB's infinite ones are the
+    * largest number of nanoseconds and its negation
+    */
+  private[engine] def nanosToMicros(nanos: Long): Long =
+    if isInfinite(nanos) then
+      nanos
+    else
+      Math.floorDiv(nanos, 1000L)
+
+  /** The microseconds of a TIMESTAMP(MILLIS) value, whose infinite ones are as of NANOS */
+  private[engine] def millisToMicros(millis: Long): Long =
+    if isInfinite(millis) then
+      millis
+    else
+      millis * 1000L
+
+  // The infinite values of TIMESTAMP(NANOS) and TIMESTAMP(MILLIS) as instants
+  private val InfiniteNanos          = java.time.Instant.ofEpochSecond(0L, Long.MaxValue)
+  private val NegativeInfiniteNanos  = java.time.Instant.ofEpochSecond(0L, -Long.MaxValue)
+  private val InfiniteMillis         = java.time.Instant.ofEpochMilli(Long.MaxValue)
+  private val NegativeInfiniteMillis = java.time.Instant.ofEpochMilli(-Long.MaxValue)
+
+  /** The microseconds of a timestamp of a file, rounded down */
+  private[engine] def instantToMicros(t: java.time.Instant): Long =
+    if t == InfiniteNanos || t == InfiniteMillis then
+      Long.MaxValue
+    else if t == NegativeInfiniteNanos || t == NegativeInfiniteMillis then
+      -Long.MaxValue
+    else
+      t.getEpochSecond * MicrosPerSecond + t.getNano / 1000
+
+  /** Whether `v`, a value of type `t`, is an infinite date or timestamp */
+  private[engine] def isInfiniteTime(t: PType, v: Any): Boolean =
+    v match
+      case days: Int =>
+        t == PType.Date && isInfiniteDate(days)
+      case micros: Long =>
+        (t == PType.Timestamp || t == PType.TimestampTz) && isInfinite(micros)
+      case _ =>
+        false
+
+  /**
     * DuckDB's text of its infinite dates and timestamps, which it stores as the largest value of
     * the type and its negation (Parquet files keep them so)
     */

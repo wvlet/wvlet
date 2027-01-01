@@ -32,6 +32,7 @@ import wvlet.lang.engine.vector.PType
 
 import java.math.BigDecimal as JBigDecimal
 import scala.util.Try
+import scala.util.Using
 
 /**
   * A value of an expression on the device: a column of the input's rows, or a scalar for constants.
@@ -404,7 +405,7 @@ object GpuExprs:
                     cv.month()
                   case _ =>
                     cv.day()
-              try col(p.castTo(DType.INT64))
+              try col(nullOfInfinite(cv, p))
               finally p.close()
             }
           case GpuFn.Substring(start, length) =>
@@ -1045,6 +1046,22 @@ object GpuExprs:
     finally search.close()
 
   end inList
+
+  /**
+    * `part`, a part of the dates `days`, as BIGINT: NULL for an infinite date, which has no parts
+    */
+  private def nullOfInfinite(days: ColumnVector, part: ColumnVector): ColumnVector =
+    def isNot(day: Int): ColumnVector =
+      Using.resource(Scalar.timestampDaysFromInt(day))(d =>
+        days.binaryOp(BinaryOp.NOT_EQUAL, d, DType.BOOL8)
+      )
+    Using
+      .Manager { use =>
+        val finite = use(use(isNot(Int.MaxValue)).and(use(isNot(-Int.MaxValue))))
+        val values = use(part.castTo(DType.INT64))
+        finite.ifElse(values, use(Scalar.fromNull(DType.INT64)))
+      }
+      .get
 
   private def caseWhen(cw: CaseWhen, input: IndexedSeq[ColumnVector], rows: Int)(using
       Bounds
