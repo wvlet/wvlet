@@ -35,7 +35,7 @@ object StaticContent:
         true
       else if path.head == ".." then
         loop(pos - 1, path.tail)
-      else if path.head.isEmpty || path.head == "." then
+      else if path.head == "." then
         loop(pos, path.tail)
       else
         loop(pos + 1, path.tail)
