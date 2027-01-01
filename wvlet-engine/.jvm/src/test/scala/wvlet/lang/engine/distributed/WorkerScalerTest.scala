@@ -129,6 +129,11 @@ class WorkerScalerTest extends UniTest:
     val p = q.planFor(cluster)
     rows(EngineResult(p.schema, cluster.execute(cluster.prepare(p)))) shouldBe q.expected
 
+  // A worker joins the cluster a moment before its starter adds it to the list
+  private def firstWorker(starter: InProcess): HttpClusterWorker =
+    eventually("the first worker in the list")(!starter.workers.isEmpty)
+    starter.workers.peek()
+
   private def shouldHaveRetriedNothing(cluster: HttpCluster): Unit =
     cluster.stats.lostWorkers.get() shouldBe 0L
     cluster.stats.taskRetries.get() shouldBe 0L
@@ -259,7 +264,7 @@ class WorkerScalerTest extends UniTest:
       val held = CompletableFuture.runAsync(() => shouldRun(cluster, 3))
       try
         started.await(30, TimeUnit.SECONDS) shouldBe true
-        val drained = CompletableFuture.supplyAsync(() => starter.get.workers.peek().drain(60_000))
+        val drained = CompletableFuture.supplyAsync(() => firstWorker(starter.get).drain(60_000))
         eventually("the drain")(c.members.values.exists(_._1 == ClusterWorkerStatus.DRAINING))
         CompletableFuture.runAsync(() => shouldRun(cluster, 3)).get(30, TimeUnit.SECONDS)
         held.isDone shouldBe false
@@ -431,7 +436,7 @@ class WorkerScalerTest extends UniTest:
       val c = cluster.coordinator
       eventually("the first worker")(c.liveWorkers == 1)
       // It closes its port and sends no more heartbeats
-      starter.get.workers.peek().kill()
+      firstWorker(starter.get).kill()
       eventually("another worker")(
         c.members.values.map(_._1).toSet ==
           Set(ClusterWorkerStatus.LOST, ClusterWorkerStatus.ACTIVE)
