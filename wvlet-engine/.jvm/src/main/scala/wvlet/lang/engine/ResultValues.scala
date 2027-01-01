@@ -72,16 +72,16 @@ object ResultValues:
       case t: java.time.LocalDateTime =>
         Tagged(
           "timestamp",
-          ValueOps.formatTimestamp(ValueOps.instantToMicros(t.toInstant(java.time.ZoneOffset.UTC)))
+          ValueOps.toStr(
+            ValueOps.instantToMicros(t.toInstant(java.time.ZoneOffset.UTC)),
+            PType.Timestamp
+          )
         )
       case t: java.time.OffsetDateTime =>
         // JDBC shows TIMESTAMPTZ in the JVM's zone: render the instant in UTC, as the engine does
-        val i = t.toInstant
         Tagged(
           "timestamptz",
-          ValueOps.formatTimestampTz(
-            Math.addExact(Math.multiplyExact(i.getEpochSecond, 1000000L), i.getNano / 1000L)
-          )
+          ValueOps.toStr(ValueOps.instantToMicros(t.toInstant), PType.TimestampTz)
         )
       case t: java.time.LocalTime =>
         Tagged("time", ValueOps.formatTime(t.toNanoOfDay / 1000L))
@@ -158,9 +158,9 @@ object ResultValues:
         case PType.Date =>
           Tagged("date", ValueOps.formatDate(v.asInstanceOf[Int]))
         case PType.Timestamp =>
-          Tagged("timestamp", ValueOps.formatTimestamp(v.asInstanceOf[Long]))
+          Tagged("timestamp", ValueOps.toStr(v, PType.Timestamp))
         case PType.TimestampTz =>
-          Tagged("timestamptz", ValueOps.formatTimestampTz(v.asInstanceOf[Long]))
+          Tagged("timestamptz", ValueOps.toStr(v, PType.TimestampTz))
         case PType.TimeT =>
           Tagged("time", ValueOps.formatTime(v.asInstanceOf[Long]))
         case PType.IntervalT =>

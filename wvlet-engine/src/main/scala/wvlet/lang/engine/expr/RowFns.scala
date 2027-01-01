@@ -327,12 +327,28 @@ object RowFns:
         else
           micros
     },
-    // A timestamp of micros: a double, or a decimal sum over a count, truncated as in DuckDB
-    "micros_timestamp" -> { _ => x =>
-      ValueOps
-        .toBigDecimal(x(0))
-        .divide(java.math.BigDecimal.valueOf(ValueOps.toLong(x(1))), java.math.RoundingMode.DOWN)
-        .longValueExact()
+    // The average of dates or timestamps: a decimal sum of micros over a count, truncated as in
+    // DuckDB. The least and the greatest value tell whether an infinite one is among them, which
+    // then is the average, or NULL with both
+    "micros_timestamp" -> { p =>
+      val t = ptype(p(0))
+      x =>
+        val least    = ValueOps.isInfiniteTime(t, x(2)) && ValueOps.toLong(x(2)) < 0
+        val greatest = ValueOps.isInfiniteTime(t, x(3)) && ValueOps.toLong(x(3)) > 0
+        if least && greatest then
+          null
+        else if least then
+          -Long.MaxValue
+        else if greatest then
+          Long.MaxValue
+        else
+          ValueOps
+            .toBigDecimal(x(0))
+            .divide(
+              java.math.BigDecimal.valueOf(ValueOps.toLong(x(1))),
+              java.math.RoundingMode.DOWN
+            )
+            .longValueExact()
     },
     // The i-th code point of a text, from the end when negative; '' at 0 or past the ends
     "string_at" -> { _ => x =>

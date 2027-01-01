@@ -547,4 +547,34 @@ class EngineDateRangeTest extends UniTest:
     noValue.mkString("\n") shouldBe ""
   }
 
+  test("should average dates and timestamps to the infinity among them") {
+    val rows =
+      "(values (1, '2000-01-01'), (2, '-infinity'), (3, '2000-01-03'), (4, '2000-01-05')," +
+        " (5, null), (6, 'infinity'), (7, 'infinity'), (8, '2000-01-08')) v(i, s)"
+    same(
+      (
+        for
+          t <- Seq("date", "timestamp", "timestamptz")
+          x <- Seq(
+            "(select avg(d) from t)",
+            "(select avg(d) from t where i < 6)",
+            "(select avg(d) from t where i > 2)",
+            "(select avg(d) from t where i = 5)",
+            "(select avg(d) filter (where i in (1, 3)) from t)",
+            "(select avg(distinct d) from t where i in (6, 7, 8))",
+            "(select string_agg(coalesce(a::varchar, 'null'), ',' order by g) from (select i % 3 as g, avg(d) as a from t group by 1) u)",
+            "(select string_agg(coalesce(a::varchar, 'null'), ',' order by i) from (select i, avg(d) over (order by i rows between 1 preceding and current row) as a from t) u)",
+            "(select string_agg(coalesce(a::varchar, 'null'), ',' order by i) from (select i, avg(d) over (partition by i % 2) as a from t) u)",
+            "(select string_agg(coalesce(a::varchar, 'null'), ',' order by i) from (select i, median(d) over (partition by i % 2) as a from t where i in (1, 3, 4)) u)"
+          )
+        yield s"(with t as (select i, s::${t} as d from ${rows}) select ${x})"
+      )*
+    )
+    // A time of day has no infinity
+    same(
+      "(select avg(d) from (values (time '01:00:00'), (time '03:00:00')) t(d))",
+      "(select max(a) from (select avg(d) over () as a from (values (time '01:00:00'), (time '03:00:00')) t(d)) u)"
+    )
+  }
+
 end EngineDateRangeTest
