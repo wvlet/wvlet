@@ -83,7 +83,14 @@ abstract class SqliteLogicSuite(
         full
       else
         sample
-    val verdict = SltVerdict(report, floors, Some(ceilings), Nil, full = runsFull)
+    val verdict = SltVerdict(
+      report,
+      floors,
+      Some(ceilings),
+      Nil,
+      runsFull,
+      Option.when(runsFull)(SltFloors.sqliteRejected)
+    )
     verdict.write(out.resolve(s"${dialect.name}-verdict.tsv"))
     // Before the floors, which a missing share would fail with a less useful message
     verdict.unfinished shouldBe Nil
@@ -93,6 +100,7 @@ abstract class SqliteLogicSuite(
     verdict.below shouldBe Nil
     verdict.above shouldBe Nil
     verdict.belowCeiling shouldBe Nil
+    verdict.moreRejected shouldBe Nil
   }
 
   test("replay one query") {

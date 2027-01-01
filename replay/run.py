@@ -415,10 +415,11 @@ def logic_tests_verdict(found, code):
         return "found"
     if any(k.endswith(": timed out") for k in found):
         return "timed out"
-    other = [k for k in found if k not in ("below the floor", "unfinished")]
+    fewer = ("below the floor", "more rejected")
+    other = [k for k in found if k not in (*fewer, "unfinished")]
     if other:
         return f"undecided ({', '.join(other)})"
-    if "below the floor" in found:
+    if any(k in found for k in fewer):
         return "not found (fewer queries compared)"
     return None
 

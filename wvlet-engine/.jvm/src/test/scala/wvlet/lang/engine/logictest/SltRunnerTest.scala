@@ -704,12 +704,15 @@ class SltRunnerTest extends UniTest:
         known: List[SltKnown.Entry] = Nil,
         unfinished: Seq[String] = Nil,
         ceilings: Map[String, Int] = Map.empty,
-        full: Boolean = false
+        full: Boolean = false,
+        maxRejected: Option[Int] = None
     ) =
       val report = SltReport()
       results.foreach(report.add)
       report.unfinished ++= unfinished
-      SltVerdict(report, floors, Some(ceilings), known, full).findings.map(f => f.kind -> f.count)
+      SltVerdict(report, floors, Some(ceilings), known, full, maxRejected)
+        .findings
+        .map(f => f.kind -> f.count)
     verdict(Nil) shouldBe Nil
     verdict(Seq(differs, differs)) shouldBe List("new: rows differ" -> 2)
     verdict(Seq(differs.copy(outcome = SltOutcome.TimedOut))) shouldBe List("new: timed out" -> 1)
@@ -741,6 +744,9 @@ class SltRunnerTest extends UniTest:
     verdict(Seq(compared), Map("a" -> 1), full = true) shouldBe Nil
     // A folder whose queries are all rejected has nothing to lose
     verdict(Seq(rejected), full = true) shouldBe Nil
+    val crashed = differs.copy(outcome = SltOutcome.Crashed("column not found"))
+    verdict(Seq(rejected, crashed), maxRejected = Some(2)) shouldBe Nil
+    verdict(Seq(rejected, crashed), maxRejected = Some(1)) shouldBe List("more rejected" -> 1)
     verdict(Nil, unfinished = Seq("share 1")) shouldBe List("unfinished" -> 1)
     // One line per finding, also for a reader that splits at every kind of line end, and no half of a
     // character at the end

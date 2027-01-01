@@ -81,20 +81,20 @@ end SltCorpus
   * DuckDB's files accept is in [[SltKnown]]
   */
 object SltFloors:
-  // Measured on aarch64, the whole corpus
+  // Of the whole corpus, measured by logic-tests.yml
   val sqlite: Map[String, Int] = Map(
-    "."                    -> 5651,
+    "."                    -> 6157,
     "index/between"        -> 80390,
     "index/commute"        -> 336384,
     "index/in"             -> 79495,
     "index/orderby"        -> 226140,
     "index/orderby_nosort" -> 263970,
-    "index/random"         -> 24810,
+    "index/random"         -> 37315,
     "index/view"           -> 25440,
-    "random/aggregates"    -> 589030,
-    "random/expr"          -> 595486,
-    "random/groupby"       -> 80445,
-    "random/select"        -> 757664
+    "random/aggregates"    -> 854692,
+    "random/expr"          -> 900139,
+    "random/groupby"       -> 109174,
+    "random/select"        -> 1034817
   )
 
   val sqliteAccepted: Map[String, Int] = Map(
@@ -102,6 +102,13 @@ object SltFloors:
     "a cast to integer truncates in the file" -> 1,
     "INT overflow"                            -> 2
   )
+
+  /**
+    * Ceilings of the queries that the engine rejects in a whole corpus. Where the engine returns no
+    * rows, or only NULLs, no floor counts the query
+    */
+  val sqliteRejected = 49
+  val duckdbRejected = 16471
 
   val sqliteSample: Map[String, Int] = Map(
     "."                    -> 1266,

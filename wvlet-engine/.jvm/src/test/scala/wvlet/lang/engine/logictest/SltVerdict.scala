@@ -28,13 +28,16 @@ case class SltFinding(kind: String, count: Int, example: String)
   *
   * @param full
   *   whether the whole corpus ran. Then the ceilings are exact, and each folder needs a floor
+  * @param maxRejected
+  *   the most queries that the engine may reject
   */
 class SltVerdict(
     report: SltReport,
     floors: Map[String, Int],
     ceilings: Option[Map[String, Int]],
     known: List[SltKnown.Entry],
-    full: Boolean = false
+    full: Boolean = false,
+    maxRejected: Option[Int] = None
 ):
   val unfinished: List[String] = report.unfinished.toList
 
@@ -59,13 +62,19 @@ class SltVerdict(
     else
       Nil
 
+  val moreRejected: List[String] =
+    maxRejected
+      .filter(report.rejected > _)
+      .map(n => s"${report.rejected} queries are rejected, more than ${n}")
+      .toList
+
   private val seen         = report.differenceCounts
   val unlike: List[String] = SltKnown.unlike(known, seen)
 
   /**
     * The kinds are read by `replay/run.py`: "new", "unknown", "more", and "gone", each followed by
     * ": " and the outcome's label, "above the ceiling", "below the ceiling", "below the floor",
-    * "without a floor", "nothing compared", and "unfinished"
+    * "without a floor", "more rejected", "nothing compared", and "unfinished"
     */
   def findings: List[SltFinding] =
     def found[A](kind: String, all: Seq[A])(example: A => String): Option[SltFinding] = all
@@ -96,6 +105,7 @@ class SltVerdict(
       found("below the ceiling", belowCeiling)(identity) ++
       found("below the floor", below)(identity) ++
       found("without a floor", withoutFloor)(identity) ++
+      found("more rejected", moreRejected)(identity) ++
       found("nothing compared", below.filter(_ => report.compared.values.sum == 0).take(1))(
         identity
       ) ++ found("unfinished", unfinished)(identity)
