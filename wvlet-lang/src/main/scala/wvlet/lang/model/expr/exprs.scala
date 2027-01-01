@@ -15,6 +15,8 @@ package wvlet.lang.model.expr
 
 import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.parser.SqlToken
 import wvlet.lang.compiler.parser.WvletToken
 import wvlet.lang.compiler.Name
@@ -832,9 +834,21 @@ enum BinaryExprType(val expr: String):
   case Multiply  extends BinaryExprType("*")
   case Divide    extends BinaryExprType("/")
   case DivideInt extends BinaryExprType("//")
-  case Modulus   extends BinaryExprType("%")
+
+  /** `a DIV b` of Hive and MySQL: the whole part, where DuckDB's `//` of a fraction keeps it */
+  case DivideWhole extends BinaryExprType("//")
+  case Modulus     extends BinaryExprType("%")
 
 sealed trait ArithmeticExpression extends Expression
+
+object ArithmeticBinaryExpr:
+  /** The error of `DIV` with a fraction, which means the whole part only in Hive and MySQL */
+  def divOfFraction: WvletLangException = StatusCode
+    .INVALID_ARGUMENT
+    .newException(
+      "DIV needs whole numbers, but an operand can have a fraction. Write trunc(a / b) for the " +
+        "whole part of the quotient"
+    )
 
 case class ArithmeticBinaryExpr(
     exprType: BinaryExprType,
@@ -843,6 +857,21 @@ case class ArithmeticBinaryExpr(
     span: Span
 ) extends ArithmeticExpression
     with BinaryExpression:
+
+  /** Fail for a `DIV` of operands known to have fractions */
+  def checkWholeOperands(): Unit =
+    def isFraction(t: DataType): Boolean =
+      t match
+        case DataType.FloatType | DataType.DoubleType =>
+          true
+        case DataType.DecimalType(_, scale) =>
+          scale != DataType.IntConstant(0)
+        case _ =>
+          false
+    if exprType == BinaryExprType.DivideWhole &&
+      (isFraction(left.dataType) || isFraction(right.dataType))
+    then
+      throw ArithmeticBinaryExpr.divOfFraction
 
   override protected def structuralType: DataType =
     left.dataType match

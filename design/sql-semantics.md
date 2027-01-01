@@ -58,6 +58,8 @@ Changes to oracles, floors, and known differences without a fix still need the m
 | An error in a row that CASE, AND, OR, COALESCE, or if() excludes | 1 | Doesn't fail the query: a guarded part counts only the rows that reach it. AND / OR in a projection don't fail either, where DuckDB evaluates both sides |
 | `x // 0` and `x % 0` of integers and decimals, and `x // 0.0` of doubles | 1 | An error, as in DuckDB, PostgreSQL, and Trino; `/` of doubles gives an infinity or NaN |
 | INTEGER `+ - * // %` INTEGER | 1 | INTEGER, failing past 32 bits; with a BIGINT operand, BIGINT |
+| `x // y` with a fraction: a DOUBLE, FLOAT, or DECIMAL operand | 3 | The plain quotient, `7.5 // 2` is 3.75, as in DuckDB, the only reference engine with `//`. Integers truncate |
+| `x DIV y` of Hive and MySQL | 3, 4 | The quotient of whole numbers, truncated. With a fraction it fails and asks for `trunc(a / b)`, since `//` would keep the fraction; only SQL for Hive keeps `DIV` (user chose 2026-12-31) |
 | A DECIMAL value past its type: arithmetic or SUM past 38 digits, an explicit CAST to a narrower DECIMAL | 1 | An error, as in DuckDB; TRY_CAST gives NULL. DECIMAL(38, 0) arithmetic, which also holds integers past BIGINT, fails past 128 bits as HUGEINT |
 | A DECIMAL type wider than 38 digits, such as `DECIMAL(40)` | 2, 4 | An error, as in DuckDB and Trino (PostgreSQL's NUMERIC goes to 1000 digits); the engine used to read it as DECIMAL(38) |
 | FLOAT (REAL) values | 1 | 32-bit, as in DuckDB, PostgreSQL, and Trino: casts, FLOAT arithmetic, and FLOAT with a decimal or an integer (also in comparisons) round to 32 bits; FLOAT with DOUBLE is DOUBLE; FLOAT prints its shortest float digits |

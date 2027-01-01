@@ -2318,10 +2318,16 @@ class WvletGenerator(
               text("not") + ws + text("regexp_matches") + paren(cl(expr(r.left), expr(r.right)))
         case c: LogicalConditionalExpression =>
           operand(c.left) + wsOrNL + text(c.operatorName) + ws + operand(c.right)
-        case ArithmeticBinaryExpr(BinaryExprType.DivideInt, l, r, _)
+        case ArithmeticBinaryExpr(BinaryExprType.DivideInt | BinaryExprType.DivideWhole, l, r, _)
             if WvletGenerator.isInteger(l) && WvletGenerator.isInteger(r) =>
           receiver(l) + text(".div") + paren(expr(r))
-        case ArithmeticBinaryExpr(BinaryExprType.DivideInt, l, r, _) =>
+        case a @ ArithmeticBinaryExpr(
+              BinaryExprType.DivideInt | BinaryExprType.DivideWhole,
+              l,
+              r,
+              _
+            ) =>
+          a.checkWholeOperands()
           sqlTemplate("(", hole(l), " // ", hole(r), ")")
         case a @ ArithmeticBinaryExpr(_, l, r, _)
             if (
