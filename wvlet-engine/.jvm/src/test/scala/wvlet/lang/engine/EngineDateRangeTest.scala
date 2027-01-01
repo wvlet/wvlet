@@ -2,6 +2,9 @@ package wvlet.lang.engine
 
 import wvlet.lang.engine.generated.DifferentialRunner
 import wvlet.lang.engine.generated.KnownDifferences
+import wvlet.lang.engine.vector.PType
+import wvlet.lang.engine.vector.TimeZones
+import wvlet.lang.engine.vector.ValueOps
 import wvlet.uni.test.UniTest
 
 /** Dates and timestamps that the calendar or their type doesn't have fail, as in DuckDB */
@@ -89,6 +92,73 @@ class EngineDateRangeTest extends UniTest:
       "to_timestamp(1e300)",
       "to_timestamp('infinity'::double)"
     )
+  }
+
+  test("should read only whole offsets of a time zone, within the range of timestamps") {
+    def cast(text: String) = s"try_cast(case when i = 0 then '${text}' end as timestamptz) is null"
+    same(
+      Seq(
+        "+9:30",
+        "-5:30",
+        "+930",
+        "+09:3",
+        "+09:",
+        "+093",
+        "+0:930",
+        "+09",
+        "+0930",
+        "+09:30",
+        "-05",
+        "+09:75"
+      ).map(z => cast(s"2024-01-01 10:00:00${z}"))*
+    )
+    same(
+      cast("294247-01-10 04:00:54.775806-01"),
+      cast("294247-01-10 04:00:54.775807"),
+      cast("294247-01-10 04:00:54.775806"),
+      "'2024-01-01 10:00:00+09:30'::timestamptz"
+    )
+  }
+
+  test("should convert times of a zone only within the range of timestamps") {
+    val last = "'294247-01-10 00:00:00'::timestamp"
+    same(
+      s"${last} at time zone 'America/Caracas'",
+      "'294247-01-10 04:00:00 UTC'::timestamptz",
+      "('294247-01-10 04:00:00+00'::timestamptz) at time zone 'America/New_York'",
+      "timestamp '2024-03-10 02:30:00' at time zone 'America/New_York'",
+      "timestamp '2024-11-03 01:30:00' at time zone 'America/New_York'",
+      "timestamp '2024-07-01 12:00:00' at time zone 'America/New_York'"
+    )
+    fails(
+      "'294247-01-10 04:00:00 America/New_York'::timestamptz",
+      s"${last} at time zone 'America/New_York'",
+      "('294247-01-10 04:00:00+00'::timestamptz) at time zone 'Asia/Tokyo'"
+    )
+    TimeZones.toInstant(Long.MaxValue, "America/New_York") shouldBe Long.MaxValue
+    TimeZones.toLocal(-Long.MaxValue, "Asia/Tokyo") shouldBe -Long.MaxValue
+  }
+
+  test("should compute with dates past the timestamps only where days are enough") {
+    same("date '2024-02-29' - timestamp '2024-01-01'")
+    fails(
+      "date_trunc('month', make_date(300000, 1, 1 + i::int))",
+      "date_trunc('hour', make_date(300000, 1, 1 + i::int))",
+      "make_date(300000, 1, 1 + i::int) - timestamp '2024-01-01'"
+    )
+  }
+
+  test("should cast dates and timestamps only within the range of the other type") {
+    fails("'294247-01-11'::date::timestamp")
+    same("'294247-01-10'::date::timestamp", "'294247-01-10 04:00:54'::timestamp::date")
+    ValueOps.cast(Int.MaxValue, PType.Date, PType.Timestamp) shouldBe Long.MaxValue
+    ValueOps.cast(-Int.MaxValue, PType.Date, PType.TimestampTz) shouldBe -Long.MaxValue
+    ValueOps.cast(Long.MaxValue, PType.Timestamp, PType.Date) shouldBe Int.MaxValue
+  }
+
+  test("should name the value of a DECIMAL that a BIGINT can't hold") {
+    results("cast((i + 1)::decimal(38,0) * 100000000000000000000 as bigint)")._2 shouldContain
+      "Could not convert '100000000000000000000'"
   }
 
   test("should fail for an interval past the range in Trino's date_add") {
