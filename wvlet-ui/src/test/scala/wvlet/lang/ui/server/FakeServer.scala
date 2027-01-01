@@ -19,12 +19,15 @@ import scala.concurrent.Future
 import scala.concurrent.Promise
 import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 import scala.scalajs.js
+import scala.util.control.NonFatal
 
 /** A call that a page made: the name of the method, and the JSON of its request */
-case class FakeCall(method: String, body: String)
+case class FakeCall(method: String, body: String)(val authorization: String)
 
 /** Stands in for the server of a page under test */
 object FakeServer:
+
+  type Answer = String | Int | (Int, String)
 
   def afterMillis(millis: Int): Future[Unit] =
     val p = Promise[Unit]()
@@ -32,32 +35,37 @@ object FakeServer:
     p.future
 
   /**
-    * Runs `body` with a server that gives the JSON, or the HTTP status, of `answer`. Calls it
+    * Runs `body` with a server that gives the JSON, the HTTP status, or both of `answer`. Calls it
     * doesn't know fail with 501
     */
-  def use[A](answer: PartialFunction[FakeCall, Future[String | Int]])(
-      body: => Future[A]
-  ): Future[A] =
+  def use[A](answer: PartialFunction[FakeCall, Future[Answer]])(body: => Future[A]): Future[A] =
     val window   = js.Dynamic.global.window
     val original = window.fetch
-    val fake: js.Function2[js.Any, dom.RequestInit, js.Promise[dom.Response]] =
+    val fake: js.Function2[js.Any, js.UndefOr[dom.RequestInit], js.Promise[dom.Response]] =
       (url, init) =>
-        val call = FakeCall(
-          url.toString.split("/").last,
-          init
-            .body
-            .toOption
-            .map(b =>
-              js.Dynamic
-                .newInstance(js.Dynamic.global.TextDecoder)()
-                .decode(b.asInstanceOf[js.Any])
-                .toString
-            )
-            .getOrElse("")
-        )
+        val call =
+          FakeCall(
+            url.toString.split("/").last,
+            init
+              .toOption
+              .flatMap(_.body.toOption)
+              .map(b =>
+                js.Dynamic
+                  .newInstance(js.Dynamic.global.TextDecoder)()
+                  .decode(b.asInstanceOf[js.Any])
+                  .toString
+              )
+              .getOrElse("")
+          )(
+            init
+              .toOption
+              .flatMap(_.headers.toOption)
+              .flatMap(h => Option(dom.Headers(h).get("Authorization")))
+              .getOrElse("")
+          )
         import js.JSConverters.*
         answer
-          .applyOrElse(call, _ => Future.successful[String | Int](501))
+          .applyOrElse(call, _ => Future.successful[Answer](501))
           .map { a =>
             val (code, json) =
               a match
@@ -65,6 +73,8 @@ object FakeServer:
                   (i, "{}")
                 case s: String =>
                   (200, s)
+                case (i: Int, s: String) =>
+                  (i, s)
             dom.Response(
               json,
               new dom.ResponseInit:
@@ -74,7 +84,13 @@ object FakeServer:
           }
           .toJSPromise
     window.fetch = fake
-    body.andThen { case _ =>
+    val result =
+      try
+        body
+      catch
+        case NonFatal(e) =>
+          Future.failed(e)
+    result.andThen { case _ =>
       window.fetch = original
     }
 

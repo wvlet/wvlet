@@ -19,45 +19,24 @@ import wvlet.uni.rx.Rx
 import wvlet.uni.test.UniTest
 
 import scala.concurrent.Future
-import scala.concurrent.Promise
 import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
-import scala.scalajs.js
 
 /** What the page keeps when another caller signs in, or when another tab changes the notebook */
 class CallerStateTest extends UniTest:
 
-  private def after(millis: Int): Future[Unit] =
-    val p = Promise[Unit]()
-    js.timers.setTimeout(millis)(p.success(()))
-    p.future
+  import FakeServer.afterMillis
 
-  /** Runs `body` with a server that answers every call with `status` and `json` after 100 ms */
-  private def withServer[A](json: String)(body: => Future[A]): Future[A] =
-    val window   = js.Dynamic.global.window
-    val original = window.fetch
-    val fake: js.Function2[js.Any, dom.RequestInit, js.Promise[dom.Response]] =
-      (_, _) =>
-        js.Promise[dom.Response] { (resolve, _) =>
-          js.timers
-            .setTimeout(100) {
-              resolve(
-                dom.Response(
-                  json,
-                  new dom.ResponseInit:
-                    status = 200
-                    headers = js.Dictionary("Content-Type" -> "application/json")
-                )
-              )
-            }
-        }
-    window.fetch = fake
-    body.andThen { case _ =>
-      window.fetch = original
+  /** Runs `body` with a server that answers every call with an empty object after 100 ms */
+  private def withServer[A](body: => Future[A]): Future[A] = FakeServer
+    .use { case _ =>
+      afterMillis(100).map(_ => "{}")
+    }(body)
+    .andThen { case _ =>
       dom.window.localStorage.removeItem(Notebook.StorageKey)
     }
 
   test("should drop the results of the last caller, and keep the text of the cells") {
-    withServer("{}") {
+    withServer {
       val conn = ServerConnection()
       val nb   = Notebook(conn)
       nb.add(CellKind.Query, "from orders")
@@ -70,12 +49,12 @@ class CallerStateTest extends UniTest:
       nb.cells.get.map(_.run.get).flatten shouldBe Nil
       nb.cells.get.last.text.get shouldBe "from orders"
       editor.run.get shouldBe None
-      after(0)
+      afterMillis(0)
     }
   }
 
   test("should drop an answer that arrives after another caller has signed in") {
-    withServer("{}") {
+    withServer {
       val conn                             = ServerConnection()
       var n                                = 0
       def call(answer: Future[Unit]): Unit = conn
@@ -86,16 +65,16 @@ class CallerStateTest extends UniTest:
         }
         .run()
       def calls(): Unit =
-        call(after(50))
-        call(after(50).map(_ => throw IllegalStateException("refused")))
+        call(afterMillis(50))
+        call(afterMillis(50).map(_ => throw IllegalStateException("refused")))
 
       calls()
-      after(100)
+      afterMillis(100)
         .flatMap { _ =>
           n shouldBe 11
           calls()
           conn.setToken("another")
-          after(100)
+          afterMillis(100)
         }
         .map { _ =>
           conn.signOut()
@@ -105,7 +84,7 @@ class CallerStateTest extends UniTest:
   }
 
   test("should clear the page's state when another caller signs in") {
-    withServer("{}") {
+    withServer {
       val conn            = ServerConnection()
       val ui              = ServerUI(conn)
       val (node, unmount) = DomRenderer.renderToNode("caller-state", ui)
@@ -114,7 +93,7 @@ class CallerStateTest extends UniTest:
       ui.state.checked := Set("q1")
       ui.state.text    := "orders"
       conn.setToken("another")
-      after(20)
+      afterMillis(20)
         .map { _ =>
           cell.run.get shouldBe None
           ui.state.checked.get shouldBe Set.empty
@@ -129,7 +108,7 @@ class CallerStateTest extends UniTest:
   }
 
   test("should keep the cells that another tab adds") {
-    withServer("{}") {
+    withServer {
       val conn = ServerConnection()
       dom.window.localStorage.removeItem(Notebook.StorageKey)
       val a = Notebook(conn)
@@ -151,7 +130,7 @@ class CallerStateTest extends UniTest:
       b.add(CellKind.Query, "from added_in_b")
       Notebook(conn).cells.get.map(_.text.get).takeRight(2) shouldBe
         Seq("from added_in_a", "from added_in_b")
-      after(0)
+      afterMillis(0)
     }
   }
 

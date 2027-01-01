@@ -13,7 +13,6 @@
  */
 package wvlet.lang.ui.server
 
-import org.scalajs.dom
 import wvlet.lang.api.v1.access.AccessApi.WhoAmI
 import wvlet.uni.http.HttpException
 import wvlet.uni.http.HttpStatus
@@ -22,56 +21,36 @@ import wvlet.uni.test.UniTest
 import wvlet.uni.weaver.Weaver
 
 import scala.concurrent.Future
-import scala.concurrent.Promise
 import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
-import scala.scalajs.js
 
 class ServerConnectionTest extends UniTest:
   import ServerConnection.renewalWaitMillis
 
   private val rejected = HttpException.fromResponse(Response(HttpStatus.Unauthorized_401))
 
-  private def after(millis: Int): Future[Unit] =
-    val p = Promise[Unit]()
-    js.timers.setTimeout(millis)(p.success(()))
-    p.future
+  import FakeServer.afterMillis
 
   /** Runs `body` with a server that accepts only the token `good` */
   private def withServer[A](body: ServerConnection => Future[A]): Future[A] =
-    val window   = js.Dynamic.global.window
-    val original = window.fetch
-    val fake: js.Function2[js.Any, dom.RequestInit, js.Promise[dom.Response]] =
-      (_, init) =>
-        val isGood = dom.Headers(init.headers.get).get("Authorization") == "Bearer good"
-        js.Promise
-          .resolve[dom.Response](
-            dom.Response(
-              if isGood then
-                Weaver.of[WhoAmI].toJson(WhoAmI("ann"))
-              else
-                "{}"
-              ,
-              new dom.ResponseInit:
-                status =
-                  if isGood then
-                    200
-                  else
-                    401
-                headers = js.Dictionary("Content-Type" -> "application/json")
-            )
-          )
-    window.fetch = fake
     val conn = ServerConnection()
-    body(conn).andThen { case _ =>
-      conn.signOut()
-      window.fetch = original
-    }
+    FakeServer
+      .use { case call =>
+        Future.successful(
+          if call.authorization == "Bearer good" then
+            Weaver.of[WhoAmI].toJson(WhoAmI("ann"))
+          else
+            401
+        )
+      }(body(conn))
+      .andThen { case _ =>
+        conn.signOut()
+      }
 
   test("should not ask for a token again when a call sent before it is rejected") {
     withServer { conn =>
       conn.setToken("good")
       conn.errorMessage(rejected) shouldBe "The server requires a token"
-      after(200).map { _ =>
+      afterMillis(200).map { _ =>
         conn.needsToken.get shouldBe false
         conn.identity.get.map(_.user) shouldBe Some("ann")
       }
@@ -82,7 +61,7 @@ class ServerConnectionTest extends UniTest:
     withServer { conn =>
       conn.setToken("wrong")
       conn.errorMessage(rejected)
-      after(200).map(_ => conn.needsToken.get shouldBe true)
+      afterMillis(200).map(_ => conn.needsToken.get shouldBe true)
     }
   }
 
