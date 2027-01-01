@@ -27,7 +27,7 @@ import scala.util.Random
   * batches reads, at every version, what full replay reads (`FullRoots.read_root_tail`), even with
   * the batches up to the root deleted (`read_truncated`)
   */
-class CatalogRootStateTest extends UniTest:
+class CatalogRootStateTest extends UniTest with CommitResults:
   protected def newStorage(): LogStorage = MemoryLogStorage()
 
   private def file(name: String, lo: Long): DataFile = DataFile(
@@ -166,17 +166,13 @@ class CatalogRootStateTest extends UniTest:
     val saved = storage.read(path).get
     storage.delete(path)
     val other = LogCatalog.open(storage)
-    commit(other, ids.last) match
-      case CommitResult.Conflict(reason) =>
-        // Without lazy chunks, the open falls back to an earlier root and replays the commit
-        reason shouldContain (
-          if other.root.exists(_.seq == root.seq) then
-            "missing"
-          else
-            "already committed"
-        )
-      case x =>
-        fail(s"Expected a rejection: ${x}")
+    // Without lazy chunks, the open falls back to an earlier root and replays the commit
+    conflict(commit(other, ids.last)) shouldContain (
+      if other.root.exists(_.seq == root.seq) then
+        "missing"
+      else
+        "already committed"
+    )
     // An id after every chunk's range reads none
     commit(other, "tz") shouldBe CommitResult.Committed(ids.size + 1L)
     storage.put(path, saved)

@@ -17,14 +17,13 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.CatalogCondition.*
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
-import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogOperation
 import wvlet.lang.lstore.LogValue.*
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
 
-class LogCatalogTest extends UniTest:
+class LogCatalogTest extends UniTest with CommitResults:
   protected def newStorage(): LogStorage = MemoryLogStorage()
 
   private val cols = Seq(ColumnDef("id", "int"), ColumnDef("name", "string"))
@@ -35,20 +34,6 @@ class LogCatalogTest extends UniTest:
     100,
     Seq(ColumnStats(0, LongValue(lo), LongValue(hi), 0))
   )
-
-  private def committed(r: CommitResult): Long =
-    r match
-      case CommitResult.Committed(seq) =>
-        seq
-      case other =>
-        fail(s"Expected a commit: ${other}")
-
-  private def conflict(r: CommitResult): String =
-    r match
-      case CommitResult.Conflict(reason) =>
-        reason
-      case other =>
-        fail(s"Expected a conflict: ${other}")
 
   /** A catalog with table `t` and one file in it */
   private def withTable(): (LogCatalog, LogId) =

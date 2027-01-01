@@ -15,7 +15,6 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.engine.vector.PType
-import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogValue.*
 import wvlet.uni.io.FileSystem
@@ -30,7 +29,7 @@ import wvlet.uni.test.UniTest
   * `mixed` (file counts, comma separated) and `set_files` (files per partition set, default 10000).
   * Writes `target/many-partitions-bench.txt`
   */
-class ManyPartitionsBenchTest extends UniTest:
+class ManyPartitionsBenchTest extends UniTest with CommitResults:
   private val marker  = IOPath.parse("target/many-partitions-bench")
   private val columns = Seq(0 -> PType.Int64, 1 -> PType.Int64)
 
@@ -62,13 +61,6 @@ class ManyPartitionsBenchTest extends UniTest:
   private def bytesUnder(storage: LogStorage, prefix: String): Long =
     storage.listInfo(prefix).flatMap(_._2).map(_.size).sum
 
-  private def seqOf(r: CommitResult): Long =
-    r match
-      case CommitResult.Committed(seq) =>
-        seq
-      case other =>
-        fail(s"not committed: ${other}")
-
   test("should report the cost of a table with many partitions") {
     if !FileSystem.exists(marker) then
       skip("Create target/many-partitions-bench to run")
@@ -90,13 +82,13 @@ class ManyPartitionsBenchTest extends UniTest:
         s"target/many-partitions/${kind}-${n}-${System.nanoTime()}"
       )
       val catalog = LogCatalog.create(storage)
-      seqOf(
+      committed(
         catalog.commit(
           Seq(CreateTable("t", Seq(ColumnDef("time", "long"), ColumnDef("k", "long"))))
         )
       )
       val t = catalog.latest.tableId("t").get
-      seqOf(catalog.commit(Seq(CreateTable("u", Seq(ColumnDef("time", "long"))))))
+      committed(catalog.commit(Seq(CreateTable("u", Seq(ColumnDef("time", "long"))))))
       val u   = catalog.latest.tableId("u").get
       val rnd = scala.util.Random(1)
 
@@ -107,7 +99,7 @@ class ManyPartitionsBenchTest extends UniTest:
             val bytes = PartitionSets.encode(t.toString, 1, columns, files)
             val path  = s"partition_sets/${t}/${from}.parquet"
             storage.putIfAbsent(path, bytes)
-            seqOf(
+            committed(
               catalog.commit(
                 Seq(AttachPartitionSet(t, 1, PartitionSets.pointer(path, bytes, Seq(0, 1), files)))
               )
@@ -128,7 +120,7 @@ class ManyPartitionsBenchTest extends UniTest:
                     (other :+ AddFiles(t, 1, Seq(file(i)))).map(op => catalog.transaction(Seq(op)))
                   }
                 )
-                .foreach(seqOf)
+                .foreach(committed)
             }
       }
       val logBytes       = bytesUnder(storage, "log/")
@@ -148,11 +140,11 @@ class ManyPartitionsBenchTest extends UniTest:
         .map(_._1)
       retired.size shouldBe 100
       val (_, mergeMs) = timed(
-        seqOf(opened.commit(Seq(RetireFiles(t, retired), AddFiles(t, 1, Seq(file(n))))))
+        committed(opened.commit(Seq(RetireFiles(t, retired), AddFiles(t, 1, Seq(file(n))))))
       )
       val (_, againMs) = timed(opened.compact())
       val beforeDrop   = bytesUnder(storage, "log/")
-      val (_, dropMs)  = timed(seqOf(opened.commit(Seq(DropTable(t)))))
+      val (_, dropMs)  = timed(committed(opened.commit(Seq(DropTable(t)))))
       val dropBytes    = bytesUnder(storage, "log/") - beforeDrop
       opened.latest.tableId("t") shouldBe None
       def mb(b: Long) = b / 1e6

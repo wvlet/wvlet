@@ -45,7 +45,7 @@ import wvlet.uni.test.UniTest
   * without reading the table, scans and keyed writes see the rows the delete files leave, and a
   * compaction applies and retires them
   */
-class LogDeleteFilesTest extends UniTest:
+class LogDeleteFilesTest extends UniTest with CommitResults:
   private def newRoot(): String =
     s"target/engine-lstore-deletes/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
 
@@ -363,11 +363,7 @@ class LogDeleteFilesTest extends UniTest:
         )
       )
     )
-    tx.commit() match
-      case CommitResult.Conflict(reason) =>
-        reason shouldContain "delete file"
-      case other =>
-        fail(s"Expected a conflict: ${other}")
+    conflict(tx.commit()) shouldContain "delete file"
   }
 
   test("defer a delete file to the next batch after another transaction's adds") {
@@ -391,16 +387,14 @@ class LogDeleteFilesTest extends UniTest:
     w.replace("t", schema, rows((1, 10)))
     val c = w.catalog
     val t = tableId(w)
-    c.commit(
-      Seq(
-        CatalogOp.AddFiles(t, 1, Seq(DataFile("data/x.parquet", 0, 1))),
-        CatalogOp.AddDeletes(t, 1, Seq(0), DataFile("data/d.parquet", 0, 1))
+    conflict(
+      c.commit(
+        Seq(
+          CatalogOp.AddFiles(t, 1, Seq(DataFile("data/x.parquet", 0, 1))),
+          CatalogOp.AddDeletes(t, 1, Seq(0), DataFile("data/d.parquet", 0, 1))
+        )
       )
-    ) match
-      case CommitResult.Conflict(reason) =>
-        reason shouldContain "before its delete file"
-      case other =>
-        fail(s"Expected a conflict: ${other}")
+    ) shouldContain "before its delete file"
   }
 
   test("reject retiring a delete file that still hides rows") {
@@ -408,11 +402,7 @@ class LogDeleteFilesTest extends UniTest:
     val t = tableId(w)
     val d = w.catalog.latest.deleteFiles(t).head._1
     Seq(CatalogOp.RewriteFiles(t, Seq(d), -1), CatalogOp.RetireFiles(t, Seq(d))).foreach { op =>
-      w.catalog.commit(Seq(op)) match
-        case CommitResult.Conflict(reason) =>
-          reason shouldContain "still applies"
-        case other =>
-          fail(s"Expected a conflict: ${other}")
+      conflict(w.catalog.commit(Seq(op))) shouldContain "still applies"
     }
   }
 

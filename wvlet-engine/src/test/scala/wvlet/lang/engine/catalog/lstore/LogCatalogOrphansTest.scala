@@ -14,7 +14,6 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
-import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LocalLogStorage
 import wvlet.lang.lstore.LogStorage
@@ -29,20 +28,13 @@ import wvlet.uni.util.ULID
   * branches, superseded roots, and old retention records go once older than the grace period, and
   * nothing a log, an open changeset, or a retained root names ever does
   */
-class LogCatalogOrphansTest extends UniTest:
+class LogCatalogOrphansTest extends UniTest with CommitResults:
   protected def newStorage(): LogStorage = MemoryLogStorage()
 
   private val cols = Seq(ColumnDef("id", "long"))
   private val day  = 24L * 3600 * 1000
   // Past the grace period of everything written during the test
   private def afterGrace = System.currentTimeMillis() + 4 * day
-
-  private def committed(r: CommitResult): Long =
-    r match
-      case CommitResult.Committed(seq) =>
-        seq
-      case other =>
-        fail(s"Expected a commit: ${other}")
 
   private def file(storage: LogStorage, path: String): DataFile =
     storage.put(path, Array.fill(10)(1.toByte))

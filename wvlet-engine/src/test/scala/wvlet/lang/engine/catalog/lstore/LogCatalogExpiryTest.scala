@@ -16,7 +16,6 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
-import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.lang.engine.vector.PType
@@ -26,19 +25,12 @@ import wvlet.uni.test.UniTest
   * File expiry: reads at retained versions are unchanged, and the files of a clone's old fork, a
   * branch, and a snapshot stay, while the rest of what older versions read is deleted
   */
-class LogCatalogExpiryTest extends UniTest:
+class LogCatalogExpiryTest extends UniTest with CommitResults:
   protected def newStorage(): LogStorage = MemoryLogStorage()
 
   private val cols = Seq(ColumnDef("id", "long"))
   // Every commit is older than any window at this time
   private val later = Long.MaxValue / 2
-
-  private def committed(r: CommitResult): Long =
-    r match
-      case CommitResult.Committed(seq) =>
-        seq
-      case other =>
-        fail(s"Expected a commit: ${other}")
 
   // Writes a data file to storage and returns its entry
   private def file(storage: LogStorage, path: String): DataFile =

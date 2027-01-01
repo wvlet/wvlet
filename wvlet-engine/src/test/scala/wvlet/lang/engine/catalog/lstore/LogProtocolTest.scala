@@ -16,7 +16,6 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
-import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
@@ -27,7 +26,7 @@ import java.nio.charset.StandardCharsets
   * The protocol in `protocol/<n>.json`: which builds open and commit to a database, how features
   * are added, and that a writer that checked an older protocol can't slip a commit past a newer one
   */
-class LogProtocolTest extends UniTest:
+class LogProtocolTest extends UniTest with CommitResults:
   protected def newStorage(): LogStorage = MemoryLogStorage()
 
   private val cols      = Seq(ColumnDef("id", "long"))
@@ -44,13 +43,6 @@ class LogProtocolTest extends UniTest:
     val e = intercept[WvletLangException](body)
     e.statusCode shouldBe StatusCode.UNSUPPORTED_LOG_FORMAT
     e.getMessage
-
-  private def committed(r: CommitResult): Long =
-    r match
-      case CommitResult.Committed(seq) =>
-        seq
-      case other =>
-        fail(s"Expected a commit: ${other}")
 
   test("should write a protocol with no features as revision 1") {
     val s = newStorage()
@@ -163,11 +155,8 @@ class LogProtocolTest extends UniTest:
     val older = LogCatalog.open(s)
     newer.enableFeatures(Set(writerF))
     committed(newer.commit(Seq(CreateTable("u", cols))))
-    older.commit(Seq(CreateTable("v", cols))) match
-      case CommitResult.Conflict(reason) =>
-        reason shouldContain "writer features this build doesn't know"
-      case other =>
-        fail(s"Expected a conflict: ${other}")
+    conflict(older.commit(Seq(CreateTable("v", cols)))) shouldContain
+      "writer features this build doesn't know"
     older.latest.tables.map(_._2.name).toSeq.sorted shouldBe Seq("t", "u")
   }
 

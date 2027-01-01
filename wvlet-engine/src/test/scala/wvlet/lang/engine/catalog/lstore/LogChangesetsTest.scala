@@ -15,21 +15,13 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
-import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
 
-class LogChangesetsTest extends UniTest:
+class LogChangesetsTest extends UniTest with CommitResults:
   private val cols = Seq(ColumnDef("id", "int"))
 
   private def file(path: String): DataFile = DataFile(path, 10, 100)
-
-  private def committed(r: CommitResult): Long =
-    r match
-      case CommitResult.Committed(seq) =>
-        seq
-      case other =>
-        fail(s"Expected a commit: ${other}")
 
   private def relationsOf(c: LogCatalog, seq: Long): Seq[Seq[Seq[String]]] = LogChangesets
     .read(c, seq - 1, seq)

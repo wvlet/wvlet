@@ -16,7 +16,6 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
-import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogValue.*
 import wvlet.lang.lstore.MemoryLogStorage
@@ -41,7 +40,7 @@ class RacingStorage(underlying: LogStorage) extends LogStorage:
       hook.foreach(_())
     underlying.putIfAbsent(path, bytes)
 
-class StagedChangesTest extends UniTest:
+class StagedChangesTest extends UniTest with CommitResults:
   protected def newStorage(): LogStorage = MemoryLogStorage()
 
   private val cols = Seq(ColumnDef("x", "int"))
@@ -52,20 +51,6 @@ class StagedChangesTest extends UniTest:
     100,
     Seq(ColumnStats(0, LongValue(lo), LongValue(hi), 0))
   )
-
-  private def committed(r: CommitResult): Long =
-    r match
-      case CommitResult.Committed(seq) =>
-        seq
-      case other =>
-        fail(s"Expected a commit: ${other}")
-
-  private def conflict(r: CommitResult): String =
-    r match
-      case CommitResult.Conflict(reason) =>
-        reason
-      case other =>
-        fail(s"Expected a conflict: ${other}")
 
   private def paths(r: CatalogReader, name: String): Seq[String] = r
     .tableId(name)

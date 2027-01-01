@@ -19,7 +19,7 @@ import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
 
-class LogCatalogWorkspacesTest extends UniTest:
+class LogCatalogWorkspacesTest extends UniTest with CommitResults:
   private val sha = "0" * 64
 
   private def entry(tx: String, k: Int, bytes: Long = 3): WorkspaceEntry = WorkspaceEntry(
@@ -36,20 +36,6 @@ class LogCatalogWorkspacesTest extends UniTest:
       ops: Seq[CatalogOp],
       conditions: Seq[CatalogCondition] = Nil
   ): CommitResult = c.commitAll(Seq(c.transaction(ops, conditions, txId = txId))).head
-
-  private def committed(r: CommitResult): Long =
-    r match
-      case CommitResult.Committed(seq) =>
-        seq
-      case other =>
-        fail(s"Expected a commit: ${other}")
-
-  private def conflict(r: CommitResult): String =
-    r match
-      case CommitResult.Conflict(reason) =>
-        reason
-      case other =>
-        fail(s"Expected a conflict: ${other}")
 
   // A catalog with workspace `docs`, and its id
   private def withDocs(): (LogCatalog, LogId) =

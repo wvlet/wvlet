@@ -2,7 +2,6 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.engine.vector.PType
-import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogBatchCodec
 import wvlet.lang.lstore.LogFileInfo
 import wvlet.lang.lstore.LogOperation
@@ -16,7 +15,7 @@ import wvlet.uni.test.UniTest
   * Data file entries with sizes and checksums, root format 2 with a state hash, and `check` of a
   * whole database, over in-memory storage so they run on every platform
   */
-class LogCatalogCheckTest extends UniTest:
+class LogCatalogCheckTest extends UniTest with CommitResults:
   protected def newStorage(): LogStorage = MemoryLogStorage()
 
   private val t = LogId(1, 0, 0)
@@ -30,12 +29,7 @@ class LogCatalogCheckTest extends UniTest:
     LogBatchCodec.encodeValue(ArrayValue(LongValue(op.tag) +: op.fields))
   )
 
-  private def committed(c: LogCatalog, ops: CatalogOp*): Long =
-    c.commit(ops) match
-      case CommitResult.Committed(seq) =>
-        seq
-      case other =>
-        fail(s"Expected a commit: ${other}")
+  private def committed(c: LogCatalog, ops: CatalogOp*): Long = committed(c.commit(ops))
 
   // Stores a data file of `n` bytes and returns its entry, with column 0 holding `lo` to `hi`
   private def stored(storage: LogStorage, name: String, n: Int, lo: Long, hi: Long): DataFile =

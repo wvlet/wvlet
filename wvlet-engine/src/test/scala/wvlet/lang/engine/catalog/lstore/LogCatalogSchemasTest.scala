@@ -20,15 +20,8 @@ import wvlet.lang.lstore.LogValue.*
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
 
-class LogCatalogSchemasTest extends UniTest:
+class LogCatalogSchemasTest extends UniTest with CommitResults:
   private val cols = Seq(ColumnDef("id", "int"))
-
-  private def committed(r: CommitResult): Long =
-    r match
-      case CommitResult.Committed(seq) =>
-        seq
-      case other =>
-        fail(s"Expected a commit: ${other}")
 
   test("should create and drop a schema with its table") {
     val c = LogCatalog.create(MemoryLogStorage())

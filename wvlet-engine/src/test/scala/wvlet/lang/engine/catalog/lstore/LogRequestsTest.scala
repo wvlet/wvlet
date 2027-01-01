@@ -31,15 +31,8 @@ import wvlet.uni.util.ULID
   * Attempts of one request commit at most once (`Requests.run_once`), and transactions carry
   * metadata
   */
-class LogRequestsTest extends UniTest:
+class LogRequestsTest extends UniTest with CommitResults:
   protected def newStorage(): LogStorage = MemoryLogStorage()
-
-  private def committed(r: CommitResult): Long =
-    r match
-      case CommitResult.Committed(seq) =>
-        seq
-      case other =>
-        fail(s"Expected a commit: ${other}")
 
   private def newCatalog(storage: LogStorage): LogCatalog =
     val c = LogCatalog.create(storage)
@@ -357,11 +350,9 @@ class LogRequestsTest extends UniTest:
         StatusCode.INVALID_ARGUMENT
       // The commit rule refuses it too, whatever wrote it
       c.commit(Seq(TransactionMetadata(m))).isInstanceOf[CommitResult.Conflict] shouldBe true
-    c.commit(Seq(TransactionMetadata(Map("a" -> "1")), TransactionMetadata(Map("b" -> "2")))) match
-      case CommitResult.Conflict(reason) =>
-        reason shouldContain "at most one metadata"
-      case other =>
-        fail(s"Expected a conflict: ${other}")
+    conflict(
+      c.commit(Seq(TransactionMetadata(Map("a" -> "1")), TransactionMetadata(Map("b" -> "2"))))
+    ) shouldContain "at most one metadata"
   }
 
 end LogRequestsTest
