@@ -64,8 +64,9 @@ trait real = {
   def to_float in bigquery: float = sql"cast(${this} as float64)"
   def to_double: double = sql"cast(${this} as double)"
   def to_double in bigquery: double = sql"cast(${this} as float64)"
+  -- Non-zero is true, NaN included
   def to_boolean: boolean = sql"cast(${this} as boolean)"
-  def to_boolean in bigquery: boolean = sql"cast(${this} as bool)"
+  def to_boolean in bigquery: boolean = sql"(${this} != 0)"
   def to_string: string = sql"cast(${this} as varchar)"
   -- Trino writes 1.5E0, so its text is changed to that of the other engines. It gives a real at most
   -- 7 digits
