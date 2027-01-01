@@ -26,10 +26,10 @@ object ValueOps:
       case b: Boolean =>
         b
       case s: String =>
-        s.trim.toLowerCase match
-          case "true" | "t" | "1" | "yes" =>
+        s.toLowerCase match
+          case "true" | "t" | "1" | "yes" | "y" =>
             true
-          case "false" | "f" | "0" | "no" =>
+          case "false" | "f" | "0" | "no" | "n" =>
             false
           case other =>
             throw castError(s, "boolean")
@@ -79,13 +79,12 @@ object ValueOps:
         else
           0L
       case s: String =>
-        val t = s.trim
         try
-          t.toLong
+          numberText(s).toLong
         catch
           case _: NumberFormatException =>
             try
-              toLong(exactText(t))
+              toLong(exactText(numberText(s)))
             catch
               case _: NumberFormatException =>
                 radixInteger(s) match
@@ -140,6 +139,28 @@ object ValueOps:
       case other =>
         throw castError(other, "double")
 
+  /**
+    * The number in `s` without the spaces around it and the `_` between its digits, which DuckDB
+    * reads. Fails for what Java's parsers take beyond that: the digits of other scripts, `0x1p3`,
+    * and a suffix as in `5f`.
+    */
+  private def numberText(s: String): String =
+    val t                      = s.trim
+    def digit(i: Int): Boolean = i >= 0 && i < t.length && t.charAt(i) >= '0' && t.charAt(i) <= '9'
+    var underscore             = false
+    var i                      = 0
+    while i < t.length do
+      val c = t.charAt(i)
+      if c == '_' && digit(i - 1) && digit(i + 1) then
+        underscore = true
+      else if !digit(i) && "+-.eE".indexOf(c) < 0 then
+        throw NumberFormatException(s"Not a number: ${s}")
+      i += 1
+    if underscore then
+      t.replace("_", "")
+    else
+      t
+
   private val textExponent = "[eE]([+-]?[0-9]+)$".r.unanchored
 
   /** The exact number of a text; DuckDB reads its exponent as a 16-bit integer */
@@ -164,7 +185,7 @@ object ValueOps:
         JBigDecimal(java.lang.Double.toString(d))
       case s: String =>
         try
-          exactText(s.trim)
+          exactText(numberText(s))
         catch
           case _: NumberFormatException =>
             throw castError(s, "decimal")
@@ -179,6 +200,13 @@ object ValueOps:
           JBigDecimal.ZERO
       case other =>
         throw castError(other, "decimal")
+
+  /** A double as a DECIMAL of this scale: DuckDB rounds the product with 10^scale, a double too */
+  private def doubleToDecimal(d: Double, scale: Int): JBigDecimal =
+    val scaled = d * s"1e${scale}".toDouble
+    if scaled.isNaN || scaled.isInfinite then
+      throw castError(d, "decimal")
+    JBigDecimal(JBigDecimal(scaled).setScale(0, RoundingMode.HALF_UP).unscaledValue, scale)
 
   def rescale(v: JBigDecimal, scale: Int): JBigDecimal =
     if v.scale() == scale then
@@ -362,10 +390,11 @@ object ValueOps:
       Double.NaN
     else
       try
+        val number = numberText(t)
         if plus == 1 && neg then
-          t.substring(1).toDouble
+          number.substring(1).toDouble
         else
-          t.toDouble
+          number.toDouble
       catch
         case _: NumberFormatException =>
           throw castError(s, "double")
@@ -509,7 +538,11 @@ object ValueOps:
         case d: PType.Decimal =>
           if v == true && d.precision == d.scale then
             throw castError(v, d.toString)
-          rescale(toBigDecimal(v), d.scale)
+          v match
+            case x: Double =>
+              doubleToDecimal(x, d.scale)
+            case _ =>
+              rescale(toBigDecimal(v), d.scale)
         case PType.Str =>
           if hasUntypedMap(v, from) then
             throw StatusCode
