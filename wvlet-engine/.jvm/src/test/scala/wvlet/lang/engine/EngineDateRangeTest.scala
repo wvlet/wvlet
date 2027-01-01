@@ -570,6 +570,12 @@ class EngineDateRangeTest extends UniTest:
         yield s"(with t as (select i, s::${t} as d from ${rows}) select ${x})"
       )*
     )
+    // Each part of the average draws its own values of a volatile argument
+    val drawn = "avg(case when random() < 0.5 then timestamp '2020-01-01' end)"
+    Seq(
+      s"${drawn} as a from range(500) t(n) group by n",
+      s"${drawn} over (partition by n) as a from range(500) t(n)"
+    ).foreach(q => results(s"(select count(*) from (select ${q}) u)")._2 shouldContain "500")
     // A time of day has no infinity
     same(
       "(select avg(d) from (values (time '01:00:00'), (time '03:00:00')) t(d))",

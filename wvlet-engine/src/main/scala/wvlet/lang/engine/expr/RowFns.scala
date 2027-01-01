@@ -327,15 +327,15 @@ object RowFns:
         else
           micros
     },
-    // The average of dates or timestamps: a decimal sum of micros over a count, truncated as in
-    // DuckDB. The least and the greatest value tell whether an infinite one is among them, which
-    // then is the average, or NULL with both
+    // The average of dates or timestamps of a sum, a count, a min, and a max. Each may have drawn
+    // other values of a volatile argument, so any of them may be NULL alone
     "micros_timestamp" -> { p =>
       val t = ptype(p(0))
       x =>
+        val count    = ValueOps.toLong(x(1))
         val least    = ValueOps.isInfiniteTime(t, x(2)) && ValueOps.toLong(x(2)) < 0
         val greatest = ValueOps.isInfiniteTime(t, x(3)) && ValueOps.toLong(x(3)) > 0
-        if least && greatest then
+        if x(0) == null || count == 0 || least && greatest then
           null
         else if least then
           -Long.MaxValue
@@ -344,10 +344,7 @@ object RowFns:
         else
           ValueOps
             .toBigDecimal(x(0))
-            .divide(
-              java.math.BigDecimal.valueOf(ValueOps.toLong(x(1))),
-              java.math.RoundingMode.DOWN
-            )
+            .divide(java.math.BigDecimal.valueOf(count), java.math.RoundingMode.DOWN)
             .longValueExact()
     },
     // The i-th code point of a text, from the end when negative; '' at 0 or past the ends

@@ -1217,12 +1217,8 @@ object ValueOps:
       ptype match
         case PType.Int32 =>
           v.asInstanceOf[Int].toLong
-        case PType.Date =>
-          formatDate(v.asInstanceOf[Int])
-        case PType.Timestamp =>
-          formatTimestamp(v.asInstanceOf[Long])
-        case PType.TimestampTz =>
-          formatTimestampTz(v.asInstanceOf[Long])
+        case PType.Date | PType.Timestamp | PType.TimestampTz =>
+          toStr(v, ptype)
         case PType.TimeT =>
           formatTime(v.asInstanceOf[Long])
         case _: PType.Decimal =>

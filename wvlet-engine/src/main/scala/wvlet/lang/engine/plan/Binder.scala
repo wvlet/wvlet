@@ -326,7 +326,7 @@ object Binder:
             val parts = Seq("sum" -> micros, "count" -> arg, "min" -> arg, "max" -> arg).map(
               (f, x) => add(f, Seq(x), Aggregates.resultType(f, Seq(x.ptype)))
             )
-            Some(RowFns("micros_timestamp", parts, out)("micros_timestamp", t))
+            Some(RowFns("micros_timestamp", parts, out, nullSafe = true)("micros_timestamp", t))
           case "median" | "quantile_cont" =>
             val micros = RowFns("temporal_micros", Seq(arg), out)("temporal_micros", t, false)
             Some(add(name, micros +: args.tail, out))
