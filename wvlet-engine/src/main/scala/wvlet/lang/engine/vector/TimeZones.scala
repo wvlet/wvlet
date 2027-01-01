@@ -29,7 +29,10 @@ trait TimeZoneCompat:
   * is its UTC value
   */
 object TimeZones extends TimeZoneCompatImpl:
-  private val utcNames = Set("UTC", "Etc/UTC", "GMT", "Etc/GMT", "Z", "Zulu", "Universal")
+  // Looked up for each value, so in the usual cases of letters; zoneOffsetSeconds reads any case
+  private val utcNames =
+    val names = Set("UTC", "Etc/UTC", "GMT", "Etc/GMT", "Z", "Zulu", "Universal")
+    names ++ names.map(_.toLowerCase) ++ names.map(_.toUpperCase)
 
   private[vector] def unknownZone(zone: String) = StatusCode
     .INVALID_ARGUMENT

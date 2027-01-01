@@ -139,6 +139,17 @@ class EngineDateRangeTest extends UniTest:
     TimeZones.toLocal(-Long.MaxValue, "Asia/Tokyo") shouldBe -Long.MaxValue
   }
 
+  test("should read the names of time zones in any case") {
+    same(
+      "timestamptz '2024-01-01 00:00:00+00' at time zone 'utc'",
+      "timestamptz '2024-01-01 00:00:00+00' at time zone 'asia/tokyo'",
+      "timestamptz '2024-01-01 00:00:00+00' at time zone 'etc/gmt+9'",
+      "timestamptz '2024-01-01 00:00:00+00' at time zone 'UTC+9'",
+      "'2024-01-01 10:00:00 gmt'::timestamptz",
+      "try_cast('2024-01-01 10:00:00 asia/nowhere' as timestamptz) is null"
+    )
+  }
+
   test("should compute with dates past the timestamps only where days are enough") {
     same("date '2024-02-29' - timestamp '2024-01-01'")
     fails(
