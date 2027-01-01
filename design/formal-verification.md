@@ -85,7 +85,7 @@ Term names and type names never compete. A bare identifier in an expression reso
 1. A binding of the current scope. `Scope.add` shadows; `Scope.enter` binds only an unbound name. A child scope sees a snapshot of its parent.
 2. The visible top-level definition (preset, default package, the unit's own package, an imported package or one of its enclosing packages) that comes first: those of a session's statements, the newest first, then those of files by basename (`GlobalSymbolIndex.Entry.lookupOrder`). Within a file the newest wins.
 3. After `import x`, a definition named `x` in any package, the first in the same order.
-4. A column of the input relation, including virtual columns. Then, in the Typer, a parameter of the enclosing model, of its declared type (unknown for `any`).
+4. A column of the input relation, including virtual columns: the one with the same case, or else, after a parameter, one in another case. Then, in the Typer, a parameter of the enclosing model, of its declared type (unknown for `any`).
 
 A column shadows a function definition found by 1–3, unless its completion is running. A column, of any type, also shadows a model argument that isn't a relation. GenSQL rejects a model parameter named like a column of the input it is read over (`checkParameterColumns`), so an argument beside a column belongs to a model that reads this one, and must not give the column its type. Over an input of unknown schema (`sql"..."`, a table missing from the catalog) there is no column, and the name is the parameter. The argument still hides the definitions of 2 and 3. A model's parameter also shadows a function definition and a `val` of the same name; in a call, the name is the function. Any other definition shadows the column.
 

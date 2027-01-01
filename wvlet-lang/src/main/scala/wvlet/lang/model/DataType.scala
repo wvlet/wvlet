@@ -292,6 +292,13 @@ object DataType extends LogSupport:
       override def bind(typeArgMap: Map[TypeName, DataType]): DataType = this
       override def isResolved: Boolean                                 = true
 
+  /** Finds columns and fields by their names */
+  object NamedType:
+    /** The field that `name` reads: the one with this exact name, or else one in another case */
+    def named(name: String, fields: List[NamedType]): Option[NamedType] = fields
+      .find(_.name.name == name)
+      .orElse(fields.find(_.name.name.equalsIgnoreCase(name)))
+
   /**
     * Used for named column types or parameter types
     * @param name
@@ -495,7 +502,8 @@ object DataType extends LogSupport:
       */
     def ofAggregates: AggregationType = copy(groupingKeyTypes =
       groupingKeyTypes.filterNot(k =>
-        !keyColumns.exists(_.column.name == k.name) && valueType.fields.exists(_.name == k.name)
+        !keyColumns.exists(_.column.name.name.equalsIgnoreCase(k.name.name)) &&
+          valueType.fields.exists(_.name.name.equalsIgnoreCase(k.name.name))
       )
     )
 
@@ -522,7 +530,8 @@ object DataType extends LogSupport:
     */
   case class KeyColumn(relation: Option[String], column: NamedType):
     def isColumnOf(relationName: String, columnName: Name): Boolean =
-      column.name == columnName && relation.forall(_.equalsIgnoreCase(relationName))
+      column.name.name.equalsIgnoreCase(columnName.name) &&
+        relation.forall(_.equalsIgnoreCase(relationName))
 
   /**
     * The columns of joined relations
@@ -823,18 +832,19 @@ object DataType extends LogSupport:
     )
 
   case class RecordType(elems: List[DataType]) extends DataType(Name.typeName("record"), elems):
-    def hasField(name: String): Boolean = elems.exists {
-      case f: NamedType =>
-        f.name.name == name
-      case _ =>
-        false
-    }
+    private def field(name: String): Option[NamedType] = NamedType.named(
+      name,
+      elems.collect { case f: NamedType =>
+        f
+      }
+    )
+
+    def hasField(name: String): Boolean = field(name).isDefined
 
     /** The type of the field `name`, when known */
-    def fieldType(name: String): Option[DataType] = elems.collectFirst {
-      case f: NamedType if f.name.name == name && f.isResolved && f.dataType != AnyType =>
-        f.dataType
-    }
+    def fieldType(name: String): Option[DataType] = field(name)
+      .filter(f => f.isResolved && f.dataType != AnyType)
+      .map(_.dataType)
 
     override def isResolved: Boolean                                 = elems.forall(_.isResolved)
     override def bind(typeArgMap: Map[TypeName, DataType]): DataType = RecordType(
