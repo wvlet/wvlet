@@ -168,15 +168,23 @@ object RowFns:
     )
 
   private def tupleIn(key: String, negate: Boolean, rows: Seq[IndexedSeq[Any]]): Array[Any] => Any =
-    val exact = rows.filter(_.forall(_ != null)).toSet
+    val (full, partial) = rows.partition(_.forall(_ != null))
+    val exact           = full.toSet
+    val withNull        = partial.distinct
     KeyedFn.ofSubquery(key) { a =>
       val t       = a.toIndexedSeq
+      val isFull  = t.forall(_ != null)
       val in: Any =
-        if t.forall(_ != null) && exact.contains(t) then
+        if isFull && exact.contains(t) then
           true
         else
           // NULL when some row could match except for NULLs
-          val unknown = rows.exists(r =>
+          val candidates =
+            if isFull then
+              withNull
+            else
+              rows
+          val unknown = candidates.exists(r =>
             r.indices.forall(i => r(i) == null || t(i) == null || r(i) == t(i))
           )
           if unknown then
@@ -189,6 +197,8 @@ object RowFns:
         case other =>
           other
     }
+
+  end tupleIn
 
   private def extract(field: String, t: PType, year: Boolean): Array[Any] => Any =
     val f: Array[Any] => Any =
