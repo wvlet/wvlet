@@ -26,8 +26,6 @@ import wvlet.lang.compiler.Name
 import wvlet.uni.weaver.Weaver
 import wvlet.uni.weaver.codec.PrimitiveWeaver.given
 
-import java.lang.invoke.MethodHandles.loop
-
 /**
   * connector -> catalog* -> schema* -> table* -> column*
   *   - catalog

@@ -358,10 +358,8 @@ trait LogicalPlan extends SyntaxTreeNode:
       this
 
   /**
-    * Recursively transform all nested expressions
-    *
-    * @param rule
-    * @return
+    * Applies `rule` to the expressions of this plan and of the plans below it. It gets each of them
+    * as a whole, not the expressions nested in it
     */
   def transformExpressions(rule: PartialFunction[Expression, Expression]): LogicalPlan =
     var changed = false
