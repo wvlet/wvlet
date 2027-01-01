@@ -44,3 +44,18 @@ class TrinoStructLiteralTest extends UniTest:
     generateSQL(q, DBType.Trino).replaceAll("\\s+", " ") shouldContain
       "cast(row(s, n) as row(id varchar, n bigint)) as r"
   }
+
+  test("should keep the type of a field whose name alone says too little for Trino") {
+    def structOf(value: String): String = generateSQL(
+      s"from [[1.55]] as t(d)\nselect r = {price: ${value}}",
+      DBType.Trino
+    ).replaceAll("\\s+", " ")
+    structOf("1.55") shouldContain "row(1.55 as \"price\")"
+    structOf("d * d") shouldContain "row(d * d as \"price\")"
+    structOf("current_timestamp") shouldContain "as timestamp(6)) as \"price\")"
+    structOf("[1, 2]") shouldContain "row(ARRAY[1, 2] as \"price\")"
+    structOf("{n: 1}") shouldContain "row(cast(row(1) as row(n bigint)) as \"price\")"
+    structOf("unknown_type(d)") shouldContain "row(unknown_type(d) as \"price\")"
+  }
+
+end TrinoStructLiteralTest
