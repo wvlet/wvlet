@@ -29,6 +29,8 @@ import wvlet.lang.oltp.Transaction
 import wvlet.lang.oltp.WriterWatch
 import wvlet.lang.oltp.table.IndexBuilder
 import wvlet.lang.oltp.table.OltpTable
+import wvlet.lang.oltp.table.StoreSchema
+import wvlet.lang.oltp.table.TableError
 import wvlet.uni.cloud.storage.ObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.io.FileSystem
@@ -106,9 +108,12 @@ private[connector] class ReplicatedStore(
   @volatile
   private var lastWriter = Option.empty[(Long, String)]
 
-  // Why this server could not take over since then
+  // Why this server could not take over since then, or at all ([[isRefusal]])
   @volatile
   private var lastFailure: Option[Throwable] = None
+
+  // When a server that was refused may try again
+  private var retryAt = Option.empty[Long]
 
   private var closed = false
 
@@ -187,7 +192,9 @@ private[connector] class ReplicatedStore(
     while !isClosed do
       val isSilent = watch.awaitSilence(1000)
       findWriter()
-      if isSilent then
+      if isSilent && retryAt.exists(System.nanoTime() - _ < 0) then
+        pause(100)
+      else if isSilent then
         try
           claimToFollow() match
             case Some(e) =>
@@ -202,7 +209,12 @@ private[connector] class ReplicatedStore(
           case NonFatal(e) =>
             lastFailure = Some(e)
             warn(s"Could not take over the OLTP store at ${path}: ${e.getMessage}")
-            pause(500)
+            if isRefusal(e) then
+              // Its next claim would make the others wait for `takeover` again. So let those that
+              // may have the right columns go first
+              retryAt = Some(System.nanoTime() + 2 * replication.takeover.toNanos)
+            else
+              pause(500)
       writer.foreach { w =>
         while !isClosed && !w.store.hasFailed && !w.log.isReplaced && !isStuck(w) do
           pause(100)
@@ -210,8 +222,17 @@ private[connector] class ReplicatedStore(
           warn(s"This server no longer writes the OLTP store at ${path}")
         stepDown(w)
       }
+    end while
 
   end run
+
+  /** Whether this server fails again until its columns or its version change */
+  private def isRefusal(e: Throwable): Boolean =
+    e match
+      case w: WvletLangException =>
+        w.getCause.isInstanceOf[TableError] || w.statusCode == StatusCode.UNSUPPORTED_LOG_FORMAT
+      case _ =>
+        false
 
   /**
     * The last claim, once this server may take the next. A server that claimed an epoch needs some
@@ -256,7 +277,7 @@ private[connector] class ReplicatedStore(
       try
         val claim = archive.claimOf(archive.latestEpoch)
         lastWriter = Some((epoch, claim.writer))
-        lastFailure = None
+        lastFailure = lastFailure.filter(isRefusal)
       catch
         case NonFatal(e) =>
           debug(s"Could not read the last claim: ${e.getMessage}")
@@ -272,7 +293,11 @@ private[connector] class ReplicatedStore(
     )
     val s = OltpStore.openShared(dir, log, store, checkpointRoot, config)
     try
-      OltpConnector.checked(tables.foreach(IndexBuilder(s).align))
+      OltpConnector.checked {
+        // First, since the index entries are read from the rows
+        StoreSchema.inStore(s).align(s, tables)
+        tables.foreach(IndexBuilder(s).align)
+      }
       heldAt = System.nanoTime()
       writer = Some(Writer(log, s))
       info(s"This server writes the OLTP store at ${path} from now on, in epoch ${log.epoch}")

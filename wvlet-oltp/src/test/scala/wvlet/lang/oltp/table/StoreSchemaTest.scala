@@ -15,6 +15,7 @@ package wvlet.lang.oltp.table
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.oltp.Bytes
 import wvlet.lang.oltp.OltpStore
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
@@ -46,9 +47,9 @@ class StoreSchemaTest extends UniTest:
   private def withRow[A](body: (OltpStore, StoreSchema, IOPath) => A): A = withFile { file =>
     val store = OltpStore.inMemory()
     try
-      StoreSchema(file).align(store, Seq(items))
+      StoreSchema.inFolder(file.parent.get).align(store, Seq(items))
       put(store, items, Array[Any](1, 5, "five", 50L))
-      body(store, StoreSchema(file), file)
+      body(store, StoreSchema.inFolder(file.parent.get), file)
     finally
       store.close()
   }
@@ -143,7 +144,7 @@ class StoreSchemaTest extends UniTest:
     withFile { file =>
       val store = OltpStore.inMemory()
       try
-        val schema = StoreSchema(file)
+        val schema = StoreSchema.inFolder(file.parent.get)
         schema.align(store, Seq(items))
         val other = table("items (note text primary key, id bigint)")
         schema.align(store, Seq(other))
@@ -187,13 +188,40 @@ class StoreSchemaTest extends UniTest:
         put(store, items, Array[Any](1, 5, "five", 50L), Array[Any](2, null, "a\u0001b", null))
         val now = table("items (id integer primary key, qty integer)")
         put(store, now, Array[Any](3, 7))
-        StoreSchema(file).align(store, Seq(now))
+        StoreSchema.inFolder(file.parent.get).align(store, Seq(now))
         intercept[TableError](
-          StoreSchema(file).align(store, Seq(table("items (id integer primary key, qty text)")))
+          StoreSchema
+            .inFolder(file.parent.get)
+            .align(store, Seq(table("items (id integer primary key, qty text)")))
         ).getMessage shouldContain "items.qty"
       finally
         store.close()
     }
+  }
+
+  test("should keep the columns in the store itself, where no table reads them") {
+    val store = OltpStore.inMemory()
+    try
+      StoreSchema.inStore(store).align(store, Seq(items))
+      put(store, items, Array[Any](1, 5, "five", 50L))
+      rowsOf(store, items) shouldBe Seq(Seq(1, 5, "five", 50L))
+      val version = store.currentVersion
+      StoreSchema.inStore(store).align(store, Seq(items))
+      store.currentVersion shouldBe version
+      intercept[TableError](
+        StoreSchema
+          .inStore(store)
+          .align(store, Seq(table("items (id integer primary key, note text)")))
+      ).getMessage shouldContain "items.note"
+
+      // From a newer version
+      val tx = store.begin()
+      tx.put(StoreSchema.storeKey, Bytes("""{"format": 2}"""))
+      tx.commit()
+      intercept[WvletLangException](StoreSchema.inStore(store).align(store, Seq(items)))
+        .getMessage shouldContain "upgrade Wvlet"
+    finally
+      store.close()
   }
 
   test("should not open a store whose schema file it can't read") {
