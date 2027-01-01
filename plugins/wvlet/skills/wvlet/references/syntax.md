@@ -453,7 +453,7 @@ from new_orders
 append to orders                  -- insert; creates the table if missing
 
 from new_orders
-append to orders on order_id      -- insert or update by key (MERGE)
+append to orders on order_id      -- insert or update by key (MERGE); `exclude` columns that orders lacks first
 
 from order_changes                -- merge: the first clause whose condition holds applies
 append to orders on order_id

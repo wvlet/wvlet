@@ -1,5 +1,6 @@
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.InMemoryCatalog
@@ -68,8 +69,22 @@ class KeyedAppendSqlTest extends UniTest:
   test("leave out the columns that the rows don't have") {
     sqlOf("from [[1, 'a']] as r(id, name) append to t on id") shouldContain
       "insert (id, name) values (src.id, src.name)"
-    // The database reports src.name
-    sqlOf("from [[1, 'a']] as r(id, nme) append to t on id") shouldContain "src.name"
+  }
+
+  test("report a column that the table doesn't have") {
+    for (rows, missing) <- List(
+        "[[1, 'a']] as r(id, nme)"                -> "nme",
+        "[[1, 'a', 2, 'x']] as r(id, name, z, w)" -> "w"
+      )
+    do
+      val e = intercept[WvletLangException](sqlOf(s"from ${rows} append to t on id"))
+      e.statusCode shouldBe StatusCode.COLUMN_NOT_FOUND
+      e.getMessage shouldContain s"has no column ${missing} (columns: id, name, z)"
+    // The clauses of a merge can read such a column
+    sqlOf(
+      "from [[1, 'a', 2, 'x']] as r(id, name, z, w) append to t on id " +
+        "when matched and new.w = 'x' then delete"
+    ) shouldContain "new.w = 'x'"
   }
 
   test("find a key column in another case") {

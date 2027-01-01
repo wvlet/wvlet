@@ -110,7 +110,7 @@ append to metrics on date, metric_name {
 }
 ```
 
-`append to ... on` matches columns by name, not by position. With a column list, as in `append to users(user_id, name) on user_id`, the listed columns are filled in order. A row with a NULL key is always inserted. When several incoming rows have the key of one table row, the append fails, since the result would depend on their order. Connectors run it as `MERGE INTO`.
+`append to ... on` matches columns by name, not by position. A column that the table doesn't have is an error: leave it out with `exclude note`. With a column list, as in `append to users(user_id, name) on user_id`, the listed columns are filled in order. A row with a NULL key is always inserted. When several incoming rows have the key of one table row, the append fails, since the result would depend on their order. Connectors run it as `MERGE INTO`.
 
 On the Wvlet engine, two commands that insert the same new key at the same time don't store it twice: one of them fails with `COMMIT_CONFLICT`. Run it again, and it updates the row that the other one inserted. This holds for [L-Store](../engines/wvlet-engine-lstore.md) and Iceberg tables, and for a merge with `when unmatched` too.
 
@@ -460,7 +460,7 @@ import database 'archive.duckdb' as archive with read_only: true
 | `create or replace table t` | Created from the declaration | Dropped and recreated empty |
 
 - `save to` always creates or replaces the table. `append to` creates a missing table before it inserts rows.
-- `append to t` matches columns by name (by position when no name is a table column); `append to t (c1, c2)` fills the listed columns in order. `append to t on k` matches columns by name, or fills the listed ones in `append to t (k, c1) on k`. A row with a NULL key is always inserted. Connectors run a keyed append as `MERGE INTO`.
+- `append to t` matches columns by name (by position when no name is a table column); `append to t (c1, c2)` fills the listed columns in order. `append to t on k` matches columns by name and fails for a column that the table doesn't have, or fills the listed ones in `append to t (k, c1) on k`. A row with a NULL key is always inserted. Connectors run a keyed append as `MERGE INTO`.
 - `update` takes filters over one table as its input.
 
 ### Engine support
