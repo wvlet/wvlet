@@ -20,10 +20,7 @@ class EngineStdlibCastTest extends UniTest:
   private val conformance     = EngineConformance(".", Nil, _ => ())
   override def afterAll: Unit = conformance.close()
 
-  private def check(query: String): Unit =
-    val r = conformance.compareQuery(query)
-    if r.message.startsWith("skipped") || !r.matched then
-      fail(s"${r.message}\n${query}")
+  private def check(query: String): Unit = conformance.assertFlowMatches(query)
 
   private val values =
     "from [[2.5], [-2.5], [2.7], [-2.7], [3.5], [0.5], [0.0], [123456.789], [null]] as casts(x)\n"

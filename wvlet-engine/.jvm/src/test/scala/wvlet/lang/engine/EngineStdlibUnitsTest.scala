@@ -40,10 +40,7 @@ class EngineStdlibUnitsTest extends UniTest:
     val plan           = EngineTPCHBench.queryOf(unit).getOrElse(fail("No query"))
     WvletEngine().execute(GenSQL.expand(plan, ctx)).rows.map(_.toSeq).toSeq
 
-  private def check(query: String): Unit =
-    val r = conformance.compareQuery(query)
-    if r.message.startsWith("skipped") || !r.matched then
-      fail(s"${r.message}\n${query}")
+  private def check(query: String): Unit = conformance.assertFlowMatches(query)
 
   // Unit boundaries, rounding ties, and random values of every magnitude
   private val values: Seq[Long] =

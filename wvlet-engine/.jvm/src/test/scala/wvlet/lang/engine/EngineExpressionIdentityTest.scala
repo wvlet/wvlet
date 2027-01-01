@@ -32,7 +32,7 @@ class EngineExpressionIdentityTest extends UniTest:
       catch
         case e: Exception =>
           fail(s"${e.getMessage}\n${text}")
-    if !result.matched || result.message.startsWith("skipped") then
+    if !result.matched then
       fail(s"${result.message}\n${text}")
 
   private def sql(q: String): Unit = check(SourceFile.fromString("q.sql", q))

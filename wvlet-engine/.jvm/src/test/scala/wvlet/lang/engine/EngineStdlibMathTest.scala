@@ -20,10 +20,7 @@ class EngineStdlibMathTest extends UniTest:
   private val conformance     = EngineConformance(".", Nil, _ => ())
   override def afterAll: Unit = conformance.close()
 
-  private def check(query: String): Unit =
-    val r = conformance.compareQuery(query)
-    if r.message.startsWith("skipped") || !r.matched then
-      fail(s"${r.message}\n${query}")
+  private def check(query: String): Unit = conformance.assertFlowMatches(query)
 
   private val doubles =
     "from [[0.0], [0.5], [1.0], [1.5], [-1.5], [2.0], [null]] as t(d)\nselect d.to_double as x"

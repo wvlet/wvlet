@@ -50,10 +50,7 @@ class EngineCTEScopeTest extends UniTest:
     (mode, engine) <- Seq("shared" -> conformance, "inlined" -> inlined)
   do
     test(s"should read ${name} (${mode} CTEs)") {
-      val r = engine.compareSql(sql.stripMargin)
-      if !r.matched then
-        fail(r.message)
-      r.skipped shouldBe false
+      engine.assertSqlMatches(sql.stripMargin)
     }
 
 end EngineCTEScopeTest

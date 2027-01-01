@@ -41,13 +41,9 @@ class EngineEagerAggregationTest extends UniTest with QueryPlans:
       disabled: WvletEngine = disabled,
       conformance: EngineConformance = conformance
   ): (String, String) =
-    val on = conformance.compareQuery(query)
-    if !on.matched then
-      fail(on.message)
-    on.message.startsWith("skipped") shouldBe false
+    conformance.assertFlowMatches(query)
     withFlow(query) { q =>
-      val off = conformance.compare(query, q, target = disabled)
-      off.matched shouldBe true
+      conformance.assertMatches(query, q, target = disabled)
       (explainFlow(conformance.engine, query), explainFlow(disabled, query))
     }
 

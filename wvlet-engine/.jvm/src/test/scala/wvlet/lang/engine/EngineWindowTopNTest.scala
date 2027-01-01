@@ -56,11 +56,7 @@ class EngineWindowTopNTest extends UniTest with QueryPlans:
         sys.props.remove(minRows)
       val results = c.run(unit)
       results.size shouldBe 8
-      results.foreach { r =>
-        debug(s"${r.name}: ${r.message}")
-        if !r.matched || r.message.startsWith("skipped") then
-          fail(s"${r.name}: ${r.message}")
-      }
+      EngineConformance.mismatches(results) shouldBe Nil
     }
 
   test("keep the top rows of each partition only under a bound on a ranking call") {

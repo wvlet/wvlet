@@ -32,12 +32,9 @@ class EngineAggregateWindowsTest extends UniTest with QueryPlans:
 
   /** Whether the rule rewrites the query, which matches DuckDB with the rule on and off */
   private def windowed(query: String): Boolean =
-    val on = conformance.compareQuery(query)
-    on.matched shouldBe true
-    on.message.startsWith("skipped") shouldBe false
+    conformance.assertFlowMatches(query)
     withFlow(query) { q =>
-      val off = conformance.compare(query, q, target = disabled)
-      off.matched shouldBe true
+      conformance.assertMatches(query, q, target = disabled)
       explainFlow(disabled, query) shouldNotContain "Window["
       explainFlow(conformance.engine, query).contains("Window[")
     }

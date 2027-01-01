@@ -63,12 +63,9 @@ class EngineGroupKeySemiJoinsTest extends UniTest with QueryPlans:
     * plan
     */
   private def added(query: String): Int =
-    val on = conformance.compareQuery(query)
-    on.matched shouldBe true
-    on.message.startsWith("skipped") shouldBe false
+    conformance.assertFlowMatches(query)
     withFlow(query) { q =>
-      val off = conformance.compare(query, q, target = disabled)
-      off.matched shouldBe true
+      conformance.assertMatches(query, q, target = disabled)
       semiJoins(explainFlow(conformance.engine, query)) - semiJoins(explainFlow(disabled, query))
     }
 

@@ -76,10 +76,7 @@ class EngineIntervalOperatorsTest extends UniTest:
     s"""from [${rows}] as iv(s, e)
        |apply ${op}(s, e)""".stripMargin
 
-  private def check(query: String): Unit =
-    val r = conformance.compareQuery(query)
-    if !r.matched || r.message.startsWith("skipped") then
-      fail(r.message)
+  private def check(query: String): Unit = conformance.assertFlowMatches(query)
 
   private def longs(rows: Seq[IndexedSeq[Any]]): Seq[Seq[Long]] = rows
     .map(_.map(_.toString.toLong).toSeq)

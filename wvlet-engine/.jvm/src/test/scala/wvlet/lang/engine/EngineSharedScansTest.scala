@@ -44,13 +44,9 @@ class EngineSharedScansTest extends UniTest with QueryPlans:
     * shared CTE
     */
   private def sharesScan(query: String): Boolean =
-    val on = conformance.compareQuery(query)
-    if !on.matched then
-      fail(on.message)
-    on.message.startsWith("skipped") shouldBe false
+    conformance.assertFlowMatches(query)
     withFlow(query) { q =>
-      val off = conformance.compare(query, q, target = disabled)
-      off.matched shouldBe true
+      conformance.assertMatches(query, q, target = disabled)
       readsCTE(explainFlow(disabled, query)) shouldBe false
       readsCTE(explainFlow(conformance.engine, query))
     }
@@ -131,9 +127,7 @@ class EngineSharedScansTest extends UniTest with QueryPlans:
            |  and c_acctbal > (select avg(c_acctbal) from customer where c_mktsegment = 'BUILDING')
            |order by c_custkey
            |limit 10""".stripMargin
-      val r = conformance.compareSql(query)
-      if !r.matched then
-        fail(r.message)
+      conformance.assertSqlMatches(query)
     }
 
   test("share the scan below a selection whose columns * reads") {
@@ -197,12 +191,10 @@ class EngineSharedScansTest extends UniTest with QueryPlans:
   test("keep a condition that can fail behind the conditions before it") {
     // Fails for customers from 100 on, which both filters exclude first, each in its own way
     val number = "cast(case when c_custkey < 100 then '1' else c_name end as int) > 0"
-    val r      = conformance.compareSql(s"""select c_custkey from customer
+    conformance.assertSqlMatches(s"""select c_custkey from customer
          |where c_custkey < 100 and ${number} and c_acctbal > (
          |  select avg(c_acctbal) from customer where c_custkey < 50 and ${number}
          |)""".stripMargin)
-    if !r.matched then
-      fail(r.message)
   }
 
   test("keep a condition that can fail behind the guards of either filter") {
@@ -214,24 +206,20 @@ class EngineSharedScansTest extends UniTest with QueryPlans:
       s"c_custkey < 50 and ${number} and ${guard}" -> s"${guard} and ${number}",
       s"${guard} and ${number}"                    -> s"c_custkey < 50 and ${number} and ${guard}"
     ).foreach { (outer, inner) =>
-      val r = conformance.compareSql(s"""select c_custkey from customer
+      conformance.assertSqlMatches(s"""select c_custkey from customer
            |where ${outer} and c_acctbal > (
            |  select avg(c_acctbal) from customer where ${inner}
            |)""".stripMargin)
-      if !r.matched then
-        fail(r.message)
     }
   }
 
   test("read a CTE with the name of a table in a nested subquery") {
-    val r = conformance.compareSql("""with nation as (select 3 as n_nationkey)
+    conformance.assertSqlMatches("""with nation as (select 3 as n_nationkey)
         |select c_custkey from customer
         |where c_mktsegment = 'BUILDING' and c_acctbal > (
         |  select avg(c_acctbal) from customer
         |  where c_mktsegment = 'BUILDING' and c_nationkey > (select max(n_nationkey) from nation)
         |)""".stripMargin)
-    if !r.matched then
-      fail(r.message)
   }
 
   test("keep reading the table when dedup compares every column") {

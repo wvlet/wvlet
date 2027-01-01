@@ -85,11 +85,7 @@ class HttpClusterTest extends ClusterSuite:
     unit       <- c.units
   do
     test(s"${label}:${unit.sourceFile.fileName}") {
-      c.run(unit)
-        .foreach { r =>
-          if !r.matched then
-            fail(s"${r.name}: ${r.message}")
-        }
+      c.mismatches(unit) shouldBe Nil
     }
 
   test("should refuse a request without the cluster token") {

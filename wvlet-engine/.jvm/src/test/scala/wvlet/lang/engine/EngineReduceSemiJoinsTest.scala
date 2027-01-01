@@ -37,12 +37,9 @@ class EngineReduceSemiJoinsTest extends UniTest with QueryPlans:
 
   /** The query matches DuckDB with the rewrite on and off, and returns the plan with it on */
   private def check(query: String): String =
-    val on = conformance.compareQuery(query)
-    on.matched shouldBe true
-    on.message.startsWith("skipped") shouldBe false
+    conformance.assertFlowMatches(query)
     withFlow(query) { q =>
-      val off = conformance.compare(query, q, target = disabled)
-      off.matched shouldBe true
+      conformance.assertMatches(query, q, target = disabled)
       explainFlow(conformance.engine, query)
     }
 

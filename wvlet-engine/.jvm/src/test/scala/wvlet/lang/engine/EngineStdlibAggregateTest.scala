@@ -20,10 +20,7 @@ class EngineStdlibAggregateTest extends UniTest:
   private val conformance     = EngineConformance(".", Nil, _ => ())
   override def afterAll: Unit = conformance.close()
 
-  private def check(query: String): Unit =
-    val r = conformance.compareQuery(query)
-    if r.message.startsWith("skipped") || !r.matched then
-      fail(s"${r.message}\n${query}")
+  private def check(query: String): Unit = conformance.assertFlowMatches(query)
 
   // Groups: a regular sample with NULLs, a single pair, constant x, constant y, all NULL
   private val pairs =

@@ -33,13 +33,7 @@ class EngineTPCHTest extends UniTest:
 
   for unit <- conformance.units do
     test(unit.sourceFile.fileName) {
-      conformance
-        .run(unit)
-        .foreach { r =>
-          debug(s"${r.name}: ${r.message}")
-          if !r.matched then
-            fail(s"${r.name}: ${r.message}")
-        }
+      conformance.mismatches(unit) shouldBe Nil
     }
 
 end EngineTPCHTest

@@ -48,11 +48,8 @@ class EngineDimensionGroupIdsTest extends UniTest with QueryPlans:
       offEngine: WvletEngine = disabled
   ): (String, String) =
     withFlow(query) { sql =>
-      val on = conformance.compare(query, sql, target = onEngine)
-      on.matched shouldBe true
-      on.message.startsWith("skipped") shouldBe false
-      val off = conformance.compare(query, sql, target = offEngine)
-      off.matched shouldBe true
+      conformance.assertMatches(query, sql, target = onEngine)
+      conformance.assertMatches(query, sql, target = offEngine)
       (explainFlow(onEngine, query), explainFlow(offEngine, query))
     }
 

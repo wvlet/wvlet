@@ -215,11 +215,7 @@ class LocalClusterConformanceTest extends UniTest:
   do
     val fileName = unit.sourceFile.fileName
     test(s"${label}:${fileName}") {
-      c.run(unit)
-        .foreach { r =>
-          if !r.matched then
-            fail(s"${r.name}: ${r.message}")
-        }
+      c.mismatches(unit) shouldBe Nil
     }
 
   test("should merge joins over sorted exchanges with distributed_sort_merge_join from 0 rows") {

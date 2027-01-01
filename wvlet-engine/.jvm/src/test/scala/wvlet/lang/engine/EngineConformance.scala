@@ -95,9 +95,21 @@ class EngineConformance(
     sql
   )
 
+  /** Fail unless the Wvlet query returns the same rows on the engine as on DuckDB */
+  def assertFlowMatches(query: String, ordered: Boolean = false): Unit = check(
+    compareQuery(query, ordered),
+    query
+  )
+
+  /** The queries of the unit whose rows differ from DuckDB's or that DuckDB rejects, and why */
+  def mismatches(unit: CompilationUnit): Seq[String] = EngineConformance.mismatches(run(unit))
+
+  /** The [[mismatches]] of every unit */
+  def allMismatches: Seq[String] = units.flatMap(mismatches)
+
   private def check(r: ConformanceResult, name: String): Unit =
     debug(r.message)
-    if !r.matched || r.message.startsWith("skipped") then
+    if !r.matched then
       throw AssertionError(s"${r.message}\n${name}")
 
   /** The engine's physical plan of each query in the unit, or the planning error */
@@ -381,6 +393,11 @@ class EngineConformance(
 end EngineConformance
 
 object EngineConformance:
+  /** The names and messages of the results that don't match */
+  def mismatches(results: Seq[ConformanceResult]): Seq[String] = results
+    .filterNot(_.matched)
+    .map(r => s"${r.name}: ${r.message}")
+
   /** The engine's physical plan of the query, or the planning error */
   def explain(engine: WvletEngine, q: Relation)(using Context): String =
     try

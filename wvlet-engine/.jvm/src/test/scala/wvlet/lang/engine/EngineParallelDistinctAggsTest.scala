@@ -31,11 +31,9 @@ class EngineParallelDistinctAggsTest extends UniTest with QueryPlans:
 
   /** The query matches DuckDB with the rewrite on and off; returns its plans with it on and off */
   private def check(query: String): (String, String) =
-    val on = conformance.compareSql(query)
-    on.matched shouldBe true
-    on.message.startsWith("skipped") shouldBe false
+    conformance.assertSqlMatches(query)
     withSql(query) { rel =>
-      conformance.compare(query, rel, target = disabled).matched shouldBe true
+      conformance.assertMatches(query, rel, target = disabled)
       val plan = conformance.engine.explain(rel)
       debug(plan)
       (plan, disabled.explain(rel))

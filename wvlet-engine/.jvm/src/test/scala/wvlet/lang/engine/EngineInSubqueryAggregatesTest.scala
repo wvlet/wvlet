@@ -43,13 +43,10 @@ class EngineInSubqueryAggregatesTest extends UniTest with QueryPlans:
     * groups instead of computing the subquery at plan time
     */
   private def reusesGroups(query: String): Boolean =
-    val on = conformance.compareQuery(query)
-    on.matched shouldBe true
-    on.message.startsWith("skipped") shouldBe false
+    conformance.assertFlowMatches(query)
     val (rel, ctx) = relationOf(query)
     given Context  = ctx
-    val off        = conformance.compare(query, rel, target = disabled)
-    off.matched shouldBe true
+    conformance.assertMatches(query, rel, target = disabled)
     // The subquery's condition over its groups, evaluated at run time, and lineitem read once
     def readsGroups(plan: String): Boolean =
       plan.contains("lit(200.00:decimal(38,2))") &&

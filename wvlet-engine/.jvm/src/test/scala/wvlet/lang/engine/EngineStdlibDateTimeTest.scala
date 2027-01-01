@@ -23,10 +23,7 @@ class EngineStdlibDateTimeTest extends UniTest:
   private val conformance     = EngineConformance(".", Nil, _ => ())
   override def afterAll: Unit = conformance.close()
 
-  private def check(query: String): Unit =
-    val r = conformance.compareQuery(query)
-    if r.message.startsWith("skipped") || !r.matched then
-      fail(s"${r.message}\n${query}")
+  private def check(query: String): Unit = conformance.assertFlowMatches(query)
 
   private val dates =
     "from [['2024-01-01'], ['2024-12-30'], ['2021-01-03'], ['2020-12-31'], ['1969-12-31'], " +

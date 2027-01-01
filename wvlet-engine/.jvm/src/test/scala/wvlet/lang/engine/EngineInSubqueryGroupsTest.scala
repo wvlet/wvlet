@@ -36,12 +36,9 @@ class EngineInSubqueryGroupsTest extends UniTest with QueryPlans:
     * computed at plan time
     */
   private def filtersGroups(query: String): Boolean =
-    val on = conformance.compareQuery(query)
-    on.matched shouldBe true
-    on.message.startsWith("skipped") shouldBe false
+    conformance.assertFlowMatches(query)
     withFlow(query) { q =>
-      val off = conformance.compare(query, q, target = disabled)
-      off.matched shouldBe true
+      conformance.assertMatches(query, q, target = disabled)
       // The groups, computed at plan time, then filtered by the subquery's values
       def isGroups(plan: String): Boolean = plan
         .linesIterator
@@ -87,9 +84,7 @@ class EngineInSubqueryGroupsTest extends UniTest with QueryPlans:
         s"select n_regionkey, sum(n_nationkey) filter (where ${number} = 1) as n from nation where ${kept} group by n_regionkey"
       )
     do
-      val r = conformance.compareSql(sql)
-      if !r.matched then
-        fail(s"${sql}: ${r.message}")
+      conformance.assertSqlMatches(sql)
   }
 
   test("filter the finest groups of a rollup") {
