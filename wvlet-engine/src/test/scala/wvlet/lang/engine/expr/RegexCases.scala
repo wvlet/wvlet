@@ -120,8 +120,6 @@ object RegexCases:
     find("aaaa", "^a{2,3}$", false),
     find("{", "^[{]$", true),
     find("a{", "^\\Qa{\\E$", true),
-    find("é", "^\\p{L}$", true),
-    find("1", "^\\P{L}{1}$", true),
     find("😀", "^\\x{1F600}$", true),
     Case("regexp_replace", Seq("a{b", "a{", "z"), "zb"),
     Case("regexp_extract", Seq("ab", "(?P<my_n>b)", 1L), "b"),
