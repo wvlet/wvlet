@@ -17,6 +17,7 @@ import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.FileTime
@@ -35,12 +36,18 @@ class SourceIOTest extends UniTest:
     SourceIO.lastUpdatedAt(file.toString) shouldBe 1_700_000_000_000L
   }
 
-  test("should read the last-modified time of the file that a link leads to") {
-    val dir  = newFolder()
-    val file = Files.writeString(dir.resolve("a.wv"), "select 1")
-    val link = Files.createSymbolicLink(dir.resolve("link.wv"), file.toAbsolutePath)
-    Files.setLastModifiedTime(file, FileTime.fromMillis(1_700_000_000_000L))
-    SourceIO.lastUpdatedAt(link.toString) shouldBe 1_700_000_000_000L
+  test("should see an edit of a linked file, and a link to another file") {
+    val dir              = newFolder()
+    val file             = Files.writeString(dir.resolve("a.wv"), "select 1")
+    val link             = Files.createSymbolicLink(dir.resolve("link.wv"), file.toAbsolutePath)
+    val linkedAt         = Files.getLastModifiedTime(link, LinkOption.NOFOLLOW_LINKS).toMillis
+    def setTime(t: Long) = Files.setLastModifiedTime(file, FileTime.fromMillis(t))
+    setTime(linkedAt - 60000L)
+    SourceIO.lastUpdatedAt(link.toString) shouldBe linkedAt
+    setTime(linkedAt + 60000L)
+    SourceIO.lastUpdatedAt(link.toString) shouldBe linkedAt + 60000L
+    Files.delete(file)
+    SourceIO.lastUpdatedAt(link.toString) shouldBe 0L
   }
 
   test("should list source files in natural order, numbers compared as numbers") {

@@ -10,7 +10,9 @@ import wvlet.uni.io.WriteMode
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.attribute.BasicFileAttributes
 
 trait SourceIOCompat:
   // Bind uni's JVM FileSystem impl once at class-load time so callers don't need to know about
@@ -43,11 +45,17 @@ trait SourceIOCompat:
       Nil
 
   // Every compile checks every source file, and IO.info also resolves the owner, group, and
-  // access flags: about 20x the cost of this one stat. The time of a link is that of its file, as
-  // the text is. On Native and Node.js, it is still the link's own
+  // access flags: about 20x the cost of this one stat
   def lastUpdatedAt(path: String): Long =
     try
-      Files.getLastModifiedTime(Path.of(IOPath.parse(path).path)).toMillis
+      val p     = Path.of(IOPath.parse(path).path)
+      val attrs = Files.readAttributes(p, classOf[BasicFileAttributes], LinkOption.NOFOLLOW_LINKS)
+      val time  = attrs.lastModifiedTime.toMillis
+      // An edit of the linked file and a link to another file are both changes
+      if attrs.isSymbolicLink then
+        time max Files.getLastModifiedTime(p).toMillis
+      else
+        time
     catch
       case _: IOException =>
         0L
