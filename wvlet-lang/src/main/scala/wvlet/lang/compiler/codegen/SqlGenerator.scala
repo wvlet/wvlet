@@ -5413,7 +5413,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         if dbType.supportIfFunction then
           text("if") + paren(cl(expr(i.cond), expr(i.onTrue), expr(i.onFalse)))
         else
-          wl("case when", expr(i.cond), "then", expr(i.onTrue), "else", expr(i.onFalse), "end")
+          expr(CaseExpr(None, List(WhenClause(i.cond, i.onTrue, i.span)), Some(i.onFalse), i.span))
       case n: Not =>
         // Parenthesize and/or children: `not a or b` binds as `(not a) or b` in SQL
         wl("not", operand(n.child, SqlPrecedence.Not))
