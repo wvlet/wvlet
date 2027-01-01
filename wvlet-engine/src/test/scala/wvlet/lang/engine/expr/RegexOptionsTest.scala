@@ -76,6 +76,13 @@ class RegexOptionsTest extends UniTest:
     (RegexOptions.Default.keptPatterns <= RegexOptions.MaxPatterns) shouldBe true
   }
 
+  test("keep the last pattern of a call, and read each row's own from a column") {
+    val patterns = RegexOptions().patternsOfCall
+    patterns("^a") shouldBeTheSameInstanceAs patterns("^a")
+    Seq("^a", "^b", "^a", "^a", "^b").map(p => patterns(p).pattern) shouldBe
+      Seq("^a", "^b", "^a", "^a", "^b")
+  }
+
   test("fail where DuckDB does") {
     val accepted = failing.filter { (name, args) =>
       try
