@@ -481,15 +481,26 @@ object ModelBuildPlanner:
   /**
     * Rewrite a model body so references to materialized models read their persisted relations. The
     * scan keeps the model's static type: the persisted relation is never looked up in the live
-    * catalog. Ephemeral models without parameters are inlined here (as SQL generation would do), so
-    * materialized models they read are also replaced. A relation that replaces a model keeps the
-    * model's name, so that its columns can be qualified by it (`stg_orders.customer_id`)
+    * catalog. Ephemeral models are inlined here (as SQL generation would do), so materialized
+    * models they read are also replaced. A relation that replaces a model keeps the model's name,
+    * so that its columns can be qualified by it (`stg_orders.customer_id`)
     */
-  def readPersisted(q: Relation, graph: ModelGraph): Relation =
+  def readPersisted(q: Relation, graph: ModelGraph)(using Context): Relation =
     def loop(r: Relation, inlining: Set[String]): Relation = replace(
       r.mapSubqueries(replace(_, inlining)).asInstanceOf[Relation],
       inlining
     )
+
+    // GenSQL binds the arguments and the defaults. A model that reads no materialized one is left to
+    // it, and so is one pinned to another connector than its tables, which can't run
+    def withArguments(s: ModelScan): Option[Relation] =
+      val upstreams = graph.upstreamsOfInlined(s.name.name).flatMap(graph.get)
+      if upstreams.nonEmpty &&
+        s.connector.forall(c => upstreams.forall(_.spec.engine.forall(_ == c)))
+      then
+        GenSQL.expandReading(s, m => graph.get(m.name.name).map(persistedScan(_, m.span)))
+      else
+        None
 
     // Other than in subqueries
     def replace(r: Relation, inlining: Set[String]): Relation =
@@ -501,14 +512,17 @@ object ModelBuildPlanner:
           case Some(target) =>
             Some(persistedScan(target, s.span))
           case None if s.modelArgs.isEmpty && !inlining.contains(name) =>
-            // A model with parameters stays, as GenSQL binds the defaults
             graph
               .ephemeral
               .get(name)
-              .filter(_.params.isEmpty)
-              .map(md => loop(md.child.body, inlining + name))
+              .flatMap { md =>
+                if md.params.isEmpty then
+                  Some(loop(md.child.body, inlining + name))
+                else
+                  withArguments(s)
+              }
           case None =>
-            None
+            withArguments(s)
 
       def named(s: ModelScan, r: Relation): Relation =
         r match

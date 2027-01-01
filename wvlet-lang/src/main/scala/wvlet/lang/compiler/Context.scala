@@ -538,7 +538,10 @@ case class Context(
     requiredPlacement: Option[QueryPlacement] = None,
     // Print the paths of data files relative to the work folder, in SQL that is compared, not run
     printsProjectPaths: Boolean = false,
-    pinnedModels: PinnedModels = PinnedModels.Inlined
+    pinnedModels: PinnedModels = PinnedModels.Inlined,
+    // The relation that a build reads in place of a model's query, other than builtModelOf of the
+    // statements that run after a build
+    persistedModelOf: ModelScan => Option[Relation] = _ => None
 ) extends LogSupport:
   def isGlobalContext: Boolean = compilationUnit.isPreset || owner.isNoSymbol
 
@@ -728,7 +731,8 @@ case class Context(
     pinnedCatalog = pinnedCatalog,
     requiredPlacement = requiredPlacement,
     printsProjectPaths = printsProjectPaths,
-    pinnedModels = pinnedModels
+    pinnedModels = pinnedModels,
+    persistedModelOf = persistedModelOf
   )
 
   def findTermSymbolByName(name: String): Option[Symbol] = findSymbolByName(Name.termName(name))

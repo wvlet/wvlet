@@ -256,6 +256,50 @@ class SnapshotBuildTest extends UniTest:
       end for
     }
 
+    // Also when some models are pinned to the connector of the build
+    val connector =
+      if onDuckDB then
+        "duckdb"
+      else
+        "wvlet"
+    for (pin, pinned) <- List("" -> "", s" in ${connector}" -> "pinned ") do
+      test(s"read the history through a ${pinned}model with arguments ${name}") {
+        val p = project(s"""${one.replace("model history with", s"model history${pin} with")}
+           |
+           |model as_of(at: timestamp, c: string = 'US')${pin} = {
+           |  from history
+           |  where valid_from <= at and (valid_to is null or valid_to > at)
+           |  where country = c
+           |}
+           |
+           |model through(at: timestamp) = { from as_of(at) select id, country }
+           |
+           |model first_day with { materialized: 'table' } = {
+           |  from as_of('2026-01-01 12:00:00'::timestamp)
+           |  select as_of.id, as_of.country
+           |}
+           |
+           |model nested with { materialized: 'table' } = {
+           |  from through('2026-01-01 12:00:00'::timestamp)
+           |}
+           |
+           |model in_subquery${pin} with { materialized: 'table' } = {
+           |  from customers
+           |  where id in (from as_of('2026-01-01 12:00:00'::timestamp) select id)
+           |  select id, country
+           |}
+           |""".stripMargin)
+        def day(country: String, at: String): Unit =
+          p.source(s"${header}1,a@x.com,Ann,${country},${at}\n")
+          p.build()
+        day("US", "2026-01-01 00:00:00")
+        day("CA", "2026-01-02 00:00:00")
+        p.rows("first_day", List("id", "country")) shouldBe List(List("1", "US"))
+        p.rows("nested", List("id", "country")) shouldBe List(List("1", "US"))
+        p.rows("in_subquery", List("id", "country")) shouldBe List(List("1", "CA"))
+      }
+    end for
+
     test(s"start a new version when a deleted row returns ${name}") {
       val p   = project(one)
       val row = "1,a@x.com,Ann,US,2026-01-01 00:00:00\n"

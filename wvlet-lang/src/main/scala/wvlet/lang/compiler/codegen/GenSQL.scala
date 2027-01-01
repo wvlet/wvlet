@@ -1302,6 +1302,25 @@ object GenSQL extends Phase("generate-sql"):
   def expand(relation: Relation, ctx: Context): Relation =
     QueryLimits.withinStack("expand models")(expandAndCheck(relation, ctx))
 
+  /**
+    * The query of a model with the arguments of the scan, which reads the relations of `persisted`
+    * in place of the models that have one. None when the model can't be inlined. Models pinned to a
+    * connector are inlined too
+    */
+  def expandReading(scan: ModelScan, persisted: ModelScan => Option[Relation])(using
+      ctx: Context
+  ): Option[Relation] =
+    QueryLimits.withinStack("expand models") {
+      // The arguments may name vals
+      substituteContextBindings(scan) match
+        case s: ModelScan =>
+          inlineModel(s, QueryLimits.growthByDefinitions)(using
+            ctx.withPinnedModels(PinnedModels.Inlined).copy(persistedModelOf = persisted)
+          )
+        case _ =>
+          None
+    }
+
   private def expandAndCheck(relation: Relation, ctx: Context): Relation =
     val expanded = expandRelation(relation, QueryLimits.growthByDefinitions)(using ctx)
     checkRawSQL(expanded)(using ctx)
@@ -1491,8 +1510,8 @@ object GenSQL extends Phase("generate-sql"):
         None
       case Some(sym) =>
         ctx
-          .global
-          .builtModelOf(m, sym, ctx.pinnedModels.target)
+          .persistedModelOf(m)
+          .orElse(ctx.global.builtModelOf(m, sym, ctx.pinnedModels.target))
           .orElse {
             if growth.isTooLargeWithCopyOf(sym, sym.tree) then
               throw StatusCode
@@ -1533,6 +1552,9 @@ object GenSQL extends Phase("generate-sql"):
       case None =>
         warn(s"unknown model: ${m.name}")
         None
+    end match
+
+  end inlineModel
 
   /**
     * Evaluate the row count of a `limit` whose names are already bound: integer literals combined
