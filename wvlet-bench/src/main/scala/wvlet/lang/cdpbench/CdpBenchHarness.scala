@@ -1071,11 +1071,9 @@ class CdpBenchArm(
     val changed =
       idsFile match
         case Some(last) =>
-          def changedIds(column: String): Long =
-            rows(s"""${scan(name)} as n
+          def changedIds(column: String): Long = rowCount(s"""${scan(name)} as n
               |join ${scan(last).stripPrefix("from ")} as o on n.id = o.id and n.id_type = o.id_type
-              |where n.${column} != o.${column}
-              |agg _.count as n""".stripMargin).head.head.toString.toLong
+              |where n.${column} != o.${column}""".stripMargin)
           (changedIds("canonical_id"), changedIds("persistent_id"))
         case None =>
           (0L, 0L)
