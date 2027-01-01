@@ -15,6 +15,7 @@ package wvlet.lang.server.auth
 
 import wvlet.lang.access.Principal
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.expr.Encoding
 import wvlet.uni.auth.{Jwt, JwksVerifier, Oidc}
 import wvlet.uni.http.{RequestAttribute, RequestAttributes, ServiceStatus}
 import wvlet.uni.io.{FileSystem, IOPath}
@@ -162,12 +163,7 @@ end ApiKeyAuthenticator
 
 object ApiKeyAuthenticator:
   /** The SHA-256 of a key, as lowercase hex: what an API key file stores */
-  def sha256Hex(key: String): String =
-    MessageDigest
-      .getInstance("SHA-256")
-      .digest(Authenticator.utf8(key))
-      .map(b => f"${b & 0xff}%02x")
-      .mkString
+  def sha256Hex(key: String): String = Encoding.sha256(key)
 
   /** Read an API key file (JSONC). A missing or invalid file stops the server */
   def load(path: String): ApiKeyAuthenticator =

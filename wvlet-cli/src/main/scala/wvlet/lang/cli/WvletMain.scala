@@ -9,7 +9,7 @@ import wvlet.uni.log.LogLevel
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Profile
-import wvlet.lang.cli.WvletMain.isInSbt
+import wvlet.lang.cli.WvletMain.handleError
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.connector.JdbcDriver
 import wvlet.lang.runner.FlowExecutionResult
@@ -89,6 +89,17 @@ object WvletMain:
 
   def isInSbt: Boolean = sys.props.getOrElse("wvlet.sbt.testing", "false").toBoolean
 
+  /** Run `body`. In the CLI, print its error and end with exit code 1 */
+  private[cli] def handleError[U](body: => U): U =
+    try
+      body
+    catch
+      case e: WvletLangException if !e.statusCode.isSuccess =>
+        WvletCliCommands.printError(e)
+        if !isInSbt then
+          System.exit(1)
+        throw e
+
   /**
     * True when stdin and stdout are a terminal. `System.console()` also exists for redirected
     * streams, so `Console.isTerminal` decides
@@ -150,16 +161,6 @@ class WvletMain(opts: WvletCliGlobalOption) extends WvletCliCommands:
   def server(options: WvletServerOptions): Unit =
     handleError(WvletServer.requireJdk())
     WvletServer.startServer(options)
-
-  private def handleError[U](body: => U): U =
-    try
-      body
-    catch
-      case e: WvletLangException if !e.statusCode.isSuccess =>
-        WvletCliCommands.printError(e)
-        if !isInSbt then
-          System.exit(1)
-        throw e
 
   /** Run `f` with a compiler for the options and the effective profile */
   private def withCompiler[A](compilerOption: WvletCliCompileOption, profile: Profile)(
