@@ -570,6 +570,11 @@ class EngineDateRangeTest extends UniTest:
         yield s"(with t as (select i, s::${t} as d from ${rows}) select ${x})"
       )*
     )
+    same(
+      "cast(timestamptz '2020-01-01 01:02:03.456789+00' as timestamptz_ns)",
+      "cast(timestamptz 'infinity' as timestamptz_ns)",
+      "try_cast(timestamptz '-infinity' as timestamptz_ns)"
+    )
     // Each part of the average draws its own values of a volatile argument
     val drawn = "avg(case when random() < 0.5 then timestamp '2020-01-01' end)"
     Seq(

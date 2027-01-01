@@ -36,6 +36,13 @@ object ResultValues:
     // The engine has no JSON type: its JSON values are text
     else if rs.getMetaData.getColumnTypeName(i) == "JSON" then
       rs.getString(i)
+    // The driver gives these as text, in the session's zone
+    else if rs.getMetaData.getColumnTypeName(i) == "TIMESTAMPTZ_NS" then
+      Option(rs.getString(i))
+        .map(s =>
+          Tagged("timestamptz", ValueOps.toStr(ValueOps.parseTimestampTz(s), PType.TimestampTz))
+        )
+        .orNull
     // Binary values compare by their bytes
     else if rs.getMetaData.getColumnTypeName(i) == "BLOB" then
       Option(rs.getBytes(i)).map(b => Tagged("blob", Blob.hex(Blob.wrap(b), upper = true))).orNull
