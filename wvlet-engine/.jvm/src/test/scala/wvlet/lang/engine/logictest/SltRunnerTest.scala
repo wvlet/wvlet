@@ -702,12 +702,14 @@ class SltRunnerTest extends UniTest:
         results: Seq[SltResult],
         floors: Map[String, Int] = Map.empty,
         known: List[SltKnown.Entry] = Nil,
-        unfinished: Seq[String] = Nil
+        unfinished: Seq[String] = Nil,
+        ceilings: Map[String, Int] = Map.empty,
+        full: Boolean = false
     ) =
       val report = SltReport()
       results.foreach(report.add)
       report.unfinished ++= unfinished
-      SltVerdict(report, floors, Some(Map.empty), known).findings.map(f => f.kind -> f.count)
+      SltVerdict(report, floors, Some(ceilings), known, full).findings.map(f => f.kind -> f.count)
     verdict(Nil) shouldBe Nil
     verdict(Seq(differs, differs)) shouldBe List("new: rows differ" -> 2)
     verdict(Seq(differs.copy(outcome = SltOutcome.TimedOut))) shouldBe List("new: timed out" -> 1)
@@ -729,6 +731,16 @@ class SltRunnerTest extends UniTest:
     val ruled = SltOutcome.OnlyFileDiffers("x", Some("integer division"))
     verdict(Seq(differs.copy(file = "a/f.slt", outcome = ruled))) shouldBe
       List("above the ceiling" -> 1)
+    // Only the whole corpus has all accepted differences and folders
+    verdict(Nil, ceilings = Map("INT overflow" -> 2)) shouldBe Nil
+    verdict(Nil, ceilings = Map("INT overflow" -> 2), full = true) shouldBe
+      List("below the ceiling" -> 1)
+    val compared = differs.copy(outcome = SltOutcome.Compared)
+    verdict(Seq(compared)) shouldBe Nil
+    verdict(Seq(compared), full = true) shouldBe List("without a floor" -> 1)
+    verdict(Seq(compared), Map("a" -> 1), full = true) shouldBe Nil
+    // A folder whose queries are all rejected has nothing to lose
+    verdict(Seq(rejected), full = true) shouldBe Nil
     verdict(Nil, unfinished = Seq("share 1")) shouldBe List("unfinished" -> 1)
     // One line per finding, also for a reader that splits at every kind of line end, and no half of a
     // character at the end

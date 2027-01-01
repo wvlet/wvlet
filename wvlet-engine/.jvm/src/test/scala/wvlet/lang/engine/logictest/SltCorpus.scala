@@ -167,4 +167,12 @@ object SltFloors:
         s"${k}: ${n} accepted differences, more than ${ceilings.getOrElse(k, 0)}"
     }
 
+  def belowCeiling(actual: Map[String, Int], ceilings: Map[String, Int]): List[String] = ceilings
+    .toList
+    .sorted
+    .collect {
+      case (k, n) if actual.getOrElse(k, 0) < n =>
+        s"${k}: ${actual.getOrElse(k, 0)} accepted differences, fewer than ${n}"
+    }
+
 end SltFloors

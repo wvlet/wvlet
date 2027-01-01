@@ -83,7 +83,7 @@ abstract class SqliteLogicSuite(
         full
       else
         sample
-    val verdict = SltVerdict(report, floors, Some(ceilings), Nil)
+    val verdict = SltVerdict(report, floors, Some(ceilings), Nil, full = runsFull)
     verdict.write(out.resolve(s"${dialect.name}-verdict.tsv"))
     // Before the floors, which a missing share would fail with a less useful message
     verdict.unfinished shouldBe Nil
@@ -92,9 +92,7 @@ abstract class SqliteLogicSuite(
     // The first only go up, the second only down
     verdict.below shouldBe Nil
     verdict.above shouldBe Nil
-    // An accepted difference that is gone could come back unseen
-    if runsFull then
-      report.accepted shouldBe ceilings
+    verdict.belowCeiling shouldBe Nil
   }
 
   test("replay one query") {

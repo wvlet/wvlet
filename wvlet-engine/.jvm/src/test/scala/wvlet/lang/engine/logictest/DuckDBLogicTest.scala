@@ -80,15 +80,14 @@ class DuckDBLogicTest extends UniTest:
     // What is fixed must leave the list. A whole run must see all of it
     val names   = files.names.map(_.stripSuffix(".gz")).toSet
     val known   = SltKnown.entries.filter(e => full || names(e.file))
-    val verdict = SltVerdict(report, floors, None, known)
+    val verdict = SltVerdict(report, floors, None, known, full)
     verdict.write(out.resolve("duckdb-verdict.tsv"))
     verdict.unfinished shouldBe Nil
     if verdict.failures.nonEmpty then
       fail(text.substring(text.lastIndexOf(s"\n${report.failures.size} failures")))
     verdict.below shouldBe Nil
+    verdict.withoutFloor shouldBe Nil
     if full then
-      // Without a floor, all queries of a folder could stop working unseen
-      report.compared.filter(_._2 > 0).keySet.diff(floors.keySet) shouldBe Set.empty
       DuckDBDialect.excluded.keySet.diff(names) shouldBe Set.empty
     verdict.unlike shouldBe Nil
   }
