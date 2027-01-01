@@ -3,7 +3,7 @@ Licensed under the Apache License, Version 2.0.
 
 Conformance traces for the operator typing model, exported as JSON so that a Scala test can replay
 them against the shipped `TyperRules`. The operand sample covers every case the rules distinguish:
-each `Ty` constructor, two `other` types, the date types, decimals below and past the precision cap, and the
+each `Ty` constructor, an `other` type, the date types, decimals below and past the precision cap, and the
 deferred operands.
 -/
 import WvletFormal.Typer.Operators
@@ -16,13 +16,16 @@ open Wvlet.Typer.Operators
 open Wvlet.Typer.Operators.Operand
 
 /-- Fixture names of the `other n` representatives (`OperatorTypingConformanceTest` binds them). -/
-def otherNames : List String := ["short", "json"]
+def otherNames : List String := ["json"]
 
 def tyName : Ty → String
   | noType => "noType"
   | null => "null"
+  | byte => "byte"
+  | short => "short"
   | int => "int"
   | long => "long"
+  | real => "real"
   | float => "float"
   | double => "double"
   | boolean => "boolean"
@@ -43,7 +46,7 @@ def name : Operand → String
 
 /-- The replayed operand sample. -/
 def domain : List Operand :=
-  [noType, null, int, long, float, double, boolean, string].map ty ++
+  [noType, null, byte, short, int, long, real, float, double, boolean, string].map ty ++
     (List.range otherNames.length).map (ty ∘ other) ++ [date, timestamp, time, duration] ++
     [decimal 10 2, decimal 20 4, decimal 30 0, decimal 38 10, decimalUnresolved, unresolved, fnRef,
       ty error]

@@ -333,10 +333,8 @@ object TyperRules:
         ErrorType(s"Type error in ${op}: ${leftTpe} ${op} ${rightTpe}")
       case (BinaryExprType.Divide, l, r)
           if exactDivision && isNumberOrNull(l) && isNumberOrNull(r) =>
-        if (l == FloatType || r == FloatType) && l != DoubleType && r != DoubleType then
-          FloatType
-        else
-          DoubleType
+        // FLOAT and REAL without a wider type stay as they are
+        Seq(DoubleType, FloatType, RealType).find(t => l == t || r == t).getOrElse(DoubleType)
       case (_, l, r) =>
         temporalType(op, l, r).getOrElse(otherArithmeticType(op, l, r))
 
@@ -349,10 +347,10 @@ object TyperRules:
       case (_, l: DecimalType, r: DecimalType) =>
         decimalLub(l, r)
       // FLOAT with a decimal stays FLOAT (32-bit), as in DuckDB
-      case (_, _: DecimalType, FloatType) | (_, FloatType, _: DecimalType) =>
-        FloatType
-      case (_, _: DecimalType, DoubleType) | (_, DoubleType, _: DecimalType) =>
-        DoubleType
+      case (_, _: DecimalType, f @ (RealType | FloatType | DoubleType)) =>
+        f
+      case (_, f @ (RealType | FloatType | DoubleType), _: DecimalType) =>
+        f
       case (_, d: DecimalType, r) if isNumericOrNull(r) =>
         d
       case (_, l, d: DecimalType) if isNumericOrNull(l) =>
@@ -382,9 +380,7 @@ object TyperRules:
 
   private def isTemporal(t: Type): Boolean = isInstant(t) || isTime(t) || t == DurationType
 
-  private def isNumberOrNull(t: Type): Boolean = t.isInstanceOf[DecimalType] || isNumericOrNull(t)
-
-  private def isDays(t: Type): Boolean = t == IntType || t == LongType
+  private def isNumberOrNull(t: Type): Boolean = TypeInference.isNumeric(t) || t == NullType
 
   private val plainTimestamp: Type = TimestampType(TimestampField.TIMESTAMP, withTimeZone = false)
 
@@ -394,14 +390,15 @@ object TyperRules:
     * time, and durations scaled by a number. NULL takes the other operand's type
     */
   private def temporalType(op: BinaryExprType, l: Type, r: Type): Option[Type] =
-    val add                        = op == BinaryExprType.Add
-    val sub                        = op == BinaryExprType.Subtract
-    def isNumber(t: Type): Boolean = isNumberOrNull(t) && t != NullType
-    if op == BinaryExprType.Multiply &&
-      (l == DurationType && isNumber(r) || isNumber(l) && r == DurationType)
+    val add = op == BinaryExprType.Add
+    val sub = op == BinaryExprType.Subtract
+    if op == BinaryExprType.Multiply && (
+        l == DurationType && TypeInference.isNumeric(r) ||
+          TypeInference.isNumeric(l) && r == DurationType
+      )
     then
       Some(DurationType)
-    else if op == BinaryExprType.Divide && l == DurationType && isNumber(r) then
+    else if op == BinaryExprType.Divide && l == DurationType && TypeInference.isNumeric(r) then
       Some(DurationType)
     else if !add && !sub then
       None
@@ -409,7 +406,7 @@ object TyperRules:
       Some(r)
     else if r == NullType && isTemporal(l) then
       Some(l)
-    else if l == DateType && isDays(r) || add && isDays(l) && r == DateType then
+    else if l == DateType && isInteger(r) || add && isInteger(l) && r == DateType then
       Some(DateType)
     else if sub && l == DateType && r == DateType then
       Some(LongType)
@@ -435,17 +432,7 @@ object TyperRules:
 
   end temporalType
 
-  /**
-    * The largest decimal precision of the supported engines
-    */
-  private inline val maxDecimalPrecision = 38
-
-  private def isNumericOrNull(t: Type): Boolean =
-    t match
-      case IntType | LongType | FloatType | DoubleType | NullType =>
-        true
-      case _ =>
-        false
+  private def isNumericOrNull(t: Type): Boolean = TypeInference.isPlainNumeric(t) || t == NullType
 
   /**
     * An operand whose type is not known yet, so the operator result has to wait for it
@@ -465,9 +452,7 @@ object TyperRules:
   private def decimalLub(l: DecimalType, r: DecimalType): DecimalType =
     (l.precision, l.scale, r.precision, r.scale) match
       case (IntConstant(p1), IntConstant(s1), IntConstant(p2), IntConstant(s2)) =>
-        val scale         = s1.max(s2)
-        val integerDigits = (p1 - s1).max(p2 - s2).max(0)
-        DecimalType.of((integerDigits + scale).min(maxDecimalPrecision), scale)
+        TypeInference.decimalOf((p1 - s1).max(p2 - s2).max(0), s1.max(s2))
       case _ =>
         // Unreachable: a resolved decimal has constant precision and scale
         l
@@ -489,10 +474,7 @@ object TyperRules:
       case (_, e: ErrorType) =>
         e
       // Numeric comparisons
-      case (
-            IntType | LongType | FloatType | DoubleType | _: DecimalType,
-            IntType | LongType | FloatType | DoubleType | _: DecimalType
-          ) =>
+      case (l, r) if TypeInference.isNumeric(l) && TypeInference.isNumeric(r) =>
         BooleanType
       // String comparisons
       case (StringType, StringType) =>

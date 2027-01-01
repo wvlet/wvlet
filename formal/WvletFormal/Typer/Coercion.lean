@@ -10,15 +10,18 @@ namespace Wvlet.Typer
 
 /--
 The types the coercion rules distinguish. `other n` stands for any data type that no rule
-mentions, which the rules compare only by equality: date, short, byte, real, decimal(p, s),
-varchar(n), arrays, and so on. `error` abstracts every `ErrorType(msg)`; the message is not
+mentions, which the rules compare only by equality: date, varchar(n), arrays, and so on. Decimals
+aren't in this domain: their common type is in CommonType.lean. `error` abstracts every `ErrorType(msg)`; the message is not
 modelled. Type variables are out of scope (see formal/README.md).
 -/
 inductive Ty where
   | noType
   | null
+  | byte
+  | short
   | int
   | long
+  | real
   | float
   | double
   | boolean
@@ -29,12 +32,15 @@ inductive Ty where
 
 namespace Ty
 
-/-- Position in the numeric widening chain int < long < float < double. -/
+/-- Position in the numeric widening chain byte < short < int < long < real < float < double. -/
 def numRank : Ty → Option Nat
-  | int => some 0
-  | long => some 1
-  | float => some 2
-  | double => some 3
+  | byte => some 0
+  | short => some 1
+  | int => some 2
+  | long => some 3
+  | real => some 4
+  | float => some 5
+  | double => some 6
   | _ => none
 
 def isNumeric (t : Ty) : Bool := t.numRank.isSome
@@ -54,15 +60,12 @@ def unify (t1 t2 : Ty) : Ty :=
     | t, noType => t
     | null, t => t
     | t, null => t
-    | int, long | long, int => long
-    | int, float | float, int => float
-    | int, double | double, int => double
-    | long, float | float, long => float
-    | long, double | double, long => double
-    | float, double | double, float => double
     | error, _ => error
     | _, error => error
-    | _, _ => error
+    | a, b =>
+      match a.numRank, b.numRank with
+      | some i, some j => if i ≤ j then b else a
+      | _, _ => error
 
 /-- `TypeInference.canCoerce`. -/
 def canCoerce (src dst : Ty) : Bool :=
@@ -71,11 +74,12 @@ def canCoerce (src dst : Ty) : Bool :=
     match src, dst with
     | null, _ => true
     | noType, _ | _, noType => true
-    | int, long | int, float | int, double => true
-    | long, float | long, double => true
-    | float, double => true
-    | int, string | long, string | float, string | double, string | boolean, string => true
-    | _, _ => false
+    | boolean, string => true
+    | a, b =>
+      match a.numRank, b.numRank with
+      | some i, some j => i ≤ j
+      | some _, none => b = string
+      | _, _ => false
 
 /-- `TypeInference.widen`. -/
 def widen (src dst : Ty) : Ty :=
@@ -83,7 +87,7 @@ def widen (src dst : Ty) : Ty :=
 
 /-- `TypeInference.findNumericCommonType`: the widest numeric type present. -/
 def findNumericCommonType (ts : List Ty) : Option Ty :=
-  if ts.all isNumeric then [double, float, long, int].find? (· ∈ ts) else none
+  if ts.all isNumeric then [double, float, real, long, int, short, byte].find? (· ∈ ts) else none
 
 /-- `TypeInference.findStringCommonType`. -/
 def findStringCommonType (ts : List Ty) : Option Ty :=
@@ -103,7 +107,7 @@ def findCommonType (ts : List Ty) : Ty :=
 /-! ## The widening order
 
 `le a b`: a value of type `a` can be widened to `b`. NoType is below everything, NULL is below
-every type, the numeric types form the chain int < long < float < double, and `error` is the top.
+every type, the numeric types form the chain of `numRank`, and `error` is the top.
 It is `canCoerce` without the string-concatenation rule and without treating NoType as a
 wildcard (`le_iff_canCoerce`).
 -/
@@ -200,7 +204,12 @@ theorem le_iff_canCoerce (a b : Ty) (ha : a ≠ noType) (hb : b ≠ noType) (he 
 /-- Upper bound: both sides of a successful `unify` can be coerced to the result. -/
 theorem unify_upper_canCoerce (a b : Ty) (h : unify a b ≠ error) :
     canCoerce a (unify a b) = true ∧ canCoerce b (unify a b) = true := by
-  cases a <;> cases b <;> simp_all [unify, canCoerce] <;> split at * <;> simp_all
+  cases a <;> cases b <;>
+    first
+    | exact ⟨by decide, by decide⟩
+    | exact absurd (by decide) h
+    | (simp [unify, numRank] at h; done)
+    | (simp only [unify, numRank] at h ⊢; split <;> simp_all [canCoerce])
 
 /--
 Least: any type that both sides widen to, without the string rule, is reachable from the result.
@@ -276,24 +285,33 @@ theorem foldl_unify_noType_isLub (ts : List Ty) : IsLubList (ts.foldl unify noTy
   · exact hc y hy
 
 private theorem find_widest_isLub (ts : List Ty) (h : ts ≠ []) (hn : ts.all isNumeric = true) :
-    ∃ r, [double, float, long, int].find? (· ∈ ts) = some r ∧ IsLubList r ts := by
-  have hmem : ∀ x ∈ ts, x = int ∨ x = long ∨ x = float ∨ x = double := by
+    ∃ r, [double, float, real, long, int, short, byte].find? (· ∈ ts) = some r ∧ IsLubList r ts := by
+  have hmem : ∀ x ∈ ts, x = double ∨ x = float ∨ x = real ∨ x = long ∨ x = int ∨ x = short ∨ x = byte := by
     intro x hx
     have := List.all_eq_true.mp hn x hx
     cases x <;> simp_all [isNumeric, numRank]
   obtain ⟨y, hy⟩ := List.exists_mem_of_ne_nil ts h
-  by_cases hd : double ∈ ts
-  · refine ⟨double, by simp [List.find?, hd], ?_, fun c hc => hc _ hd⟩
-    intro x hx; rcases hmem x hx with rfl | rfl | rfl | rfl <;> simp [le, numRank]
-  by_cases hf : float ∈ ts
-  · refine ⟨float, by simp [List.find?, hd, hf], ?_, fun c hc => hc _ hf⟩
-    intro x hx; rcases hmem x hx with rfl | rfl | rfl | rfl <;> simp_all [le, numRank]
-  by_cases hl : long ∈ ts
-  · refine ⟨long, by simp [List.find?, hd, hf, hl], ?_, fun c hc => hc _ hl⟩
-    intro x hx; rcases hmem x hx with rfl | rfl | rfl | rfl <;> simp_all [le, numRank]
-  have hi : int ∈ ts := by rcases hmem y hy with rfl | rfl | rfl | rfl <;> simp_all
-  refine ⟨int, by simp [List.find?, hd, hf, hl, hi], ?_, fun c hc => hc _ hi⟩
-  intro x hx; rcases hmem x hx with rfl | rfl | rfl | rfl <;> simp_all [le]
+  by_cases h0 : double ∈ ts
+  · refine ⟨double, by simp [List.find?, h0], ?_, fun c hc => hc _ h0⟩
+    intro x hx; rcases hmem x hx with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp_all [le, numRank]
+  by_cases h1 : float ∈ ts
+  · refine ⟨float, by simp [List.find?, h0, h1], ?_, fun c hc => hc _ h1⟩
+    intro x hx; rcases hmem x hx with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp_all [le, numRank]
+  by_cases h2 : real ∈ ts
+  · refine ⟨real, by simp [List.find?, h0, h1, h2], ?_, fun c hc => hc _ h2⟩
+    intro x hx; rcases hmem x hx with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp_all [le, numRank]
+  by_cases h3 : long ∈ ts
+  · refine ⟨long, by simp [List.find?, h0, h1, h2, h3], ?_, fun c hc => hc _ h3⟩
+    intro x hx; rcases hmem x hx with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp_all [le, numRank]
+  by_cases h4 : int ∈ ts
+  · refine ⟨int, by simp [List.find?, h0, h1, h2, h3, h4], ?_, fun c hc => hc _ h4⟩
+    intro x hx; rcases hmem x hx with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp_all [le, numRank]
+  by_cases h5 : short ∈ ts
+  · refine ⟨short, by simp [List.find?, h0, h1, h2, h3, h4, h5], ?_, fun c hc => hc _ h5⟩
+    intro x hx; rcases hmem x hx with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp_all [le, numRank]
+  have h6 : byte ∈ ts := by rcases hmem y hy with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp_all
+  refine ⟨byte, by simp [List.find?, h0, h1, h2, h3, h4, h5, h6], ?_, fun c hc => hc _ h6⟩
+  intro x hx; rcases hmem x hx with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp_all [le]
 
 /-- A non-numeric type and a different type have no common upper bound except `error`. -/
 private theorem top_of_incomparable (e f c : Ty) (hen : e.isNumeric = false) (hfe : f ≠ e)

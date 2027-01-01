@@ -31,15 +31,45 @@ import wvlet.lang.model.Type.TypeVar
   *   - NULL type handling
   *
   * `unify`, `findCommonType`, `canCoerce`, and `widen` are modelled in Lean
-  * (formal/WvletFormal/Typer/Coercion.lean), which proves their laws; `TypeCoercionConformanceTest`
-  * replays the model's traces against this object. Update the model first when changing them.
+  * (formal/WvletFormal/Typer/Coercion.lean, and CommonType.lean for decimals), which proves their
+  * laws; `TypeCoercionConformanceTest` replays the model's traces against this object. Update the
+  * model first when changing them.
   */
 object TypeInference:
 
-  /**
-    * Numeric type promotion order (widest first)
-    */
-  private val numericPromotionOrder: Seq[DataType] = Seq(DoubleType, FloatType, LongType, IntType)
+  /** The position in the widening chain of numeric types without decimals, negative for others */
+  private def numericRank(t: Type): Int =
+    t match
+      case ByteType =>
+        0
+      case ShortType =>
+        1
+      case IntType =>
+        2
+      case LongType =>
+        3
+      case RealType =>
+        4
+      case FloatType =>
+        5
+      case DoubleType =>
+        6
+      case _ =>
+        -1
+
+  /** A number other than a decimal */
+  def isPlainNumeric(t: Type): Boolean = numericRank(t) >= 0
+
+  def isNumeric(t: Type): Boolean = t.isInstanceOf[DecimalType] || isPlainNumeric(t)
+
+  /** The largest decimal precision of the supported engines */
+  inline val MaxDecimalPrecision = 38
+
+  /** The smallest decimal with the given digits before the point and the scale, of 38 digits */
+  def decimalOf(integerDigits: Int, scale: Int): DecimalType = DecimalType.of(
+    (integerDigits + scale).min(MaxDecimalPrecision),
+    scale
+  )
 
   /**
     * Find the common type among a list of types. Used for CASE/WHEN branches, UNION columns, etc.
@@ -77,19 +107,35 @@ object TypeInference:
               .getOrElse(ErrorType(s"No common type found among: ${types.mkString(", ")}"))
 
   /**
-    * Find common numeric type by promotion
+    * The widest numeric type. Integers and decimals become a decimal with the digits of all of
+    * them, up to 38
     */
   private def findNumericCommonType(types: Seq[Type]): Option[Type] =
-    val allNumeric = types.forall {
-      case IntType | LongType | FloatType | DoubleType =>
-        true
-      case _ =>
-        false
-    }
-    if allNumeric then
-      numericPromotionOrder.find(t => types.exists(_ == t))
-    else
+    val (decimals, others) = types.partition(_.isInstanceOf[DecimalType])
+    if !others.forall(isPlainNumeric) then
       None
+    else
+      val widest = others.maxByOption(numericRank)
+      if decimals.isEmpty || widest.exists(numericRank(_) >= numericRank(RealType)) then
+        widest
+      else
+        val digits = types.map {
+          case DecimalType(IntConstant(p), IntConstant(s)) =>
+            Some((p - s, s))
+          case ByteType =>
+            Some((3, 0))
+          case ShortType =>
+            Some((5, 0))
+          case IntType | LongType =>
+            Some((19, 0))
+          case _ =>
+            None
+        }
+        if digits.forall(_.isDefined) then
+          val known = digits.flatten
+          Some(decimalOf(known.map(_._1).max, known.map(_._2).max))
+        else
+          None
 
   /**
     * Find common string type - only if all types are string
@@ -125,14 +171,10 @@ object TypeInference:
         case (NoType, _) | (_, NoType) =>
           true
         // Numeric promotions (widening)
-        case (IntType, LongType | FloatType | DoubleType) =>
-          true
-        case (LongType, FloatType | DoubleType) =>
-          true
-        case (FloatType, DoubleType) =>
-          true
+        case (l, r) if isPlainNumeric(l) && isPlainNumeric(r) =>
+          numericRank(l) <= numericRank(r)
         // String coercion (for concatenation)
-        case (IntType | LongType | FloatType | DoubleType | BooleanType, StringType) =>
+        case (l, StringType) if isPlainNumeric(l) || l == BooleanType =>
           true
         // TypeVar can be coerced to any type (will be resolved later)
         case (_: TypeVar, _) | (_, _: TypeVar) =>
@@ -192,18 +234,11 @@ object TypeInference:
         case (t, _: TypeVar) =>
           t
         // Numeric unification - promote to wider type
-        case (IntType, LongType) | (LongType, IntType) =>
-          LongType
-        case (IntType, FloatType) | (FloatType, IntType) =>
-          FloatType
-        case (IntType, DoubleType) | (DoubleType, IntType) =>
-          DoubleType
-        case (LongType, FloatType) | (FloatType, LongType) =>
-          FloatType
-        case (LongType, DoubleType) | (DoubleType, LongType) =>
-          DoubleType
-        case (FloatType, DoubleType) | (DoubleType, FloatType) =>
-          DoubleType
+        case (l, r) if isPlainNumeric(l) && isPlainNumeric(r) =>
+          if numericRank(l) <= numericRank(r) then
+            r
+          else
+            l
         // ErrorType propagates
         case (e: ErrorType, _) =>
           e

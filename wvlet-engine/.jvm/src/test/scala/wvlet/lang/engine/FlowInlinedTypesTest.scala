@@ -30,6 +30,36 @@ class FlowInlinedTypesTest extends UniTest:
         "select 'a' from t"
       ),
       (
+        "truncate an if of an integer and a decimal",
+        "",
+        "from t\nselect (if id = 1 then 1 else 2.7).to_int as x",
+        "select id from t"
+      ),
+      (
+        "truncate a case of decimals with different scales",
+        "",
+        "from t\nselect (case when id = 1 then 1.5 else 2.75).to_int as x",
+        "select id from t"
+      ),
+      (
+        "truncate an if of a decimal and a double",
+        "",
+        "from t\nselect (if id = 1 then 1.7 else 2.7e0).to_int as x",
+        "select id from t"
+      ),
+      (
+        "truncate the sum of a small integer and a float",
+        "",
+        "from t\nselect ((id::smallint) + (0.7::float)).to_int as x",
+        "select id from t"
+      ),
+      (
+        "truncate the sum of a small integer and a decimal",
+        "",
+        "from t\nselect ((id::smallint) + 0.7).to_int as x",
+        "select id from t"
+      ),
+      (
         "cast a chain over a val to the declared type of a def",
         "val q = 0\ndef f(x: int): string = (q).or_else(2)",
         "from t\nselect if id = 1 then f(id) else s as x",

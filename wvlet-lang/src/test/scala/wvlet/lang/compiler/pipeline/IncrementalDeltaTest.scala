@@ -1,6 +1,8 @@
 package wvlet.lang.compiler.pipeline
 
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.CompileResult
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
@@ -302,6 +304,29 @@ class IncrementalDeltaTest extends UniTest:
       case other =>
         fail(s"Unexpected plan: ${other}")
     WvletGenerator().print(plan) shouldContain "model m extends a, b with"
+  }
+
+  test("accept any number for a column declared with a numeric type") {
+    def compiled(score: String): CompileResult =
+      val wv =
+        s"""type scored = {
+           |  id: int
+           |  score: double
+           |}
+           |
+           |model m extends scored = {
+           |  from [[1]] as t(id)
+           |  select id, ${score} as score
+           |}""".stripMargin
+      Compiler(CompilerOptions(workEnv = WorkEnv("."))).compileSingleUnit(
+        CompilationUnit.fromWvletString(wv)
+      )
+    for score <- List("2.5", "(if id = 1 then 1 else 2.5)", "(case when id = 1 then 1.5 else 2.75)")
+    do
+      compiled(score).hasFailures shouldBe false
+    intercept[WvletLangException] {
+      compiled("true")
+    }.getMessage shouldContain "it is declared as double"
   }
 
 end IncrementalDeltaTest
