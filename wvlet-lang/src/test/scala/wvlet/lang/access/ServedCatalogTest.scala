@@ -98,6 +98,10 @@ class ServedCatalogTest extends UniTest:
       throw result.failureException
     GenSQL.generateSQL(unit)(using result.context)
 
+  private def denied(wv: String): Unit =
+    intercept[WvletLangException](sqlOf(newCompiler(alice), wv)).statusCode shouldBe
+      StatusCode.PERMISSION_DENIED
+
   private def notFound(wv: String): WvletLangException =
     val e = intercept[WvletLangException](sqlOf(newCompiler(alice), wv))
     e.statusCode shouldNotBe StatusCode.PERMISSION_DENIED
@@ -132,11 +136,11 @@ class ServedCatalogTest extends UniTest:
 
   test("should hide a granted catalog the connection doesn't serve") {
     // Unresolved 4-part names need an admin
-    intercept[WvletLangException](sqlOf(newCompiler(alice), "from tr.secret.analytics.daily"))
+    denied("from tr.secret.analytics.daily")
     notFound("from secret.analytics.daily")
     // `fin` belongs to connection b: through the active connection it would be another database
     notFound("from fin.analytics.daily")
-    intercept[WvletLangException](sqlOf(newCompiler(alice), "from tr.fin.analytics.daily"))
+    denied("from tr.fin.analytics.daily")
   }
 
   test("should check a pinned model's body against its connector") {
@@ -149,7 +153,8 @@ class ServedCatalogTest extends UniTest:
   }
 
   test("should let admins reach any catalog") {
-    sqlOf(newCompiler(Principal.admin), "from tr.secret.analytics.daily") shouldContain "secret"
+    for c <- Seq("secret", "fin", "system") do
+      sqlOf(newCompiler(Principal.admin), s"from tr.${c}.analytics.daily") shouldContain c
     sqlOf(newCompiler(Principal.admin), "from fin.analytics.daily") shouldContain "fin"
   }
 
@@ -169,7 +174,7 @@ class ServedCatalogTest extends UniTest:
     val e = intercept[WvletLangException](sqlOf(newCompiler(bob), "from information_schema.daily"))
     e.statusCode shouldNotBe StatusCode.PERMISSION_DENIED
     // Trino's `system` catalog is a catalog like others: unlisted, it is absent
-    intercept[WvletLangException](sqlOf(newCompiler(alice), "from tr.system.analytics.daily"))
+    denied("from tr.system.analytics.daily")
   }
 
 end ServedCatalogTest

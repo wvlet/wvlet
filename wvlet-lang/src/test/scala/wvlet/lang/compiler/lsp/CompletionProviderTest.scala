@@ -713,6 +713,7 @@ class CompletionProviderTest extends UniTest:
 
   test("should rank the functions of a type before the aggregates of a column"):
     val ls = labels("from [['a']] as t(name)\nselect name.")
+    Seq("trim", "concat").foreach(f => ls shouldContain f)
     ls.indexOf("upper") < ls.indexOf("arbitrary") shouldBe true
     ls.indexOf("trim") < ls.indexOf("count") shouldBe true
     ls.indexOf("concat") < ls.indexOf("upper") shouldBe true

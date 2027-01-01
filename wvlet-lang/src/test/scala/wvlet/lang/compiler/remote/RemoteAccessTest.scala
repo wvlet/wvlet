@@ -124,9 +124,10 @@ class RemoteAccessTest extends UniTest:
 
   test("should allow nothing remote without prefixes") {
     withPolicy(RemoteAccessPolicy.allowPrefixes(Nil)) {
-      Seq("https://a.com/x.parquet", "s3://b/x.parquet", "file:///x.parquet").foreach { p =>
-        intercept[WvletLangException](RemoteAccess.checkReference(p))
+      Seq("https://a.com/x.parquet", "s3://b/x.parquet").foreach { p =>
+        fails(StatusCode.PERMISSION_DENIED)(RemoteAccess.checkReference(p))
       }
+      fails(StatusCode.INVALID_ARGUMENT)(RemoteAccess.checkReference("file:///x.parquet"))
       RemoteAccess.checkReference("data/x.parquet")
     }
   }
@@ -201,9 +202,12 @@ class RemoteAccessTest extends UniTest:
   }
 
   test("should not follow a redirect away from http(s), or to an unclear location") {
-    Seq("http://a.com/y", "http://localhost/y", "file:///etc/passwd", "s3://b/y").foreach { t =>
-      intercept[WvletLangException](base.redirectTo(t))
-    }
+    Seq(
+      "http://a.com/y"     -> StatusCode.PERMISSION_DENIED,
+      "http://localhost/y" -> StatusCode.PERMISSION_DENIED,
+      "s3://b/y"           -> StatusCode.PERMISSION_DENIED,
+      "file:///etc/passwd" -> StatusCode.INVALID_ARGUMENT
+    ).foreach((target, code) => fails(code)(base.redirectTo(target)))
     Seq("../y", "/a/%2e%2e/y", "https://u:p@b.com/y", "https://b.com\\@c.com/y", "//").foreach {
       t =>
         fails(StatusCode.INVALID_ARGUMENT)(base.redirectTo(t))

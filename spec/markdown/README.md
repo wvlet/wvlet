@@ -26,11 +26,7 @@ These tests follow the spec-driven testing pattern used in Wvlet:
 ## Running Tests
 
 ```bash
-# Run all markdown spec tests
-./sbt "langJVM/testOnly *ParserSpecMarkdown"
-
-# Run a specific markdown spec
-./sbt "langJVM/testOnly *ParserSpecMarkdown -- spec:markdown:heading.md"
+./sbt "langJVM/testOnly *MarkdownWriterTest *MarkdownScannerTest"
 ```
 
 ## CST Design

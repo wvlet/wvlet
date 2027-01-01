@@ -16,6 +16,7 @@ package wvlet.lang.compiler.typer
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.CompiledText
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
@@ -355,13 +356,17 @@ class MissingColumnCheckTest extends UniTest:
   }
 
   test("check models that join themselves in time") {
-    val models = (1 to 24).map { i =>
+    val models = (1 to 30).map { i =>
       s"model m${i} = {\n  from m${i - 1} as a\n  join m${i - 1} as b on a.id = b.id\n" +
         "  select a.id, b.v\n}\n"
     }
+    val start = System.nanoTime()
     compile(
-      s"model m0 = {\n  from [[1, 2]] as t(id, v)\n}\n${models.mkString}from m24\nwhere v > 1"
+      s"model m0 = {\n  from [[1, 2]] as t(id, v)\n}\n${models.mkString}from m30\nwhere v > 1"
     )
+    val millis = (System.nanoTime() - start) / 1000000
+    debug(s"compiled in ${millis} ms")
+    (millis < CompiledText.slowInputMillis) shouldBe true
   }
 
   test("report the file of a fragment defined in another file") {

@@ -111,7 +111,7 @@ class TrinoPivotTest extends UniTest:
 
   test("find the rows whose pivot key is NULL") {
     sql(s"${rows}\npivot on s in ('a', null)\ngroup by id\nagg k.sum") shouldContain
-      "sum(k) filter (where s is null) as "
+      "sum(k) filter (where s is null) as \"null\""
   }
 
   test("filter the aggregates of an input whose columns are unknown") {

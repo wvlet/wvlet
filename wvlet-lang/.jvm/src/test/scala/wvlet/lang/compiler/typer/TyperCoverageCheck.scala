@@ -14,6 +14,8 @@
 package wvlet.lang.compiler.typer
 
 import wvlet.uni.test.UniTest
+
+import scala.util.control.NonFatal
 import wvlet.lang.compiler.{CompilationUnit, Compiler, CompilerOptions, WorkEnv}
 import wvlet.lang.model.DataType
 import wvlet.lang.model.plan.{LogicalPlan, Relation}
@@ -111,11 +113,15 @@ class TyperCoverageCheck extends UniTest:
         resolvedPlans += unit.resolvedPlan
         compiled += 1
       catch
-        case e: Throwable =>
+        case NonFatal(e) =>
           // Specs requiring a catalog (DB connection) cannot be compiled standalone; they are
           // covered by the runner-side spec tests
           needsCatalog += 1
     }
+
+    val minCompiled = 180
+    if compiled < minCompiled then
+      fail(s"Only ${compiled} specs compiled (expected >= ${minCompiled}), so the ratios mean less")
 
     val c = measure(resolvedPlans.result())
     info(f"compiled ${compiled}/${wvFiles.length} specs (${needsCatalog} need a catalog)")

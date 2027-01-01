@@ -14,8 +14,8 @@ import wvlet.uni.test.UniTest
   *
   *   - JSON cases exercise the [[JSONAnalyzer]] dispatch path, which is pure-Scala and works
   *     identically on JVM, JS, and Native.
-  *   - Parquet cases exercise the [[DuckDB]] backend; they are skipped on platforms without a
-  *     DuckDB backend (Scala.js today).
+  *   - Parquet cases exercise the [[DuckDB]] backend; they are skipped where libduckdb can't be
+  *     loaded.
   *
   * Test data lives in the `spec` folder. The working directory at test time is the repo root for
   * all three platform test runners.

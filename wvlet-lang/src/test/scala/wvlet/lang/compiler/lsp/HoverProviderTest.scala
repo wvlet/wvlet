@@ -113,6 +113,7 @@ class HoverProviderTest extends UniTest:
     val src    = "from [[2024, 1]] as t(year, v)\nselect t.year"
     val offset = src.lastIndexOf("year") + 1
     val result = hover(src, offset)
+    result.map(_.content).getOrElse("") shouldContain "year: int"
     result.foreach(r => r.content shouldNotContain "member of")
 
   test("should show the def signature when hovering a user-defined row method"):

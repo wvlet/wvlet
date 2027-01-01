@@ -135,7 +135,7 @@ class StaticCatalogDdlWarningTest extends UniTest:
   }
 
   test("never fail the compilation, even in strict mode") {
-    val compiler  = Compiler(CompilerOptions(workEnv = WorkEnv(".")))
+    val compiler  = Compiler(CompilerOptions(workEnv = WorkEnv(".")).withFailOnTypeErrors(true))
     val defsUnit  = CompilationUnit.fromWvletString(importedCatalog)
     val queryUnit = CompilationUnit.fromWvletString("drop table sales.unknown_table\n")
     val result    = compiler.compileMultipleUnits(List(defsUnit), queryUnit)

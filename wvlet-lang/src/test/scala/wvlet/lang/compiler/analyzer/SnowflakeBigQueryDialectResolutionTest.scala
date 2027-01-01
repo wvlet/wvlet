@@ -23,9 +23,9 @@ import wvlet.lang.compiler.codegen.GenSQL
 
 /**
   * Standard library functions define `in snowflake` and `in bigquery` variants where those engines
-  * differ from the others. Neither engine has an execution backend in this repository, so these
-  * tests verify the generated SQL for each compile target, and that the DuckDB output is unaffected
-  * by the added variants.
+  * differ from the others. These tests check the SQL for each compile target, and that the SQL for
+  * DuckDB doesn't change. `SnowflakeStdLibSpec` runs the variants on a Snowflake account, by hand;
+  * nothing here runs BigQuery.
   */
 class SnowflakeBigQueryDialectResolutionTest extends UniTest:
 

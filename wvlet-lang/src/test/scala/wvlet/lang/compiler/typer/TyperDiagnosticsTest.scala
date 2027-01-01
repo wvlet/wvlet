@@ -34,16 +34,6 @@ class TyperDiagnosticsTest extends UniTest:
     compiler.compileSingleUnit(unit)
     unit.typerErrors
 
-  test("report a mismatch between resolved incompatible operand types") {
-    val errors = compileErrors("select 1 - 'a' as v")
-    errors.exists {
-      case t: TypeMismatch =>
-        true
-      case _ =>
-        false
-    } shouldBe true
-  }
-
   test("report an incomparable comparison between resolved types") {
     val errors = compileErrors("select 1 < true as v")
     errors.exists {

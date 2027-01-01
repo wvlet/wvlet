@@ -68,33 +68,23 @@ class StdLibProbeTest extends UniTest:
     sql shouldContain "log10(100.0)"
   }
 
-  test("probe map literal typing") {
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.DuckDB))
-    val unit     = CompilationUnit.fromWvletString(
-      "select map {\"a\": 1} as m\nselect m.keys as ks, m.get('a') as v\n"
-    )
-    val result = compiler.compileSingleUnit(unit)
-    info(unit.resolvedPlan.pp)
-    val sql = GenSQL.generateSQL(unit)(using result.context)
-    info(sql)
-    sql shouldContain "map_keys(m)"
+  test("resolve methods on a map literal") {
+    generateSQL("select map {\"a\": 1} as m\nselect m.keys as ks, m.get('a') as v\n") shouldContain
+      "map_keys(m)"
   }
 
-  test("probe chained array methods") {
+  test("resolve chained array methods") {
     val sql = generateSQL("select [3, 1, 2].distinct.sort as s\n")
-    info(sql)
     sql shouldContain "list_sort(array_distinct("
   }
 
-  test("probe a member call with args chained on an inlined array member") {
+  test("resolve a member call with args chained on an inlined array member") {
     val sql = generateSQL("from [[1]] as t(i)\nselect [3, 1, 2].sort.mk_string(',') as s\n")
-    info(sql)
     sql shouldContain "array_to_string(list_sort("
   }
 
-  test("probe a member call with args chained on an arg-taking member") {
+  test("resolve a member call with args chained on an arg-taking member") {
     val sql = generateSQL("from [[1]] as t(i)\nselect [3, 1, 2].concat([9]).mk_string(',') as s\n")
-    info(sql)
     sql shouldContain "array_to_string(list_concat("
   }
 
@@ -141,9 +131,8 @@ class StdLibProbeTest extends UniTest:
     sql shouldNotContain "uuid()"
   }
 
-  test("probe a member call with args chained on map keys") {
+  test("resolve a member call with args chained on map keys") {
     val sql = generateSQL("select map {\"a\": 1} as m\nselect m.keys.mk_string(',') as ks\n")
-    info(sql)
     sql shouldContain "array_to_string(map_keys(m)"
   }
 

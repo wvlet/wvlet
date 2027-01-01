@@ -113,7 +113,7 @@ class TrinoTest extends UniTest:
     }
   }
 
-  test("execute falls back to any for compound / unknown column types") {
+  test("execute reads the types of arrays and maps") {
     val body =
       """{
       |  "id": "q4",
@@ -128,7 +128,7 @@ class TrinoTest extends UniTest:
       val cfg = TrinoConfig(host = "localhost", port = port, user = "u")
       val r   = Trino.execute("select 1", cfg)
       r.columns.map(_.name.name) shouldBe List("ids", "tags")
-      // Compound types map to AnyType rather than throwing; rows are still rendered as JSON.
+      r.columns.map(_.dataType.typeDescription) shouldBe List("array(long)", "map")
       r.columnCount shouldBe 2
       r.rowCount shouldBe 1
       val row = r.rows.head.values

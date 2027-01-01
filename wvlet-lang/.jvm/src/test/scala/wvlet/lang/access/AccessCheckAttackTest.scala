@@ -170,6 +170,7 @@ class AccessCheckAttackTest extends UniTest:
     "Project.selectItems",
     "RunFlow.args",
     "Sample.keys",
+    "Sample.size",
     "SelectAsAlias.target",
     "ShiftColumns.shiftItems",
     "ShowQuery.name",
@@ -432,7 +433,8 @@ class AccessCheckAttackTest extends UniTest:
       ("Wvlet on the engine", () => wvletQueries, DBType.Wvlet, 100),
       ("SQL on Trino", () => sqlQueries, DBType.Trino, 80),
       ("SQL on Snowflake", () => sqlQueries, DBType.Snowflake, 80),
-      ("SQL on DuckDB", () => sqlQueries, DBType.DuckDB, 80)
+      ("SQL on DuckDB", () => sqlQueries, DBType.DuckDB, 80),
+      ("SQL on the engine", () => sqlQueries, DBType.Wvlet, 80)
     )
   do
     test(s"should let no place of a query reach a hidden table: ${name}") {

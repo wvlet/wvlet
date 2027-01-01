@@ -123,7 +123,7 @@ class ForLoopTypingTest extends UniTest:
       compileForLoop("""for i in [1, 2] until i > 1 {
           |  select i
           |}""".stripMargin)
-    }
+    }.statusCode shouldBe StatusCode.SYNTAX_ERROR
   }
 
 end ForLoopTypingTest

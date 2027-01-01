@@ -13,8 +13,6 @@ import wvlet.lang.model.plan.ModelDef
 import wvlet.lang.model.plan.PackageDef
 import wvlet.lang.model.plan.AliasedRelation
 import wvlet.lang.model.plan.Project
-import wvlet.lang.model.plan.Query
-import wvlet.lang.model.plan.Relation
 import wvlet.lang.model.expr.FalseLiteral
 import wvlet.lang.model.expr.InRelation
 import wvlet.lang.model.plan.Filter
@@ -23,20 +21,7 @@ import wvlet.lang.api.Span
 import wvlet.uni.test.UniTest
 
 /** Which queries of incremental models have a delta rule, and the delta plan's source scans */
-class IncrementalDeltaTest extends UniTest:
-
-  private def queryOf(wv: String): Relation =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv(".")))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    compiler.compileSingleUnit(unit)
-    var query: Option[Relation] = None
-    unit
-      .resolvedPlan
-      .traverse {
-        case q: Query if query.isEmpty =>
-          query = Some(q)
-      }
-    query.getOrElse(fail(s"No query in ${wv}"))
+class IncrementalDeltaTest extends UniTest with QueryOfText:
 
   private def noDeltaRule(wv: String): Option[String] = IncrementalDelta.noDeltaRule(queryOf(wv))
 

@@ -44,17 +44,25 @@ class StdlibCastDialectTest extends UniTest:
     duckdb shouldContain "cast(trunc(cast(x as double)) as bigint) as b"
     duckdb shouldContain "cast(cast(x as double) as boolean) as c"
 
+    duckdb shouldContain "cast(trunc(cast(x as double)) as bigint) as f"
+    duckdb shouldContain "cast(trunc(x) as bigint) as l"
+
     val trino = generateSQL(query, DBType.Trino)
     trino shouldContain "cast(truncate(x) as bigint) as a"
     trino shouldContain "cast(truncate(cast(x as double)) as bigint) as b"
     trino shouldContain "cast(truncate(cast(x as double)) as bigint) as f"
+    trino shouldContain "cast(truncate(x) as bigint) as l"
 
     val snowflake = generateSQL(query, DBType.Snowflake)
     snowflake shouldContain "cast(trunc(x) as bigint) as a"
     snowflake shouldContain "cast(trunc(x) as bigint) as l"
 
+    snowflake shouldContain "cast(trunc(cast(x as double)) as bigint) as f"
+
     val bigquery = generateSQL(query, DBType.BigQuery)
     bigquery shouldContain "cast(trunc(x) as int64) as a"
+    bigquery shouldContain "cast(trunc(cast(x as float64)) as int64) as f"
+    bigquery shouldContain "cast(trunc(x) as int64) as l"
     bigquery shouldContain "(cast(x as float64) != 0) as c"
     bigquery shouldContain "(x != 0) as xb"
   }
