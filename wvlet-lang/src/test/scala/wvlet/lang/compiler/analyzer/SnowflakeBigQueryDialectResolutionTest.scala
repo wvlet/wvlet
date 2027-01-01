@@ -13,13 +13,9 @@
  */
 package wvlet.lang.compiler.analyzer
 
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.codegen.GenSQL
 
 /**
   * Standard library functions define `in snowflake` and `in bigquery` variants where those engines
@@ -27,13 +23,7 @@ import wvlet.lang.compiler.codegen.GenSQL
   * DuckDB doesn't change. `SnowflakeStdLibSpec` runs the variants on a Snowflake account, by hand;
   * nothing here runs BigQuery.
   */
-class SnowflakeBigQueryDialectResolutionTest extends UniTest:
-
-  private def generateSQL(wv: String, dbType: DBType): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    GenSQL.generateSQL(unit)(using result.context)
+class SnowflakeBigQueryDialectResolutionTest extends UniTest, SqlPrinting:
 
   private val stringQuery =
     """from [['abc']] as t(s)

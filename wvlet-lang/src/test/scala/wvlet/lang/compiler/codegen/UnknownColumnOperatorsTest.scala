@@ -15,24 +15,15 @@ package wvlet.lang.compiler.codegen
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 
 /**
   * Column operators over a table with no known schema keep the table's other columns through star
   * modifiers, or report that the columns are unknown when the SQL dialect has none
   */
-class UnknownColumnOperatorsTest extends UniTest:
-  private def generateSQL(wv: String, dbType: DBType = DBType.DuckDB): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    GenSQL.generateSQL(unit)(using result.context)
-
+class UnknownColumnOperatorsTest extends UniTest, SqlPrinting:
   private def normalized(sql: String): String = sql
     .linesIterator
     .filterNot(_.startsWith("--"))

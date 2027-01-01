@@ -13,21 +13,15 @@
  */
 package wvlet.lang.compiler.analyzer
 
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 import wvlet.lang.api.{StatusCode, WvletLangException}
-import wvlet.lang.compiler.{CompilationUnit, Compiler, CompilerOptions, DBType, WorkEnv}
-import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.compiler.DBType
 
 /**
   * Tests for the cycle/depth guarded inlining of function bodies and partial queries
   */
-class FunctionInlineTest extends UniTest:
-
-  private def generateSQL(wv: String, dbType: DBType = DBType.DuckDB): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    GenSQL.generateSQL(unit)(using result.context)
+class FunctionInlineTest extends UniTest, SqlPrinting:
 
   test("inline function calls nested in a function body") {
     val sql = generateSQL("""def fn_double(x: int): int = x + x

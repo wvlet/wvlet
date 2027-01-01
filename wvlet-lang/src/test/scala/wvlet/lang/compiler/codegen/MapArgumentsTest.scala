@@ -14,22 +14,18 @@
 package wvlet.lang.compiler.codegen
 
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.uni.test.UniTest
 
 /** The types of a flow query say what the arguments of a map are */
-class MapArgumentsTest extends UniTest:
+class MapArgumentsTest extends UniTest, SqlPrinting:
 
-  private def sql(wv: String, dbType: DBType): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    result.reportAllErrors
-    GenSQL.generateSQL(unit)(using result.context).replaceAll("\\s+", " ")
+  private def sql(wv: String, dbType: DBType): String = generateSQL(wv, dbType).replaceAll(
+    "\\s+",
+    " "
+  )
 
   test("should read columns of lists as the keys and the values") {
     val q = "from [[[1, 2], ['a', 'b']]] as t(ks, vs) select `map`(ks, vs) as m"

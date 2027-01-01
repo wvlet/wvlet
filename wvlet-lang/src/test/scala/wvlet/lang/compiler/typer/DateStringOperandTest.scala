@@ -15,26 +15,15 @@ package wvlet.lang.compiler.typer
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 
 /** A date or a timestamp takes a duration or days, not a string to concatenate */
-class DateStringOperandTest extends UniTest:
-
-  private def sql(query: String, dbType: DBType = DBType.DuckDB): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(query)
-    val result   = compiler.compileSingleUnit(unit)
-    result.failureReport.headOption.foreach((_, e) => throw e)
-    GenSQL.generateSQL(unit)(using result.context)
+class DateStringOperandTest extends UniTest, SqlPrinting:
 
   private def error(query: String, dbType: DBType = DBType.DuckDB): WvletLangException =
-    intercept[WvletLangException](sql(query, dbType))
+    intercept[WvletLangException](generateSQL(query, dbType))
 
   private val dates = "from [['2024-01-01']] as t(s)\n"
 
@@ -54,14 +43,14 @@ class DateStringOperandTest extends UniTest:
   }
 
   test("leave an error inside the operand to --strict, not blame the string added to it") {
-    sql(dates + "select (s::date + s::date) + 'x' as v") shouldContain "'x'"
+    generateSQL(dates + "select (s::date + s::date) + 'x' as v") shouldContain "'x'"
   }
 
   test("accept a duration, days, or a date converted to a string") {
-    sql(dates + "select s::date + 1 as v") shouldContain "+ 1"
-    sql(dates + "select s::date + '1 day':duration as v") shouldContain "interval"
-    sql(dates + "select s::date::string + 'x' as v") shouldContain "'x'"
-    sql(dates + "select s + 'x' as v") shouldContain "'x'"
+    generateSQL(dates + "select s::date + 1 as v") shouldContain "+ 1"
+    generateSQL(dates + "select s::date + '1 day':duration as v") shouldContain "interval"
+    generateSQL(dates + "select s::date::string + 'x' as v") shouldContain "'x'"
+    generateSQL(dates + "select s + 'x' as v") shouldContain "'x'"
   }
 
   test("reject a string added to a date below the last operator of a subquery") {
@@ -73,7 +62,7 @@ class DateStringOperandTest extends UniTest:
   }
 
   test("accept methods of lists in the subquery of a type's def") {
-    sql("""type rows = {
+    generateSQL("""type rows = {
         |  def big: int = (from [[1, [1, 2]]] as t(id, xs) | where xs.max > 1 | select id)
         |  def sums: int = (from [[1, 2]] as t(k, v) | group by k | agg v.sum as s | select s)
         |}

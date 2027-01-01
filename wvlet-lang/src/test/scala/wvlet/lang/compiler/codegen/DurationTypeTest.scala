@@ -13,17 +13,14 @@
  */
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.parser.DataTypeParser
 import wvlet.lang.compiler.parser.SqlParser
-import wvlet.lang.compiler.parser.WvletParser
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.ArrayType
 import wvlet.lang.model.DataType.DurationType
@@ -32,11 +29,12 @@ import wvlet.lang.model.DataType.DurationType
   * Wvlet's duration type is SQL's INTERVAL: Wvlet sources write `duration`, engine and SQL type
   * names say `interval`, and generated SQL keeps INTERVAL
   */
-class DurationTypeTest extends UniTest:
+class DurationTypeTest extends UniTest, SqlPrinting:
 
-  private def wvletToSQL(wv: String, dbType: DBType): String =
-    val plan = WvletParser(CompilationUnit.fromWvletString(wv)).parse()
-    SqlGenerator(CodeFormatterConfig(sqlDBType = dbType)).print(plan).replaceAll("\\s+", " ")
+  private def wvletToSQL(wv: String, dbType: DBType): String = printSQL(wv, dbType).replaceAll(
+    "\\s+",
+    " "
+  )
 
   private def sqlToWvlet(sql: String): String =
     val plan = SqlParser(CompilationUnit.fromSqlString(sql)).parse()
@@ -170,16 +168,11 @@ class DurationTypeTest extends UniTest:
   }
 
   test("should cast only the text of a duration on Trino and Hive") {
-    def compile(wv: String, dbType: DBType): String =
-      val unit   = CompilationUnit.fromWvletString(wv)
-      val result = Compiler(CompilerOptions(workEnv = WorkEnv("target"), dbType = dbType))
-        .compileSingleUnit(unit)
-      result.reportAllErrors
-      GenSQL.generateSQL(unit)(using result.context)
     for t <- List(DBType.Trino, DBType.Hive) do
-      compile("select '2 days'::duration as d", t) shouldContain "interval '2' day"
-      intercept[WvletLangException](compile("from [['1 day']] as t(x)\nselect x::duration as d", t))
-        .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+      generateSQL("select '2 days'::duration as d", t) shouldContain "interval '2' day"
+      intercept[WvletLangException](
+        generateSQL("from [['1 day']] as t(x)\nselect x::duration as d", t)
+      ).statusCode shouldBe StatusCode.NOT_IMPLEMENTED
   }
 
   test("should print a SQL interval literal as a Wvlet duration literal") {
