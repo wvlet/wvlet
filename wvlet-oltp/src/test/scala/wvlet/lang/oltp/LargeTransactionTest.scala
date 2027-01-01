@@ -243,16 +243,18 @@ class LargeTransactionTest extends UniTest:
     (0 until 200).foreach(i => loads.foreach(_.put(k(i), v("large"))))
     (0 until 300).foreach(i => commit(store)(_.put(k(1000 + i % 50), v("small" * 10))))
     commit(store)(_.put(k(7), v("small")))
-    while store.stats.lsm.flushedVersion < 200 do
-      Thread.sleep(1)
+    HeldLog.eventually(s"flushed only to ${store.stats.lsm.flushedVersion}")(
+      store.stats.lsm.flushedVersion >= 200
+    )
     // Found although the resolvers alone compare only the last versions
     failure(loads.head.commit()) shouldBe StatusCode.COMMIT_CONFLICT
     loads(1).rollback()
     val load = store.begin(Isolation.SI)
     (0 until 200).foreach(i => load.put(k(i), v("large")))
     (0 until 300).foreach(i => commit(store)(_.put(k(1000 + i % 50), v("small" * 10))))
-    while store.stats.lsm.flushedVersion < 500 do
-      Thread.sleep(1)
+    HeldLog.eventually(s"flushed only to ${store.stats.lsm.flushedVersion}")(
+      store.stats.lsm.flushedVersion >= 500
+    )
     load.commit()
     rows(store).count(_._2 == "large") shouldBe 200
     store.close()
@@ -282,8 +284,10 @@ class LargeTransactionTest extends UniTest:
             ()
       )
       client.start()
-      while client.getState != Thread.State.WAITING do
-        Thread.sleep(1)
+      HeldLog.eventually(s"the client is ${client.getState}")(
+        client.getState == Thread.State.WAITING || !client.isAlive
+      )
+      client.isAlive shouldBe true
       client.interrupt()
       client.join()
       gate.countDown()
