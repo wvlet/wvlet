@@ -630,6 +630,93 @@ class LocalClusterDurableTest extends UniTest:
     }
   }
 
+  // A thread that runs a query which is going to be cancelled
+  private def queryThread(query: => Seq[String]): Thread =
+    val body: Runnable =
+      () =>
+        try
+          query: Unit
+        catch
+          case e: Throwable =>
+            debug(s"The query ended: ${e}")
+    Thread(body)
+
+  test("should end an interrupted query whose first tasks are still to finish") {
+    val e       = engine()
+    val cluster = LocalCluster(
+      e,
+      options(MemoryObjectStore()).withDurability(ExchangeDurability.None)
+    )
+    val (started, released) = (CountDownLatch(1), CountDownLatch(1))
+    cluster.setOnAttemptStart { (_, _) =>
+      started.countDown()
+      released.await(30, TimeUnit.SECONDS)
+    }
+    try
+      val query = queryThread(rows(e.withAccelerator(ClusterAccelerator(cluster)), "q6"))
+      query.start()
+      started.await(10, TimeUnit.SECONDS) shouldBe true
+      // Until it waits for the rows
+      Thread.sleep(100)
+      query.interrupt()
+      query.join(5_000)
+      query.isAlive shouldBe false
+    finally
+      released.countDown()
+      cluster.close()
+  }
+
+  test("should finish a task that helped with a stopped task of another query") {
+    // Parallel reads fail a task whose producer is gone instead of waiting for it
+    val e = engine(OptimizerOptions().withDisabled(Optimization.DistributedParallelExchangeReads))
+    val expected = rows(e, "q3")
+    val o      = options(MemoryObjectStore()).withWorkers(1).withDurability(ExchangeDurability.None)
+    var worker = Option.empty[ClusterWorker]
+    val transport         = pagesOf(() => worker.get, o)
+    val coordinator       = ClusterCoordinator(e, o, transport)
+    val first             = AtomicReference[String]()
+    val (helps, failOnce) = (CountDownLatch(1), CountDownLatch(1))
+    // The first query's producers can't be found at first, so its task runs the other query's scan
+    // meanwhile, whose failure can't be reported
+    val api =
+      new SwitchedCoordinator(coordinator):
+        override def locate(task: ProducerTask, avoid: Int, waitMillis: Long) =
+          if failOnce.getCount > 0 then
+            helps.countDown()
+            Thread.sleep(1)
+            ProducerLocation.Wait
+          else
+            super.locate(task, avoid, waitMillis)
+        override def fail(w: String, a: AttemptId, error: Throwable, cause: TaskFailure): Unit =
+          failOnce.countDown()
+          throw CoordinatorUnreachable(java.io.IOException("connection reset"))
+    val w = ClusterWorker(WorkerInfo("w0", "local/w0"), e, api, transport, o)
+    worker = Some(w)
+    w.onTaskStart =
+      a =>
+        first.compareAndSet(null, a.query)
+        if a.query != first.get() then
+          throw IllegalStateException("a task of the other query")
+    def run(query: String) = rows(
+      e.withAccelerator(ClusterAccelerator(clusterOf(coordinator, e))),
+      query
+    )
+    w.start()
+    try
+      val answer = CompletableFuture.supplyAsync(() => run("q3"))
+      helps.await(10, TimeUnit.SECONDS) shouldBe true
+      val other = queryThread(run("q6"))
+      other.start()
+      failOnce.await(10, TimeUnit.SECONDS) shouldBe true
+      other.interrupt()
+      answer.get(15, TimeUnit.SECONDS) shouldBe expected
+      other.join(10_000)
+      other.isAlive shouldBe false
+    finally
+      w.close()
+      coordinator.close()
+  }
+
   test("should not wait for a lost worker's task that nobody reads anymore") {
     val e         = engine()
     val expected  = rows(e, "q6")

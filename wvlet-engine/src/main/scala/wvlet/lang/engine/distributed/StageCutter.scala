@@ -536,11 +536,12 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
       val right      = hash(r, rd, j.rightKeys, merge)
       // A shared stage read directly is no candidate: its other readers read it as written
       if verifyLeft >= 0 && before > beforeLeft then
-        stages(beforeLeft) = stages(beforeLeft).copy(
+        // The left's own stage comes last, after the copies of shared stages that it reads twice
+        stages(before - 1) = stages(before - 1).copy(
           broadcastCandidate = true,
           verifyBroadcast = true
         )
-        candidates(verifyLeft) = stages(beforeLeft).id
+        candidates(verifyLeft) = stages(before - 1).id
       else if verifyLeft >= 0 then
         stuck += verifyLeft
       if options.adaptiveBroadcast && verifyLeft < 0 && merge.isEmpty && stages.size > before &&

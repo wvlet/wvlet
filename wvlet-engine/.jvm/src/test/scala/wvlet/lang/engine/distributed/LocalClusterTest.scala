@@ -22,6 +22,7 @@ import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.Stats
 import wvlet.uni.test.UniTest
+import java.util.concurrent.atomic.AtomicLong
 
 /** [[LocalCluster]]: which stages stay in this process, and runs that lose a worker */
 class LocalClusterTest extends UniTest:
@@ -515,6 +516,16 @@ class LocalClusterTest extends UniTest:
       }
     finally
       cluster.close()
+  }
+
+  test("should report every counter of a cluster by name") {
+    val stats  = ClusterStats()
+    val fields = classOf[ClusterStats].getDeclaredFields.filter(_.getType == classOf[AtomicLong])
+    fields.foreach { f =>
+      f.setAccessible(true)
+      f.get(stats).asInstanceOf[AtomicLong].set(7)
+    }
+    stats.counters.count(_._2 == 7) shouldBe fields.length
   }
 
 end LocalClusterTest
