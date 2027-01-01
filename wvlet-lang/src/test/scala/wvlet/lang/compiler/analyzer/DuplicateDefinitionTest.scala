@@ -86,4 +86,27 @@ class DuplicateDefinitionTest extends UniTest:
       StatusCode.FILE_NOT_FOUND
   }
 
+  test("not warn about a file that is given with two forms of its path") {
+    val text     = "model dup_m = { from [[1]] as t1(id) }"
+    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv(".")))
+    val ref      = CompilationUnit.fromWvletString("from dup_m")
+    val units    = List(unitOf("a/orders.wv", text), unitOf("./a/orders.wv", text))
+    val result   = compiler.compileMultipleUnits(units, contextUnit = ref)
+    result.context.global.duplicateDefinitions shouldBe Nil
+  }
+
+  test("keep the order of the standard library's files of one name") {
+    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv(".")))
+    val ref      = CompilationUnit.fromWvletString("select sha1('a') as s")
+    val result   = compiler.compileSingleUnit(ref)
+    val files    = result
+      .context
+      .global
+      .symbolIndex
+      .visibleEntries(Name.termName("sha1"), "", Nil)
+      .map(_.path)
+    files.size shouldBe 2
+    files shouldBe files.sorted.reverse
+  }
+
 end DuplicateDefinitionTest

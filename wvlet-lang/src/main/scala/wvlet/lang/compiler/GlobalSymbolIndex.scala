@@ -47,6 +47,9 @@ object GlobalSymbolIndex:
             1
           case (None, None) =>
             a.fileName.compareTo(b.fileName) match
+              case 0 if a.unit.isPreset && b.unit.isPreset =>
+                // The files of two engines stay in the order of `presetEntries`
+                0
               case 0 =>
                 a.path.compareTo(b.path)
               case c =>

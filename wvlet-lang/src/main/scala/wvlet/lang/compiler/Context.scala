@@ -820,7 +820,7 @@ case class Context(
           if defining.map(_.fileName).distinct.size == defining.size then
             defining.map(_.fileName)
           else
-            defining.map(_.path).distinct
+            defining.distinctBy(e => projectPathOf(e.unit)).map(_.path)
         if definingFiles.size > 1 then
           global.addDuplicateDefinition(name, definingFiles)
           if global.compilerOptions.logDiagnostics then
@@ -864,34 +864,36 @@ case class Context(
     SourceIO.existsFile
   )
 
+  /** The path of a unit's file as the same text, however the file was given */
+  private def projectPathOf(u: CompilationUnit): String =
+    val file = u.sourceFile
+    // A file's path is relative to the current folder, not to the work folder
+    projectPath(
+      if file.isInMemory then
+        file.relativeFilePath
+      else
+        SourceIO.absolutePath(file.relativeFilePath)
+    )
+
   /**
     * The query file at `path` in the work folder, or, for a path without a folder, the one file of
     * that name in any folder
     */
   def findCompilationUnit(path: String): Option[CompilationUnit] =
-    val leafName                           = SourceIO.fileName(path)
-    def pathOf(u: CompilationUnit): String =
-      val file = u.sourceFile
-      // A file's path is relative to the current folder, not to the work folder
-      projectPath(
-        if file.isInMemory then
-          file.relativeFilePath
-        else
-          SourceIO.absolutePath(file.relativeFilePath)
-      )
+    val leafName   = SourceIO.fileName(path)
     val candidates = global
       .getAllCompilationUnits
       .filter(u => u.sourceFile.fileName == leafName && !u.isPreset)
-      .distinctBy(pathOf)
+      .distinctBy(projectPathOf)
     val written = projectPath(path)
     candidates
-      .find(pathOf(_) == written)
+      .find(projectPathOf(_) == written)
       .orElse {
         if leafName != path then
           None
         else
           if candidates.size > 1 then
-            val paths = candidates.map(pathOf).sorted
+            val paths = candidates.map(projectPathOf).sorted
             throw StatusCode
               .INVALID_ARGUMENT
               .newException(
