@@ -72,20 +72,11 @@ object DateTimeFunctions:
 
   /** A part of a time of day; 24:00:00 is hour 24, as DuckDB extracts it */
   def timePart(part: String, micros: Long): Long =
-    val seconds = micros / ValueOps.MicrosPerSecond
-    part.toLowerCase match
-      case "hour" | "hours" | "h" =>
-        seconds / 3600L
-      case "minute" | "minutes" | "m" =>
-        Math.floorMod(seconds / 60L, 60L)
-      case "second" | "seconds" | "s" =>
-        Math.floorMod(seconds, 60L)
-      case "millisecond" | "milliseconds" | "ms" =>
-        Math.floorMod(micros / 1000L, 60000L)
-      case "microsecond" | "microseconds" | "us" =>
-        Math.floorMod(micros, 60L * ValueOps.MicrosPerSecond)
-      case other =>
-        val unit = other.toUpperCase
+    DateParts.partOf(part) match
+      case p if p >= DateParts.Hour && p <= DateParts.Microsecond =>
+        DateParts.valueOf(p, 0, micros)
+      case _ =>
+        val unit = part.toUpperCase
         throw StatusCode.INVALID_ARGUMENT.newException(s"time units ${unit} not recognized")
 
   /** The full English day name (Monday, ...) */
