@@ -141,6 +141,12 @@ object SkillOption:
 
     val agents = SkillAgent.parse(opt.agents)
     opt.args match
+      case Seq("install") if opt.dryRun =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            "--dry-run shows what wvlet skill remove would delete. install has no preview"
+          )
       case Seq("install") =>
         report(installer.install(agents, opt.global, opt.dir, opt.force))
       case Seq("list") =>
