@@ -827,7 +827,7 @@ wvlet usage [server connection options] [options]
 
 ### `wvlet login`
 
-Sign in to a wvlet server with its identity provider: the command prints a URL and a code to approve in the browser, then saves the tokens under `~/.wvlet/credentials/` and refreshes them as needed. `wvlet run -t wvlet`, `wvlet deploy`, and `wvlet project` send them when no other token is set. See [Signing in](./remote-server.md#signing-in).
+Sign in to a wvlet server with its identity provider: the command prints a URL and a code to approve in the browser, then saves the tokens under `~/.wvlet/credentials/` and refreshes them as needed. `wvlet run -t wvlet` and the [commands that talk to a server](#server-connection-options) send them when they have no other token for that server. See [Signing in](./remote-server.md#signing-in).
 
 ```bash title="Usage"
 wvlet login [server connection options]

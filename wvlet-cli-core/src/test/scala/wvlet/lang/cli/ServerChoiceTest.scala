@@ -88,14 +88,15 @@ class ServerChoiceTest extends UniTest:
     }.getMessage shouldContain "profile 'duck' isn't a wvlet server"
   }
 
-  test("should say how to go on when no server answers") {
+  test("should say why it could not reach the server, and how to go on") {
     // Nothing listens on port 1
     Seq(Seq("job", "list"), Seq("project", "list"), Seq("token", "list"), Seq("whoami")).foreach {
       command =>
         val args    = command ++ Seq("--server", "http://127.0.0.1:1")
         val message =
           intercept[Exception](WvletCli.execute(WvletCli.launcher, args.toArray)).getMessage
-        message shouldContain "No wvlet server answers at http://127.0.0.1:1 (from --server)"
+        message shouldContain
+          "Could not reach the wvlet server at http://127.0.0.1:1 (from --server): "
         message shouldContain ServerChoice.UrlEnv
     }
   }

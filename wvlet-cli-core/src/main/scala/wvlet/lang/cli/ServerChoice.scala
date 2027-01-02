@@ -30,18 +30,20 @@ private[cli] case class ServerChoice(
         ""
     s"Using the server ${url} (${reason})${note}"
 
-  /** Run `body`, which calls the server. When nothing answers, the error says how to go on */
+  /** Run `body`, which calls the server. When the connection fails, the error says how to go on */
   def reach[A](body: => A): A =
     try
       body
     catch
-      case e: Throwable if ServerChoice.isUnreachable(e) =>
+      case ServerChoice.ConnectionFailure(cause) =>
+        val message = Option(cause.getMessage).getOrElse(cause.toString)
         throw StatusCode
           .INVALID_ARGUMENT
           .newException(
-            s"No wvlet server answers at ${url} (${reason}). Start one with `wvlet server`, or " +
-              s"choose another with --server <url>, -p <profile>, or ${ServerChoice.UrlEnv}",
-            e
+            s"Could not reach the wvlet server at ${url} (${reason}): ${message}. If none runs " +
+              "there, start one with `wvlet server`. To use another, give --server <url>, " +
+              s"-p <profile>, or ${ServerChoice.UrlEnv}",
+            cause
           )
 
 end ServerChoice
@@ -99,18 +101,20 @@ private[cli] object ServerChoice:
       engine.properties.get("token").map(_.toString)
     )
 
-  private def isUnreachable(e: Throwable): Boolean = Iterator
-    .iterate(e)(_.getCause)
-    .takeWhile(_ != null)
-    .take(10)
-    .exists {
-      case h: HttpException =>
-        h.status.isEmpty && (
-          h.errorCode == HttpErrorCode.ConnectionFailed ||
-            h.errorCode == HttpErrorCode.ConnectionTimeout
-        )
-      case other =>
-        other.getClass.getName == "java.net.ConnectException"
-    }
+  /** The first failure to connect, or to keep the connection, in the causes of an exception */
+  private object ConnectionFailure:
+    def unapply(e: Throwable): Option[Throwable] = Iterator
+      .iterate(e)(_.getCause)
+      .take(10)
+      .takeWhile(_ != null)
+      .find {
+        case h: HttpException =>
+          h.status.isEmpty && (
+            h.errorCode == HttpErrorCode.ConnectionFailed ||
+              h.errorCode == HttpErrorCode.ConnectionTimeout
+          )
+        case other =>
+          other.getClass.getName == "java.net.ConnectException"
+      }
 
 end ServerChoice

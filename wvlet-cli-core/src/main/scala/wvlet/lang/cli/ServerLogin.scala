@@ -103,7 +103,7 @@ class ServerLogin(credentialsDir: => String) extends LogSupport:
         .INVALID_ARGUMENT
         .newException(
           s"${baseUri} has no sign-in (its server.jsonc needs oidcIssuer and oidcClientId); use an " +
-            "API key in WVLET_SERVER_TOKEN or the profile's token instead"
+            "API key in WVLET_SERVER_TOKEN with --server or WVLET_SERVER_URL, or the profile's token"
         )
     }
     val clientId = config
