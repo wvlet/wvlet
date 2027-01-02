@@ -387,7 +387,7 @@ class NativeCommandCheck(opts: WvletCliGlobalOption):
               ModelBuildPlan.withBuiltTables(profile, opt.workFolder, opt.catalog, opt.schema),
               check.maxDataBytes,
               opt.variableValues,
-              Some(opt.inputUnit())
+              Some(opt.inputUnit)
             )
           )
       }

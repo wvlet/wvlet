@@ -34,7 +34,8 @@ private[compiler] object UnitNames:
   private def isWordPart(c: Char): Boolean =
     c.isLetterOrDigit || c == '_' || c == '$' || c.isSurrogate
 
-  private def wordsOf(text: String): Set[String] =
+  /** The words of the text, in lower case */
+  def wordsOf(text: String): Set[String] =
     val words = Set.newBuilder[String]
     var start = 0
     while start < text.length do
@@ -45,6 +46,15 @@ private[compiler] object UnitNames:
         words += text.substring(start, end).toLowerCase
       start = end + 1
     words.result()
+
+  private val LineComment = "--[^\n]*".r
+
+  /** The names that the text defines outside of its comments */
+  def definitionsIn(text: String): Set[String] =
+    Definition
+      .findAllMatchIn(LineComment.replaceAllIn(text, ""))
+      .map(_.group(1).stripPrefix("`").stripSuffix("`"))
+      .toSet
 
   def of(fileName: String, text: String): UnitNames = UnitNames(
     (Definition.findAllMatchIn(text).map(m => wordsOf(m.group(1))) ++ Iterator(wordsOf(fileName)))
@@ -94,7 +104,11 @@ private[compiler] object UnitNames:
 
   /** Of `units`, those whose definitions `from` may use, itself or through others */
   def reachedFrom(from: CompilationUnit, units: List[CompilationUnit]): Set[CompilationUnit] =
-    closure(List(from), units)((known, u) => known.names.mayUse(u.names))
+    reachedFrom(List(from), units)
+
+  /** `from`, and those of `units` whose definitions they may use, themselves or through others */
+  def reachedFrom(from: List[CompilationUnit], units: List[CompilationUnit]): Set[CompilationUnit] =
+    closure(from, units)((known, u) => known.names.mayUse(u.names))
 
   /** Of `units`, those that may use a definition or a named result of `unit`, or of another user */
   def usersOf(unit: CompilationUnit, units: List[CompilationUnit]): Set[CompilationUnit] =

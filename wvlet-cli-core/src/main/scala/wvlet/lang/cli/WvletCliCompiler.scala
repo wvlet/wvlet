@@ -1,13 +1,12 @@
 package wvlet.lang.cli
 
 import wvlet.lang.catalog.Profile
-import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.compiler.codegen.WvletGenerator
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.FolderCheck
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.engine.catalog.S3Settings
@@ -32,7 +31,7 @@ class WvletCliCompiler(opt: WvletCliCompileOption, profile: Profile) extends Log
   private def engine = profile.defaultEngine
 
   private def createCompiler(
-      parseOnly: Boolean = false,
+      checksFolder: Boolean = false,
       engineSession: Option[WvletEngineSession] = None
   ): Compiler =
     val options = CompilerOptions(
@@ -45,29 +44,39 @@ class WvletCliCompiler(opt: WvletCliCompileOption, profile: Profile) extends Log
       schemaFiles = profile.schemaFiles,
       variableValues = opt.variableValues
     )
-    if parseOnly then
-      Compiler.parseOnly(options)
-    else
-      val compiler = Compiler(options)
-      engineSession match
-        case Some(session) =>
-          ModelBuildPlan.setSourceCatalog(compiler, session.catalog)
-          session.registerHostedCatalogs(compiler)
-        case None if WvletEngineSession.isInProcess(engine) =>
-          WvletEngineSession.typeFilesWithEngine(
-            compiler,
-            opt.workFolder,
-            WvletEngineSession.readsBinaryAsString(engine),
-            S3Settings.of(engine)
-          )
+    val compiler =
+      if checksFolder then
+        Compiler(
+          options
+            .copy(sourceFolders = Nil, logDiagnostics = false)
+            .withProjectFolder(opt.workFolder)
+            .withFailOnTypeErrors(true)
+            .withChecksAllUnits(true),
+          List(Compiler.analysisPhases)
+        )
+      else
+        Compiler(options)
+    engineSession match
+      case Some(session) =>
+        ModelBuildPlan.setSourceCatalog(compiler, session.catalog)
+        session.registerHostedCatalogs(compiler)
+      case None if WvletEngineSession.isInProcess(engine) =>
+        WvletEngineSession.typeFilesWithEngine(
+          compiler,
+          opt.workFolder,
+          WvletEngineSession.readsBinaryAsString(engine),
+          S3Settings.of(engine)
+        )
+        // Their tables are on a server, which a check of a folder doesn't ask
+        if !checksFolder then
           WvletEngineSession.registerHostedCatalogs(compiler, engine)
-        case None =>
-      compiler
+      case None =>
+    compiler
 
   end createCompiler
 
-  private def compileInternal(inputUnit: CompilationUnit, parseOnly: Boolean = false): Context =
-    val compiler      = createCompiler(parseOnly = parseOnly)
+  private def compileInternal(inputUnit: CompilationUnit): Context =
+    val compiler      = createCompiler()
     val compileResult = compiler.compileSingleUnit(inputUnit)
     compileResult.reportAllErrors
     compileResult
@@ -78,7 +87,7 @@ class WvletCliCompiler(opt: WvletCliCompileOption, profile: Profile) extends Log
       .newContext(Symbol.NoSymbol)
 
   def generateSQL: String =
-    val inputUnit = opt.inputUnit()
+    val inputUnit = opt.inputUnit
     val ctx       = compileInternal(inputUnit)
     GenSQL.generateSQL(inputUnit)(using ctx)
 
@@ -89,7 +98,7 @@ class WvletCliCompiler(opt: WvletCliCompileOption, profile: Profile) extends Log
     * they do in a build.
     */
   def compileForRun(engineSession: Option[WvletEngineSession]): (CompilationUnit, Context) =
-    val inputUnit     = opt.inputUnit()
+    val inputUnit     = opt.inputUnit
     val compiler      = createCompiler(engineSession = engineSession)
     val compileResult = compiler.compileSingleUnit(inputUnit)
     compileResult.reportAllErrors
@@ -100,11 +109,14 @@ class WvletCliCompiler(opt: WvletCliCompileOption, profile: Profile) extends Log
       .newContext(Symbol.NoSymbol)
     (inputUnit, ctx)
 
-  def generateWvlet: String =
-    val inputUnit = opt.inputUnit(forSQL = true)
-    val ctx       = compileInternal(inputUnit, parseOnly = inputUnit.sourceFile.isSQL)
-    val config    = CodeFormatterConfig(sqlDBType = ctx.dbType)
-    val generator = WvletGenerator(config)(using ctx)
-    generator.print(inputUnit.resolvedPlan)
+  /**
+    * Check every `.wv` file of the working folder and below. It reads only files, and connects to
+    * none of the profile's connectors
+    */
+  def checkFolder: FolderCheck = FolderCheck.check(
+    opt.workFolder,
+    profile.schemaFiles,
+    () => createCompiler(checksFolder = true)
+  )
 
 end WvletCliCompiler

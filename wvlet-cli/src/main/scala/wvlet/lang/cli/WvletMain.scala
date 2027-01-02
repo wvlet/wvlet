@@ -136,9 +136,6 @@ class WvletMain(opts: WvletCliGlobalOption) extends WvletCliCommands:
   override protected def generateSQL(opt: WvletCliCompileOption): String =
     withCompiler(opt, compileProfile(opt))(_.generateSQL)
 
-  override protected def generateWvlet(opt: WvletCliCompileOption): String =
-    withCompiler(opt, compileProfile(opt))(_.generateWvlet)
-
   override protected def runLocally(
       opt: WvletCliCompileOption,
       profile: Profile,

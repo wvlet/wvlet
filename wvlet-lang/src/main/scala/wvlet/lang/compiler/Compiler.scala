@@ -124,6 +124,9 @@ case class CompilerOptions(
     schemaFiles: Seq[String] = Nil,
     // Whether to compile the units that have only queries when a query has a `test`
     compileTestQueries: Boolean = false,
+    // Whether to compile the units that have only queries too, and to keep the typing errors in the
+    // units instead of failing at the first one
+    checksAllUnits: Boolean = false,
     // The folder whose wvlet.json declares the variables. The first source folder by default
     projectFolder: Option[String] = None,
     // The values that replace the defaults of the project's variables, as text
@@ -158,6 +161,11 @@ case class CompilerOptions(
   /** Set to true in a host that runs the data tests of a project, not only its definitions */
   def withCompileTestQueries(compileTestQueries: Boolean): CompilerOptions = copy(
     compileTestQueries = compileTestQueries
+  )
+
+  /** Set to true to check a project, whose units then hold their errors and must not run */
+  def withChecksAllUnits(checksAllUnits: Boolean): CompilerOptions = copy(checksAllUnits =
+    checksAllUnits
   )
 
   def withFailOnTypeErrors(failOnTypeErrors: Boolean): CompilerOptions = copy(failOnTypeErrors =

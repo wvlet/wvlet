@@ -30,6 +30,7 @@ class RemoveUnusedQueries extends Phase("check-unused"):
   private var usedUnits                            = List.empty[CompilationUnit]
   private var typeRemoteFiles                      = false
   private var compileTestQueries                   = false
+  private var checksAllUnits                       = false
 
   override protected def init(units: List[CompilationUnit], context: Context): Unit =
     contextUnit = context
@@ -41,6 +42,7 @@ class RemoveUnusedQueries extends Phase("check-unused"):
     usedUnits = List.empty
     typeRemoteFiles = context.global.compilerOptions.typeRemoteFiles
     compileTestQueries = context.global.compilerOptions.compileTestQueries
+    checksAllUnits = context.global.compilerOptions.checksAllUnits
 
   override def runAlways: Boolean =
     // Need to run this phase always to check unused queries depending on the context unit
@@ -48,7 +50,7 @@ class RemoveUnusedQueries extends Phase("check-unused"):
 
   override def run(unit: CompilationUnit, context: Context): CompilationUnit =
     if contextUnit.exists(_ eq unit) || unit.hasDefinitions ||
-      compileTestQueries && hasTestQuery(unit)
+      compileTestQueries && hasTestQuery(unit) || checksAllUnits && unit.isWv && !unit.isPreset
     then
       usedUnits = unit :: usedUnits
     unit

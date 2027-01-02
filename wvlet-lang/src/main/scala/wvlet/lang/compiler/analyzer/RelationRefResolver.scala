@@ -24,6 +24,7 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.ModelSymbolInfo
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.RelationAliasSymbolInfo
+import wvlet.lang.compiler.SourceLocator
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.ValSymbolInfo
 import wvlet.lang.compiler.analyzer.duckdb.DuckDB
@@ -766,7 +767,7 @@ object RelationRefResolver extends ContextLogSupport:
     val file =
       if DuckDBAnalyzer.usesJsonAnalyzer(f.filePath, dataFile) then
         // JSONAnalyzer reads the file itself, so fail early with FILE_NOT_FOUND when missing
-        Some(context.getDataFile(f.filePath))
+        Some(context.getDataFile(f.filePath, SourceLocator.locationOf(f)))
       else if DuckDB.isAvailable then
         Some(context.dataFilePath(f.filePath))
       else

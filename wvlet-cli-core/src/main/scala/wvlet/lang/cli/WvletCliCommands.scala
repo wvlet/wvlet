@@ -23,6 +23,7 @@ import wvlet.lang.skill.SkillOption
 import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.command
 import wvlet.uni.json.JSON.{JSONArray, JSONLong, JSONObject, JSONString}
+import wvlet.uni.io.FileSystem
 import wvlet.uni.log.LogLevel
 import wvlet.uni.log.LogSupport
 
@@ -36,9 +37,6 @@ trait WvletCliCommands extends LogSupport:
 
   /** Compile a query to SQL of the target engine */
   protected def generateSQL(opt: WvletCliCompileOption): String
-
-  /** Convert SQL (or Wvlet) to a Wvlet flow-style query */
-  protected def generateWvlet(opt: WvletCliCompileOption): String
 
   /**
     * Run a query on this machine with the resolved `profile`, which already has the connection
@@ -77,11 +75,26 @@ trait WvletCliCommands extends LogSupport:
     */
   protected def handleCommand[U](body: => U): U = body
 
-  @command(description = "Compile .wv files to SQL")
-  def compile(opt: WvletCliCompileOption): Unit = handleCommand(println(generateSQL(opt)))
+  @command(description =
+    "Check every .wv file in this folder and below, or print the SQL of one query"
+  )
+  def compile(opt: WvletCliCompileOption): Unit = handleCommand {
+    if opt.file.isDefined || opt.query.isDefined then
+      println(generateSQL(opt))
+    else
+      checkFolder(opt)
+  }
 
-  @command(description = "Convert SQL to a flow-style Wvlet query")
-  def convert(opt: WvletCliCompileOption): Unit = handleCommand(println(generateWvlet(opt)))
+  private def checkFolder(opt: WvletCliCompileOption): Unit =
+    if !FileSystem.isDirectory(opt.workFolder) then
+      throw StatusCode.FILE_NOT_FOUND.newException(s"No such folder: ${opt.workFolder}")
+    val check = WvletCliCompiler(opt).checkFolder
+    println(FolderCheckReport.text(check, opt.workFolder))
+    if check.errors.nonEmpty then
+      throw WvletCliCommands.ReportedFailure("The folder has errors")
+
+  @command(description = "Rewrite a SQL query in Wvlet")
+  def convert(opt: WvletCliConvertOption): Unit = handleCommand(println(opt.toWvlet))
 
   @command(description =
     "Print the AI-agent skill for this wvlet version (SKILL.md, or a reference file), or install it with --install <dir>"
@@ -391,7 +404,7 @@ object WvletCliCommands:
       queue: Option[String] = None,
       clientTag: Option[String] = None
   ): QueryResult =
-    val source  = opt.inputUnit().sourceFile
+    val source  = opt.inputUnit.sourceFile
     val baseUri = serverBaseUri(engine)
     val token   = engine.properties.get("token").map(_.toString)
     val client  = WvletStatementClient(

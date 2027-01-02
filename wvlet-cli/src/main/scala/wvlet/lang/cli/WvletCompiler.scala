@@ -3,11 +3,8 @@ package wvlet.lang.cli
 import wvlet.uni.control.Control
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.catalog.Profile
-import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.compiler.codegen.WvletGenerator
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.CompileResult
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
@@ -48,7 +45,7 @@ class WvletCompiler(
   // in-process engine for local file reads, and the scratch DuckDB connector for exports
   override def close(): Unit = dbConnectorProvider.close()
 
-  private def createCompiler(parseOnly: Boolean = false): Compiler =
+  private def createCompiler(): Compiler =
     val dbType = compilerOption
       .targetDBType
       .map(DBType.ofTarget)
@@ -65,11 +62,7 @@ class WvletCompiler(
       variableValues = compilerOption.variableValues
     )
 
-    val compiler =
-      if parseOnly then
-        Compiler.parseOnly(options)
-      else
-        Compiler(options)
+    val compiler = Compiler(options)
     // Set catalog from connector. The in-process wvlet engine needs no catalog setting: its
     // registered tables form the `wvlet` catalog. Without the engine's connector module (e.g.
     // DuckDB in the CLI), compile still generates the engine's SQL, with no catalog
@@ -118,16 +111,8 @@ class WvletCompiler(
 
   end createCompiler
 
-  private def compile(inputUnit: CompilationUnit): CompileResult = createCompiler()
-    .compileSingleUnit(inputUnit)
-
-  private def compileInternal(inputUnit: CompilationUnit, parseOnly: Boolean = false): Context =
-    val compileResult =
-      if parseOnly then
-        val parsingCompiler = createCompiler(parseOnly = true)
-        parsingCompiler.compileSingleUnit(inputUnit)
-      else
-        compile(inputUnit)
+  private def compileInternal(inputUnit: CompilationUnit): Context =
+    val compileResult = createCompiler().compileSingleUnit(inputUnit)
 
     compileResult.reportAllErrors
 
@@ -139,24 +124,9 @@ class WvletCompiler(
       .newContext(Symbol.NoSymbol)
 
   def generateSQL: String =
-    val inputUnit = compilerOption.inputUnit()
+    val inputUnit = compilerOption.inputUnit
     val ctx       = compileInternal(inputUnit)
     GenSQL.generateSQL(inputUnit)(using ctx)
-
-  def generateWvlet: String =
-    val inputUnit = compilerOption.inputUnit(forSQL = true)
-    // For SQL to Wvlet conversion, we only need to parse the SQL, not run full compilation
-    val ctx = compileInternal(inputUnit, parseOnly = inputUnit.sourceFile.isSQL)
-
-    // Get the resolved logical plan from the compilation unit
-    val logicalPlan = inputUnit.resolvedPlan
-
-    // Create a WvletGenerator with the appropriate database type configuration
-    val config    = CodeFormatterConfig(sqlDBType = ctx.dbType)
-    val generator = WvletGenerator(config)(using ctx)
-
-    // Convert the logical plan to Wvlet flow-style syntax
-    generator.print(logicalPlan)
 
   /** Run the query and print the result as a box table */
   def run(): Unit = println(execute().toPrettyBox())
@@ -165,7 +135,7 @@ class WvletCompiler(
   def execute(allRows: Boolean = false, readsBuiltModels: Boolean = false): QueryResult =
     val compiler  = createCompiler()
     val workEnv   = compiler.compilerOptions.workEnv
-    val inputUnit = compilerOption.inputUnit()
+    val inputUnit = compilerOption.inputUnit
     // Opening the store takes longer than compiling a small query, so do both at once
     val opening = FutureTask(() => ItemStores.forWorkEnv(workEnv))
     Thread.ofPlatform().daemon().name("wvlet-item-store").start(opening)

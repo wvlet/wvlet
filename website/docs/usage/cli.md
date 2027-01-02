@@ -15,6 +15,8 @@ from lineitem
 limit 10
 ```
 
+To check all `.wv` files of a folder instead, run `wvlet compile` [without a query](cli-reference.md#check-every-query-of-a-folder).
+
 ## Choose the SQL dialect
 
 `wvlet compile` prints DuckDB SQL by default. Pass `-t` (`--target`) to choose another dialect:
