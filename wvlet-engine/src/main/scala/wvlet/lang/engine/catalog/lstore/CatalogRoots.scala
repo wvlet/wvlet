@@ -70,7 +70,7 @@ case class TableRoot(sets: Seq[RootSet], absorbed: Seq[LogId]):
   * The root is only an access path: the files a read sees are those of full replay
   * (`WvletFormal/LogCatalog/Roots.lean` and `ColumnarRoots.lean`). `state` holds the other
   * relations at `seq`, so the catalog replays only the batches after it. `stateHash` is the
-  * [[CatalogStateHash]] at `seq` when the root was written with one, which `wvlet catalog check`
+  * [[CatalogStateHash]] at `seq` when the root was written with one, which `wvlet store check`
   * compares with full replay. A root of a `format` before 3 has the files in `state` too, and its
   * partition sets only for their statistics
   */

@@ -1,11 +1,11 @@
 ---
-description: "Run your existing SQL on the Wvlet engine, convert queries to flow style with wvlet to_wvlet, and map each SQL clause to its Wvlet operator."
+description: "Run your existing SQL on the Wvlet engine, convert queries to flow style with wvlet convert, and map each SQL clause to its Wvlet operator."
 sidebar_label: Coming from SQL
 ---
 
 # Coming from SQL
 
-Wvlet runs most SQL queries as they are, so you can keep them and move to flow style one query at a time. It reports what it doesn't support, such as `||` (write `concat(a, b)`). This page shows how to run `.sql` files, convert a query with `wvlet to_wvlet`, and read each SQL clause as a Wvlet operator.
+Wvlet runs most SQL queries as they are, so you can keep them and move to flow style one query at a time. It reports what it doesn't support, such as `||` (write `concat(a, b)`). This page shows how to run `.sql` files, convert a query with `wvlet convert`, and read each SQL clause as a Wvlet operator.
 
 ## Run your SQL as it is
 
@@ -30,10 +30,10 @@ wvlet run -f regions.sql
 
 ## Convert a query to flow style
 
-`wvlet to_wvlet` prints the Wvlet form of a SQL query. For the file above:
+`wvlet convert` prints the Wvlet form of a SQL query. For the file above:
 
 ```bash
-wvlet to_wvlet -f regions.sql
+wvlet convert -f regions.sql
 ```
 
 ```wvlet

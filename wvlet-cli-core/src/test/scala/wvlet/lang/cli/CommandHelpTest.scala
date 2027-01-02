@@ -27,6 +27,22 @@ class CommandHelpTest extends UniTest:
     }
   }
 
+  test("should list every command under one heading") {
+    CommandHelpTest.problemsOf(WvletCli.launcher) shouldBe Nil
+  }
+
+  test("should show the headings, and the commands that the distribution adds") {
+    val help = CliRuns.printed(
+      WvletCli.execute(WvletCli.launcher, Array("-h"), Seq("upgrade" -> "Upgrade wvlet"))
+    )
+    Seq("Query", "Project", "Data", "Server", "Setup")
+      .map(h => help.indexOf(s"[${h}]"))
+      .sliding(2)
+      .forall(p => 0 < p(0) && p(0) < p(1)) shouldBe true
+    help shouldContain "Upgrade wvlet"
+    run(Seq("workspace")) shouldContain "[Merges]"
+  }
+
   test("should print the help after global options") {
     run(Seq("-l", "warn")) shouldBe run(Seq("-h"))
     run(Seq("-l", "warn", "server", "job")) shouldBe run(Seq("server", "job", "-h"))
@@ -43,3 +59,15 @@ class CommandHelpTest extends UniTest:
   }
 
 end CommandHelpTest
+
+object CommandHelpTest:
+  /** Commands that the help would leave out or show twice */
+  def problemsOf(launcher: Launcher): Seq[String] =
+    for
+      path <- Nil +: CommandTree.paths(launcher)
+      headings = CommandHeadings.of(path).flatMap(_._2)
+      if headings.nonEmpty
+      command <- CommandSpec.of(launcher, path).commands
+      n = headings.count(_ == command)
+      if n != 1
+    yield s"${(path :+ command).mkString(" ")} is under ${n} headings"

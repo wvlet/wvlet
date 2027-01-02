@@ -72,10 +72,10 @@ class QueryConverterCommandTest extends UniTest:
     out.toLowerCase shouldContain "from users"
   }
 
-  test("to_wvlet command should convert a simple query") {
+  test("convert should convert a simple query") {
     val sqlQuery = "SELECT name, age FROM users WHERE age > 20"
     val out      = captureStdout {
-      WvletMain.main(s"""to_wvlet "$sqlQuery" """)
+      WvletMain.main(s"""convert "$sqlQuery" """)
     }
 
     // Basic verification
@@ -84,11 +84,11 @@ class QueryConverterCommandTest extends UniTest:
     out.toLowerCase shouldContain "where age > 20"
   }
 
-  test("to_wvlet command should convert SQL to wvlet") {
+  test("convert should convert SQL to wvlet") {
     getTpchQueryFiles(tpchSQLQueryPath, "sql").foreach { sqlFile =>
-      test(s"to_wvlet converts ${sqlFile.name}") {
+      test(s"convert  ${sqlFile.name}") {
         val out = captureStdout {
-          WvletMain.main(s"""to_wvlet -t trino -w ${tpchSQLQueryPath} -f ${sqlFile.name}""")
+          WvletMain.main(s"""convert -t trino -w ${tpchSQLQueryPath} -f ${sqlFile.name}""")
         }
         debug(out)
         out.toLowerCase shouldContain "from"

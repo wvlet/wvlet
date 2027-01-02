@@ -21,7 +21,7 @@ class UnknownOptionTest extends UniTest:
 
   test("should reject an unknown option of wvlet, a group, and a subcommand") {
     error("--no-such", "build") shouldContain "Unknown option: wvlet --no-such."
-    error("catalog", "--no-such") shouldContain "Unknown option: wvlet catalog --no-such."
+    error("store", "--no-such") shouldContain "Unknown option: wvlet store --no-such."
     error("-l", "debug", "flow", "run", "f", "--no-such") shouldContain
       "Unknown option: wvlet flow run --no-such."
   }
@@ -31,7 +31,7 @@ class UnknownOptionTest extends UniTest:
   }
 
   test("should point from --profile to --aws-profile") {
-    error("changes", "s3://b/db", "t", "--from", "1", "--profile", "x") shouldContain
+    error("store", "changes", "s3://b/db", "t", "--from", "1", "--profile", "x") shouldContain
       "Did you mean `--aws-profile`?"
     error("workspace", "rm", "s3://b/db", "docs", "a.md", "--profile", "x") shouldContain
       "Did you mean `--aws-profile`?"

@@ -10,27 +10,37 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Profile
 import wvlet.lang.cli.WvletMain.handleError
 import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.connector.JdbcDriver
 import wvlet.lang.runner.FlowExecutionResult
 import wvlet.lang.runner.ModelBuildPlan
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.connector.ConnectorProvider
-import wvlet.lang.runner.engine.GpuPlugin
-
-import java.nio.file.Files
 
 object WvletMain:
   private[cli] def launcher: Launcher = CommandTree.launcher[WvletMain](
     Seq(
+      CommandTree.group[WvletFlowCommand](
+        "flow",
+        "Run flows, and manage their schedules and runs",
+        Seq(
+          CommandTree.group[WvletFlowSessionCommand](
+            "session",
+            "List, show, cancel, resume, or clean up flow runs"
+          )
+        )
+      ),
       CommandTree.group[WvletCatalogCommand](
         "catalog",
-        "Import database table schemas as Wvlet type definitions, or compact L-Store databases"
+        "Import the table schemas of a database as types, or compare them"
       ),
-      CommandTree.group[WvletFlowCommand]("flow", "Manage and run flows"),
+      CommandTree.group[WvletMainStoreCommand]("store", WvletCli.StoreDescription),
       CommandTree.group[WvletServerCommand](
         "server",
         "Start a wvlet server, or work with one: sign in, deploy projects, and manage jobs",
         WvletCli.serverGroups
+      ),
+      CommandTree.group[WvletPluginCommand](
+        "plugin",
+        "Install JDBC drivers and the GPU accelerator, or list them"
       )
     ) ++ WvletCli.sharedGroups
   )
@@ -61,8 +71,12 @@ object WvletMain:
       case e: WvletCliCommands.ReportedFailure if !isInSbt =>
         fail(e)
       case e: WvletLangException
-          if e.statusCode == StatusCode.TASK_FAILED || (e.statusCode.isUserError && !isInSbt) =>
+          if e.statusCode == StatusCode.TASK_FAILED || (!isInSbt && isReadable(e.statusCode)) =>
         fail(e)
+
+  // The stack trace of a bug helps to report it
+  private def isReadable(code: StatusCode): Boolean =
+    code.isUserError || (!code.isSuccess && !code.isBug)
 
   private def fail(e: Throwable): Unit =
     WvletCliCommands.printError(e)
@@ -99,51 +113,9 @@ end WvletMain
 /**
   * The JVM `wvlet` command: the commands shared with the npm and Native distributions
   * ([[WvletCliCommands]]), run with the JVM connectors (`build` runs on the flow executor), plus
-  * the JVM-only commands of `server`, `flow`, and `catalog`; `install` installs JDBC drivers and
-  * the GPU accelerator here
+  * the JVM-only commands of `server`, `flow`, `store`, `catalog`, and `plugin`
   */
 class WvletMain(opts: WvletCliGlobalOption) extends WvletCliCommands:
-
-  override protected def installComponent(name: Option[String], classifier: Option[String]): Unit =
-    if classifier.isDefined && !name.exists(_.equalsIgnoreCase(GpuPlugin.name)) then
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException("--classifier applies only to `wvlet install gpu`")
-    name.map(_.toLowerCase) match
-      case None =>
-        JdbcDriver
-          .all
-          .foreach { d =>
-            val jar    = d.installedJar()
-            val status =
-              if Files.isRegularFile(jar) then
-                s"installed: ${jar}"
-              else if d.isAvailable then
-                "on the classpath"
-              else
-                "not installed"
-            println(s"${d.name}\t${d.artifactId} ${d.version}\t${status}")
-          }
-        println(s"${GpuPlugin.name}\t${GpuPlugin.status}")
-      case Some(GpuPlugin.name) =>
-        val jar = GpuPlugin.install(classifier)
-        println(jar)
-      case Some(n) =>
-        val d = JdbcDriver
-          .find(n)
-          .getOrElse {
-            throw StatusCode
-              .INVALID_ARGUMENT
-              .newException(
-                s"Unknown install target: ${n}. Available: ${(
-                    JdbcDriver.all.map(_.name) :+ GpuPlugin.name
-                  ).mkString(", ")}"
-              )
-          }
-        println(JdbcDriver.install(d))
-    end match
-
-  end installComponent
 
   /** Run `f` with a compiler for the options and the effective profile */
   private def withCompiler[A](compilerOption: WvletCliCompileOption, profile: Profile)(

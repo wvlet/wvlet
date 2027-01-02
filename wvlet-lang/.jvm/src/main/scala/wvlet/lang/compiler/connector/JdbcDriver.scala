@@ -33,7 +33,7 @@ import java.util.concurrent.ConcurrentHashMap
   * [[JdbcDriver.driverDir]], checked against the pinned SHA-256.
   *
   * @param name
-  *   the name users install it by, e.g., `wvlet install duckdb`
+  *   the name users install it by, e.g., `wvlet plugin install duckdb`
   * @param classifier
   *   the Maven classifier of the jar that holds the driver with all it needs, if it has one
   */
@@ -83,7 +83,7 @@ case class JdbcDriver(
   def notInstalled(what: String): WvletLangException = StatusCode
     .CONNECTOR_NOT_INSTALLED
     .newException(
-      s"${what} needs the ${artifactId} JDBC driver, which is not installed. Run `wvlet install ${name}`, " +
+      s"${what} needs the ${artifactId} JDBC driver, which is not installed. Run `wvlet plugin install ${name}`, " +
         s"or copy ${jarFileName} into the lib folder of the CLI package: " +
         "https://wvlet.org/wvlet/docs/usage/install#adding-duckdb-or-snowflake"
     )

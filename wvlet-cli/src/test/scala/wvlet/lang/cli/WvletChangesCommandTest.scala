@@ -17,7 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.uni.test.UniTest
 
-/** `wvlet changes <db> <table> --from <v>`: a table's row changes as JSON lines */
+/** `wvlet store changes <db> <table> --from <v>`: a table's row changes as JSON lines */
 class WvletChangesCommandTest extends UniTest:
   private def output(args: String*): String = captureStdout(WvletMain.main(args.toArray))
 
@@ -33,7 +33,7 @@ class WvletChangesCommandTest extends UniTest:
   )
 
   test("should write each changed row with its change columns as a JSON line") {
-    val lines = output("changes", db, "orders", "--from", "0").trim.split("\n").toSeq
+    val lines = output("store", "changes", db, "orders", "--from", "0").trim.split("\n").toSeq
     lines.size shouldBe 3
     lines.head shouldContain "\"id\":1"
     lines.head shouldContain "\"_change\":\"insert\""
@@ -44,7 +44,10 @@ class WvletChangesCommandTest extends UniTest:
 
   test("should write Debezium envelopes with --format debezium") {
     val lines =
-      output("changes", db, "orders", "--from", "1", "--format", "debezium").trim.split("\n").toSeq
+      output("store", "changes", db, "orders", "--from", "1", "--format", "debezium")
+        .trim
+        .split("\n")
+        .toSeq
     lines.size shouldBe 1
     lines.head shouldContain "\"before\":null"
     lines.head shouldContain "\"after\":{\"id\":3,\"v\":\"c\"}"
@@ -52,24 +55,27 @@ class WvletChangesCommandTest extends UniTest:
     lines.head shouldContain "\"table\":\"orders\""
     lines.head shouldContain "\"version\":2"
     intercept[WvletLangException](
-      WvletMain.main(Array("changes", db, "orders", "--from", "1", "--format", "avro"))
+      WvletMain.main(Array("store", "changes", db, "orders", "--from", "1", "--format", "avro"))
     ).statusCode shouldBe StatusCode.INVALID_ARGUMENT
   }
 
   test("should stop at --to and print nothing for an empty range") {
-    output("changes", db, "orders", "--from", "0", "--to", "1").trim.split("\n").size shouldBe 2
-    output("changes", db, "orders", "--from", "2").trim shouldBe ""
+    output("store", "changes", db, "orders", "--from", "0", "--to", "1")
+      .trim
+      .split("\n")
+      .size shouldBe 2
+    output("store", "changes", db, "orders", "--from", "2").trim shouldBe ""
   }
 
   test("should read a table whose name is a keyword") {
-    output("changes", db, "order", "--from", "0").trim shouldContain "\"id\":4"
+    output("store", "changes", db, "order", "--from", "0").trim shouldContain "\"id\":4"
   }
 
   test("should need --from and a plain table name") {
-    intercept[WvletLangException](WvletMain.main(Array("changes", db, "orders")))
+    intercept[WvletLangException](WvletMain.main(Array("store", "changes", db, "orders")))
       .statusCode shouldBe StatusCode.INVALID_ARGUMENT
     intercept[WvletLangException](
-      WvletMain.main(Array("changes", db, "orders`; drop", "--from", "0"))
+      WvletMain.main(Array("store", "changes", db, "orders`; drop", "--from", "0"))
     ).statusCode shouldBe StatusCode.INVALID_ARGUMENT
   }
 
@@ -83,24 +89,27 @@ class WvletChangesCommandTest extends UniTest:
           "create subscription both on orders, other"
       )
     )
-    output("changes", sub, "orders", "--subscription", "etl").trim shouldBe ""
+    output("store", "changes", sub, "orders", "--subscription", "etl").trim shouldBe ""
     WvletMain.main(
       Array("run", s"import database '${sub}' as s\nfrom [[3]] as t(id)\nappend to s.orders")
     )
-    val lines = output("changes", sub, "orders", "--subscription", "etl").trim.split("\n").toSeq
+    val lines =
+      output("store", "changes", sub, "orders", "--subscription", "etl").trim.split("\n").toSeq
     lines.size shouldBe 1
     lines.head shouldContain "\"id\":3"
     // The cursor moved past the version it wrote
-    output("changes", sub, "orders", "--subscription", "etl").trim shouldBe ""
+    output("store", "changes", sub, "orders", "--subscription", "etl").trim shouldBe ""
     // Advancing a subscription of two tables after reading one would skip the other's changes
     intercept[WvletLangException](
-      WvletMain.main(Array("changes", sub, "orders", "--subscription", "both"))
+      WvletMain.main(Array("store", "changes", sub, "orders", "--subscription", "both"))
     ).statusCode shouldBe StatusCode.INVALID_ARGUMENT
     intercept[WvletLangException](
-      WvletMain.main(Array("changes", sub, "orders", "--subscription", "etl", "--from", "1"))
+      WvletMain.main(
+        Array("store", "changes", sub, "orders", "--subscription", "etl", "--from", "1")
+      )
     ).statusCode shouldBe StatusCode.INVALID_ARGUMENT
     intercept[WvletLangException](
-      WvletMain.main(Array("changes", sub, "orders", "--from", "1", "--follow"))
+      WvletMain.main(Array("store", "changes", sub, "orders", "--from", "1", "--follow"))
     ).statusCode shouldBe StatusCode.INVALID_ARGUMENT
   }
 
@@ -119,10 +128,10 @@ class WvletChangesCommandTest extends UniTest:
     intercept[WvletLangException](
       Console.withOut(closed)(
         // Unlike with an array, a failed task doesn't end the process
-        WvletMain.main(s"changes ${sub} orders --subscription etl")
+        WvletMain.main(s"store changes ${sub} orders --subscription etl")
       )
     ).statusCode shouldBe StatusCode.TASK_FAILED
-    output("changes", sub, "orders", "--subscription", "etl") shouldContain "\"id\":2"
+    output("store", "changes", sub, "orders", "--subscription", "etl") shouldContain "\"id\":2"
   }
 
   test("should post each transaction to a webhook and advance only after it answered") {
@@ -156,27 +165,32 @@ class WvletChangesCommandTest extends UniTest:
       // A refused post fails the command and leaves the subscription
       status = 400
       intercept[WvletLangException](
-        WvletMain.main(Array("changes", sub, "orders", "--subscription", "etl", "--sink", hook))
+        WvletMain.main(
+          Array("store", "changes", sub, "orders", "--subscription", "etl", "--sink", hook)
+        )
       )
       bodies.isEmpty shouldBe true
       // Messages name the status and the host, but not the parts that may hold a secret
       val at                              = s"127.0.0.1:${server.getAddress.getPort}"
       def messageOf(sink: String): String =
         intercept[WvletLangException](
-          WvletMain.main(Array("changes", sub, "orders", "--subscription", "etl", "--sink", sink))
+          WvletMain.main(
+            Array("store", "changes", sub, "orders", "--subscription", "etl", "--sink", sink)
+          )
         ).getMessage
       status = 503
       val refused = messageOf(s"http://user:pw@${at}/hook?key=secret")
       refused shouldContain s"http://${at} failed with status 503"
       Seq("pw", "secret", "/hook").foreach(refused shouldNotContain _)
       status = 200
-      output("changes", sub, "orders", "--subscription", "etl", "--sink", hook).trim shouldBe ""
+      output("store", "changes", sub, "orders", "--subscription", "etl", "--sink", hook)
+        .trim shouldBe ""
       val posts = bodies.toArray.toSeq.map(_.toString)
       posts.size shouldBe 2
       posts(0) shouldContain "\"id\":2"
       posts(1).trim.split("\n").size shouldBe 2
       // The subscription moved past what the webhook holds
-      output("changes", sub, "orders", "--subscription", "etl", "--sink", hook)
+      output("store", "changes", sub, "orders", "--subscription", "etl", "--sink", hook)
       bodies.size shouldBe 2
     finally
       server.stop(0)
@@ -185,10 +199,12 @@ class WvletChangesCommandTest extends UniTest:
 
   test("should refuse a sink URI it can't send to") {
     intercept[WvletLangException](
-      WvletMain.main(Array("changes", db, "orders", "--from", "0", "--sink", "s3://bucket/x"))
+      WvletMain.main(
+        Array("store", "changes", db, "orders", "--from", "0", "--sink", "s3://bucket/x")
+      )
     ).statusCode shouldBe StatusCode.NOT_IMPLEMENTED
     intercept[WvletLangException](
-      WvletMain.main(Array("changes", db, "orders", "--from", "0", "--sink", "localhost"))
+      WvletMain.main(Array("store", "changes", db, "orders", "--from", "0", "--sink", "localhost"))
     ).statusCode shouldBe StatusCode.INVALID_ARGUMENT
   }
 

@@ -69,13 +69,9 @@ case class WvletCatalogDiffOption(
 
 /**
   * `wvlet catalog` subcommands for importing database table schemas as Wvlet type definitions
-  * (#1881), enabling offline query validation, and `compact-catalog`, `rewrite-files`, and `expire`
-  * of L-Store databases
+  * (#1881), enabling offline query validation
   */
-class WvletCatalogCommand(opts: WvletCliGlobalOption)
-    extends WvletCatalogCompactCommand
-    with WvletCatalogExpireCommand
-    with LogSupport:
+class WvletCatalogCommand(opts: WvletCliGlobalOption) extends LogSupport:
 
   private def resolveCatalogName(
       engine: ConnectorConfig,

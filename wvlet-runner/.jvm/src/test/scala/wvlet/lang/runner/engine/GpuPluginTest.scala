@@ -17,7 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.uni.test.UniTest
 
-/** `wvlet install gpu`: picking the cudf build, and where it goes */
+/** `wvlet plugin install gpu`: picking the cudf build, and where it goes */
 class GpuPluginTest extends UniTest:
 
   test("should read the CUDA version that nvidia-smi reports") {

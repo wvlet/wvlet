@@ -60,7 +60,8 @@ class WvletWorkspaceCommandTest extends UniTest with Eventually:
     output("workspace", "diff", db, "docs", "--from", "1").trim shouldContain
       "\"path\":\"notes/b.md\""
     output("workspace", "get", db, "docs", "a.md", "--at", "2") shouldBe "# A"
-    output("changes", db, "docs", "--from", "2").trim shouldContain "\"_change\":\"delete\""
+    output("store", "changes", db, "docs", "--from", "2").trim shouldContain
+      "\"_change\":\"delete\""
   }
 
   test("should clone, commit, pull, and resolve a workspace folder") {

@@ -19,7 +19,7 @@ import wvlet.uni.test.UniTest
 import java.util.ServiceLoader
 import scala.jdk.CollectionConverters.*
 
-/** The CLI finds the GPU accelerator through ServiceLoader (`wvlet install gpu`) */
+/** The CLI finds the GPU accelerator through ServiceLoader (`wvlet plugin install gpu`) */
 class GpuAcceleratorProviderTest extends UniTest:
   test("should register the gpu provider for ServiceLoader") {
     val providers = ServiceLoader.load(classOf[PlanAcceleratorProvider]).iterator().asScala.toList

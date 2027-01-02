@@ -32,7 +32,7 @@ import java.util.Properties
 import java.util.concurrent.ExecutionException
 import scala.util.Using
 
-/** Registers [[KafkaChangeSink]] for `kafka://` URIs of `wvlet changes --sink` */
+/** Registers [[KafkaChangeSink]] for `kafka://` URIs of `wvlet store changes --sink` */
 class KafkaChangeSinkProvider extends WvletChangeSinkProvider:
   override def scheme: String = "kafka"
 

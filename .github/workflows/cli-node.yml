@@ -109,8 +109,8 @@ jobs:
       - name: Install the packed tarball globally
         run: npm install -g ./wvlet-cli.tgz
 
-      - name: wvlet version
-        run: wvlet version
+      - name: wvlet --version
+        run: wvlet --version
 
       - name: wvlet compile
         run: wvlet compile "from x select a, b" | tee out.sql && grep -i "select" out.sql

@@ -38,7 +38,7 @@ flowchart LR
 | `wvlet-ui`, `wvlet-ui-main`, `wvlet-ui-playground`, `wvlet-ui-docs-runner` | JS | Scala.js + uni-dom/uni-ui: the server web UI's screens and the shared Wvlet syntax for uni's code editor, the Vite app `wvlet server start` serves, the playground, and what runs the examples of the docs site |
 | `wvlet-jdbc` | JVM | JDBC driver over `WvletEmbed` or a server ([design](design/embedding.md)) |
 | `wvlet-engine-gpu` | JVM | GPU plugin of the engine ([design](design/engine.md)) |
-| `wvlet-kafka` | JVM | Kafka sink of `wvlet changes` |
+| `wvlet-kafka` | JVM | Kafka sink of `wvlet store changes` |
 | `sdks/` | Node, Python, TS, Rust | npm CLI (`@wvlet/cli`), Python, TypeScript, and Rust SDKs |
 | `vscode-wvlet`, `prismjs-wvlet`, `highlightjs-wvlet`, `website` | JS | Editor extension (language server and query runner), syntax highlighters, docs site |
 | `wvlet-stdlib` | `.wv` | Standard function library ([design](design/stdlib.md)) |

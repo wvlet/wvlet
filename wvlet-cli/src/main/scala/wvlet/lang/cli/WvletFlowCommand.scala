@@ -70,7 +70,7 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands wit
     executeFlow(flowOption, flowName, resumeFrom = None, args = args)
 
   /** Compile the flows in the working folder and execute the given flow */
-  private def executeFlow(
+  private[cli] def executeFlow(
       flowOption: WvletFlowOption,
       name: String,
       resumeFrom: Option[FlowRunRecord],
@@ -115,7 +115,7 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands wit
     }
 
   /** Create the run store selected with --run-store (or the WVLET_FLOW_STORE environment) */
-  private def newRunStore(runStore: Option[String], workEnv: WorkEnv): FlowRunStore = runStore
+  private[cli] def newRunStore(runStore: Option[String], workEnv: WorkEnv): FlowRunStore = runStore
     .map(FlowRunStore.ofType(_, workEnv))
     .getOrElse(FlowRunStore.forWorkEnv(workEnv))
 
@@ -257,97 +257,6 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands wit
             throw StatusCode
               .INVALID_ARGUMENT
               .newException(s"Cannot parse time '${s}'. Use yyyy-MM-dd or yyyy-MM-ddTHH:mm[:ss]")
-
-  @command(description =
-    "Manage flow run sessions: session list | show <run_id> | cancel <run_id> | resume <run_id> | clean [--stale]"
-  )
-  def session(
-      flowOption: WvletFlowOption,
-      @argument(description = "Sub command: list | show | cancel | resume | clean")
-      sub: String = "list",
-      @argument(description = "Run id (required for show, cancel, and resume)")
-      runId: Option[String] = None,
-      @option(
-        prefix = "--stale",
-        description =
-          "With clean: also remove running records whose liveness lease expired (crashed runs)"
-      )
-      stale: Boolean = false
-  ): Unit =
-    val workEnv = WorkEnv(flowOption.root, opts.logLevel)
-
-    def requireRunId(usage: String): String = runId.getOrElse(
-      throw StatusCode.INVALID_ARGUMENT.newException(s"Usage: wvlet flow session ${usage}")
-    )
-
-    Control.withResource(newRunStore(flowOption.runStore, workEnv)) { registry =>
-      def recordOf(id: String): FlowRunRecord = registry
-        .get(id)
-        .getOrElse(throw StatusCode.INVALID_ARGUMENT.newException(s"Flow run '${id}' is not found"))
-
-      sub match
-        case "list" =>
-          print(FlowRunReport.list(registry.list(), System.currentTimeMillis()))
-        case "show" =>
-          print(
-            FlowRunReport.show(recordOf(requireRunId("show <run_id>")), System.currentTimeMillis())
-          )
-        case "cancel" =>
-          val id = requireRunId("cancel <run_id>")
-          val r  = recordOf(id)
-          if r.isTerminal then
-            println(s"Run ${id} is already ${r.state}")
-          else
-            registry.requestCancel(id)
-            println(s"Requested cancellation of run ${id}")
-        case "resume" =>
-          val id = requireRunId("resume <run_id>")
-          val r  = recordOf(id)
-          r.state match
-            // A stale running record belongs to a crashed process and can be resumed
-            case FlowRunRecord.STATE_RUNNING if !r.isStaleAt(System.currentTimeMillis()) =>
-              throw StatusCode
-                .INVALID_ARGUMENT
-                .newException(s"Run ${id} is still running and cannot be resumed")
-            case FlowRunRecord.STATE_SUCCESS =>
-              println(s"Run ${id} already succeeded; nothing to resume")
-            case FlowRunRecord.STATE_SKIPPED =>
-              throw StatusCode
-                .INVALID_ARGUMENT
-                .newException(
-                  s"Run ${id} was skipped (its dependency was not satisfied). Use wvlet flow run ${r
-                      .flowName} to start a new run"
-                )
-            case _ if r.project.isDefined =>
-              throw StatusCode
-                .INVALID_ARGUMENT
-                .newException(
-                  s"Run ${id} ran project ${r.project.get} on a wvlet server; resume it there"
-                )
-            case _ =>
-              // A cancel of the last execution must not stop this one
-              registry.clearCancelRequest(r.runId)
-              executeFlow(flowOption, r.flowName, resumeFrom = Some(r))
-        case "clean" =>
-          // Remove terminal run records and drop their run-scoped tables. Running flows are kept
-          // unless --stale is given, which also removes runs whose liveness lease expired
-          // (their process died mid-run and left the record in the running state)
-          // Runs of deployed projects belong to the server that started them
-          val profile = flowOption.resolveProfile
-          Control.withResource(ConnectorProvider(workEnv)) { dbConnectorProvider =>
-            val connector = dbConnectorProvider.getConnector(profile.defaultEngine)
-            val cleaned   = FlowRunRetention.clean(registry, connector, includeStale = stale)
-            println(s"Removed ${cleaned} flow run record(s)")
-          }
-        case other =>
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(
-              s"Unknown session sub command: ${other}. Use list, show, cancel, resume, or clean"
-            )
-      end match
-    }
-  end session
 
   @command(description = "Run one stage of a server's flow run. Queriers of pools use it")
   def stage(

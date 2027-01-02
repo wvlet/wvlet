@@ -17,7 +17,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-docker run --rm "${image}" version
+docker run --rm "${image}" --version
 # The startup cache must match the runtime and jars in the image
 docker run --rm -e JAVA_OPTS="-XX:AOTMode=on" "${image}" run "from [[1]] as t(x)" > /dev/null
 

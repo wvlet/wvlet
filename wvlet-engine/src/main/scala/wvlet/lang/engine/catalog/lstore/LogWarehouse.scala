@@ -926,7 +926,7 @@ class LogWarehouse(
     s.version
 
   /**
-    * For a consumer of subscription `name` that reads only the table `key`, as `wvlet changes
+    * For a consumer of subscription `name` that reads only the table `key`, as `wvlet store changes
     * --subscription` does: the subscription's version and the latest version, when a version
     * between them changes the table, and the subscription's latest record and its number, to pass
     * back as `known` so the next call probes by name instead of listing. Fails unless the
@@ -4697,7 +4697,7 @@ object LogWarehouse:
       throw StatusCode
         .CATALOG_NOT_FOUND
         .newException(
-          s"No L-Store database at ${root}: create one with create database '<path>' as " +
+          s"No Wvlet database at ${root}: create one with create database '<path>' as " +
             "<alias> [if not exists]"
         )
     LogCatalog.open(storage)

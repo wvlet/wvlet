@@ -177,7 +177,7 @@ See [Syntax](./syntax/index.md) for every operator, and [How a Wvlet query works
 | `SELECT EXISTS (SELECT 1 FROM r WHERE r.k = t.k) AS e FROM t` | `from t select exists { from r where r.k = t.k } as e` |
 | `VALUES (1, 'a'), (2, 'b')` | `val t(id, name) = [[1, 'a'], [2, 'b']]` then `from t` |
 
-To convert an existing SQL query, run `wvlet to_wvlet "<sql>"`. For example, `wvlet to_wvlet "select status, count(*) as n from orders group by status having count(*) > 1"` prints:
+To convert an existing SQL query, run `wvlet convert "<sql>"`. For example, `wvlet convert "select status, count(*) as n from orders group by status having count(*) > 1"` prints:
 
 ```wvlet
 from orders
@@ -200,7 +200,7 @@ wvlet run "from 'data.parquet' limit 10"     # run a query
 |---------|--------------|
 | `wvlet compile -f query.wv` | Print the generated SQL. `-t trino` picks another dialect than DuckDB |
 | `wvlet run -f query.wv` | Run a file or a query string |
-| `wvlet to_wvlet "<sql>"` | Convert SQL to Wvlet |
+| `wvlet convert "<sql>"` | Convert SQL to Wvlet |
 | `wvlet init <folder>` | Create a small project that `wvlet build` can build |
 | `wvlet build` | Build the materialized models of a project and run their tests. `--dry-run` shows what an edit changes |
 | `wvlet flow run <flow>` | Run a [flow](./syntax/flow.md) |

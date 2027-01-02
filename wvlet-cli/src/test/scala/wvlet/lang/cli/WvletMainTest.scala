@@ -13,7 +13,7 @@ class WvletMainTest extends UniTest:
   test("help") {
     WvletMain.main("--help")
     WvletMain.main("")
-    WvletMain.main("version")
+    WvletMain.main("--version")
   }
 
   test("print the same help for a group without a command as with -h") {
@@ -27,6 +27,10 @@ class WvletMainTest extends UniTest:
       help shouldContain s"usage: ${("wvlet" +: group).mkString(" ")} ["
       help shouldBe run(group :+ "-h")
     }
+  }
+
+  test("list every command under one heading") {
+    CommandHelpTest.problemsOf(WvletMain.launcher) shouldBe Nil
   }
 
   test("name the closest command, also of the JVM CLI's own ones, for an unknown command") {

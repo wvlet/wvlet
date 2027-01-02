@@ -17,8 +17,8 @@ import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.SubscriptionRecord
 
 /**
-  * The subscription side of `wvlet changes --subscription s [--follow]`: one open catalog of the
-  * database, which each poll catches up by reading the next log batches by name, never listing
+  * The subscription side of `wvlet store changes --subscription s [--follow]`: one open catalog of
+  * the database, which each poll catches up by reading the next log batches by name, never listing
   */
 class WvletChangesFeed(
     database: String,
@@ -28,7 +28,7 @@ class WvletChangesFeed(
 ):
   private val root = database.stripSuffix("/")
   private val w    =
-    new LogWarehouse(root, LogWarehouse.open(root, WvletCatalogCompactCommand.options(profile)))
+    new LogWarehouse(root, LogWarehouse.open(root, WvletStoreCommands.options(profile)))
 
   // The subscription's latest record this feed read or put, so polls probe the next by name
   private var known: Option[(Long, SubscriptionRecord)] = None

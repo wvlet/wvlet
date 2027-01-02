@@ -338,7 +338,7 @@ function FlowSection(): React.ReactNode {
               <h3>Bring your SQL along</h3>
               <p>
                 Wvlet reads SQL too: <code>.sql</code> files go through the same compiler as{' '}
-                <code>.wv</code> files, and <code>wvlet to_wvlet</code> converts existing SQL into
+                <code>.wv</code> files, and <code>wvlet convert</code> converts existing SQL into
                 flow-style queries, so you can adopt Wvlet one query at a time.
               </p>
             </div>

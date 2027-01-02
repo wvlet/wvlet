@@ -13,7 +13,14 @@ class UnknownCommandTest extends UniTest:
   test("should name the closest command") {
     error("biuld") shouldContain "Unknown command: wvlet biuld. Did you mean `wvlet build`?"
     error("-l", "debug", "inti", "shop") shouldContain "Did you mean `wvlet init`?"
-    error("catalgo") shouldContain "Did you mean `wvlet catalog`?"
+    error("stroe") shouldContain "Did you mean `wvlet store`?"
+  }
+
+  test("should name a command of another group before a similar one of this group") {
+    // `login` is two edits from `plugin`
+    error("login") shouldContain "Did you mean `wvlet server login`?"
+    error("changes") shouldContain "Did you mean `wvlet store changes`?"
+    error("version") shouldContain "Did you mean `wvlet --version`?"
   }
 
   test("should name the closest subcommand") {

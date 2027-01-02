@@ -126,7 +126,7 @@ case class WvletUdfOption(
 end WvletUdfOption
 
 /**
-  * Input and profile options shared by `compile`, `to_wvlet`, and `run`.
+  * Input and profile options shared by `compile`, `convert`, and `run`.
   */
 case class WvletCliCompileOption(
     @option(prefix = "-w", description = "Working folder")

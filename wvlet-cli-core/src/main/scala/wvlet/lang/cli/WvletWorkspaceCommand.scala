@@ -49,7 +49,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
 
   @command(description = "Copy a workspace branch into a local folder to edit and commit")
   def clone(
-      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      @argument(description = "The database folder, or its s3://, gs://, or az:// URI")
       database: String,
       @argument(description = "The workspace: docs, or sales.docs in schema sales")
       workspace: String,
@@ -77,7 +77,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       branch.getOrElse(LogBranches.Main),
       at,
       profile,
-      WvletCatalogCompactCommand.options,
+      WvletStoreCommands.options,
       lazyFiles
     )
     println(s"Cloned ${workspace} (branch ${wc.branch}, version ${wc.base}) into ${folder}")
@@ -88,7 +88,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
     "Mount a workspace into a folder and commit its edits as checkpoints until unmounted"
   )
   def mount(
-      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      @argument(description = "The database folder, or its s3://, gs://, or az:// URI")
       database: String,
       @argument(description = "The workspace: docs, or sales.docs in schema sales")
       workspace: String,
@@ -147,7 +147,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
         profile
       ),
       options,
-      WvletCatalogCompactCommand.options
+      WvletStoreCommands.options
     )
     m.start().foreach(c => printCheckpoint("Committed the edits left from before as", c))
     println(
@@ -302,7 +302,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
   )
   def merge(
       @argument(description =
-        "The L-Store database folder, or its s3://, gs://, or az:// URI (in a workspace " +
+        "The database folder, or its s3://, gs://, or az:// URI (in a workspace " +
           "folder: the branch to merge)"
       )
       database: String,
@@ -365,7 +365,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
 
   @command(description = "Undo a changeset of a branch's workspaces as a new commit on it")
   def revert(
-      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      @argument(description = "The database folder, or its s3://, gs://, or az:// URI")
       database: String,
       @argument(description =
         "The changeset: a version, or <version>.<tx ordinal> for one transaction"
@@ -381,7 +381,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
 
   @command(description = "Apply a changeset of another branch's workspaces as a new commit")
   def `cherry-pick`(
-      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      @argument(description = "The database folder, or its s3://, gs://, or az:// URI")
       database: String,
       @argument(description =
         "The changeset: a version, or <version>.<tx ordinal> for one transaction"
@@ -407,7 +407,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
 
   @command(description = "Replay a branch's changesets onto another branch's head")
   def rebase(
-      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      @argument(description = "The database folder, or its s3://, gs://, or az:// URI")
       database: String,
       @argument(description = "The branch to rebase")
       branch: String,
@@ -466,7 +466,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       "them into main, and export main's new changesets as commits"
   )
   def sync(
-      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      @argument(description = "The database folder, or its s3://, gs://, or az:// URI")
       database: String,
       @argument(description = "The workspace: docs, or sales.docs in schema sales")
       workspace: String,
@@ -559,7 +559,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
 
   @command(description = "List the conflicts of staged merges as JSON lines")
   def `merge-conflicts`(
-      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      @argument(description = "The database folder, or its s3://, gs://, or az:// URI")
       database: String,
       @option(prefix = "--into", description = "The branch the merges go to (default: main)")
       into: Option[String] = None,
@@ -571,7 +571,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
 
   @command(description = "Settle a conflict of a staged merge; the last one commits the merge")
   def `merge-resolve`(
-      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      @argument(description = "The database folder, or its s3://, gs://, or az:// URI")
       database: String,
       @argument(description = "The workspace: docs, or sales.docs in schema sales")
       workspace: Option[String] = None,
@@ -634,7 +634,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
 
   @command(description = "Drop a staged merge")
   def `merge-abort`(
-      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      @argument(description = "The database folder, or its s3://, gs://, or az:// URI")
       database: String,
       @argument(description = "The merge's id (default: the only one)")
       merge: Option[String] = None,
@@ -648,7 +648,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
     "Move the live files of mostly dead pack objects, and lone small files, into new packs"
   )
   def repack(
-      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      @argument(description = "The database folder, or its s3://, gs://, or az:// URI")
       database: String,
       @argument(description = "The workspace: docs, or sales.docs in schema sales")
       workspace: String,
@@ -666,7 +666,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
 
   @command(description = "List a workspace's files as JSON lines")
   def ls(
-      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      @argument(description = "The database folder, or its s3://, gs://, or az:// URI")
       database: String,
       @argument(description = "The workspace: docs, or sales.docs in schema sales")
       workspace: String,
@@ -682,7 +682,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
 
   @command(description = "Write a workspace file's bytes to standard output or a file")
   def get(
-      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      @argument(description = "The database folder, or its s3://, gs://, or az:// URI")
       database: String,
       @argument(description = "The workspace: docs, or sales.docs in schema sales")
       workspace: String,
@@ -706,7 +706,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
 
   @command(description = "Upload a local file, folder, or glob as one commit")
   def put(
-      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      @argument(description = "The database folder, or its s3://, gs://, or az:// URI")
       database: String,
       @argument(description = "The workspace: docs, or sales.docs in schema sales")
       workspace: String,
@@ -733,7 +733,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
     "Create a workspace; --template source keeps history forever, cache only the latest version"
   )
   def create(
-      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      @argument(description = "The database folder, or its s3://, gs://, or az:// URI")
       database: String,
       @argument(description = "The workspace: docs, or sales.docs in schema sales")
       workspace: String,
@@ -759,7 +759,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
 
   @command(description = "Remove files and folders (ending in /) as one commit")
   def rm(
-      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      @argument(description = "The database folder, or its s3://, gs://, or az:// URI")
       database: String,
       @argument(description = "The workspace: docs, or sales.docs in schema sales")
       workspace: String,
@@ -783,7 +783,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
   )
   def log(
       @argument(description =
-        "The L-Store database folder, or its s3://, gs://, or az:// URI (in a workspace " +
+        "The database folder, or its s3://, gs://, or az:// URI (in a workspace " +
           "folder: a path or folder to show the commits of)"
       )
       database: Option[String] = None,
@@ -814,7 +814,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
   )
   def blame(
       @argument(description =
-        "The L-Store database folder, or its s3://, gs://, or az:// URI (in a workspace " +
+        "The database folder, or its s3://, gs://, or az:// URI (in a workspace " +
           "folder: a path or glob)"
       )
       database: Option[String] = None,
@@ -843,7 +843,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       "versions of a workspace as JSON lines"
   )
   def diff(
-      @argument(description = "The L-Store database folder (none: diff the workspace folder)")
+      @argument(description = "The database folder (none: diff the workspace folder)")
       database: Option[String] = None,
       @argument(description = "The workspace: docs, or sales.docs in schema sales")
       workspace: Option[String] = None,
@@ -907,10 +907,10 @@ object WvletWorkspaceCommand:
 
   private def open(database: String, profile: Option[String]): LogWarehouse =
     val root = database.stripSuffix("/")
-    new LogWarehouse(root, LogWarehouse.open(root, WvletCatalogCompactCommand.options(profile)))
+    new LogWarehouse(root, LogWarehouse.open(root, WvletStoreCommands.options(profile)))
 
   private def workingCopy(dir: Option[String], profile: Option[String]): WorkingCopy = WorkingCopy
-    .open(IOPath.parse(dir.getOrElse(".")), profile, WvletCatalogCompactCommand.options)
+    .open(IOPath.parse(dir.getOrElse(".")), profile, WvletStoreCommands.options)
 
   // Conflicts are an error, so the command's exit code tells a script the merge isn't done
   private def printMerge(

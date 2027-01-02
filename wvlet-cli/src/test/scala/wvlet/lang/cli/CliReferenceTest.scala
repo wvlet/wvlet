@@ -154,7 +154,7 @@ class CliReferenceTest extends UniTest:
           check(path, rest)
         case option :: rest if path.isEmpty && globalPrefixes.contains(option) =>
           check(path, rest)
-        // A placeholder, as in `wvlet catalog <command> --aws-profile <name>`
+        // A placeholder, as in `wvlet store <command> --aws-profile <name>`
         case name :: _ if isGroup(path) && name.startsWith("<") =>
           Nil
         // One command, or several as in `flow run|list` and `workspace (status|diff)`

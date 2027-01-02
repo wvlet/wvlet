@@ -24,7 +24,7 @@ import java.nio.file.Paths
 
 /**
   * Regenerates the Wvlet TPC-DS spec queries in `spec/tpcds` from the SQL queries in
-  * `spec/sql/tpc-ds`, using the SQL-to-Wvlet converter (the same path as `wvlet to_wvlet`).
+  * `spec/sql/tpc-ds`, using the SQL-to-Wvlet converter (the same path as `wvlet convert`).
   *
   * Run from the repository root with:
   * {{{

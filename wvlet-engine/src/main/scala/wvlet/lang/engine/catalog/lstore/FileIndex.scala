@@ -274,7 +274,7 @@ private[lstore] object RootFiles:
           .UNEXPECTED_STATE
           .newException(
             s"${what} ${path} of the adopted root is missing. If the database was open for long, " +
-              "open it again; otherwise run `wvlet catalog check`"
+              "open it again; otherwise run `wvlet store check`"
           )
       )
     checked(bytes, path, checksum, what)
@@ -286,7 +286,7 @@ private[lstore] object RootFiles:
     if PartitionSets.checksum(bytes) != checksum then
       throw StatusCode
         .CORRUPTED_LOG_RECORD
-        .newException(s"${what} ${path} fails its checksum; run `wvlet catalog check`")
+        .newException(s"${what} ${path} fails its checksum; run `wvlet store check`")
     bytes
 
 end RootFiles
