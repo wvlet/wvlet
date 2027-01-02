@@ -11,8 +11,8 @@ An application can open the Wvlet engine in its own process, run Wvlet queries o
 | --- | --- | --- |
 | [Java and Scala](../bindings/jvm.md) | `WvletEmbed` | JVM values or JSON |
 | [Python](../bindings/python.md) (preview) | `wvlet.connect()` | Tuples or dicts of Python values |
-| [Rust](../bindings/rust.md) (preview) | The `wvlet` crate over `libwvlet` | Your own types, or values by column *Not released yet: newer than 2026.12.3.* |
-| [Node.js](../bindings/typescript.md) (preview) | `open()` of `@wvlet/wvlet/engine` | Objects of JavaScript values *Not released yet: newer than 2026.12.3.* |
+| [Rust](../bindings/rust.md) (preview) | The `wvlet` crate over `libwvlet` | Your own types, or values by column |
+| [Node.js](../bindings/typescript.md) (preview) | `open()` of `@wvlet/wvlet/engine` | Objects of JavaScript values |
 | [C, C++, and other languages](../bindings/c.md) (preview) | `libwvlet`'s C API, through a C foreign function interface | JSON |
 
 ```python
@@ -25,4 +25,4 @@ with wvlet.connect(base_dir="data") as conn:
 
 Every binding returns the same result: columns with names and Wvlet types, and rows by column position. A connection is one session, so models and tables that one query defines stay visible to the next.
 
-In Node.js, the [TypeScript SDK](../bindings/typescript.md) runs queries in your process. In browsers, it only compiles Wvlet to SQL. *Not released yet: newer than 2026.12.3 (running queries).*
+In Node.js, the [TypeScript SDK](../bindings/typescript.md) runs queries in your process. In browsers, it only compiles Wvlet to SQL.

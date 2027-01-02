@@ -5,8 +5,6 @@ description: "Run Wvlet queries in a Rust program with the wvlet crate: open a d
 
 # Rust
 
-*Not released yet: newer than 2026.12.3.*
-
 The `wvlet` crate runs Wvlet queries in your Rust program on Wvlet's own [engine](../engines/wvlet-engine.md). No server is needed.
 
 :::info Preview
@@ -23,7 +21,7 @@ The crate is new and may change. It isn't on crates.io yet.
    serde = { version = "1", features = ["derive"] }
    ```
 
-2. Install the native library `libwvlet`, which runs the queries. Download the package of your platform from a [GitHub release](https://github.com/wvlet/wvlet/releases) after 2026.12.3, and copy the files of its `lib/` folder to `~/.wvlet/lib/`:
+2. Install the native library `libwvlet`, which runs the queries. Download the package of your platform from a [GitHub release](https://github.com/wvlet/wvlet/releases), 2027.1.0 or later, and copy the files of its `lib/` folder to `~/.wvlet/lib/`:
 
    ```bash
    mkdir -p ~/.wvlet/lib

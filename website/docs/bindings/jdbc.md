@@ -35,7 +35,7 @@ jdbc:wvlet:/path/to/data?profile=dev
 - Tools start in different folders, so give `schema` and `path` of an OLTP connector as absolute paths.
 - With a profile, `stream_results=true` has no effect: the first row arrives after the whole result is ready.
 - The connection fails if the profile isn't found.
-- Both the single jar and the Maven artifact `wvlet-jdbc` include the OLTP connector. *Not released yet: newer than 2026.12.3 (in the Maven artifact).*
+- Both the single jar and the Maven artifact `wvlet-jdbc` include the OLTP connector.
 
 ## Connect to a server
 
@@ -67,8 +67,6 @@ jdbc:wvlet://wvlet.example.com?token=<api key>
 - Stop a running query with your tool's cancel button or `Statement.cancel()`, or set a limit with `Statement.setQueryTimeout(seconds)`. The limit covers the time until `execute` returns, not the reading of rows afterwards. The query fails with SQLSTATE `57014`, and the connection stays usable. Statements that already finished keep their effects, such as saved tables.
 
 ## Query history
-
-*Not released yet: newer than 2026.12.3.*
 
 Queries are recorded in `~/.wvlet/history` on your computer, with their duration, status, and error, but without the values of parameters. [Query history](query-history.md) shows how to read, delete, and turn it off. To turn it off for one connection, add `history=false` to the URL. A server keeps its own history.
 

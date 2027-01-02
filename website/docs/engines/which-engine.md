@@ -6,8 +6,6 @@ description: "How Wvlet picks the engine for a query, how to let queries move be
 
 # Which Engine Runs My Query?
 
-*Not released yet: newer than 2026.12.3 (`sharedTables`, `engineLearning`, and `clusterLearning`).*
-
 By default, a query runs on the connector you picked: the default one of your [profile](./index.md#keep-your-engines-in-a-profile), or the one named by `use`. In two cases, Wvlet can pick a better place, and the rows stay the same:
 
 | You have | Wvlet picks | Turned on by |

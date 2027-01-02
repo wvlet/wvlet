@@ -14,8 +14,6 @@ This page is written for AI coding agents and the people who prompt them. The wh
 
 **Check the installed version** with `wvlet --version`. This page and the other pages describe the newest code, and mark what the newest release doesn't have.
 
-*Not released yet: newer than 2026.12.3 (running queries from Rust and Node.js; `database`, parameters, and typed rows in Python, Java, and Scala; the query history; Hive connections; `a.div(b)`; and the HTTP API of a server).*
-
 ## How do I give my agent the Wvlet skill?
 
 The Wvlet repository ships an [Agent Skill](https://github.com/wvlet/wvlet/tree/main/plugins/wvlet/skills/wvlet) with the syntax, SQL mapping, test assertions, models, and CLI usage. It is released with the compiler, and CI compiles every example in it (and runs the ones with `test` assertions on DuckDB), so the syntax it teaches matches the current compiler.

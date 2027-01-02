@@ -16,7 +16,7 @@ You write a query once, in Wvlet, and choose where it runs. It can run on your l
 | You use DuckDB extensions or DuckDB's own functions | [DuckDB](./duckdb.md) | `wvlet run -t duckdb -f report.wv` |
 | Your tables are in Trino | [Trino](./trino.md) | `wvlet run -p <trino profile> -f report.wv` |
 | Your tables are in Snowflake | [Snowflake](./snowflake.md) | `wvlet run -p <snowflake profile> -f report.wv` |
-| Your tables are in Hive | [Hive](./hive.md) | `wvlet run -p <hive profile> -f report.wv` *Not released yet: newer than 2026.12.3.* |
+| Your tables are in Hive | [Hive](./hive.md) | `wvlet run -p <hive profile> -f report.wv` |
 | You run SQL on BigQuery, or through another tool | [Generated SQL](../usage/cli.md) | `wvlet compile -t bigquery -f report.wv` |
 | You are writing a Python, Java, Scala, C, or Rust program | [Your application](../bindings/index.md) | `wvlet.connect().query("...")` in Python |
 | You want nothing to install | [Your browser](../usage/playground.md) | Open the [playground](pathname:///playground/) |
@@ -141,7 +141,7 @@ The operators of the [language](../syntax/index.md) mean the same on every engin
 
 To check a query before you switch, compile it for the other engine with `wvlet compile -t <engine>`.
 
-Wvlet can also choose the engine for you, when several of them read the same tables. See [Which engine runs my query?](./which-engine.md) *Not released yet: newer than 2026.12.3.*
+Wvlet can also choose the engine for you, when several of them read the same tables. See [Which engine runs my query?](./which-engine.md)
 
 ## Next steps
 

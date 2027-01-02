@@ -98,11 +98,11 @@ The engine that runs the query, or the database you compile it for, picks the va
 
 Pattern strings stay engine-specific even when Wvlet maps the function name:
 
-- `format` of a date or a timestamp takes a strftime-style pattern (`'%Y-%m-%d %H:%M'`) on the Wvlet engine, DuckDB, BigQuery, Trino, and Hive, and a SQL format model on Snowflake (`'YYYY-MM-DD'`). The Wvlet engine and DuckDB know the same codes and fail for others; `%g` is the milliseconds there, and `%n` the nanoseconds. On Trino and Hive, use only these codes: `%Y %y %m %d %H %I %M %S %f %j %p %B %b %A %a`. Others may give other text there. *Not released yet: newer than 2026.12.3 (for Trino and Hive; in 2026.12.3, write the pattern of that engine).*
+- `format` of a date or a timestamp takes a strftime-style pattern (`'%Y-%m-%d %H:%M'`) on the Wvlet engine, DuckDB, BigQuery, Trino, and Hive, and a SQL format model on Snowflake (`'YYYY-MM-DD'`). The Wvlet engine and DuckDB know the same codes and fail for others; `%g` is the milliseconds there, and `%n` the nanoseconds. On Trino and Hive, use only these codes: `%Y %y %m %d %H %I %M %S %f %j %p %B %b %A %a`. Others may give other text there.
 - Snowflake's JSON paths omit the leading `$.`.
-- `a.div(b)` divides two integers and drops the remainder, on every engine. *Not released yet: newer than 2026.12.3.*
+- `a.div(b)` divides two integers and drops the remainder, on every engine.
 
-These methods give the same text on Trino and Hive as on DuckDB and the Wvlet engine. *Not released yet: newer than 2026.12.3.* Check flows for Trino and Hive that rely on the results before:
+These methods give the same text on Trino and Hive as on DuckDB and the Wvlet engine. Check flows for Trino and Hive that rely on the results before:
 
 - `to_string` of a timestamp keeps the fraction of a second, without its trailing zeros (`2026-01-31 10:30:00.12`). Trino dropped it.
 - `to_string` of a double gives `1.5`, where Trino gave `1.5E0`, and Hive gave `1.0E7` for `10000000.0`. A cast (`x::string`) still gives the text of the engine.
