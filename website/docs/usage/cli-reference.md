@@ -8,7 +8,7 @@ sidebar_label: CLI Reference
 
 This page lists every `wvlet` command and option.
 
-`wvlet` is the single command of every distribution (npm, Homebrew, and the release packages). `wvlet` with no arguments on a terminal opens the [REPL](repl.md); in a pipe or a script it prints the version. `wv` is an alias of `wvlet repl`. Commands marked *JVM CLI* need the [Homebrew or release-package `wvlet`](install.md#homebrew-recommended); the npm `wvlet` doesn't have them yet.
+`wvlet` is the single command of every distribution (npm, Homebrew, and the release packages). `wv` opens the [interactive shell](repl.md). `wvlet` without a command, or a group such as `wvlet job` without one of its commands, prints its help. *Not released yet: newer than 2027.1.0 (the help; in 2027.1.0, `wvlet` opens the shell on a terminal).* Commands marked *JVM CLI* need the [Homebrew or release-package `wvlet`](install.md#homebrew-recommended); the npm `wvlet` doesn't have them yet.
 
 ## Global Options
 
@@ -582,7 +582,7 @@ Scripts see only `PATH` and `LANG` unless `--udf-env` passes a variable, and run
 
 ### `wvlet repl`
 
-Start the interactive [REPL](repl.md). A bare `wvlet` on a terminal does the same.
+Open the [interactive shell](repl.md). [`wv`](#wv) is the short form, with the same options.
 
 ```bash title="Usage"
 wvlet repl [options] [script function options]
@@ -1069,12 +1069,12 @@ wvlet run -f query.wv --profile production
 
 Wvlet sets `WVLET_OUTPUT` for the [commands of flows](../syntax/flow.md#shell-commands-with-sh), and `WVLET_TASK_LOCK` for [commands on machines](remote-server.md#commands-on-machines).
 
-## The `wv` alias
+## `wv` {#wv}
 
-`wv` is an alias of `wvlet repl`, kept for existing scripts. It takes the same options:
+`wv` opens the [interactive shell](repl.md). It takes the options of [`wvlet repl`](#wvlet-repl), which does the same. *Not released yet: newer than 2027.1.0 (`wv` in the npm package).*
 
 ```bash
-# Start the REPL (same as a bare `wvlet` on a terminal)
+# Open the shell
 wv
 
 # Run one command and exit

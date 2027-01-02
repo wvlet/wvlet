@@ -73,7 +73,7 @@ select n_name, n_regionkey
 describe
 ```
 
-In the [`wvlet` shell](../usage/repl.md), you don't need to type it. Put the cursor on a line and press `ctrl-j ctrl-d` to describe the query up to that line, or `ctrl-j ctrl-t` to run it and see the rows. The [Quick Start](./quick-start.md#look-inside-a-query) walks through both.
+In the [interactive shell](../usage/repl.md), you don't need to type it. Put the cursor on a line and press `ctrl-j ctrl-d` to describe the query up to that line, or `ctrl-j ctrl-t` to run it and see the rows. The [Quick Start](./quick-start.md#look-inside-a-query) walks through both.
 
 ## Write operators in lower case, one step per line
 

@@ -35,9 +35,11 @@ Create a profile in `~/.wvlet/profiles.json`:
 Then open the shell with the profile, or run a query file:
 
 ```bash
-wvlet repl -p trino
+wv -p trino
 wvlet run -p trino -f report.wv
 ```
+
+*Not released yet: newer than 2027.1.0 (`wv` in the npm package; use `wvlet repl` there).*
 
 `from orders` now reads the table `orders` in the profile's catalog and schema. To read another one, write `from <schema>.<table>` or `from <catalog>.<schema>.<table>`. `show tables` lists the tables.
 
@@ -118,7 +120,7 @@ Those of [federated queries](../usage/federated-queries-reference.md#connector-p
 ```
 
 ```bash
-$ wvlet repl -p td
+$ wv -p td
 wv> 
 ```
 

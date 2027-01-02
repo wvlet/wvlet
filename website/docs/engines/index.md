@@ -23,7 +23,7 @@ You write a query once, in Wvlet, and choose where it runs. It can run on your l
 | A team shares data and credentials | [A Wvlet server](../usage/server-setup.md) | `wvlet run -t wvlet --host <server> -f report.wv` |
 | One machine is too slow | [A cluster](./wvlet-engine-cluster.md) or [a GPU](./wvlet-engine-gpu.md) (experimental) | The same query, on a server with workers or a machine with an NVIDIA GPU |
 
-If you aren't sure, start with the Wvlet engine. It is the default of `wvlet run` and the `wvlet` shell, and needs no setup.
+If you aren't sure, start with the Wvlet engine. It is the default of `wvlet run` and `wv`, the interactive shell, and needs no setup.
 
 ## Move a query between engines
 
@@ -125,7 +125,7 @@ A profile in `~/.wvlet/profiles.json` names the engines you use and how to conne
 }
 ```
 
-- Select a profile with `-p <name>`. It works with `wvlet run`, the shell (`wvlet repl -p trino`), `wvlet build`, and `wvlet flow run`.
+- Select a profile with `-p <name>`. It works with `wvlet run`, the shell (`wv -p trino`), `wvlet build`, and `wvlet flow run`. *Not released yet: newer than 2027.1.0 (`wv` in the npm package; use `wvlet repl` there).*
 - `${NAME}` reads an environment variable, so passwords stay out of the file.
 - One profile can also hold several engines. You can then switch with `use <connector>`, or join their tables in one query. See [Connect Data Sources](../connectors/index.md).
 

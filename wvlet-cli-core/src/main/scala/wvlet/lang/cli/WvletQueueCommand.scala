@@ -26,12 +26,6 @@ import wvlet.uni.cli.launcher.option
   */
 class WvletQueueCommand(opts: WvletCliGlobalOption):
 
-  @command(description = "Show the usage of queue commands", isDefault = true)
-  def help: Unit = println(
-    "Usage: wvlet queue list | show <queue> | set <queue> [--max-running n] [--max-queued n]" +
-      " [--weight n] [--priority n] | reset <queue> (with --server <url> or -p <profile>)"
-  )
-
   @command(description = "List the queues with their limits and what runs and waits in them")
   def list(server: WvletProjectServerOption): Unit =
     WvletJobCommand.withClient(server) { client =>

@@ -146,7 +146,7 @@ follow [references/dbt-migration.md](references/dbt-migration.md).
 | `wvlet init <folder>` | Create a small project that `wvlet build` builds as is |
 | `wvlet build [-s m+] [--dry-run] [--full-refresh]` | Build materialized models in dependency order; `--dry-run` shows what an edit changes |
 | `wvlet skill [syntax\|models\|testing\|cli]` | Print this skill as shipped with the installed CLI |
-| `wvlet repl` | Interactive REPL (`wv` is an alias on the JVM CLI); `wvlet repl -c "<query>"` runs one query |
+| `wv` | Interactive shell (the same as `wvlet repl`); `wv -c "<query>"` runs one query |
 
 Engines, profiles, flows, and installation are in [references/cli.md](references/cli.md). To run
 queries from a Python, Node.js, Java, Scala, Rust, or C program, and to read the history of the

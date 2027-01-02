@@ -40,7 +40,7 @@ Create a profile in `~/.wvlet/profiles.json`:
 Then connect using the profile:
 
 ```bash
-wvlet repl -p hive
+wv -p hive
 wvlet run -p hive -f report.wv
 ```
 

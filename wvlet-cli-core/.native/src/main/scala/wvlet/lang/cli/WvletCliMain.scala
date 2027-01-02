@@ -31,7 +31,7 @@ object WvletCliMain:
         0
       else
         WvletCli.rejectJvmOnlyCommand(args)
-        WvletCli.execute(launcher, WvletCliCommands.withDefaultCommand(args))
+        WvletCli.execute(launcher, args)
         0
     catch
       case e: Throwable if WvletCliCommands.isSuccessfulExit(e) =>

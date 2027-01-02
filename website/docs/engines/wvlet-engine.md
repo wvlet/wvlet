@@ -27,7 +27,7 @@ To query your files and keep tables, continue with [Tables and Files](wvlet-engi
 
 The engine reads Parquet and Iceberg with its own Scala readers, so no platform requires a database or a native library. On the JVM it decodes Snappy-compressed Parquet pages with [snappy-java](https://github.com/xerial/snappy-java) when a native build fits the platform, and uses the pure-Scala decoder otherwise. `-Dwvlet.uni.snappy.useSnappyJava=false` forces the pure-Scala decoder, which the other platforms always use.
 
-- **JVM**: the `wvlet` command (and its `wv` alias) from Homebrew or a release package ([Installation](../usage/install.md)).
+- **JVM**: the `wvlet` command (and `wv`, its interactive shell) from Homebrew or a release package ([Installation](../usage/install.md)).
 - **Node.js**: `wvlet run` from the npm package `@wvlet/cli`.
 - **Native binary**: the Scala Native build of the CLI.
 - **Browser**: the [Playground](../usage/playground.md) runs the engine compiled to JavaScript.

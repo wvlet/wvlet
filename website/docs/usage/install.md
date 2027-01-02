@@ -25,7 +25,7 @@ brew install wvlet/wvlet/wvlet
 wvlet version
 ```
 
-This installs the `wvlet` command and its `wv` alias (`wvlet repl`) on Apple silicon Macs and on Linux (x64 and arm64). Homebrew sets up the Java runtime it needs, so there is no JDK to install. To upgrade, run `brew upgrade wvlet` (run `brew update` first if the latest version is not picked up). The formula is at https://github.com/wvlet/homebrew-wvlet.
+This installs the `wvlet` command and `wv`, the [interactive shell](repl.md), on Apple silicon Macs and on Linux (x64 and arm64). Homebrew sets up the Java runtime it needs, so there is no JDK to install. To upgrade, run `brew upgrade wvlet` (run `brew update` first if the latest version is not picked up). The formula is at https://github.com/wvlet/homebrew-wvlet.
 
 ## Release packages
 

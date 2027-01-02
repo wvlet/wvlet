@@ -259,8 +259,4 @@ end WvletCatalogCompactCommand
   */
 class WvletCatalogCoreCommand(opts: WvletCliGlobalOption)
     extends WvletCatalogCompactCommand
-    with WvletCatalogExpireCommand:
-  @command(description = "Show the usage of catalog commands", isDefault = true)
-  def help: Unit = println(
-    "Usage: wvlet catalog (compact-catalog|rewrite-files|export-iceberg|check|expire|remove-orphans) <database path> [--aws-profile <name>] (catalog import and diff are in the JVM CLI)"
-  )
+    with WvletCatalogExpireCommand

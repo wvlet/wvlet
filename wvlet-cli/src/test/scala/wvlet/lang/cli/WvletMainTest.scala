@@ -16,10 +16,18 @@ class WvletMainTest extends UniTest:
     WvletMain.main("version")
   }
 
-  test("print the version for a bare wvlet without a terminal") {
-    // Tests run without a terminal, so a bare `wvlet` must not wait for REPL input
-    WvletMain.isInteractiveTerminal shouldBe false
-    captureStdout(WvletMain.main(Array.empty[String])) shouldContain "wvlet "
+  test("print the same help for a group without a command as with -h") {
+    def run(args: Seq[String]): String = captureStdout(WvletMain.main(args.toArray))
+    val spec                           = CommandSpec.of(WvletMain.launcher, Nil)
+    val groups                         = spec
+      .commands
+      .filter(c => CommandSpec.of(WvletMain.launcher, Seq(c)).commands.nonEmpty)
+    groups shouldContain "cluster"
+    (Nil +: groups.map(Seq(_))).foreach { group =>
+      val help = run(group)
+      help shouldContain s"usage: ${("wvlet" +: group).mkString(" ")} ["
+      help shouldBe run(group :+ "-h")
+    }
   }
 
   test("name the closest command, also of the JVM CLI's own ones, for an unknown command") {

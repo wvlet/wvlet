@@ -25,7 +25,7 @@ object WvletCliMain:
     try
       WvletCli.rejectJvmOnlyCommand(realArgs)
       Console.withOut(PrintStream(FileDescriptorOutputStream(1), true, "UTF-8")) {
-        WvletCli.execute(launcher, WvletCliCommands.withDefaultCommand(realArgs))
+        WvletCli.execute(launcher, realArgs)
       }
     catch
       case e: Throwable if WvletCliCommands.isSuccessfulExit(e) =>

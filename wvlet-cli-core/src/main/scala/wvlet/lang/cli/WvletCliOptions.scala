@@ -324,7 +324,7 @@ case class WvletCliRunOption(
 end WvletCliRunOption
 
 /**
-  * Options of the REPL (`wvlet repl`, bare `wvlet` on a terminal, and the `wv` alias)
+  * Options of the REPL (`wv` and `wvlet repl`)
   */
 case class WvletREPLOption(
     @option(prefix = "-p,--profile", description = "Profile to use")
