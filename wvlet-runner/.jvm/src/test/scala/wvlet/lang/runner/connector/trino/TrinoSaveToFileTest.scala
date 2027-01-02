@@ -13,7 +13,6 @@
  */
 package wvlet.lang.runner.connector.trino
 
-import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
@@ -22,7 +21,6 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.runner.QueryExecutor
-import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.uni.control.Control
 import wvlet.uni.test.UniTest
@@ -34,17 +32,7 @@ import java.nio.file.Path
 class TrinoSaveToFileTest extends UniTest:
   private val server  = TestTrinoServer().withMemoryPlugin
   private val workEnv = WorkEnv(".")
-  private val trino   = ConnectorConfig(
-    name = "trino",
-    `type` = "trino",
-    default = true,
-    user = Some("test"),
-    password = Some(""),
-    host = Some(server.address),
-    catalog = Some("memory"),
-    schema = Some("main"),
-    properties = Map("useSSL" -> false)
-  )
+  private val trino   = server.connectorConfig().copy(default = true)
 
   private val profile  = Profile(name = s"local-trino@${server.address}", connectors = Seq(trino))
   private val provider = ConnectorProvider(workEnv)

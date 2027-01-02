@@ -34,16 +34,9 @@ class TrinoPinnedCopyTest extends UniTest:
   java.io.File(dir).mkdirs()
   private val workEnv = WorkEnv(dir, logLevel = LogLevel.WARN)
 
-  private def trino(name: String, properties: Map[String, Any]) = ConnectorConfig(
+  private def trino(name: String, properties: Map[String, Any]) = server.connectorConfig(
     name = name,
-    `type` = "trino",
-    user = Some("test"),
-    password = Some(""),
-    host = Some(server.address),
-    catalog = Some("memory"),
-    schema = Some("main"),
-    properties =
-      Map("useSSL" -> false, "shipMaxRows" -> 10, "acceptLocalRows" -> true) ++ properties
+    properties = Map("shipMaxRows" -> 10, "acceptLocalRows" -> true) ++ properties
   )
 
   private val td       = trino("td", Map.empty)

@@ -15,7 +15,6 @@ package wvlet.lang.runner.connector.trino
 
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.query.QueryProgressMonitor
-import wvlet.lang.connector.trino.TrinoConfig
 import wvlet.lang.connector.trino.TrinoConnector
 import wvlet.lang.model.DataType
 import wvlet.lang.runner.federation.FederationShipping
@@ -27,14 +26,7 @@ class TrinoInlineRowsTest extends WvletDITest:
   initDesign { d =>
     d.bindInstance[TestTrinoServer](new TestTrinoServer().withMemoryPlugin)
       .bindProvider { (server: TestTrinoServer) =>
-        TrinoConfig(
-          catalog = "memory",
-          schema = "main",
-          hostAndPort = server.address,
-          useSSL = false,
-          user = Some("test"),
-          password = Some("")
-        )
+        server.config()
       }
   }
 

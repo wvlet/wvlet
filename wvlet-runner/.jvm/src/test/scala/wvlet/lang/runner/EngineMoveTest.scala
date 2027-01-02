@@ -78,18 +78,7 @@ class EngineMoveTest extends UniTest:
   private def withTrino(memory: Option[String] = None)(f: ConnectorConfig => Unit): Unit =
     val server =
       TestTrinoServer(memory.map("query.max-memory-per-node" -> _).toMap).withMemoryPlugin
-    try f(
-        ConnectorConfig(
-          name = "trino",
-          `type` = "trino",
-          user = Some("test"),
-          password = Some(""),
-          host = Some(server.address),
-          catalog = Some("memory"),
-          schema = Some("main"),
-          properties = Map("useSSL" -> false)
-        )
-      )
+    try f(server.connectorConfig())
     finally server.close()
 
   private def createTables(c: ConnectorConfig): Unit =

@@ -193,18 +193,7 @@ class EligibilityAgreementTest extends UniTest:
 
   private def withTrino(f: ConnectorConfig => Unit): Unit =
     val server = TestTrinoServer().withMemoryPlugin
-    try f(
-        ConnectorConfig(
-          name = "trino",
-          `type` = "trino",
-          user = Some("test"),
-          password = Some(""),
-          host = Some(server.address),
-          catalog = Some("memory"),
-          schema = Some("main"),
-          properties = Map("useSSL" -> false)
-        )
-      )
+    try f(server.connectorConfig())
     finally server.close()
 
   test("should give the Wvlet engine the rows with edge cases") {

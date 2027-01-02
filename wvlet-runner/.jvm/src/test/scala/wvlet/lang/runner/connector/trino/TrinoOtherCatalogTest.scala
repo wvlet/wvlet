@@ -17,7 +17,6 @@ import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.query.QueryProgressMonitor
-import wvlet.lang.connector.trino.TrinoConfig
 import wvlet.lang.connector.trino.TrinoConnector
 import wvlet.lang.runner.TestScriptRunner
 import wvlet.uni.test.UniTest
@@ -29,17 +28,7 @@ class TrinoOtherCatalogTest extends UniTest:
   private given QueryProgressMonitor = QueryProgressMonitor.noOp
 
   private lazy val server = TestTrinoServer().withMemoryPlugin.withMemoryCatalog("other")
-  private lazy val trino  = TrinoConnector(
-    TrinoConfig(
-      catalog = "memory",
-      schema = "default",
-      hostAndPort = server.address,
-      useSSL = false,
-      user = Some("test"),
-      password = Some("")
-    ),
-    WorkEnv(".")
-  )
+  private lazy val trino  = TrinoConnector(server.config(schema = "default"), WorkEnv("."))
 
   override def beforeAll: Unit =
     trino.asSqlConnector.execute("create schema other.sales")

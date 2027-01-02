@@ -113,16 +113,7 @@ class TPCHAgreementTest extends UniTest:
   test("should give the same rows on Trino", Integration) {
     val metastore = Files.createTempDirectory("tpch-trino")
     val server    = TestTrinoServer().withIcebergPlugin(metastore)
-    val connector = ConnectorConfig(
-      name = "trino",
-      `type` = "trino",
-      user = Some("test"),
-      password = Some(""),
-      host = Some(server.address),
-      catalog = Some("iceberg"),
-      schema = Some("tpch"),
-      properties = Map("useSSL" -> false)
-    )
+    val connector = server.connectorConfig(catalog = "iceberg", schema = "tpch")
     try
       createTables(
         connector,
