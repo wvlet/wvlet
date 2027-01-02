@@ -1,6 +1,6 @@
 package wvlet.lang.cli
 
-import wvlet.uni.cli.launcher.Launcher
+import wvlet.uni.cli.launcher.CommandLauncher
 import wvlet.uni.cli.launcher.command
 import wvlet.uni.test.UniTest
 
@@ -33,7 +33,7 @@ class CommandHelpTest extends UniTest:
   }
 
   test("should find commands that break the rules") {
-    CommandHelpTest.problemsOf(Launcher.of[CommandHelpTest.BadCommands]) shouldBe
+    CommandHelpTest.problemsOf(CommandLauncher.of[CommandHelpTest.BadCommands]("", "")) shouldBe
       Seq(
         "bad_name is not in lower case joined by `-`",
         "bad_name is not an approved top-level command",
@@ -91,7 +91,7 @@ object CommandHelpTest:
   )
 
   /** What breaks the rules of the command tree in design/principles.md */
-  def problemsOf(launcher: Launcher): Seq[String] =
+  def problemsOf(launcher: CommandLauncher): Seq[String] =
     for
       path <- Nil +: CommandTree.paths(launcher)
       headings = CommandHeadings.of(path).flatMap(_._2)

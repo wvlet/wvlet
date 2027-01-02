@@ -1,7 +1,5 @@
 package wvlet.lang.cli
 
-import wvlet.uni.cli.launcher.Launcher
-
 import java.io.PrintStream
 import scala.scalajs.js
 
@@ -14,8 +12,6 @@ import scala.scalajs.js
   */
 object WvletCliMain:
 
-  private def launcher: Launcher = WvletCli.launcher
-
   def main(args: Array[String]): Unit =
     // Scala.js's main initializer doesn't wire `process.argv` into `args` automatically — when
     // `scalaJSUseMainModuleInitializer` is true the linker calls `main(Array.empty)`. Pull the
@@ -27,7 +23,7 @@ object WvletCliMain:
       Console.withOut(PrintStream(FileDescriptorOutputStream(1), true, "UTF-8")) {
         // bin/wvlet.js runs `upgrade`
         WvletCli.execute(
-          launcher,
+          WvletCli.launcher,
           realArgs,
           Seq("upgrade" -> "Upgrade wvlet to the latest npm release")
         )

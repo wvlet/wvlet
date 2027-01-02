@@ -40,6 +40,10 @@ class WvletMainTest extends UniTest:
     error("servre") shouldContain "Did you mean `wvlet server`?"
     error("token") shouldContain "Did you mean `wvlet server token`?"
     error("flow", "lst") shouldContain "Unknown command: wvlet flow lst."
+    // `plugin` is two edits away
+    error("login") shouldContain "Did you mean `wvlet server login`?"
+    // The help leaves `flow stage` out
+    error("flow", "stag") shouldNotContain "Did you mean"
   }
 
   test("exit successfully with --version") {

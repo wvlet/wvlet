@@ -1,6 +1,8 @@
 package wvlet.lang.cli
 
-import wvlet.uni.cli.launcher.Launcher
+import wvlet.uni.cli.launcher.CommandLauncher
+import wvlet.uni.cli.launcher.CommandLineTokenizer
+import wvlet.uni.cli.launcher.LauncherConfig
 import wvlet.uni.cli.launcher.command
 import wvlet.uni.design.Design
 import wvlet.lang.catalog.Profile
@@ -21,14 +23,17 @@ import wvlet.lang.runner.connector.ConnectorProvider
   * The `wv` command: the interactive shell, which `wvlet repl` opens too
   */
 object WvletREPLMain:
-  def launcher = Launcher.of[WvletREPLMain]
+  def launcher: CommandLauncher = CommandLauncher.of[WvletREPLMain]("", "")
 
-  def main(args: Array[String]): Unit = WvletMain.runMain {
-    UnknownOption.reject(launcher, args.toSeq, program = "wv")
-    launcher.execute(args)
-  }
+  def main(args: Array[String]): Unit = WvletMain.runMain(execute(args))
 
-  def main(argLine: String): Unit = WvletMain.wrap(launcher.execute(argLine))
+  def main(argLine: String): Unit = WvletMain.wrap(execute(CommandLineTokenizer.tokenize(argLine)))
+
+  private def execute(args: Array[String]): Unit = CommandTree.execute(
+    launcher,
+    args.toSeq,
+    LauncherConfig().withProgramName("wv")
+  )
 
 @command(
   usage = "wv [options]",

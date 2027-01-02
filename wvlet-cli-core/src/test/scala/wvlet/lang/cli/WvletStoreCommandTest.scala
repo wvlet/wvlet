@@ -140,7 +140,7 @@ class WvletStoreCommandTest extends UniTest:
     IO.writeBytes(log, Array[Byte](1, 2, 3, 4, 5, 6, 7, 8, 9))
     val out = java.io.ByteArrayOutputStream()
     val e   = intercept[WvletLangException] {
-      Console.withOut(out)(WvletCli.launcher.execute(Array("store", "check", db)))
+      Console.withOut(out)(WvletCli.execute(WvletCli.launcher, Array("store", "check", db)))
     }
     e.statusCode shouldBe StatusCode.CORRUPTED_LOG_RECORD
     out.toString shouldContain "Corrupted log record"

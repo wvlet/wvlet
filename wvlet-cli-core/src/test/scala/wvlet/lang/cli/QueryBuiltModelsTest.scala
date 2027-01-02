@@ -65,7 +65,7 @@ class QueryBuiltModelsTest extends UniTest:
       val out = java.io.ByteArrayOutputStream()
       val err = java.io.ByteArrayOutputStream()
       Console.withOut(out)(
-        Console.withErr(err)(WvletCli.launcher.execute((args ++ Seq("-w", dir)).toArray))
+        Console.withErr(err)(WvletCli.execute(WvletCli.launcher, (args ++ Seq("-w", dir)).toArray))
       )
       Output(out.toString, err.toString)
 
