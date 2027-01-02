@@ -297,6 +297,7 @@ select:
       [ HAVING booleanExpression ]
       [ WINDOW identifier AS windowSpec [, identifier AS windowSpec ]* ]
       [ QUALIFY booleanExpression ]
+      [ USING SAMPLE usingSample ]    // samples the rows of FROM, before WHERE
 
 projectItem:
       expression [ [ AS ] columnAlias ]
@@ -322,9 +323,14 @@ tableSample:
       TABLESAMPLE { SYSTEM | BERNOULLI | RESERVOIR } '(' sampleSize ')'
 
 sampleSize:
-      integer [ ROWS | '%' ]
+      integer [ ROWS | '%' | PERCENT ]
   |   expression                    // a percentage
       // An integer without a unit is a percentage for SYSTEM and BERNOULLI, and a row count for RESERVOIR
+
+usingSample:
+      { SYSTEM | BERNOULLI | RESERVOIR } '(' sampleSize ')'
+  |   sampleSize [ '(' { SYSTEM | BERNOULLI | RESERVOIR } ')' ]
+      // Without a method, a row count uses RESERVOIR and a percentage SYSTEM
 
 tableReference:
       tablePrimary
