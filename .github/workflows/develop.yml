@@ -32,6 +32,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2 # the merge commit of a pull request, and its base
       - uses: dorny/paths-filter@v4
         id: filter
         with:
@@ -80,3 +82,6 @@ jobs:
       - name: Check the format and compile for the JVM
         if: ${{ steps.filter.outputs.src == 'true' }}
         run: ./sbt "scalafmtCheckAll; scalafmtSbtCheck; projectJVM/Test/compile"
+      - name: Run the changed JVM tests several times
+        if: ${{ github.event_name == 'pull_request' && steps.filter.outputs.src == 'true' }}
+        run: python3 scripts/flaky/changed.py --base HEAD^1 --runs 10 --minutes 5 --summary "$GITHUB_STEP_SUMMARY"

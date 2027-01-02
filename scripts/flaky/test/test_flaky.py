@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import changed
 import ci_logs
 import detect
 import repair
@@ -261,6 +262,51 @@ FILE = "wvlet-engine/.jvm/src/test/scala/wvlet/lang/engine/catalog/SmallReadsTes
 
 def patch(*lines, file=FILE):
     return f"diff --git a/{file} b/{file}\nindex 1..2 100644\n--- a/{file}\n+++ b/{file}\n@@ -1,2 +1,2 @@\n" + "\n".join(lines) + "\n"
+
+
+class ChangedTest(unittest.TestCase):
+    def test_suites_of_a_file(self):
+        text = "package wvlet.lang.engine\npackage bench\n\nclass ATest extends UniTest:\n  class Inner\nfinal class BTest\nabstract class Base\ncase class Row(a: Int)\n"
+        self.assertEqual(changed.suites("wvlet-bench/src/test/scala/x/ATest.scala", text),
+                         ["wvlet.lang.engine.bench.ATest", "wvlet.lang.engine.bench.BTest"])
+        for path in ["wvlet-engine/.jvm/src/test/scala/A.scala", "wvlet-lang/.jvm-native/src/test/scala/A.scala"]:
+            self.assertTrue(changed.suites(path, text), path)
+        for path in ["wvlet-engine/.js/src/test/scala/A.scala", "wvlet-lang/.native/src/test/scala/A.scala", "wvlet-ui/src/test/scala/A.scala",
+                     "wvlet-engine-gpu/src/test/scala/A.scala", "wvlet-lang/src/main/scala/A.scala", "wvlet-lang/src/test/resources/A.scala"]:
+            self.assertEqual(changed.suites(path, text), [], path)
+
+    def test_changed_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            def git(*args):
+                subprocess.run(["git", "-C", folder, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", *args],
+                               check=True, capture_output=True)
+            git("init", "-q")
+            for name in ["same", "edited", "deleted"]:
+                Path(folder, name).write_text("1\n")
+            git("add", "."), git("commit", "-qm", "a")
+            Path(folder, "edited").write_text("2\n")
+            Path(folder, "deleted").unlink()
+            Path(folder, "a new one").write_text("1\n")
+            git("add", "-A"), git("commit", "-qm", "b")
+            self.assertEqual(sorted(changed.changed_files("HEAD^1", folder)), ["a new one", "edited"])
+
+    def test_report(self):
+        names = ["a.ATest", "a.BTest", "a.Helper"]
+        # Suites of two modules run side by side
+        part = log("[info] a.ATest:", "[info] a.BTest:", "[info]   1 tests, 1 passed (20ms)")
+        run = part + log("[info]   1 tests, 1 passed (20ms)", "[\x1b[32msuccess\x1b[0m] elapsed time: 6 s, cache 77%")
+        self.assertEqual(changed.report(names, 0, run * 3, 3), (True, "2 changed test classes ran, and passed 3 full rounds"))
+        self.assertEqual(changed.report(names, -9, run * 2 + part, 10),
+                         (True, "2 changed test classes ran, and passed 2 full rounds before the time ran out"))
+        ok, message = changed.report(names, -9, part, 10)
+        self.assertTrue(ok)
+        self.assertIn("Not started, or no suite: a.Helper", message)
+        self.assertFalse(changed.report(names, 1, "", 10)[0])
+        # Also when the limit ends sbt after the failure
+        for code in [1, -9]:
+            ok, message = changed.report([SUITE], code, ASSERTION, 10)
+            self.assertFalse(ok)
+            self.assertIn(TEST, message)
 
 
 class MustPassTest(unittest.TestCase):
