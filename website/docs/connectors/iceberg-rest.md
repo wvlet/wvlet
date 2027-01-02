@@ -148,7 +148,7 @@ If your catalog vends no credentials, a query fails and says so. Set `"storageCr
 | `region` | The AWS region to sign for. Required for `sigv4` |
 | `service`, `awsProfile`, `roleArn`, `externalId` | How to sign, for `sigv4` (default: `glue` as the `service`, and the credentials that the AWS CLI would use) |
 | `storageCredentials` | `vended` (default) or `aws` |
-| `s3Region`, `s3Endpoint`, `s3PathStyle` | S3 settings that win over those the catalog sends (default: those). When you write with the catalog's credentials, an endpoint that the catalog sends wins and must be `https`; your own `s3Endpoint` may be plain `http`, for a store on your own network. *Not released yet: newer than 2026.12.3 (in 2026.12.3, such a write needs `https` unless the store is on `localhost`).* |
+| `s3Region`, `s3Endpoint`, `s3PathStyle` | S3 settings that win over those the catalog sends (default: those). When you write with the catalog's credentials, an endpoint that the catalog sends wins and must be `https`; your own `s3Endpoint` may be plain `http`, for a store on your own network. |
 | `serverWrites` | `true` lets a [server's users write](#write-from-a-server) the tables (default: `false`). Needs `"storageCredentials": "aws"` |
 | `s3Anonymous` | `true` reads a public bucket without credentials (default: `false`). Needs `"storageCredentials": "aws"` |
 

@@ -42,12 +42,12 @@ The library is written to `target/out/native0.5/scala-<version>/wvc-lib/` as `li
 
 | Function | Returns |
 | --- | --- |
-| `wvlet_engine_open_json(config_json)` | Opens an engine with [options](#open-a-database), or `NULL`. Returns a JSON response with its handle, `{"success":true,"engine":1}`, or the error. *Not released yet: newer than 2026.12.3.* |
+| `wvlet_engine_open_json(config_json)` | Opens an engine with [options](#open-a-database), or `NULL`. Returns a JSON response with its handle, `{"success":true,"engine":1}`, or the error. |
 | `wvlet_engine_open(config_json)` | The same, returning only the handle (> 0), or 0 when the engine can't open. |
 | `wvlet_engine_query_json(engine, query)` | Runs Wvlet statements and returns a JSON response with the rows of the last query. |
 | `wvlet_engine_query_arrow(engine, query, callback, user_data)` | Runs Wvlet statements and passes the rows of the last query to `callback` as [Arrow IPC streams](https://arrow.apache.org/docs/format/Columnar.html#ipc-streaming-format), one complete stream per call. Returns a JSON response without rows. |
-| `wvlet_engine_query_json_with(engine, query, options_json)`, `wvlet_engine_query_arrow_with(engine, query, options_json, callback, user_data)` | The same with [options](#query-parameters), such as the values of parameters. *Not released yet: newer than 2026.12.3.* |
-| `wvlet_engine_cancel(engine)` | Stops the query that another thread is running, which then fails with `QUERY_CANCELLED`. The engine stays usable. Returns 0, or -1 for an unknown or closed handle. *Not released yet: newer than 2026.12.3.* |
+| `wvlet_engine_query_json_with(engine, query, options_json)`, `wvlet_engine_query_arrow_with(engine, query, options_json, callback, user_data)` | The same with [options](#query-parameters), such as the values of parameters. |
+| `wvlet_engine_cancel(engine)` | Stops the query that another thread is running, which then fails with `QUERY_CANCELLED`. The engine stays usable. Returns 0, or -1 for an unknown or closed handle. |
 | `wvlet_engine_close(engine)` | 0, or -1 for an unknown or closed handle. |
 | `wvlet_free_string(str)` | Releases a string that the library returned. |
 
@@ -67,8 +67,6 @@ A response is a JSON object with a `success` field:
 
 ## Open a database
 
-*Not released yet: newer than 2026.12.3.*
-
 ```c
 char *r = wvlet_engine_open_json("{\"baseDir\":\"data\",\"database\":\"mydb\"}");
 ```
@@ -78,8 +76,6 @@ char *r = wvlet_engine_open_json("{\"baseDir\":\"data\",\"database\":\"mydb\"}")
 - An unknown option is an error.
 
 ## Query parameters
-
-*Not released yet: newer than 2026.12.3.*
 
 Write `?` for each value, and pass the values in order:
 
@@ -94,8 +90,6 @@ char *r = wvlet_engine_query_json_with(engine,
 - `"language":"sql"` runs SQL text, and `"language":"auto"` detects the language.
 
 ## Query history
-
-*Not released yet: newer than 2026.12.3.*
 
 Queries are recorded in `~/.wvlet/history` on your computer, with their duration, status, and error, but without the values of parameters. [Query history](query-history.md) shows how to read, delete, and turn it off. To turn it off for one engine, open it with `"history":false`. `"client":"myapp"` names your program in the history.
 

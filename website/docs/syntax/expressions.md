@@ -48,7 +48,7 @@ A backslash in a quoted string is a plain character, on every database: `'\n'` i
 A single colon gives a type to something you declare. A double colon converts a value at run time:
 
 - `:` is a **type annotation**, in declarations such as `param: int` and `val name: string`. After a string literal, it makes a typed literal: `'2025-01-01':date` is a date, and `'7 days':duration` is a duration.
-- `::` is a **type cast**. `expr::type` converts a value to the target type, the same as `cast(expr as type)` in SQL: `'2025-01-01'::date`, `price::int`. The SQL forms `cast(expr as type)` and `try_cast(expr as type)` also work; `try_cast` returns NULL when the value can't be converted. On DuckDB and the Wvlet engine, `'infinity'::date` and `'-infinity'::timestamp` are later and earlier than every other value. *Not released yet: newer than 2026.12.3 (on the Wvlet engine).*
+- `::` is a **type cast**. `expr::type` converts a value to the target type, the same as `cast(expr as type)` in SQL: `'2025-01-01'::date`, `price::int`. The SQL forms `cast(expr as type)` and `try_cast(expr as type)` also work; `try_cast` returns NULL when the value can't be converted. On DuckDB and the Wvlet engine, `'infinity'::date` and `'-infinity'::timestamp` are later and earlier than every other value.
 
 `hugeint` holds 64 bits in Wvlet, as `bigint` does, and a cast of a larger number to it fails. Use a decimal for whole numbers of up to 38 digits: `99999999999999999999::decimal[38,0]`.
 
@@ -194,7 +194,7 @@ select ['a', 'b', 'c'] as arr
 select arr[1] as first_element
 ```
 
-A negative index counts from the end, so `arr[-1]` is the last element. An index past the array gives null. *Not released yet: newer than 2026.12.3.*
+A negative index counts from the end, so `arr[-1]` is the last element. An index past the array gives null.
 
 An array of arrays, `[[expr, ...], ...]`, represents table rows, as in `from [[1, 'a'], [2, 'b']] as t(id, name)`.
 
