@@ -24,8 +24,6 @@ import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.TableWriter.AlterOp
 import wvlet.lang.engine.TableWriter.ColumnSpec
 import wvlet.lang.engine.WvletEngine
-import wvlet.lang.engine.distributed.PublishResult
-import wvlet.lang.engine.distributed.TableTarget
 import wvlet.lang.engine.vector.*
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
@@ -48,24 +46,12 @@ import java.nio.file.Path
   * between its last check and its commit. The table then has the rows that one of the two serial
   * orders gives, or the write failed with COMMIT_CONFLICT and changed nothing
   */
-class IcebergSerialWritesTest extends UniTest:
+class IcebergSerialWritesTest extends UniTest with KeyValueTables:
   private val base = Files.createDirectories(
     Path.of(s"target/iceberg-serial-test/${System.nanoTime()}")
   )
 
   private given Context = Context.testGlobalContext(".").getContextOf(CompilationUnit.empty)
-
-  private val schema = Schema(IndexedSeq(Field("k", PType.Int64), Field("v", PType.Int64)))
-
-  private def batches(rows: (Long, Long)*): Seq[Batch] = Seq(
-    Batch(
-      Array(
-        Vec.fromValues(PType.Int64, rows.map(_._1)),
-        Vec.fromValues(PType.Int64, rows.map(_._2))
-      ),
-      rows.size
-    )
-  )
 
   private def nullKey(v: Long): Seq[Batch] = Seq(
     Batch(Array(Vec.fromValues(PType.Int64, Seq(null)), Vec.fromValues(PType.Int64, Seq(v))), 1)
@@ -155,10 +141,6 @@ class IcebergSerialWritesTest extends UniTest:
         )
     TableWriter(engine, _ => Some(w))
 
-  private def scan(name: String): Relation =
-    val types = schema.fields.map(f => NamedType(Name.termName(f.name), f.ptype.toDataType)).toList
-    TableScan(TableName(name), SchemaType(None, Name.typeName(name), types), types, NoSpan)
-
   private def keyIs(k: Long): Expression = Eq(
     UnquotedIdentifier("k", NoSpan),
     LongLiteral(k, k.toString, NoSpan),
@@ -209,18 +191,6 @@ class IcebergSerialWritesTest extends UniTest:
     val rows  = t.scan(ScanSpec()).toSeq
     val id    = "01TESTREADS"
     publish(w.writeTarget("t", id, false, Map.empty, false, () => reads), id, rows)
-
-  private def publish(target: TableTarget, id: String, rows: Seq[Batch]): Unit =
-    target.prepare()
-    try
-      val files = target.sink(schema, IndexedSeq(0, 1)).write(s"${id}-0-0-", schema, rows.iterator)
-      target.publish(target.version(), files) match
-        case PublishResult.Refused(e) =>
-          throw e
-        case r =>
-          r shouldBe PublishResult.Committed
-    finally
-      target.close()
 
   private type Write = (IcebergWarehouse, TableWriter) => Any
 

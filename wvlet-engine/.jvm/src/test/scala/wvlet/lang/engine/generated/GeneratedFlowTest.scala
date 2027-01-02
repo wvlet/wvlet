@@ -26,6 +26,8 @@ import scala.collection.mutable
   * [[GeneratedQueryTest]]
   */
 class GeneratedFlowTest extends UniTest:
+  import GeneratedSeeds.*
+
   // The typer's warnings about each query would drown the report
   wvlet.uni.log.Logger("wvlet.lang.compiler").setLogLevel(wvlet.uni.log.LogLevel.ERROR)
   private val QuickSeeds = 100
@@ -35,23 +37,14 @@ class GeneratedFlowTest extends UniTest:
 
   override def afterAll: Unit = runner.close()
 
-  private val full   = sys.env.get("WVLET_DIFF_FULL").contains("1")
-  private val replay = sys.env.get("WVLET_DIFF_SEED").map(_.toLong)
-  private val cases  = sys.env.get("WVLET_DIFF_CASES").map(_.toInt)
-  private val seeds  =
-    (replay, cases) match
-      case (Some(s), _) =>
-        Seq(s)
-      case (None, Some(n)) =>
-        val base = System.nanoTime()
-        (0 until n).map(base + _)
-      case _ =>
-        val n =
-          if full then
-            FullSeeds
-          else
-            QuickSeeds
-        (0 until n).map(_.toLong)
+  private val seeds = orElse {
+    val n =
+      if isFull then
+        FullSeeds
+      else
+        QuickSeeds
+    (0 until n).map(_.toLong)
+  }
 
   test("return DuckDB's rows for generated programs") {
     info(s"${seeds.size} seeds from ${seeds.headOption.getOrElse("-")}")
@@ -76,7 +69,7 @@ class GeneratedFlowTest extends UniTest:
       (report.fewestCompared >= seeds.size / 2) shouldBe true
     if replay.isEmpty && cases.isEmpty then
       report.count(Outcome.OracleDisagrees) shouldBe 0
-    if full && replay.isEmpty && cases.isEmpty then
+    if isFull && replay.isEmpty && cases.isEmpty then
       // Only go up
       report.belowFloor shouldBe Nil
   }

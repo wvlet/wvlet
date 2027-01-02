@@ -27,6 +27,8 @@ import scala.collection.mutable
   * `WVLET_DIFF_SEED=<n>` replays one
   */
 class MetamorphicOracleTest extends UniTest:
+  import GeneratedSeeds.*
+
   wvlet.uni.log.Logger("wvlet.lang.compiler").setLogLevel(wvlet.uni.log.LogLevel.ERROR)
 
   private val QuickSeeds      = 300
@@ -35,23 +37,15 @@ class MetamorphicOracleTest extends UniTest:
   private val runner          = DifferentialRunner()
   override def afterAll: Unit = runner.close()
 
-  private val full   = sys.env.get("WVLET_DIFF_FULL").contains("1")
-  private val replay = sys.env.get("WVLET_DIFF_SEED").map(_.toLong)
-  private val cases  = sys.env.get("WVLET_DIFF_CASES").map(_.toInt)
-  private val seeds  =
-    (replay, cases) match
-      case (Some(s), _) =>
-        Seq(s)
-      case (None, Some(n)) =>
-        val base = System.nanoTime()
-        (0 until n).map(base + _)
-      case _ if full =>
-        (0 until QueryGenerator.BaseSeeds).map(_.toLong) ++ QueryGenerator.sharingSeeds(2000) ++
-          QueryGenerator.correlatedSeeds(200) ++ QueryGenerator.aggregatedSeeds(200)
-      case _ =>
-        (0 until QuickSeeds).map(_.toLong) ++ QueryGenerator.sharingSeeds(40) ++
-          QueryGenerator.correlatedSeeds(QuickCorrelated) ++
-          QueryGenerator.aggregatedSeeds(QuickCorrelated)
+  private val seeds = orElse {
+    if isFull then
+      (0 until QueryGenerator.BaseSeeds).map(_.toLong) ++ QueryGenerator.sharingSeeds(2000) ++
+        QueryGenerator.correlatedSeeds(200) ++ QueryGenerator.aggregatedSeeds(200)
+    else
+      (0 until QuickSeeds).map(_.toLong) ++ QueryGenerator.sharingSeeds(40) ++
+        QueryGenerator.correlatedSeeds(QuickCorrelated) ++
+        QueryGenerator.aggregatedSeeds(QuickCorrelated)
+  }
 
   private val routes = Seq(Route.Sql, Route.Flow, Route.GenSql)
 
