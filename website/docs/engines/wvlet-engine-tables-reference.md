@@ -22,7 +22,7 @@ Set these in the `properties` of a `"type": "wvlet"` connector:
 | `keepSnapshots` | Number of newest snapshots to keep per warehouse table (default: every snapshot) |
 | `prepareTPCH`, `tpchScaleFactor` | Register [generated TPC-H tables](wvlet-engine-sample-data.md#unqualified-table-names) (default: `false`, at scale factor 0.01) |
 | `prepareTPCDS`, `tpcdsScaleFactor` | Register [generated TPC-DS tables](wvlet-engine-sample-data.md#unqualified-table-names) (default: `false`, at scale factor 0.01) |
-| `gpu` | Whether sessions start on the [GPU](wvlet-engine-gpu.md) (default: `true` when its plugin is installed, `false` in `wvlet server`) |
+| `gpu` | Whether sessions start on the [GPU](wvlet-engine-gpu.md) (default: `true` when its plugin is installed, `false` in `wvlet server start`) |
 | `binaryAsString` | `true` reads binary columns of Parquet files as `string` (default: `false`). Set it for files of older writers that store text without marking it as text. Tables of an Iceberg REST or Unity catalog don't use it |
 | `s3Region` | AWS region (default: that of the AWS environment) |
 | `s3Endpoint` | URL of an S3-compatible service (default: `AWS_ENDPOINT_URL_S3`, else AWS) |

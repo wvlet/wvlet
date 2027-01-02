@@ -7,12 +7,14 @@ description: "Set up a wvlet server for a team on one Linux host: tables, users,
 
 A wvlet server lets a team query the same data from the CLI, the [web UI](ui.md), and SDKs. The data and the database credentials stay on the server, and each person sees only what you grant. This guide sets one up on a Linux host that you manage, with users, HTTPS, and a service that restarts by itself.
 
-To try a server on your own machine, run `wvlet server` and open `http://localhost:9090`. It needs none of the steps below, because it accepts connections only from that machine. To run a server in your AWS account from a template, see [Run Wvlet on AWS](aws.md).
+To try a server on your own machine, run `wvlet server start` and open `http://localhost:9090`. It needs none of the steps below, because it accepts connections only from that machine. To run a server in your AWS account from a template, see [Run Wvlet on AWS](aws.md).
 
 You need:
 
 - A Linux host (x64 or arm64) with systemd, and `sudo` on it
 - A host name that points to it, such as `wvlet.example.com`, with ports 80 and 443 open to your users
+
+*Not released yet: newer than 2027.1.0 (the names of the server commands; see [`wvlet server`](cli-reference.md#wvlet-server) for those of 2027.1.0).*
 
 ## 1. Install Wvlet
 
@@ -132,7 +134,7 @@ User=wvlet
 EnvironmentFile=/etc/wvlet/wvlet.env
 StateDirectory=wvlet
 StateDirectoryMode=0700
-ExecStart=/opt/wvlet/bin/wvlet server -w /var/lib/wvlet
+ExecStart=/opt/wvlet/bin/wvlet server start -w /var/lib/wvlet
 # The JVM's exit code after SIGTERM
 SuccessExitStatus=143
 Restart=on-failure

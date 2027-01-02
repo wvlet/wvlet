@@ -408,7 +408,7 @@ Frames: `rows [,0]` (unbounded preceding to current), `rows [-1,1]`, `rows [0,]`
 | `_` | The input relation, e.g. `_.count`, `_.size` in tests |
 | `sql"..."` | Raw SQL expression; `${...}` interpolates |
 | `s"""..."""`, `sql"""..."""` | The same over several lines; `\${` is a literal `${` |
-| `stage x = sh"cmd ${p}"` | Experimental: a shell command as a flow stage (also `for each _.k sh"..."`); `${...}` is one word of data. Runs as a task on a machine of a `wvlet server` with a `machines.jsonc`; other places refuse it. One row per command (`item_key`, `state`, `exit_code`, `output`, ...), where `output` is what it wrote to the file `$WVLET_OUTPUT`; `retries` repeats only failed ones |
+| `stage x = sh"cmd ${p}"` | Experimental: a shell command as a flow stage (also `for each _.k sh"..."`); `${...}` is one word of data. Runs as a task on a machine of a `wvlet server start` with a `machines.jsonc`; other places refuse it. One row per command (`item_key`, `state`, `exit_code`, `output`, ...), where `output` is what it wrote to the file `$WVLET_OUTPUT`; `retries` repeats only failed ones |
 
 ```wvlet run
 val t(score) = [[95], [85], [70], [null]]
@@ -572,7 +572,7 @@ Statements in the block read its own writes. A conflicting concurrent commit re-
 
 Tables of an `oltp` profile connector (`"type": "oltp"`, `"properties": {"schema": "schema.sql"}`, a
 file of `create table` statements) take the same statements. A key filter (`=`, `in (…)`, a range) is a key lookup, and each statement or block is one
-transaction; a conflict fails it with `COMMIT_CONFLICT`, except that `wvlet server` re-runs a block of only OLTP
+transaction; a conflict fails it with `COMMIT_CONFLICT`, except that `wvlet server start` re-runs a block of only OLTP
 statements (up to 10 times). `COMMIT_RESULT_UNKNOWN`, from a store that several servers keep, means that the rows may be
 stored or not: read them before running the statement again. A block that writes only OLTP tables runs
 on any engine; on DuckDB or Snowflake, a write to another table in it fails with `NOT_IMPLEMENTED`:

@@ -78,7 +78,7 @@ class EcsWorkerStarterTest extends UniTest with Eventually:
       b.toJSON shouldContain "\"assignPublicIp\":\"DISABLED\""
       b.toJSON.contains("environment") shouldBe false
       ecs.all.head.command.mkString(" ") shouldBe
-        s"cluster worker --coordinator ${coordinator} --id auto-x-1 --port 9092 --slots 4 " +
+        s"server worker --coordinator ${coordinator} --id auto-x-1 --port 9092 --slots 4 " +
         "--drain-seconds 110 --max-silence-seconds 300"
     }
   }
@@ -145,7 +145,7 @@ class EcsWorkerStarterTest extends UniTest with Eventually:
       "overrides" ->
         obj(
           "containerOverrides" ->
-            JSONArray(IndexedSeq(obj("command" -> arr(Seq("cluster", "worker", "--id", id)))))
+            JSONArray(IndexedSeq(obj("command" -> arr(Seq("server", "worker", "--id", id)))))
         )
     )
     var others = Seq.empty[String]

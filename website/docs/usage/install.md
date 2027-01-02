@@ -10,7 +10,7 @@ Install `wvlet` to run queries from a terminal. Choose an option:
 
 - **Homebrew**, on Apple silicon Macs and Linux: the recommended install.
 - **A release package**, for example on Windows or Intel Macs.
-- **npm**, on machines that have Node.js but no Homebrew. It runs the Wvlet engine, but not `wvlet server`, the flow scheduler, or the JDBC connectors.
+- **npm**, on machines that have Node.js but no Homebrew. It runs the Wvlet engine, but not `wvlet server start`, the flow scheduler, or the JDBC connectors.
 
 To try Wvlet without installing anything, use the [playground](playground.md) in your browser.
 
@@ -32,7 +32,7 @@ This installs the `wvlet` command and `wv`, the [interactive shell](repl.md), on
 Without Homebrew, for example on Windows, download a package from the [release page](https://github.com/wvlet/wvlet/releases) and add its `bin` folder to your `PATH`:
 
 - `wvlet-cli-(version)-(platform).tar.gz` for `macos-arm64`, `linux-x64`, and `linux-arm64`: bundles a Java runtime, so no JDK is needed, and a native binary that makes [`run`, `build`, and `init`](cli-reference.md#native-commands) start faster.
-- `wvlet-cli-(version).tar.gz`: the same command without a runtime; it needs JDK 24 or later in `JAVA_HOME`, and JDK 25 or later for `wvlet server`. Use it on Intel Macs, where neither Homebrew nor a package with a bundled runtime is available.
+- `wvlet-cli-(version).tar.gz`: the same command without a runtime; it needs JDK 24 or later in `JAVA_HOME`, and JDK 25 or later for `wvlet server start`. Use it on Intel Macs, where neither Homebrew nor a package with a bundled runtime is available.
 
 ## Container image
 
@@ -80,7 +80,7 @@ Drivers are kept per version, so upgrading `wvlet` keeps the ones you have, and 
 | `WVLET_DRIVER_DIR` | Where drivers are installed (default: `~/.wvlet/drivers`, or `drivers` in [`WVLET_HOME`](cli-reference.md#environment-variables)) |
 | `WVLET_MAVEN_REPO` | A Maven Central mirror to download from (default: `https://repo1.maven.org/maven2`) |
 
-Without network access, copy the driver jar of the pinned version (`wvlet install` lists it) into `~/.wvlet/drivers/<artifact>/<version>/`, or into the `lib` folder of the portable package. A `wvlet server` installs no driver on first use unless started with `--allow-driver-install`, since its queries come from others.
+Without network access, copy the driver jar of the pinned version (`wvlet install` lists it) into `~/.wvlet/drivers/<artifact>/<version>/`, or into the `lib` folder of the portable package. A `wvlet server start` installs no driver on first use unless started with `--allow-driver-install`, since its queries come from others.
 
 ### Adding the GPU accelerator
 

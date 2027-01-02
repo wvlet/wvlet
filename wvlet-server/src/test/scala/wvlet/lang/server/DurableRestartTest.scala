@@ -49,7 +49,7 @@ import scala.jdk.CollectionConverters.*
 object DurableServerMain:
   def main(args: Array[String]): Unit = Launcher.of[DurableServerMain].execute(args)
 
-/** `wvlet server` with every cluster query durable, not only those of 1 hour or longer */
+/** `wvlet server start` with every cluster query durable, not only those of 1 hour or longer */
 class DurableServerMain(options: WvletServerOptions):
   @command(description = "Start the server", isDefault = true)
   def server(): Unit =

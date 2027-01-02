@@ -27,7 +27,7 @@ import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
-  * How to start a worker process (`wvlet cluster worker`, or [[ClusterWorkerMain]]): the
+  * How to start a worker process (`wvlet server worker`, or [[ClusterWorkerMain]]): the
   * coordinator's URL, where to listen and the host name other processes reach it by, task slots,
   * and the spool directory. The cluster token comes from the environment
   * ([[ClusterToken.fromEnv]]), so it never appears in a process list. `haltOnTask`

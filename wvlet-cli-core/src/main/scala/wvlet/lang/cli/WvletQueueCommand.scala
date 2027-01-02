@@ -21,8 +21,8 @@ import wvlet.uni.cli.launcher.command
 import wvlet.uni.cli.launcher.option
 
 /**
-  * The `wvlet queue` group, shared by the JVM, npm, and Native CLIs: shows the job queues of a
-  * wvlet server, and changes their limits
+  * The `wvlet server queue` group, shared by the JVM, npm, and Native CLIs: shows the job queues of
+  * a wvlet server, and changes their limits
   */
 class WvletQueueCommand(opts: WvletCliGlobalOption):
 
@@ -72,7 +72,10 @@ class WvletQueueCommand(opts: WvletCliGlobalOption):
 end WvletQueueCommand
 
 object WvletQueueCommand:
-  /** One line of `wvlet queue list`: `batch  2/4 running  0/100 queued  weight 1  priority 0` */
+  /**
+    * One line of `wvlet server queue list`:
+    * `batch  2/4 running  0/100 queued  weight 1  priority 0`
+    */
   def describe(q: QueueInfo): String =
     def of(n: Int, limit: Option[Int]) = s"${n}${limit.map(l => s"/${l}").getOrElse("")}"
     val name                           =

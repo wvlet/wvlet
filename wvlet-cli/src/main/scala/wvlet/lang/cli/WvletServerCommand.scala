@@ -15,6 +15,8 @@ package wvlet.lang.cli
 
 import wvlet.lang.engine.distributed.ClusterWorkerConfig
 import wvlet.lang.engine.distributed.ClusterWorkerMain
+import wvlet.lang.server.WvletServer
+import wvlet.lang.server.WvletServerOptions
 import wvlet.uni.cli.launcher.command
 import wvlet.uni.cli.launcher.option
 
@@ -56,14 +58,21 @@ case class WvletClusterWorkerOption(
 )
 
 /**
-  * `wvlet cluster` subcommands: `worker` joins a distributed cluster as a worker process (the
-  * command a coordinator's ssh launcher runs on each host). The cluster token comes from
-  * `WVLET_CLUSTER_TOKEN` or the file `WVLET_CLUSTER_TOKEN_FILE` names, or from stdin with
-  * `--token-from-stdin`
+  * `wvlet server start` of the JVM CLI, which also starts servers and the workers of their clusters
   */
-class WvletClusterCommand(opts: WvletCliGlobalOption):
+class WvletServerCommand(opts: WvletCliGlobalOption) extends WvletServerCommands:
 
-  @command(description = "Join a distributed cluster as a worker process")
+  @command(description = "Start the server and its web UI")
+  def start(options: WvletServerOptions): Unit =
+    WvletServer.requireJdk()
+    WvletServer.startServer(options)
+
+  /**
+    * The command that a coordinator's ssh launcher runs on each host. The cluster token comes from
+    * `WVLET_CLUSTER_TOKEN` or the file `WVLET_CLUSTER_TOKEN_FILE` names, or from stdin with
+    * `--token-from-stdin`
+    */
+  @command(description = "Join the cluster of a server as a worker process")
   def worker(o: WvletClusterWorkerOption): Unit =
     val args =
       Seq(
@@ -85,4 +94,4 @@ class WvletClusterCommand(opts: WvletCliGlobalOption):
       )
     ClusterWorkerMain.main(args.toArray)
 
-end WvletClusterCommand
+end WvletServerCommand

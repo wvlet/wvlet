@@ -59,7 +59,7 @@ case class ClusterWorker(
 )
 
 /**
-  * The cluster a server coordinates (`wvlet server --cluster-port`).
+  * The cluster a server coordinates (`wvlet server start --cluster-port`).
   *
   * @param queuedTasks
   *   Tasks ready to run that no worker has a free slot for
@@ -78,7 +78,7 @@ case class WorkerCluster(
 )
 
 /**
-  * The workers that a server starts and stops by itself (`wvlet server --cluster-workers`).
+  * The workers that a server starts and stops by itself (`wvlet server start --cluster-workers`).
   *
   * @param wanted
   *   Workers that the work of now and of the last minutes needs

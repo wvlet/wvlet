@@ -9,9 +9,11 @@ The `wvlet` CLI can run queries on a central wvlet server instead of a local eng
 
 ## Starting a server
 
+*Not released yet: newer than 2027.1.0 (the names of the server commands; see [`wvlet server`](cli-reference.md#wvlet-server) for those of 2027.1.0).*
+
 ```bash
 # Start a wvlet server on the default port 9090
-wvlet server --port 9090 --profile your-profile
+wvlet server start --port 9090 --profile your-profile
 ```
 
 The server compiles and executes queries with its own profile (`~/.wvlet/profiles.json` on the server host), so clients never need direct access to the underlying database. It accepts connections only from its own host until you add users and HTTPS: [Set Up a Server](server-setup.md) goes through that step by step.
@@ -31,7 +33,7 @@ A server that is more than your own keeps its settings in files, in the folder `
 }
 ```
 
-Then `wvlet server` needs no options, and it logs the folder it read. The [reference](cli-reference.md#server-files) lists all settings.
+Then `wvlet server start` needs no options, and it logs the folder it read. The [reference](cli-reference.md#server-files) lists all settings.
 
 The other files are beside it: `api-keys.json` for [users](#users-and-sign-in), `access.json` for [access control](#access-control), `queues.jsonc` for [queues](#queues), `machines.jsonc` for [commands on machines](#commands-on-machines), `locations.jsonc` for [storage locations](#storage-locations), `databases.json` for [shared databases](#shared-databases), and `workers.jsonc` for [cluster workers on AWS](../engines/wvlet-engine-cluster-deploy.md#aws-ecs). The names are fixed, so nothing has to say where they are.
 
@@ -58,14 +60,14 @@ When the folder exists, the server starts only if it can tell who sends a reques
 }
 ```
 
-Such a server listens only on its own host. Without the folder, `wvlet server` starts like this by itself. If the whole folder may get lost, for example with a disk that isn't mounted, let the service check it first, such as with `AssertPathIsDirectory=` of systemd, or set `WVLET_HOME`: the server doesn't start when the folder it names is missing.
+Such a server listens only on its own host. Without the folder, `wvlet server start` starts like this by itself. If the whole folder may get lost, for example with a disk that isn't mounted, let the service check it first, such as with `AssertPathIsDirectory=` of systemd, or set `WVLET_HOME`: the server doesn't start when the folder it names is missing.
 
 ### Several servers on one machine
 
 Servers of one user share the files. Give each its own base folder with [`WVLET_HOME`](cli-reference.md#environment-variables), and its own port and work folder:
 
 ```bash
-WVLET_HOME=/srv/wvlet-staging/config wvlet server -w /srv/wvlet-staging/work
+WVLET_HOME=/srv/wvlet-staging/config wvlet server start -w /srv/wvlet-staging/work
 ```
 
 This server reads `/srv/wvlet-staging/config/server/`, and its profiles from `/srv/wvlet-staging/config/profiles.json`.
@@ -200,14 +202,14 @@ A connector of the type `wvlet` with a `host` takes these `properties`:
 
 | Property | Meaning |
 | --- | --- |
-| `token` | The bearer token (default: that of [`wvlet login`](./cli-reference.md#wvlet-login)) |
+| `token` | The bearer token (default: that of [`wvlet server login`](./cli-reference.md#wvlet-server-login)) |
 | `remoteProfile` | The profile of the server that queries run on (default: the server's own choice) |
 
 ## Query queue and logs
 
 The server runs a bounded number of queries at once and queues the rest; a client's statements run one at a time, in order.
 
-These are settings of [`server.jsonc`](#server-settings). Those that are an [option](cli-reference.md#wvlet-server) too can also be set for one start, as in `wvlet server --max-running-queries 4`.
+These are settings of [`server.jsonc`](#server-settings). Those that are an [option](cli-reference.md#wvlet-server-start) too can also be set for one start, as in `wvlet server start --max-running-queries 4`.
 
 - `maxRunningQueries` sets how many queries run at once (default: half the CPUs). Others wait as `QUEUED`.
 - `maxQueuedQueries` sets how many queries can wait (default: 1000). Past it, a submission fails with `RESOURCE_EXHAUSTED`; retry after running queries finish.
@@ -305,23 +307,23 @@ The file as a whole has these settings:
 - Queries of remote engines (such as Trino, Snowflake, or another Wvlet server) wait for neither the memory nor the CPUs of this server. Those of the Wvlet engine and DuckDB, which run in its process, wait for both.
 - `maxCpuLoad` compares the machine's one-minute load average, divided by its CPUs. In a container the load average may be that of the whole host. Without the setting, CPU load holds no job back. One job runs even above it. It doesn't hold back the Wvlet engine queries of a queue whose `target` is `cluster`.
 
-[`wvlet queue list`](./cli-reference.md#wvlet-queue) and `QueueApi.listQueues` show the queues with their limits and how many queries run and wait in each. A server admin sees every queue, others the ones their queries can go to. The `queue` of a query is in the query list, the query events, and the job history.
+[`wvlet server queue list`](./cli-reference.md#wvlet-server-queue) and `QueueApi.listQueues` show the queues with their limits and how many queries run and wait in each. A server admin sees every queue, others the ones their queries can go to. The `queue` of a query is in the query list, the query events, and the job history.
 
 ### Changing limits at run time
 
 A server admin can change the settings of a queue while the server runs:
 
 ```bash
-wvlet queue set batch --max-running 8 --server https://wvlet.example.com
-wvlet queue set / --max-running 16 --server https://wvlet.example.com   # the whole server
-wvlet queue reset batch --server https://wvlet.example.com
+wvlet server queue set batch --max-running 8 --server https://wvlet.example.com
+wvlet server queue set / --max-running 16 --server https://wvlet.example.com   # the whole server
+wvlet server queue reset batch --server https://wvlet.example.com
 ```
 
 - Running jobs go on, even over a lowered limit. `--max-running 0` holds the waiting jobs of a queue; its running flows go on, one stage at a time.
 - A change of `batch/${org}` applies to the queue of every org, one of `batch/acme` to that org only.
 - Changes are kept over restarts, until you edit the queue's settings in the queues file (for the whole server, `maxRunningQueries` or `maxQueuedQueries`). Then the edited settings win.
 
-`wvlet job list`, `wvlet job show`, and `wvlet queue list` tell why a job waits, such as `the cluster has no live worker` or `queue 'batch' is at 4/4 running` or that the engine's memory is full.
+`wvlet server job list`, `wvlet server job show`, and `wvlet server queue list` tell why a job waits, such as `the cluster has no live worker` or `queue 'batch' is at 4/4 running` or that the engine's memory is full.
 
 ## Job history
 
@@ -329,12 +331,12 @@ Every query, native-protocol statement, and flow run the server runs is a job, r
 
 - A job has the query's id, a kind (`query`, `statement`, `flow_run`, or [`task`](#commands-on-machines)), an owner, a [queue](#queues), and a state: `QUEUED`, `RUNNING`, then `FINISHED`, `FAILED`, or `CANCELED`. The first job of a flow run has the run's id, and resuming a run is a new job.
 - When the server restarts, the queries and statements it was running or had queued are marked `FAILED` with `SERVER_RESTARTED`. They are not run again: clients submit them again. Only [long queries on a cluster](../engines/wvlet-engine-cluster.md#restart-the-server) can go on. Flow runs that were waiting keep waiting and run after the restart. One that was running is marked `LOST`; resume it to go on from the stages that succeeded. Tasks on machines are not affected.
-- [`wvlet job`](./cli-reference.md#wvlet-job) lists, shows, cancels, and retries jobs from the command line.
+- [`wvlet server job`](./cli-reference.md#wvlet-server-job) lists, shows, cancels, and retries jobs from the command line.
 - `JobApi.getJob` and `JobApi.listJobs` read the history, and `JobApi.getJobStages` what a finished job ran on the [cluster](../engines/wvlet-engine-cluster.md) (stages, retries, and task times), with the same visibility as the query list: your own jobs, your org's as an org admin, and all as a server admin.
 - The query list, the history, and the logs show a statement such as `create secret` or `alter user ... set password = '...'` with `***` in place of the secret. So do the errors of a flow run's stages. Retrying such a job is refused, as its full text isn't kept: submit it again. The server finds secrets by the names before them, such as `password`, `token`, or `secret_key`, so it can miss one with another name.
 - An argument of a flow run whose name marks a secret, such as `daily(token = '...')`, is shown as `token = ***` too, but the server's storage keeps its value, so that the run can wait, start after a restart, and be resumed. It is in the run records and in the files of `jobsDir`, though not in the tables of `wvlet_server` below. It is safer to pass no secret: a stage that reads or writes another system can use a [connector](./connectors.md) whose credentials are `${ENV_VAR}` in the server's profile, and an [`sh"..."` stage](../syntax/flow.md#shell-commands-with-sh) can read a file on its machine.
 - Finished jobs are deleted after `jobRetention` (default: `90d`). The history database frees their space about 7 days later.
-- A program that writes every few seconds can fill the history. Give it a user of its own, and list it in `unrecordedUsers`: its queries and statements are then recorded only when they fail or are canceled, in the history and in the query event log, and only once they end. The query list shows them while they wait and run, and can cancel them; `wvlet job` can't. The access audit log still has them.
+- A program that writes every few seconds can fill the history. Give it a user of its own, and list it in `unrecordedUsers`: its queries and statements are then recorded only when they fail or are canceled, in the history and in the query event log, and only once they end. The query list shows them while they wait and run, and can cancel them; `wvlet server job` can't. The access audit log still has them.
 - The history is also an L-Store database at `<jobs-dir>/wvlet_server`, with tables `jobs` (one row per job), `job_events` (one row per state change), `job_stages` (one row per cluster stage of a finished job), `job_tasks` (what each task asked for, its machine, and its exit code), `job_labels` (the [names and labels](#names-and-labels) of tasks), `query_runs` (the engine, time, CPU time, memory, and bytes of the latest runs of each repeated query, without its text), and `query_usage` (the [usage](#usage-and-limits) of every query, with its user and org), updated every few seconds. A server admin can query it: `import database '<jobs-dir>/wvlet_server' as wvlet_server`, then `from wvlet_server.jobs where state = 'FAILED'`. It holds every user's jobs, so don't grant it to others unless they may see them all.
 - Back up `jobsDir` with the server's other state. If its files are damaged, or written by a release with another store format, the server moves the store to `<jobs-dir>/unreadable-<time>/` and starts an empty one. On any other error, such as a failing disk or a missing permission, the server doesn't start, and names the folder and the cause. The history stays in place, so start the server again once the cause is fixed.
 
@@ -398,11 +400,11 @@ python3 runner.py --server https://wvlet.example.com --machine bench-1
 Now anyone with `run_task` can submit commands. [Settings of the machines file](#machines-file) lists every setting.
 
 ```bash
-wvlet job submit --server https://wvlet.example.com --cpus 8 --memory 16GB --follow 'make test'
-wvlet job machines --server https://wvlet.example.com
+wvlet server job submit --server https://wvlet.example.com --cpus 8 --memory 16GB --follow 'make test'
+wvlet server job machines --server https://wvlet.example.com
 ```
 
-See [`wvlet job`](./cli-reference.md#wvlet-job) for all options. To run several commands in order, one per row of a query, or on a schedule, write them as [stages of a flow](../syntax/flow.md#shell-commands-with-sh).
+See [`wvlet server job`](./cli-reference.md#wvlet-server-job) for all options. To run several commands in order, one per row of a query, or on a schedule, write them as [stages of a flow](../syntax/flow.md#shell-commands-with-sh).
 
 - Commands run on the machine as the user who started its runner, so grant `run_task` only to people who may act as that user. They could also read the runner's token, so give its account `serve` on that machine and nothing else.
 - The runner connects to the server, never the other way around, and only over `https` or to `localhost`, for example through an ssh tunnel.
@@ -445,7 +447,7 @@ grant run_task on machine small to group developers
 ```
 
 ```bash
-wvlet job submit --server https://wvlet.example.com -m small --memory 2GB --follow 'make report'
+wvlet server job submit --server https://wvlet.example.com -m small --memory 2GB --follow 'make report'
 ```
 
 - `cpus` and `memory` are the largest that one command may ask for, and `maxRunning` is how many commands run at a time. The server doesn't enforce the sizes, so choose them so that the host can hold `maxRunning` such commands.
@@ -568,7 +570,7 @@ Workers of a cluster can't run on Lambda, since other workers must reach them.
 ```
 
 ```bash
-wvlet job submit --server https://wvlet.example.com -m short --memory 2GB --time-limit 10m 'make report'
+wvlet server job submit --server https://wvlet.example.com -m short --memory 2GB --time-limit 10m 'make report'
 ```
 
 - **Name a time limit.** A command without one may run for an hour, which no function can, so it is refused. The longest one is `timeoutSeconds` less 60 seconds.
@@ -618,7 +620,7 @@ Prepare where the pool's processes run, which is its `account` on the server's h
 - The JVM `wvlet` must be on its `PATH`, not the npm one, in the same version as the server's. A stage fails if the versions differ.
 - It needs its own credentials for the bucket, such as `~/.aws/credentials`, or the role on AWS. The server passes on neither its credentials nor its environment. They must allow reading and writing `lstore`, and a folder beside it with the same name and `.stages` at the end, which holds the text of the stages while they run.
 
-Users need no grant on the pool for this: the queue is the permission. The queues file decides whose flows go there, with `user`, `org`, or `group` in a [selector](#queues), and a user can't pick a queue that no selector gives them. The flows of a deployed project run as its [`runAs`, else the user who deployed it](#access-control), so a selector must also give that user a queue with this target, whoever starts the run. Shell commands on the pool, from `wvlet job submit` or an `sh"..."` stage, still need `run_task`. So does the output of a stage's process, but the run itself shows why a stage failed.
+Users need no grant on the pool for this: the queue is the permission. The queues file decides whose flows go there, with `user`, `org`, or `group` in a [selector](#queues), and a user can't pick a queue that no selector gives them. The flows of a deployed project run as its [`runAs`, else the user who deployed it](#access-control), so a selector must also give that user a queue with this target, whoever starts the run. Shell commands on the pool, from `wvlet server job submit` or an `sh"..."` stage, still need `run_task`. So does the output of a stage's process, but the run itself shows why a stage failed.
 
 How stages run there:
 
@@ -630,7 +632,7 @@ How stages run there:
 - [`sh"..."` stages](../syntax/flow.md#shell-commands-with-sh) go where their `machine:` says. Sensors and activations run on the server.
 - Queries that aren't part of a flow run where they would without the target.
 - The server doesn't start if its machines file has no pool of that name.
-- `wvlet queue list` and the web UI name the pool of a queue.
+- `wvlet server queue list` and the web UI name the pool of a queue.
 
 ### Settings of the machines file {#machines-file}
 
@@ -675,17 +677,17 @@ A pool has these:
 
 ### Names and labels
 
-A command line rarely tells what a task is for. Give it a name and labels, which `wvlet job list` shows and can filter by:
+A command line rarely tells what a task is for. Give it a name and labels, which `wvlet server job list` shows and can filter by:
 
 ```bash
-wvlet job submit --server https://wvlet.example.com --name 'TPC-H A/B' --label pr=myorg/myrepo#123 --label scale=10 'bash compare.sh'
-wvlet job list --server https://wvlet.example.com --label pr=myorg/myrepo#123
+wvlet server job submit --server https://wvlet.example.com --name 'TPC-H A/B' --label pr=myorg/myrepo#123 --label scale=10 'bash compare.sh'
+wvlet server job list --server https://wvlet.example.com --label pr=myorg/myrepo#123
 ```
 
 - A name has up to 100 characters. A task has up to 16 labels, with values of up to 200 characters. A key begins with a lower-case letter, followed by lower-case letters, digits, `_`, `.`, or `-`.
 - Write a pull request as `pr=<org>/<repo>#<number>`: the **Machines** page of the [web UI](./ui.md) then shows `#123`, which opens it on GitHub. A number alone is only shown.
 - They are for people only: they change neither where or when a task runs, nor who may see it.
-- Running a task again with `wvlet job retry` keeps them.
+- Running a task again with `wvlet server job retry` keeps them.
 - Commands of [`sh"..."` stages](../syntax/flow.md#shell-commands-with-sh) get the name `<flow>.<stage>`, followed by the key of `for each`, and the labels `flow`, `stage`, and `item`.
 - They are kept in the job history like the command, so one that seems to hold a password or a token is refused.
 - In the [job history](#job-history), the table `job_labels` has a row per label (`job_id`, `key`, `value`). The name is the row with the key `name`.
@@ -700,7 +702,7 @@ A benchmark that needs its machine alone keeps everything else waiting. With `be
 ```
 
 ```bash
-wvlet job submit --server https://wvlet.example.com -m bench-1-bench --memory 32GB 'bash compare.sh'
+wvlet server job submit --server https://wvlet.example.com -m bench-1-bench --memory 32GB 'bash compare.sh'
 ```
 
 - `<machine>-bench` needs no grant of its own, and is for one command at a time. The command gets all benchmark cores, whatever `--cpus` says.
@@ -714,7 +716,7 @@ wvlet job submit --server https://wvlet.example.com -m bench-1-bench --memory 32
 A server reads no remote file (`https://`, `s3://`) by default, since its queries come from others and would use the server's network and AWS credentials. `--allow-remote <prefix>` (repeatable) allows the paths under a prefix:
 
 ```bash
-wvlet server --allow-remote s3://bucket/sales/ --allow-remote https://data.example.com/
+wvlet server start --allow-remote s3://bucket/sales/ --allow-remote https://data.example.com/
 ```
 
 - A prefix ends with `/`, and the scheme, host, port, and path must all match. `http://` is accepted only for localhost.
@@ -981,7 +983,7 @@ With an `access.json` in its [settings folder](#server-settings), the server che
     { "privilege": "usage", "on": "connection duckdb", "to": "user etl-bot" },
     // Running queries uses the server's compute and needs run_job on the user's org
     { "privilege": "run_job", "on": "org acme", "to": "org acme" },
-    // Creating projects with wvlet deploy
+    // Creating projects with wvlet server deploy
     { "privilege": "create", "on": "org acme", "to": "user alice@example.com" }
   ]
 }
@@ -1135,7 +1137,7 @@ Every request is a `POST` with the same bearer token as the RPC API:
 To require a bearer token for all query (RPC) requests, start the server with a token in its environment:
 
 ```bash
-WVLET_SERVER_TOKEN=your-secret-token wvlet server --port 9090
+WVLET_SERVER_TOKEN=your-secret-token wvlet server start --port 9090
 ```
 
 Clients supply the token through the profile's `token` property. Environment variables are interpolated with `${VAR}`, so the secret does not need to be written into the file:
@@ -1208,26 +1210,26 @@ The static token is one shared secret, and its holders are admins. To tell users
 
 ### Signing in
 
-With a public OAuth client registered at the identity provider, users sign in with `wvlet login` instead of pasting tokens:
+With a public OAuth client registered at the identity provider, users sign in with `wvlet server login` instead of pasting tokens:
 
 ```jsonc title='~/.wvlet/server/server.jsonc'
 { "oidcIssuer": "https://idp.example.com", "oidcClientId": "wvlet", "host": "0.0.0.0" }
 ```
 
 ```bash
-$ wvlet login --server https://wvlet.example.com
+$ wvlet server login --server https://wvlet.example.com
 Open https://idp.example.com/activate
 and enter the code WDJB-MJHT
 Signed in to https://wvlet.example.com as alice@example.com (org acme, groups analysts)
 ```
 
-- `oidcClientId` names a public client (no secret) that allows the device authorization grant. `oidcCliClientId` names a separate one for `wvlet login` when the provider keeps native apps apart; it defaults to `oidcClientId`. Tokens issued for either client are accepted, so `oidcAudience` is optional with them.
+- `oidcClientId` names a public client (no secret) that allows the device authorization grant. `oidcCliClientId` names a separate one for `wvlet server login` when the provider keeps native apps apart; it defaults to `oidcClientId`. Tokens issued for either client are accepted, so `oidcAudience` is optional with them.
 - Okta, Microsoft Entra ID, Auth0, and Keycloak offer such clients. Google's device flow needs a client secret, so Google users keep using API keys.
 - The server publishes the issuer and client ids at `GET /v1/auth/login-config` without a token, so clients need only its URL. It holds no secrets.
-- `wvlet login` saves the tokens under `~/.wvlet/credentials/` (readable by you only) and refreshes them before they expire. `wvlet run -t wvlet` and the [commands that talk to a server](./cli-reference.md#server-connection-options) send them when they have no other token for that server. `-p <profile>` picks the server from a profile's wvlet connector, as for `wvlet deploy`.
-- `wvlet whoami` shows the user, groups, org, and admin role the server sees. `wvlet logout` deletes the saved tokens. When the provider refuses a refresh, commands fail with "run wvlet login again".
+- `wvlet server login` saves the tokens under `~/.wvlet/credentials/` (readable by you only) and refreshes them before they expire. `wvlet run -t wvlet` and the [commands that talk to a server](./cli-reference.md#server-connection-options) send them when they have no other token for that server. `-p <profile>` picks the server from a profile's wvlet connector, as for `wvlet server deploy`.
+- `wvlet server whoami` shows the user, groups, org, and admin role the server sees. `wvlet server logout` deletes the saved tokens. When the provider refuses a refresh, commands fail with "run wvlet server login again".
 - Clients send the OIDC ID token, whose audience is the client id. Request the `offline_access` scope at the provider to get refresh tokens.
-- The npm build of the CLI can use a saved sign-in but can't run `wvlet login` or refresh it; use the JVM or native CLI.
+- The npm build of the CLI can use a saved sign-in but can't run `wvlet server login` or refresh it; use the JVM or native CLI.
 - The [web UI](./ui.md) signs in with the same client in the browser (authorization code with PKCE). Allow that grant for the client and register the UI's address, e.g. `https://wvlet.example.com/`, as a redirect URI.
 
 ### API tokens
@@ -1235,14 +1237,14 @@ Signed in to https://wvlet.example.com as alice@example.com (org acme, groups an
 On a server that tells users apart, each user can make tokens for their own programs. A token acts as its user and has an end. You need no admin for it:
 
 ```bash
-$ wvlet token create nightly-load --days 30 --server https://wvlet.example.com
+$ wvlet server token create nightly-load --days 30 --server https://wvlet.example.com
 Token kWYl710oYYeLfr2a acts as alice@example.com until 2027-01-29T09:30:00Z. Store it now: it can't be shown again
 wvt_kWYl710oYYeLfr2a_...
 ```
 
 Send the token as the bearer token, like an API key: in `WVLET_SERVER_TOKEN`, in the profile's `token`, or with the [HTTP API](http-api.md), which can also [make and revoke tokens](http-api.md#tokens).
 
-- `wvlet token list` shows your tokens with their end and last use. `wvlet token revoke <id>` stops one at its next request.
+- `wvlet server token list` shows your tokens with their end and last use. `wvlet server token revoke <id>` stops one at its next request.
 - A token lasts 90 days unless you say otherwise, and 365 at most. `maxTokenDays` in `server.jsonc` lowers that maximum for new tokens.
 - **A token has the rights that you have now,** not those from the day it was made. The server learns your groups and org from the newest sign-in that you used it with.
 - **A token stops when you are gone.** If you haven't used your sign-in for 30 days, the server takes it that your identity provider may no longer know you, and refuses your tokens until you do. A token that you made with an API key stops when `api-keys.json` has no key of yours in the same org any more.
@@ -1254,10 +1256,10 @@ The server stores only a hash of each token, in `api-tokens.json` in [`jobsDir`]
 
 ### Usage and limits
 
-`wvlet usage` shows what each user's queries read on each day (UTC). You see your own usage, an org admin that of the org, and a server admin everyone's:
+`wvlet server usage` shows what each user's queries read on each day (UTC). You see your own usage, an org admin that of the org, and a server admin everyone's:
 
 ```bash
-$ wvlet usage --from 2027-01-30 --to 2027-01-31 --server https://wvlet.example.com
+$ wvlet server usage --from 2027-01-30 --to 2027-01-31 --server https://wvlet.example.com
 day	org	user	queries	input_bytes	cpu_millis
 2027-01-30	acme	alice@example.com	214	81604378624	912044
 2027-01-31	acme	alice@example.com	9	1073741824+	10311+
@@ -1297,7 +1299,7 @@ Both fail with `RESOURCE_EXHAUSTED` and name the setting. How exact they are dep
   order by input_bytes desc
   ```
 
-- After a restart, the successful queries of [`unrecordedUsers`](cli-reference.md#wvlet-server) are missing, and so is what a query read that was running when the server stopped, or whose input shows as `?`. An org may then read that much more on the same day.
+- After a restart, the successful queries of [`unrecordedUsers`](cli-reference.md#wvlet-server-start) are missing, and so is what a query read that was running when the server stopped, or whose input shows as `?`. An org may then read that much more on the same day.
 
 ### Audit log
 

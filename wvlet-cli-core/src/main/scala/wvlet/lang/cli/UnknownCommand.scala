@@ -25,15 +25,34 @@ object UnknownCommand:
 
   private def message(launcher: Launcher, args: Array[String], name: String): String =
     // The group whose subcommand is unknown, such as `flow` of `wvlet flow lst`
-    val group   = WvletCli.commandName(args).filter(commandsOf(launcher, Nil).contains).toSeq
-    val command = ("wvlet" +: group).mkString(" ")
-    val hint    = closest(name, commandsOf(launcher, group))
-      .map(n => s" Did you mean `${command} ${n}`?")
-      .getOrElse("")
+    val (group, _) = CommandTree.resolve(launcher, args.toSeq)
+    val command    = ("wvlet" +: group).mkString(" ")
+    val hints      =
+      closest(name, CommandSpec.of(launcher, group).commands).map(group :+ _).toSeq match
+        case Nil =>
+          elsewhere(launcher, name)
+        case near =>
+          near
+    val hint =
+      if hints.isEmpty then
+        ""
+      else
+        s" Did you mean ${hints.map(h => s"`wvlet ${h.mkString(" ")}`").mkString(" or ")}?"
     s"Unknown command: ${command} ${name}.${hint} `${command} --help` lists the commands"
 
-  private def commandsOf(launcher: Launcher, group: Seq[String]): Seq[String] =
-    CommandSpec.of(launcher, group).commands
+  /** The commands of other groups with this name, unless it is a common one such as `list` */
+  private def elsewhere(launcher: Launcher, name: String): Seq[Seq[String]] =
+    val all  = CommandTree.paths(launcher)
+    val same =
+      all.filter(_.last == name) match
+        case Nil =>
+          closest(name, all.map(_.last).distinct).toSeq.flatMap(n => all.filter(_.last == n))
+        case found =>
+          found
+    if same.size <= 2 then
+      same
+    else
+      Nil
 
   /** The name with the fewest edits from the typed one, unless too much of it differs */
   private[cli] def closest(typed: String, names: Seq[String]): Option[String] = names

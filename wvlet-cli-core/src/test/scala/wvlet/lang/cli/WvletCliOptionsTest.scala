@@ -160,7 +160,7 @@ class WvletCliOptionsTest extends UniTest:
     intercept[WvletLangException](run("run", "--formt", "csv", "from [[1]] as t(id)"))
       .getMessage shouldContain "Unknown option"
     // The arguments of a job are a command line of its own
-    val job = Array("job", "submit", "--", "psql", "-c", "-- a")
+    val job = Array("server", "job", "submit", "--", "psql", "-c", "-- a")
     WvletCli.protectLeadingComment(job).toSeq shouldBe job.toSeq
   }
 

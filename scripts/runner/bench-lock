@@ -3,7 +3,7 @@
 #
 #   flock "$(scripts/runner/bench-lock ~/wvlet-bench.lock)" <command>
 #
-# In a task that has the machine alone (`wvlet job submit --exclusive`), the runner holds the
+# In a task that has the machine alone (`wvlet server job submit --exclusive`), the runner holds the
 # machine's lock already, and taking it again would wait forever. It is another file then. The same
 # goes for one on the machine's benchmark cores (`-m <machine>-bench`).
 set -euo pipefail

@@ -18,7 +18,7 @@ import wvlet.lang.ui.server.ServerConnection
 import wvlet.lang.ui.server.ServerUI
 import wvlet.uni.dom.all.{*, given}
 
-/** Entry point of the web UI that `wvlet server` serves */
+/** Entry point of the web UI that `wvlet server start` serves */
 object WvletUIMain:
   def main(args: Array[String]): Unit =
     // uni-ui's themes follow data-theme on <html>; start from the system's preference

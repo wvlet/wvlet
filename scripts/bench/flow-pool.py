@@ -4,7 +4,7 @@ only an L-Store database behind an S3 API. Results: design/jobs.md, "Throughput 
 
 Runs on Linux with taskset and flock. Needs versitygw, a JDK 25, and from one commit `./sbt cli/pack
 server/Test/compile` with FlowPoolBench*.class in a jar. Run it alone on the machine
-(`wvlet job submit --exclusive`); 5 rounds take about 25 minutes.
+(`wvlet server job submit --exclusive`); 5 rounds take about 25 minutes.
 Every querier has its own cores; the server and the S3 server share others.
 """
 import argparse, collections, csv, glob, json, os, re, shutil, statistics, subprocess, sys, time

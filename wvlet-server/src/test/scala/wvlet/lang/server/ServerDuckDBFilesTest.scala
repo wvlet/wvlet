@@ -39,7 +39,9 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
 
-/** What a server's queries may open through DuckDB (`wvlet server --duckdb-external-access`) */
+/**
+  * What a server's queries may open through DuckDB (`wvlet server start --duckdb-external-access`)
+  */
 class ServerDuckDBFilesTest extends UniTest with Eventually:
   private val dir           = Files.createTempDirectory("server-duckdb-files").toRealPath()
   private val allowedBefore = DuckDBFileAccess.isAllowed

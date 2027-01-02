@@ -42,5 +42,5 @@ private[cli] trait LoginCompatImpl:
     latch.await()
     result.get().fold(e => throw e, identity)
 
-  /** Whether this CLI can wait for the browser approval of `wvlet login` */
+  /** Whether this CLI can wait for the browser approval of `wvlet server login` */
   def canLogin: Boolean = true

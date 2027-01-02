@@ -204,7 +204,7 @@ wvlet flow session list -w ./pipelines
 wvlet flow session show <run_id> -w ./pipelines
 ```
 
-Without `-w`, `wvlet flow` commands use the nearest folder at or above the current folder that holds a `wvlet.json`, and the manifest's `target` sets the default catalog and schema of flow saves; see [Projects](model-pipelines.md#projects). `wvlet deploy` uploads a project's flows to a server as a revision, where they run on their schedules from the active revision; `wvlet project run <flow>` starts one run there, and a rollback switches the schedules back. See [Deploy a project to a server](model-pipelines.md#deploy).
+Without `-w`, `wvlet flow` commands use the nearest folder at or above the current folder that holds a `wvlet.json`, and the manifest's `target` sets the default catalog and schema of flow saves; see [Projects](model-pipelines.md#projects). `wvlet server deploy` uploads a project's flows to a server as a revision, where they run on their schedules from the active revision; `wvlet server project run <flow>` starts one run there, and a rollback switches the schedules back. See [Deploy a project to a server](model-pipelines.md#deploy).
 
 To see how runs went, and to cancel, resume, or clean them up, see [Watch and manage runs](#watch-and-manage-runs).
 
@@ -566,7 +566,7 @@ Shell command stages are experimental. Their syntax, settings, and output column
 `sh"..."` as the body of a stage is a shell command. `for each <key> sh"..."` is one command per distinct key of the stage input:
 
 :::note
-Commands run on the machines of a [`wvlet server`](../usage/remote-server.md#commands-on-machines) that has them, never on the server itself. Anywhere else, such as `wvlet flow run` on your own computer, the flow fails at such a stage.
+Commands run on the machines of a [`wvlet server start`](../usage/remote-server.md#commands-on-machines) that has them, never on the server itself. Anywhere else, such as `wvlet flow run` on your own computer, the flow fails at such a stage.
 :::
 
 ```wvlet
@@ -589,7 +589,7 @@ flow test_commit(commit: string) = {
 
 How commands run:
 
-- Each command is a task on a machine, like one of `wvlet job submit`. It shows up in the list of jobs as `<flow>.<stage>` with its output, and it belongs to the user who runs the flow, who needs `run_task` on the machine. For flows deployed in a project, that is checked when they are deployed, too.
+- Each command is a task on a machine, like one of `wvlet server job submit`. It shows up in the list of jobs as `<flow>.<stage>` with its output, and it belongs to the user who runs the flow, who needs `run_task` on the machine. For flows deployed in a project, that is checked when they are deployed, too.
 - A stage succeeds when all of its commands ended with exit code 0. The others still run after one fails, and then the stage fails. Its rows are there for later stages either way, such as `stage failures if shard.failed = from shard | where state != 'succeeded'`.
 - `retries` runs only the commands that failed again. If a machine stops answering, its command is *lost*: `state` is `uncertain`, as it may have done its work. Such a command runs again only with `retry_uncertain: true`.
 - `timeout` is the time a command may run, from its start on the machine. Waiting for a free machine doesn't count.
@@ -610,7 +610,7 @@ flow bench(commit: string) = {
 }
 ```
 
-- `output` is null for a command that wrote nothing, or that failed. What a command prints is in the log of its job instead (`wvlet job logs <job_id>`).
+- `output` is null for a command that wrote nothing, or that failed. What a command prints is in the log of its job instead (`wvlet server job logs <job_id>`).
 - The file can hold up to 1 MB of UTF-8 text. A command that writes more, or something else, fails.
 
 ### Continuing in another flow with -> {#continuing-in-another-flow-with--}
@@ -713,7 +713,7 @@ A server runs the flows of [deployed projects](./model-pipelines.md#deploy). Wit
 
 ### Flow runs in the web UI
 
-`wvlet server -w <folder>` serves a **Flow Runs** page next to the query editor: recent runs with state badges, per-run stage states, attempts, and errors, and a flow-name filter. The page reads the same run store as the `wvlet flow session` commands, so runs triggered from the CLI or a scheduler daemon on the same working folder appear as they happen, and the list auto-refreshes while a run is in flight.
+`wvlet server start -w <folder>` serves a **Flow Runs** page next to the query editor: recent runs with state badges, per-run stage states, attempts, and errors, and a flow-name filter. The page reads the same run store as the `wvlet flow session` commands, so runs triggered from the CLI or a scheduler daemon on the same working folder appear as they happen, and the list auto-refreshes while a run is in flight.
 
 A selected run also offers **Cancel** (for queued and running runs) and **Resume** (for failed or cancelled runs) buttons, each with a confirmation step. They follow the same semantics as `wvlet flow session cancel`/`resume`: cancellation is requested through the shared run store, so it reaches runs owned by other processes, and a resumed flow is recompiled from the server's working folder and re-executed in the background with its recorded arguments.
 
@@ -740,7 +740,7 @@ Both flows and stages support `with { }` blocks for configuration, with one `key
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
 | `retries` | Int | 0 | Max retry attempts |
-| `timeout` | Duration | none | Start-to-close timeout. It includes the time between the checks of a `wait until`, but not the time that the stage waits for a free worker, for a slot of a queue, or for other statements of the wvlet engine. Without one, a `wvlet server` still stops each statement after [`maxQueryRunTime`](../usage/remote-server.md) (2 days by default) |
+| `timeout` | Duration | none | Start-to-close timeout. It includes the time between the checks of a `wait until`, but not the time that the stage waits for a free worker, for a slot of a queue, or for other statements of the wvlet engine. Without one, a `wvlet server start` still stops each statement after [`maxQueryRunTime`](../usage/remote-server.md) (2 days by default) |
 | `retry_delay` | Duration | 1s | Initial retry delay |
 | `backoff` | String | `'exponential'` | Backoff strategy (`'constant'`, `'linear'`, `'exponential'`) |
 | `max_retry_delay` | Duration | none | Cap on backoff delay |
@@ -883,7 +883,7 @@ wvlet flow session list
 - Every state change is a request to the object store, and a running flow checks for a cancellation twice a second: about 7,200 `GET` requests per hour of run time, besides about 180 `PUT` requests for its [lease](#run-liveness-leases).
 - Records of the other stores aren't copied. `session clean` removes a run from the list, but its old versions, including the flow's arguments, stay in the bucket until they are cleaned up: don't put secrets in arguments, and restrict who can read the prefix.
 - The store deletes its own old objects: about four days after a change was written, and only once a few hundred later changes exist. The credentials need permission to delete and list objects under the prefix. Without it runs still work, but the prefix keeps growing.
-- `wvlet server` opens the location only when `--allow-remote` covers it, which also lets queries read files there.
+- `wvlet server start` opens the location only when `--allow-remote` covers it, which also lets queries read files there.
 
 :::warning
 Keep the prefix for run records only. Don't put an L-Store database there, and don't expire its objects with a lifecycle rule: a missing object makes the store unreadable.

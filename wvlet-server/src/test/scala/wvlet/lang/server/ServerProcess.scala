@@ -8,7 +8,9 @@ import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import scala.jdk.CollectionConverters.*
 
-/** `wvlet server` in a process of its own, in the work folder, whose output goes to the log */
+/**
+  * `wvlet server start` in a process of its own, in the work folder, whose output goes to the log
+  */
 class ServerProcess private (val process: Process, log: Path) extends AutoCloseable:
   def output: String = Files.readString(log)
 

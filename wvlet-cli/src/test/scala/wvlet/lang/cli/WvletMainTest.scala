@@ -18,12 +18,11 @@ class WvletMainTest extends UniTest:
 
   test("print the same help for a group without a command as with -h") {
     def run(args: Seq[String]): String = captureStdout(WvletMain.main(args.toArray))
-    val spec                           = CommandSpec.of(WvletMain.launcher, Nil)
-    val groups                         = spec
-      .commands
-      .filter(c => CommandSpec.of(WvletMain.launcher, Seq(c)).commands.nonEmpty)
-    groups shouldContain "cluster"
-    (Nil +: groups.map(Seq(_))).foreach { group =>
+    val groups                         = CommandTree
+      .paths(WvletMain.launcher)
+      .filter(CommandSpec.of(WvletMain.launcher, _).commands.nonEmpty)
+    groups shouldContain Seq("server", "job")
+    (Nil +: groups).foreach { group =>
       val help = run(group)
       help shouldContain s"usage: ${("wvlet" +: group).mkString(" ")} ["
       help shouldBe run(group :+ "-h")
@@ -35,6 +34,7 @@ class WvletMainTest extends UniTest:
       intercept[WvletLangException](WvletMain.main(args.toArray)).getMessage
     error("biuld") shouldContain "Did you mean `wvlet build`?"
     error("servre") shouldContain "Did you mean `wvlet server`?"
+    error("token") shouldContain "Did you mean `wvlet server token`?"
     error("flow", "lst") shouldContain "Unknown command: wvlet flow lst."
   }
 
@@ -109,6 +109,7 @@ class WvletMainTest extends UniTest:
       WorkerLauncher.LocalProcess.currentClasspath,
       "wvlet.lang.cli.WvletMain",
       "server",
+      "start",
       "--quit-immediately"
     ).directory(home.toFile).redirectErrorStream(true).redirectOutput(log.toFile)
     pb.environment().put(WvletHome.EnvName, home.toString)

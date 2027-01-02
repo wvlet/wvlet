@@ -10,7 +10,7 @@ AssertPathIsDirectory=/var/lib/wvlet/.wvlet/server
 User=wvlet
 EnvironmentFile=/etc/wvlet/wvlet.env
 StateDirectory=wvlet
-ExecStart=/opt/wvlet/bin/wvlet server -w /var/lib/wvlet
+ExecStart=/opt/wvlet/bin/wvlet server start -w /var/lib/wvlet
 # The JVM's exit code after SIGTERM
 SuccessExitStatus=143
 Restart=on-failure

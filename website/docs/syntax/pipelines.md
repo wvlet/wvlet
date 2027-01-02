@@ -77,7 +77,7 @@ See [Flows](flow.md).
 - Add `wvlet build` when you want the results kept as tables: for dashboards, for other tools, or to avoid recomputing a large query. Builds handle the order, incremental refreshes, and retries of each model.
 - Add a flow when a step is not a model: loading a file, appending to a table, waiting for data to land, calling a webhook, branching on a failure, or running on a schedule. A flow's stages can read models.
 
-`wvlet build` itself runs on the flow executor as a flow named `build`, with one stage per model, so `wvlet flow session list` shows past builds next to your flows. Both commands find their project the same way; see [Projects](model-pipelines.md#projects). `wvlet deploy` uploads a project's models and flows to a server; see [Deploy a project to a server](model-pipelines.md#deploy).
+`wvlet build` itself runs on the flow executor as a flow named `build`, with one stage per model, so `wvlet flow session list` shows past builds next to your flows. Both commands find their project the same way; see [Projects](model-pipelines.md#projects). `wvlet server deploy` uploads a project's models and flows to a server; see [Deploy a project to a server](model-pipelines.md#deploy).
 
 | Construct | Purpose | Scope | Reusable |
 |-----------|---------|-------|----------|

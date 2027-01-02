@@ -63,7 +63,7 @@ case class ProjectFile(path: String, content: Array[Byte]):
 
 /**
   * Deploys projects to a wvlet server and reads their revisions. Built on uni's sync HTTP client,
-  * so `wvlet deploy` runs from the JVM, Native, and npm CLIs alike
+  * so `wvlet server deploy` runs from the JVM, Native, and npm CLIs alike
   */
 class ProjectClient(baseUri: String, token: Option[String] = None)
     extends AutoCloseable

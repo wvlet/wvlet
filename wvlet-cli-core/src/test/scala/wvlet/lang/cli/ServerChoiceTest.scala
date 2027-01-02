@@ -67,7 +67,7 @@ class ServerChoiceTest extends UniTest:
     val c = choose(lastSignIn = Some(login))
     c.url shouldBe login
     c.token shouldBe None
-    c.describe shouldContain "last wvlet login"
+    c.describe shouldContain "last wvlet server login"
     c.describe shouldContain "WVLET_SERVER_TOKEN is sent only to"
   }
 
@@ -92,7 +92,7 @@ class ServerChoiceTest extends UniTest:
     // Nothing listens on port 1
     Seq(Seq("job", "list"), Seq("project", "list"), Seq("token", "list"), Seq("whoami")).foreach {
       command =>
-        val args    = command ++ Seq("--server", "http://127.0.0.1:1")
+        val args    = Seq("server") ++ command ++ Seq("--server", "http://127.0.0.1:1")
         val message =
           intercept[Exception](WvletCli.execute(WvletCli.launcher, args.toArray)).getMessage
         message shouldContain

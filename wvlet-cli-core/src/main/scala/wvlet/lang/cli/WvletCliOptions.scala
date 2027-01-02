@@ -521,10 +521,10 @@ case class WvletBuildOption(
 end WvletBuildOption
 
 /**
-  * The wvlet server of `wvlet deploy`, `project`, `job`, `queue`, and `login`: see
+  * The wvlet server of `wvlet server deploy`, `project`, `job`, `queue`, and `login`: see
   * [[ServerChoice]]. A profile's connector gives the host, port, and `token`, as `wvlet run -t
-  * wvlet` reads them. Without a token, the saved `wvlet login` of that server is used. Tokens never
-  * come from flags
+  * wvlet` reads them. Without a token, the saved `wvlet server login` of that server is used.
+  * Tokens never come from flags
   */
 case class WvletProjectServerOption(
     @option(prefix = "-w", description = "Project folder (default: the nearest wvlet.json upward)")
@@ -586,7 +586,7 @@ case class WvletProjectServerOption(
 
 end WvletProjectServerOption
 
-/** What `wvlet deploy` records with the revision */
+/** What `wvlet server deploy` records with the revision */
 case class WvletDeployOption(
     @option(
       prefix = "--commit",

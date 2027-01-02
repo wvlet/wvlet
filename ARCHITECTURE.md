@@ -35,7 +35,7 @@ flowchart LR
 | `wvlet-cli`, `wvlet-cli-core` | JVM (+JS, Native core) | The `wvlet` command: shared commands, options, and the REPL (`WvletREPL`) in `wvlet-cli-core`, JVM-only commands in `WvletMain`; the JVM REPL runs on `WvletScriptRunner` and npm/Native on `PlanScriptRunner`; `wv` (`WvletREPLMain` on the JVM) is the shell, as `wvlet repl` opens it |
 | `wvc`, `wvc-lib` | Native | Standalone native compiler and the C library for C/C++/Rust bindings |
 | `wvlet-server`, `wvlet-http-server`, `wvlet-client` | JVM (+JS, Native client) | HTTP API server and client |
-| `wvlet-ui`, `wvlet-ui-main`, `wvlet-ui-playground`, `wvlet-ui-docs-runner` | JS | Scala.js + uni-dom/uni-ui: the server web UI's screens and the shared Wvlet syntax for uni's code editor, the Vite app `wvlet server` serves, the playground, and what runs the examples of the docs site |
+| `wvlet-ui`, `wvlet-ui-main`, `wvlet-ui-playground`, `wvlet-ui-docs-runner` | JS | Scala.js + uni-dom/uni-ui: the server web UI's screens and the shared Wvlet syntax for uni's code editor, the Vite app `wvlet server start` serves, the playground, and what runs the examples of the docs site |
 | `wvlet-jdbc` | JVM | JDBC driver over `WvletEmbed` or a server ([design](design/embedding.md)) |
 | `wvlet-engine-gpu` | JVM | GPU plugin of the engine ([design](design/engine.md)) |
 | `wvlet-kafka` | JVM | Kafka sink of `wvlet changes` |

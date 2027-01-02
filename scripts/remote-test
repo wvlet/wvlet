@@ -13,8 +13,8 @@ Tests the working tree as it is, with uncommitted and untracked files that git d
 WVLET_TEST_HOST  the ssh host to use (required): Linux with Docker, git, and Python 3
 WVLET_TEST_DIR   its folder for the runs, relative to the home folder (default: wvlet-test)
 
-To send the run through the job queue of a wvlet server (`wvlet job`), also set:
-WVLET_TEST_QUEUE     the server's URL. WVLET_SERVER_TOKEN or `wvlet login` signs in
+To send the run through the job queue of a wvlet server (`wvlet server job`), also set:
+WVLET_TEST_QUEUE     the server's URL. WVLET_SERVER_TOKEN or `wvlet server login` signs in
 WVLET_TEST_MACHINES  the machines that may run it and their ssh hosts, such as 'm1=host1 m2=host2'.
                      The run takes the first one with room. The default for WVLET_TEST_HOST is the
                      first one's host
@@ -69,7 +69,9 @@ command="python3 '$dir/$bin/host.py' $commit refs/runs/$run$args"
 
 if [ -n "${WVLET_TEST_QUEUE:-}" ]; then
   machine=""
-  cli=("${WVLET_CLI:-wvlet}" job)
+  cli=("${WVLET_CLI:-wvlet}" server job)
+  # Releases up to 2027.1.0 have `wvlet job`
+  ! "${WVLET_CLI:-wvlet}" job --help > /dev/null 2>&1 || cli=("${WVLET_CLI:-wvlet}" job)
   server=(--server "$WVLET_TEST_QUEUE")
   if [ -n "${WVLET_TEST_MACHINE:-}" ]; then
     pinned="${WVLET_TEST_HOST:+$WVLET_TEST_MACHINE=$WVLET_TEST_HOST}"
@@ -169,7 +171,7 @@ if [ -n "${WVLET_TEST_QUEUE:-}" ]; then
       echo "Lost the server, but the job may still run. Following it again" >&2
       sleep 10
     done
-    echo "Gave up on the server. The job may still run: wvlet job show $job" >&2
+    echo "Gave up on the server. The job may still run: ${cli[*]} show $job" >&2
     exit 1
   fi
   echo "No runner answers through $WVLET_TEST_QUEUE. Using the lock of $host" >&2

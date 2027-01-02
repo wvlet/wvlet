@@ -9,7 +9,7 @@ import wvlet.lang.model.plan.StageDef
 
 /**
   * What the command of an `sh"..."` stage needs of a machine, from the stage's `with { }`. None is
-  * the default of `wvlet job submit`
+  * the default of `wvlet server job submit`
   */
 case class ShellNeeds(
     machine: Option[String] = None,
@@ -138,7 +138,7 @@ object ShellStage:
 
   private val Size = """(?i)\s*(\d{1,12})\s*(k|m|g|t)?b?\s*""".r
 
-  /** A size in bytes, in powers of 1024 as in `wvlet job submit --memory` */
+  /** A size in bytes, in powers of 1024 as in `wvlet server job submit --memory` */
   private def sizeOf(s: String): Option[Long] =
     s match
       case Size(n, unit) =>

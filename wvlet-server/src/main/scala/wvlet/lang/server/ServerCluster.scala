@@ -188,7 +188,7 @@ object ServerCluster:
   def isLoopback(host: String): Boolean = InetAddress.getByName(host).isLoopbackAddress
 
 /**
-  * Hosts the coordinator that `wvlet cluster worker` processes join. Does nothing without a config
+  * Hosts the coordinator that `wvlet server worker` processes join. Does nothing without a config
   */
 class ServerCluster(config: Option[ServerClusterConfig]) extends AutoCloseable with LogSupport:
   // Written under this object's lock. Read without it, as job admission does under a lock of its own

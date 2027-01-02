@@ -45,7 +45,7 @@ private[cli] trait LoginCompatImpl:
         throw StatusCode
           .NOT_IMPLEMENTED
           .newException(
-            "The npm wvlet CLI can't refresh a sign-in; run `wvlet login` with the JVM CLI again"
+            "The npm wvlet CLI can't refresh a sign-in; run `wvlet server login` with the JVM CLI again"
           )
 
   def canLogin: Boolean = false

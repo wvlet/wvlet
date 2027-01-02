@@ -11,6 +11,8 @@ When a query reads more data than one machine handles well, a [wvlet server](../
 Clusters are experimental. Workers read files on a shared file system, Parquet files and Iceberg tables on S3 and https, and L-Store tables, but not every remote source; see [What runs on the cluster](#what-runs-on-the-cluster).
 :::
 
+*Not released yet: newer than 2027.1.0 (the names of the server commands; see [`wvlet server`](../usage/cli-reference.md#wvlet-server) for those of 2027.1.0).*
+
 ## Start a cluster
 
 You need the [JVM CLI](../usage/install.md) on every host, at the same version, and your data files at the same path on every host (a shared file system, or a copy on each).
@@ -33,13 +35,13 @@ You need the [JVM CLI](../usage/install.md) on every host, at the same version, 
    ```
 
    ```bash
-   wvlet server
+   wvlet server start
    ```
 
 3. On each worker host, set the same `WVLET_CLUSTER_TOKEN` and join. `<server>` is the server's host name.
 
    ```bash
-   wvlet cluster worker --coordinator http://<server>:9091
+   wvlet server worker --coordinator http://<server>:9091
    ```
 
    The worker prints `wvlet-worker <id> <url>` when it is ready. Other workers and the server read its pages at that URL, so if the host name in it doesn't resolve on the other hosts, set a reachable one with `--advertise <host>`.
@@ -52,7 +54,7 @@ You need the [JVM CLI](../usage/install.md) on every host, at the same version, 
 
 To run the server and the workers as services, in containers, or on Kubernetes, see [Deploying a Cluster](wvlet-engine-cluster-deploy.md).
 
-To try it on one machine, you need no settings: run `wvlet server --cluster-port 9091`, and start two workers in other terminals with `--advertise localhost`.
+To try it on one machine, you need no settings: run `wvlet server start --cluster-port 9091`, and start two workers in other terminals with `--advertise localhost`.
 
 :::warning
 By default, the cluster port and the workers' ports use plain HTTP. The token keeps strangers out, but data and the token cross the network unencrypted. On a network you don't trust, [encrypt the connections](#encrypt-the-connections).
@@ -64,13 +66,13 @@ Instead of starting workers by hand, tell the server how many it may run on its 
 
 ```bash
 export WVLET_CLUSTER_TOKEN=$(openssl rand -hex 32)
-wvlet server --cluster-port 9091 --cluster-workers 0-4
+wvlet server start --cluster-port 9091 --cluster-workers 0-4
 ```
 
 The names below are settings of [`server.jsonc`](../usage/remote-server.md#server-settings).
 
 - **Limits**: `0-4` keeps no worker while nothing runs, and at most four. `1-4` always keeps one, so that the first query doesn't wait for a start.
-- **Starting**: a query that needs a worker waits while one starts, a few seconds, and `wvlet job show <id>` says so. More workers start while running queries have more tasks than slots, or while jobs of a [queue](#send-a-queue-to-the-cluster) wait for a worker.
+- **Starting**: a query that needs a worker waits while one starts, a few seconds, and `wvlet server job show <id>` says so. More workers start while running queries have more tasks than slots, or while jobs of a [queue](#send-a-queue-to-the-cluster) wait for a worker.
 - **Stopping**: a worker that wasn't needed for 5 minutes stops, once no query needs its output. No query fails or starts over because of it. Change the time with `clusterWorkerIdle`, such as `"30s"`.
 - **Size**: the workers share the machine. Each gets a quarter of the CPUs here, as there are at most four, and a quarter of half the memory. Set the heap of each with `clusterWorkerMemory`, such as `"8GB"`.
 - **Which queries**: by default, no query is sent to such workers, because they have no more CPUs than the server itself. Use `"clusterMode": "cluster"`, `use device cluster`, or a queue whose target is `cluster`. This keeps heavy queries out of the server's process.
@@ -142,7 +144,7 @@ With [job queues](../usage/remote-server.md#queues), an admin can send batch wor
 - What a worker can't run still runs on the server, such as `show tables` or a save to a CSV file. DuckDB, Trino, and Snowflake queries ignore the target.
 - The stages of a [deployed project](../usage/remote-server.md)'s flows run on the workers if every host sees the server's `projectsDir` at the same path. Otherwise, the server writes their tables. Stages of flows in the server's work folder run on the server unless its profile keeps tables in L-Store or Iceberg.
 - `cluster` applies to queries of any size, so small ones in that queue get slower.
-- Jobs of the queue wait while the cluster has no live worker, or while a worker is short of memory and another job runs on the cluster. `wvlet job show <id>` tells why, also for a running flow whose stage waits. This holds for every Wvlet engine query of the queue, even one that ends up running on the server, so keep interactive work in another queue.
+- Jobs of the queue wait while the cluster has no live worker, or while a worker is short of memory and another job runs on the cluster. `wvlet server job show <id>` tells why, also for a running flow whose stage waits. This holds for every Wvlet engine query of the queue, even one that ends up running on the server, so keep interactive work in another queue.
 - Busy workers don't hold jobs back: queries share them. Set `maxRunning` to limit how many of the queue's jobs run at once.
 - A server without `--cluster-port` doesn't start with a queue whose target is `cluster`.
 
@@ -208,7 +210,7 @@ Queries that run at the same time share the slots evenly: a free slot goes to th
 
 A query that holds more than 70% of a worker's heap there fails. It isn't a setting: to run such a query, give the workers more memory. Most queries write to disk well before that. Those that can't, such as `array_agg` over a whole large table, are the ones that reach it.
 
-A worker keeps the memory that its queries needed, up to its heap size, also between queries, since growing the heap again slows each query down. To have a worker that you start with `wvlet cluster worker` give memory back to other programs on its machine, add `-XX:MaxHeapFreeRatio=70` to its `JAVA_OPTS`. For workers that the server starts on its own machine, limit the heap with `clusterWorkerMemory`.
+A worker keeps the memory that its queries needed, up to its heap size, also between queries, since growing the heap again slows each query down. To have a worker that you start with `wvlet server worker` give memory back to other programs on its machine, add `-XX:MaxHeapFreeRatio=70` to its `JAVA_OPTS`. For workers that the server starts on its own machine, limit the heap with `clusterWorkerMemory`.
 
 Two server settings also protect the workers' memory:
 
@@ -315,7 +317,7 @@ Give the server and every worker a certificate, and all connections between them
 4. Start the server as before, and the workers with an `https` URL:
 
    ```bash
-   wvlet cluster worker --coordinator https://<server>:9091 --advertise worker1
+   wvlet server worker --coordinator https://<server>:9091 --advertise worker1
    ```
 
 The files are PEM, and the key is an unencrypted PKCS #8 key (`BEGIN PRIVATE KEY`). If the certificate has intermediate certificates, append them to its file. Without `WVLET_CLUSTER_TLS_CA`, a process trusts the authorities its Java runtime trusts.

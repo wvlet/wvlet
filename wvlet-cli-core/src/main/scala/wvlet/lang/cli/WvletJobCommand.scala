@@ -40,8 +40,8 @@ import wvlet.uni.http.HttpException
 import scala.util.control.NonFatal
 
 /**
-  * The `wvlet job` group, shared by the JVM, npm, and Native CLIs: reads the job history of a wvlet
-  * server, and cancels and retries its jobs
+  * The `wvlet server job` group, shared by the JVM, npm, and Native CLIs: reads the job history of
+  * a wvlet server, and cancels and retries its jobs
   */
 class WvletJobCommand(opts: WvletCliGlobalOption):
 
@@ -365,7 +365,7 @@ object WvletJobCommand:
 
   private def gigabytes(bytes: Long): String = f"${bytes.toDouble / (1L << 30)}%.1f GB"
 
-  /** One line of `wvlet job machines` */
+  /** One line of `wvlet server job machines` */
   def describe(m: MachineInfo): String =
     val runner =
       if m.launcher.isDefined then
@@ -475,7 +475,7 @@ object WvletJobCommand:
       s"${size}, at most ${t.timeLimitSeconds} s${part}"
     }
 
-  /** One line of `wvlet job list` */
+  /** One line of `wvlet server job list` */
   def describe(j: JobInfo): String = Seq(
     j.jobId,
     j.state.toString,
@@ -489,7 +489,7 @@ object WvletJobCommand:
     .appendedAll(j.waitingReason.map(r => s"waiting: ${r}"))
     .mkString("\t")
 
-  /** The text of `wvlet job show` */
+  /** The text of `wvlet server job show` */
   def details(j: JobInfo): String =
     def time(t: Option[java.time.Instant]) = t.map(x => WvletProjectCommand.utcTime(x.toEpochMilli))
     val error = j.error.map(e => j.statusCode.map(c => s"${c}: ${e}").getOrElse(e))

@@ -237,7 +237,7 @@ object EcsWorkerStarter:
 
   /** The arguments of `wvlet`, which the image runs. Anyone may see them */
   private[server] def arguments(config: EcsWorkerConfig, id: String): Seq[String] = Seq(
-    "cluster",
+    "server",
     "worker",
     "--coordinator",
     config.ecs.server,

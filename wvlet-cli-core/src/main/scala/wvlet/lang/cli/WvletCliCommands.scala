@@ -223,51 +223,6 @@ trait WvletCliCommands extends LogSupport:
     if plan.tests.nonEmpty then
       println(s"\nTests to run: ${plan.tests.map(_.name).mkString(", ")}")
 
-  @command(description =
-    "Upload the project (wvlet.json and its .wv/.sql files) to a wvlet server as a new revision"
-  )
-  def deploy(server: WvletProjectServerOption, opt: WvletDeployOption): Unit = handleCommand {
-    WvletProjectCommand.deploy(server, opt)
-  }
-
-  @command(description = "Sign in to a wvlet server with its identity provider")
-  def login(server: WvletProjectServerOption): Unit = handleCommand {
-    val url = server.baseUri
-    val me = ServerLogin.login(url, msg => println(msg), server.reach(ServerLogin.loginConfig(url)))
-    println(s"Signed in to ${url} as ${WvletCliCommands.describe(me)}")
-  }
-
-  @command(description = "Forget the sign-in to a wvlet server")
-  def logout(server: WvletProjectServerOption): Unit = handleCommand {
-    val url = server.baseUri
-    if ServerLogin.logout(url) then
-      println(s"Signed out of ${url}")
-    else
-      println(s"Not signed in to ${url}")
-  }
-
-  @command(description = "Show who a wvlet server takes you for")
-  def whoami(server: WvletProjectServerOption): Unit = handleCommand {
-    val (url, token) = server.endpoint
-    println(WvletCliCommands.describe(server.reach(ServerLogin.whoAmI(url, token))))
-  }
-
-  @command(description =
-    "Show what you used on a wvlet server each day, or your org if you administer it"
-  )
-  def usage(
-      server: WvletProjectServerOption,
-      @option(prefix = "--from", description = "First day in UTC (default: 6 days before --to)")
-      from: Option[String] = None,
-      @option(prefix = "--to", description = "Last day in UTC (default: today)")
-      to: Option[String] = None
-  ): Unit = handleCommand {
-    val (url, token) = server.endpoint
-    val fields       = from.map("from" -> JSONString(_)).toSeq ++ to.map("to" -> JSONString(_))
-    val answer       = server.reach(ServerHttpApi.post(url, token, "/v1/usage", JSONObject(fields)))
-    WvletCliCommands.usageLines(answer).foreach(println)
-  }
-
   /**
     * Reject build options this distribution doesn't support, before compiling (also for --dry-run)
     */
@@ -470,7 +425,7 @@ trait WvletCliCommands extends LogSupport:
 end WvletCliCommands
 
 object WvletCliCommands:
-  /** The lines of `wvlet usage`: tab-separated, "?" for a number that no engine reported */
+  /** The lines of `wvlet server usage`: tab-separated, "?" for a number that no engine reported */
   private[cli] def usageLines(answer: JSONObject): Seq[String] =
     def number(o: JSONObject, name: String): Option[Long] = o
       .get(name)

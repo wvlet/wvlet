@@ -1071,7 +1071,7 @@ lazy val ui = project
   )
   .dependsOn(api.js, client.js)
 
-// The web UI app `wvlet server` serves from web/ (see the cli pack settings)
+// The web UI app `wvlet server start` serves from web/ (see the cli pack settings)
 lazy val uiMain = project
   // UniPlugin copies uni-ui.css out of the uni jar to uniUiCssFile after every compile
   .enablePlugins(ScalaJSPlugin, UniPlugin)

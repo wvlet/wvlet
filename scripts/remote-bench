@@ -63,7 +63,9 @@ settings="${WVLET_TEST_SETTINGS:-$HOME/.config/wvlet/remote-test.env}"
 machines="${WVLET_TEST_MACHINES:-}"
 [ -n "${WVLET_TEST_QUEUE:-}" ] && [ -n "$machines" ] || fail "Set WVLET_TEST_QUEUE and WVLET_TEST_MACHINES"
 cd "$(git rev-parse --show-toplevel)"
-cli=("${WVLET_CLI:-wvlet}" job)
+cli=("${WVLET_CLI:-wvlet}" server job)
+# Releases up to 2027.1.0 have `wvlet job`
+! "${WVLET_CLI:-wvlet}" job --help > /dev/null 2>&1 || cli=("${WVLET_CLI:-wvlet}" job)
 server=(--server "$WVLET_TEST_QUEUE")
 
 # The ids of now: a branch may move before the task starts. The machines fetch from GitHub
@@ -173,5 +175,5 @@ for m in $machines; do
     rsync -a "${m#*=}:$results/" "target/remote-bench/$job/" && copied=1 && echo "target/remote-bench/$job has the results of $ran" >&2
   fi
 done
-[ "$state" = FINISHED ] || fail "The job ended as ${state:-unknown}: wvlet job show $job"
-[ -n "$copied" ] || fail "The results weren't copied. They are on ${ran:-the machine} in ${results:-the folder that wvlet job logs $job names}"
+[ "$state" = FINISHED ] || fail "The job ended as ${state:-unknown}: ${cli[*]} show $job"
+[ -n "$copied" ] || fail "The results weren't copied. They are on ${ran:-the machine} in ${results:-the folder that ${cli[*]} logs $job names}"

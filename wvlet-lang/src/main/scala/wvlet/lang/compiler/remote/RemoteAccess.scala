@@ -125,7 +125,7 @@ object RemoteAccessPolicy:
   ): AllowPrefixes = AllowPrefixes(
     prefixes.map(prefixOf("--allow-remote prefix", _)),
     locationsOf(locations, identities),
-    "this server reads only the remote paths its operator allows (wvlet server --allow-remote)"
+    "this server reads only the remote paths its operator allows (wvlet server start --allow-remote)"
   )
 
   private def prefixOf(what: String, p: String): RemoteLocation =

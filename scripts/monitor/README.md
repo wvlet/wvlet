@@ -6,7 +6,7 @@ You get:
 
 - A wvlet server on one of the machines, which keeps 90 days of history
 - The page at `http://localhost:9191/#/machines` on your Mac, through an ssh tunnel
-- `wvlet job submit`, which runs a command on whichever machine has room
+- `wvlet server job submit`, which runs a command on whichever machine has room
 
 You need:
 
@@ -145,7 +145,7 @@ wvq job submit --server http://localhost:9191 --name 'First task' --follow 'host
 - **A benchmark** takes a machine for itself with `--exclusive`.
 - **A command that needs one machine**, for example for its data, names it with `-m bench-1`.
 
-[Commands on machines](../../website/docs/usage/remote-server.md#commands-on-machines) has the rules of the queue, and [`wvlet job`](../../website/docs/usage/cli-reference.md#wvlet-job) all options. To run several commands in order, write them as [stages of a flow](../../website/docs/syntax/flow.md#shell-commands-with-sh).
+[Commands on machines](../../website/docs/usage/remote-server.md#commands-on-machines) has the rules of the queue, and [`wvlet server job`](../../website/docs/usage/cli-reference.md#wvlet-server-job) all options. To run several commands in order, write them as [stages of a flow](../../website/docs/syntax/flow.md#shell-commands-with-sh).
 
 ## Update or Remove
 

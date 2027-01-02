@@ -59,7 +59,7 @@ object AccessApi extends RxRouterProvider:
     * @param clientId
     *   The client of browser sign-in (authorization code with PKCE)
     * @param cliClientId
-    *   The client of `wvlet login` (device authorization grant)
+    *   The client of `wvlet server login` (device authorization grant)
     */
   case class LoginConfig(
       issuer: String,

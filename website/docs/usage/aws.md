@@ -22,13 +22,15 @@ You need:
 - A way into the network for your users, such as a VPN or a connection from your office
 - A [release of Wvlet](https://github.com/wvlet/wvlet/releases), 2027.1.0 or later
 
+*Not released yet: newer than 2027.1.0 (the names of the server commands; see [`wvlet server`](cli-reference.md#wvlet-server) for those of 2027.1.0).*
+
 ## 1. Prepare the account
 
-Choose a region, and download the [templates](https://github.com/wvlet/wvlet/tree/main/packaging/aws):
+Choose a region, and download the [templates](https://github.com/wvlet/wvlet/tree/main/packaging/aws) of the [release](https://github.com/wvlet/wvlet/releases) that you will run:
 
 ```bash
 export AWS_REGION=us-east-1
-base=https://raw.githubusercontent.com/wvlet/wvlet/main/packaging/aws
+base=https://raw.githubusercontent.com/wvlet/wvlet/v<version>/packaging/aws
 curl -fsSLO $base/network.yaml -fsSLO $base/wvlet.yaml
 ```
 
@@ -70,7 +72,7 @@ aws acm wait certificate-validated --certificate-arn $CERT
 Create a public client, which has no secret, with:
 
 - The redirect URI `https://wvlet.example.com/`, for signing in to the web UI
-- The device authorization grant, for `wvlet login`
+- The device authorization grant, for `wvlet server login`
 - The scopes `openid`, `profile`, `email`, and `offline_access`, and a `groups` claim if you want to grant to groups
 
 Note its client id and the provider's issuer URL. If the provider wants two clients for the web and for the command line, pass the second one as `OidcCliClientId` in the next step.
@@ -111,8 +113,8 @@ Before you try again, delete the failed stack with `aws cloudformation delete-st
 From a computer that reaches the network, sign in as the admin:
 
 ```bash
-wvlet login --server https://wvlet.example.com
-wvlet whoami --server https://wvlet.example.com
+wvlet server login --server https://wvlet.example.com
+wvlet server whoami --server https://wvlet.example.com
 ```
 
 Copy a file to the folder `files/` of the data bucket, and save it as a table:
@@ -136,7 +138,7 @@ wvlet run -t wvlet --host wvlet.example.com \
 Alice signs in on her own computer, and runs her first query:
 
 ```bash
-wvlet login --server https://wvlet.example.com
+wvlet server login --server https://wvlet.example.com
 wvlet run -t wvlet --host wvlet.example.com "from orders limit 10"
 ```
 
@@ -176,8 +178,8 @@ This many run at the same time:
 An admin can see the queues, and change a limit while the server runs:
 
 ```bash
-wvlet queue list --server https://wvlet.example.com
-wvlet queue set 'flows/${org}' --max-running 3 --server https://wvlet.example.com
+wvlet server queue list --server https://wvlet.example.com
+wvlet server queue set 'flows/${org}' --max-running 3 --server https://wvlet.example.com
 ```
 
 Let an org run at least 2 queries: with 1, its users don't take turns, and the oldest query goes first.

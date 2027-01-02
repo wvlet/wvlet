@@ -50,7 +50,7 @@ export WVLET_HOME=$root/home/.wvlet  # its server/ has the files of the server
 exec nice -n 19 {java}/bin/java -Xmx{memory} -XX:ActiveProcessorCount=2 -XX:+ExitOnOutOfMemoryError \\
   --enable-native-access=ALL-UNNAMED -Dprog.home="$root/current" -Duser.home="$root/home" \\
   -cp "$root/current/lib/*" wvlet.lang.cli.WvletMain \\
-  server -w "$root/work"
+  server start -w "$root/work"
 """
 COLLECTOR = """#!/bin/bash
 cd "$(dirname "$0")" && echo $$ > collector.pid

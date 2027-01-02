@@ -13,7 +13,7 @@ A [user-defined function](user-defined-functions.md) is code that runs with your
 | Python SDK, C API | On: your application registers them | Not available |
 | JVM, JDBC | On: your application registers them | Off until the application allows folders ([below](#set-the-policy-in-a-jvm-application)) |
 | `wvlet` CLI (`run`, `repl`, `build`) | None to register | Off until `--allow-udf-dir` |
-| `wvlet server` | Off, and can't be turned on | Off, and can't be turned on |
+| `wvlet server start` | Off, and can't be turned on | Off, and can't be turned on |
 
 - **Host functions** are code your application already runs, so they are trusted the same way. They run in your process, with its memory, files, network, and credentials.
 - **Script functions** are named by `.wv` files, which may come from someone else. The CLI runs none unless you allow the folder they are in.
@@ -93,7 +93,7 @@ import wvlet.lang.compiler.udf.UdfPolicy
 UdfPolicy.configureProcess(UdfPolicy.default.withAllowedDirs(Seq("/opt/app/udf")).withEnv(Seq("MODEL_DIR")))
 ```
 
-An application that runs queries it didn't write can turn off every user-defined function instead, as `wvlet server` does:
+An application that runs queries it didn't write can turn off every user-defined function instead, as `wvlet server start` does:
 
 ```scala
 UdfPolicy.restrictProcess(UdfPolicy.server)

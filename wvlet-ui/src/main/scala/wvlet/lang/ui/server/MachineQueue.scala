@@ -21,8 +21,8 @@ import wvlet.lang.api.v1.monitor.MonitorSource
 import wvlet.lang.api.v1.monitor.MonitoredMachines
 
 /**
-  * The machines and tasks of the server's own queue (`wvlet job submit`), drawn on the tracks of
-  * the Machines view beside what the monitor recorded
+  * The machines and tasks of the server's own queue (`wvlet server job submit`), drawn on the
+  * tracks of the Machines view beside what the monitor recorded
   *
   * @param jobs
   *   the tasks that the caller may see

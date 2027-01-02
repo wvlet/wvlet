@@ -14,7 +14,7 @@ a chunk can't continue a half-written one. Run it again to continue after an int
 
 In a task of the job queue it runs one chunk and exits with 75 if cells are left, so that others
 get the machine in between:
-  wvlet job submit --exclusive --time-limit 30m -C <checkout> 'wvlet-bench/scripts/cdp-bench-chunks ...'
+  wvlet server job submit --exclusive --time-limit 30m -C <checkout> 'wvlet-bench/scripts/cdp-bench-chunks ...'
 
 CDP_BENCH_LOCK    lock file (default: ~/wvlet-bench.lock)
 CDP_BENCH_BUDGET  time after which a chunk starts no more work (default: 25m)
