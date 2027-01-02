@@ -68,7 +68,7 @@ limit 5
 -- %% [markdown]
 -- ## 4. Define each measure once
 --
--- Is revenue before or after the discount? Does an average order count lines or orders? Decide once, in a function, and every query that calls it gives the same answer.
+-- Is revenue before or after the discount? The model settled that: `net_price` is after it, so revenue is its sum. Does an average order count lines or orders? Decide that once too, in a function, and every query that calls it gives the same answer.
 -- %%
 -- Average revenue per order, not per line
 def order_value(price: double, order_id: long): double =
@@ -103,8 +103,8 @@ order by revenue desc
 -- `customer_value` changes what a row means, from an order line to a customer. The rule for a customer's tier is a function, so the thresholds are in one place.
 -- %%
 def tier_of(revenue: double): string =
-  if revenue >= 3000000 then 'gold'
-  else if revenue >= 1500000 then 'silver'
+  if revenue >= 2000000 then 'gold'
+  else if revenue >= 1000000 then 'silver'
   else 'bronze'
 
 model customer_value = {
