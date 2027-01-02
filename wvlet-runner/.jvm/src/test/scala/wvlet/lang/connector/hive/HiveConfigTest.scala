@@ -19,8 +19,11 @@ import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.connector.DBConnection
+import wvlet.lang.connector.codec.JDBCCodec
 import wvlet.lang.model.DataType
+import wvlet.uni.msgpack.spi.MessagePack
 import wvlet.uni.test.UniTest
+import wvlet.uni.weaver.Weaver
 
 /** What the Hive connector does without a server. HiveConnectorTest needs one */
 class HiveConfigTest extends UniTest:
@@ -43,6 +46,37 @@ class HiveConfigTest extends UniTest:
     c.jdbcProperties.getProperty("hiveconf:tez.queue.name") shouldBe "etl"
     c.jdbcProperties.getProperty("hiveconf:hive.resultset.use.unique.column.names") shouldBe "false"
     config().port shouldBe HiveConfig.DefaultPort
+  }
+
+  test("should read maps whose keys are numbers or truth values") {
+    def read(text: String): Any =
+      val rs = java
+        .lang
+        .reflect
+        .Proxy
+        .newProxyInstance(
+          getClass.getClassLoader,
+          Array(classOf[java.sql.ResultSet]),
+          (_, method, _) =>
+            method.getName match
+              case "getString" =>
+                text
+              case other =>
+                throw UnsupportedOperationException(other)
+        )
+        .asInstanceOf[java.sql.ResultSet]
+      val p = MessagePack.newPacker()
+      JDBCCodec.toJDBCColumnCodec(java.sql.Types.JAVA_OBJECT, "map").pack(p, rs, 1)
+      summon[Weaver[Any]].unweave(p.toByteArray)
+
+    read("""{1:"x",2:"y"}""") shouldBe Map(1L -> "x", 2L -> "y")
+    read("{true:1,false:null}") shouldBe Map(true -> 1L, false -> null)
+    read("""{1:{"a,}":[1.5,{2:"q\"}"}]},-3:{}}""") shouldBe
+      Map(1L -> Map("a,}" -> Seq(1.5, Map(2L -> "q\"}"))), -3L -> Map.empty)
+    read("""{"1":"x"}""") shouldBe Map("1" -> "x")
+    // No JSON in other ways
+    read("{1:NaN}") shouldBe "{1:NaN}"
+    read("{1:2") shouldBe "{1:2"
   }
 
   test("should keep the password out of the URL") {

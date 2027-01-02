@@ -400,12 +400,16 @@ object JDBCCodec extends LogSupport:
         case null =>
           p.packNil
         case s =>
-          // Hive writes NaN and infinity as they are, which is no JSON
           Try(JSON.parse(s)).toOption match
             case Some(json) =>
               packJson(p, json)
             case None =>
-              p.packString(s)
+              // Hive writes NaN and infinity as they are, which is no JSON
+              Try(HiveText(s).parse()).toOption match
+                case Some(v) =>
+                  packHiveValue(p, v)
+                case None =>
+                  p.packString(s)
 
     private def packJson(p: Packer, v: JSON.JSONValue): Unit =
       v match
@@ -429,6 +433,87 @@ object JDBCCodec extends LogSupport:
               p.packString(k)
               packJson(p, x)
             }
+
+    /** A map or struct of Hive, or the JSON of a value that has none inside */
+    private type HiveValue = JSON.JSONValue | HiveMap | HiveArray
+    private case class HiveMap(entries: List[(JSON.JSONValue, HiveValue)])
+    private case class HiveArray(elems: List[HiveValue])
+
+    private def packHiveValue(p: Packer, v: HiveValue): Unit =
+      v match
+        case m: HiveMap =>
+          p.packMapHeader(m.entries.size)
+          m.entries
+            .foreach { (k, x) =>
+              packJson(p, k)
+              packHiveValue(p, x)
+            }
+        case a: HiveArray =>
+          p.packArrayHeader(a.elems.size)
+          a.elems.foreach(packHiveValue(p, _))
+        case j: JSON.JSONValue =>
+          packJson(p, j)
+
+    /** Reads JSON whose keys may be numbers or truth values, as in Hive's `{1:"x"}` */
+    private class HiveText(s: String):
+      private var pos = 0
+
+      def parse(): HiveValue =
+        val v = value()
+        require(pos == s.length)
+        v
+
+      private def value(): HiveValue =
+        s.charAt(pos) match
+          case '{' =>
+            HiveMap(
+              items('}') {
+                val k = scalar()
+                require(s.charAt(pos) == ':')
+                pos += 1
+                (k, value())
+              }
+            )
+          case '[' =>
+            HiveArray(items(']')(value()))
+          case _ =>
+            scalar()
+
+      private def items[A](end: Char)(item: => A): List[A] =
+        val out = List.newBuilder[A]
+        pos += 1
+        if s.charAt(pos) != end then
+          out += item
+          while s.charAt(pos) == ',' do
+            pos += 1
+            out += item
+          require(s.charAt(pos) == end)
+        pos += 1
+        out.result()
+
+      private def scalar(): JSON.JSONValue =
+        val start = pos
+        if s.charAt(pos) == '"' then
+          pos += 1
+          while s.charAt(pos) != '"' do
+            pos += (
+              if s.charAt(pos) == '\\' then
+                2
+              else
+                1
+            )
+          pos += 1
+        else
+          while pos < s.length && !":,]}".contains(s.charAt(pos)) do
+            pos += 1
+        // JSON.parse takes no scalar at the top level
+        JSON.parse(s"[${s.substring(start, pos)}]") match
+          case JSON.JSONArray(Seq(v)) =>
+            v
+          case _ =>
+            throw IllegalArgumentException(s"Not a value at ${start}")
+
+    end HiveText
 
   end JDBCJsonTextCodec
 

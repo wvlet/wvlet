@@ -180,7 +180,7 @@ class ConnectedComponentsOpTest extends UniTest:
     val edges     = GraphBuild.Edges(Array(0), Array(1), 1)
     var completed = false
     val e         = intercept[WvletLangException] {
-      QueryToken.asQuery { token =>
+      CancelledQuery.run { token =>
         token.cancel()
         ConnectedComponentsOp.unionFind(edges, 2)
         completed = true
