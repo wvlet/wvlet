@@ -19,78 +19,11 @@ import wvlet.uni.test.UniTest
 import scala.util.Random
 
 class FusedArithTest extends UniTest with ExprOutcomes:
+  import RandomColumns.column
+
   private val types = IndexedSeq(PType.Int32, PType.Int64, PType.Float64)
 
-  // Small values without zero, so that most divisions succeed
-  private def nonZero(rnd: Random): Int = (rnd.nextInt(20) + 1) * (rnd.nextInt(2) * 2 - 1)
-
   // Two columns of each type: small values, and values with edge cases
-  // NULL slots hold 0, which divides by zero unless the NULL is skipped
-  private def column(t: PType, edge: Boolean, n: Int, rnd: Random): Vec =
-    val nulls =
-      if rnd.nextBoolean() then
-        Array.fill(n)(rnd.nextInt(7) == 0)
-      else
-        null
-    def zeroNulls(v: Vec): Vec =
-      if nulls != null then
-        nulls
-          .indices
-          .filter(nulls(_))
-          .foreach { i =>
-            v match
-              case x: IntVec =>
-                x.values(i) = 0
-              case x: LongVec =>
-                x.values(i) = 0
-              case x: DoubleVec =>
-                x.values(i) = 0
-              case _ =>
-          }
-      v
-    zeroNulls(valuesOf(t, edge, n, rnd, nulls))
-
-  private def valuesOf(t: PType, edge: Boolean, n: Int, rnd: Random, nulls: Array[Boolean]): Vec =
-    t match
-      case PType.Int32 =>
-        val edges = Array(Int.MinValue, Int.MaxValue, 0, -1, 1, 46341)
-        IntVec(
-          PType.Int32,
-          Array.fill(n)(
-            if edge && rnd.nextInt(500) == 0 then
-              edges(rnd.nextInt(edges.length))
-            else
-              nonZero(rnd)
-          ),
-          nulls
-        )
-      case PType.Int64 =>
-        val edges = Array(Long.MinValue, Long.MaxValue, 0L, -1L, 3037000500L)
-        LongVec(
-          PType.Int64,
-          Array.fill(n)(
-            if edge && rnd.nextInt(500) == 0 then
-              edges(rnd.nextInt(edges.length))
-            else
-              nonZero(rnd).toLong
-          ),
-          nulls
-        )
-      case _ =>
-        val edges = Array(Double.NaN, Double.PositiveInfinity, -0.0, 0.0, 3e9, -3e19, 2.5, -2.5)
-        DoubleVec(
-          Array.fill(n)(
-            if edge && rnd.nextInt(200) == 0 then
-              edges(rnd.nextInt(edges.length))
-            else
-              (rnd.nextInt(401) - 200) / 8.0
-          ),
-          nulls
-        )
-    end match
-
-  end valuesOf
-
   private def batch(edge: Boolean, n: Int, seed: Int): Batch =
     val rnd = Random(seed)
     Batch(types.flatMap(t => Seq(column(t, false, n, rnd), column(t, edge, n, rnd))).toArray, n)
