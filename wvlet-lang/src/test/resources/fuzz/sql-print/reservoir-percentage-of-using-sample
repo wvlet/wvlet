@@ -1,0 +1,1 @@
+SELECT d FROM('')USING SAMPLE reservoir(0%)
