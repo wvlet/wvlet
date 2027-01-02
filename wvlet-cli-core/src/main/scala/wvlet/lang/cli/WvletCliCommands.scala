@@ -233,7 +233,7 @@ trait WvletCliCommands extends LogSupport:
   @command(description = "Sign in to a wvlet server with its identity provider")
   def login(server: WvletProjectServerOption): Unit = handleCommand {
     val url = server.baseUri
-    val me  = ServerLogin.login(url, msg => println(msg))
+    val me = ServerLogin.login(url, msg => println(msg), server.reach(ServerLogin.loginConfig(url)))
     println(s"Signed in to ${url} as ${WvletCliCommands.describe(me)}")
   }
 
@@ -249,7 +249,7 @@ trait WvletCliCommands extends LogSupport:
   @command(description = "Show who a wvlet server takes you for")
   def whoami(server: WvletProjectServerOption): Unit = handleCommand {
     val (url, token) = server.endpoint
-    println(WvletCliCommands.describe(ServerLogin.whoAmI(url, token)))
+    println(WvletCliCommands.describe(server.reach(ServerLogin.whoAmI(url, token))))
   }
 
   @command(description =
@@ -264,7 +264,7 @@ trait WvletCliCommands extends LogSupport:
   ): Unit = handleCommand {
     val (url, token) = server.endpoint
     val fields       = from.map("from" -> JSONString(_)).toSeq ++ to.map("to" -> JSONString(_))
-    val answer       = ServerHttpApi.post(url, token, "/v1/usage", JSONObject(fields))
+    val answer       = server.reach(ServerHttpApi.post(url, token, "/v1/usage", JSONObject(fields)))
     WvletCliCommands.usageLines(answer).foreach(println)
   }
 

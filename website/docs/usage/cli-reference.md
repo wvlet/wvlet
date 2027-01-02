@@ -56,11 +56,21 @@ The usage lines below name the options of each command. `[options]` stands for t
 
 ### Server connection options
 
-`deploy`, `project`, `job`, `queue`, `token`, `usage`, `login`, `logout`, and `whoami` talk to a [wvlet server](./remote-server.md), which these options name:
+`deploy`, `project`, `job`, `queue`, `token`, `usage`, `login`, `logout`, and `whoami` talk to a [wvlet server](./remote-server.md). They use the first of these that is there:
+
+1. The URL of `--server`
+2. The wvlet server of the profile that `-p` names
+3. The URL in the environment variable `WVLET_SERVER_URL`
+4. The server of your last [`wvlet login`](#wvlet-login), until you sign out of it
+5. `http://localhost:9090`, where `wvlet server` listens by default
+
+Without `--server`, a command prints the server that it uses to standard error. *Not released yet: newer than 2027.1.0 (3 to 5; 2027.1.0 needs `--server` or `-p`).*
+
+`WVLET_SERVER_TOKEN` is sent only to a server of `--server` or `WVLET_SERVER_URL`. Otherwise, and when it isn't set, commands send the token of the profile or of your sign-in to that server.
 
 | Option | Description |
 |--------|-------------|
-| `--server <url>` | The wvlet server, e.g. `http://localhost:9090`. Its bearer token is read from `WVLET_SERVER_TOKEN`, else from a [`wvlet login`](#wvlet-login) |
+| `--server <url>` | The URL of the wvlet server (default: see above) |
 | `-p, --profile <name>` | Without `--server`: a profile whose connector is a wvlet server (`"type": "wvlet"` with `host`, `port`, and `token`) |
 | `-w <folder>` | Project folder (default `.`: the nearest folder at or above the current folder that holds a `wvlet.json`). `wvlet deploy` uploads it, and `wvlet project` reads the project's name there |
 
@@ -817,7 +827,7 @@ wvlet usage [server connection options] [options]
 
 ### `wvlet login`
 
-Sign in to a wvlet server with its identity provider: the command prints a URL and a code to approve in the browser, then saves the tokens under `~/.wvlet/credentials/` and refreshes them as needed. `wvlet run -t wvlet`, `wvlet deploy`, and `wvlet project` send them when no other token is set. See [Signing in](./remote-server.md#signing-in).
+Sign in to a wvlet server with its identity provider: the command prints a URL and a code to approve in the browser, then saves the tokens under `~/.wvlet/credentials/` and refreshes them as needed. `wvlet run -t wvlet` and the [commands that talk to a server](#server-connection-options) send them when they have no other token for that server. See [Signing in](./remote-server.md#signing-in).
 
 ```bash title="Usage"
 wvlet login [server connection options]
@@ -827,11 +837,11 @@ wvlet logout [server connection options]
 
 ```bash
 wvlet login --server https://wvlet.example.com    # or -p <profile>
-wvlet whoami --server https://wvlet.example.com   # the user, groups, org, and role the server sees
-wvlet logout --server https://wvlet.example.com   # delete the saved tokens
+wvlet whoami                                      # the user, groups, org, and role the server sees
+wvlet logout                                      # delete the saved tokens
 ```
 
-The npm CLI can use a saved sign-in but can't run `wvlet login`.
+After you sign in, other commands [use this server](#server-connection-options) without `--server`. The npm CLI can use a saved sign-in but can't run `wvlet login`.
 
 ### `wvlet model extract`
 
@@ -1062,7 +1072,8 @@ wvlet run -f query.wv --profile production
 | `WVLET_FLOW_STORE_URL` | Where the `lstore` run store keeps its records. Required for it |
 | `WVLET_FLOW_STORE_PG_URL` | The JDBC URL of the `postgres` run store. Required for it |
 | `WVLET_FLOW_STORE_PG_USER`, `WVLET_FLOW_STORE_PG_PASSWORD` | The login of the `postgres` run store (default: `postgres`, without a password) |
-| `WVLET_SERVER_TOKEN` | The token that `wvlet server` requires, and that commands send to the server of `--server` (default: none, and commands use that of [`wvlet login`](#wvlet-login)). With `--profile`, commands send the `token` of the connector instead |
+| `WVLET_SERVER_URL` | The server of [commands without `--server` and `-p`](#server-connection-options) (default: the one of your last `wvlet login`, or `http://localhost:9090`). *Not released yet: newer than 2027.1.0.* |
+| `WVLET_SERVER_TOKEN` | The token that `wvlet server` requires, and that commands send to the server of `--server` or `WVLET_SERVER_URL` (default: none, and commands use that of [`wvlet login`](#wvlet-login)). With `--profile`, commands send the `token` of the connector instead |
 | `WVLET_CLUSTER_TOKEN` | The secret that a server and its [cluster workers](../engines/wvlet-engine-cluster.md) share. Required for a cluster, unless the next one is set |
 | `WVLET_CLUSTER_TOKEN_FILE` | A file with that secret, or several, one per line (default: none) |
 | `WVLET_CLUSTER_TLS_CERT`, `WVLET_CLUSTER_TLS_KEY`, `WVLET_CLUSTER_TLS_CA` | Files that [encrypt the connections](../engines/wvlet-engine-cluster.md#encrypt-the-connections) of a cluster (default: none, not encrypted) |

@@ -61,6 +61,10 @@ class ServerLoginTest extends UniTest:
           val me    = login.login(url, shown = _)
           shown shouldContain "WVLT-0001"
           me.user shouldBe "alice@example.com"
+          login.lastServer shouldBe Some(url)
+          // Signing out of another server keeps it
+          login.logout("http://other.example.com") shouldBe false
+          login.lastServer shouldBe Some(url)
 
           // An ID token about to expire is refreshed before it is sent
           idp.tokenLifetimeSeconds = 3600
@@ -106,6 +110,7 @@ class ServerLoginTest extends UniTest:
 
           login.logout(url) shouldBe true
           login.savedToken(url) shouldBe None
+          login.lastServer shouldBe None
           login.logout(url) shouldBe false
         }
     }

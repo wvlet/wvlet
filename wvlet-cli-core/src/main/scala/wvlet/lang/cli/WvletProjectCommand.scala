@@ -85,7 +85,7 @@ object WvletProjectCommand:
   def withClient[U](server: WvletProjectServerOption)(body: ProjectClient => U): U =
     val (url, token) = server.endpoint
     val client       = ProjectClient(url, token)
-    try body(client)
+    try server.reach(body(client))
     finally client.close()
 
   /** Upload the project of `server` as its next revision, and print the result */

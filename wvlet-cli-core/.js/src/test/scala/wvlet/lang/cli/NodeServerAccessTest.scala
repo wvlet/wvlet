@@ -24,7 +24,7 @@ class NodeServerAccessTest extends UniTest:
 
   test("read the token and the deployer from the environment") {
     val option = WvletProjectServerOption(server = Some("http://localhost:1/"))
-    withEnv(WvletProjectServerOption.TokenEnv, "token-1") {
+    withEnv(ServerChoice.TokenEnv, "token-1") {
       option.endpoint shouldBe ("http://localhost:1", Some("token-1"))
     }
     withEnv("GITHUB_ACTOR", "alice")(ProjectClient.detectDeployer shouldBe Some("alice"))

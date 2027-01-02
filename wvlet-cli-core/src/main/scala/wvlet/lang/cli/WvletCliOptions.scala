@@ -521,17 +521,18 @@ case class WvletBuildOption(
 end WvletBuildOption
 
 /**
-  * The wvlet server of `wvlet deploy`, `project`, `job`, `queue`, and `login`: `--server <url>`
-  * with the token from `WVLET_SERVER_TOKEN`, else the profile's wvlet-server connector (host, port,
-  * and `token`, as `wvlet run -t wvlet` reads them). Without a token, the saved `wvlet login` of
-  * that server is used. Tokens never come from flags
+  * The wvlet server of `wvlet deploy`, `project`, `job`, `queue`, and `login`: see
+  * [[ServerChoice]]. A profile's connector gives the host, port, and `token`, as `wvlet run -t
+  * wvlet` reads them. Without a token, the saved `wvlet login` of that server is used. Tokens never
+  * come from flags
   */
 case class WvletProjectServerOption(
     @option(prefix = "-w", description = "Project folder (default: the nearest wvlet.json upward)")
     workFolder: String = ".",
     @option(
       prefix = "--server",
-      description = "URL of the wvlet server, e.g. http://localhost:9090"
+      description =
+        "URL of the wvlet server (default: WVLET_SERVER_URL, the server of your last wvlet login, or http://localhost:9090)"
     )
     server: Option[String] = None,
     @option(
@@ -549,35 +550,27 @@ case class WvletProjectServerOption(
   /** The project of `-w`: with the default `.`, the nearest `wvlet.json` folder upward */
   lazy val project: WvletProject = WvletProject.discover(workFolder)
 
+  // Printed when the command line doesn't name the URL, since it may not be the one you think of
+  private lazy val choice: ServerChoice =
+    val c = ServerChoice.choose(server, profile, SkillEnv.get, ServerLogin.lastServer)
+    if server.isEmpty then
+      Console.err.println(c.describe)
+    c
+
   /** The server's URL and bearer token */
   def endpoint: (String, Option[String]) =
-    val (url, token) = configured
-    (url, token.orElse(ServerLogin.savedToken(url)))
+    (choice.url, choice.token.orElse(ServerLogin.savedToken(choice.url)))
 
   /** Like [[endpoint]], for a command that may run longer than the token of a saved sign-in */
   def lastingEndpoint: (String, () => Option[String]) =
-    val (url, token) = configured
-    (url, token.map(t => () => Some(t)).getOrElse(ServerLogin.tokenSource(url)))
+    val c = choice
+    (c.url, c.token.map(t => () => Some(t)).getOrElse(ServerLogin.tokenSource(c.url)))
 
   /** The server's URL */
-  def baseUri: String = configured._1
+  def baseUri: String = choice.url
 
-  // The URL and the token of the environment (--server) or the profile, without a saved sign-in
-  private def configured: (String, Option[String]) =
-    server match
-      case Some(url) =>
-        (url.stripSuffix("/"), SkillEnv.get(WvletProjectServerOption.TokenEnv))
-      case None =>
-        val engine =
-          Profile.getProfile(profile, default = Profile.defaultGenericProfile).defaultEngine
-        if !(engine.`type`.equalsIgnoreCase("wvlet") && engine.host.isDefined) then
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(
-              "Give the wvlet server with --server <url>, or -p with a profile whose connector " +
-                "is a wvlet server (type wvlet, with a host)"
-            )
-        (WvletCliCommands.serverBaseUri(engine), engine.properties.get("token").map(_.toString))
+  /** Run `body`, which calls the server. When nothing answers, the error says how to go on */
+  def reach[A](body: => A): A = choice.reach(body)
 
   /** The project to act on: `explicit` (`--project`), else the `name` of `wvlet.json` */
   def projectName(explicit: Option[String]): String = explicit
@@ -592,10 +585,6 @@ case class WvletProjectServerOption(
     )
 
 end WvletProjectServerOption
-
-object WvletProjectServerOption:
-  /** The environment variable holding the server's bearer token with `--server` */
-  val TokenEnv: String = "WVLET_SERVER_TOKEN"
 
 /** What `wvlet deploy` records with the revision */
 case class WvletDeployOption(

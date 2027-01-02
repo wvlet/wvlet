@@ -416,7 +416,7 @@ object WvletJobCommand:
   def withClient[U](server: WvletProjectServerOption)(body: FrontendRPC.RPCSyncClient => U): U =
     val (url, token) = server.lastingEndpoint
     val client       = WvletServerClient.newRPCClient(url, token)
-    try body(client)
+    try server.reach(body(client))
     finally client.close()
 
   // The flow of a flow run, with the revision of its project
