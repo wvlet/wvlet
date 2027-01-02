@@ -196,6 +196,10 @@ class SqlTrailingTokensTest extends UniTest:
     sampleOf("reservoir (5 rows)") shouldBe (Some(SamplingMethod.reservoir), SamplingSize.Rows(5))
     sampleOf("10% (bernoulli)") shouldBe
       (Some(SamplingMethod.bernoulli), SamplingSize.Percentage(10))
+    sampleOf("10 (bernoulli)") shouldBe
+      (Some(SamplingMethod.bernoulli), SamplingSize.Percentage(10))
+    sampleOf("10 (reservoir)") shouldBe (Some(SamplingMethod.reservoir), SamplingSize.Rows(10))
+    sampleOf("0.5 percent") shouldBe (Some(SamplingMethod.system), SamplingSize.Percentage(0.5))
     sampleOf("5") shouldBe (Some(SamplingMethod.reservoir), SamplingSize.Rows(5))
     sampleOf("10 percent") shouldBe (Some(SamplingMethod.system), SamplingSize.Percentage(10))
 

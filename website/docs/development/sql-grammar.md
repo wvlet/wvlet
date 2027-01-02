@@ -324,6 +324,7 @@ tableSample:
 
 sampleSize:
       integer [ ROWS | '%' | PERCENT ]
+  |   decimal [ '%' | PERCENT ]
   |   expression                    // a percentage
       // An integer without a unit is a percentage for SYSTEM and BERNOULLI, and a row count for RESERVOIR
 

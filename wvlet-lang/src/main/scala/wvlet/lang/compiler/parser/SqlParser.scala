@@ -2018,6 +2018,10 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         .asInstanceOf[R]
 
   private def handleTableSample(r: Relation): Relation =
+    def consumePercent(): Unit =
+      if !consumeIfExist(SqlToken.MOD) then
+        consumeIfExist(SqlToken.PERCENT)
+
     def samplingSize(method: Option[SamplingMethod] = None): SamplingSize =
       val t = scanner.lookAhead()
       t.token match
@@ -2040,16 +2044,16 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         case SqlToken.DOUBLE_LITERAL =>
           consumeToken()
           // % is not required in Trino
-          consumeIfExist(SqlToken.MOD)
+          consumePercent()
           SamplingSize.Percentage(doubleValue(t))
         case SqlToken.FLOAT_LITERAL =>
           consumeToken()
           // % is not required in Trino
-          consumeIfExist(SqlToken.MOD)
+          consumePercent()
           SamplingSize.Percentage(floatValue(t))
         case SqlToken.DECIMAL_LITERAL =>
           consumeToken()
-          consumeIfExist(SqlToken.MOD)
+          consumePercent()
           SamplingSize.Percentage(doubleValue(t))
         case _ =>
           // For any other expression (parenthesized, arithmetic, etc.)
@@ -2104,11 +2108,16 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             consume(SqlToken.R_PAREN)
             (m, s)
           else
+            val hasNoUnit =
+              t.token == SqlToken.INTEGER_LITERAL && scanner.peekTokens(2).last == SqlToken.L_PAREN
             val s = samplingSize()
             if consumeIfExist(SqlToken.L_PAREN) then
               val m = samplingMethod()
               consume(SqlToken.R_PAREN)
-              (m, s)
+              if hasNoUnit && m != SamplingMethod.reservoir then
+                (m, SamplingSize.Percentage(doubleValue(t)))
+              else
+                (m, s)
             else
               // As in DuckDB
               s match
