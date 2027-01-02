@@ -133,7 +133,7 @@ case class WvletCliCompileOption(
     workFolder: String = ".",
     @option(prefix = "-f,--file", description = "Read the query from this .wv or .sql file")
     file: Option[String] = None,
-    @argument(description = "The query, in Wvlet or SQL")
+    @argument(description = "The query, in Wvlet (in SQL for convert)")
     query: Option[String] = None,
     @option(
       prefix = "-t,--target",

@@ -270,7 +270,7 @@ object WvletCli:
               )
             head + CommandHeadings.sections(headings, commands)
       if path == Seq("server") then
-        s"${help}\nA command uses the server of --server <url>, -p <profile>, WVLET_SERVER_URL, or your " +
+        s"${help}\nCommands for a running server use that of --server <url>, -p <profile>, WVLET_SERVER_URL, or your " +
           s"last `wvlet server login`, or else ${ServerChoice.LocalUrl}\n"
       else
         help
