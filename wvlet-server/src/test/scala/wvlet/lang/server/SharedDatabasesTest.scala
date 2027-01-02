@@ -57,8 +57,11 @@ class SharedDatabasesTest extends SharedDatabasesFixture:
         s.run(user, "show catalogs", session) shouldContain own
         s.run(user, "show catalogs", session) shouldNotContain not
         s.run(user, s"show tables in ${own}", session) shouldBe Seq("t")
-        s.run(user, "from information_schema.tables select table_name", session) shouldBe
-          Seq(s"${own}.main.t")
+        s.run(
+          user,
+          "from information_schema.tables select table_catalog, table_schema, table_name",
+          session
+        ) shouldBe Seq(s"${own}\tmain\tt")
         reads(not).foreach { q =>
           notFound shouldContain intercept[WvletLangException](s.run(user, q, session)).statusCode
         }

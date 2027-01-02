@@ -201,6 +201,20 @@ class WvletJdbcTest extends UniTest:
     }
   }
 
+  test("should name the tables of other schemas as queries do") {
+    withConnection() { c =>
+      val s = c.createStatement()
+      s.execute("create schema sales")
+      s.execute("from [[1]] as t(id) save to orders")
+      s.execute("from [[1]] as t(id) save to sales.orders")
+      val md    = c.getMetaData
+      val names = rows(md.getTables(null, null, "%", null)).map(_(2))
+      names shouldBe Seq("orders", "sales.orders")
+      rows(md.getColumns(null, null, "%", null)).map(_(2)) shouldBe names
+      names.foreach(n => rows(s.executeQuery(s"select * from ${n}")) shouldBe Seq(Seq(1L)))
+    }
+  }
+
   test("should list models and saved tables with their columns") {
     withConnection("init" -> "setup.wv") { c =>
       val md     = c.getMetaData

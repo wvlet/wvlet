@@ -224,7 +224,8 @@ class DocServerPagesTest extends UniTest with Eventually:
       s.run(gus, catalogs).map(_.head) shouldContain "sales"
       s.refused(gus, hidden, notFound)
       s.refused(gus, denied, Set(StatusCode.PERMISSION_DENIED))
-      s.run(gus, tables).flatten.filter(_.startsWith("sales")) shouldBe Seq("sales.shared.products")
+      s.run(gus, tables).map(_.take(3)).filter(_.head == "sales") shouldBe
+        Seq(Seq("sales", "shared", "products"))
 
       s.run(ann, page.block("revoke read on table"))
       s.refused(gus, shared, Set(StatusCode.PERMISSION_DENIED))

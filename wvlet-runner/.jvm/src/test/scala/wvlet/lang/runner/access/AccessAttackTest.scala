@@ -287,8 +287,11 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
     val listing = wv("from information_schema.tables select table_name")
     if engine.dbType == DBType.Wvlet then
       // The engine leaves out what the user may not see
-      run(admin, listing.head._2) shouldContain "raw.zz_secret"
+      run(admin, listing.head._2) shouldContain "zz_secret"
       run(mallory, listing.head._2) shouldBe Seq("mine")
+      val schemas = "from information_schema.schemata select schema_name"
+      run(admin, schemas).contains("raw") shouldBe true
+      run(mallory, schemas).contains("raw") shouldBe false
     else
       succeeding(Seq(listing)) shouldBe Nil
   }
@@ -1037,7 +1040,10 @@ abstract class UseDatabaseAttackCases(storage: Option[String]) extends UniTest:
   test("should list in information_schema only what show lists") {
     def tables(user: Principal, query: String): Set[String] =
       // Without the tables of flows, as the runner returns 40 rows at most
-      run(user, s"${query} where not (table_name like '__wv%') select distinct table_name").toSet
+      run(
+        user,
+        s"${query} where not (table_name like '__wv%') select distinct table_catalog, table_schema, table_name"
+      ).toSet
     // The names that show gives, in the form of information_schema
     def shown(user: Principal): Set[String] =
       run(user, "show schemas")
@@ -1046,11 +1052,9 @@ abstract class UseDatabaseAttackCases(storage: Option[String]) extends UniTest:
         .flatMap { case Array(db, schema) =>
           run(user, s"show tables in ${db}.${schema}").map { t =>
             if db != "wvlet" then
-              s"${db}.${schema}.${t}"
-            else if schema != "main" then
-              s"${schema}.${t}"
+              s"${db},${schema},${t}"
             else
-              t
+              s"memory,${schema},${t}"
           }
         }
         .toSet
@@ -1058,7 +1062,7 @@ abstract class UseDatabaseAttackCases(storage: Option[String]) extends UniTest:
       view <- Seq("tables", "columns", "TABLES")
       // The control: everything is there
       all = tables(admin, s"from information_schema.${view}")
-      _   = all shouldContain "hidden_db.main.t"
+      _   = all shouldContain "hidden_db,main,t"
       db   <- databases
       name <- Seq("", "d2.").filter(p => p.isEmpty || db == "d2").map(_ + "information_schema")
       user = ownerOf(db)
@@ -1072,9 +1076,10 @@ abstract class UseDatabaseAttackCases(storage: Option[String]) extends UniTest:
     tables(noah, "from information_schema.columns") shouldBe Set.empty
     // Nothing of a hidden table shows by an expression over the view either
     for q <- Seq(
-        "from information_schema.tables where table_name like '%hidden_db.main%' select table_name",
-        "from information_schema.tables where table_name = 'hidden_db.main.t' select table_name",
-        "from { from information_schema.columns } where table_name like '%hidden_db.main%' select table_name"
+        "from information_schema.tables where table_catalog like '%hidden_db%' select table_name",
+        "from information_schema.tables where table_catalog = 'hidden_db' select table_name",
+        "from information_schema.schemata where catalog_name = 'hidden_db' select schema_name",
+        "from { from information_schema.columns } where table_catalog like '%hidden_db%' select table_name"
       )
     do
       run(admin, q).nonEmpty shouldBe true
@@ -1093,14 +1098,14 @@ abstract class UseDatabaseAttackCases(storage: Option[String]) extends UniTest:
       SecurableObject.table("wvlet", "s", "t"),
       Grantee.User("viewer")
     )
-    val tables  = "from information_schema.tables select table_name"
-    val columns = "from information_schema.columns select table_name, column_name"
+    val tables  = "from information_schema.tables select table_schema, table_name"
+    val columns = "from information_schema.columns select table_schema, table_name, column_name"
     access.grantAll(usage)
     try
-      run(viewer, tables) shouldBe Seq("s.t")
+      run(viewer, tables) shouldBe Seq("s,t")
       run(viewer, columns) shouldBe Nil
       access.grantAll(Seq(read))
-      run(viewer, columns) shouldBe Seq("s.t,v")
+      run(viewer, columns) shouldBe Seq("s,t,v")
     finally
       access.revokeAll(read +: usage)
     run(viewer, tables) shouldBe Nil

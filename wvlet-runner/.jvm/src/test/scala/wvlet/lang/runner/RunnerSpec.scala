@@ -253,10 +253,20 @@ class RunnerSpecSqlBasic
             "Checks only that AT parses as an alias: it reads columns that no table names",
             "does not have a column named \"id\""
           ),
+        "alter-table.sql" ->
+          KnownGap(
+            "Checks only that the forms of ALTER TABLE parse: it changes a table that isn't there",
+            "Table with name users does not exist"
+          ),
+        "create-table-comment.sql" ->
+          KnownGap(
+            "DuckDB has no COMMENT in the columns of CREATE TABLE",
+            "syntax error at or near \"comment\""
+          ),
         "create-table-with-trino.sql" ->
           KnownGap(
-            "DuckDB has no properties of tables",
-            "WITH clause is not supported for tables in a duckdb catalog"
+            "DuckDB has no CREATE TABLE with only properties",
+            "syntax error at or near \")\""
           ),
         "json-object-trino.sql" ->
           KnownGap(

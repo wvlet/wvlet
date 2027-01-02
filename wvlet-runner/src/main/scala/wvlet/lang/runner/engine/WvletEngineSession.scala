@@ -394,7 +394,7 @@ class WvletEngineSession private (
     Catalog.CreateMode.CREATE_IF_NOT_EXISTS
   )
 
-  engine.catalog.withOwnerCatalog(catalog, schemaName)
+  engine.catalog.withOwnerCatalog(catalog, schemaName).withOwnerSchemas(() => ownSchemas)
 
   /**
     * `keepSnapshots`: how many snapshots each warehouse table keeps; every commit expires older
@@ -1590,6 +1590,12 @@ class WvletEngineSession private (
           ofTables
       )
     ).map(_.toLowerCase).distinct.sorted
+
+  // The schemas that `information_schema.schemata` lists, with the alias of an imported database
+  private def ownSchemas: Seq[(Option[String], String)] =
+    connectorSchemas.map(s => (None, s)) ++
+      attached.toSeq.sortBy(_._1).flatMap((a, w) => w.schemas.map(s => (Some(a), s))) ++
+      memoryDatabases.toSeq.sorted.map(a => (Some(a), "main"))
 
   // `show tables in [c.]system`: the relations of database `db`, the tables of a user schema
   // named `system`, and, when unqualified, the session's own

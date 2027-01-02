@@ -3225,6 +3225,19 @@ class EngineCatalog private (
     owner = Some((c, defaultSchema))
     this
 
+  private var schemaList: () => Seq[(Option[String], String)] = () => Nil
+
+  /**
+    * The schemas that the owner of this catalog knows besides those of the registered tables, such
+    * as created ones without tables, each with its database, if it isn't the owner's own
+    */
+  def ownerSchemas: Seq[(Option[String], String)] = schemaList()
+
+  /** Set [[ownerSchemas]], which `information_schema.schemata` lists */
+  def withOwnerSchemas(f: () => Seq[(Option[String], String)]): EngineCatalog =
+    schemaList = f
+    this
+
   // Tables made on demand for keys that aren't registered, e.g. a table at a catalog version
   private var fallback: Option[String => Option[TableSource]] = None
 
@@ -3270,6 +3283,7 @@ class EngineCatalog private (
     lock.synchronized(c.tables ++= tables)
     c.scripts = () => scriptFunctions
     c.owner = owner
+    c.schemaList = schemaList
     c.nameKey = nameKey
     c.fallback = fallback
     c.viewColumns = viewColumns

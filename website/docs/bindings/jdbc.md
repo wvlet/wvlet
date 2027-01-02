@@ -136,5 +136,5 @@ With Maven or sbt, depend on `org.wvlet.lang:wvlet-jdbc_3` from `https://repo.wv
 
 ## Limits
 
-- The driver reports no catalogs and no schemas. Tables and models are named by their bare names.
+- The driver reports no catalogs and no schemas. Tables and models are named by their bare names, and tables outside the default schema as `schema.table` or `database.schema.table`.
 - Primary keys, indexes, and procedures are reported as empty.
