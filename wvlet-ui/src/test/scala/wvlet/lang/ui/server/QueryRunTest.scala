@@ -92,6 +92,34 @@ class QueryRunTest extends UniTest:
     }
   }
 
+  test("should keep the result when an earlier answer comes late") {
+    var asked = 0
+    FakeServer.use {
+      case FakeCall("submitQuery", body) if body.contains("late") =>
+        Future.successful(submitted("q-late"))
+      case FakeCall("getQueryInfo", body) if body.contains("q-late") =>
+        asked += 1
+        if asked == 1 then
+          afterMillis(QueryRun.PollMillis + 300).map(_ => info("q-late", QueryStatus.RUNNING))
+        else
+          Future.successful(info("q-late", QueryStatus.FINISHED))
+    } {
+      val r = QueryRun(ServerConnection(), "s")
+      r.submit("a", "late", QuerySelection.All)(_ => ())
+      afterMillis(2 * QueryRun.PollMillis + 600).map { _ =>
+        r.run.get.map(_.status) shouldBe Some("finished")
+        asked shouldBe 2
+      }
+    }
+  }
+
+  test("should tell a canceled query from a finished one") {
+    def endText(status: QueryStatus): String =
+      EditorRun("a", info = Some(Weaver.of[QueryInfo].fromJson(info("q1", status)))).endText
+    endText(QueryStatus.CANCELED) shouldBe "Canceled."
+    endText(QueryStatus.FINISHED) shouldBe "Done."
+  }
+
   test("should show why a query wasn't taken") {
     FakeServer.use { case FakeCall("submitQuery", _) =>
       // The client would call again after a 5xx

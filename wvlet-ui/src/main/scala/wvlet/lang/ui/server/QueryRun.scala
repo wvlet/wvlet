@@ -18,6 +18,7 @@ import wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest
 import wvlet.lang.api.v1.query.QueryInfo
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
+import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.uni.dom.RxElement
 import wvlet.uni.dom.all.{*, given}
 import wvlet.uni.rx.Rx
@@ -42,7 +43,7 @@ case class EditorRun(
         "queued"
     )
 
-  /** Why the run failed, as boxes to show in place of a result. Empty if it didn't fail */
+  /** Why the run failed, as boxes to show in place of a result. Empty without an error */
   def problems: Seq[RxElement] =
     error match
       case Some(e) =>
@@ -60,6 +61,13 @@ case class EditorRun(
             )
           }
 
+  /** What to show for a finished query without an error, rows, or other output */
+  def endText: String =
+    if info.exists(_.status == QueryStatus.CANCELED) then
+      "Canceled."
+    else
+      "Done."
+
 end EditorRun
 
 /**
@@ -68,9 +76,9 @@ end EditorRun
   * are ignored
   */
 class QueryRun(conn: ServerConnection, sessionId: String):
-  val run: RxVar[Option[EditorRun]]                     = Rx.variable(None)
-  private var poll: Option[js.timers.SetIntervalHandle] = None
-  private var runSeq: Long                              = 0L
+  val run: RxVar[Option[EditorRun]]                        = Rx.variable(None)
+  private var nextPoll: Option[js.timers.SetTimeoutHandle] = None
+  private var runSeq: Long                                 = 0L
 
   /** Submits a query, and calls `onSubmitted` with its id once the server has taken it */
   def submit(
@@ -102,6 +110,7 @@ class QueryRun(conn: ServerConnection, sessionId: String):
           val submitted = EditorRun(label, queryId = Some(r.queryId))
           run := Some(submitted)
           onSubmitted(r.queryId)
+          // Asks again only after an answer, so that no older answer can replace a newer one
           def check(): Unit = conn
             .rpc
             .FrontendApi
@@ -109,17 +118,15 @@ class QueryRun(conn: ServerConnection, sessionId: String):
             .map { info =>
               if current then
                 run := Some(submitted.copy(info = Some(info)))
-                if info.status.isFinished then
-                  stopPolling()
+                if !info.status.isFinished then
+                  nextPoll = Some(js.timers.setTimeout(QueryRun.PollMillis.toDouble)(check()))
             }
             .recover { case e: Throwable =>
               if current then
-                stopPolling()
                 run := Some(submitted.copy(error = Some(conn.errorMessage(e))))
             }
             .run()
           check()
-          poll = Some(js.timers.setInterval(QueryRun.PollMillis.toDouble)(check()))
       }
       .recover { case e: Throwable =>
         if current then
@@ -131,13 +138,10 @@ class QueryRun(conn: ServerConnection, sessionId: String):
 
   /** Forgets the latest run and its result */
   def clear(): Unit =
-    stopPolling()
+    nextPoll.foreach(js.timers.clearTimeout)
+    nextPoll = None
     runSeq += 1
     run := None
-
-  private def stopPolling(): Unit =
-    poll.foreach(js.timers.clearInterval)
-    poll = None
 
 end QueryRun
 

@@ -193,7 +193,7 @@ class EditorPanel(editor: EditorState) extends RxElement:
                     info
                       .preview
                       .map(p => pre(cls -> "wv-pre", p))
-                      .getOrElse(div(cls -> "wv-empty wv-empty--small", "Done."))
+                      .getOrElse(div(cls -> "wv-empty wv-empty--small", run.endText))
               case _ =>
                 div(cls -> "wv-empty wv-empty--small", "Running…")
         )
