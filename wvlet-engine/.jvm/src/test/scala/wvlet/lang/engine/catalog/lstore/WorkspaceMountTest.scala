@@ -16,7 +16,6 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.SourceIO
-import wvlet.lang.engine.catalog.lstore.LogWorkspaces.Upload
 import wvlet.lang.engine.catalog.lstore.WorkingCopy.ConflictReason
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
@@ -24,46 +23,20 @@ import wvlet.uni.json.JSON.JSONBoolean
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
 
-import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 
-class WorkspaceMountTest extends UniTest:
-  private val base = s"target/workspace-mount/${System.nanoTime()}"
-  private var n    = 0
+class WorkspaceMountTest extends UniTest with WorkspaceFolders("workspace-mount"):
+  import WorkspaceFixture.*
 
   private val quiet = 1000L
 
-  private def database(): String =
-    n += 1
-    val root = s"${base}/db${n}"
-    FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
-    val w = LogWarehouse(root)
-    w.createWorkspace("docs", Map.empty, ifNotExists = false)
-    w.putFiles("docs", Seq(upload("a.md", "a\n"), upload("b.md", "b\n")), Some("first"))
-    root
-
-  private def upload(path: String, s: String): Upload = Upload(
-    path,
-    s.getBytes(StandardCharsets.UTF_8)
-  )
-
-  private def writer(root: String, branch: String = "main"): LogWarehouse =
-    val w = new LogWarehouse(root, LogWarehouse.open(root))
-    if branch != "main" then
-      w.useBranch(branch)
-    w
-
-  private def headText(root: String, path: String, branch: String = "main"): String =
-    val w = writer(root, branch)
-    String(w.readFile("docs", path, w.catalog.head)._2, StandardCharsets.UTF_8)
+  private def database(): String = newDatabase(upload("a.md", "a\n"), upload("b.md", "b\n"))
 
   private def copyFolder(from: Path, to: Path): Unit =
     val paths = Files.walk(from)
     try paths.forEach(p => Files.copy(p, to.resolve(from.relativize(p))))
     finally paths.close()
-
-  private def folder(): IOPath = IOPath.parse(s"${base}/mnt${n}-${System.nanoTime()}")
 
   private def mount(
       root: String,
