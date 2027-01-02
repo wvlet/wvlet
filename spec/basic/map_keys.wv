@@ -10,8 +10,8 @@ test _.rows should be [[2]]
 select map {1: 'x', 2: 'y'} as m
 test _.rows should be [[map {1: 'x', 2: 'y'}]]
 
-select map {true: 1} as m
-test _.rows should be [[map {true: 1}]]
+select map {true: 1, false: 2} as m
+test _.rows should be [[map {true: 1, false: 2}]]
 
 -- A bare name is a column
 from [['a', 1]] as t(k, v)
