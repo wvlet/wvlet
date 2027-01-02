@@ -15,7 +15,7 @@ from app.accounts where id = 42
 update balance = balance - 10
 ```
 
-OLTP connectors run in the JVM `wvlet` CLI (`wvlet run`, the REPL, and `wvlet server`) and in the [JDBC driver](../bindings/jdbc.md#use-a-profile).
+OLTP connectors run in the JVM `wvlet` CLI (`wvlet run`, the REPL, and `wvlet server start`) and in the [JDBC driver](../bindings/jdbc.md#use-a-profile).
 
 ## Add an OLTP connector
 
@@ -173,7 +173,7 @@ transaction {
 ```
 
 - **Conflicts write nothing.** When a concurrent commit changed rows the block read or wrote, the block can't commit, and none of its writes are kept.
-  - **On `wvlet server`**, the server runs the block again, up to 10 times, before it answers with `COMMIT_CONFLICT`. It does this only when every statement in the block reads and writes OLTP tables or inline rows, so nothing else happens twice. You get the results of the run that committed.
+  - **On a wvlet server**, the server runs the block again, up to 10 times, before it answers with `COMMIT_CONFLICT`. It does this only when every statement in the block reads and writes OLTP tables or inline rows, so nothing else happens twice. You get the results of the run that committed.
   - **Everywhere else** (the CLI, the embedded API, and blocks that also use files, models, flows, or other tables), the block fails with `COMMIT_CONFLICT`. Run it again.
 - **One round trip on a server.** Send the whole block as one query, from JDBC, the CLI with `--host`, or the HTTP API: it runs, commits, and returns the rows of its last query in one request.
 - **Large transactions.** With a `path`, a transaction can be larger than memory: Wvlet writes its rows to files in that folder, which needs free disk space for about twice their size. With `logNodes`, it also uploads them to the `sharedStorage` before the commit.
@@ -248,11 +248,11 @@ A line such as `mirror at version 120, and 3 keys changed up to version 124` mea
 
 ## Survive the loss of a machine
 
-By default, the tables live on one machine. With three `wvlet server`s, each commit is on the disks of at least two of them before the client gets its answer. When the machine that writes is lost, another server takes over by itself, with every commit that was acknowledged.
+By default, the tables live on one machine. With three wvlet servers, each commit is on the disks of at least two of them before the client gets its answer. When the machine that writes is lost, another server takes over by itself, with every commit that was acknowledged.
 
 You need:
 
-- Three machines, or five to survive the loss of two, each with a `wvlet server` and a disk for `path`
+- Three machines, or five to survive the loss of two, each with a wvlet server and a disk for `path`
 - A folder in an object store that all of them can read and write, such as an S3 bucket
 - A network between them that others can't listen on: the requests between the servers aren't encrypted
 
@@ -287,7 +287,7 @@ Set it up:
    }
    ```
 
-4. Start `wvlet server` on each machine. One of them starts to write about 10 seconds after two of them run.
+4. Run `wvlet server start` on each machine. One of them starts to write about 10 seconds after two of them run.
 
 | Property | Meaning |
 | --- | --- |

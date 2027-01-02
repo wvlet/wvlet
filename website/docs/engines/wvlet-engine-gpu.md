@@ -70,7 +70,7 @@ use device gpu   -- and on the GPU again
 - `use device gpu` fails with the reason when the GPU can't run, for example with no CUDA device. A query never fails because of the GPU: when an installed plugin can't run, queries run on the CPU, with one warning.
 - Devices switch only on the Wvlet engine: on other engines `use device gpu` is an error, and `use gpu` uses a connector or schema named `gpu`. Reach a schema named `gpu` with `use schema gpu`.
 - A connector setting `gpu: false` in a [profile](../usage/connectors.md) starts its sessions on the CPU, and `gpu: true` on the GPU.
-- `wvlet server` uses the GPU only for connectors with `gpu: true`, since it holds GPU memory for as long as it runs.
+- `wvlet server start` uses the GPU only for connectors with `gpu: true`, since it holds GPU memory for as long as it runs.
 - `WVLET_GPU=off` keeps the plugin from loading at all for one run. Remove `~/.wvlet/plugins/gpu` to uninstall it. `WVLET_PLUGIN_DIR` moves `~/.wvlet/plugins` (`WVLET_HOME` moves all of `~/.wvlet`), and `WVLET_MAVEN_REPO` downloads cudf from a Maven Central mirror.
 - After an upgrade that moves to a newer cudf, queries run on the CPU until you run `wvlet install gpu` again.
 - `WVLET_GPU_POOL_FRACTION`, `WVLET_GPU_CACHE_FRACTION`, and `WVLET_GPU_SCAN_FORMAT` set how it uses the GPU's memory and reads files. See [Environment variables](../usage/cli-reference.md#environment-variables) for their defaults.

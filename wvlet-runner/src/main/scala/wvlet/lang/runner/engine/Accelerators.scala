@@ -18,7 +18,7 @@ import wvlet.lang.runner.compat.AcceleratorsCompat
 
 /**
   * The accelerators that engine sessions can use: the GPU plugin of the JVM CLI. `run` and `repl`
-  * use an installed plugin by default; `wvlet server` turns that default off
+  * use an installed plugin by default; `wvlet server start` turns that default off
   * ([[setEnabledByDefault]]), so a server offloads only with a connector's `gpu: true`
   */
 object Accelerators extends AcceleratorsCompat:

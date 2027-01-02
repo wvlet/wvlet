@@ -56,6 +56,7 @@ spec:
           image: ghcr.io/wvlet/wvlet:VERSION
           args:
             - server
+            - start
             # Logs, and the files of L-Store tables
             - -w
             - /home/wvlet
@@ -161,7 +162,7 @@ spec:
         - name: wvlet
           image: ghcr.io/wvlet/wvlet:VERSION
           args:
-            - cluster
+            - server
             - worker
             - --coordinator=http://wvlet-server:9091
             - --advertise=$(POD_NAME).wvlet-worker

@@ -614,31 +614,33 @@ See [`wvlet.json` keys](#wvletjson-keys) for every key.
 
 ### Deploy a project to a server {#deploy}
 
-`wvlet deploy` uploads a project to a [wvlet server](../usage/remote-server.md) as a new revision, usually from CI after the project's tests pass. The server keeps every revision, so a bad deploy is undone by making an older revision active again.
+*Not released yet: newer than 2027.1.0 (the names of the server commands; see [`wvlet server`](../usage/cli-reference.md#wvlet-server) for those of 2027.1.0).*
+
+`wvlet server deploy` uploads a project to a [wvlet server](../usage/remote-server.md) as a new revision, usually from CI after the project's tests pass. The server keeps every revision, so a bad deploy is undone by making an older revision active again.
 
 ```bash
 # In CI, on the server host: the token is read from WVLET_SERVER_TOKEN
-wvlet deploy --server http://localhost:9090 -m "Add daily revenue"
+wvlet server deploy --server http://localhost:9090 -m "Add daily revenue"
 # Deployed finance_etl revision 7 (commit 1a2b3c4d5e6f): 12 files, active
 
-wvlet project revisions --server http://localhost:9090
-wvlet project run daily --server http://localhost:9090
+wvlet server project revisions --server http://localhost:9090
+wvlet server project run daily --server http://localhost:9090
 # Started finance_etl revision 7: daily run 01JF...
-wvlet project rollback 6 --server http://localhost:9090
+wvlet server project rollback 6 --server http://localhost:9090
 ```
 
-- The project needs a `name` in its `wvlet.json`. `wvlet deploy` finds the project like `wvlet build` does.
+- The project needs a `name` in its `wvlet.json`. `wvlet server deploy` finds the project like `wvlet build` does.
 - It uploads `wvlet.json` and the project's `.wv` and `.sql` files (a module can be a `.sql` file), skipping `spec/`, `target/`, hidden folders such as `.git`, `node_modules`, and nested projects. Data files are not uploaded: read data from catalogs or object stores.
 - A revision records the Git commit (`--commit`, else `GITHUB_SHA` or `CI_COMMIT_SHA`, else `git rev-parse HEAD`) and the deployer (`--deployer`, else `GITHUB_ACTOR`, `GITLAB_USER_LOGIN`, or `USER`). The server never reads Git itself. On a server with [users](../usage/remote-server.md#users-and-sign-in), the deployer is the signed-in user; with the static token, it is what the client reports.
 - On a server with an [access policy](../usage/remote-server.md#access-control), a new project needs `create` on your org and makes you its owner; later deploys and rollbacks need `deploy` on the project, and changing `runAs` needs `ownership`.
-- Revisions are numbered from 1 per project and never change. A deploy makes its revision active unless `--no-activate` is given; `wvlet project rollback <n>` makes revision `n` active. A later deploy gets the next number.
+- Revisions are numbered from 1 per project and never change. A deploy makes its revision active unless `--no-activate` is given; `wvlet server project rollback <n>` makes revision `n` active. A later deploy gets the next number.
 - The server does not compile a revision. Run `wvlet compile` or `wvlet build --dry-run` in CI before deploying.
-- By default, the server answers only `localhost`, so run `wvlet deploy` on the server host or through a tunnel that keeps the `Host: localhost` header. To deploy from other machines, set the server's `host` or `allowedHosts` ([server settings](../usage/remote-server.md)).
+- By default, the server answers only `localhost`, so run `wvlet server deploy` on the server host or through a tunnel that keeps the `Host: localhost` header. To deploy from other machines, set the server's `host` or `allowedHosts` ([server settings](../usage/remote-server.md)).
 
 The server runs a project's flows from its active revision:
 
-- Flows with a `schedule:` run on the server from the moment their revision becomes active. A deploy or `wvlet project rollback` switches the schedules to the new active revision at once. If the active revision doesn't compile, the project's flows are not scheduled until a revision that compiles becomes active.
-- `wvlet project run <flow>` starts one run of a flow of the active revision. Pass arguments as a flow call: `wvlet project run "daily(segment = 'a')"`. The command returns once the run has started; follow it in the server's web UI.
+- Flows with a `schedule:` run on the server from the moment their revision becomes active. A deploy or `wvlet server project rollback` switches the schedules to the new active revision at once. If the active revision doesn't compile, the project's flows are not scheduled until a revision that compiles becomes active.
+- `wvlet server project run <flow>` starts one run of a flow of the active revision. Pass arguments as a flow call: `wvlet server project run "daily(segment = 'a')"`. The command returns once the run has started; follow it in the server's web UI.
 - Each run records its project and revision. Resuming a failed run reruns the revision it ran, even after a newer deploy or a rollback.
 - Runs write into the `target` catalog and schema of the revision's `wvlet.json`, which win over the server's `--catalog` and `--schema`. Tables of the in-process wvlet engine without their own storage go to an L-Store database of the project in the server's `projectsDir`, so projects don't share tables by accident.
 - With an access policy, each run of a project's flow runs as the active revision's `runAs`, else the user who deployed that revision, in the deployer's org. A change of the project's owner doesn't change who runs. Set `runAs` when several users deploy a project, so that its runs keep one identity; anyone with `deploy` on it then runs code as that user. Every stage, `wait until` sensor, `save`/`append`, and activation is checked against that user's grants when it runs, and the run needs `run_job` on the org. A denied stage fails with `PERMISSION_DENIED` in the run's history, so revoking a grant stops the next run. Without a policy, flows run as the server.
@@ -755,7 +757,7 @@ On the JVM CLI, a build runs on the flow executor as a flow named `build`, with 
 
 | Key | Description |
 |-----|-------------|
-| `name` | The project name: a letter or `_`, then letters, digits, and `_`. Optional for local use, required by `wvlet deploy` |
+| `name` | The project name: a letter or `_`, then letters, digits, and `_`. Optional for local use, required by `wvlet server deploy` |
 | `target.catalog`, `target.schema` | The catalog and schema that models and flows write into by default. Both are optional |
 | `vars` | The project's [variables](#variables): the name and default value of each (default: none) |
 | `runAs` | The principal a server runs the project's flows as, by default the user who deployed the revision. Unused by the CLI. Recorded with each [deployed revision](#deploy) |

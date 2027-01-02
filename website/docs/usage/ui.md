@@ -4,15 +4,17 @@ sidebar_label: Web UI
 
 # Web UI (wvlet server)
 
-`wvlet server` starts the wvlet server, which runs queries for [remote clients](remote-server.md) and serves a web UI on `http://localhost:9090` for writing and running Wvlet queries. Add `--open` to open it in a browser (macOS). To share it with a team, [set up a server](server-setup.md). The server's [monitoring API](remote-server.md#monitoring-api) lists running, queued, and recent queries with their plans and memory, and reports the server's load.
+`wvlet server start` starts a server that runs queries for [remote clients](remote-server.md) and serves a web UI on `http://localhost:9090` for writing and running Wvlet queries. Add `--open` to open it in a browser (macOS). To share it with a team, [set up a server](server-setup.md). The server's [monitoring API](remote-server.md#monitoring-api) lists running, queued, and recent queries with their plans and memory, and reports the server's load.
 
 To start it with a sample TPC-H dataset, add `--tpch`. It sets `prepareTPCH` on the profile's connector: the in-process engine generates the tables in memory (see [TPC-H tables](../engines/wvlet-engine-sample-data.md)), and a DuckDB profile runs DuckDB's `dbgen`:
 
 ```bash
-$ wvlet server --tpch --open
+$ wvlet server start --tpch --open
 ```
 
 ![Web UI](./wvlet-ui-screenshot.png)
+
+*Not released yet: newer than 2027.1.0 (the names of the server commands; see [`wvlet server`](cli-reference.md#wvlet-server) for those of 2027.1.0).*
 
 ## Views
 
@@ -49,7 +51,7 @@ The server keeps the last hour of tasks, so older queries have stages but no bar
 - **Just left** lists the last jobs that ended, with the time each waited (striped) and ran (solid).
 - **History** (`#/queues/history`) shows what each queue did over the last 10 minutes, hour, 6 hours, or day; **Older** goes further back. A dashed line is a job that waited, a bar one that ran, red one that failed, and gray one that was canceled; names at the right wait or run now. A queue with too many jobs to draw one by one shows columns of how many ran and waited, with its limit as a dashed line: click a column to look closer. The newest 5,000 jobs of a range load first, and **Load more** gets the rest.
 - **Click a job** for its text, times, waiting reason, error, and, for a job that ran on a cluster, its stages. Cancel it there, or run a failed, canceled, or lost one again; it goes to the queue that the rules choose now, and the page tells you if that is another one. The URL (`#/queues/<job id>`) links to it.
-- **Click a queue** for its limits and the full line of waiting jobs. Server admins can change the limits while the server runs, as `wvlet queue set` does; the change stays after a restart, and **Reset** goes back to the queues file. **Whole server** does the same for all queues together.
+- **Click a queue** for its limits and the full line of waiting jobs. Server admins can change the limits while the server runs, as `wvlet server queue set` does; the change stays after a restart, and **Reset** goes back to the queues file. **Whole server** does the same for all queues together.
 
 You see your own jobs, those of your org as its admin, and all jobs as a server admin. Slots that other people's jobs use show as *taken*, and their waiting jobs only as a number. The history draws only the jobs you may see.
 
@@ -60,7 +62,7 @@ You see your own jobs, those of your org as its admin, and all jobs as a server 
 - **Each machine is a track over time.** The height is the CPU in use. A frame is a task that held the machine: a solid one held it alone, a dashed one shared it. An empty frame is a machine that is held but idle. Under the track, a dotted line is a task that waits.
 - **GitHub Actions** has a row for each change, with a bar for each job. Failed jobs are red, and a thin amber line is the wait for a runner.
 - **Click a task, a job, or the title of a change** for its times, why it waits, and its log. A log opens at its first error. Output with terminal colors shows in color, and a progress bar shows its last state. **Get the log** has one fetched that isn't stored yet, and **Get newer lines** follows a test run. Test runs, CI jobs, and tasks of the job queue have logs. The URL (`#/machines/task/<id>`, `#/machines/job/<id>`) links to it.
-- **Tasks sent with [`wvlet job submit`](./remote-server.md#commands-on-machines)** are on the same tracks, under the [name](./remote-server.md#names-and-labels) they were given and with their pull request (a link to GitHub), branch, or flow, and with the CPUs and memory they set aside and the reason they wait. Click one for its output while it runs, **Cancel task**, and, once it failed or was canceled, **Run again**. Those that may run on any machine wait in a row of their own. A server with a machines file shows the page even without the monitor.
+- **Tasks sent with [`wvlet server job submit`](./remote-server.md#commands-on-machines)** are on the same tracks, under the [name](./remote-server.md#names-and-labels) they were given and with their pull request (a link to GitHub), branch, or flow, and with the CPUs and memory they set aside and the reason they wait. Click one for its output while it runs, **Cancel task**, and, once it failed or was canceled, **Run again**. Those that may run on any machine wait in a row of their own. A server with a machines file shows the page even without the monitor.
 - **Unknown isn't idle.** A machine that can't be reached, or whose collector is off, says so, and striped times have no recorded load.
 
 Pick the last hour, 6 hours, or day at the top right. Only tasks of the job queue can be canceled or run again here, by those who may do so.
@@ -75,7 +77,7 @@ On a server with a [token or users](remote-server.md#authentication), the UI ask
 
 ## Usage
 
-See [`wvlet server`](./cli-reference.md#wvlet-server) for every option, or run `wvlet server --help`.
+See [`wvlet server start`](./cli-reference.md#wvlet-server-start) for every option, or run `wvlet server start --help`.
 
 ## Shortcut Keys
 

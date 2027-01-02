@@ -3313,7 +3313,7 @@ class ClusterCoordinator(
                 _,
                 s"No cluster worker is connected (waited ${options
                     .noWorkerMillis} ms). Start one " +
-                  "with `wvlet cluster worker --coordinator <url>`"
+                  "with `wvlet server worker --coordinator <url>`"
               )
             )
   }

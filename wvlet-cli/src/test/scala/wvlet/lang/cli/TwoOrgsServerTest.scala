@@ -646,7 +646,7 @@ class TwoOrgsServerTest extends UniTest:
           cli(homes(p), (("run" +: options) ++ Seq("--port", h.port.toString) ++ query)*)
         def signIn(h: Host, p: Person): Unit =
           idp.deviceClaims = p.claims
-          cli(homes(p), "login", "--server", h.url) shouldContain p.email
+          cli(homes(p), "server", "login", "--server", h.url) shouldContain p.email
 
         def dataFiles: Seq[String] = s3
           .store

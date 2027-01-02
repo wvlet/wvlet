@@ -56,7 +56,7 @@ Parameters:
     Type: String
     Default: ''
     AllowedPattern: '^[^"\\\s]*$'
-    Description: Id of the client for "wvlet login", if it is another one
+    Description: Id of the client for "wvlet server login", if it is another one
   OidcGroupsClaim:
     Type: String
     Default: groups
@@ -480,7 +480,7 @@ Resources:
               printf '%s' "$LOCATIONS" > server/locations.jsonc
               printf '%s' "$QUEUES" > server/queues.jsonc
               printf '%s' "$WORKERS" | sed "s/SERVER_ADDRESS/${address%% *}/" > server/workers.jsonc
-              exec wvlet server -w /work --profile server
+              exec wvlet server start -w /work --profile server
           Secrets:
             - { Name: WVLET_CLUSTER_TOKEN, ValueFrom: !Ref ClusterToken }
           Environment:

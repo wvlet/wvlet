@@ -192,7 +192,7 @@ class WvletO1Client(
 end WvletO1Client
 
 /**
-  * Sends each transaction as one statement or block to the `wvlet server` at `url`, over its native
+  * Sends each transaction as one statement or block to the wvlet server at `url`, over its native
   * query protocol. The server runs a conflicting block again by itself, so an attempt fails only
   * once the server gave up
   */

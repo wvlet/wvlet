@@ -34,8 +34,8 @@ test("wvlet without a command prints its help", { skip }, () => {
 });
 
 test("a group without a command prints its help", { skip }, () => {
-  assert.match(run("wvlet", "job"), /^usage: wvlet job /);
-  assert.equal(run("wvlet", "job"), run("wvlet", "job", "-h"));
+  assert.match(run("wvlet", "server", "job"), /^usage: wvlet server job /);
+  assert.equal(run("wvlet", "server", "job"), run("wvlet", "server", "job", "-h"));
 });
 
 test("wv is the interactive shell", { skip }, () => {

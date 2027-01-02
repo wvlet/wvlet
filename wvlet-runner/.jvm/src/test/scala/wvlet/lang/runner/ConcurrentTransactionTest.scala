@@ -38,7 +38,7 @@ import scala.concurrent.duration.*
 
 /**
   * `transaction { … }` blocks of several runners on one [[ConnectorProvider]], as the sessions of
-  * `wvlet server` are. Latches decide what runs while a block is open
+  * `wvlet server start` are. Latches decide what runs while a block is open
   */
 class ConcurrentTransactionTest extends UniTest with NewWarehouses:
   private given ExecutionContext = ExecutionContext.global

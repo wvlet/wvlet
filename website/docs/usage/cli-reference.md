@@ -8,7 +8,7 @@ sidebar_label: CLI Reference
 
 This page lists every `wvlet` command and option.
 
-`wvlet` is the single command of every distribution (npm, Homebrew, and the release packages). `wv` opens the [interactive shell](repl.md). `wvlet` without a command, or a group such as `wvlet job` without one of its commands, prints its help. *Not released yet: newer than 2027.1.0 (the help; in 2027.1.0, `wvlet` opens the shell on a terminal).* Commands marked *JVM CLI* need the [Homebrew or release-package `wvlet`](install.md#homebrew-recommended); the npm `wvlet` doesn't have them yet.
+`wvlet` is the single command of every distribution (npm, Homebrew, and the release packages). `wv` opens the [interactive shell](repl.md). `wvlet` without a command, or a group such as `wvlet server job` without one of its commands, prints its help. *Not released yet: newer than 2027.1.0 (the help; in 2027.1.0, `wvlet` opens the shell on a terminal).* Commands marked *JVM CLI* need the [Homebrew or release-package `wvlet`](install.md#homebrew-recommended); the npm `wvlet` doesn't have them yet.
 
 ## Global Options
 
@@ -61,8 +61,8 @@ The usage lines below name the options of each command. `[options]` stands for t
 1. The URL of `--server`
 2. The wvlet server of the profile that `-p` names
 3. The URL in the environment variable `WVLET_SERVER_URL`
-4. The server of your last [`wvlet login`](#wvlet-login), until you sign out of it
-5. `http://localhost:9090`, where `wvlet server` listens by default
+4. The server of your last [`wvlet server login`](#wvlet-server-login), until you sign out of it
+5. `http://localhost:9090`, where `wvlet server start` listens by default
 
 Without `--server`, a command prints the server that it uses to standard error. *Not released yet: newer than 2027.1.0 (3 to 5; 2027.1.0 needs `--server` or `-p`).*
 
@@ -72,7 +72,7 @@ Without `--server`, a command prints the server that it uses to standard error. 
 |--------|-------------|
 | `--server <url>` | The URL of the wvlet server (default: see above) |
 | `-p, --profile <name>` | Without `--server`: a profile whose connector is a wvlet server (`"type": "wvlet"` with `host`, `port`, and `token`) |
-| `-w <folder>` | Project folder (default `.`: the nearest folder at or above the current folder that holds a `wvlet.json`). `wvlet deploy` uploads it, and `wvlet project` reads the project's name there |
+| `-w <folder>` | Project folder (default `.`: the nearest folder at or above the current folder that holds a `wvlet.json`). `wvlet server deploy` uploads it, and `wvlet server project` reads the project's name there |
 
 ### Faster `run`, `build`, and `init` {#native-commands}
 
@@ -588,7 +588,7 @@ wvlet run -f query.wv --format csv
 wvlet run -f reviews.wv --allow-udf-dir udf --udf-env MODEL_DIR
 ```
 
-Scripts see only `PATH` and `LANG` unless `--udf-env` passes a variable, and run under `--udf-launcher` when given. See [UDF security](../syntax/udf-security.md) for the limits, the audit log, and sandboxing. `wvlet server` runs none.
+Scripts see only `PATH` and `LANG` unless `--udf-env` passes a variable, and run under `--udf-launcher` when given. See [UDF security](../syntax/udf-security.md) for the limits, the audit log, and sandboxing. `wvlet server start` runs none.
 
 ### `wvlet repl`
 
@@ -700,149 +700,6 @@ wvlet flow backfill [flow options] <flow> --from <date> [--to <date>]
 
 See [Run a flow](../syntax/flow.md#wvlet-flow-cli) for examples, and [Flows on the npm wvlet](../syntax/flow.md#npm-and-native) for what the npm `wvlet` does differently.
 
-### `wvlet deploy`
-
-Upload the project (its `wvlet.json` and `.wv` and `.sql` files) to a wvlet server as a new revision, and make it active. See [Deploy a project to a server](../syntax/model-pipelines.md#deploy).
-
-```bash title="Usage"
-wvlet deploy [server connection options] [options]
-```
-
-Besides the [server connection options](#server-connection-options), it takes these. The project's `wvlet.json` must have a `name`.
-
-| Option | Description |
-|--------|-------------|
-| `--commit <sha>` | Git commit to record (default: `GITHUB_SHA`, `CI_COMMIT_SHA`, or `git rev-parse HEAD`) |
-| `--deployer <name>` | Deployer to record (default: `GITHUB_ACTOR`, `GITLAB_USER_LOGIN`, or `USER`) |
-| `-m, --message <text>` | A note kept with the revision |
-| `--no-activate` | Store the revision without making it active |
-
-### `wvlet project`
-
-List the projects deployed to a wvlet server and their revisions, roll back, and start runs of their flows. Each takes the [server connection options](#server-connection-options) and `--project <name>` (default: the `name` in `wvlet.json`), except `list`, which shows all projects.
-
-```bash title="Usage"
-wvlet project list [server connection options]
-wvlet project revisions [server connection options] [--project <name>]
-wvlet project rollback [server connection options] [--project <name>] <revision>
-wvlet project run [server connection options] [--project <name>] <flow>
-```
-
-| Command | Description |
-|---------|-------------|
-| `wvlet project list` | Deployed projects with their active and latest revisions |
-| `wvlet project revisions` | The project's revisions, newest first: number (`*` marks the active one), time, commit, deployer, `runAs`, files, message |
-| `wvlet project rollback <revision>` | Make an older (or any stored) revision active; the server's schedules switch to it |
-| `wvlet project run <flow>` | Start a run of a flow of the active revision on the server and print its run id; `<flow>` is a name or a flow call like `"daily(segment = 'a')"` |
-
-### `wvlet job`
-
-List, cancel, and retry the [jobs](./remote-server.md#job-history) of a wvlet server: the queries, statements, and flow runs it ran or runs. You see your own jobs, your org's as an org admin, and all as a server admin. Each command takes the [server connection options](#server-connection-options).
-
-```bash title="Usage"
-wvlet job list [server connection options] [-q <queue>] [--state <state>] [--label <key>=<value>] [--limit <n>]
-wvlet job show [server connection options] <id>
-wvlet job cancel [server connection options] <id>
-wvlet job retry [server connection options] <id>
-wvlet job submit [server connection options] [options] '<command>'
-wvlet job logs [server connection options] [-f] <id>
-wvlet job machines [server connection options]
-```
-
-| Command | Description |
-|---------|-------------|
-| `wvlet job list` | Jobs, newest first: id, state, queue, owner, time, and the start of the statement. Filter with `-q, --queue <queue>`, `--state <state>` (`queued`, `running`, `finished`, `failed`, `canceled`, or `lost`), and `--label <key>=<value>`. `--limit <n>` is how many it shows (default: 20). A command shows its name and labels |
-| `wvlet job show <id>` | One job with its times, its full statement, and its error |
-| `wvlet job cancel <id>` | Cancel a waiting or running job |
-| `wvlet job retry <id>` | Run a failed or canceled statement or command again, or resume a flow run, as a new job with your permissions, and print its id |
-| `wvlet job submit '<command>'` | Run a shell command on a [machine of the server](./remote-server.md#commands-on-machines), and print its job id |
-| `wvlet job logs <id>` | Print the output of a command, in color on a terminal. `NO_COLOR=1` turns colors off, and `CLICOLOR_FORCE=1` on, as for `less -R`. With `-f, --follow`, print new output until it ends |
-| `wvlet job machines` | The machines you may use, whether their runner is connected, the CPUs and memory in use, their benchmark cores, and `only named` for one that runs [only the commands that name it](./remote-server.md#commands-on-machines) |
-
-Options of `wvlet job submit`:
-
-| Option | Description |
-|--------|-------------|
-| `-m, --machine <name>` | The machine to run on (default: any that has room and isn't `only named`). `<name>-bench` is its [benchmark cores](./remote-server.md#benchmark-cores), beside other commands: only for an A/B of at least 5 alternating rounds that looks for 5% or more |
-| `--cpus <n>`, `--memory <size>` | What the command needs (default: 1 CPU and `1GB`). It waits until the machine has this much free |
-| `--exclusive` | Run with nothing else on the machine, for a benchmark |
-| `--time-limit <time>` | Stop the command after this time, such as `90s`, `30m`, or `2h` (default: `1h`) |
-| `-C, --folder <path>` | The folder on the machine to run in |
-| `--name <name>` | A short [name](./remote-server.md#names-and-labels) that lists show instead of the command, such as `'TPC-H A/B'` |
-| `--label <key>=<value>` | A [label](./remote-server.md#names-and-labels) that tells people more, such as `pr=myorg/myrepo#123`. Repeat it for more labels |
-| `-f, --follow` | Print why the command waits and its output until it ends |
-
-With `-f`, `submit` and `logs` exit with a non-zero status unless the command succeeds. Ctrl-C stops following, not the command: use `wvlet job cancel`.
-
-`retry` refuses queries from the web UI that ran only a part of their text, and statements that held credentials. If the session of the original statement has ended, a catalog or schema it chose with `use` no longer applies.
-
-### `wvlet queue`
-
-Show the [queues](./remote-server.md#queues) of a wvlet server, with the [server connection options](#server-connection-options).
-
-```bash title="Usage"
-wvlet queue list [server connection options]
-wvlet queue show [server connection options] <queue>
-wvlet queue set [server connection options] [--max-running <n>] [--max-queued <n>] [--weight <n>] [--priority <n>] <queue>
-wvlet queue reset [server connection options] <queue>
-```
-
-| Command | Description |
-|---------|-------------|
-| `wvlet queue list` | Each queue with its running and waiting queries against its limits, weight, and priority. The first line is the whole server |
-| `wvlet queue show <queue>` | One queue, such as `batch/acme` |
-| `wvlet queue set <queue>` | [Change the settings](./remote-server.md#changing-limits-at-run-time) of a queue while the server runs: `--max-running <n>`, `--max-queued <n>`, `--weight <n>`, `--priority <n>`. `/` is the whole server. Server admins only |
-| `wvlet queue reset <queue>` | Go back to the configured settings. Server admins only |
-
-### `wvlet token`
-
-Make, list, and revoke [API tokens](./remote-server.md#api-tokens) of a wvlet server, with the [server connection options](#server-connection-options).
-
-```bash title="Usage"
-wvlet token create [server connection options] [--days <n>] [--service <name> [--org <name>]] <name>
-wvlet token list [server connection options]
-wvlet token revoke [server connection options] <id>
-```
-
-| Command | Description |
-|---------|-------------|
-| `wvlet token create <name>` | Print a new token, which is shown only once. `--days <n>` sets when it expires (default: 90, at most 365). `--service <name>` makes it for a service account of your org instead of you, for org admins only. Server admins can name another org with `--org <name>` |
-| `wvlet token list` | Your tokens, newest first, with their id, user, end, and last use. Org admins see those of their org |
-| `wvlet token revoke <id>` | Stop a token at its next use |
-
-Only the token goes to standard output, so a script can store it: `wvlet token create ci --server <url> > token.txt`.
-
-### `wvlet usage`
-
-Show what queries read on a wvlet server, one tab-separated line for each day and user, with the [server connection options](#server-connection-options). Org admins see their org, server admins everyone, and other users themselves. See [Usage and limits](./remote-server.md#usage-and-limits).
-
-```bash title="Usage"
-wvlet usage [server connection options] [options]
-```
-
-| Option | Description |
-|--------|-------------|
-| `--from <day>` | The first day in UTC, such as `2027-01-31` (default: 6 days before `--to`) |
-| `--to <day>` | The last day in UTC (default: today). At most 92 days in all |
-
-### `wvlet login`
-
-Sign in to a wvlet server with its identity provider: the command prints a URL and a code to approve in the browser, then saves the tokens under `~/.wvlet/credentials/` and refreshes them as needed. `wvlet run -t wvlet` and the [commands that talk to a server](#server-connection-options) send them when they have no other token for that server. See [Signing in](./remote-server.md#signing-in).
-
-```bash title="Usage"
-wvlet login [server connection options]
-wvlet whoami [server connection options]
-wvlet logout [server connection options]
-```
-
-```bash
-wvlet login --server https://wvlet.example.com    # or -p <profile>
-wvlet whoami                                      # the user, groups, org, and role the server sees
-wvlet logout                                      # delete the saved tokens
-```
-
-After you sign in, other commands [use this server](#server-connection-options) without `--server`. The npm CLI can use a saved sign-in but can't run `wvlet login`.
-
 ### `wvlet model extract`
 
 Read query files and propose shared models for the scans, joins, and aggregations that several of them repeat, with each query rewritten to read its model. See [Extract models from your queries](../syntax/model-pipelines.md#extracting-models).
@@ -862,10 +719,159 @@ It reads `.wv` and `.sql` files.
 
 ### `wvlet server`
 
+The commands of a [wvlet server](./remote-server.md): `start` and `worker` run one, and the others work with one that runs, with the [server connection options](#server-connection-options).
+
+*Not released yet: newer than 2027.1.0 (the group; in 2027.1.0, `wvlet server` starts a server, `cluster worker` is the command for a worker, and the others are top-level commands, such as `deploy` and `job list`).*
+
+### `wvlet server deploy`
+
+Upload the project (its `wvlet.json` and `.wv` and `.sql` files) to a wvlet server as a new revision, and make it active. See [Deploy a project to a server](../syntax/model-pipelines.md#deploy).
+
+```bash title="Usage"
+wvlet server deploy [server connection options] [options]
+```
+
+Besides the [server connection options](#server-connection-options), it takes these. The project's `wvlet.json` must have a `name`.
+
+| Option | Description |
+|--------|-------------|
+| `--commit <sha>` | Git commit to record (default: `GITHUB_SHA`, `CI_COMMIT_SHA`, or `git rev-parse HEAD`) |
+| `--deployer <name>` | Deployer to record (default: `GITHUB_ACTOR`, `GITLAB_USER_LOGIN`, or `USER`) |
+| `-m, --message <text>` | A note kept with the revision |
+| `--no-activate` | Store the revision without making it active |
+
+### `wvlet server project`
+
+List the projects deployed to a wvlet server and their revisions, roll back, and start runs of their flows. Each takes the [server connection options](#server-connection-options) and `--project <name>` (default: the `name` in `wvlet.json`), except `list`, which shows all projects.
+
+```bash title="Usage"
+wvlet server project list [server connection options]
+wvlet server project revisions [server connection options] [--project <name>]
+wvlet server project rollback [server connection options] [--project <name>] <revision>
+wvlet server project run [server connection options] [--project <name>] <flow>
+```
+
+| Command | Description |
+|---------|-------------|
+| `wvlet server project list` | Deployed projects with their active and latest revisions |
+| `wvlet server project revisions` | The project's revisions, newest first: number (`*` marks the active one), time, commit, deployer, `runAs`, files, message |
+| `wvlet server project rollback <revision>` | Make an older (or any stored) revision active; the server's schedules switch to it |
+| `wvlet server project run <flow>` | Start a run of a flow of the active revision on the server and print its run id; `<flow>` is a name or a flow call like `"daily(segment = 'a')"` |
+
+### `wvlet server job`
+
+List, cancel, and retry the [jobs](./remote-server.md#job-history) of a wvlet server: the queries, statements, and flow runs it ran or runs. You see your own jobs, your org's as an org admin, and all as a server admin. Each command takes the [server connection options](#server-connection-options).
+
+```bash title="Usage"
+wvlet server job list [server connection options] [-q <queue>] [--state <state>] [--label <key>=<value>] [--limit <n>]
+wvlet server job show [server connection options] <id>
+wvlet server job cancel [server connection options] <id>
+wvlet server job retry [server connection options] <id>
+wvlet server job submit [server connection options] [options] '<command>'
+wvlet server job logs [server connection options] [-f] <id>
+wvlet server job machines [server connection options]
+```
+
+| Command | Description |
+|---------|-------------|
+| `wvlet server job list` | Jobs, newest first: id, state, queue, owner, time, and the start of the statement. Filter with `-q, --queue <queue>`, `--state <state>` (`queued`, `running`, `finished`, `failed`, `canceled`, or `lost`), and `--label <key>=<value>`. `--limit <n>` is how many it shows (default: 20). A command shows its name and labels |
+| `wvlet server job show <id>` | One job with its times, its full statement, and its error |
+| `wvlet server job cancel <id>` | Cancel a waiting or running job |
+| `wvlet server job retry <id>` | Run a failed or canceled statement or command again, or resume a flow run, as a new job with your permissions, and print its id |
+| `wvlet server job submit '<command>'` | Run a shell command on a [machine of the server](./remote-server.md#commands-on-machines), and print its job id |
+| `wvlet server job logs <id>` | Print the output of a command, in color on a terminal. `NO_COLOR=1` turns colors off, and `CLICOLOR_FORCE=1` on, as for `less -R`. With `-f, --follow`, print new output until it ends |
+| `wvlet server job machines` | The machines you may use, whether their runner is connected, the CPUs and memory in use, their benchmark cores, and `only named` for one that runs [only the commands that name it](./remote-server.md#commands-on-machines) |
+
+Options of `wvlet server job submit`:
+
+| Option | Description |
+|--------|-------------|
+| `-m, --machine <name>` | The machine to run on (default: any that has room and isn't `only named`). `<name>-bench` is its [benchmark cores](./remote-server.md#benchmark-cores), beside other commands: only for an A/B of at least 5 alternating rounds that looks for 5% or more |
+| `--cpus <n>`, `--memory <size>` | What the command needs (default: 1 CPU and `1GB`). It waits until the machine has this much free |
+| `--exclusive` | Run with nothing else on the machine, for a benchmark |
+| `--time-limit <time>` | Stop the command after this time, such as `90s`, `30m`, or `2h` (default: `1h`) |
+| `-C, --folder <path>` | The folder on the machine to run in |
+| `--name <name>` | A short [name](./remote-server.md#names-and-labels) that lists show instead of the command, such as `'TPC-H A/B'` |
+| `--label <key>=<value>` | A [label](./remote-server.md#names-and-labels) that tells people more, such as `pr=myorg/myrepo#123`. Repeat it for more labels |
+| `-f, --follow` | Print why the command waits and its output until it ends |
+
+With `-f`, `submit` and `logs` exit with a non-zero status unless the command succeeds. Ctrl-C stops following, not the command: use `wvlet server job cancel`.
+
+`retry` refuses queries from the web UI that ran only a part of their text, and statements that held credentials. If the session of the original statement has ended, a catalog or schema it chose with `use` no longer applies.
+
+### `wvlet server queue`
+
+Show the [queues](./remote-server.md#queues) of a wvlet server, with the [server connection options](#server-connection-options).
+
+```bash title="Usage"
+wvlet server queue list [server connection options]
+wvlet server queue show [server connection options] <queue>
+wvlet server queue set [server connection options] [--max-running <n>] [--max-queued <n>] [--weight <n>] [--priority <n>] <queue>
+wvlet server queue reset [server connection options] <queue>
+```
+
+| Command | Description |
+|---------|-------------|
+| `wvlet server queue list` | Each queue with its running and waiting queries against its limits, weight, and priority. The first line is the whole server |
+| `wvlet server queue show <queue>` | One queue, such as `batch/acme` |
+| `wvlet server queue set <queue>` | [Change the settings](./remote-server.md#changing-limits-at-run-time) of a queue while the server runs: `--max-running <n>`, `--max-queued <n>`, `--weight <n>`, `--priority <n>`. `/` is the whole server. Server admins only |
+| `wvlet server queue reset <queue>` | Go back to the configured settings. Server admins only |
+
+### `wvlet server token`
+
+Make, list, and revoke [API tokens](./remote-server.md#api-tokens) of a wvlet server, with the [server connection options](#server-connection-options).
+
+```bash title="Usage"
+wvlet server token create [server connection options] [--days <n>] [--service <name> [--org <name>]] <name>
+wvlet server token list [server connection options]
+wvlet server token revoke [server connection options] <id>
+```
+
+| Command | Description |
+|---------|-------------|
+| `wvlet server token create <name>` | Print a new token, which is shown only once. `--days <n>` sets when it expires (default: 90, at most 365). `--service <name>` makes it for a service account of your org instead of you, for org admins only. Server admins can name another org with `--org <name>` |
+| `wvlet server token list` | Your tokens, newest first, with their id, user, end, and last use. Org admins see those of their org |
+| `wvlet server token revoke <id>` | Stop a token at its next use |
+
+Only the token goes to standard output, so a script can store it: `wvlet server token create ci --server <url> > token.txt`.
+
+### `wvlet server usage`
+
+Show what queries read on a wvlet server, one tab-separated line for each day and user, with the [server connection options](#server-connection-options). Org admins see their org, server admins everyone, and other users themselves. See [Usage and limits](./remote-server.md#usage-and-limits).
+
+```bash title="Usage"
+wvlet server usage [server connection options] [options]
+```
+
+| Option | Description |
+|--------|-------------|
+| `--from <day>` | The first day in UTC, such as `2027-01-31` (default: 6 days before `--to`) |
+| `--to <day>` | The last day in UTC (default: today). At most 92 days in all |
+
+### `wvlet server login`
+
+Sign in to a wvlet server with its identity provider: the command prints a URL and a code to approve in the browser, then saves the tokens under `~/.wvlet/credentials/` and refreshes them as needed. `wvlet run -t wvlet` and the [commands that talk to a server](#server-connection-options) send them when they have no other token for that server. See [Signing in](./remote-server.md#signing-in).
+
+```bash title="Usage"
+wvlet server login [server connection options]
+wvlet server whoami [server connection options]
+wvlet server logout [server connection options]
+```
+
+```bash
+wvlet server login --server https://wvlet.example.com    # or -p <profile>
+wvlet server whoami                                      # the user, groups, org, and role the server sees
+wvlet server logout                                      # delete the saved tokens
+```
+
+After you sign in, other commands [use this server](#server-connection-options) without `--server`. The npm CLI can use a saved sign-in but can't run `wvlet server login`.
+
+### `wvlet server start`
+
 *JVM CLI.* Start the wvlet server: it runs queries for remote clients and serves the [web UI](./ui.md). It needs JDK 25 or later, which Homebrew and the platform packages bundle.
 
 ```bash title="Usage"
-wvlet server [options]
+wvlet server start [options]
 ```
 
 **Options:**
@@ -894,10 +900,10 @@ wvlet server [options]
 
 ```bash
 # Start the server on the default port 9090
-wvlet server
+wvlet server start
 
 # Start on a custom port and open the web UI
-wvlet server --port 9000 --open
+wvlet server start --port 9000 --open
 ```
 
 #### Server files {#server-files}
@@ -926,14 +932,14 @@ These are the settings of `server.jsonc`. An option on the command line replaces
 | `allowWebhooks` | URLs that flows may post rows to with `activate('webhook', ...)` and hooks, e.g. `["https://hooks.example.com/wvlet/"]` (default: none). See [Webhooks](./remote-server.md#webhooks) |
 | `authentication` | `"none"` lets everyone who reaches the server use it as an admin. See [Without users](./remote-server.md#without-users) (default: users or a token are required) |
 | `oidcIssuer`, `oidcAudience` | Accept tokens of this OpenID Connect provider issued for this audience (default: none) |
-| `oidcClientId`, `oidcCliClientId` | Public clients for [signing in](./remote-server.md#signing-in) on the web UI and with `wvlet login` (default: none) |
+| `oidcClientId`, `oidcCliClientId` | Public clients for [signing in](./remote-server.md#signing-in) on the web UI and with `wvlet server login` (default: none) |
 | `oidcUserClaim`, `oidcGroupsClaim`, `oidcOrgClaim`, `oidcOrg` | Map token claims to the user (default `email`), groups (default `groups`), and org |
 | `maxQueuedQueries` | Queries waiting to run; submissions past it fail with `RESOURCE_EXHAUSTED` (default: 1000). See [Remote Wvlet Server](./remote-server.md#query-queue-and-logs) |
 | `lowMemoryKillerDelay` | How long wvlet-engine queries may stay over the memory pool size, with more than one running, before the one holding the most memory fails with `RESOURCE_EXHAUSTED`, e.g. `10s` or `off` (default: `5s`) |
 | `maxQueryInput` | What one query may read, such as `1TB` (default: no limit). See [Usage and limits](./remote-server.md#usage-and-limits), also for the engines it doesn't cover |
 | `maxOrgInputPerDay` | What all queries of an org may read on a day in UTC, such as `10TB` (default: no limit) |
 | `maxQueryRunTime` | How long a query may run, without its time in the queue, before it fails with `OPERATION_TIMED_OUT`, e.g. `12h` or `off` (default: `2d`). In a flow that the server starts, it limits [each statement of a stage](../syntax/flow.md#stage-configuration-keys) |
-| `projectsDir` | Folder of the project revisions that [`wvlet deploy`](#wvlet-deploy) uploads, and of their run records and in-process tables (default: `projects` in the [server's state](./remote-server.md#server-state)). Back it up: it is server state, not build output |
+| `projectsDir` | Folder of the project revisions that [`wvlet server deploy`](#wvlet-server-deploy) uploads, and of their run records and in-process tables (default: `projects` in the [server's state](./remote-server.md#server-state)). Back it up: it is server state, not build output |
 | `jobsDir` | Folder of the job store, its job history database, and the items of activities (default: `jobs` in the [server's state](./remote-server.md#server-state)). See [Job history](./remote-server.md#job-history) |
 | `stateStore` | Keep projects, tokens, granted privileges, jobs, and the audit log in this private folder of an object store, e.g. `s3://bucket/wvlet-state`, so that a server on another host goes on with them (default: none). One server at a time. See [Keep the state in a bucket](./remote-server.md#state-store) |
 | `jobLog` | Record jobs in a log under this object store folder, e.g. `s3://bucket/wvlet-jobs`, instead of `jobsDir` (default: none). One server at a time. See [Job log on an object store](./remote-server.md#job-log-on-an-object-store) |
@@ -948,12 +954,12 @@ These are the settings of `server.jsonc`. An option on the command line replaces
 | `clusterMaxQueryMemory` | Memory one query may hold on all workers together, e.g. `64GB`, before it fails with `RESOURCE_EXHAUSTED` (default: no limit over all workers; on each one, 70% of its heap) |
 | `clusterExchange` | Keep what the tasks of cluster queries expected to run 1 hour or longer exchange in this private object store folder, e.g. `s3://bucket/wvlet-exchange`, so that they [go on after a worker is lost](../engines/wvlet-engine-cluster.md#keep-long-queries-going-when-a-worker-is-lost) or the server restarts (default: none) |
 
-### `wvlet cluster worker`
+### `wvlet server worker`
 
-*JVM CLI.* Join the cluster of a `wvlet server --cluster-port`, with the cluster token in `WVLET_CLUSTER_TOKEN` or in the file `WVLET_CLUSTER_TOKEN_FILE` names. See [Running on a Cluster](../engines/wvlet-engine-cluster.md) for the setup.
+*JVM CLI.* Join the cluster of a server that runs with `wvlet server start --cluster-port`, with the cluster token in `WVLET_CLUSTER_TOKEN` or in the file `WVLET_CLUSTER_TOKEN_FILE` names. See [Running on a Cluster](../engines/wvlet-engine-cluster.md) for the setup.
 
 ```bash title="Usage"
-wvlet cluster worker [options]
+wvlet server worker [options]
 ```
 
 **Options:**
@@ -972,7 +978,7 @@ wvlet cluster worker [options]
 | `--token-from-stdin` | Read the cluster token from standard input, and exit when that closes |
 
 ```bash
-wvlet cluster worker --coordinator http://<server>:9091
+wvlet server worker --coordinator http://<server>:9091
 ```
 
 ## Configuration
@@ -1072,8 +1078,8 @@ wvlet run -f query.wv --profile production
 | `WVLET_FLOW_STORE_URL` | Where the `lstore` run store keeps its records. Required for it |
 | `WVLET_FLOW_STORE_PG_URL` | The JDBC URL of the `postgres` run store. Required for it |
 | `WVLET_FLOW_STORE_PG_USER`, `WVLET_FLOW_STORE_PG_PASSWORD` | The login of the `postgres` run store (default: `postgres`, without a password) |
-| `WVLET_SERVER_URL` | The server of [commands without `--server` and `-p`](#server-connection-options) (default: the one of your last `wvlet login`, or `http://localhost:9090`). *Not released yet: newer than 2027.1.0.* |
-| `WVLET_SERVER_TOKEN` | The token that `wvlet server` requires, and that commands send to the server of `--server` or `WVLET_SERVER_URL` (default: none, and commands use that of [`wvlet login`](#wvlet-login)). With `--profile`, commands send the `token` of the connector instead |
+| `WVLET_SERVER_URL` | The server of [commands without `--server` and `-p`](#server-connection-options) (default: the one of your last `wvlet server login`, or `http://localhost:9090`). *Not released yet: newer than 2027.1.0.* |
+| `WVLET_SERVER_TOKEN` | The token that `wvlet server start` requires, and that commands send to the server of `--server` or `WVLET_SERVER_URL` (default: none, and commands use that of [`wvlet server login`](#wvlet-server-login)). With `--profile`, commands send the `token` of the connector instead |
 | `WVLET_CLUSTER_TOKEN` | The secret that a server and its [cluster workers](../engines/wvlet-engine-cluster.md) share. Required for a cluster, unless the next one is set |
 | `WVLET_CLUSTER_TOKEN_FILE` | A file with that secret, or several, one per line (default: none) |
 | `WVLET_CLUSTER_TLS_CERT`, `WVLET_CLUSTER_TLS_KEY`, `WVLET_CLUSTER_TLS_CA` | Files that [encrypt the connections](../engines/wvlet-engine-cluster.md#encrypt-the-connections) of a cluster (default: none, not encrypted) |
@@ -1104,7 +1110,7 @@ wvlet compile -f query.wv
 wvlet run -f query.wv
 
 # 3. Start the server and its web UI for interactive development
-wvlet server --open
+wvlet server start --open
 ```
 
 ### CI/CD Pipeline Example

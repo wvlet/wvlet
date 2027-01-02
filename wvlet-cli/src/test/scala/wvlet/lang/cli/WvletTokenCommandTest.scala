@@ -24,7 +24,7 @@ import wvlet.uni.io.IOPath
 import wvlet.uni.json.JSON.*
 import wvlet.uni.test.UniTest
 
-/** `wvlet token` after `wvlet login`, on a server with a fake identity provider */
+/** `wvlet server token` after `wvlet server login`, on a server with a fake identity provider */
 class WvletTokenCommandTest extends UniTest:
 
   test("make a token after a sign-in, use it, and revoke it") {

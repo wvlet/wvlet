@@ -113,7 +113,7 @@ object WorkerLauncher:
     */
   final class Ssh(
       host: String,
-      remoteCommand: Seq[String] = Seq("wvlet", "cluster", "worker"),
+      remoteCommand: Seq[String] = Seq("wvlet", "server", "worker"),
       sshOptions: Seq[String] = Seq.empty
   ) extends WorkerLauncher
       with LogSupport:

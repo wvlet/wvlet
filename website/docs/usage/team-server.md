@@ -19,6 +19,8 @@ You need a running server with HTTPS and sign-in, such as [on a Linux host](serv
 A server [from the template](aws.md) has no files to edit. Change its settings in your copy of `wvlet.yaml` and deploy it again: `SERVER` is `server.jsonc`, `ACCESS` is `access.json`, `LOCATIONS` is `locations.jsonc`, and `QUEUES` is `queues.jsonc`, which has [a queue for each org](aws.md#queues). Use folders of the data bucket, such as `s3://${DataBucket}/acme/`, since the server has no access to other buckets of its own, and pass the roles of locations in `LocationRoleArns`. Replace `"oidcOrg": "main"` with `oidcOrgClaim`. The template doesn't set up the role of step 5, so other engines read files with their own access to the bucket.
 :::
 
+*Not released yet: newer than 2027.1.0 (the names of the server commands; see [`wvlet server`](cli-reference.md#wvlet-server) for those of 2027.1.0).*
+
 ## 1. Tell people and orgs apart
 
 Your identity provider has to put two claims in its ID tokens: the org of a person, and the person's groups. Name the claim of the org in the server's settings. Groups are read from `groups` unless you set `oidcGroupsClaim`:
@@ -80,7 +82,7 @@ Name a folder for the files of each org, one for its databases, and one that bot
 Restart the server, sign in as the admin, and grant the folders. A group here is `acme-data`, the people of Acme who work with its data:
 
 ```bash
-wvlet login --server https://wvlet.example.com
+wvlet server login --server https://wvlet.example.com
 wvlet run -t wvlet --host wvlet.example.com -f grants.wv
 ```
 
@@ -99,7 +101,7 @@ Do the same for Globex, with its own names.
 
 ## 3. Create a database
 
-From here on, the orgs need no admin. Ann, who is in `acme-data`, signs in with `wvlet login`, creates a database, and loads a file into it:
+From here on, the orgs need no admin. Ann, who is in `acme-data`, signs in with `wvlet server login`, creates a database, and loads a file into it:
 
 ```wvlet
 create database 's3://lake-bucket/acme/sales' as sales
@@ -164,7 +166,7 @@ DuckDB, Spark, Trino, and PyIceberg read the same tables with the same grants, t
 }
 ```
 
-Someone at Globex makes a token with `wvlet token create duckdb --server https://wvlet.example.com`, and uses it in DuckDB:
+Someone at Globex makes a token with `wvlet server token create duckdb --server https://wvlet.example.com`, and uses it in DuckDB:
 
 ```sql
 install iceberg;

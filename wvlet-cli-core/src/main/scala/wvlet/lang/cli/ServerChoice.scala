@@ -41,7 +41,7 @@ private[cli] case class ServerChoice(
           .INVALID_ARGUMENT
           .newException(
             s"Could not reach the wvlet server at ${url} (${reason}): ${message}. If none runs " +
-              "there, start one with `wvlet server`. To use another, give --server <url>, " +
+              "there, start one with `wvlet server start`. To use another, give --server <url>, " +
               s"-p <profile>, or ${ServerChoice.UrlEnv}",
             cause
           )
@@ -55,7 +55,7 @@ private[cli] object ServerChoice:
   /** The environment variable naming the server */
   val UrlEnv: String = "WVLET_SERVER_URL"
 
-  /** Where `wvlet server` listens by default */
+  /** Where `wvlet server start` listens by default */
   val LocalUrl: String = "http://localhost:9090"
 
   /**
@@ -84,7 +84,7 @@ private[cli] object ServerChoice:
       .map(named(_, "from --server"))
       .orElse(profile.map(name => ofProfile(name, profileOf(name))))
       .orElse(env(UrlEnv).map(named(_, s"from ${UrlEnv}")))
-      .orElse(lastSignIn.map(found(_, "of your last wvlet login")))
+      .orElse(lastSignIn.map(found(_, "of your last wvlet server login")))
       .getOrElse(found(LocalUrl, "the default"))
 
   private def ofProfile(name: String, profile: Profile): ServerChoice =

@@ -23,9 +23,9 @@ import wvlet.uni.cli.launcher.option
 import wvlet.lang.engine.vector.ValueOps
 
 /**
-  * The `wvlet project` group, shared by the JVM, npm, and Native CLIs: lists the projects deployed
-  * to a wvlet server and their revisions, rolls a project back to an older revision, and starts
-  * runs of its flows
+  * The `wvlet server project` group, shared by the JVM, npm, and Native CLIs: lists the projects
+  * deployed to a wvlet server and their revisions, rolls a project back to an older revision, and
+  * starts runs of its flows
   */
 class WvletProjectCommand(opts: WvletCliGlobalOption):
 
@@ -109,7 +109,7 @@ object WvletProjectCommand:
     )
     r
 
-  /** One line of `wvlet project revisions` */
+  /** One line of `wvlet server project revisions` */
   def describe(r: ProjectRevisionInfo): String =
     val marker =
       if r.active then

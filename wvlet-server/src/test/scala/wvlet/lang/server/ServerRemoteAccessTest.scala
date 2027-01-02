@@ -47,7 +47,7 @@ import java.nio.file.Files
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 
-/** What a server's queries may read remotely (`wvlet server --allow-remote`) */
+/** What a server's queries may read remotely (`wvlet server start --allow-remote`) */
 class ServerRemoteAccessTest extends UniTest with Eventually:
   private val workDir = new java.io.File("target/server-remote-test")
   workDir.mkdirs()

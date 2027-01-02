@@ -63,7 +63,7 @@ case class DistBenchOption(
     @option(
       prefix = "--remote-command",
       description =
-        "The command that starts `wvlet cluster worker` on ssh hosts (space-separated); by " +
+        "The command that starts `wvlet server worker` on ssh hosts (space-separated); by " +
           "default this JVM's class path is copied to them at the same paths and workers run on it"
     )
     remoteCommand: String = "",

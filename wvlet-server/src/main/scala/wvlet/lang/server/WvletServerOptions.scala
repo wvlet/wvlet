@@ -3,8 +3,8 @@ package wvlet.lang.server
 import wvlet.uni.cli.launcher.option
 
 /**
-  * The command line of `wvlet server`: what differs between starts. Each replaces its setting in
-  * `server.jsonc`, where all the others are ([[ServerFiles]])
+  * The command line of `wvlet server start`: what differs between starts. Each replaces its setting
+  * in `server.jsonc`, where all the others are ([[ServerFiles]])
   */
 case class WvletServerOptions(
     @option(prefix = "--port", description = "Server port. default:9090")
@@ -85,7 +85,7 @@ case class WvletServerOptions(
     @option(
       prefix = "--cluster-port",
       description =
-        "Coordinate a cluster: `wvlet cluster worker` processes join on this port with the token in WVLET_CLUSTER_TOKEN or the file WVLET_CLUSTER_TOKEN_FILE. default: no cluster"
+        "Coordinate a cluster: `wvlet server worker` processes join on this port with the token in WVLET_CLUSTER_TOKEN or the file WVLET_CLUSTER_TOKEN_FILE. default: no cluster"
     )
     clusterPort: Option[Int] = None,
     @option(

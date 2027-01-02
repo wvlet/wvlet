@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs the tasks of one machine for a wvlet server (`wvlet job submit`).
+"""Runs the tasks of one machine for a wvlet server (`wvlet server job submit`).
 
     WVLET_SERVER_TOKEN=... runner.py --server http://localhost:9090 --machine bench-1 --lock machine.lock
 

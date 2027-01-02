@@ -40,7 +40,7 @@ private[cli] object CommandSpec:
   * `wvlet build --dry-rn` would build
   */
 object UnknownOption:
-  private val helpPrefixes = Seq("-h", "--help")
+  private[cli] val helpPrefixes = Seq("-h", "--help")
 
   /** Fail when the command line has an option or argument that its command doesn't take */
   def reject(launcher: Launcher, args: Seq[String], program: String = "wvlet"): Unit = check(

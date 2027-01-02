@@ -16,6 +16,8 @@ In all of them, a worker that is stopped finishes its tasks before it exits, so 
 
 For data in an object store, give the server and every worker credentials for it, and allow the server to read it with `"allowRemote": ["s3://my-bucket/data/"]` in `server.jsonc`. A server reads no [remote files](../usage/remote-server.md#remote-files) otherwise.
 
+*Not released yet: newer than 2027.1.0 (the names of the server commands; see [`wvlet server`](../usage/cli-reference.md#wvlet-server) for those of 2027.1.0).*
+
 ## Server files
 
 The server reads its [settings](../usage/remote-server.md#server-settings) from files with fixed names. These let it listen beyond its own host, for users and for workers. Such a server needs users, so this also creates an admin with an API key:
@@ -69,7 +71,7 @@ On each host:
    sudo chown root:wvlet /etc/wvlet/* && sudo chmod 640 /etc/wvlet/*
    ```
 
-5. Install [`wvlet-server.service`](https://github.com/wvlet/wvlet/blob/main/packaging/systemd/wvlet-server.service) on the server's host, and [`wvlet-worker.service`](https://github.com/wvlet/wvlet/blob/main/packaging/systemd/wvlet-worker.service) on the workers, in `/etc/systemd/system/`. Then start them:
+5. Install [`wvlet-server.service`](https://github.com/wvlet/wvlet/blob/main/packaging/systemd/wvlet-server.service) on the server's host, and [`wvlet-worker.service`](https://github.com/wvlet/wvlet/blob/main/packaging/systemd/wvlet-worker.service) on the workers, in `/etc/systemd/system/`. Take them from the tag of the release that you run, since their commands can differ. Then start them:
 
    ```bash
    sudo systemctl daemon-reload
@@ -106,12 +108,12 @@ docker run --rm ghcr.io/wvlet/wvlet:<version> version
    kubectl create secret generic wvlet-access --from-file=api-keys.json --from-file=access.json
    ```
 
-2. Download the example, set the version, and adjust the CPU, memory, and storage. Mount your data in both StatefulSets, at the same path, unless it is in an object store.
+2. Download the example of the release that you run, set the version, and adjust the CPU, memory, and storage. Mount your data in both StatefulSets, at the same path, unless it is in an object store.
 
    The settings of `server.jsonc` are in the ConfigMap `wvlet-server` of the example. Add yours there. The server's pod has it and the secret `wvlet-access` in the folder `/etc/wvlet/server`, which the server can't write: change who may do what in the secret, since `grant` and `revoke` fail. To use a profile, mount its `profiles.json` as `/etc/wvlet/profiles.json`.
 
    ```bash
-   curl -fsSLO https://raw.githubusercontent.com/wvlet/wvlet/main/packaging/kubernetes/cluster.yaml
+   curl -fsSLO https://raw.githubusercontent.com/wvlet/wvlet/v<version>/packaging/kubernetes/cluster.yaml
    sed -i.bak "s/wvlet:VERSION/wvlet:<version>/" cluster.yaml
    ```
 

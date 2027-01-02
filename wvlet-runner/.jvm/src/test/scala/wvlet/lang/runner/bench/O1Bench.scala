@@ -40,9 +40,9 @@ import scala.collection.mutable
   * ./sbt "runnerJVM/Test/runMain wvlet.lang.runner.bench.O1Bench --target=wvlet --workload=tpcc --clients=16 --dir=target/o1"
   * }}}
   *
-  * The target `server` sends the same Wvlet statements over the network to the `wvlet server` at
-  * `url`, whose profile has an `oltp` connector `o1` on a store that the target `load` filled. It
-  * is the one to compare with PostgreSQL over JDBC (`PgBench`);
+  * The target `server` sends the same Wvlet statements over the network to the `wvlet server start`
+  * at `url`, whose profile has an `oltp` connector `o1` on a store that the target `load` filled.
+  * It is the one to compare with PostgreSQL over JDBC (`PgBench`);
   * `wvlet-oltp/scripts/pg-host-bench.sh` runs both.
   *
   * Options (`--name=value`): target (wvlet, api, server, load), url (server), workload (ycsb-a,

@@ -44,9 +44,9 @@ class UnknownOptionTest extends UniTest:
   test("should name the option whose value is missing or not a number") {
     error("run", "from t", "-p") shouldContain
       "Option -p requires a value. `wvlet run --help` lists the options"
-    error("job", "list", "--limit", "ten") shouldContain
+    error("server", "job", "list", "--limit", "ten") shouldContain
       "--limit must be a whole number, but is ten"
-    accept("job", "list", "--limit", "10")
+    accept("server", "job", "list", "--limit", "10")
   }
 
   test("should accept valid command lines") {
@@ -59,7 +59,7 @@ class UnknownOptionTest extends UniTest:
     accept("-L", "wvlet=debug", "build", "-s", "a+", "--var", "x=1", "--var", "y=2")
     accept("flow", "list", "-p", "prod")
     accept("workspace", "rm", "db", "docs", "a.md", "b.md", "-m", "clean up")
-    accept("job", "submit", "--label", "a=b", "--label", "c=d", "-f", "make test")
+    accept("server", "job", "submit", "--label", "a=b", "--label", "c=d", "-f", "make test")
     accept("skill", "install", "--agent", "claude", "--global")
   }
 

@@ -382,7 +382,7 @@ case class WvletServerConfig(
       }
     config
 
-  /** The folder of the projects deployed with `wvlet deploy` */
+  /** The folder of the projects deployed with `wvlet server deploy` */
   def resolvedProjectsDir: String = projectsDir.getOrElse(
     s"${ServerState.folderOf(workDir)}/${ServerState.Projects}"
   )
@@ -874,7 +874,7 @@ object WvletServer extends LogSupport:
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
-          s"wvlet server needs JDK ${MinJdkVersion} or later, but is running on JDK ${feature}. " +
+          s"wvlet server start needs JDK ${MinJdkVersion} or later, but is running on JDK ${feature}. " +
             "Set JAVA_HOME to a newer JDK, or install a wvlet package that bundles a Java runtime"
         )
 

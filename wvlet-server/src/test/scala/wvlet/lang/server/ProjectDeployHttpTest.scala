@@ -15,8 +15,8 @@ import wvlet.uni.io.IOPath
 import java.nio.file.Files
 
 /**
-  * `wvlet deploy` end to end: the client reads a project folder and uploads it over the server's
-  * RPC API, behind the bearer token, in chunks under the request size limit
+  * `wvlet server deploy` end to end: the client reads a project folder and uploads it over the
+  * server's RPC API, behind the bearer token, in chunks under the request size limit
   */
 class ProjectDeployHttpTest extends WvletDITest with Eventually:
   private val token       = "deploy-test-token"

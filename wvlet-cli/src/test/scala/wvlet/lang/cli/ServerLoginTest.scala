@@ -23,8 +23,8 @@ import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 /**
-  * `wvlet login` end to end: a server with OIDC sign-in, a fake identity provider that approves the
-  * device code at once, and the saved tokens refreshed and sent as the bearer token
+  * `wvlet server login` end to end: a server with OIDC sign-in, a fake identity provider that
+  * approves the device code at once, and the saved tokens refreshed and sent as the bearer token
   */
 class ServerLoginTest extends UniTest:
 

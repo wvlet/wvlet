@@ -332,7 +332,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv, protected val defaultProfi
             .INVALID_ARGUMENT
             .newException(
               "This session has no cluster: send the query to a server started with " +
-                "wvlet server --cluster-port",
+                "wvlet server start --cluster-port",
               u.sourceLocation
             )
         // Not in the engine session, which the sessions of a server share

@@ -17,6 +17,7 @@ import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.cli.TerminalIO
 import wvlet.uni.cli.launcher.CLArgument
 import wvlet.uni.cli.launcher.CLOption
+import wvlet.uni.cli.launcher.CommandLauncher
 import wvlet.uni.cli.launcher.HelpPrinter
 import wvlet.uni.cli.launcher.Launcher
 import wvlet.uni.io.FileSystem
@@ -159,42 +160,50 @@ end WvletCli
 
 object WvletCli:
 
-  /**
-    * The launcher of the npm and Native CLIs: the shared commands, `catalog`, and `flow`
-    */
-  def launcher: Launcher = addSharedCommands(
-    Launcher
-      .of[WvletCli]
-      .addModule[WvletCatalogCoreCommand](
+  /** The launcher of the npm and Native CLIs */
+  def launcher: Launcher = CommandTree.launcher[WvletCli](
+    Seq(
+      CommandTree.group[WvletCatalogCoreCommand](
         "catalog",
         "Compact L-Store databases (import and diff are in the JVM CLI)"
-      )
-      .addModule[WvletFlowCoreCommand](
+      ),
+      CommandTree.group[WvletFlowCoreCommand](
         "flow",
         "Run flows and show their runs (the scheduler, backfills, and changes of runs are in the JVM CLI)"
+      ),
+      CommandTree.group[WvletServerCoreCommand](
+        "server",
+        "Work with a wvlet server: sign in, deploy projects, and manage jobs (start and worker are in the JVM CLI)",
+        serverGroups
       )
+    ) ++ sharedGroups
   )
 
-  /** Adds the groups of commands that are the same in every CLI */
-  private[cli] def addSharedCommands(launcher: Launcher): Launcher = launcher
-    .addModule[WvletWorkspaceCommand](
+  /** The groups of commands that are the same in every CLI */
+  private[cli] def sharedGroups: Seq[CommandLauncher] = Seq(
+    CommandTree.group[WvletWorkspaceCommand](
       "workspace",
       "List, read, and change the files of an L-Store workspace"
-    )
-    .addModule[WvletModelCommand](
+    ),
+    CommandTree.group[WvletModelCommand](
       "model",
       "Propose shared models for the work that several queries repeat"
     )
-    .addModule[WvletProjectCommand](
+  )
+
+  /** The groups below `server`, the same in every CLI */
+  private[cli] def serverGroups: Seq[CommandLauncher] = Seq(
+    CommandTree.group[WvletProjectCommand](
       "project",
-      "List deployed projects and their revisions, or roll back"
-    )
-    .addModule[WvletJobCommand](
+      "List deployed projects and their revisions, roll back, or run a flow"
+    ),
+    CommandTree.group[WvletJobCommand](
       "job",
-      "List, show, cancel, and retry the jobs of a wvlet server, and run commands on its machines"
-    )
-    .addModule[WvletQueueCommand]("queue", "Show the job queues of a wvlet server")
-    .addModule[WvletTokenCommand]("token", "Make, list, and revoke API tokens of a wvlet server")
+      "List, show, cancel, and retry jobs, and run commands on the server's machines"
+    ),
+    CommandTree.group[WvletQueueCommand]("queue", "Show the job queues, and change their limits"),
+    CommandTree.group[WvletTokenCommand]("token", "Make, list, and revoke API tokens")
+  )
 
   /**
     * Run a command line. An unknown command or option is an error with the closest name. `wvlet`
@@ -202,16 +211,17 @@ object WvletCli:
     */
   def execute(launcher: Launcher, args: Array[String]): Unit =
     val prepared = protectLeadingComment(args)
-    val named    = launcher.withHelpPrinter(CommandHelp)
     UnknownCommand.report(launcher, prepared) {
       UnknownOption.reject(launcher, prepared.toSeq)
-      val result = named.execute(prepared)
+      val (path, _) = CommandTree.resolve(launcher, prepared.toSeq)
+      val named     = launcher.withHelpPrinter(CommandHelp(path))
+      val result    = named.execute(prepared)
       if result.executedMethod.isEmpty && !result.showedHelp then
-        named.execute(commandName(prepared).toSeq :+ "--help")
+        named.execute(path :+ "--help")
     }
 
-  /** The launcher's help, with `wvlet` in front of the command in its usage line */
-  private object CommandHelp extends HelpPrinter:
+  /** The launcher's help, with the whole command in its usage line, such as `wvlet server job` */
+  private class CommandHelp(path: Seq[String]) extends HelpPrinter:
     override def render(
         commandName: String,
         description: String,
@@ -219,14 +229,9 @@ object WvletCli:
         options: Seq[CLOption],
         arguments: Seq[CLArgument],
         subCommands: Seq[(String, String)]
-    ): String =
-      // The launcher calls a command without a name "command"
-      val name =
-        if commandName == "command" then
-          "wvlet"
-        else
-          s"wvlet ${commandName}"
-      HelpPrinter.default.render(name, description, usage, options, arguments, subCommands)
+    ): String = HelpPrinter
+      .default
+      .render(("wvlet" +: path).mkString(" "), description, usage, options, arguments, subCommands)
 
   private val queryCommands = Set("run", "compile", "to_wvlet")
 
@@ -246,16 +251,17 @@ object WvletCli:
       args
 
   /** Commands that only the JVM CLI (`WvletMain`) has */
-  val jvmOnlyCommands: Set[String] = Set("server")
+  val jvmOnlyCommands: Set[Seq[String]] = Set(
+    Seq("server", "start"),
+    Seq("server", "worker"),
+    Seq("catalog", "import"),
+    Seq("catalog", "diff"),
+    Seq("flow", "backfill"),
+    Seq("flow", "scheduler")
+  )
 
   /** The rows of the default box output, as the JVM CLI and the REPL show them */
   private[cli] val DisplayRows: Int = 40
-
-  /** Subcommands that only the JVM CLI has, by command */
-  val jvmOnlySubcommands: Map[String, Set[String]] = Map(
-    "catalog" -> Set("import", "diff"),
-    "flow"    -> Set("backfill", "scheduler")
-  )
 
   // The options of WvletCliGlobalOption that take a value, so their value is not taken for the
   // command name. Update together with WvletCliGlobalOption
@@ -280,25 +286,15 @@ object WvletCli:
     * Fail with a message naming the JVM CLI when argv selects one of its commands, instead of the
     * launcher's generic unknown-command error
     */
-  def rejectJvmOnlyCommand(args: Array[String]): Unit = commandName(args)
-    .flatMap { cmd =>
-      if jvmOnlyCommands.contains(cmd) then
-        Some(cmd)
-      else
-        jvmOnlySubcommands
-          .get(cmd)
-          .flatMap { subs =>
-            args
-              .dropWhile(_ != cmd)
-              .drop(1)
-              .find(!_.startsWith("-"))
-              .filter(subs.contains)
-              .map(sub => s"${cmd} ${sub}")
-          }
-    }
-    .foreach { cmd =>
-      throw jvmOnly(s"wvlet ${cmd}")
-    }
+  def rejectJvmOnlyCommand(args: Array[String]): Unit =
+    val (path, rest) = CommandTree.resolve(launcher, args.toSeq)
+    rest
+      .headOption
+      .map(path :+ _)
+      .filter(jvmOnlyCommands.contains)
+      .foreach { command =>
+        throw jvmOnly(("wvlet" +: command).mkString(" "))
+      }
 
   /** The error of a command or option that only the JVM CLI has */
   private[cli] def jvmOnly(what: String): Throwable = StatusCode

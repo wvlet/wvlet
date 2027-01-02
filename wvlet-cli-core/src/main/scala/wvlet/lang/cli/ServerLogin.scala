@@ -38,9 +38,9 @@ import wvlet.uni.weaver.Weaver
 import scala.util.control.NonFatal
 
 /**
-  * `wvlet login`: signs a user in to a wvlet server with the server's identity provider (OAuth
-  * device authorization grant), and keeps the tokens under `credentials/` in [[WvletHome]], one
-  * pair of files per server: `<host>_<port>.json` (tokens, owner-only) and
+  * `wvlet server login`: signs a user in to a wvlet server with the server's identity provider
+  * (OAuth device authorization grant), and keeps the tokens under `credentials/` in [[WvletHome]],
+  * one pair of files per server: `<host>_<port>.json` (tokens, owner-only) and
   * `<host>_<port>.client.json` (the provider's issuer, client id, and token endpoint, so a refresh
   * needs no discovery).
   *
@@ -97,7 +97,9 @@ class ServerLogin(credentialsDir: => String) extends LogSupport:
   /** Sign in to a server with this [[loginConfig]] */
   def login(baseUri: String, show: String => Unit, serverConfig: => Option[LoginConfig]): WhoAmI =
     if !LoginCompat.canLogin then
-      throw StatusCode.NOT_IMPLEMENTED.newException("wvlet login needs the JVM or native wvlet CLI")
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException("wvlet server login needs the JVM or native wvlet CLI")
     val config = serverConfig.getOrElse {
       throw StatusCode
         .INVALID_ARGUMENT
@@ -182,7 +184,7 @@ class ServerLogin(credentialsDir: => String) extends LogSupport:
           if e.error == OAuthException.LoginRequired || e.error == "invalid_grant" =>
         throw StatusCode
           .UNAUTHENTICATED
-          .newException(s"The sign-in to ${baseUri} expired; run wvlet login again")
+          .newException(s"The sign-in to ${baseUri} expired; run wvlet server login again")
     end try
   }
 

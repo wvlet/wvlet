@@ -11,9 +11,13 @@ class CommandHelpTest extends UniTest:
   )
 
   test("should print the help of every group without a command") {
-    val groups = CommandHelpTest.groupsOf(WvletCli.launcher)
+    val groups =
+      Nil +:
+        CommandTree
+          .paths(WvletCli.launcher)
+          .filter(CommandSpec.of(WvletCli.launcher, _).commands.nonEmpty)
     groups shouldContain Nil
-    groups shouldContain Seq("job")
+    groups shouldContain Seq("server", "job")
     groups.foreach { group =>
       val command = ("wvlet" +: group).mkString(" ")
       val help    = run(group)
@@ -25,21 +29,17 @@ class CommandHelpTest extends UniTest:
 
   test("should print the help after global options") {
     run(Seq("-l", "warn")) shouldBe run(Seq("-h"))
-    run(Seq("-l", "warn", "job")) shouldBe run(Seq("job", "-h"))
+    run(Seq("-l", "warn", "server", "job")) shouldBe run(Seq("server", "job", "-h"))
+  }
+
+  test("should print the help of the group that -h follows") {
+    run(Seq("-h", "server")) shouldBe run(Nil)
+    run(Seq("server", "-h", "job")) shouldBe run(Seq("server"))
   }
 
   test("should name the whole command in the help of a subcommand") {
-    run(Seq("job", "list", "-h")) shouldContain "usage: wvlet job list ["
+    run(Seq("server", "job", "list", "-h")) shouldContain "usage: wvlet server job list ["
     run(Seq("run", "-h")) shouldContain "usage: wvlet run ["
   }
 
 end CommandHelpTest
-
-object CommandHelpTest:
-  /** The paths of `wvlet` and its groups of commands */
-  def groupsOf(launcher: Launcher, path: Seq[String] = Nil): Seq[Seq[String]] =
-    val commands = CommandSpec.of(launcher, path).commands
-    if commands.isEmpty then
-      Nil
-    else
-      path +: commands.flatMap(c => groupsOf(launcher, path :+ c))

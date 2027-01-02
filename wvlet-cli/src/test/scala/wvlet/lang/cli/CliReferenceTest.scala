@@ -213,8 +213,8 @@ object CliReferenceTest:
 
   /** Options that the reference leaves out, with the reason */
   val internalOptions: Map[(String, String), String] = Map(
-    ("server", "--quit-immediately")         -> "boot tests of the package use it",
-    ("cluster worker", "--heartbeat-millis") ->
+    ("server start", "--quit-immediately")  -> "boot tests of the package use it",
+    ("server worker", "--heartbeat-millis") ->
       "for tests: the server's own interval has no setting, and the two must agree"
   )
 

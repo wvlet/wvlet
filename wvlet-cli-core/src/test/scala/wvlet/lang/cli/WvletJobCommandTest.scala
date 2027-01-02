@@ -31,7 +31,9 @@ import wvlet.uni.weaver.Weaver
 
 import java.time.Instant
 
-/** The output of `wvlet job` and `wvlet queue`, and the queue options of `wvlet run` */
+/**
+  * The output of `wvlet server job` and `wvlet server queue`, and the queue options of `wvlet run`
+  */
 class WvletJobCommandTest extends UniTest:
 
   test("should show which flow a flow run job ran") {

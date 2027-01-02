@@ -4,7 +4,7 @@ One query can read tables of several connectors: join a Trino table with a local
 
 Think of Trino and Snowflake as remote warehouses and the Wvlet engine as your local engine: a query whose data all sits in one warehouse is sent there as SQL, and a query that mixes sites reads only what it needs from each.
 
-Federated queries work in the JVM `wvlet` CLI, the REPL, and `wvlet server`. The npm and native CLIs run a query on one engine only (see [Limitations](federated-queries-reference.md#limitations)).
+Federated queries work in the JVM `wvlet` CLI, the REPL, and `wvlet server start`. The npm and native CLIs run a query on one engine only (see [Limitations](federated-queries-reference.md#limitations)).
 
 ## Set up a profile
 

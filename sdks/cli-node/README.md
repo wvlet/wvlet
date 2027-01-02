@@ -21,7 +21,7 @@ wvlet run "from 'data.parquet' limit 10"
 wvlet run -f query.wv --format csv
 ```
 
-Run `wv` to open the interactive shell. `wvlet` prints the list of commands. `wvlet build` builds materialized models one model at a time (see [Model Pipelines](https://wvlet.org/wvlet/docs/syntax/model-pipelines)). `wvlet flow run` runs [flows](https://wvlet.org/wvlet/docs/syntax/flow) one stage at a time. `wvlet server`, the flow scheduler, parallel stages and builds, and JDBC connectors such as Snowflake are not in this package; install the JVM CLI for them (see [Installation](https://wvlet.org/wvlet/docs/usage/install)).
+Run `wv` to open the interactive shell. `wvlet` prints the list of commands. `wvlet build` builds materialized models one model at a time (see [Model Pipelines](https://wvlet.org/wvlet/docs/syntax/model-pipelines)). `wvlet flow run` runs [flows](https://wvlet.org/wvlet/docs/syntax/flow) one stage at a time. `wvlet server start`, the flow scheduler, parallel stages and builds, and JDBC connectors such as Snowflake are not in this package; install the JVM CLI for them (see [Installation](https://wvlet.org/wvlet/docs/usage/install)).
 
 ## Updating
 

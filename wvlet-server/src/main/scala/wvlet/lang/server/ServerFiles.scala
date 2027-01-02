@@ -33,8 +33,9 @@ import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
 
 /**
-  * The files of `wvlet server`, each with a fixed name in the `server` folder of [[WvletHome]]. The
-  * work folder may be a project that someone else wrote, so the server takes no settings from it.
+  * The files of `wvlet server start`, each with a fixed name in the `server` folder of
+  * [[WvletHome]]. The work folder may be a project that someone else wrote, so the server takes no
+  * settings from it.
   *
   * A file that is there but can't be read stops the server. A missing one is only a file that the
   * operator never made when the whole folder is missing, or when `server.jsonc` says so: see

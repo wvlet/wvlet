@@ -126,7 +126,7 @@ def jar(*classes):
     return out.getvalue()
 
 
-OLD_JAR, NEW_JAR = jar("wvlet/lang/server/WvletServer.class"), jar(server.SERVER_FILES_CLASS)
+OLD_JAR, NEW_JAR = jar("wvlet/lang/server/ServerFiles.class"), jar(server.SERVER_CLASS)
 
 
 class OldBuildTest(unittest.TestCase):
@@ -136,8 +136,8 @@ class OldBuildTest(unittest.TestCase):
         self.home = Path(folder.name)
 
     def test_the_class_that_tells_a_new_build_is_in_the_source(self):
-        source = server.SCRIPTS.parent.parent / "wvlet-server/src/main/scala" / server.SERVER_FILES_CLASS
-        self.assertIn("object ServerFiles", source.with_suffix(".scala").read_text())
+        source = server.SCRIPTS.parent.parent / "wvlet-cli/src/main/scala" / server.SERVER_CLASS
+        self.assertIn("def start(", source.with_suffix(".scala").read_text())
 
     def package(self, content):
         path = self.home / "wvlet-cli-1.tar.gz"
@@ -149,7 +149,7 @@ class OldBuildTest(unittest.TestCase):
         return path
 
     def test_an_old_package_is_refused_before_anything_runs(self):
-        self.assertTrue(server.reads_server_files(self.package(NEW_JAR)))
+        self.assertTrue(server.has_server_start(self.package(NEW_JAR)))
         config = self.home / "config.json"
         config.write_text(json.dumps(CONFIG))
         with mock.patch.object(sys, "argv", ["server.py", str(config), "--package", str(self.package(OLD_JAR))]), \

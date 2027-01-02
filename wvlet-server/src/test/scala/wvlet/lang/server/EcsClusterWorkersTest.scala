@@ -116,9 +116,9 @@ class EcsClusterWorkersTest extends UniTest with Eventually:
 
     ecs.onStop = arn => Option(processes.get(arn)).foreach(_.destroy())
 
-    // As `wvlet cluster worker` passes them on
+    // As `wvlet server worker` passes them on
     private def workerArguments(command: Seq[String]): Seq[String] =
-      command.take(2) shouldBe Seq("cluster", "worker")
+      command.take(2) shouldBe Seq("server", "worker")
       command
         .drop(2)
         .grouped(2)

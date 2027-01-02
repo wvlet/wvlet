@@ -2,7 +2,6 @@ package wvlet.lang.cli
 
 import wvlet.uni.cli.launcher.CommandLineTokenizer
 import wvlet.uni.cli.launcher.Launcher
-import wvlet.uni.cli.launcher.command
 import wvlet.uni.design.Design
 import wvlet.uni.http.HttpException
 import wvlet.uni.log.LogLevel
@@ -17,21 +16,23 @@ import wvlet.lang.runner.ModelBuildPlan
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.engine.GpuPlugin
-import wvlet.lang.server.WvletServer
-import wvlet.lang.server.WvletServerOptions
 
 import java.nio.file.Files
 
 object WvletMain:
-  private[cli] def launcher: Launcher = WvletCli.addSharedCommands(
-    Launcher
-      .of[WvletMain]
-      .addModule[WvletFlowCommand]("flow", "Manage and run flows")
-      .addModule[WvletClusterCommand]("cluster", "Run a worker of a distributed query cluster")
-      .addModule[WvletCatalogCommand](
+  private[cli] def launcher: Launcher = CommandTree.launcher[WvletMain](
+    Seq(
+      CommandTree.group[WvletCatalogCommand](
         "catalog",
         "Import database table schemas as Wvlet type definitions, or compact L-Store databases"
+      ),
+      CommandTree.group[WvletFlowCommand]("flow", "Manage and run flows"),
+      CommandTree.group[WvletServerCommand](
+        "server",
+        "Start a wvlet server, or work with one: sign in, deploy projects, and manage jobs",
+        WvletCli.serverGroups
       )
+    ) ++ WvletCli.sharedGroups
   )
 
   private[cli] def wrap(body: => Unit): Unit =
@@ -98,8 +99,8 @@ end WvletMain
 /**
   * The JVM `wvlet` command: the commands shared with the npm and Native distributions
   * ([[WvletCliCommands]]), run with the JVM connectors (`build` runs on the flow executor), plus
-  * the JVM-only `server`, `flow`, and `catalog` commands; `install` installs JDBC drivers and the
-  * GPU accelerator here
+  * the JVM-only commands of `server`, `flow`, and `catalog`; `install` installs JDBC drivers and
+  * the GPU accelerator here
   */
 class WvletMain(opts: WvletCliGlobalOption) extends WvletCliCommands:
 
@@ -143,11 +144,6 @@ class WvletMain(opts: WvletCliGlobalOption) extends WvletCliCommands:
     end match
 
   end installComponent
-
-  @command(description = "Start the wvlet server and its web UI")
-  def server(options: WvletServerOptions): Unit =
-    handleError(WvletServer.requireJdk())
-    WvletServer.startServer(options)
 
   /** Run `f` with a compiler for the options and the effective profile */
   private def withCompiler[A](compilerOption: WvletCliCompileOption, profile: Profile)(

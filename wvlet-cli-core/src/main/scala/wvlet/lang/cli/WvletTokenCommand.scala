@@ -20,8 +20,8 @@ import wvlet.uni.cli.launcher.option
 import wvlet.uni.json.JSON.*
 
 /**
-  * The `wvlet token` group, shared by the JVM, npm, and Native CLIs: makes, lists, and revokes the
-  * API tokens of a wvlet server
+  * The `wvlet server token` group, shared by the JVM, npm, and Native CLIs: makes, lists, and
+  * revokes the API tokens of a wvlet server
   */
 class WvletTokenCommand(opts: WvletCliGlobalOption):
   import ServerHttpApi.text
@@ -74,7 +74,7 @@ class WvletTokenCommand(opts: WvletCliGlobalOption):
   @command(description = "Revoke an API token, which stops it at its next use")
   def revoke(
       server: WvletProjectServerOption,
-      @argument(description = "Id of the token, as wvlet token list shows it")
+      @argument(description = "Id of the token, as wvlet server token list shows it")
       id: String
   ): Unit =
     if !id.matches("[A-Za-z0-9]+") then
@@ -86,7 +86,7 @@ end WvletTokenCommand
 object WvletTokenCommand:
   import ServerHttpApi.text
 
-  /** One line of `wvlet token list` */
+  /** One line of `wvlet server token list` */
   private[cli] def describe(t: JSONObject): String = Seq(
     Some(text(t, "id")),
     Some(text(t, "name")),

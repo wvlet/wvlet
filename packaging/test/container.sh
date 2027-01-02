@@ -31,9 +31,9 @@ chmod 755 "${work}" "${work}/server" && chmod 644 "${work}"/server/*
 docker network create "${net}" > /dev/null
 run() { docker run -d --network "${net}" -e WVLET_CLUSTER_TOKEN=container-test --name "$@" > /dev/null; }
 run wvlet-test-server -p 127.0.0.1:19090:9090 -v "${work}:/etc/wvlet:ro" -e WVLET_HOME=/etc/wvlet \
-  "${image}" server
+  "${image}" server start
 for w in wvlet-test-w1 wvlet-test-w2; do
-  run "${w}" "${image}" cluster worker --coordinator http://wvlet-test-server:9091 --advertise "${w}"
+  run "${w}" "${image}" server worker --coordinator http://wvlet-test-server:9091 --advertise "${w}"
 done
 python3 "${here}/check_cluster.py" http://127.0.0.1:19090 2 /data/lineitem.parquet \
   docker stop -t 60 wvlet-test-w1

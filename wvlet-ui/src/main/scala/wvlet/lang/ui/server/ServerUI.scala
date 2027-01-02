@@ -31,7 +31,7 @@ import scala.scalajs.js
 import scala.util.Try
 
 /**
-  * The web UI of `wvlet server`. A rail on the left names four jobs, each a question a person
+  * The web UI of `wvlet server start`. A rail on the left names four jobs, each a question a person
   * brings to the server, then the raw lists they drill down to. A live strip on top shows the
   * server's load. The shell polls the server once a second for every view
   */
