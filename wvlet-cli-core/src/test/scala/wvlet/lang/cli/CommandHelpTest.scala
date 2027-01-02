@@ -1,6 +1,7 @@
 package wvlet.lang.cli
 
 import wvlet.uni.cli.launcher.Launcher
+import wvlet.uni.cli.launcher.command
 import wvlet.uni.test.UniTest
 
 /** `wvlet` and its groups without a command print the same help as with `-h` */
@@ -27,8 +28,17 @@ class CommandHelpTest extends UniTest:
     }
   }
 
-  test("should list every command under one heading") {
+  test("should follow the rules of the command tree") {
     CommandHelpTest.problemsOf(WvletCli.launcher) shouldBe Nil
+  }
+
+  test("should find commands that break the rules") {
+    CommandHelpTest.problemsOf(Launcher.of[CommandHelpTest.BadCommands]) shouldBe
+      Seq(
+        "bad_name is not in lower case joined by `-`",
+        "bad_name is not an approved top-level command",
+        "bad_name is under 0 headings"
+      )
   }
 
   test("should show the headings, and the commands that the distribution adds") {
@@ -61,13 +71,41 @@ class CommandHelpTest extends UniTest:
 end CommandHelpTest
 
 object CommandHelpTest:
-  /** Commands that the help would leave out or show twice */
+  /** A new one needs the maintainer's approval: see "CLI and REPL" in design/principles.md */
+  private val approvedTopLevel = Set(
+    "run",
+    "compile",
+    "convert",
+    "repl",
+    "init",
+    "build",
+    "model",
+    "flow",
+    "catalog",
+    "store",
+    "workspace",
+    "server",
+    "plugin",
+    "skill",
+    "upgrade"
+  )
+
+  /** What breaks the rules of the command tree in design/principles.md */
   def problemsOf(launcher: Launcher): Seq[String] =
     for
       path <- Nil +: CommandTree.paths(launcher)
       headings = CommandHeadings.of(path).flatMap(_._2)
-      if headings.nonEmpty
       command <- CommandSpec.of(launcher, path).commands
       n = headings.count(_ == command)
-      if n != 1
-    yield s"${(path :+ command).mkString(" ")} is under ${n} headings"
+      problem <-
+        Option.when(!command.matches("[a-z]+(-[a-z]+)*"))("is not in lower case joined by `-`") ++
+          Option.when(path.isEmpty && !approvedTopLevel(command))(
+            "is not an approved top-level command"
+          ) ++ Option.when(headings.nonEmpty && n != 1)(s"is under ${n} headings")
+    yield s"${(path :+ command).mkString(" ")} ${problem}"
+
+  class BadCommands:
+    @command
+    def bad_name(): Unit = ()
+
+end CommandHelpTest

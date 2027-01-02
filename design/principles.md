@@ -28,6 +28,10 @@ Use this page to settle how Wvlet should behave for the people and agents who us
 ## CLI and REPL
 
 - `wvlet` is [the single command](../website/docs/usage/cli-reference.md) of every distribution. A shared option means the same in each; put shared commands in `wvlet-cli-core`, not in one platform's CLI.
+- Daily work on a project is verb first: `wvlet build`. Everything else is `wvlet <noun> <verb>`, such as `wvlet store check`. Names are in lower case joined by `-`, and say what people call the thing, not its name in the code.
+- A new top-level command needs the maintainer's approval, since each one makes `wvlet -h` harder to read. Put a command in a group first. `CommandHelpTest` holds the approved names and the rules on names and headings.
+- `wvlet` and every group without a command print the same help as with `-h`, and wait for nothing. `wv` is the interactive shell in every distribution, and `wvlet repl` is the same.
+- A command that talks to a server works without options: it uses the server of the last sign-in, or the local one, and says which. See [the server a command uses](../website/docs/usage/cli-reference.md#wvlet-server).
 - Scripts and agents call the CLI without a terminal. Never wait for input there, and exit with a non-zero status when a statement or a `test` fails.
 - A preview writes nothing, and says "unknown" rather than "unchanged" when it can't prove it. See [previewing a build](incremental.md#previewing-a-build).
 
