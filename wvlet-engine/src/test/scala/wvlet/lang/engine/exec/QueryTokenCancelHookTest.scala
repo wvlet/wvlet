@@ -23,7 +23,7 @@ class QueryTokenCancelHookTest extends UniTest:
   test("should run a hook of an inner query when the outer query is cancelled") {
     var stopped = 0
     val e       = intercept[WvletLangException] {
-      QueryToken.asQuery { outer =>
+      CancelledQuery.run { outer =>
         QueryToken.asQuery { _ =>
           QueryToken.current.onCancel(() => stopped += 1)
           outer.cancel()
@@ -38,7 +38,7 @@ class QueryTokenCancelHookTest extends UniTest:
   test("should not run a hook removed before the cancellation") {
     var stopped = 0
     intercept[WvletLangException] {
-      QueryToken.asQuery { t =>
+      CancelledQuery.run { t =>
         QueryToken.current.onCancel(() => stopped += 1).close()
         t.cancel()
         QueryToken.check()
@@ -50,7 +50,7 @@ class QueryTokenCancelHookTest extends UniTest:
   test("should run a hook at once on a query already cancelled") {
     var stopped = 0
     intercept[WvletLangException] {
-      QueryToken.asQuery { t =>
+      CancelledQuery.run { t =>
         t.cancel()
         t.onCancel(() => stopped += 1)
         QueryToken.check()

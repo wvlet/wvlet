@@ -16,7 +16,7 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ScanSpec
-import wvlet.lang.engine.exec.QueryToken
+import wvlet.lang.engine.exec.CancelledQuery
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.MemoryObjectStore
@@ -139,7 +139,7 @@ class LostUploadTest extends UniTest:
     withStore { (s, storage) =>
       s.lose(100, landed = false)(_ => true)
       val e = intercept[WvletLangException] {
-        QueryToken.asQuery { token =>
+        CancelledQuery.run { token =>
           s.onLoss = () => token.cancel()
           storage.putNew("data/1/a", Array[Byte](1))
         }

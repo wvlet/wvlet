@@ -15,7 +15,7 @@ package wvlet.lang.engine.catalog
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.engine.exec.QueryToken
+import wvlet.lang.engine.exec.CancelledQuery
 import wvlet.uni.http.Http
 import wvlet.uni.http.HttpAsyncChannel
 import wvlet.uni.http.HttpChannel
@@ -134,7 +134,7 @@ class RemoteHttpTest extends UniTest:
     def sent(method: HttpMethod, wrap: HttpClientConfig => HttpClientConfig): Int =
       var n = 0
       intercept[WvletLangException] {
-        QueryToken.asQuery { token =>
+        CancelledQuery.run { token =>
           token.cancel()
           n = send(method, 1, closed, async = false, wrap)._2
         }

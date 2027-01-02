@@ -19,7 +19,7 @@ import wvlet.lang.compiler.query.QueryMetric
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.engine.exec.QueryProgress
-import wvlet.lang.engine.exec.QueryToken
+import wvlet.lang.engine.exec.CancelledQuery
 import wvlet.lang.model.expr.UdfScript
 import wvlet.uni.test.UniTest
 
@@ -116,7 +116,7 @@ class ScriptProcessTest extends UniTest:
       p.call(IndexedSeq("1"))
       val start = System.nanoTime()
       val e     = intercept[WvletLangException] {
-        QueryToken.asQuery { t =>
+        CancelledQuery.run { t =>
           // Progress is reported by a check that passes, so the call waits once before it stops
           t.progress = QueryProgress(
             new QueryProgressMonitor:

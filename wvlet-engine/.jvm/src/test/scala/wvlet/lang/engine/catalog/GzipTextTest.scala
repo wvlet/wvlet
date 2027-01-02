@@ -15,7 +15,7 @@ package wvlet.lang.engine.catalog
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.engine.exec.QueryToken
+import wvlet.lang.engine.exec.CancelledQuery
 import wvlet.lang.engine.exec.SpillCompat
 import wvlet.lang.engine.exec.SpilledInflatedFiles
 import wvlet.lang.engine.vector.Batch
@@ -177,7 +177,7 @@ class GzipTextTest extends UniTest with Eventually:
 
     val good = write("e.csv.gz", z)
     val e    = intercept[WvletLangException] {
-      QueryToken.asQuery { t =>
+      CancelledQuery.run { t =>
         t.cancel()
         files.reading(good, "e", unchecked(_))(textOf)
       }

@@ -225,7 +225,7 @@ class SortSpillTest extends SpillTests:
     val keys   = IndexedSeq(SortKey(ColRef(0, PType.Int64, "k"), true, false))
     val merge  = SortSpill.Merge(schema, keys, IndexedSeq(run, run), Long.MaxValue)
     intercept[WvletLangException] {
-      QueryToken.asQuery { token =>
+      CancelledQuery.run { token =>
         token.cancel()
         merge.next()
       }
