@@ -98,7 +98,7 @@ object WvletTokenCommand:
 
   private def post(server: WvletProjectServerOption, path: String, body: JSONObject): JSONObject =
     val (url, token) = server.endpoint
-    post(url, token, path, body)
+    server.reach(post(url, token, path, body))
 
   private[cli] def post(
       url: String,

@@ -55,6 +55,14 @@ class ServerLogin(credentialsDir: => String) extends LogSupport:
   private def clientFile(baseUri: String): String =
     s"${credentialsDir}/${credentialKey(baseUri)}.client.json"
 
+  // No sign-in has this name, since theirs have a port
+  private def lastServerFile: String = s"${credentialsDir}/last-server"
+
+  /** The server of the last sign-in, until the user signs out of it */
+  def lastServer: Option[String] = Option
+    .when(FileSystem.exists(lastServerFile))(FileSystem.readString(lastServerFile).trim)
+    .filter(_.nonEmpty)
+
   /** How the server at `baseUri` signs users in; None when it has no sign-in */
   def loginConfig(baseUri: String): Option[LoginConfig] =
     val client = Http.client.noRetry.newSyncClient
@@ -80,10 +88,17 @@ class ServerLogin(credentialsDir: => String) extends LogSupport:
     * Sign in to the server at `baseUri`: show the code and URL to approve, wait for the approval,
     * and save the tokens. `show` prints the instructions
     */
-  def login(baseUri: String, show: String => Unit): WhoAmI =
+  def login(baseUri: String, show: String => Unit): WhoAmI = login(
+    baseUri,
+    show,
+    loginConfig(baseUri)
+  )
+
+  /** Sign in to a server with this [[loginConfig]] */
+  def login(baseUri: String, show: String => Unit, serverConfig: => Option[LoginConfig]): WhoAmI =
     if !LoginCompat.canLogin then
       throw StatusCode.NOT_IMPLEMENTED.newException("wvlet login needs the JVM or native wvlet CLI")
-    val config = loginConfig(baseUri).getOrElse {
+    val config = serverConfig.getOrElse {
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
@@ -117,12 +132,16 @@ class ServerLogin(credentialsDir: => String) extends LogSupport:
     val saved = SavedClient(config.issuer, clientId, oauth.tokenEndpoint)
     FileSystem.writeString(clientFile(baseUri), Weaver.of[SavedClient].toJson(saved))
     storeOf(saved, baseUri).save(tokens)
-    whoAmI(baseUri, tokens.idToken)
+    val me = whoAmI(baseUri, tokens.idToken)
+    FileSystem.writeString(lastServerFile, baseUri)
+    me
 
   end login
 
   /** Forget the sign-in to `baseUri`. True when one was saved */
   def logout(baseUri: String): Boolean =
+    if lastServer.exists(credentialKey(_) == credentialKey(baseUri)) then
+      FileSystem.deleteIfExists(lastServerFile)
     val hadTokens = FileSystem.deleteIfExists(tokenFile(baseUri))
     FileSystem.deleteIfExists(clientFile(baseUri)) || hadTokens
 
