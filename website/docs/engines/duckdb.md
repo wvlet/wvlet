@@ -13,10 +13,10 @@ Run Wvlet queries on an in-process DuckDB. Wvlet compiles each query to DuckDB S
 
 ## Run a query on DuckDB {#usage-examples}
 
-Add `-t duckdb` to `wvlet run`, `wvlet repl`, `wvlet build`, or `wvlet flow run`. Without it, or a DuckDB profile, they use the Wvlet engine. `wvlet compile` is the exception: it generates DuckDB SQL by default.
+Add `-t duckdb` to `wvlet run`, `wv`, `wvlet build`, or `wvlet flow run`. Without it, or a DuckDB profile, they use the Wvlet engine. `wvlet compile` is the exception: it generates DuckDB SQL by default.
 
 ```bash
-$ wvlet repl -t duckdb
+$ wv -t duckdb
 wv> from 'https://shell.duckdb.org/data/tpch/0_01/parquet/customer.parquet'
   | group by c_mktsegment
   | agg _.count
@@ -55,7 +55,7 @@ To use DuckDB without typing `-t duckdb`, or next to other engines, add it to `~
 ```
 
 ```bash
-wvlet repl -p duck
+wv -p duck
 ```
 
 The session starts in DuckDB's in-memory database (catalog `memory`, schema `main`), so its tables are gone when the session ends. To keep tables, for example those of `wvlet build`, set the database file of the profile with `"properties": { "path": "/data/shop.duckdb" }`, or open a database file in a query.

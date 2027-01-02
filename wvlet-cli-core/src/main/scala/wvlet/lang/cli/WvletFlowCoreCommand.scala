@@ -32,11 +32,6 @@ class WvletFlowCoreCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands
 
   override protected def flowLogLevel: LogLevel = opts.consoleLogLevel
 
-  @command(description = "Show the usage of flow commands", isDefault = true)
-  def help: Unit = println(
-    "Usage: wvlet flow (run <flow>|list|show <flow>|session [list|show <run_id>]) (flow scheduler, backfill, and session cancel, resume, and clean are in the JVM CLI)"
-  )
-
   @command(description = "Run a flow defined in the working folder, one stage at a time")
   def run(
       flowOption: WvletFlowOption,

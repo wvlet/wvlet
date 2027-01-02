@@ -41,7 +41,7 @@ List every connector you want to query in one profile of `~/.wvlet/profiles.json
 }
 ```
 
-Start the REPL with `wvlet repl -p dev`, or run a file with `wvlet run -f report.wv -p dev`.
+Start the shell with `wv -p dev`, or run a file with `wvlet run -f report.wv -p dev`.
 
 ## A first federated query
 

@@ -27,12 +27,6 @@ class WvletTokenCommand(opts: WvletCliGlobalOption):
   import ServerHttpApi.text
   import WvletTokenCommand.*
 
-  @command(description = "Show the usage of token commands", isDefault = true)
-  def help: Unit = println(
-    "Usage: wvlet token create <name> [--days n] [--service account [--org name]] | list |" +
-      " revoke <id> (with --server <url> or -p <profile>)"
-  )
-
   @command(description = "Make an API token that expires, and print it. It is shown only once")
   def create(
       server: WvletProjectServerOption,

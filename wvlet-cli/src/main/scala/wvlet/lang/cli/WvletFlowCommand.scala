@@ -60,9 +60,6 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands wit
       profile: Option[Profile]
   ): LoadedFlows = FlowRunLauncher.loadFlows(workFolder, workEnv, profile)
 
-  @command(description = "Show the usage of flow commands", isDefault = true)
-  def help: Unit = info("Usage: wvlet flow <run|list|show> ...")
-
   @command(description = "Run a flow defined in the working folder")
   def run(
       flowOption: WvletFlowOption,

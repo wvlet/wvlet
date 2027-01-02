@@ -43,16 +43,9 @@ object WvletMain:
       case e: IllegalArgumentException if e.getCause != null =>
         throw e.getCause
 
-  /**
-    * `wvlet` with no arguments on an interactive terminal opens the REPL, like `duckdb` or
-    * `python`. Pipes, CI, and agents get the version instead, so a bare `wvlet` never waits for
-    * input there.
-    */
   def main(args: Array[String]): Unit =
     if GitRemoteHelper.isInvocation(args) then
       runGitRemoteHelper(args.tail)
-    else if args.isEmpty && isInteractiveTerminal then
-      WvletREPLMain.main(args)
     else
       runMain(WvletCli.execute(launcher, args))
 
@@ -99,12 +92,6 @@ object WvletMain:
         if !isInSbt then
           System.exit(1)
         throw e
-
-  /**
-    * True when stdin and stdout are a terminal. `System.console()` also exists for redirected
-    * streams, so `Console.isTerminal` decides
-    */
-  def isInteractiveTerminal: Boolean = Option(System.console()).exists(_.isTerminal)
 
 end WvletMain
 

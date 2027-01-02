@@ -62,9 +62,7 @@ class CliReferenceTest extends UniTest:
     // Enough to know that the launcher and the page were read
     commands.size > 50 shouldBe true
     usages.size > 50 shouldBe true
-    val expected = commands
-      .keySet
-      .filterNot(c => isGroup(c) || c.endsWith(" help") || internalCommands.contains(c))
+    val expected   = commands.keySet.filterNot(c => isGroup(c) || internalCommands.contains(c))
     val documented = usages.map(_.command).toSet
     reportAll(
       (expected ++ npmCommands -- documented).map(c =>
@@ -119,7 +117,7 @@ class CliReferenceTest extends UniTest:
     )
   }
 
-  test("the wv alias takes the options of wvlet repl") {
+  test("wv takes the options of wvlet repl") {
     val wv = CommandSpec.of(WvletREPLMain.launcher, Nil).options.flatMap(_.prefixes).toSet
     wv shouldBe (globalPrefixes ++ commands("repl").options.flatMap(_.prefixes)).toSet
   }

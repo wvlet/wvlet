@@ -204,7 +204,7 @@ wvlet run "from 'data.parquet' limit 10"     # run a query
 | `wvlet init <folder>` | Create a small project that `wvlet build` can build |
 | `wvlet build` | Build the materialized models of a project and run their tests. `--dry-run` shows what an edit changes |
 | `wvlet flow run <flow>` | Run a [flow](./syntax/flow.md) |
-| `wvlet repl -c "<query>"` | Run one query in the REPL and exit |
+| `wv -c "<query>"` | Run one query in the interactive shell and exit (npm 2027.1.0 and older: `wvlet repl -c`) |
 
 When you read the output of `wvlet run`:
 

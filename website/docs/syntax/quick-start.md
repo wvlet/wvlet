@@ -1,5 +1,5 @@
 ---
-description: "A hands-on Wvlet tutorial: start the wvlet shell, query the built-in TPC-H tables on the Wvlet engine with no setup, and build flow-style queries step by step."
+description: "A hands-on Wvlet tutorial: start the Wvlet shell, query the built-in TPC-H tables on the Wvlet engine with no setup, and build flow-style queries step by step."
 sidebar_label: Quick Start
 sidebar_position: 1
 title: Quick Start
@@ -24,7 +24,7 @@ This tutorial takes about ten minutes. You run queries on built-in sample data, 
 
 ## Run your first queries
 
-If you haven't installed the `wvlet` command, [install Wvlet](../usage/install.md) first. `wvlet` with no arguments starts an [interactive shell](../usage/repl.md) that runs queries on the in-process [Wvlet engine](../engines/wvlet-engine.md), so there is no database to set up.
+If you haven't installed the `wvlet` command, [install Wvlet](../usage/install.md) first. `wv` starts an [interactive shell](../usage/repl.md) that runs queries on the in-process [Wvlet engine](../engines/wvlet-engine.md), so there is no database to set up.
 
 Every Wvlet engine session can read a generated [TPC-H benchmark](https://www.tpc.org/tpch/) data set as `tpch.<scale>.<table>`. This tutorial uses the smallest one, `tpch.tiny` (scale factor 0.01). Rows are generated in memory while a query reads them, so nothing is written to disk. See [Built-in tpch and tpcds catalogs](../engines/wvlet-engine-sample-data.md) for larger scale factors and the TPC-DS tables.
 
@@ -35,7 +35,7 @@ The shell's prompt is `wv>`. To run one query without the shell, use `wvlet run`
 Start the shell:
 
 ```bash
-$ wvlet
+$ wv
 ```
 
 Type each query below at the `wv>` prompt and end it with `;`. While you type a multi-line query, the shell starts each new line with `│`, which isn't part of the query. Each example shows its result, computed on the same engine; click **Run** to run it again in your browser, or click into the query to edit and run it in place.

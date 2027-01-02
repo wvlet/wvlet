@@ -15,6 +15,9 @@ import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.connector.SqlConnectorProvider
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.cli.TerminalIO
+import wvlet.uni.cli.launcher.CLArgument
+import wvlet.uni.cli.launcher.CLOption
+import wvlet.uni.cli.launcher.HelpPrinter
 import wvlet.uni.cli.launcher.Launcher
 import wvlet.uni.io.FileSystem
 
@@ -162,8 +165,14 @@ object WvletCli:
   def launcher: Launcher = addSharedCommands(
     Launcher
       .of[WvletCli]
-      .addModule[WvletCatalogCoreCommand]("catalog", "Compact L-Store databases")
-      .addModule[WvletFlowCoreCommand]("flow", "Run flows and show their runs")
+      .addModule[WvletCatalogCoreCommand](
+        "catalog",
+        "Compact L-Store databases (import and diff are in the JVM CLI)"
+      )
+      .addModule[WvletFlowCoreCommand](
+        "flow",
+        "Run flows and show their runs (the scheduler, backfills, and changes of runs are in the JVM CLI)"
+      )
   )
 
   /** Adds the groups of commands that are the same in every CLI */
@@ -187,13 +196,37 @@ object WvletCli:
     .addModule[WvletQueueCommand]("queue", "Show the job queues of a wvlet server")
     .addModule[WvletTokenCommand]("token", "Make, list, and revoke API tokens of a wvlet server")
 
-  /** Run a command line. An unknown command or option is an error with the closest name */
+  /**
+    * Run a command line. An unknown command or option is an error with the closest name. `wvlet`
+    * and a group of commands without one of its commands print the same help as with `--help`
+    */
   def execute(launcher: Launcher, args: Array[String]): Unit =
     val prepared = protectLeadingComment(args)
+    val named    = launcher.withHelpPrinter(CommandHelp)
     UnknownCommand.report(launcher, prepared) {
       UnknownOption.reject(launcher, prepared.toSeq)
-      launcher.execute(prepared)
+      val result = named.execute(prepared)
+      if result.executedMethod.isEmpty && !result.showedHelp then
+        named.execute(commandName(prepared).toSeq :+ "--help")
     }
+
+  /** The launcher's help, with `wvlet` in front of the command in its usage line */
+  private object CommandHelp extends HelpPrinter:
+    override def render(
+        commandName: String,
+        description: String,
+        usage: Option[String],
+        options: Seq[CLOption],
+        arguments: Seq[CLArgument],
+        subCommands: Seq[(String, String)]
+    ): String =
+      // The launcher calls a command without a name "command"
+      val name =
+        if commandName == "command" then
+          "wvlet"
+        else
+          s"wvlet ${commandName}"
+      HelpPrinter.default.render(name, description, usage, options, arguments, subCommands)
 
   private val queryCommands = Set("run", "compile", "to_wvlet")
 

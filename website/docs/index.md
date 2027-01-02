@@ -83,7 +83,7 @@ Wvlet runs in many places, and the query stays the same. Pick the one that fits 
 
 [Run Wvlet Anywhere](./engines/index.md) has the command for each, and shows how to move a query from one to another.
 
-The Wvlet engine is the default of `wvlet run` and the `wvlet` shell (REPL). It runs in-process on the JVM, Node.js, web browsers, or as a native binary, and saves results as files or [Iceberg tables](./engines/wvlet-engine-tables.md#iceberg-tables). It runs all 22 TPC-H and 99 TPC-DS queries. For the other engines, Wvlet compiles the query to their SQL dialect, so it runs where your data already lives. One query can also [join tables from several of them](./usage/federated-queries.md).
+The Wvlet engine is the default of `wvlet run` and `wv`, the interactive shell. It runs in-process on the JVM, Node.js, web browsers, or as a native binary, and saves results as files or [Iceberg tables](./engines/wvlet-engine-tables.md#iceberg-tables). It runs all 22 TPC-H and 99 TPC-DS queries. For the other engines, Wvlet compiles the query to their SQL dialect, so it runs where your data already lives. One query can also [join tables from several of them](./usage/federated-queries.md).
 
 Wvlet reads SQL too. `.sql` files go through the same compiler as `.wv` files and run on the same engines, including the Wvlet engine. `wvlet to_wvlet` converts existing SQL into flow-style queries, so you can adopt Wvlet one query at a time. See [Coming from SQL](./syntax/coming-from-sql.md).
 

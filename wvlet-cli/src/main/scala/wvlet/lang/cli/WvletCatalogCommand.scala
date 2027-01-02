@@ -77,12 +77,6 @@ class WvletCatalogCommand(opts: WvletCliGlobalOption)
     with WvletCatalogExpireCommand
     with LogSupport:
 
-  @command(description = "Show the usage of catalog commands", isDefault = true)
-  def help: Unit = info(
-    "Usage: wvlet catalog (import|diff) [--profile p] [--catalog c] [--schema s], " +
-      "or wvlet catalog (compact-catalog|rewrite-files|export-iceberg|check|expire|remove-orphans) <database path> [--aws-profile <name>]"
-  )
-
   private def resolveCatalogName(
       engine: ConnectorConfig,
       connector: DBConnector,

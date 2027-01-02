@@ -80,7 +80,7 @@ trait WvletCliCommands extends LogSupport:
     */
   protected def handleCommand[U](body: => U): U = body
 
-  @command(description = "show version", isDefault = true)
+  @command(description = "Show the version")
   def version: Unit = println(s"wvlet ${wvlet.lang.BuildInfo.version}")
 
   @command(description = "Compile .wv files to SQL")
@@ -121,7 +121,7 @@ trait WvletCliCommands extends LogSupport:
       classifier: Option[String] = None
   ): Unit = handleCommand(installComponent(name, classifier))
 
-  @command(description = "Start the interactive REPL (wv is an alias)")
+  @command(description = "Open the interactive shell, as wv does")
   def repl(opt: WvletREPLOption, udf: WvletUdfOption = WvletUdfOption()): Unit = handleCommand {
     udf.configure()
     startREPL(opt)
@@ -535,17 +535,6 @@ object WvletCliCommands:
       me.user
     else
       s"${me.user} (${details.mkString(", ")})"
-
-  /**
-    * `wvlet` with no arguments on an interactive terminal opens the REPL, like `duckdb` or
-    * `python`. Pipes, CI, and agents get the version instead, so a bare `wvlet` never waits for
-    * input there.
-    */
-  def withDefaultCommand(args: Array[String]): Array[String] =
-    if args.isEmpty && wvlet.uni.cli.TerminalIO.default.isTTY then
-      Array("repl")
-    else
-      args
 
   /**
     * True for the exceptions that end a command successfully, such as `--version` and `--help`,

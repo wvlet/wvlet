@@ -18,7 +18,7 @@ import wvlet.lang.runner.activity.ItemStores
 import wvlet.lang.runner.connector.ConnectorProvider
 
 /**
-  * The `wv` launcher: an alias of `wvlet repl`, kept for existing scripts and muscle memory
+  * The `wv` command: the interactive shell, which `wvlet repl` opens too
   */
 object WvletREPLMain:
   def launcher = Launcher.of[WvletREPLMain]
@@ -30,7 +30,10 @@ object WvletREPLMain:
 
   def main(argLine: String): Unit = WvletMain.wrap(launcher.execute(argLine))
 
-@command(usage = "wv [options]", description = "Wvlet REPL (an alias of wvlet repl)")
+@command(
+  usage = "wv [options]",
+  description = "The interactive shell of Wvlet, as wvlet repl opens it"
+)
 class WvletREPLMain(
     cliOption: WvletCliGlobalOption,
     replOpts: WvletREPLOption,

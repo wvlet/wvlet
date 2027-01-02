@@ -35,7 +35,7 @@ Create a profile in `~/.wvlet/profiles.json`:
 Then open the shell with the profile, or run a query file:
 
 ```bash
-wvlet repl -p trino
+wv -p trino
 wvlet run -p trino -f report.wv
 ```
 
@@ -118,7 +118,7 @@ Those of [federated queries](../usage/federated-queries-reference.md#connector-p
 ```
 
 ```bash
-$ wvlet repl -p td
+$ wv -p td
 wv> 
 ```
 

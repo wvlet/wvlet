@@ -29,12 +29,6 @@ import wvlet.lang.engine.vector.ValueOps
   */
 class WvletProjectCommand(opts: WvletCliGlobalOption):
 
-  @command(description = "Show the usage of project commands", isDefault = true)
-  def help: Unit = println(
-    "Usage: wvlet project list | revisions [--project name] | rollback <revision> [--project name]" +
-      " | run <flow> [--project name] (with --server <url> or -p <profile>)"
-  )
-
   @command(description = "List the projects deployed to the server")
   def list(server: WvletProjectServerOption): Unit =
     WvletProjectCommand.withClient(server) { client =>

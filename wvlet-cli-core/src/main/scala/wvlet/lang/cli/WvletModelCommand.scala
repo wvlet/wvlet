@@ -15,11 +15,6 @@ import wvlet.uni.cli.launcher.option
   */
 class WvletModelCommand(opts: WvletCliGlobalOption):
 
-  @command(description = "Show the usage of model commands", isDefault = true)
-  def help: Unit = println(
-    "Usage: wvlet model extract <.wv or .sql files and folders> [-o <output folder>] [--verify]"
-  )
-
   @command(description =
     "Propose shared models for the scans, joins, and aggregations that several queries repeat, with the queries rewritten to read them"
   )

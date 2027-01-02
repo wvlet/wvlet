@@ -4,7 +4,8 @@
   "description": "wvlet command-line compiler for Node.js — compile .wv flow-style queries to SQL",
   "type": "module",
   "bin": {
-    "wvlet": "./bin/wvlet.js"
+    "wvlet": "./bin/wvlet.js",
+    "wv": "./bin/wv.js"
   },
   "scripts": {
     "build:scalajs": "cd ../.. && ./sbt cliCoreJS/fullLinkJS",

@@ -13,7 +13,7 @@ You can type a query in the shell or on a web page.
 Start the shell:
 
 ```bash
-wvlet
+wv
 ```
 
 The shell prints the prompt `wv>`. Type this query and end it with `;`. Then press Enter:

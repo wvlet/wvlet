@@ -47,33 +47,6 @@ import wvlet.uni.json.JSON
 class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
   import WvletWorkspaceCommand.*
 
-  @command(description = "Show the usage of workspace commands", isDefault = true)
-  def help: Unit = println(
-    "Usage: wvlet workspace (ls|get|put|rm|log|diff|blame|repack) <database path> <workspace> ... " +
-      "[--aws-profile <name>]\n" +
-      "       wvlet workspace create <database path> <workspace> [--template source|cache]\n" +
-      "       wvlet workspace merge <database path> <branch> [--into <branch>] [-m <message>] " +
-      "[--resolver <command>]\n" +
-      "       wvlet workspace merge-conflicts <database path> [--into <branch>]\n" +
-      "       wvlet workspace merge-resolve <database path> <workspace> <path> " +
-      "(--ours|--theirs|--base|--file <file>) [--into <branch>] [--merge <id>]\n" +
-      "       wvlet workspace merge-resolve <database path> --resolver <command> [--into <branch>]\n" +
-      "       wvlet workspace merge-abort <database path> [<id>] [--into <branch>]\n" +
-      "       wvlet workspace revert <database path> <version>[.<tx>] [--into <branch>]\n" +
-      "       wvlet workspace cherry-pick <database path> <version>[.<tx>] [--from <branch>] " +
-      "[--into <branch>]\n" +
-      "       wvlet workspace rebase <database path> <branch> [--onto <branch>] [--as <branch>]\n" +
-      "       wvlet workspace sync <database path> <workspace> --remote <git url> " +
-      "[--branch <git branch>] [--via git|api] [--allow-unrelated] [--every 1m] [--follow]\n" +
-      "       wvlet workspace clone <database path> <workspace> [<folder>] [--branch b] [--lazy]\n" +
-      "       wvlet workspace fetch [<glob>...] [--dir <folder>]\n" +
-      "       wvlet workspace mount <database path> <workspace> <folder> [--branch b|--fork b|" +
-      "--at v|--snapshot s] [--read-only] [--lazy] [--checkpoint 30s|manual] [--resolver <command>]\n" +
-      "       wvlet workspace (checkpoint [-m <message>]|unmount) [--dir <folder>]\n" +
-      "       wvlet workspace (status|diff|commit -m <message>|pull|checkout <branch>|" +
-      "branch <name>|merge <branch>|log [<path>]|blame [<glob>]|resolve <path>... [--theirs]) [--dir <folder>]"
-  )
-
   @command(description = "Copy a workspace branch into a local folder to edit and commit")
   def clone(
       @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")

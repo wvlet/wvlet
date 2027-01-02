@@ -64,11 +64,6 @@ case class WvletClusterWorkerOption(
   */
 class WvletClusterCommand(opts: WvletCliGlobalOption) extends LogSupport:
 
-  @command(description = "Show the usage of cluster commands", isDefault = true)
-  def help: Unit = info(
-    "Usage: wvlet cluster worker --coordinator http://<host>:<port> [--slots n] [--advertise host]"
-  )
-
   @command(description = "Join a distributed cluster as a worker process")
   def worker(o: WvletClusterWorkerOption): Unit =
     val args =

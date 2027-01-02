@@ -45,13 +45,6 @@ import scala.util.control.NonFatal
   */
 class WvletJobCommand(opts: WvletCliGlobalOption):
 
-  @command(description = "Show the usage of job commands", isDefault = true)
-  def help: Unit = println(
-    "Usage: wvlet job list [-q queue] [--state state] [--label key=value] [--limit n] | show <id> | cancel <id>" +
-      " | retry <id> | submit '<command>' | logs [-f] <id> | machines" +
-      " (with --server <url> or -p <profile>)"
-  )
-
   @command(description = "List jobs, newest first")
   def list(
       server: WvletProjectServerOption,

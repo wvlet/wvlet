@@ -1,12 +1,12 @@
 ---
-description: "Use the interactive Wvlet shell (wvlet, or its wv alias) to explore data and run flow-style queries against DuckDB, Trino, and other engines."
+description: "Use wv, the interactive Wvlet shell, to explore data and run flow-style queries against DuckDB, Trino, and other engines."
 sidebar_label: Interactive Shell (REPL)
 sidebar_position: 2
 ---
 
 # Interactive Shell
 
-The interactive shell is where you explore data: write a query, run it, look at the result, and refine the query line by line. Run `wvlet` with no arguments on a terminal (or `wvlet repl`) to start it. The shell comes with every [distribution](install.md): npm and the JVM CLI, where `wv` is an alias of `wvlet repl`.
+The interactive shell is where you explore data: write a query, run it, look at the result, and refine the query line by line. Run `wv` to start it (`wvlet repl` does the same). The shell comes with every [distribution](install.md). *Not released yet: newer than 2027.1.0 (`wv` in the npm package; use `wvlet repl` there).*
 
 Type a query at the `wv>` prompt and end it with `;` to run it. A result that doesn't fit the screen opens in a `less`-style pager: use the arrow and page keys to move, and `q` to return to the prompt. While you write a query, `ctrl-j ctrl-d` shows the columns at the cursor's line and `ctrl-j ctrl-t` shows its rows, so you can check each step before you add the next one; see [Shortcut Keys](#shortcut-keys) and the [Quick Start](../syntax/quick-start.md#look-inside-a-query).
 
@@ -16,16 +16,16 @@ The npm `wvlet` runs the same shell on the in-process wvlet engine, DuckDB (with
 
 Ctrl-C during a query cancels only that query on every CLI, and tables saved earlier in the session stay available. On the npm `wvlet`, the query stops at its next batch (wvlet engine), at once (DuckDB), or at its next result page (Trino, which is also asked to abort it); if a query doesn't stop, a second Ctrl-C exits `wvlet`.
 
-To stop long queries without watching them, set a timeout with `timeout 30s` (or `500ms`, `5m`, `1h`), or start the shell with `wvlet repl --timeout 30s`. A query that takes longer fails with `OPERATION_TIMED_OUT`, and the session stays usable. `timeout off` removes it, and `timeout` alone shows it. The time includes compiling the query, but not showing its result. On the npm `wvlet`, a DuckDB statement can't be stopped midway: the timeout is reported when it ends.
+To stop long queries without watching them, set a timeout with `timeout 30s` (or `500ms`, `5m`, `1h`), or start the shell with `wv --timeout 30s`. A query that takes longer fails with `OPERATION_TIMED_OUT`, and the session stays usable. `timeout off` removes it, and `timeout` alone shows it. The time includes compiling the query, but not showing its result. On the npm `wvlet`, a DuckDB statement can't be stopped midway: the timeout is reported when it ends.
 
-Queries run on the in-process [wvlet engine](../engines/wvlet-engine.md) by default. Start the shell with `wvlet repl -t duckdb` to run on DuckDB instead (needed for `execute` statements, `sql"..."` that uses DuckDB's own functions, and `.duckdb` files), or with `wvlet repl -p <name>` to use a [profile](cli-reference.md#profile-configuration).
+Queries run on the in-process [wvlet engine](../engines/wvlet-engine.md) by default. Start the shell with `wv -t duckdb` to run on DuckDB instead (needed for `execute` statements, `sql"..."` that uses DuckDB's own functions, and `.duckdb` files), or with `wv -p <name>` to use a [profile](cli-reference.md#profile-configuration).
 
 ## Commands
 
 By typing `help` in the shell, you can see the list of available commands:
 
 ```bash
-$ wvlet
+$ wv
 wv> help
 [commands]
  help       : Show this help message

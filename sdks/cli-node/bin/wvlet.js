@@ -17,7 +17,7 @@ if (args[0] === "upgrade") {
   process.exit(runUpgrade());
 }
 
-const isHelp = args.length === 1 && (args[0] === "-h" || args[0] === "--help");
+const isHelp = args.length === 0 || (args.length === 1 && (args[0] === "-h" || args[0] === "--help"));
 
 let notice;
 try {

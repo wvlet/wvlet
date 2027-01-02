@@ -39,7 +39,7 @@ To connect to Snowflake, create a profile in `~/.wvlet/profiles.json`. The file 
 Then connect using the profile:
 
 ```bash
-wvlet repl -p snowflake
+wv -p snowflake
 wvlet run -p snowflake -f report.wv
 ```
 
