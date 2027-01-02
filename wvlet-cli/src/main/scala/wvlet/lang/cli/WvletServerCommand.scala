@@ -58,7 +58,7 @@ case class WvletClusterWorkerOption(
 )
 
 /**
-  * `wvlet server start` of the JVM CLI, which also starts servers and the workers of their clusters
+  * `wvlet server` of the JVM CLI, which also starts servers and the workers of their clusters
   */
 class WvletServerCommand(opts: WvletCliGlobalOption) extends WvletServerCommands:
 

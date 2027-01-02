@@ -135,11 +135,11 @@ The setup also installed a `wvlet` command that fits the server. Send a first co
 export WVLET_SERVER_TOKEN=$(cat ~/.config/wvlet-monitor/keys/submit)
 alias wvq=~/.local/share/wvlet-monitor/cli/bin/wvlet
 
-wvq job machines --server http://localhost:9191
-wvq job submit --server http://localhost:9191 --name 'First task' --follow 'hostname; nproc'
+wvq server job machines --server http://localhost:9191
+wvq server job submit --server http://localhost:9191 --name 'First task' --follow 'hostname; nproc'
 ```
 
-`job machines` shows both machines as `connected`. The task appears on the page under its name, and its output in your terminal.
+`server job machines` shows both machines as `connected`. The task appears on the page under its name, and its output in your terminal.
 
 - **A test or a build** says what it needs: `--cpus 6 --memory 16GB`. It starts on the first machine that has this much free.
 - **A benchmark** takes a machine for itself with `--exclusive`.

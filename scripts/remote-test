@@ -71,7 +71,7 @@ if [ -n "${WVLET_TEST_QUEUE:-}" ]; then
   machine=""
   cli=("${WVLET_CLI:-wvlet}" server job)
   # Releases up to 2027.1.0 have `wvlet job`
-  ! "${WVLET_CLI:-wvlet}" job --help > /dev/null 2>&1 || cli=("${WVLET_CLI:-wvlet}" job)
+  ! NO_COLOR=1 "${WVLET_CLI:-wvlet}" job --help 2> /dev/null | grep '^usage:.* job ' > /dev/null || cli=("${WVLET_CLI:-wvlet}" job)
   server=(--server "$WVLET_TEST_QUEUE")
   if [ -n "${WVLET_TEST_MACHINE:-}" ]; then
     pinned="${WVLET_TEST_HOST:+$WVLET_TEST_MACHINE=$WVLET_TEST_HOST}"

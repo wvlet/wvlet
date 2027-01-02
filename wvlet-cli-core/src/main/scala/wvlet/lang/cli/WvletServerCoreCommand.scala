@@ -19,8 +19,8 @@ import wvlet.uni.json.JSON.JSONObject
 import wvlet.uni.json.JSON.JSONString
 
 /**
-  * The commands of `wvlet server start` that every CLI has. Its groups, such as `wvlet server job`,
-  * are in `WvletCli.serverGroups`
+  * The commands of `wvlet server` that every CLI has. Its groups, such as `wvlet server job`, are
+  * in `WvletCli.serverGroups`
   */
 trait WvletServerCommands:
 
@@ -66,5 +66,5 @@ trait WvletServerCommands:
 
 end WvletServerCommands
 
-/** `wvlet server start` of the npm and Native CLIs */
+/** `wvlet server` of the npm and Native CLIs */
 class WvletServerCoreCommand(opts: WvletCliGlobalOption) extends WvletServerCommands

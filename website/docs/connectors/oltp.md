@@ -287,7 +287,7 @@ Set it up:
    }
    ```
 
-4. Start `wvlet server start` on each machine. One of them starts to write about 10 seconds after two of them run.
+4. Run `wvlet server start` on each machine. One of them starts to write about 10 seconds after two of them run.
 
 | Property | Meaning |
 | --- | --- |

@@ -192,9 +192,9 @@ class WvletO1Client(
 end WvletO1Client
 
 /**
-  * Sends each transaction as one statement or block to the `wvlet server start` at `url`, over its
-  * native query protocol. The server runs a conflicting block again by itself, so an attempt fails
-  * only once the server gave up
+  * Sends each transaction as one statement or block to the wvlet server at `url`, over its native
+  * query protocol. The server runs a conflicting block again by itself, so an attempt fails only
+  * once the server gave up
   */
 class ServerO1Client(url: String, statements: O1Statements) extends O1Client:
   private val client = WvletStatementClient(url)

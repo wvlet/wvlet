@@ -566,7 +566,7 @@ Shell command stages are experimental. Their syntax, settings, and output column
 `sh"..."` as the body of a stage is a shell command. `for each <key> sh"..."` is one command per distinct key of the stage input:
 
 :::note
-Commands run on the machines of a [`wvlet server start`](../usage/remote-server.md#commands-on-machines) that has them, never on the server itself. Anywhere else, such as `wvlet flow run` on your own computer, the flow fails at such a stage.
+Commands run on the machines of a [wvlet server](../usage/remote-server.md#commands-on-machines) that has them, never on the server itself. Anywhere else, such as `wvlet flow run` on your own computer, the flow fails at such a stage.
 :::
 
 ```wvlet
@@ -740,7 +740,7 @@ Both flows and stages support `with { }` blocks for configuration, with one `key
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
 | `retries` | Int | 0 | Max retry attempts |
-| `timeout` | Duration | none | Start-to-close timeout. It includes the time between the checks of a `wait until`, but not the time that the stage waits for a free worker, for a slot of a queue, or for other statements of the wvlet engine. Without one, a `wvlet server start` still stops each statement after [`maxQueryRunTime`](../usage/remote-server.md) (2 days by default) |
+| `timeout` | Duration | none | Start-to-close timeout. It includes the time between the checks of a `wait until`, but not the time that the stage waits for a free worker, for a slot of a queue, or for other statements of the wvlet engine. Without one, a wvlet server still stops each statement after [`maxQueryRunTime`](../usage/remote-server.md) (2 days by default) |
 | `retry_delay` | Duration | 1s | Initial retry delay |
 | `backoff` | String | `'exponential'` | Backoff strategy (`'constant'`, `'linear'`, `'exponential'`) |
 | `max_retry_delay` | Duration | none | Cap on backoff delay |

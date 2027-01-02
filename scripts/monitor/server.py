@@ -35,8 +35,8 @@ MARK = "# wvlet-server-for-monitor"
 SERVER_FILES = "home/.wvlet/server"  # where the server looks for its settings, by fixed names
 STATE = "work/.wvlet"  # the server's projects and jobs, in a folder that an update backs up
 OLD_ITEMS = "home/.cache/wvlet/target/flow-runs/items.db"  # where builds before `server-state` kept the flows' items
-SERVER_FILES_CLASS = "wvlet/lang/server/ServerFiles.class"  # reads them. Builds without it ignore the folder
-OLD_BUILD = ("doesn't read the server's settings and keys, so it would start without keys. "
+SERVER_CLASS = "wvlet/lang/cli/WvletServerCommand.class"  # has `wvlet server start`
+OLD_BUILD = ("has no `wvlet server start`, so the server wouldn't start. "
              "Nothing was changed. Pass --package with a newer build")
 AGENTS = Path.home() / "Library/LaunchAgents"
 LOCAL = Path.home() / ".local/share/wvlet-monitor"
@@ -172,18 +172,18 @@ def crontab_lines(folder, runners=()):
     return [*start, f"7 * * * * cd {shlex.quote(folder)} && find {logs} -name 'query-events-*' -mtime +{30 if runners else 2} -delete {MARK}"]
 
 
-def reads_server_files(package):
-    """Whether the server in a package (.tar.gz) reads its files"""
+def has_server_start(package):
+    """Whether a package (.tar.gz) has `wvlet server start`"""
     with tarfile.open(package) as tar:
-        return any(SERVER_FILES_CLASS in zipfile.ZipFile(io.BytesIO(tar.extractfile(file).read())).namelist()
+        return any(SERVER_CLASS in zipfile.ZipFile(io.BytesIO(tar.extractfile(file).read())).namelist()
                    for file in tar if file.isfile() and Path(file.name).match("lib/wvlet*.jar"))
 
 
 def check_current(folder):
-    """Shell that stops when the installed build doesn't read the server's files"""
+    """Shell that stops when the installed build has no `wvlet server start`"""
     check = ("import pathlib, sys, zipfile; sys.exit(not any(sys.argv[2] in zipfile.ZipFile(jar).namelist() "
              "for jar in pathlib.Path(sys.argv[1]).glob('current/lib/wvlet*.jar')))")
-    return f"""python3 -c {shlex.quote(check)} {shlex.quote(folder)} {SERVER_FILES_CLASS} || {{
+    return f"""python3 -c {shlex.quote(check)} {shlex.quote(folder)} {SERVER_CLASS} || {{
   echo {shlex.quote(f"The build in {folder}/current {OLD_BUILD}")} >&2; exit 1; }}
 """
 
@@ -302,7 +302,7 @@ def main():
         subprocess.run(ssh(host, "bash", "-c", remove_script(host["folder"])), check=True)
         print(f"removed. The data is still in {host['folder']}")
         return
-    if args.package and not reads_server_files(args.package):
+    if args.package and not has_server_start(args.package):
         sys.exit(f"The build in {args.package} {OLD_BUILD}")
     key_folder = Path(args.config).resolve().parent / "keys"
     runners = [f"runner-{m['name']}" for m in queued(config)]

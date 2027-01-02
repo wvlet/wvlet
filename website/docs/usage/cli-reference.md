@@ -956,7 +956,7 @@ These are the settings of `server.jsonc`. An option on the command line replaces
 
 ### `wvlet server worker`
 
-*JVM CLI.* Join the cluster of a `wvlet server start --cluster-port`, with the cluster token in `WVLET_CLUSTER_TOKEN` or in the file `WVLET_CLUSTER_TOKEN_FILE` names. See [Running on a Cluster](../engines/wvlet-engine-cluster.md) for the setup.
+*JVM CLI.* Join the cluster of a server that runs with `wvlet server start --cluster-port`, with the cluster token in `WVLET_CLUSTER_TOKEN` or in the file `WVLET_CLUSTER_TOKEN_FILE` names. See [Running on a Cluster](../engines/wvlet-engine-cluster.md) for the setup.
 
 ```bash title="Usage"
 wvlet server worker [options]

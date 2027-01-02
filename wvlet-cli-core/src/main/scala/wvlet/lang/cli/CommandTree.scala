@@ -45,12 +45,15 @@ private[cli] object CommandTree:
       if spec.commands.isEmpty then
         (path, args)
       else
-        val left =
-          OptionParser(spec)
-            .parse(args.toArray, UnknownOption.helpPrefixes, deferHelpAfterCommand = true)
-            .unusedArguments
+        val parsed = OptionParser(spec).parse(
+          args.toArray,
+          UnknownOption.helpPrefixes,
+          deferHelpAfterCommand = true
+        )
+        val left = parsed.unusedArguments
         left.headOption match
-          case Some(name) if spec.commands.contains(name) =>
+          // For `server -h job`, the launcher prints the help of `server`
+          case Some(name) if spec.commands.contains(name) && !parsed.showHelp =>
             walk(path :+ name, left.tail)
           case _ =>
             (path, left)

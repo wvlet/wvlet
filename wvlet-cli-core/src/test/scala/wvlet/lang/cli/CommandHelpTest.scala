@@ -32,6 +32,11 @@ class CommandHelpTest extends UniTest:
     run(Seq("-l", "warn", "server", "job")) shouldBe run(Seq("server", "job", "-h"))
   }
 
+  test("should print the help of the group that -h follows") {
+    run(Seq("-h", "server")) shouldBe run(Nil)
+    run(Seq("server", "-h", "job")) shouldBe run(Seq("server"))
+  }
+
   test("should name the whole command in the help of a subcommand") {
     run(Seq("server", "job", "list", "-h")) shouldContain "usage: wvlet server job list ["
     run(Seq("run", "-h")) shouldContain "usage: wvlet run ["

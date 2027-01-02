@@ -8,6 +8,9 @@ from pathlib import Path
 SCRIPT = Path(__file__).resolve().parent.parent / "remote-bench"
 # The nth submit fails if $FAIL_SUBMIT is n
 WVLET = """#!/usr/bin/env bash
+[ "$1" != "${REMOVED:-server}" ] || { echo "usage: wvlet [options] <command>"; exit 0; }
+[ "$*" != "job --help" ] || echo "usage: job [options] <command>"
+[ "$1" != server ] || shift
 case "$2" in
   machines) printf "$MACHINES" ;;
   submit)
@@ -55,6 +58,10 @@ class RemoteBenchTest(unittest.TestCase):
         code, messages, canceled = self.bench()
         self.assertEqual((code, canceled, self.copied), (0, [], True), messages)
         self.assertIn("has the results of m1", messages)
+
+    def test_a_wvlet_with_server_job(self):
+        code, messages, canceled = self.bench(REMOVED="job")
+        self.assertEqual((code, canceled, self.copied), (0, [], True), messages)
 
     def test_missing_results_are_an_error(self):
         code, messages, _ = self.bench(RSYNC_EXIT="23")
