@@ -121,10 +121,12 @@ jobs:
       matrix:
         shard: [engine, engine-io, server, cli, others]
     env:
-      # engine-io runs these engine packages, engine runs the rest of the engine, server and
-      # cli run the packages of their names, and others runs every JVM project's other tests
+      # engine-io runs these engine packages, engine runs the rest of the engine, server the
+      # package of its name, cli these packages, and others every JVM project's other tests
       ENGINE_IO: >-
         wvlet.lang.engine.distributed.* wvlet.lang.engine.catalog.*
+      CLI: >-
+        wvlet.lang.cli.* wvlet.lang.runner.* wvlet.lang.embedded.*
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -145,8 +147,8 @@ jobs:
             engine) selection="engineJVM/testOnly * $(printf -- '-%s ' ${ENGINE_IO})"
               extra="bench/testOnly wvlet.lang.engine.bench.*" ;;
             server) selection="projectJVM/testOnly wvlet.lang.server.*" ;;
-            cli) selection="projectJVM/testOnly wvlet.lang.cli.*" ;;
-            others) selection="projectJVM/testOnly * -wvlet.lang.engine.* -wvlet.lang.server.* -wvlet.lang.cli.*" ;;
+            cli) selection="projectJVM/testOnly ${CLI}" ;;
+            others) selection="projectJVM/testOnly * -wvlet.lang.engine.* -wvlet.lang.server.* $(printf -- '-%s ' ${CLI})" ;;
           esac
           ./sbt "${selection} -- --exclude-tags integration" \
             ${extra:+"${extra} -- --exclude-tags integration"}

@@ -125,8 +125,10 @@ jobs:
           distribution: 'temurin'
           java-version: '25'
           # Linux x64 runs on main and on PRs, so it restores the shared cache built by sbt-cache.yml
-          # instead of saving its own; the other runners only run nightly and keep setup-java's.
+          # instead of saving its own; the other runners run only in full runs and keep setup-java's.
           cache: ${{ matrix.os != 'ubuntu-latest' && 'sbt' || '' }}
+          # Other refs restore main's cache. Each saved 0.5 GB per platform that no other ref can read
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - uses: ./.github/actions/sbt-cache
         if: ${{ matrix.os == 'ubuntu-latest' }}
       - name: Install Nix
@@ -240,6 +242,7 @@ jobs:
           distribution: 'zulu'
           java-version: '25'
           cache: sbt
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - name: Install sbt
         run: |
           choco install sbt -y
