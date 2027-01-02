@@ -79,8 +79,9 @@ The Homebrew `wvlet` runs `run`, `build`, and `init` on a bundled native binary 
 `-w <folder>` (working folder), `--catalog`, and `--schema`; `-l debug` gives debug logs. On a
 wvlet server (`run -t wvlet --host ...`), `--catalog`, `--schema`, and `--var` are errors. `build`
 and `flow` without `-w` use the nearest folder holding a `wvlet.json` (see models.md), whose
-`target` sets their default catalog and schema. A bare
-`wvlet` opens the REPL only on a terminal; otherwise it prints the version.
+`target` sets their default catalog and schema.
+
+`wvlet`, and a group such as `wvlet job`, print their help without a command, as with `-h`.
 
 ## Engines
 
