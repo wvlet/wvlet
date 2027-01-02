@@ -1,7 +1,7 @@
 -- %% [markdown]
 -- # Test and debug
 --
--- `test` checks the result of the query before it, the way `wvlet test` runs it. The results below each cell, and the ✓ or ✗ next to each test line, show whether it passed. `debug { ... }` shows the rows at any point of a pipeline.
+-- `test` checks the result of the query before it, the way `wvlet run` runs it. The results below each cell, and the ✓ or ✗ next to each test line, show whether it passed. `debug { ... }` shows the rows at any point of a pipeline.
 -- %% [markdown]
 -- ## Test the schema and size
 --

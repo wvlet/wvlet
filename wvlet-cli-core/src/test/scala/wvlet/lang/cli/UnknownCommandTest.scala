@@ -23,6 +23,11 @@ class UnknownCommandTest extends UniTest:
     error("version") shouldContain "Did you mean `wvlet --version`?"
   }
 
+  test("should fail for an unknown command also with -h") {
+    error("biuld", "-h") shouldContain "Did you mean `wvlet build`?"
+    error("server", "nosuch", "--help") shouldContain "Unknown command: wvlet server nosuch."
+  }
+
   test("should name the closest subcommand") {
     error("model", "extrac", "queries") shouldContain
       "Unknown command: wvlet model extrac. Did you mean `wvlet model extract`?"

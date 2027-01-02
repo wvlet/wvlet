@@ -614,7 +614,7 @@ class PlaygroundEngine(val scaleFactor: Double = PlaygroundEngine.defaultScaleFa
       r
   }
 
-  // Every `test` and `debug` of the file, run like `wvlet test` does. A failure here is shown as
+  // Every `test` and `debug` of the file, run like `wvlet run` does. A failure here is shown as
   // a check, and never fails the run of the selected statement. `known` holds results already run
   private def checksOf(
       unit: CompilationUnit,

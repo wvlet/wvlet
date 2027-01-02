@@ -28,7 +28,8 @@ import wvlet.uni.cli.launcher.option
 trait WvletStoreExpireCommand:
 
   @command(description =
-    "Expire old versions of a database: delete the files that no retained version reads"
+    "Delete the versions of a database older than it keeps, and their files. It keeps 7 days, " +
+      "unless `call set_retention(...)` in a query set another limit"
   )
   def expire(
       @argument(description = "The database folder, or its s3://, gs://, or az:// URI")
@@ -38,8 +39,8 @@ trait WvletStoreExpireCommand:
   ): Unit = print(WvletStoreExpireCommand.expire(path, WvletStoreCommands.options(profile)))
 
   @command(description =
-    "Remove the garbage of a database: files nothing names, stale staged changes, " +
-      "and dropped branches, older than 3 days"
+    "Delete leftovers older than 3 days: files that no version uses, changes that were never " +
+      "committed, and dropped branches"
   )
   def `remove-orphans`(
       @argument(description = "The database folder, or its s3://, gs://, or az:// URI")

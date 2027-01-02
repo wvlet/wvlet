@@ -21,7 +21,7 @@ case class WvletServerOptions(
         "Also answer requests for this host name, such as wvlet.example.com, which a proxy passes on. *.example.com allows every name under it. Repeatable. default: only localhost, or any name with another --host"
     )
     allowedHosts: Seq[String] = Nil,
-    @option(prefix = "-w", description = "Working directory")
+    @option(prefix = "-w", description = "Working folder (default: the current one)")
     workDir: String = ".",
     @option(prefix = "-p,--profile", description = "Profile to use")
     profile: Option[String] = None,

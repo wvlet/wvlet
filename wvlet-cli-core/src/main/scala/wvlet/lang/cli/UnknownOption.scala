@@ -79,7 +79,7 @@ object UnknownOption:
       unused.headOption match
         case Some(name) if spec.commands.contains(name) =>
           check(launcher, program, path :+ name, unused.tail)
-        // The launcher reports an unknown command
+        // UnknownCommand.reject reports an unknown command
         case Some(name) if spec.commands.nonEmpty && !name.startsWith("-") =>
         case Some(first)                                                   =>
           throw StatusCode

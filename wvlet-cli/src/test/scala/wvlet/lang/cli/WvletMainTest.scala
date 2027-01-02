@@ -29,7 +29,7 @@ class WvletMainTest extends UniTest:
     }
   }
 
-  test("list every command under one heading") {
+  test("follow the rules of the command tree") {
     CommandHelpTest.problemsOf(WvletMain.launcher) shouldBe Nil
   }
 

@@ -44,7 +44,7 @@ trait WvletServerCommands:
     else
       println(s"Not signed in to ${url}")
 
-  @command(description = "Show who the server takes you for")
+  @command(description = "Show the user that you are signed in as")
   def whoami(server: WvletProjectServerOption): Unit =
     val (url, token) = server.endpoint
     println(WvletCliCommands.describe(server.reach(ServerLogin.whoAmI(url, token))))

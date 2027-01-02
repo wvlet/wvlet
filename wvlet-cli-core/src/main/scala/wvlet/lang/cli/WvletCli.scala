@@ -172,7 +172,7 @@ object WvletCli:
         Seq(
           CommandTree.group[WvletFlowSessionCoreCommand](
             "session",
-            "List flow runs, or show one (cancel, resume, and clean are in the JVM CLI)"
+            "See past and current flow runs (cancel, resume, and clean are in the JVM CLI)"
           )
         )
       ),
@@ -220,15 +220,15 @@ object WvletCli:
       args: Array[String],
       platformCommands: Seq[(String, String)] = Nil
   ): Unit =
-    val prepared = protectLeadingComment(args)
-    UnknownCommand.report(launcher, prepared) {
-      UnknownOption.reject(launcher, prepared.toSeq)
-      val (path, _) = CommandTree.resolve(launcher, prepared.toSeq)
-      val named     = launcher.withHelpPrinter(CommandHelp(path, platformCommands))
-      val result    = named.execute(prepared)
-      if result.executedMethod.isEmpty && !result.showedHelp then
-        named.execute(path :+ "--help")
-    }
+    val prepared     = protectLeadingComment(args)
+    val (path, rest) = CommandTree.resolve(launcher, prepared.toSeq)
+    // Before the launcher, which answers `wvlet biuld -h` with the help of `wvlet`
+    UnknownCommand.reject(launcher, path, rest)
+    UnknownOption.reject(launcher, prepared.toSeq)
+    val named  = launcher.withHelpPrinter(CommandHelp(path, platformCommands))
+    val result = named.execute(prepared)
+    if result.executedMethod.isEmpty && !result.showedHelp then
+      named.execute(path :+ "--help")
 
   /**
     * The launcher's help, with the whole command in its usage line, such as `wvlet server job`, and
@@ -253,21 +253,29 @@ object WvletCli:
           subCommands ++ platformCommands
         else
           subCommands.filterNot((name, _) => CommandHeadings.hidden.contains(path :+ name))
-      CommandHeadings.of(path) match
-        case Nil =>
-          HelpPrinter.default.render(command, description, usage, options, arguments, commands)
-        case headings =>
-          val head = HelpPrinter
-            .default
-            .render(
-              command,
-              description,
-              Some(s"${command} [options] <command>"),
-              options,
-              arguments,
-              Nil
-            )
-          head + CommandHeadings.sections(headings, commands)
+      val help =
+        CommandHeadings.of(path) match
+          case Nil =>
+            HelpPrinter.default.render(command, description, usage, options, arguments, commands)
+          case headings =>
+            val head = HelpPrinter
+              .default
+              .render(
+                command,
+                description,
+                Some(s"${command} [options] <command>"),
+                options,
+                arguments,
+                Nil
+              )
+            head + CommandHeadings.sections(headings, commands)
+      if path == Seq("server") then
+        s"${help}\nCommands for a running server use that of --server <url>, -p <profile>, WVLET_SERVER_URL, or your " +
+          s"last `wvlet server login`, or else ${ServerChoice.LocalUrl}\n"
+      else
+        help
+
+    end render
 
   end CommandHelp
 
