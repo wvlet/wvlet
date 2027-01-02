@@ -1,5 +1,4 @@
 -- Test case for CREATE SCHEMA and DROP SCHEMA syntax
--- Note: This tests parsing only, not execution
 
 -- Basic CREATE SCHEMA
 create schema test_schema1;

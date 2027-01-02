@@ -287,8 +287,11 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
     val listing = wv("from information_schema.tables select table_name")
     if engine.dbType == DBType.Wvlet then
       // The engine leaves out what the user may not see
-      run(admin, listing.head._2) shouldContain "raw.zz_secret"
+      run(admin, listing.head._2) shouldContain "zz_secret"
       run(mallory, listing.head._2) shouldBe Seq("mine")
+      val schemas = "from information_schema.schemata select schema_name"
+      run(admin, schemas).contains("raw") shouldBe true
+      run(mallory, schemas).contains("raw") shouldBe false
     else
       succeeding(Seq(listing)) shouldBe Nil
   }

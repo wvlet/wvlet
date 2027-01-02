@@ -22,9 +22,10 @@ import wvlet.lang.engine.vector.Vec
 import scala.util.control.NonFatal
 
 /**
-  * information_schema views of an [[EngineCatalog]]. Tables and views live in the `main` schema of
-  * the `memory` catalog, the names DuckDB uses for an in-memory database. Column types are Wvlet
-  * type names (`long`, `string`, `decimal[15,2]`), the names query results report.
+  * information_schema views of an [[EngineCatalog]]. A table named without a schema is in schema
+  * `main`, and one named without a catalog in catalog `memory`, the names DuckDB uses for an
+  * in-memory database. Column types are Wvlet type names (`long`, `string`, `decimal[15,2]`), the
+  * names query results report.
   */
 object InformationSchema:
 
@@ -45,7 +46,7 @@ object InformationSchema:
           table(
             "schemata",
             Seq("catalog_name" -> PType.Str, "schema_name" -> PType.Str),
-            Seq(Seq(EngineCatalog.CatalogName, EngineCatalog.SchemaName))
+            schemas(catalog, listed)
           )
         )
       case Array("information_schema", "tables") =>
@@ -66,7 +67,7 @@ object InformationSchema:
               .views
               .collect {
                 case (v, _) if isListed(v) =>
-                  qualified(v) :+ "VIEW"
+                  qualifiedView(v) :+ "VIEW"
               }
         Some(
           table(
@@ -91,11 +92,45 @@ object InformationSchema:
       case _ =>
         None
 
-  private def qualified(name: String): Seq[Any] = Seq(
-    EngineCatalog.CatalogName,
-    EngineCatalog.SchemaName,
-    name
-  )
+  /** The catalog, schema, and table of a table's key: `t`, `s.t`, or `c.s.t` */
+  private def qualified(key: String): Seq[String] =
+    key.split("\\.", -1).toSeq match
+      case Seq(t) =>
+        Seq(EngineCatalog.CatalogName, EngineCatalog.SchemaName, t)
+      case Seq(s, t) =>
+        Seq(EngineCatalog.CatalogName, s, t)
+      // A nested namespace of a hosted catalog has dots
+      case parts =>
+        Seq(parts.head, parts.slice(1, parts.size - 1).mkString("."), parts.last)
+
+  /** The names of a view that the owner lists: its package, which may have dots, is its schema */
+  private def qualifiedView(name: String): Seq[String] =
+    name.lastIndexOf('.') match
+      case -1 =>
+        qualified(name)
+      case i =>
+        Seq(EngineCatalog.CatalogName, name.take(i), name.drop(i + 1))
+
+  /** The schemas of the listed tables and, when all tables are listed, those without tables */
+  private def schemas(
+      catalog: EngineCatalog,
+      listed: String => Option[String => Boolean]
+  ): Seq[Seq[String]] =
+    val filter   = listed("tables")
+    val isListed = filter.getOrElse(_ => true)
+    val ofTables =
+      catalog.registeredTables.map(_.name).filter(isListed).map(qualified) ++
+        catalog.views.map(_._1).filter(isListed).map(qualifiedView)
+    // A principal with grants would learn the names of hidden schemas from the owner's list
+    val others =
+      if filter.isDefined then
+        Nil
+      else
+        catalog.ownerSchemas.map((c, s) => Seq(c.getOrElse(EngineCatalog.CatalogName), s))
+    (
+      Seq(EngineCatalog.CatalogName, EngineCatalog.SchemaName) +:
+        (ofTables.map(_.take(2)) ++ others)
+    ).distinctBy(_.map(_.toLowerCase))
 
   private val columnFields = Seq(
     "table_catalog"    -> PType.Str,
@@ -114,16 +149,24 @@ object InformationSchema:
       .flatMap { src =>
         // A table whose schema can't be read (e.g. a deleted file) is listed without columns
         try
-          Some(src.name -> src.schema.fields.map(f => f.name -> f.ptype.toDataType.wvExpr))
+          Some(
+            qualified(src.name) -> src.schema.fields.map(f => f.name -> f.ptype.toDataType.wvExpr)
+          )
         catch
           case NonFatal(_) =>
             None
       }
-    (tableColumns ++ catalog.views.filter((v, _) => isListed(v))).flatMap { (t, cols) =>
+    val viewColumns = catalog
+      .views
+      .collect {
+        case (v, cols) if isListed(v) =>
+          qualifiedView(v) -> cols
+      }
+    (tableColumns ++ viewColumns).flatMap { (names, cols) =>
       cols
         .zipWithIndex
         .map { case ((c, tpe), i) =>
-          qualified(t) ++ Seq(c, (i + 1).toLong, "YES", tpe)
+          names ++ Seq(c, (i + 1).toLong, "YES", tpe)
         }
     }
 
