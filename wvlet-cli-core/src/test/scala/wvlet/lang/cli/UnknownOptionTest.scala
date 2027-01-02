@@ -6,11 +6,11 @@ import wvlet.uni.test.UniTest
 
 class UnknownOptionTest extends UniTest:
   private def error(args: String*): String =
-    val e = intercept[WvletLangException](UnknownOption.reject(WvletCli.launcher, args))
+    val e = intercept[WvletLangException](CliRuns.checkOnly(args))
     e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
     e.getMessage
 
-  private def accept(args: String*): Unit = UnknownOption.reject(WvletCli.launcher, args)
+  private def accept(args: String*): Unit = CliRuns.checkOnly(args)
 
   test("should reject a mistyped option before the command runs") {
     val e = intercept[WvletLangException] {
@@ -44,6 +44,8 @@ class UnknownOptionTest extends UniTest:
   test("should name the option whose value is missing or not a number") {
     error("run", "from t", "-p") shouldContain
       "Option -p requires a value. `wvlet run --help` lists the options"
+    error("server", "queue", "show", "--profile", "-h") shouldContain
+      "Option --profile requires a value. `wvlet server queue show --help` lists the options"
     error("server", "job", "list", "--limit", "ten") shouldContain
       "--limit must be a whole number, but is ten"
     accept("server", "job", "list", "--limit", "10")

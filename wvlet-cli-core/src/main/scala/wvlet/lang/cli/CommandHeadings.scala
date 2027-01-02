@@ -13,8 +13,7 @@
  */
 package wvlet.lang.cli
 
-import wvlet.uni.cli.CliEnv
-import wvlet.uni.cli.Tint
+import wvlet.uni.cli.launcher.CommandCategory
 
 /** The headings of the help of `wvlet` and of its large groups */
 private[cli] object CommandHeadings:
@@ -57,24 +56,15 @@ private[cli] object CommandHeadings:
         Nil
 
   /** The `commands`, with their descriptions, under their headings */
-  def sections(headings: Seq[(String, Seq[String])], commands: Seq[(String, String)]): String =
+  def categories(
+      headings: Seq[(String, Seq[String])],
+      commands: Seq[(String, String)]
+  ): Seq[CommandCategory] =
     val descriptions = commands.toMap
-    val width        = commands.map(_._1.length).maxOption.getOrElse(0) + 2
     headings
-      .map((heading, names) => heading -> names.filter(descriptions.contains))
-      .filter(_._2.nonEmpty)
-      .map { (heading, names) =>
-        val lines = names.map(n =>
-          s"  ${tint(n.padTo(width, ' '), Tint.brightCyan(_))} ${descriptions(n)}\n"
-        )
-        s"\n[${tint(heading, Tint.cyan(_))}]\n${lines.mkString}"
-      }
-      .mkString
-
-  private def tint(s: String, color: String => String): String =
-    if CliEnv.supportsColor then
-      color(s)
-    else
-      s
+      .map((heading, names) =>
+        CommandCategory(heading, names.flatMap(n => descriptions.get(n).map(n -> _)))
+      )
+      .filter(_.commands.nonEmpty)
 
 end CommandHeadings

@@ -39,7 +39,7 @@ class UnknownCommandTest extends UniTest:
 
   test("should suggest nothing when no command is close") {
     // Two edits from `flow`
-    UnknownCommand.closest("frob", Seq("flow", "run")) shouldBe None
+    error("frob") shouldNotContain "Did you mean"
     val message = error("frobnicate")
     message shouldNotContain "Did you mean"
     message shouldContain "`wvlet --help` lists the commands"

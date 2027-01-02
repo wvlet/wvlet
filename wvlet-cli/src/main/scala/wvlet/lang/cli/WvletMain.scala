@@ -1,7 +1,7 @@
 package wvlet.lang.cli
 
+import wvlet.uni.cli.launcher.CommandLauncher
 import wvlet.uni.cli.launcher.CommandLineTokenizer
-import wvlet.uni.cli.launcher.Launcher
 import wvlet.uni.design.Design
 import wvlet.uni.http.HttpException
 import wvlet.uni.log.LogLevel
@@ -16,29 +16,28 @@ import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.connector.ConnectorProvider
 
 object WvletMain:
-  private[cli] def launcher: Launcher = CommandTree.launcher[WvletMain](
+  private[cli] def launcher: CommandLauncher = WvletCli.withModules(
+    CommandLauncher.of[WvletMain]("", ""),
     Seq(
-      CommandTree.group[WvletFlowCommand](
-        "flow",
-        "Run flows, and manage their schedules and runs",
-        Seq(
-          CommandTree.group[WvletFlowSessionCommand](
-            "session",
-            "See past and current flow runs, and cancel, resume, or delete them"
-          )
-        )
-      ),
-      CommandTree.group[WvletCatalogCommand](
+      CommandLauncher
+        .of[WvletFlowCommand]("flow", "Run flows, and manage their schedules and runs")
+        .addModule[WvletFlowSessionCommand](
+          "session",
+          "See past and current flow runs, and cancel, resume, or delete them"
+        ),
+      CommandLauncher.of[WvletCatalogCommand](
         "catalog",
         "Import the table schemas of a database as types, or compare them"
       ),
-      CommandTree.group[WvletMainStoreCommand]("store", WvletCli.StoreDescription),
-      CommandTree.group[WvletServerCommand](
-        "server",
-        "Start a wvlet server, or work with one: sign in, deploy projects, and manage jobs",
+      CommandLauncher.of[WvletMainStoreCommand]("store", WvletCli.StoreDescription),
+      WvletCli.withModules(
+        CommandLauncher.of[WvletServerCommand](
+          "server",
+          "Start a wvlet server, or work with one: sign in, deploy projects, and manage jobs"
+        ),
         WvletCli.serverGroups
       ),
-      CommandTree.group[WvletPluginCommand](
+      CommandLauncher.of[WvletPluginCommand](
         "plugin",
         "Install JDBC drivers and the GPU accelerator, or list them"
       )

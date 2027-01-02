@@ -6,7 +6,7 @@ import wvlet.uni.test.UniTest
 class BuildReportTest extends UniTest:
 
   /** Run a `wvlet` command line, which throws when it fails */
-  protected def execute(args: Array[String]): Unit = WvletCli.launcher.execute(args)
+  protected def execute(args: Array[String]): Unit = WvletCli.execute(WvletCli.launcher, args)
 
   private case class Output(out: String, failed: Boolean):
     /** The lines without what differs between runs: the run id, times, and padding */

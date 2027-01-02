@@ -68,7 +68,7 @@ class CommandLineFuzzTest extends UniTest:
   test("should parse any command line or refuse it") {
     accepted = 0
     fuzzGen("command-line", Gen(p => commandLine(using Random(p.rng.nextLong())))) { args =>
-      check(UnknownOption.reject(WvletCli.launcher, args))
+      check(CliRuns.checkOnly(args))
     }
     info(s"${accepted} command lines were accepted")
     accepted >= 100 shouldBe true

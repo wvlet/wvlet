@@ -7,7 +7,7 @@ import scala.scalanative.build.NativeConfig
 import scala.language.implicitConversions
 import WvletBuildKeys.*
 
-val UNI_VERSION = "2027.1.0"
+val UNI_VERSION = "2027.1.1"
 // The Kafka client of `wvlet store changes --sink kafka://` (wvlet-kafka, JVM only)
 val KAFKA_CLIENTS_VERSION = "4.4.0"
 

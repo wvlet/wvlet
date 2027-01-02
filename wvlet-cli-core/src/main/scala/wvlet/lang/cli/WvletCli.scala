@@ -15,11 +15,11 @@ import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.connector.SqlConnectorProvider
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.cli.TerminalIO
-import wvlet.uni.cli.launcher.CLArgument
-import wvlet.uni.cli.launcher.CLOption
+import wvlet.uni.cli.launcher.CommandCategory
+import wvlet.uni.cli.launcher.CommandHelp
 import wvlet.uni.cli.launcher.CommandLauncher
-import wvlet.uni.cli.launcher.HelpPrinter
-import wvlet.uni.cli.launcher.Launcher
+import wvlet.uni.cli.launcher.DefaultHelpPrinter
+import wvlet.uni.cli.launcher.LauncherConfig
 import wvlet.uni.io.FileSystem
 
 /**
@@ -28,7 +28,7 @@ import wvlet.uni.io.FileSystem
   * in-process wvlet engine, DuckDB, and Trino).
   *
   * Each platform (JVM, Node.js, Native) wires its own `main` that reads argv and dispatches through
-  * `Launcher.of[WvletCli]`. The JVM CLI's `WvletMain` implements the same commands with the JVM
+  * `WvletCli.launcher`. The JVM CLI's `WvletMain` implements the same commands with the JVM
   * connectors, runs the REPL, builds, and flows on them, and adds `server`.
   */
 class WvletCli(opts: WvletCliGlobalOption) extends WvletCliCommands:
@@ -164,34 +164,41 @@ object WvletCli:
     "Look after a database of Wvlet's own storage, or read its changes"
 
   /** The launcher of the npm and Native CLIs */
-  def launcher: Launcher = CommandTree.launcher[WvletCli](
+  def launcher: CommandLauncher = withModules(
+    CommandLauncher.of[WvletCli]("", ""),
     Seq(
-      CommandTree.group[WvletFlowCoreCommand](
-        "flow",
-        "Run flows and show their runs (the scheduler, backfills, and changes of runs are in the JVM CLI)",
-        Seq(
-          CommandTree.group[WvletFlowSessionCoreCommand](
-            "session",
-            "See past and current flow runs (cancel, resume, and clean are in the JVM CLI)"
-          )
+      CommandLauncher
+        .of[WvletFlowCoreCommand](
+          "flow",
+          "Run flows and show their runs (the scheduler, backfills, and changes of runs are in the JVM CLI)"
         )
-      ),
-      CommandTree.group[WvletStoreCommand]("store", StoreDescription),
-      CommandTree.group[WvletServerCoreCommand](
-        "server",
-        "Work with a wvlet server: sign in, deploy projects, and manage jobs (start and worker are in the JVM CLI)",
+        .addModule[WvletFlowSessionCoreCommand](
+          "session",
+          "See past and current flow runs (cancel, resume, and clean are in the JVM CLI)"
+        ),
+      CommandLauncher.of[WvletStoreCommand]("store", StoreDescription),
+      withModules(
+        CommandLauncher.of[WvletServerCoreCommand](
+          "server",
+          "Work with a wvlet server: sign in, deploy projects, and manage jobs (start and worker are in the JVM CLI)"
+        ),
         serverGroups
       )
     ) ++ sharedGroups
   )
 
+  private[cli] def withModules(
+      launcher: CommandLauncher,
+      modules: Seq[CommandLauncher]
+  ): CommandLauncher = modules.foldLeft(launcher)(_.addModule(_))
+
   /** The groups of commands that are the same in every CLI */
   private[cli] def sharedGroups: Seq[CommandLauncher] = Seq(
-    CommandTree.group[WvletWorkspaceCommand](
+    CommandLauncher.of[WvletWorkspaceCommand](
       "workspace",
       "Keep files and notes in a database, with history, branches, and merges"
     ),
-    CommandTree.group[WvletModelCommand](
+    CommandLauncher.of[WvletModelCommand](
       "model",
       "Propose shared models for the work that several queries repeat"
     )
@@ -199,85 +206,59 @@ object WvletCli:
 
   /** The groups below `server`, the same in every CLI */
   private[cli] def serverGroups: Seq[CommandLauncher] = Seq(
-    CommandTree.group[WvletProjectCommand](
+    CommandLauncher.of[WvletProjectCommand](
       "project",
       "List deployed projects and their revisions, roll back, or run a flow"
     ),
-    CommandTree.group[WvletJobCommand](
+    CommandLauncher.of[WvletJobCommand](
       "job",
       "List, show, cancel, and retry jobs, and run commands on the server's machines"
     ),
-    CommandTree.group[WvletQueueCommand]("queue", "Show the job queues, and change their limits"),
-    CommandTree.group[WvletTokenCommand]("token", "Make, list, and revoke API tokens")
+    CommandLauncher.of[WvletQueueCommand]("queue", "Show the job queues, and change their limits"),
+    CommandLauncher.of[WvletTokenCommand]("token", "Make, list, and revoke API tokens")
   )
 
   /**
     * Run a command line. An unknown command or option is an error with the closest name. `wvlet`
     * and a group of commands without one of its commands print the same help as with `--help`
-    */
-  def execute(
-      launcher: Launcher,
-      args: Array[String],
-      platformCommands: Seq[(String, String)] = Nil
-  ): Unit =
-    val prepared     = protectLeadingComment(args)
-    val (path, rest) = CommandTree.resolve(launcher, prepared.toSeq)
-    // Before the launcher, which answers `wvlet biuld -h` with the help of `wvlet`
-    UnknownCommand.reject(launcher, path, rest)
-    UnknownOption.reject(launcher, prepared.toSeq)
-    val named  = launcher.withHelpPrinter(CommandHelp(path, platformCommands))
-    val result = named.execute(prepared)
-    if result.executedMethod.isEmpty && !result.showedHelp then
-      named.execute(path :+ "--help")
-
-  /**
-    * The launcher's help, with the whole command in its usage line, such as `wvlet server job`, and
-    * its commands under [[CommandHeadings]]
     *
     * @param platformCommands
     *   commands that the distribution adds to `wvlet`, with their descriptions
     */
-  private class CommandHelp(path: Seq[String], platformCommands: Seq[(String, String)])
-      extends HelpPrinter:
-    override def render(
-        commandName: String,
-        description: String,
-        usage: Option[String],
-        options: Seq[CLOption],
-        arguments: Seq[CLArgument],
-        subCommands: Seq[(String, String)]
-    ): String =
-      val command  = ("wvlet" +: path).mkString(" ")
+  def execute(
+      launcher: CommandLauncher,
+      args: Array[String],
+      platformCommands: Seq[(String, String)] = Nil
+  ): Unit = CommandTree.execute(
+    launcher,
+    protectLeadingComment(args).toSeq,
+    LauncherConfig().withProgramName("wvlet").withHelpPrinter(WvletHelpPrinter(platformCommands))
+  )
+
+  /** The launcher's help, with the commands under [[CommandHeadings]] */
+  private class WvletHelpPrinter(platformCommands: Seq[(String, String)])
+      extends DefaultHelpPrinter:
+    override def render(help: CommandHelp): String =
+      val path     = help.commandName.split(" ").toSeq.drop(1)
       val commands =
         if path.isEmpty then
-          subCommands ++ platformCommands
+          help.subCommands ++ platformCommands
         else
-          subCommands.filterNot((name, _) => CommandHeadings.hidden.contains(path :+ name))
-      val help =
+          help.subCommands.filterNot((name, _) => CommandHeadings.hidden.contains(path :+ name))
+      val categories =
         CommandHeadings.of(path) match
           case Nil =>
-            HelpPrinter.default.render(command, description, usage, options, arguments, commands)
+            Seq(CommandCategory("", commands))
           case headings =>
-            val head = HelpPrinter
-              .default
-              .render(
-                command,
-                description,
-                Some(s"${command} [options] <command>"),
-                options,
-                arguments,
-                Nil
-              )
-            head + CommandHeadings.sections(headings, commands)
+            CommandHeadings.categories(headings, commands)
+      val text = super.render(help.copy(categories = categories))
       if path == Seq("server") then
-        s"${help}\nCommands for a running server use that of --server <url>, -p <profile>, WVLET_SERVER_URL, or your " +
+        s"${text}\nCommands for a running server use that of --server <url>, -p <profile>, WVLET_SERVER_URL, or your " +
           s"last `wvlet server login`, or else ${ServerChoice.LocalUrl}\n"
       else
-        help
+        text
 
-    end render
-
-  end CommandHelp
+  end WvletHelpPrinter
 
   private val queryCommands = Set("run", "compile", "convert")
 

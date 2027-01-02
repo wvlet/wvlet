@@ -1,14 +1,10 @@
 package wvlet.lang.cli
 
-import wvlet.uni.cli.launcher.Launcher
-
 /**
   * Native entry for the wvlet CLI. Built into a standalone executable by Scala Native. Same command
   * surface ([[WvletCliCommands]]) as the JVM and Node entries.
   */
 object WvletCliMain:
-
-  private def launcher: Launcher = WvletCli.launcher
 
   def main(args: Array[String]): Unit =
     val exitCode = run(args)
@@ -31,7 +27,7 @@ object WvletCliMain:
         0
       else
         WvletCli.rejectJvmOnlyCommand(args)
-        WvletCli.execute(launcher, args)
+        WvletCli.execute(WvletCli.launcher, args)
         0
     catch
       case e: Throwable if WvletCliCommands.isSuccessfulExit(e) =>
