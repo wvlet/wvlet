@@ -20,7 +20,6 @@ import wvlet.lang.compiler.query.QueryResources
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.catalog.BenchmarkKeys
-import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.Batch
 import wvlet.lang.model.plan.*
@@ -28,6 +27,7 @@ import wvlet.uni.log.LogSupport
 
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.Path
 import java.nio.file.Paths
 import java.nio.file.StandardCopyOption
 import java.sql.Connection
@@ -37,6 +37,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import scala.jdk.CollectionConverters.*
+import scala.util.control.NonFatal
 
 /**
   * The benchmark of the columnar engine against DuckDB on the q<N>.wv queries of a folder
@@ -110,6 +111,12 @@ object EngineBench extends LogSupport:
       "--stats needs --keys none and no --cold"
     )
 
+    // Their runs keep the engines made at the start, with their footers and statistics
+    require(
+      abOff.isEmpty && cluster.isEmpty || !cold && stats != BenchStats.PerRun,
+      "--cold and --stats per_run can't be used with --ab or --cluster"
+    )
+
     require(passes >= 0, s"--passes must not be negative, but got ${passes}")
     require(runs >= 1, s"--runs must be at least 1, but got ${runs}")
 
@@ -161,6 +168,21 @@ object EngineBench extends LogSupport:
 
   end BenchOptions
 
+  private val QueryFile = "q\\d+\\.wv"
+
+  /** Refuse names in `--queries` and `--last` that have no file in `specPath` */
+  def requireQueries(specPath: String, opts: BenchOptions): Unit =
+    val names = Option(File(specPath).list)
+      .toSeq
+      .flatten
+      .filter(_.matches(QueryFile))
+      .map(_.stripSuffix(".wv"))
+    val unknown = opts.queries.getOrElse(Set.empty) ++ opts.lastQuery -- names
+    require(
+      unknown.isEmpty,
+      s"--queries and --last: no ${unknown.toSeq.sorted.mkString(", ")} in ${specPath}"
+    )
+
   /**
     * Time the q<N>.wv queries in specPath on DuckDB and the engine, both reading
     * `<dataDir>/<table>.parquet` (or the files of a `<dataDir>/<table>/` folder), and write
@@ -175,6 +197,7 @@ object EngineBench extends LogSupport:
       accelerator: Option[runtime.PlanAccelerator] = None,
       offAccelerator: Option[runtime.PlanAccelerator] = None
   ): Seq[QueryTiming] =
+    requireQueries(specPath, opts)
     Class.forName("org.duckdb.DuckDBDriver")
     val conn: Connection = DriverManager.getConnection("jdbc:duckdb:")
     // Engine runs go through a worker thread so that a slow query can time out
@@ -236,7 +259,14 @@ object EngineBench extends LogSupport:
         )
         tables.foreach { t =>
           val path = folder(t).getOrElse(s"${dataDir}/${t}.parquet")
-          LStoreBench.loadOnce(w, t, catalog.ParquetSource(t, path), opts.sf, opts.lstoreFiles)
+          LStoreBench.loadOnce(
+            w,
+            t,
+            catalog.ParquetSource(t, path),
+            opts.sf,
+            opts.lstoreFiles,
+            opts.rowGroupRows
+          )
         }
         w
       def newEngine(): WvletEngine =
@@ -304,7 +334,7 @@ object EngineBench extends LogSupport:
       )
       val units = compiler
         .localCompilationUnits
-        .filter(_.sourceFile.fileName.matches("q\\d+\\.wv"))
+        .filter(_.sourceFile.fileName.matches(QueryFile))
         .filter(u =>
           opts.queries.forall(qs => qs.contains(u.sourceFile.fileName.stripSuffix(".wv")))
         )
@@ -321,8 +351,20 @@ object EngineBench extends LogSupport:
           BenchContents(File(outDir, s"contents/${label}-sf${sfLabel(opts.sf)}"))
         )
       val compiled = scala.collection.mutable.Map.empty[String, CompileResult]
-      def compileOnce(name: String, unit: CompilationUnit): CompileResult = compiled
-        .getOrElseUpdate(name, compiler.compileSingleUnit(unit))
+      // Why a query can't be timed: it doesn't compile, or failed in an untimed pass
+      val errors = scala.collection.mutable.Map.empty[String, String]
+      def fail(name: String, error: String): Unit =
+        warn(s"${name}: ${error}")
+        errors(name) = error.replaceAll("\\s+", " ")
+      // The compiled query, unless it can't be timed
+      def compileOnce(name: String, unit: CompilationUnit): Option[CompileResult] =
+        if !errors.contains(name) && !compiled.contains(name) then
+          try
+            compiled(name) = compiler.compileSingleUnit(unit)
+          catch
+            case NonFatal(e) =>
+              fail(name, e.toString)
+        compiled.get(name).filterNot(_ => errors.contains(name))
       val runLines = Seq.newBuilder[String]
 
       // One engine run of a query: with timeCompile, from a fresh unit of its text, the compile
@@ -333,11 +375,9 @@ object EngineBench extends LogSupport:
         if !opts.timeCompile then
           plannedRun(e, q, keepResult)
         else
-          val start = System.nanoTime()
-          val fresh = CompilationUnit.fromWvletString(unit.sourceFile.getContentAsString)
-          val r     = compiler.compileSingleUnit(fresh)
-          if r.hasFailures then
-            throw r.failureException
+          val start      = System.nanoTime()
+          val fresh      = CompilationUnit.fromWvletString(unit.sourceFile.getContentAsString)
+          val r          = compiler.compileSingleUnit(fresh)
           val freshQuery = queryOf(fresh).getOrElse(throw IllegalStateException("no query"))
           val compileMs  = (System.nanoTime() - start) / 1000000.0
           try
@@ -346,21 +386,36 @@ object EngineBench extends LogSupport:
           finally
             compiler.releaseUnit(fresh)
 
-      // One untimed run of every query on both engines per pass, alternating which goes first
+      var timedOut = false
+
+      // One untimed run of every query on both engines per pass (or, with engineOnly, on the engine
+      // alone, whose peak RSS must not include DuckDB's memory), alternating which goes first. A
+      // query that fails isn't run again, and the reports have its error
       def warmupPasses(): Unit =
         val lines = Seq.newBuilder[String]
         (1 to opts.passes).foreach { pass =>
           var duckTotal   = 0.0
           var engineTotal = 0.0
           units.foreach { (name, unit) =>
-            val compileResult = compileOnce(name, unit)
-            given Context     = compileResult.context
-            queryOf(unit).foreach { q =>
-              val sql                 = GenSQL.generateSQLFromRelation(q, addHeader = false).sql
-              def runDuckdb(): Double = timed(countRows(conn, sql))._1
-              def runEngine(): Double = worker
-                .submit(() => engineRun(engineForRun(), unit, q, keepResult = false).ms)
-                .get(opts.timeoutSeconds.toLong, TimeUnit.SECONDS)
+            def runOnce(q: Relation)(using Context): Unit =
+              val sql = GenSQL.generateSQLFromRelation(q, addHeader = false).sql
+              // As in the timed runs, 0 ms without DuckDB
+              def runDuckdb(): Double =
+                if opts.engineOnly then
+                  0.0
+                else
+                  timed(countRows(conn, sql))._1
+              def runEngine(): Double =
+                val task = worker.submit(() =>
+                  engineRun(engineForRun(), unit, q, keepResult = false).ms
+                )
+                try
+                  task.get(opts.timeoutSeconds.toLong, TimeUnit.SECONDS)
+                catch
+                  case e: TimeoutException =>
+                    task.cancel(true)
+                    timedOut = true
+                    throw e
               val jit0               = jitMillis()
               val (duckMs, engineMs) =
                 if pass % 2 == 1 then
@@ -372,7 +427,19 @@ object EngineBench extends LogSupport:
               duckTotal += duckMs
               engineTotal += engineMs
               lines += f"${pass}\t${name}\t${duckMs}%.1f\t${engineMs}%.1f\t${jitMillis() - jit0}"
-            }
+            end runOnce
+            if !timedOut then
+              compileOnce(name, unit).foreach { r =>
+                try
+                  queryOf(unit).foreach(q => runOnce(q)(using r.context))
+                catch
+                  case e: TimeoutException =>
+                    fail(name, s"timeout ${opts.timeoutSeconds}s in untimed pass ${pass}")
+                  case e: ExecutionException =>
+                    fail(name, s"${e.getCause} in untimed pass ${pass}")
+                  case NonFatal(e) =>
+                    fail(name, s"${e} in untimed pass ${pass}")
+              }
           }
           info(
             f"${label} untimed pass ${pass}: DuckDB ${duckTotal}%.1f ms  engine ${engineTotal}%.1f ms"
@@ -388,17 +455,15 @@ object EngineBench extends LogSupport:
         warmupPasses()
 
       // Comparing contents waits until every query is timed
-      val checks   = Seq.newBuilder[(String, () => ContentsCheck)]
-      var timedOut = false
-      val results  = units.map { (name, unit) =>
-        contents.foreach(_.start(name))
-        val compileResult = compileOnce(name, unit)
-        given Context     = compileResult.context
+      val checks = Seq.newBuilder[(String, () => ContentsCheck)]
+      def timeQuery(name: String, unit: CompilationUnit)(using Context): QueryTiming =
         queryOf(unit) match
           case None =>
+            abFailed += name
             QueryTiming(name, Nil, Nil, -1, -1, Some("no query"))
           case Some(_) if timedOut =>
             // A timed-out engine run may still occupy the worker thread
+            abFailed += name
             QueryTiming(name, Nil, Nil, -1, -1, Some("skipped after a timeout"))
           case Some(q) if clusterVariants.nonEmpty =>
             contents.foreach(c => checks += name -> (() => checkContents(c, name, q, conn)))
@@ -614,6 +679,15 @@ object EngineBench extends LogSupport:
                 QueryTiming(name, Nil, Nil, -1, -1, Some(e.toString))
             end try
         end match
+      end timeQuery
+      val results = units.map { (name, unit) =>
+        contents.foreach(_.start(name))
+        compileOnce(name, unit) match
+          case Some(r) =>
+            timeQuery(name, unit)(using r.context)
+          case None =>
+            abFailed += name
+            QueryTiming(name, Nil, Nil, -1, -1, errors.get(name))
       }
       val abTimings      = abResults.result()
       val clusterTimings = clusterResults.result()
@@ -663,10 +737,17 @@ object EngineBench extends LogSupport:
       clusterVariants.flatMap(_.cluster).foreach(_.close())
       if opts.contents then
         failOnContents(results.map(r => r.name -> checked.getOrElse(r.name, notCompleted)))
-      if opts.lstore.isDefined then
-        val bad = abFailed.result() ++ abTimings.filterNot(_.rowCountEqual).map(_.name)
-        if bad.nonEmpty then
-          throw BenchFailed(s"Failed, or other row counts than Parquet: ${bad.mkString(", ")}")
+      val bad =
+        if clusterVariants.nonEmpty then
+          abFailed.result() ++ clusterTimings.filterNot(_.forall(_.rowCountEqual)).map(_.head.name)
+        else if offEngine.isDefined then
+          abFailed.result() ++ abTimings.filterNot(_.rowCountEqual).map(_.name)
+        else
+          results
+            .filter(r => r.error.isDefined || r.duckdbRows >= 0 && r.duckdbRows != r.engineRows)
+            .map(_.name)
+      if bad.nonEmpty then
+        throw BenchFailed(s"Failed, or row counts that differ: ${bad.mkString(", ")}")
       withContents
     finally
       worker.shutdownNow()
@@ -735,7 +816,8 @@ object EngineBench extends LogSupport:
         val r = e.execute(q)
         if contents.isDefined then
           result = Some(r)
-        r.numRows.toLong
+        // Reads every value, or work that a toggle leaves in the result would be free
+        readAll(r.batches)
       }
       val cpuMs = (processCpuNanos() - cpu0) / 1000000.0
       val tag   =
@@ -823,9 +905,8 @@ object EngineBench extends LogSupport:
             .map(t => f"${t}%.0f")
             .mkString(", ")} ms"
       lines +=
-        f"  median total: on ${median(on.sorted)}%.0f  off ${median(
-            offRounds.sorted
-          )}%.0f ms (${median(on.sorted) / median(offRounds.sorted)}%.3f)"
+        f"  median total: on ${median(on)}%.0f  off ${median(offRounds)}%.0f ms (${median(on) /
+            median(offRounds)}%.3f)"
     info(lines.result().mkString("\n"))
     Files.writeString(
       File(opts.outDir, s"${label}-sf${sfLabel(opts.sf)}-ab.runs.tsv").toPath,
@@ -1018,13 +1099,15 @@ object EngineBench extends LogSupport:
 
   end QueryTiming
 
+  /** The median of values in any order; 0 without any */
   def median(xs: Seq[Double]): Double =
-    if xs.isEmpty then
+    val sorted = xs.sorted
+    if sorted.isEmpty then
       0.0
-    else if xs.size % 2 == 1 then
-      xs(xs.size / 2)
+    else if sorted.size % 2 == 1 then
+      sorted(sorted.size / 2)
     else
-      (xs(xs.size / 2 - 1) + xs(xs.size / 2)) / 2
+      (sorted(sorted.size / 2 - 1) + sorted(sorted.size / 2)) / 2
 
   /**
     * Wall time, busy cores, GC time, allocated MB, planning time, live heap MB (-1 without a GC),
@@ -1321,31 +1404,20 @@ object EngineBench extends LogSupport:
       if Files.exists(done) then
         String(Files.readAllBytes(done)).split("\n").toSeq
       else
-        Files.createDirectories(dir)
-        Class.forName("org.duckdb.DuckDBDriver")
-        val conn = DriverManager.getConnection("jdbc:duckdb:")
-        try
-          execute(conn, "install tpcds")
-          execute(conn, "load tpcds")
-          execute(conn, s"call dsdgen(sf = ${sf})")
-          val names = Seq.newBuilder[String]
-          val st    = conn.createStatement()
-          try
-            val rs = st.executeQuery("show tables")
-            while rs.next() do
-              names += rs.getString(1)
-          finally
-            st.close()
-          val ts = names.result()
-          ts.foreach { t =>
-            val tmp = dir.resolve(s"${t}.parquet.tmp")
-            execute(conn, s"copy ${t} to '${tmp}' (format parquet)")
-            Files.move(tmp, dir.resolve(s"${t}.parquet"), StandardCopyOption.REPLACE_EXISTING)
+        val ts =
+          generate(dir, "tpcds", s"dsdgen(sf = ${sf})") { conn =>
+            val names = Seq.newBuilder[String]
+            val st    = conn.createStatement()
+            try
+              val rs = st.executeQuery("show tables")
+              while rs.next() do
+                names += rs.getString(1)
+            finally
+              st.close()
+            names.result()
           }
-          Files.write(done, ts.mkString("\n").getBytes)
-          ts
-        finally
-          conn.close()
+        Files.write(done, ts.mkString("\n").getBytes)
+        ts
     (dir.toString, tables)
 
   end prepareTpcdsData
@@ -1353,23 +1425,29 @@ object EngineBench extends LogSupport:
   /** Generate TPC-H Parquet files with DuckDB's tpch extension, once per scale factor */
   def prepareData(sf: Double): String =
     val dir = Paths.get(s"target/tpch-sf${sfLabel(sf)}").toAbsolutePath
-    if tables.forall(t => Files.exists(dir.resolve(s"${t}.parquet"))) then
-      dir.toString
-    else
-      Files.createDirectories(dir)
-      Class.forName("org.duckdb.DuckDBDriver")
-      val conn = DriverManager.getConnection("jdbc:duckdb:")
-      try
-        execute(conn, "install tpch")
-        execute(conn, "load tpch")
-        execute(conn, s"call dbgen(sf = ${sf})")
-        tables.foreach { t =>
-          val tmp = dir.resolve(s"${t}.parquet.tmp")
-          execute(conn, s"copy ${t} to '${tmp}' (format parquet)")
-          Files.move(tmp, dir.resolve(s"${t}.parquet"), StandardCopyOption.REPLACE_EXISTING)
-        }
-      finally
-        conn.close()
-      dir.toString
+    if !tables.forall(t => Files.exists(dir.resolve(s"${t}.parquet"))) then
+      generate(dir, "tpch", s"dbgen(sf = ${sf})")(_ => tables)
+    dir.toString
+
+  /** Writes the tables that `call` of a DuckDB extension makes as Parquet files of `dir` */
+  private def generate(dir: Path, extension: String, call: String)(
+      tablesOf: Connection => Seq[String]
+  ): Seq[String] =
+    Files.createDirectories(dir)
+    Class.forName("org.duckdb.DuckDBDriver")
+    val conn = DriverManager.getConnection("jdbc:duckdb:")
+    try
+      execute(conn, s"install ${extension}")
+      execute(conn, s"load ${extension}")
+      execute(conn, s"call ${call}")
+      val names = tablesOf(conn)
+      names.foreach { t =>
+        val tmp = dir.resolve(s"${t}.parquet.tmp")
+        execute(conn, s"copy ${t} to '${tmp}' (format parquet)")
+        Files.move(tmp, dir.resolve(s"${t}.parquet"), StandardCopyOption.REPLACE_EXISTING)
+      }
+      names
+    finally
+      conn.close()
 
 end EngineBench

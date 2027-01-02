@@ -97,16 +97,21 @@ private[bench] object LStoreBench extends LogSupport:
 
   /**
     * Loads `source` as table `table` in one commit, unless it is there, in `files` files or, when
-    * 0, files of [[FileRows]] rows
+    * 0, files of [[FileRows]] rows. `rowGroupRows` is what `w` was opened with, 0 for the default
     */
   def loadOnce(
       w: LogWarehouse,
       table: String,
       source: ParquetSource,
       sf: Double,
-      files: Int = 0
+      files: Int = 0,
+      rowGroupRows: Int = 0
   ): Unit =
-    val from = s"${table} of ${File(source.path).getAbsolutePath} at sf ${sf}"
+    // A table of another layout is another table
+    val layout =
+      Option.when(files > 0)(s" in ${files} files").getOrElse("") +
+        Option.when(rowGroupRows > 0)(s" with row groups of ${rowGroupRows} rows").getOrElse("")
+    val from = s"${table} of ${File(source.path).getAbsolutePath} at sf ${sf}${layout}"
     if !isLoaded(w, table, from) then
       val rows =
         if files > 0 then
@@ -462,8 +467,9 @@ private[bench] object UpsertBench extends LogSupport:
           val cpu0  = processCpuNanos()
           val start = System.nanoTime()
           val r     = e.execute(q)(using ctx)
-          val ms    = (System.nanoTime() - start) / 1e6
-          val cpu   = (processCpuNanos() - cpu0) / 1e6
+          readAll(r.batches)
+          val ms  = (System.nanoTime() - start) / 1e6
+          val cpu = (processCpuNanos() - cpu0) / 1e6
           if run > 0 then
             times(arm) = times.getOrElse(arm, Vector.empty) :+ ms
           lines += f"${p}\t${name}\t${arm}\t${run}\t${ms}%.1f\t${cpu}%.1f"
@@ -478,11 +484,11 @@ private[bench] object UpsertBench extends LogSupport:
       val same = rows.map(_._3).distinct.size == 1
       if !same then
         failed += s"${name} at ${p}%"
-      val base = median(times("compacted").sorted)
+      val base = median(times("compacted"))
       report += s"${p}%\t${name}\t" +
         arms
           .map { (arm, _, _) =>
-            val m = median(times(arm).sorted)
+            val m = median(times(arm))
             f"${arm} ${m}%.1f ms (${m / base}%.2fx)"
           }
           .mkString("\t") + (

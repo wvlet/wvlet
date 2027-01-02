@@ -22,7 +22,6 @@ import wvlet.lang.engine.distributed.LocalCluster
 import wvlet.lang.engine.distributed.QueryCluster
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.Optimization
-import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.model.plan.Relation
 import wvlet.uni.log.LogSupport
 
@@ -165,7 +164,7 @@ object ClusterBench extends LogSupport:
             val r = v.engine.execute(q)
             if contents.isDefined then
               result = Some(r)
-            r.numRows.toLong
+            readAll(r.batches)
           }
         finally heap.stop()
       val cpuMs = (processCpuNanos() - cpu0) / 1000000.0
