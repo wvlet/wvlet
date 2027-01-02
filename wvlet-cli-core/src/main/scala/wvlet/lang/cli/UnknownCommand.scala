@@ -5,24 +5,14 @@ import wvlet.uni.cli.launcher.Launcher
 
 /** The error of a mistyped command or subcommand: one line with the closest name */
 object UnknownCommand:
-  private val prefix = "Unknown command: "
-
-  /**
-    * Run a command line. The launcher throws a plain IllegalArgumentException for an unknown
-    * command, and wraps an exception of a command, which has a cause
-    */
-  def report[A](launcher: Launcher, args: Array[String])(body: => A): A =
-    try
-      body
-    catch
-      case e: IllegalArgumentException if e.getCause == null && isUnknownCommand(e) =>
-        val name = e.getMessage.stripPrefix(prefix)
-        // The group whose subcommand is unknown, such as `flow` of `wvlet flow lst`
-        throw error(launcher, CommandTree.resolve(launcher, args.toSeq)._1, name)
-
-  private def isUnknownCommand(e: Throwable): Boolean = Option(e.getMessage).exists(
-    _.startsWith(prefix)
-  )
+  /** Fail when the first of the arguments left for the group at `path` is none of its commands */
+  def reject(launcher: Launcher, path: Seq[String], rest: Seq[String]): Unit =
+    val commands = CommandSpec.of(launcher, path).commands
+    if commands.nonEmpty then
+      rest
+        .headOption
+        .filterNot(name => name.startsWith("-") || commands.contains(name))
+        .foreach(name => throw error(launcher, path, name))
 
   private def error(launcher: Launcher, group: Seq[String], name: String): Throwable =
     val command = ("wvlet" +: group).mkString(" ")
@@ -57,7 +47,7 @@ object UnknownCommand:
 
   private def unknown(message: String): Throwable = StatusCode
     .INVALID_ARGUMENT
-    .newException(s"${prefix}${message}")
+    .newException(s"Unknown command: ${message}")
 
   private def visiblePaths(launcher: Launcher): Seq[Seq[String]] = CommandTree
     .paths(launcher)

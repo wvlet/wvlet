@@ -129,11 +129,11 @@ end WvletUdfOption
   * Input and profile options shared by `compile`, `convert`, and `run`.
   */
 case class WvletCliCompileOption(
-    @option(prefix = "-w", description = "Working folder")
+    @option(prefix = "-w", description = "Working folder (default: the current one)")
     workFolder: String = ".",
-    @option(prefix = "-f,--file", description = "Read a query from the given .wv file")
+    @option(prefix = "-f,--file", description = "Read the query from this .wv or .sql file")
     file: Option[String] = None,
-    @argument(description = "query")
+    @argument(description = "The query, in Wvlet or SQL")
     query: Option[String] = None,
     @option(
       prefix = "-t,--target",
@@ -338,7 +338,7 @@ case class WvletREPLOption(
     commands: List[String] = Nil,
     @option(prefix = "-f,--file", description = "Run commands in a file and exit")
     inputFile: Option[String] = None,
-    @option(prefix = "-w", description = "Working folder")
+    @option(prefix = "-w", description = "Working folder (default: the current one)")
     workFolder: String = ".",
     @option(prefix = "--catalog", description = "Context database catalog to use")
     catalog: Option[String] = None,
@@ -532,7 +532,7 @@ case class WvletProjectServerOption(
     @option(
       prefix = "--server",
       description =
-        "URL of the wvlet server (default: WVLET_SERVER_URL, the server of your last wvlet login, or http://localhost:9090)"
+        "URL of the wvlet server (default: that of -p, WVLET_SERVER_URL, the server of your last wvlet server login, or http://localhost:9090)"
     )
     server: Option[String] = None,
     @option(

@@ -27,7 +27,9 @@ class WvletTokenCommand(opts: WvletCliGlobalOption):
   import ServerHttpApi.text
   import WvletTokenCommand.*
 
-  @command(description = "Make an API token that expires, and print it. It is shown only once")
+  @command(description =
+    "Make an API token that expires, and print it once. Scripts pass it in WVLET_SERVER_TOKEN"
+  )
   def create(
       server: WvletProjectServerOption,
       @argument(description = "What the token is for, such as nightly-load")

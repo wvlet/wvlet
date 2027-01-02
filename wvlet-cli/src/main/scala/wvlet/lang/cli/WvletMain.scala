@@ -24,7 +24,7 @@ object WvletMain:
         Seq(
           CommandTree.group[WvletFlowSessionCommand](
             "session",
-            "List, show, cancel, resume, or clean up flow runs"
+            "See past and current flow runs, and cancel, resume, or delete them"
           )
         )
       ),

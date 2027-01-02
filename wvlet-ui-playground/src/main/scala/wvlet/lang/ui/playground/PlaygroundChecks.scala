@@ -66,7 +66,7 @@ enum Check(val line: Int, val source: String):
         d.result.isLeft
 
 /**
-  * Runs every `test` and `debug` statement of a file on the engine, like `wvlet test`: a query runs
+  * Runs every `test` and `debug` statement of a file on the engine, like `wvlet run`: a query runs
   * only when a test or a debug block reads its result, and a failure in one check never stops the
   * others.
   *

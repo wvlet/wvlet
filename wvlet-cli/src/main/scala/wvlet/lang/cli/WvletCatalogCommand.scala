@@ -30,7 +30,7 @@ import wvlet.uni.log.LogSupport
 import java.nio.file.Path
 
 case class WvletCatalogOption(
-    @option(prefix = "-w", description = "Working folder")
+    @option(prefix = "-w", description = "Working folder (default: the current one)")
     workFolder: String = ".",
     @option(prefix = "-p,--profile", description = "Profile to use")
     profile: Option[String] = None,
@@ -48,7 +48,7 @@ case class WvletCatalogOption(
 )
 
 case class WvletCatalogDiffOption(
-    @option(prefix = "-w", description = "Working folder")
+    @option(prefix = "-w", description = "Working folder (default: the current one)")
     workFolder: String = ".",
     @option(prefix = "-p,--profile", description = "Profile to use")
     profile: Option[String] = None,
@@ -88,7 +88,7 @@ class WvletCatalogCommand(opts: WvletCliGlobalOption) extends LogSupport:
         )
     }
 
-  @command(description = "Import database table schemas as Wvlet type definitions")
+  @command(description = "Write the table schemas of the database of profile -p as Wvlet types")
   def `import`(catalogOpts: WvletCatalogOption): Unit =
     val workEnv = WorkEnv(catalogOpts.workFolder)
     val profile = Profile.getProfile(catalogOpts.profile, catalogOpts.catalog, catalogOpts.schema)
@@ -161,7 +161,8 @@ class WvletCatalogCommand(opts: WvletCliGlobalOption) extends LogSupport:
   end `import`
 
   @command(description =
-    "Check table declarations against the connected catalog and print reshape migrations on drift"
+    "Compare the table declarations of the project with the database of profile -p, and print " +
+      "the statements that migrate its tables"
   )
   def diff(diffOpts: WvletCatalogDiffOption): Unit = WvletMain.handleError {
     // Default to the DuckDB profile: the generic profile carries no catalog, which would leave

@@ -39,16 +39,16 @@ trait WvletStoreCommands extends WvletStoreExpireCommand:
   /** The result of a query on the in-process wvlet engine, with all rows */
   protected def runOnEngine(query: String): QueryResult
 
-  @command(description =
-    "Write a table's row changes after a version, or a subscription's, as JSON lines " +
-      "or Debezium envelopes, one transaction at a time"
-  )
+  @command(description = "Print the rows of a table that changed after a version, as JSON lines")
   def changes(
       @argument(description = "The database folder, or its s3://, gs://, or az:// URI")
       database: String,
       @argument(description = "The table: orders, or sales.orders in schema sales")
       table: String,
-      @option(prefix = "--from", description = "The last version you already have: read after it")
+      @option(
+        prefix = "--from",
+        description = "Print the changes after this version, without its own"
+      )
       from: Option[Long] = None,
       @option(prefix = "--to", description = "The last version to read (default: the latest)")
       to: Option[Long] = None,
