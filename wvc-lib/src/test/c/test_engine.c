@@ -234,7 +234,7 @@ static void test_compile(void) {
   wvlet_free_string(r);
 
   r = wvlet_compile_query_json("[\"-q\",\"from [[1]] as t(a)\\nselect a a a\"]");
-  expect(contains(r, "\"success\":false") && contains(r, "\"statusCode\":\"PARTIAL_QUERY_NOT_FOUND\"") &&
+  expect(contains(r, "\"success\":false") && contains(r, "\"statusCode\":\"SYNTAX_ERROR\"") &&
              contains(r, "\"line\":2,\"column\":10"),
          "report a compile error with its place", r);
   wvlet_free_string(r);

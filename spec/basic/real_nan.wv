@@ -1,5 +1,5 @@
--- NaN and infinities of a 4-byte floating-point column
-from [[1, 'nan'], [2, 'inf'], [3, '-inf'], [4, '1.5'], [5, null]] as t(id, s)
+-- NaN and infinities of a 4-byte floating-point column, in the spelling that Hive reads too
+from [[1, 'NaN'], [2, 'Infinity'], [3, '-Infinity'], [4, '1.5'], [5, null]] as t(id, s)
 select id, s::real as x
 select id, x.is_nan as n, x.is_finite as f, x.is_infinite as i
 order by id

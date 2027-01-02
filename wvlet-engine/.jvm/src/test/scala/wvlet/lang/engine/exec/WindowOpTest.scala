@@ -1000,7 +1000,7 @@ class WindowOpTest extends UniTest with Eventually:
       val c         = call(name, Seq(g), Nil, order, None, PType.Int64)
       var completed = false
       val e         = intercept[WvletLangException] {
-        QueryToken.asQuery { token =>
+        CancelledQuery.run { token =>
           valuesOf(c, 40000, key)(token.cancel())
           completed = true
         }
