@@ -17,7 +17,6 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.embedded.WvletEmbed
 import wvlet.lang.engine.IcebergInDuckDB
-import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 import java.nio.file.Paths
@@ -29,27 +28,9 @@ import scala.util.Using
   * `iceberg_scan` and the engine's Iceberg reader read with the same rows as the L-Store read at
   * the exported version
   */
-class LogIcebergExportTest extends UniTest:
-  private def newRoot(): String =
-    Paths
-      .get(s"target/engine-warehouse/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}")
-      .toAbsolutePath
-      .toString
-
+class LogIcebergExportTest extends LogDatabaseFixture:
   private def withProd[A](body: (WvletEmbed, String) => A): A =
-    val e    = WvletEmbed.open(".")
-    val root = newRoot()
-    try
-      e.query(s"create database '${root}' as prod")
-      body(e, root)
-    finally
-      e.close()
-
-  private def call(e: WvletEmbed, q: String): String =
-    val rows = e.query(s"${q}\nselect tool, status, content").rows
-    rows.size shouldBe 1
-    rows.head(1) shouldBe "ok"
-    rows.head(2).toString
+    withDatabaseAt(Paths.get(newWarehouse()).toAbsolutePath.toString)()(body)
 
   private def pathOf(content: String): String =
     wvlet.uni.json.JSON.parse(content) match

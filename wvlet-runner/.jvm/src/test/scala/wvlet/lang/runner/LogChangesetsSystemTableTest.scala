@@ -14,18 +14,10 @@
 package wvlet.lang.runner
 
 import wvlet.lang.embedded.WvletEmbed
-import wvlet.uni.test.UniTest
 
 /** `system.changesets`: one row per committed transaction */
-class LogChangesetsSystemTableTest extends UniTest:
-  private def withProd[A](body: WvletEmbed => A): A =
-    val e    = WvletEmbed.open(".")
-    val root = s"target/engine-warehouse/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
-    try
-      e.query(s"create database '${root}' as prod")
-      body(e)
-    finally
-      e.close()
+class LogChangesetsSystemTableTest extends LogDatabaseFixture:
+  private def withProd[A](body: WvletEmbed => A): A = withDatabase()((e, _) => body(e))
 
   test("should list each transaction with the relations it changed, newest first") {
     withProd { e =>

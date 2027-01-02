@@ -18,13 +18,9 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.embedded.WvletEmbed
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.vector.*
-import wvlet.uni.test.UniTest
 
 /** Schemas of an L-Store database: `create`, `drop`, and `rename schema`, and `prod.<schema>.t` */
-class LogSchemasTest extends UniTest:
-  private def newWarehouse(): String =
-    s"target/engine-warehouse/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
-
+class LogSchemasTest extends LogDatabaseFixture:
   private def withEngine[A](body: WvletEmbed => A): A =
     val e = WvletEmbed.open(".")
     try body(e)

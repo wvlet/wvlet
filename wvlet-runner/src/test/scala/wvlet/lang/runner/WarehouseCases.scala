@@ -36,10 +36,7 @@ import wvlet.uni.test.UniTest
   * connector property `property` names; subclasses add their backend's own. Runs on JVM, Node.js,
   * and Native.
   */
-abstract class WarehouseCases(property: String) extends UniTest:
-  protected def newWarehouse(): String =
-    s"target/engine-warehouse/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
-
+abstract class WarehouseCases(property: String) extends UniTest with NewWarehouses:
   /** The warehouse in folder `w`, as a session opens it */
   protected def openWarehouse(w: String): Warehouse
 

@@ -17,27 +17,16 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.embedded.WvletEmbed
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
-import wvlet.uni.test.UniTest
 
 /**
   * `call create_text_index()`, `build_text_index()`, and `drop_text_index()` on L-Store databases
   */
-class TextIndexCallTest extends UniTest:
+class TextIndexCallTest extends LogDatabaseFixture:
   private def withArticles[A](body: (WvletEmbed, String) => A): A =
-    val root = s"target/engine-warehouse/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
-    val e    = WvletEmbed.open(".")
-    try
-      e.query(s"create database '${root}' as prod")
-      e.query("use prod")
-      e.query("from [[1, 'hello world', 'a']] as t(id, title, body)\nsave to articles")
-      body(e, root)
-    finally
-      e.close()
-
-  private def call(e: WvletEmbed, q: String): String =
-    val rows = e.query(s"${q}\nselect status, content").rows
-    rows.map(_.head) shouldBe Seq("ok")
-    rows.head(1).toString
+    withDatabase(
+      "use prod",
+      "from [[1, 'hello world', 'a']] as t(id, title, body)\nsave to articles"
+    )(body)
 
   private def segments(root: String): Int =
     val folder = IOPath.parse(s"${root}/indexes")

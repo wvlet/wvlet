@@ -29,13 +29,9 @@ import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.model.DataType
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogLevel
-import wvlet.uni.test.UniTest
 
 /** `transaction { … }` blocks on L-Store databases: stage, audit with `test`, commit or discard */
-class LogTransactionTest extends UniTest:
-  private def newWarehouse(): String =
-    s"target/engine-warehouse/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
-
+class LogTransactionTest extends LogDatabaseFixture:
   private def withEngine[A](body: WvletEmbed => A): A =
     val e = WvletEmbed.open(".")
     try body(e)

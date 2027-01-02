@@ -15,29 +15,16 @@ package wvlet.lang.runner
 
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.embedded.WvletEmbed
-import wvlet.uni.test.UniTest
 
 /** `call rewrite_files()` on L-Store databases: data compaction of small files */
-class LogRewriteFilesCallTest extends UniTest:
-  private def newWarehouse(): String =
-    s"target/engine-warehouse/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
-
+class LogRewriteFilesCallTest extends LogDatabaseFixture:
   // events gets one data file per append
   private def withEvents[A](body: WvletEmbed => A): A =
-    val e = WvletEmbed.open(".")
-    try
-      e.query(s"create database '${newWarehouse()}' as prod")
-      e.query("from [[3, 'c']] as t(id, name)\nsave to prod.main.events")
-      e.query("from [[1, 'a']] as t(id, name)\nappend to prod.main.events")
-      e.query("from [[2, 'b']] as t(id, name)\nappend to prod.main.events")
-      body(e)
-    finally
-      e.close()
-
-  private def call(e: WvletEmbed, q: String): Seq[Any] =
-    val rows = e.query(s"${q}\nselect connector, tool, status, content").rows
-    rows.size shouldBe 1
-    rows.head
+    withDatabase(
+      "from [[3, 'c']] as t(id, name)\nsave to prod.main.events",
+      "from [[1, 'a']] as t(id, name)\nappend to prod.main.events",
+      "from [[2, 'b']] as t(id, name)\nappend to prod.main.events"
+    )((e, _) => body(e))
 
   private def files(e: WvletEmbed): Long = e
     .query("from prod.system.partitions\nagg _.count")
@@ -50,7 +37,7 @@ class LogRewriteFilesCallTest extends UniTest:
     withEvents { e =>
       files(e) shouldBe 3
       val Seq(db, tool, status, content: String) =
-        call(e, "call prod.rewrite_files('events', sort_by: 'id')"): @unchecked
+        callRow(e, "call prod.rewrite_files('events', sort_by: 'id')"): @unchecked
       (db, tool, status) shouldBe ("prod", "rewrite_files", "ok")
       content shouldContain "\"table\":\"events\""
       content shouldContain "\"version\":4"
@@ -73,7 +60,7 @@ class LogRewriteFilesCallTest extends UniTest:
   test("rewrite every table of the current database with no table") {
     withEvents { e =>
       e.query("use prod")
-      val content = call(e, "call rewrite_files()")(3).toString
+      val content = callRow(e, "call rewrite_files()")(3).toString
       content shouldContain "\"tables\":[{\"table\":\"events\""
       files(e) shouldBe 1
     }

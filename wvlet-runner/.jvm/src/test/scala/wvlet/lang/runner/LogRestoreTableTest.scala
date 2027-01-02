@@ -16,19 +16,11 @@ package wvlet.lang.runner
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.embedded.WvletEmbed
-import wvlet.uni.test.UniTest
 
 /** `restore table`, `system.dropped_tables`, and `call set_retention(dropped_days: N)` */
-class LogRestoreTableTest extends UniTest:
+class LogRestoreTableTest extends LogDatabaseFixture:
   private def withProd[A](body: WvletEmbed => A): A =
-    val e    = WvletEmbed.open(".")
-    val root = s"target/engine-warehouse/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
-    try
-      e.query(s"create database '${root}' as prod")
-      e.query("from [[1], [2]] as t(id)\nsave to prod.main.orders")
-      body(e)
-    finally
-      e.close()
+    withDatabase("from [[1], [2]] as t(id)\nsave to prod.main.orders")((e, _) => body(e))
 
   test("should restore a dropped table with its versions") {
     withProd { e =>

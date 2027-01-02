@@ -15,42 +15,29 @@ package wvlet.lang.runner
 
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.embedded.WvletEmbed
-import wvlet.uni.test.UniTest
 
 /**
   * `call compact_catalog()` and `call <database>.compact_catalog()` on L-Store databases (and the
   * deprecated alias `compact`), and `system.roots`
   */
-class LogCompactCallTest extends UniTest:
-  private def newWarehouse(): String =
-    s"target/engine-warehouse/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
-
+class LogCompactCallTest extends LogDatabaseFixture:
   private def withProd[A](body: WvletEmbed => A): A =
-    val e = WvletEmbed.open(".")
-    try
-      e.query(s"create database '${newWarehouse()}' as prod")
-      e.query("from [[1, 'a']] as t(id, name)\nsave to prod.main.orders")
-      e.query("from [[1]] as t(id)\nsave to prod.main.users")
-      body(e)
-    finally
-      e.close()
-
-  private def call(e: WvletEmbed, q: String): Seq[Any] =
-    val rows = e.query(s"${q}\nselect connector, tool, status, content").rows
-    rows.size shouldBe 1
-    rows.head
+    withDatabase(
+      "from [[1, 'a']] as t(id, name)\nsave to prod.main.orders",
+      "from [[1]] as t(id)\nsave to prod.main.users"
+    )((e, _) => body(e))
 
   test("compact an imported database and report the root and the tables it rewrote") {
     withProd { e =>
       val Seq(db, tool, status, content: String) =
-        call(e, "call prod.compact_catalog()"): @unchecked
+        callRow(e, "call prod.compact_catalog()"): @unchecked
       (db, tool, status) shouldBe ("prod", "compact_catalog", "ok")
       content shouldMatch {
         case s if s.startsWith("{\"root\":") =>
       }
       content shouldContain "\"tables\":[\"orders\",\"users\"]"
       // No new writes: the same root, nothing rewritten
-      val again = call(e, "call prod.compact_catalog()")(3).toString
+      val again = callRow(e, "call prod.compact_catalog()")(3).toString
       again shouldContain "\"tables\":[]"
       again.takeWhile(_ != ',') shouldBe content.takeWhile(_ != ',')
     }
@@ -59,7 +46,7 @@ class LogCompactCallTest extends UniTest:
   test("list the latest root's partition sets in system.roots") {
     withProd { e =>
       e.query("from prod.system.roots").rows shouldBe Nil
-      call(e, "call prod.compact_catalog()")
+      callRow(e, "call prod.compact_catalog()")
       val rows =
         e.query("from prod.system.roots\nselect name, state, files, `rows`\norder by name").rows
       rows shouldBe Seq(Seq("orders", "live", 1L, 1L), Seq("users", "live", 1L, 1L))
@@ -69,27 +56,22 @@ class LogCompactCallTest extends UniTest:
   }
 
   test("check an imported database, and report a missing data file") {
-    val root = newWarehouse()
-    val e    = WvletEmbed.open(".")
-    try
-      e.query(s"create database '${root}' as prod")
-      e.query("from [[1, 'a']] as t(id, name)\nsave to prod.main.orders")
-      val Seq(db, tool, status, content: String) = call(e, "call prod.check()"): @unchecked
+    withDatabase("from [[1, 'a']] as t(id, name)\nsave to prod.main.orders") { (e, root) =>
+      val Seq(db, tool, status, content: String) = callRow(e, "call prod.check()"): @unchecked
       (db, tool, status) shouldBe ("prod", "check", "ok")
       content shouldContain "\"ok\":true"
       content shouldContain "\"data_files\":1"
       val file = e.query("from prod.system.partitions\nselect path").rows.head.head.toString
       wvlet.uni.io.FileSystem.delete(wvlet.uni.io.IOPath.parse(s"${root}/${file}"))
-      val failed = call(e, "call prod.check()")
+      val failed = callRow(e, "call prod.check()")
       failed(2) shouldBe "failed"
       failed(3).toString shouldContain s"${file}\",\"detail\":\"is missing"
-    finally
-      e.close()
+    }
   }
 
   test("leave no table of a call's result in the session") {
     withProd { e =>
-      call(e, "call prod.compact_catalog()")(0) shouldBe "prod"
+      callRow(e, "call prod.compact_catalog()")(0) shouldBe "prod"
       Seq(true, false).foreach { stream =>
         val cursor = e.openQuery("call prod.compact_catalog()\nselect tool", stream = stream)
         try cursor.toList.size shouldBe 1
@@ -105,7 +87,7 @@ class LogCompactCallTest extends UniTest:
   test("compact the current database with no qualifier") {
     withProd { e =>
       e.query("use prod")
-      call(e, "call compact_catalog()")(0) shouldBe "prod"
+      callRow(e, "call compact_catalog()")(0) shouldBe "prod"
       e.query("from system.roots\nagg _.count").rows shouldBe Seq(Seq(2L))
     }
   }
@@ -116,7 +98,7 @@ class LogCompactCallTest extends UniTest:
       e.query("create branch exp")
       e.query("use branch exp")
       e.query("from [[2]] as t(id)\nsave to only_exp")
-      call(e, "call compact_catalog()")(3).toString shouldContain "only_exp"
+      callRow(e, "call compact_catalog()")(3).toString shouldContain "only_exp"
       e.query("from system.roots\nselect name\norder by name").rows.map(_.head) shouldBe
         Seq("only_exp", "orders", "users")
       e.query("use branch main")

@@ -15,28 +15,17 @@ package wvlet.lang.runner
 
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.embedded.WvletEmbed
-import wvlet.uni.test.UniTest
 
 /**
   * `call create_vector_index()`, `build_vector_index()`, and `drop_vector_index()` on L-Store
   * databases
   */
-class VectorIndexCallTest extends UniTest:
+class VectorIndexCallTest extends LogDatabaseFixture:
   private def withDocs[A](body: WvletEmbed => A): A =
-    val root = s"target/engine-warehouse/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
-    val e    = WvletEmbed.open(".")
-    try
-      e.query(s"create database '${root}' as prod")
-      e.query("use prod")
-      e.query("from [[1, [1.0, 0.0], 'a'], [2, [0.6, 0.8], 'b']] as t(id, v, title)\nsave to docs")
-      body(e)
-    finally
-      e.close()
-
-  private def call(e: WvletEmbed, q: String): String =
-    val rows = e.query(s"${q}\nselect status, content").rows
-    rows.map(_.head) shouldBe Seq("ok")
-    rows.head(1).toString
+    withDatabase(
+      "use prod",
+      "from [[1, [1.0, 0.0], 'a'], [2, [0.6, 0.8], 'b']] as t(id, v, title)\nsave to docs"
+    )((e, _) => body(e))
 
   test("should declare an index, and build it for the files that writes add") {
     withDocs { e =>

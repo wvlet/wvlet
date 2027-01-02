@@ -16,7 +16,6 @@ package wvlet.lang.runner
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.embedded.WvletEmbed
-import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 import java.nio.file.Paths
@@ -26,10 +25,7 @@ import java.time.temporal.ChronoUnit
 import scala.jdk.CollectionConverters.*
 
 /** `call set_retention(...)`, `call expire()`, and reads of expired versions */
-class LogExpireCallTest extends UniTest:
-  private def newWarehouse(): String =
-    s"target/engine-warehouse/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
-
+class LogExpireCallTest extends LogDatabaseFixture:
   private def dataFiles(root: String): Int =
     val walk = Files.walk(Paths.get(root, "data"))
     try walk.iterator().asScala.count(_.toString.endsWith(".parquet"))
@@ -37,21 +33,7 @@ class LogExpireCallTest extends UniTest:
 
   // A database `prod` whose table `daily` an ETL loop replaced five times
   private def withProd[A](body: (WvletEmbed, String) => A): A =
-    val e    = WvletEmbed.open(".")
-    val root = newWarehouse()
-    try
-      e.query(s"create database '${root}' as prod")
-      for i <- 1 to 5 do
-        e.query(s"from [[${i}]] as t(id)\nsave to prod.main.daily")
-      body(e, root)
-    finally
-      e.close()
-
-  private def call(e: WvletEmbed, q: String): String =
-    val rows = e.query(s"${q}\nselect tool, status, content").rows
-    rows.size shouldBe 1
-    rows.head(1) shouldBe "ok"
-    rows.head(2).toString
+    withDatabase((1 to 5).map(i => s"from [[${i}]] as t(id)\nsave to prod.main.daily")*)(body)
 
   test("keep only the retained copies of a table that a save to loop replaces") {
     withProd { (e, root) =>
