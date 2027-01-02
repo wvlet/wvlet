@@ -40,7 +40,7 @@ import scala.concurrent.duration.*
   * `transaction { … }` blocks of several runners on one [[ConnectorProvider]], as the sessions of
   * `wvlet server` are. Latches decide what runs while a block is open
   */
-class ConcurrentTransactionTest extends UniTest:
+class ConcurrentTransactionTest extends UniTest with NewWarehouses:
   private given ExecutionContext = ExecutionContext.global
   private val workEnv            = WorkEnv(path = ".", logLevel = LogLevel.WARN)
 
@@ -149,7 +149,7 @@ class ConcurrentTransactionTest extends UniTest:
   private val memoryEngine = ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true)
 
   private def withLStore[A](body: (Client, Client, String) => A): A =
-    val path = s"target/engine-warehouse/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
+    val path   = newWarehouse()
     val engine = memoryEngine.copy(properties = Map("lstore" -> path))
     withClients(engine) { (a, b) =>
       a.run("from [[1, 10]] as t(id, n) save to orders")

@@ -1,10 +1,8 @@
 package wvlet.lang.runner.connector.trino
 
-import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
-import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.engine.catalog.ParquetSource
@@ -14,6 +12,7 @@ import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.runner.ActivationRequest
 import wvlet.lang.runner.ActivationSink
 import wvlet.lang.runner.FlowExecutor
+import wvlet.lang.runner.FlowText
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.connector.LocalFileExport
 import wvlet.uni.control.Control
@@ -45,17 +44,8 @@ class TrinoFlowExecutorTest extends UniTest:
     )
     // Generate Trino SQL for the stage bodies
     compiler.setDefaultCatalog(connector.getCatalog("memory", "main"))
-    val unit                  = CompilationUnit.fromWvletString(wv)
-    val result                = compiler.compileSingleUnit(unit)
-    val ctx                   = result.context.withCompilationUnit(unit).newContext(Symbol.NoSymbol)
-    var flow: Option[FlowDef] = None
-    unit
-      .resolvedPlan
-      .traverse { case f: FlowDef =>
-        if flow.isEmpty then
-          flow = Some(f)
-      }
-    (flow.getOrElse(fail("No FlowDef found in the compiled plan")), ctx)
+    val t = FlowText.compile(wv, compiler)
+    (t.flow, t.context)
 
   private def countRows(table: String): Long =
     val rows = connector.queryJsonRows(s"""select count(*) as cnt from "${table}"""")

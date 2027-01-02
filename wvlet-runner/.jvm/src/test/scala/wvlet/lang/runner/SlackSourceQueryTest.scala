@@ -35,7 +35,7 @@ import wvlet.uni.test.UniTest
   * End-to-end: a Slack source connector queried from an engine (#1861 Phase 3). Slack tables are
   * staged into the active engine transparently
   */
-abstract class SlackSourceQueryBase(engine: ConnectorConfig) extends UniTest:
+abstract class SlackSourceQueryBase(engine: ConnectorConfig) extends UniTest with NewWarehouses:
 
   protected class RecordingSlackClient extends SlackApiClient:
     val posted = scala.collection.mutable.ListBuffer.empty[(String, String)]
@@ -220,7 +220,7 @@ class SlackSourceQueryTest
   }
 
   test("should compact an L-Store database imported while DuckDB is active") {
-    val path = s"target/engine-warehouse/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
+    val path = newWarehouse()
     run(s"create database '${path}' as lake")
     val tsv = run("call lake.compact_catalog()\nselect connector, tool, status, content").toTSV
     tsv shouldContain "lake\tcompact_catalog\tok"
