@@ -18,15 +18,11 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
-import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.transform.ShellNeeds
 import wvlet.lang.model.expr.FunctionArg
-import wvlet.lang.model.plan.FlowDef
+import wvlet.lang.runner.FlowText.compileFlow
 import wvlet.lang.runner.activity.*
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.uni.test.UniTest
@@ -130,17 +126,6 @@ class FlowShellTest extends UniTest:
 
   end FakeMachine
 
-  private def compile(wv: String): (FlowDef, Context) =
-    val unit   = CompilationUnit.fromWvletString(wv)
-    val result = Compiler(CompilerOptions(workEnv = workEnv)).compileSingleUnit(unit)
-    val flows  = List.newBuilder[FlowDef]
-    unit
-      .resolvedPlan
-      .traverse { case f: FlowDef =>
-        flows += f
-      }
-    (flows.result().head, result.context.withCompilationUnit(unit).newContext(Symbol.NoSymbol))
-
   private def run(
       wv: String,
       machine: FakeMachine,
@@ -152,7 +137,7 @@ class FlowShellTest extends UniTest:
       onStart: FlowExecutor => Unit = _ => (),
       maxStatementTime: Option[FiniteDuration] = None
   ): FlowExecutionResult =
-    val (flow, ctx) = compile(wv)
+    val (flow, ctx) = compileFlow(wv)
     val executor    = FlowExecutor(
       connector,
       workEnv,
@@ -181,7 +166,7 @@ class FlowShellTest extends UniTest:
       stage: String,
       columns: String*
   ): List[List[String]] =
-    given Context = compile("flow none = {\n  stage a = from [[1]] as t(x)\n}")._2
+    given Context = compileFlow("flow none = {\n  stage a = from [[1]] as t(x)\n}")._2
     FederatedStageEngine
       .of(c)
       .rowValues(FlowExecutor.stageTableName(runId, stage), columns.toList)

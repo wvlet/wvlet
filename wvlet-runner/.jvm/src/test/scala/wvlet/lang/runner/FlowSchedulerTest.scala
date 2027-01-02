@@ -1,9 +1,5 @@
 package wvlet.lang.runner
 
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
-import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.model.plan.FlowDef
 import wvlet.uni.test.UniTest
 
@@ -13,18 +9,7 @@ import scala.collection.mutable.ListBuffer
 
 class FlowSchedulerTest extends UniTest:
 
-  private def compileFlow(wv: String): FlowDef =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv(".")))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    compiler.compileSingleUnit(unit)
-    var flow: Option[FlowDef] = None
-    unit
-      .resolvedPlan
-      .traverse { case f: FlowDef =>
-        if flow.isEmpty then
-          flow = Some(f)
-      }
-    flow.getOrElse(fail("No FlowDef found"))
+  private def compileFlow(wv: String): FlowDef = FlowText.compile(wv).flow
 
   test("extract schedule, timezone, concurrency, and timeout from the flow config") {
     val flow = compileFlow("""flow NightlyFlow with {

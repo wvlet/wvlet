@@ -5,11 +5,10 @@ import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
-import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.planner.ExecutionPlanner
-import wvlet.lang.model.plan.FlowDef
+import wvlet.lang.runner.FlowText.compileFlow
 import wvlet.lang.runner.activity.ActivityExecutor
 import wvlet.lang.runner.activity.ActivityJson
 import wvlet.lang.runner.activity.ActivityRequest
@@ -40,20 +39,6 @@ class FlowActivityTest extends UniTest:
   private val connector           = dbConnectorProvider.getConnector(Profile.defaultDuckDBProfile)
 
   override def afterAll: Unit = dbConnectorProvider.close()
-
-  private def compileFlow(wv: String): (FlowDef, Context) =
-    val compiler              = Compiler(CompilerOptions(workEnv = workEnv))
-    val unit                  = CompilationUnit.fromWvletString(wv)
-    val result                = compiler.compileSingleUnit(unit)
-    val ctx                   = result.context.withCompilationUnit(unit).newContext(Symbol.NoSymbol)
-    var flow: Option[FlowDef] = None
-    unit
-      .resolvedPlan
-      .traverse { case f: FlowDef =>
-        if flow.isEmpty then
-          flow = Some(f)
-      }
-    (flow.getOrElse(fail("No FlowDef found in the compiled plan")), ctx)
 
   private def runFlow(
       wv: String,
