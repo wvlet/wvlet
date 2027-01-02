@@ -17,10 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.search.TextAnalyzer
 import wvlet.lang.engine.catalog.TableSource
-import wvlet.lang.engine.catalog.lstore.CatalogCodec
-import wvlet.lang.engine.catalog.lstore.CatalogOp
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
-import wvlet.lang.engine.catalog.lstore.TableIndex
 import wvlet.lang.engine.catalog.lstore.TextIndexes
 import wvlet.lang.engine.catalog.lstore.VectorIndexes
 import wvlet.lang.engine.exec.*
@@ -29,7 +26,6 @@ import wvlet.lang.engine.vector.Field
 import wvlet.lang.engine.vector.FlatDoubleList
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.Schema
-import wvlet.lang.lstore.index.IndexFiles
 import wvlet.lang.lstore.index.VectorIndexSettings
 import wvlet.lang.lstore.index.VectorMetric
 import wvlet.lang.model.plan.NearestMetric
@@ -41,6 +37,8 @@ import scala.util.Random
 
 /** The vector index that a mirror's configuration declares, alone and next to a text index */
 class MirrorVectorIndexTest extends UniTest:
+  import MirrorFixture.propertiesOf
+  import MirrorFixture.rowsOf
   import MirrorFixture.commit
   import MirrorFixture.newWarehouse
   import MirrorFixture.subscribed
@@ -81,8 +79,13 @@ class MirrorVectorIndexTest extends UniTest:
     Seq(docs.withVectorIndexes(i))
   )
 
-  private def propertiesOf(w: LogWarehouse): Map[String, String] =
-    w.catalog.latest.tableNamed("docs").get._2.properties
+  private def lacking(w: LogWarehouse): Seq[String] = MirrorFixture.lacking(w, VectorIndexes)
+
+  private def declarationsSince(w: LogWarehouse, from: Long): Int = MirrorFixture.declarationsSince(
+    w,
+    from,
+    VectorIndexes
+  )
 
   private def declared(w: LogWarehouse): Seq[VectorIndexSettings] = VectorIndexes.declared(
     propertiesOf(w)
@@ -93,38 +96,6 @@ class MirrorVectorIndexTest extends UniTest:
     val v       = w.catalog.latest
     val columns = v.schema(v.tableId("docs").get).toMap
     declared(w).map(s => columns(s.columnId).name -> s.metric)
-
-  /** The live files of `docs` without a segment of its index of `kind` */
-  private def lacking(w: LogWarehouse, kind: TableIndex = VectorIndexes): Seq[String] =
-    val v        = w.catalog.latest
-    val (id, r)  = v.tableNamed("docs").get
-    val settings = kind.declared(r.properties)
-    settings.nonEmpty shouldBe true
-    v.files(id)
-      .map(_._2.file.path)
-      .flatMap(p => settings.map(IndexFiles.pathOf(p, _).get))
-      .filter(w.catalog.database.info(_).isEmpty)
-
-  /** How many operations of the commits after `from` write the property of the index of `kind` */
-  private def declarationsSince(
-      w: LogWarehouse,
-      from: Long,
-      kind: TableIndex = VectorIndexes
-  ): Int = w
-    .catalog
-    .batches(from + 1, w.catalog.head)
-    .flatMap(_._2.transactions)
-    .flatMap(_.operations.map(CatalogCodec.decode))
-    .count {
-      case CatalogOp.SetProperties(_, props) =>
-        props.contains(kind.property)
-      case _ =>
-        false
-    }
-
-  private def rowsOf(op: Operator): Seq[Seq[Any]] = op
-    .drain()
-    .flatMap(b => (0 until b.size).map(r => b.columns.map(_.get(r)).toSeq))
 
   /**
     * Checks that a search through the index that visits every cluster returns the rows of the exact
@@ -340,14 +311,14 @@ class MirrorVectorIndexTest extends UniTest:
       text shouldBe Seq(TextAnalyzer.default)
       indexed(w) shouldBe Seq("vec" -> VectorMetric.Cosine)
       lacking(w) shouldBe Nil
-      lacking(w, TextIndexes) shouldBe Nil
+      MirrorFixture.lacking(w, TextIndexes) shouldBe Nil
       w.refresh()
       checkNearest(w.table("docs"), 100, 2) shouldBe true
       // An unchanged pair is not written again
       val from = w.catalog.head
       cut(both)
       declarationsSince(w, from) shouldBe 0
-      declarationsSince(w, from, TextIndexes) shouldBe 0
+      MirrorFixture.declarationsSince(w, from, TextIndexes) shouldBe 0
       // Both change, and then only the vector index goes
       val porter = TextAnalyzer.of("words+porter")
       cut(
@@ -358,7 +329,7 @@ class MirrorVectorIndexTest extends UniTest:
       text shouldBe Seq(porter)
       indexed(w) shouldBe Seq("vec" -> VectorMetric.Euclidean)
       lacking(w) shouldBe Nil
-      lacking(w, TextIndexes) shouldBe Nil
+      MirrorFixture.lacking(w, TextIndexes) shouldBe Nil
       cut(docs.withVectorIndexes(MirrorVectorIndex.none))
       text shouldBe Seq(porter)
       declared(w) shouldBe Nil
@@ -410,7 +381,7 @@ class MirrorVectorIndexTest extends UniTest:
         }
       TextIndexes.declared(propertiesOf(w)).map(_.analyzer) shouldBe text.toSeq
       indexed(w) shouldBe vector.toSeq
-      lacking(w, TextIndexes) shouldBe Nil
+      MirrorFixture.lacking(w, TextIndexes) shouldBe Nil
       vector.foreach { (column, metric) =>
         lacking(w) shouldBe Nil
         w.refresh()
