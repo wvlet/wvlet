@@ -250,6 +250,7 @@ scripts/remote-test --full                           # format, compile, and the 
 
   - It submits a build task for each connected machine, which shares it, and then the benchmark, which has the machine alone. The builds are older in the line, so no machine is kept free for a compiler. A finished build is used again.
   - The output has the machine's name, the totals of each side, their ratio round by round, and the queries that moved by 5% or more in every round. It understands the reports of `engine-bench`, and compares the time of the whole command for others. The reports come back to `target/remote-bench/<job>`. A flow gets a JSON line per side, round, and query in `$WVLET_OUTPUT`.
+  - A query that got slower may only have met a smaller heap: G1 shrinks the heap after a marking cycle, and an unrelated change can move that cycle from after a query to before it. If the plans (`--explain`) and `engine_alloc_mb` are equal and `engine_gc_ms` isn't, repeat the run with `--jvm-opt=-XX:MaxHeapFreeRatio=100` for all sides, which keeps the heap. Report both runs.
   - The tasks have the labels `tool=remote-bench`, `branch` (the current one), and `commit` (that of the last side).
   - `--smoke` tries a command beside other work. Do this first, so that a typo doesn't cost a turn. `A=<commit> B=<commit>` with the same commit shows the noise.
   - `-m <machine>-bench` uses the benchmark cores under the rule below.
