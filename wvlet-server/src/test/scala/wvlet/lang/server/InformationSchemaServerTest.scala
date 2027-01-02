@@ -83,8 +83,8 @@ class InformationSchemaServerTest extends WvletDITest:
           c.createStatement().executeQuery(q),
           "table_name"
         )
-        query("select table_name from information_schema.tables") shouldBe own
-        query("from information_schema.columns select table_name") shouldBe own
+        query("select table_name from information_schema.tables") shouldBe Seq(s"${org}_plans")
+        query("from information_schema.columns select table_name") shouldBe Seq(s"${org}_plans")
         val md = c.getMetaData
         column(md.getTables(null, null, "%", null), "TABLE_NAME") shouldBe own
         column(md.getColumns(null, null, "%", "%"), "COLUMN_NAME") shouldBe Seq(s"${org}_id")

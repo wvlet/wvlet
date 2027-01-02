@@ -147,11 +147,11 @@ class ConnectorDatabaseAccessTest extends SeveralConnectors:
       try
         val rows = run(
           Principal("d2_owner", org = Some("acme")),
-          "from d2.information_schema.tables select table_name"
+          "from d2.information_schema.tables select table_catalog, table_schema, table_name"
         )
         // Only a Wvlet engine leaves out what the user may not see
         (connector, connector != "duck") shouldBe (connector, true)
-        (connector, rows.filterNot(_.startsWith("d2."))) shouldBe (connector, Nil)
+        (connector, rows.filterNot(_.startsWith("d2,"))) shouldBe (connector, Nil)
         listed ++= rows
       catch
         case e: WvletLangException =>
@@ -295,7 +295,7 @@ class DefaultSchemaInformationSchemaTest extends SeveralConnectors:
     Principal(name, org = Some("acme"))
 
   private def listed(user: Principal, view: String): Seq[String] =
-    run(user, s"from information_schema.${view} select table_name").sorted
+    run(user, s"from information_schema.${view} select table_schema, table_name").sorted
 
   override def beforeAll: Unit =
     run(admin, "from [[1]] as r(v) save to t")
@@ -308,7 +308,8 @@ class DefaultSchemaInformationSchemaTest extends SeveralConnectors:
       u    <- Seq(analyst, reader)
       view <- Seq("tables", "columns")
     do
-      (u.user, view, listed(u, view)) shouldBe (u.user, view, Seq("orders", "t"))
+      (u.user, view, listed(u, view)) shouldBe
+        (u.user, view, Seq("analytics,orders", "analytics,t"))
   }
 
   test("should not take a table of the default schema for one of main") {
@@ -316,7 +317,7 @@ class DefaultSchemaInformationSchemaTest extends SeveralConnectors:
     run(admin, "from [[1]] as r(v) save to main.t")
     val other = user("other", Privilege.read -> SecurableObject.schema("wvlet", "main"))
     for view <- Seq("tables", "columns") do
-      (view, listed(other, view)) shouldBe (view, Seq("main.t"))
+      (view, listed(other, view)) shouldBe (view, Seq("main,t"))
   }
 
 end DefaultSchemaInformationSchemaTest

@@ -1591,10 +1591,9 @@ class WvletEngineSession private (
       )
     ).map(_.toLowerCase).distinct.sorted
 
-  // The schemas that `information_schema.schemata` lists, with the alias of an imported database.
-  // Tables of the default schema are in `main` there, whatever its name
+  // The schemas that `information_schema.schemata` lists, with the alias of an imported database
   private def ownSchemas: Seq[(Option[String], String)] =
-    connectorSchemas.filterNot(Warehouse.sameName(_, schemaName)).map(s => (None, s)) ++
+    connectorSchemas.map(s => (None, s)) ++
       attached.toSeq.sortBy(_._1).flatMap((a, w) => w.schemas.map(s => (Some(a), s))) ++
       memoryDatabases.toSeq.sorted.map(a => (Some(a), "main"))
 

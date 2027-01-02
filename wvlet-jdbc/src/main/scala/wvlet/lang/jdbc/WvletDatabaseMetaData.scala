@@ -23,14 +23,28 @@ import java.sql.Types
 
 /**
   * Metadata of an embedded engine, read from its information_schema. The engine reports no catalogs
-  * and no schemas, so tools name tables and models by their bare names, which resolve both; saved
-  * tables are `TABLE`s and models are `VIEW`s.
+  * and no schemas, so a table's name is what a query calls it: the bare name in the default schema,
+  * and `s.t` or `db.s.t` elsewhere. Saved tables are `TABLE`s and models are `VIEW`s.
   */
 class WvletDatabaseMetaData(connection: WvletConnection) extends DatabaseMetaData with Unsupported:
   import WvletDatabaseMetaData.*
 
   private def info(sql: String): Seq[IndexedSeq[Any]] =
     connection.runIn(sql, QueryLanguage.Sql).rows
+
+  /** The name by which a query reads a table of information_schema */
+  private def nameInQueries: (Any, Any, Any) => String =
+    val default =
+      info("select schema_name from information_schema.schemata")
+        .headOption
+        .fold("main")(_(0).toString)
+    (catalog, schema, table) =>
+      if catalog != "memory" then
+        s"${catalog}.${schema}.${table}"
+      else if schema != default then
+        s"${schema}.${table}"
+      else
+        table.toString
 
   // Product and driver
 
@@ -75,12 +89,13 @@ class WvletDatabaseMetaData(connection: WvletConnection) extends DatabaseMetaDat
       types: Array[String]
   ): ResultSet =
     val typeSet = Option(types).map(_.map(_.toUpperCase).toSet)
-    val rows    = info(
-      "select table_name, table_type from information_schema.tables order by table_type, table_name"
-    ).flatMap { r =>
-      val name = r(0).toString
-      val tpe  =
-        if r(1) == "VIEW" then
+    val nameOf  = nameInQueries
+    val tables  = info(
+      "select table_catalog, table_schema, table_name, table_type from information_schema.tables"
+    ).map(r => (nameOf(r(0), r(1), r(2)), r(3).toString)).sortBy(_.swap)
+    val rows = tables.flatMap { (name, tableType) =>
+      val tpe =
+        if tableType == "VIEW" then
           "VIEW"
         else
           "TABLE"
@@ -97,13 +112,15 @@ class WvletDatabaseMetaData(connection: WvletConnection) extends DatabaseMetaDat
       tableNamePattern: String,
       columnNamePattern: String
   ): ResultSet =
-    val rows = info("""select table_name, column_name, ordinal_position, data_type
-        |from information_schema.columns
-        |order by table_name, ordinal_position""".stripMargin).flatMap { r =>
-      val table    = r(0).toString
-      val column   = r(1).toString
-      val position = Values.toLong(r(2)).toInt
-      val tpe      = r(3).toString
+    val nameOf  = nameInQueries
+    val columns = info(
+      """select table_catalog, table_schema, table_name, column_name, ordinal_position, data_type
+        |from information_schema.columns""".stripMargin
+    ).map { r =>
+        (nameOf(r(0), r(1), r(2)), Values.toLong(r(4)).toInt, r(3).toString, r(5).toString)
+      }
+      .sortBy(c => (c._1, c._2))
+    val rows = columns.flatMap { (table, position, column, tpe) =>
       if matches(tableNamePattern, table) && matches(columnNamePattern, column) then
         Some(
           Seq(

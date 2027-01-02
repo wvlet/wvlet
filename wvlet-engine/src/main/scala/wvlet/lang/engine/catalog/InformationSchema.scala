@@ -22,10 +22,10 @@ import wvlet.lang.engine.vector.Vec
 import scala.util.control.NonFatal
 
 /**
-  * information_schema views of an [[EngineCatalog]]. A table named without a schema is in schema
-  * `main`, and one named without a catalog in catalog `memory`, the names DuckDB uses for an
-  * in-memory database. Column types are Wvlet type names (`long`, `string`, `decimal[15,2]`), the
-  * names query results report.
+  * information_schema views of an [[EngineCatalog]]. A table named without a schema is in the
+  * default schema of the catalog's owner (`main` unless set), and one named without a catalog in
+  * catalog `memory`, the names DuckDB uses for an in-memory database. Column types are Wvlet type
+  * names (`long`, `string`, `decimal[15,2]`), the names query results report.
   */
 object InformationSchema:
 
@@ -56,7 +56,7 @@ object InformationSchema:
             .registeredTables
             .filter(t => isListed(t.name))
             .map { t =>
-              qualified(t.name) :+ (
+              qualified(catalog, t.name) :+ (
                 if t.isInstanceOf[ViewSource] then
                   "VIEW"
                 else
@@ -67,7 +67,7 @@ object InformationSchema:
               .views
               .collect {
                 case (v, _) if isListed(v) =>
-                  qualifiedView(v) :+ "VIEW"
+                  qualifiedView(catalog, v) :+ "VIEW"
               }
         Some(
           table(
@@ -92,11 +92,14 @@ object InformationSchema:
       case _ =>
         None
 
+  private def defaultSchema(catalog: EngineCatalog): String =
+    catalog.ownerCatalog.fold(EngineCatalog.SchemaName)(_._2)
+
   /** The catalog, schema, and table of a table's key: `t`, `s.t`, or `c.s.t` */
-  private def qualified(key: String): Seq[String] =
+  private def qualified(catalog: EngineCatalog, key: String): Seq[String] =
     key.split("\\.", -1).toSeq match
       case Seq(t) =>
-        Seq(EngineCatalog.CatalogName, EngineCatalog.SchemaName, t)
+        Seq(EngineCatalog.CatalogName, defaultSchema(catalog), t)
       case Seq(s, t) =>
         Seq(EngineCatalog.CatalogName, s, t)
       // A nested namespace of a hosted catalog has dots
@@ -104,14 +107,17 @@ object InformationSchema:
         Seq(parts.head, parts.slice(1, parts.size - 1).mkString("."), parts.last)
 
   /** The names of a view that the owner lists: its package, which may have dots, is its schema */
-  private def qualifiedView(name: String): Seq[String] =
+  private def qualifiedView(catalog: EngineCatalog, name: String): Seq[String] =
     name.lastIndexOf('.') match
       case -1 =>
-        qualified(name)
+        qualified(catalog, name)
       case i =>
         Seq(EngineCatalog.CatalogName, name.take(i), name.drop(i + 1))
 
-  /** The schemas of the listed tables and, when all tables are listed, those without tables */
+  /**
+    * The default schema, which the JDBC driver expects first, the schemas of the listed tables and,
+    * when all tables are listed, those without tables
+    */
   private def schemas(
       catalog: EngineCatalog,
       listed: String => Option[String => Boolean]
@@ -119,18 +125,16 @@ object InformationSchema:
     val filter   = listed("tables")
     val isListed = filter.getOrElse(_ => true)
     val ofTables =
-      catalog.registeredTables.map(_.name).filter(isListed).map(qualified) ++
-        catalog.views.map(_._1).filter(isListed).map(qualifiedView)
+      catalog.registeredTables.map(_.name).filter(isListed).map(qualified(catalog, _)) ++
+        catalog.views.map(_._1).filter(isListed).map(qualifiedView(catalog, _))
     // A principal with grants would learn the names of hidden schemas from the owner's list
     val others =
       if filter.isDefined then
         Nil
       else
         catalog.ownerSchemas.map((c, s) => Seq(c.getOrElse(EngineCatalog.CatalogName), s))
-    (
-      Seq(EngineCatalog.CatalogName, EngineCatalog.SchemaName) +:
-        (ofTables.map(_.take(2)) ++ others)
-    ).distinctBy(_.map(_.toLowerCase))
+    (Seq(EngineCatalog.CatalogName, defaultSchema(catalog)) +: (ofTables.map(_.take(2)) ++ others))
+      .distinctBy(_.map(_.toLowerCase))
 
   private val columnFields = Seq(
     "table_catalog"    -> PType.Str,
@@ -150,7 +154,8 @@ object InformationSchema:
         // A table whose schema can't be read (e.g. a deleted file) is listed without columns
         try
           Some(
-            qualified(src.name) -> src.schema.fields.map(f => f.name -> f.ptype.toDataType.wvExpr)
+            qualified(catalog, src.name) ->
+              src.schema.fields.map(f => f.name -> f.ptype.toDataType.wvExpr)
           )
         catch
           case NonFatal(_) =>
@@ -160,7 +165,7 @@ object InformationSchema:
       .views
       .collect {
         case (v, cols) if isListed(v) =>
-          qualifiedView(v) -> cols
+          qualifiedView(catalog, v) -> cols
       }
     (tableColumns ++ viewColumns).flatMap { (names, cols) =>
       cols
