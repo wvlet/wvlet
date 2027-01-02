@@ -61,10 +61,12 @@ class ScriptUdfTest extends UniTest:
   script("env_of.py", perLine("os.environ.get(row['name'])"))
   script("not_json.py", perLine("'x'").replace("json.dumps('x')", "'not json'"))
   script("crash.py", "sys.stderr.write('boom: bad input\\n')\nsys.exit(3)\n")
-  // Its stderr ends after the script does, as when a busy host reads it late
+  // Its stderr ends after the script does, as when a busy host reads it late. It writes more than a
+  // pipe holds first, since Java closes the output of an ended process that nobody reads yet
   script(
     "late_error.py",
     "import subprocess\n" +
+      "sys.stderr.write('filler\\n' * 200000)\nsys.stderr.flush()\ntime.sleep(0.2)\n" +
       "subprocess.Popen(['sh', '-c', 'sleep 0.3; echo late: bad input >&2'], " +
       "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)\nsys.exit(3)\n"
   )
