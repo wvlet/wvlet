@@ -29,5 +29,5 @@ runs:
       run: |
         ./sbt cliCoreNative/nativeLinkReleaseFast
         path="target/out/native0.5/scala-$(cat SCALA_VERSION)/wvlet-cli-core/wvlet-cli-core-release-fast"
-        "$path" version
+        "$path" --version
         echo "path=$path" >> "$GITHUB_OUTPUT"
