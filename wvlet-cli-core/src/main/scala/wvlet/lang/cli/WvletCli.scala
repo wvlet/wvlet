@@ -334,6 +334,13 @@ object WvletCli:
       .map(path :+ _)
       .filter(jvmOnlyCommands.contains)
       .foreach { command =>
+        // `catalog check` is `store check`, which this CLI has
+        if command == Seq("catalog") then
+          rest
+            .lift(1)
+            .filterNot(Set("import", "diff").contains)
+            .flatMap(UnknownCommand.moved(launcher, "catalog", _))
+            .foreach(e => throw e)
         throw jvmOnly(("wvlet" +: command).mkString(" "))
       }
 

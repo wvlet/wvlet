@@ -5,7 +5,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.uni.test.UniTest
 
 /**
-  * The npm and Native `wvlet` name the JVM CLI for its commands, and for what `install` installs
+  * The npm and Native `wvlet` name the JVM CLI for its commands
   */
 class JvmOnlyCommandTest extends UniTest:
 
@@ -27,6 +27,10 @@ class JvmOnlyCommandTest extends UniTest:
       WvletCli.rejectJvmOnlyCommand(Array("-l", "debug", "catalog", "import", "--profile", "p"))
     }
     e.getMessage shouldContain "wvlet catalog is in the JVM CLI"
+    intercept[WvletLangException](WvletCli.rejectJvmOnlyCommand(Array("catalog", "check", "./db")))
+      .getMessage shouldContain "Did you mean `wvlet store check`?"
+    intercept[WvletLangException](WvletCli.rejectJvmOnlyCommand(Array("catalog", "diff")))
+      .getMessage shouldContain "is in the JVM CLI"
     WvletCli.rejectJvmOnlyCommand(Array("store", "compact", "./db"))
     WvletCli.rejectJvmOnlyCommand(Array("store"))
   }

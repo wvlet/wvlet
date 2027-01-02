@@ -10,14 +10,10 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Profile
 import wvlet.lang.cli.WvletMain.handleError
 import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.connector.JdbcDriver
 import wvlet.lang.runner.FlowExecutionResult
 import wvlet.lang.runner.ModelBuildPlan
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.connector.ConnectorProvider
-import wvlet.lang.runner.engine.GpuPlugin
-
-import java.nio.file.Files
 
 object WvletMain:
   private[cli] def launcher: Launcher = CommandTree.launcher[WvletMain](
@@ -75,8 +71,12 @@ object WvletMain:
       case e: WvletCliCommands.ReportedFailure if !isInSbt =>
         fail(e)
       case e: WvletLangException
-          if e.statusCode == StatusCode.TASK_FAILED || (e.statusCode.isUserError && !isInSbt) =>
+          if e.statusCode == StatusCode.TASK_FAILED || (!isInSbt && isReadable(e.statusCode)) =>
         fail(e)
+
+  // The stack trace of a bug helps to report it
+  private def isReadable(code: StatusCode): Boolean =
+    code.isUserError || (!code.isSuccess && !code.isBug)
 
   private def fail(e: Throwable): Unit =
     WvletCliCommands.printError(e)
@@ -113,8 +113,7 @@ end WvletMain
 /**
   * The JVM `wvlet` command: the commands shared with the npm and Native distributions
   * ([[WvletCliCommands]]), run with the JVM connectors (`build` runs on the flow executor), plus
-  * the JVM-only commands of `server`, `flow`, and `catalog`; `install` installs JDBC drivers and
-  * the GPU accelerator here
+  * the JVM-only commands of `server`, `flow`, `store`, `catalog`, and `plugin`
   */
 class WvletMain(opts: WvletCliGlobalOption) extends WvletCliCommands:
 

@@ -17,24 +17,23 @@ object UnknownCommand:
     catch
       case e: IllegalArgumentException if e.getCause == null && isUnknownCommand(e) =>
         val name = e.getMessage.stripPrefix(prefix)
-        throw StatusCode.INVALID_ARGUMENT.newException(message(launcher, args, name))
+        // The group whose subcommand is unknown, such as `flow` of `wvlet flow lst`
+        throw error(launcher, CommandTree.resolve(launcher, args.toSeq)._1, name)
 
   private def isUnknownCommand(e: Throwable): Boolean = Option(e.getMessage).exists(
     _.startsWith(prefix)
   )
 
-  private def message(launcher: Launcher, args: Array[String], name: String): String =
-    // The group whose subcommand is unknown, such as `flow` of `wvlet flow lst`
-    val (group, _) = CommandTree.resolve(launcher, args.toSeq)
-    val command    = ("wvlet" +: group).mkString(" ")
-    val paths      = CommandTree.paths(launcher)
+  private def error(launcher: Launcher, group: Seq[String], name: String): Throwable =
+    val command = ("wvlet" +: group).mkString(" ")
+    val paths   = visiblePaths(launcher)
     // An exact name elsewhere is a better hint than a similar name in this group
     val hints =
       paths.filter(_.last == name) match
         case Nil if name == "version" && group.isEmpty =>
           Seq(Seq("--version"))
         case Nil =>
-          closest(name, CommandSpec.of(launcher, group).commands).map(group :+ _).toSeq match
+          closest(name, paths.filter(_.init == group).map(_.last)).map(group :+ _).toSeq match
             case Nil =>
               closest(name, paths.map(_.last).distinct)
                 .toSeq
@@ -48,7 +47,21 @@ object UnknownCommand:
         ""
       else
         s" Did you mean ${hints.map(h => s"`wvlet ${h.mkString(" ")}`").mkString(" or ")}?"
-    s"Unknown command: ${command} ${name}.${hint} `${command} --help` lists the commands"
+    unknown(s"${command} ${name}.${hint} `${command} --help` lists the commands")
+
+  /** The error of a command that was in the JVM CLI's `group`, when every CLI has it elsewhere */
+  private[cli] def moved(launcher: Launcher, group: String, name: String): Option[Throwable] =
+    fewOf(visiblePaths(launcher).filter(_.last == name))
+      .headOption
+      .map(p => unknown(s"wvlet ${group} ${name}. Did you mean `wvlet ${p.mkString(" ")}`?"))
+
+  private def unknown(message: String): Throwable = StatusCode
+    .INVALID_ARGUMENT
+    .newException(s"${prefix}${message}")
+
+  private def visiblePaths(launcher: Launcher): Seq[Seq[String]] = CommandTree
+    .paths(launcher)
+    .filterNot(CommandHeadings.hidden.contains)
 
   /** Nothing for a common name such as `list`, which says little about the group */
   private def fewOf(paths: Seq[Seq[String]]): Seq[Seq[String]] =

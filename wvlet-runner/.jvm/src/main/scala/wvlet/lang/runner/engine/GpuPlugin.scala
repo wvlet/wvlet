@@ -98,7 +98,7 @@ object GpuPlugin extends LogSupport:
   /** Whether the GPU plugin can be loaded: the package ships it, and cudf is installed */
   def isInstalled: Boolean = bundledJars.nonEmpty && installedCudf.isDefined
 
-  /** One line for `wvlet plugin install` */
+  /** One line for `wvlet plugin list` */
   def status: String =
     val what = s"cudf ${CudfVersions.version}"
     (bundledJars.nonEmpty, installedCudf) match

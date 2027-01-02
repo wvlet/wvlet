@@ -22,16 +22,15 @@ import wvlet.lang.runner.connector.WvletStatementClient
 import wvlet.lang.skill.SkillOption
 import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.command
-import wvlet.uni.cli.launcher.option
 import wvlet.uni.json.JSON.{JSONArray, JSONLong, JSONObject, JSONString}
 import wvlet.uni.log.LogLevel
 import wvlet.uni.log.LogSupport
 
 /**
   * The `wvlet` commands shared by every distribution: `compile`, `convert`, `skill`, `run`, `repl`,
-  * `build`, and `install`. Each distribution implements only the platform hooks: how to compile,
-  * how to run a query locally, which script runner the REPL uses, how to build models, and (JVM
-  * only) what `install` installs. The JVM CLI (`WvletMain`) adds its JVM-only commands on top.
+  * `init`, and `build`. Each distribution implements only the platform hooks: how to compile, how
+  * to run a query locally, which script runner the REPL uses, and how to build models. The JVM CLI
+  * (`WvletMain`) adds its JVM-only commands on top.
   */
 trait WvletCliCommands extends LogSupport:
 

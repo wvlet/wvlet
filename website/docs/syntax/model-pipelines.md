@@ -749,7 +749,7 @@ On the JVM CLI, a build runs on the flow executor as a flow named `build`, with 
 
 - Models build one at a time, in build order.
 - `retries`, `retry_delay`, `backoff`, and `max_retry_delay` apply, but `timeout` is not enforced (a warning says so), so a slow attempt isn't stopped or retried.
-- The Native `wvlet` records its runs in the default run store, so `wvlet flow session` of the JVM CLI lists them, and `wvlet flow session cancel` stops a build once its current model or test ends, where the JVM CLI stops that model too. The npm `wvlet` records none. `--run-store` is an error on both.
+- The Native `wvlet` records its runs in the default run store, so `wvlet flow session list` of the JVM CLI lists them, and `wvlet flow session cancel` stops a build once its current model or test ends, where the JVM CLI stops that model too. The npm `wvlet` records none. `--run-store` is an error on both.
 - A model can't read a model built on another `engine:`; the JVM CLI copies such tables between engines.
 - Engines are the wvlet engine, DuckDB, and Trino; Snowflake and other JDBC connectors need the JVM CLI.
 
