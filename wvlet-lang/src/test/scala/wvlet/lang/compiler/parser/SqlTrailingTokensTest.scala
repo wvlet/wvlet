@@ -20,6 +20,11 @@ class SqlTrailingTokensTest extends UniTest:
     syntaxError("delete from t whree id = 1") shouldContain "whree"
   }
 
+  test("should reject a CASE without a branch") {
+    syntaxError("select (case e end)") shouldContain "Expected 'when'"
+    syntaxError("select case e else 1 end") shouldContain "Expected 'when'"
+  }
+
   test("should reject QUALIFY without a window function") {
     syntaxError("select id from t a qualify id = 1") shouldContain "QUALIFY needs a window function"
     val rn = "qualify row_number() over (order by id) = 1"
@@ -177,6 +182,32 @@ class SqlTrailingTokensTest extends UniTest:
     }
     query("select * from (a cross join b) tablesample bernoulli (10)") shouldMatch {
       case Project(Sample(_: Join, _, _, _, _, _), _, _) =>
+    }
+  }
+
+  test("should sample the rows of FROM with USING SAMPLE") {
+    def sampleOf(sample: String): (Option[SamplingMethod], SamplingSize) =
+      query(s"select x from a, b using sample ${sample}") match
+        case Project(Sample(_: Join, method, size, _, _, _), _, _) =>
+          (method, size)
+        case other =>
+          fail(s"Not a sample of the join: ${other}")
+    sampleOf("bernoulli (5%)") shouldBe (Some(SamplingMethod.bernoulli), SamplingSize.Percentage(5))
+    sampleOf("reservoir (5 rows)") shouldBe (Some(SamplingMethod.reservoir), SamplingSize.Rows(5))
+    sampleOf("10% (bernoulli)") shouldBe
+      (Some(SamplingMethod.bernoulli), SamplingSize.Percentage(10))
+    sampleOf("10 (bernoulli)") shouldBe
+      (Some(SamplingMethod.bernoulli), SamplingSize.Percentage(10))
+    sampleOf("10 (reservoir)") shouldBe (Some(SamplingMethod.reservoir), SamplingSize.Rows(10))
+    sampleOf("0.5 percent") shouldBe (Some(SamplingMethod.system), SamplingSize.Percentage(0.5))
+    sampleOf("5") shouldBe (Some(SamplingMethod.reservoir), SamplingSize.Rows(5))
+    sampleOf("10 percent") shouldBe (Some(SamplingMethod.system), SamplingSize.Percentage(10))
+
+    query(
+      "select x, sum(y) over w as s from a where x > 1 window w as (order by x) qualify s > 1 " +
+        "using sample 5 rows order by x limit 3"
+    ) shouldMatch {
+      case Limit(Sort(Qualify(Project(Filter(_: Sample, _, _), _, _), _, _), _, _, _), _, _) =>
     }
   }
 

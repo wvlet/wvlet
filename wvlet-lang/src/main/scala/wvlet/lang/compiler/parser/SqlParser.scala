@@ -1859,14 +1859,26 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         val items = reading("the select list")(selectItems())
         if items.isEmpty then
           expected("a column or '*'", scanner.lookAhead())
-        var r = fromClause()
-        r = whereClause(r)
-        val g = groupBy(r)
+        val from = fromClause()
+        var r    = whereClause(from)
+        val g    = groupBy(r)
         r = having(g)
         val windows = windowClause()
 
-        val p = Project(r, items, spanFrom(t))
-        qualify(p).map(q => resolveWindows(q, windows)) match
+        val unsampled = Project(r, items, spanFrom(t))
+        val qualified = qualify(unsampled)
+        // Written after the other clauses, but it samples the rows of FROM before them
+        val sample: LogicalPlan => LogicalPlan =
+          if from.isInstanceOf[EmptyRelation] || scanner.lookAhead().token != SqlToken.USING then
+            identity
+          else
+            val sampledFrom = handleTableSample(from)
+            _.transformOnce {
+              case x if x eq from =>
+                sampledFrom
+            }
+        val p = sample(unsampled).asInstanceOf[Project]
+        qualified.map(q => resolveWindows(sample(q).asInstanceOf[Qualify], windows)) match
           case Some(q) if isDistinct =>
             val w = SingleColumn(NameExpr.EmptyName, Wildcard(q.span), q.span)
             r = Distinct(Project(q, List(w), spanFrom(t)), spanFrom(t))
@@ -2006,6 +2018,10 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         .asInstanceOf[R]
 
   private def handleTableSample(r: Relation): Relation =
+    def consumePercent(): Unit =
+      if !consumeIfExist(SqlToken.MOD) then
+        consumeIfExist(SqlToken.PERCENT)
+
     def samplingSize(method: Option[SamplingMethod] = None): SamplingSize =
       val t = scanner.lookAhead()
       t.token match
@@ -2015,7 +2031,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
             case SqlToken.ROWS =>
               consumeToken()
               SamplingSize.Rows(longValue(t))
-            case SqlToken.MOD =>
+            case SqlToken.MOD | SqlToken.PERCENT =>
               consumeToken()
               SamplingSize.Percentage(doubleValue(t))
             case _ =>
@@ -2028,16 +2044,16 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         case SqlToken.DOUBLE_LITERAL =>
           consumeToken()
           // % is not required in Trino
-          consumeIfExist(SqlToken.MOD)
+          consumePercent()
           SamplingSize.Percentage(doubleValue(t))
         case SqlToken.FLOAT_LITERAL =>
           consumeToken()
           // % is not required in Trino
-          consumeIfExist(SqlToken.MOD)
+          consumePercent()
           SamplingSize.Percentage(floatValue(t))
         case SqlToken.DECIMAL_LITERAL =>
           consumeToken()
-          consumeIfExist(SqlToken.MOD)
+          consumePercent()
           SamplingSize.Percentage(doubleValue(t))
         case _ =>
           // For any other expression (parenthesized, arithmetic, etc.)
@@ -2079,24 +2095,36 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
         consume(SqlToken.R_PAREN)
         Sample(r, Some(m), size, spanFrom(r.span))
       case SqlToken.USING =>
-        // Handle DuckDB USING SAMPLE syntax
+        // DuckDB's USING SAMPLE method(size), size (method), or size
         consume(SqlToken.USING)
         consume(SqlToken.SAMPLE)
-
+        val t              = scanner.lookAhead()
+        val isMethod       = t.token == SqlToken.SYSTEM || t.token == SqlToken.IDENTIFIER
         val (method, size) =
-          scanner.lookAhead().token match
-            case t if t.isIdentifier =>
-              // sampling-method sample-size
+          if isMethod then
+            val m = samplingMethod()
+            consume(SqlToken.L_PAREN)
+            val s = samplingSize(Some(m))
+            consume(SqlToken.R_PAREN)
+            (m, s)
+          else
+            val hasNoUnit =
+              t.token == SqlToken.INTEGER_LITERAL && scanner.peekTokens(2).last == SqlToken.L_PAREN
+            val s = samplingSize()
+            if consumeIfExist(SqlToken.L_PAREN) then
               val m = samplingMethod()
-              consume(SqlToken.L_PAREN)
-              val s = samplingSize()
-              (m, s)
-            case _ =>
-              val s = samplingSize()
-              consume(SqlToken.L_PAREN)
-              val m = samplingMethod()
-              (m, s)
-        consume(SqlToken.R_PAREN)
+              consume(SqlToken.R_PAREN)
+              if hasNoUnit && m != SamplingMethod.reservoir then
+                (m, SamplingSize.Percentage(doubleValue(t)))
+              else
+                (m, s)
+            else
+              // As in DuckDB
+              s match
+                case _: SamplingSize.Rows =>
+                  (SamplingMethod.reservoir, s)
+                case _ =>
+                  (SamplingMethod.system, s)
         Sample(r, Some(method), size, spanFrom(r.span))
       case _ =>
         r
@@ -4023,6 +4051,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false)
           None
         case other =>
           Some(expression())
+    if scanner.lookAhead().token != SqlToken.WHEN then
+      expected("'when'", scanner.lookAhead())
     nextCase
     consume(SqlToken.END)
     CaseExpr(target, cases.result(), elseClause, spanFrom(t))

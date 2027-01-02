@@ -273,7 +273,7 @@ class RunnerSpecSqlBasic
             "syntax error at or near \"DECIMAL\""
           ),
         "tablesample-unsupported.sql" ->
-          KnownGap("Sampling forms that are not parsed yet", "Unexpected 'USING' after 'tables'")
+          KnownGap("Sampling forms that are not parsed yet", "Expected ')' after '50'")
       )
     )
 

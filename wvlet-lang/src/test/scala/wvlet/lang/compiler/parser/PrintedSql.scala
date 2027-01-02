@@ -32,6 +32,7 @@ import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.Project
 import wvlet.lang.model.plan.Relation
 import wvlet.lang.model.plan.Sample
+import wvlet.lang.model.plan.SamplingMethod
 import wvlet.lang.model.plan.SamplingSize
 import wvlet.lang.model.plan.SetOperation
 import wvlet.lang.model.plan.Show
@@ -118,6 +119,12 @@ object PrintedSql:
 
   end withoutAliasKeys
 
+  /** Samples of a percentage as Trino takes them, which has no reservoir sampling */
+  private def withBernoulli(plan: LogicalPlan): LogicalPlan = plan.transform {
+    case s: Sample if s.method.contains(SamplingMethod.reservoir) =>
+      s.copy(method = Some(SamplingMethod.bernoulli))
+  }
+
   def isUserError(e: Throwable): Boolean = !CompiledText.isCrash(e, isDeepText = true)
 
   def problemOf(sql: String): Result =
@@ -176,7 +183,7 @@ object PrintedSql:
           }
           val expected =
             if db == DBType.Trino then
-              withoutAliasKeys(plan)
+              withBernoulli(withoutAliasKeys(plan))
             else
               plan
           val before = PlanShape.of(expected)
