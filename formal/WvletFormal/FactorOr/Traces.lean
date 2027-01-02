@@ -79,6 +79,8 @@ def condWv : Cond → String
   | .eq (.col c) (.lit .null) => s!"{name c} = null::{colType c}"
   | .eq (.lit .null) (.col c) => s!"null::{colType c} = {name c}"
   | .eq a b => s!"{termWv name a} = {termWv name b}"
+  -- `aLt3`, as an expression that may overflow, so that the engine takes it for one that can fail
+  | .lt (.col 0) (.lit (.int 3)) => s!"{name 0} + 1 < 4"
   | .lt a b => s!"{termWv name a} < {termWv name b}"
   | .isNull a => s!"{termWv name a} is null"
   | .inList a vs => s!"{termWv name a} in {valuesWv vs}"
@@ -97,6 +99,7 @@ private def int (n : Int) : Value := .int n
 
 def a1 : Cond := .eq a (.lit (int 1))
 def aLt2 : Cond := .lt a (.lit (int 2))
+def aLt3 : Cond := .lt a (.lit (int 3))
 def aNull : Cond := .isNull a
 def bT : Cond := .eq b (.lit (.bool true))
 def cT : Cond := .eq c (.lit (.bool true))
@@ -110,6 +113,9 @@ def sNullText : Cond := .eq s (.lit (.str "null"))
 def sNull : Cond := .eq s (.lit .null)
 def sTwoSpaces : Cond := .eq s (.lit (.str "x  y"))
 def sOneSpace : Cond := .eq s (.lit (.str "x y"))
+
+/-- Every condition of the cases but `aLt3` can't fail. -/
+def safe (c : Cond) : Bool := c != aLt3
 
 /-- Rows `(a, b, c, s)`, with NULLs in every column and a duplicate row. -/
 def tableRows : List (List Value) :=
@@ -153,7 +159,16 @@ def cases : List (List (List Cond)) :=
   , [[a1, cT], [aLt2, sX]]
   , [[aNull, sNull], [a1, bT, cT]]
   , [[a1, cT], [bT]]
-  , [[a1, cT], [aLt2, sX], [aNull, cT]] ]
+  , [[a1, cT], [aLt2, sX], [aNull, cT]]
+  -- A common conjunct that can fail, first in its branch, guarded, and after one taken out
+  , [[aLt3, bT], [cT, aLt3]]
+  , [[bT, aLt3], [aLt3, cT]]
+  , [[bT, aLt3, sX], [aLt3, cT, bT]]
+  , [[bT, aLt3], [cT, aLt3, bT]]
+  , [[bT, aLt3, notIn13], [notIn13, aLt3, cT]]
+  -- An implied filter without the conjunct that can fail
+  , [[aLt3, cT], [aLt2, sX]]
+  , [[aLt3, notIn13, cT], [a1, sX]] ]
 
 def jrow (x : Row) : String := jarr ([0, 1, 2, 3].map fun i => jvalue (x i))
 
@@ -173,11 +188,11 @@ def rightCols : List Col := [2, 3]
 /-- The filters the factored conjuncts imply on the input with columns `cols` (`Implied.lean`),
 as the engine derives them after `Normalize` factors the condition. -/
 def impliedOn (cols : List Col) (e : Cond) : List Cond :=
-  (conjuncts e).filterMap (impliedCond cols)
+  (conjuncts e).filterMap (impliedCond cols safe)
 
 def jcase (bs : List (List Cond)) : String :=
   let e := disj (bs.map conj)
-  let f := factorConjuncts (K := Cond) id e
+  let f := factorConjuncts (K := Cond) id e safe
   let n := match f with
     | some e' => (conjuncts e').length
     | none => 1

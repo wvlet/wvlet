@@ -19,12 +19,11 @@ import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.cloud.CloudErrorCode
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.cloud.storage.StorageException
-import wvlet.uni.test.UniTest
 
 import scala.jdk.CollectionConverters.*
 
 /** What deletes the exchange objects of durable queries, and the check of their location */
-class ExchangeCleanerTest extends UniTest:
+class ExchangeCleanerTest extends ClusterSuite:
   private val root = ObjectUri("bucket", "exchange")
   private val hour = 60L * 60 * 1000
   private val day  = 24 * hour
@@ -33,13 +32,6 @@ class ExchangeCleanerTest extends UniTest:
     val uri = ObjectUri("bucket", key)
     store.put(uri, Array[Byte](1))
     store.setModified(uri, millis)
-
-  private def eventually(what: String)(cond: => Boolean): Unit =
-    val deadline = System.currentTimeMillis() + 10_000
-    while !cond && System.currentTimeMillis() < deadline do
-      Thread.sleep(5)
-    if !cond then
-      fail(s"Timed out waiting for ${what}")
 
   test("should delete only the folders of queries that nothing wrote to for an hour") {
     val store = MemoryObjectStore()
@@ -136,7 +128,7 @@ class ExchangeCleanerTest extends UniTest:
     cleaner.start()
     try
       cleaner.queryEnded("qab-1")
-      deleting.await()
+      deleting.await(10, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
       put(store, alive.key, 0)
       eventually("a sign of life")(
         store.list(alive, recursive = true).flatMap(_.lastModified).exists(!_.startsWith("1970"))
@@ -166,25 +158,46 @@ class ExchangeCleanerTest extends UniTest:
       cleaner.close()
   }
 
-  test("should delete an ended query's objects, and again what its workers wrote late") {
-    val store = MemoryObjectStore()
-    val now   = System.currentTimeMillis()
+  test("should delete an ended query's objects, and later what its workers wrote late") {
+    val store    = MemoryObjectStore()
+    val exchange = ExchangeStore(store, root)
+    val now      = System.currentTimeMillis()
     (1 to 50).foreach(i => put(store, s"exchange/qab-1/0/0/1/seg-${i}", now))
+    val journal = exchange.journal("qab-1")
+    journal.claimEpoch() shouldBe Some(0)
+    journal.claimEnd(0) shouldBe true
+    // No sweep takes the query
+    journal
+      .objects()
+      .filter(_.uri.key.contains("/_epochs/"))
+      .foreach(o => store.setModified(o.uri, now + hour))
+    def left      = store.keys.filter(_.contains("qab-1"))
+    val late      = "exchange/qab-1/0/0/1/seg-99"
+    val wrote     = java.util.concurrent.atomic.AtomicBoolean()
+    val lateFirst = java.util.concurrent.ConcurrentLinkedQueue[Boolean]()
+    store.beforeRequest =
+      (r, uri) =>
+        if r == "delete" then
+          // The first pass has listed what it deletes
+          if wrote.compareAndSet(false, true) then
+            put(store, late, now)
+          if uri.key.contains("qab-1/_epochs/") then
+            lateFirst.add(!left.exists(_.endsWith(late)))
     put(store, "exchange/qab-2/0/0/1/seg-0", now)
     val running = java.util.concurrent.ConcurrentHashMap.newKeySet[String]()
     running.add("qab-2")
     val cleaner = ExchangeCleaner(
-      ExchangeStore(store, root),
+      exchange,
       () => running.asScala.toSet,
-      CleanerOptions().withLateMillis(300).withAliveMillis(20)
+      CleanerOptions().withLateMillis(2_000).withAliveMillis(20)
     )
     cleaner.start()
     try
-      def left = store.keys.filter(_.contains("qab-1"))
       cleaner.queryEnded("qab-1")
       eventually("the objects to go")(left.isEmpty)
-      put(store, "exchange/qab-1/0/0/1/seg-99", now)
-      eventually("the late object to go")(left.isEmpty)
+      wrote.get() shouldBe true
+      // The epochs go last, with the second pass
+      lateFirst.asScala.toSeq shouldBe Seq(true, true)
       eventually("a sign of life")(store.keys.contains("s3://bucket/exchange/qab-2/_alive"))
       store.keys.contains("s3://bucket/exchange/qab-2/0/0/1/seg-0") shouldBe true
     finally

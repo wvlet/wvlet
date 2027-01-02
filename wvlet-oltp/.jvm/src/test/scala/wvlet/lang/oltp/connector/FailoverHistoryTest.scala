@@ -53,6 +53,7 @@ class FailoverHistoryTest extends UniTest:
     // Both replaced the same value
     check(txns :+ txn("d", 25, ok(4), 1)(1L -> "a"), kept + "d") shouldContain "both replaced"
     check(last = last + (1L -> "a")) shouldContain "last written by a"
+    check(last = last - 2L) shouldBe "Key 2 is missing, but c wrote it"
     // A read of a commit that then was lost
     check(txns :+ txn("s", 40, ok(3))(1L -> "x")) shouldContain "isn't in the store"
     check(txns :+ txn("d", 25, ok(3), 3)(3L -> ""), kept + "d") shouldContain "the same version"

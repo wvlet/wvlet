@@ -25,8 +25,8 @@ class InsertIntoCodegenTest extends UniTest:
 
     testCases.foreach { case (dbType, expectedValuesClause) =>
       val generatedSQL = generateSQL(sql, dbType)
-      debug(s"$dbType: $generatedSQL")
-      generatedSQL shouldBe s"insert into users \n$expectedValuesClause"
+      debug(s"${dbType}: ${generatedSQL}")
+      generatedSQL shouldBe s"insert into users \n${expectedValuesClause}"
     }
   }
 
@@ -35,7 +35,7 @@ class InsertIntoCodegenTest extends UniTest:
 
     Seq(DBType.Generic, DBType.Trino).foreach { dbType =>
       val generatedSQL = generateSQL(sql, dbType)
-      debug(s"$dbType: $generatedSQL")
+      debug(s"${dbType}: ${generatedSQL}")
       val expectedPrefix = "insert into users (id, name, age) \n"
       generatedSQL.startsWith(expectedPrefix) shouldBe true
 
@@ -50,13 +50,9 @@ class InsertIntoCodegenTest extends UniTest:
   test("generate INSERT INTO with multi-row VALUES") {
     val sql = "INSERT INTO users VALUES (1, 'Alice', 25), (2, 'Bob', 30)"
 
-    val genericSQL = generateSQL(sql, DBType.Generic)
-    debug(s"Generic multi-row: $genericSQL")
-
-    val trinoSQL = generateSQL(sql, DBType.Trino)
-    debug(s"Trino multi-row: $trinoSQL")
-    // Trino should have (values ...)
-    trinoSQL shouldContain "(values"
+    val rows = "values (1, 'Alice', 25), (2, 'Bob', 30)"
+    for (dbType, expected) <- Seq(DBType.Generic -> rows, DBType.Trino -> s"(${rows})") do
+      generateSQL(sql, dbType).replaceAll("\\s+", " ") shouldContain expected
   }
 
   test("generate INSERT INTO with SELECT") {
@@ -64,7 +60,7 @@ class InsertIntoCodegenTest extends UniTest:
 
     Seq(DBType.Generic, DBType.Trino).foreach { dbType =>
       val generatedSQL = generateSQL(sql, dbType)
-      debug(s"$dbType SELECT: $generatedSQL")
+      debug(s"${dbType} SELECT: ${generatedSQL}")
 
       // Verify exact structure
       generatedSQL shouldBe "insert into users \nselect * from temp_users"

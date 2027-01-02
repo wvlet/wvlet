@@ -14,7 +14,6 @@
 package wvlet.lang.server
 
 import wvlet.lang.access.Principal
-import wvlet.lang.api.LinePosition
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.job.JobInfo

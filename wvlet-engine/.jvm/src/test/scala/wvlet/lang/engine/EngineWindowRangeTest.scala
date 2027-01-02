@@ -13,27 +13,8 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /** RANGE window frames with `n PRECEDING` and `n FOLLOWING` bounds, as in DuckDB */
-class EngineWindowRangeTest extends UniTest:
-  private val runner          = DifferentialRunner()
-  override def afterAll: Unit = runner.close()
-
-  private def run(q: String): (String, String) = runner.results(
-    KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-  )
-
-  private def check(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = run(q)
-      Option.when(d != e)(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
-
+class EngineWindowRangeTest extends DuckDBComparison:
   test("should count the rows whose key is within the offsets") {
     check(
       "SELECT x, count(*) OVER (ORDER BY x RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) FROM (VALUES (1),(2),(3),(5)) t(x) ORDER BY x",
@@ -89,7 +70,7 @@ class EngineWindowRangeTest extends UniTest:
       "SELECT count(*) OVER (ORDER BY x, y RANGE 1 PRECEDING) FROM (VALUES (1, 2)) t(x, y)",
       "SELECT count(*) OVER (ORDER BY x RANGE 1 PRECEDING) FROM (VALUES ('a')) t(x)"
     ).foreach { q =>
-      run(q)._2 shouldContain "error"
+      results(q)._2 shouldContain "error"
     }
   }
 

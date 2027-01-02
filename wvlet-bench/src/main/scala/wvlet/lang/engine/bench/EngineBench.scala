@@ -20,7 +20,6 @@ import wvlet.lang.compiler.query.QueryResources
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.catalog.BenchmarkKeys
-import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.Batch
 import wvlet.lang.model.plan.*
@@ -28,6 +27,7 @@ import wvlet.uni.log.LogSupport
 
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.Path
 import java.nio.file.Paths
 import java.nio.file.StandardCopyOption
 import java.sql.Connection
@@ -905,9 +905,8 @@ object EngineBench extends LogSupport:
             .map(t => f"${t}%.0f")
             .mkString(", ")} ms"
       lines +=
-        f"  median total: on ${median(on.sorted)}%.0f  off ${median(
-            offRounds.sorted
-          )}%.0f ms (${median(on.sorted) / median(offRounds.sorted)}%.3f)"
+        f"  median total: on ${median(on)}%.0f  off ${median(offRounds)}%.0f ms (${median(on) /
+            median(offRounds)}%.3f)"
     info(lines.result().mkString("\n"))
     Files.writeString(
       File(opts.outDir, s"${label}-sf${sfLabel(opts.sf)}-ab.runs.tsv").toPath,
@@ -1100,13 +1099,15 @@ object EngineBench extends LogSupport:
 
   end QueryTiming
 
+  /** The median of values in any order; 0 without any */
   def median(xs: Seq[Double]): Double =
-    if xs.isEmpty then
+    val sorted = xs.sorted
+    if sorted.isEmpty then
       0.0
-    else if xs.size % 2 == 1 then
-      xs(xs.size / 2)
+    else if sorted.size % 2 == 1 then
+      sorted(sorted.size / 2)
     else
-      (xs(xs.size / 2 - 1) + xs(xs.size / 2)) / 2
+      (sorted(sorted.size / 2 - 1) + sorted(sorted.size / 2)) / 2
 
   /**
     * Wall time, busy cores, GC time, allocated MB, planning time, live heap MB (-1 without a GC),
@@ -1403,31 +1404,20 @@ object EngineBench extends LogSupport:
       if Files.exists(done) then
         String(Files.readAllBytes(done)).split("\n").toSeq
       else
-        Files.createDirectories(dir)
-        Class.forName("org.duckdb.DuckDBDriver")
-        val conn = DriverManager.getConnection("jdbc:duckdb:")
-        try
-          execute(conn, "install tpcds")
-          execute(conn, "load tpcds")
-          execute(conn, s"call dsdgen(sf = ${sf})")
-          val names = Seq.newBuilder[String]
-          val st    = conn.createStatement()
-          try
-            val rs = st.executeQuery("show tables")
-            while rs.next() do
-              names += rs.getString(1)
-          finally
-            st.close()
-          val ts = names.result()
-          ts.foreach { t =>
-            val tmp = dir.resolve(s"${t}.parquet.tmp")
-            execute(conn, s"copy ${t} to '${tmp}' (format parquet)")
-            Files.move(tmp, dir.resolve(s"${t}.parquet"), StandardCopyOption.REPLACE_EXISTING)
+        val ts =
+          generate(dir, "tpcds", s"dsdgen(sf = ${sf})") { conn =>
+            val names = Seq.newBuilder[String]
+            val st    = conn.createStatement()
+            try
+              val rs = st.executeQuery("show tables")
+              while rs.next() do
+                names += rs.getString(1)
+            finally
+              st.close()
+            names.result()
           }
-          Files.write(done, ts.mkString("\n").getBytes)
-          ts
-        finally
-          conn.close()
+        Files.write(done, ts.mkString("\n").getBytes)
+        ts
     (dir.toString, tables)
 
   end prepareTpcdsData
@@ -1435,23 +1425,29 @@ object EngineBench extends LogSupport:
   /** Generate TPC-H Parquet files with DuckDB's tpch extension, once per scale factor */
   def prepareData(sf: Double): String =
     val dir = Paths.get(s"target/tpch-sf${sfLabel(sf)}").toAbsolutePath
-    if tables.forall(t => Files.exists(dir.resolve(s"${t}.parquet"))) then
-      dir.toString
-    else
-      Files.createDirectories(dir)
-      Class.forName("org.duckdb.DuckDBDriver")
-      val conn = DriverManager.getConnection("jdbc:duckdb:")
-      try
-        execute(conn, "install tpch")
-        execute(conn, "load tpch")
-        execute(conn, s"call dbgen(sf = ${sf})")
-        tables.foreach { t =>
-          val tmp = dir.resolve(s"${t}.parquet.tmp")
-          execute(conn, s"copy ${t} to '${tmp}' (format parquet)")
-          Files.move(tmp, dir.resolve(s"${t}.parquet"), StandardCopyOption.REPLACE_EXISTING)
-        }
-      finally
-        conn.close()
-      dir.toString
+    if !tables.forall(t => Files.exists(dir.resolve(s"${t}.parquet"))) then
+      generate(dir, "tpch", s"dbgen(sf = ${sf})")(_ => tables)
+    dir.toString
+
+  /** Writes the tables that `call` of a DuckDB extension makes as Parquet files of `dir` */
+  private def generate(dir: Path, extension: String, call: String)(
+      tablesOf: Connection => Seq[String]
+  ): Seq[String] =
+    Files.createDirectories(dir)
+    Class.forName("org.duckdb.DuckDBDriver")
+    val conn = DriverManager.getConnection("jdbc:duckdb:")
+    try
+      execute(conn, s"install ${extension}")
+      execute(conn, s"load ${extension}")
+      execute(conn, s"call ${call}")
+      val names = tablesOf(conn)
+      names.foreach { t =>
+        val tmp = dir.resolve(s"${t}.parquet.tmp")
+        execute(conn, s"copy ${t} to '${tmp}' (format parquet)")
+        Files.move(tmp, dir.resolve(s"${t}.parquet"), StandardCopyOption.REPLACE_EXISTING)
+      }
+      names
+    finally
+      conn.close()
 
 end EngineBench

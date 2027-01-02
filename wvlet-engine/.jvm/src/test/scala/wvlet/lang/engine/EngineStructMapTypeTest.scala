@@ -13,7 +13,6 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
 import wvlet.lang.engine.generated.KnownDifferences
 import wvlet.lang.engine.generated.KnownDifferences.Language
 import wvlet.uni.cloud.parquet.*
@@ -21,7 +20,6 @@ import wvlet.uni.cloud.parquet.format.LogicalType
 import wvlet.uni.cloud.parquet.format.PhysicalType
 import wvlet.uni.cloud.parquet.format.Repetition
 import wvlet.uni.io.IOPath
-import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 import java.nio.file.Paths
@@ -29,9 +27,7 @@ import java.sql.DriverManager
 import scala.util.Using
 
 /** Struct and map values have a static type, so they print and report their type as in DuckDB */
-class EngineStructMapTypeTest extends UniTest:
-  private val runner = DifferentialRunner()
-
+class EngineStructMapTypeTest extends DuckDBComparison:
   private def differences(cases: Seq[(Language, String, String)]): Seq[String] = cases.flatMap {
     (lang, q, oracle) =>
       val (d, e) = runner.results(KnownDifferences.Entry("t", "", lang, q, "", "", Some(oracle)))
@@ -289,9 +285,14 @@ class EngineStructMapTypeTest extends UniTest:
     val w    = Parquet.newRecordWriter(file, ParquetSchema(root))
     w.write(Map("items" -> Seq(Map("v" -> 7L))))
     w.close()
-    val q = s"select unnest(items) as e from '${file.path}'"
-    runner.results(KnownDifferences.Entry("t", "", Language.Sql, q, "", "", None))._2 shouldContain
-      "7"
+    try
+      // A bare number instead of the struct has no field v
+      val q = s"select e.v as v from (select unnest(items) as e from '${file.path}')"
+      val r = runner.results(KnownDifferences.Entry("t", "", Language.Sql, q, "", "", None))._2
+      r.split(": ", 2).last shouldBe "(7)"
+    finally
+      Files.deleteIfExists(dir.resolve("items.parquet"))
+      Files.deleteIfExists(dir)
   }
 
 end EngineStructMapTypeTest

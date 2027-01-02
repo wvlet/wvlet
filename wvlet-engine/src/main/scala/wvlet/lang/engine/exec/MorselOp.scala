@@ -311,17 +311,27 @@ class MorselOp(
 
   private def segmentIndex(seg: Segment): Int = segments.indexWhere(_ eq seg)
 
-  private def runPart(seg: Segment, s: ScanSplits, k: Int): MorselOp.PartOutput =
+  private def runPart(
+      seg: Segment,
+      s: ScanSplits,
+      k: Int,
+      isReadAhead: Boolean
+  ): MorselOp.PartOutput =
     queryMemory.checkKilled()
     val rows =
       if k < s.rows.size then
         s.rows(k)
       else
         -1L
-    val src  = s.parts(k)
-    val sc   = seg.scan
-    val part = IteratorOp(sc.schema, () => sc.metered(src()).map(sc.narrow), sc.name, rows)
-      .withStatsOf(sc)
+    val src = s.parts(k)
+    val sc  = seg.scan
+    // Rows that were read ahead have counted then
+    def batches =
+      if isReadAhead then
+        src()
+      else
+        sc.metered(src())
+    val part = IteratorOp(sc.schema, () => batches.map(sc.narrow), sc.name, rows).withStatsOf(sc)
     // A part's partial tables count while the part runs (20 parts hold one each), and return once
     // it is drained, also on the calling thread. Its output counts until read (see drainPart)
     val memory = queryMemory.child()
@@ -334,6 +344,8 @@ class MorselOp(
     finally
       op.close()
       memory.release()
+
+  end runPart
 
   /**
     * [[Operator.drain]], failing at the next batch once the query has failed elsewhere
@@ -477,11 +489,12 @@ class MorselOp(
               null
           if countsParts then
             seg.scan.countPart(s, k)
-          val grant = Grant(bytes, decodeBudget, queryMemory)
-          val h     =
+          val isAhead = partsAreReadAhead
+          val grant   = Grant(bytes, decodeBudget, queryMemory)
+          val h       =
             try
               runner.submit { () =>
-                try runPart(seg, s, k)
+                try runPart(seg, s, k, isAhead)
                 finally grant.release()
               }
             catch
@@ -493,6 +506,7 @@ class MorselOp(
           nextPart += 1
           if roundLeft != Int.MaxValue then
             roundLeft -= 1
+        end if
       else if pendingTails.hasNext then
         if running < runner.parallelism then
           inFlight.enqueue(Item.Task(runner.submit(pendingTails.next()), null, null))
@@ -524,6 +538,9 @@ class MorselOp(
   // Whether the parts of the open segment add to the query's input when they are submitted
   private var countsParts = false
 
+  // Whether the parts of the open segment hold rows that were read ahead ([[probeSlices]])
+  private var partsAreReadAhead = false
+
   /** The parts of a segment that run as tasks; None to run it as one part on the calling thread */
   private def partsOf(seg: Segment): Option[ScanSplits] =
     val s = seg.scan.charge(seg.scan.source.scanSplits(seg.scan.spec)).orElse(slices(seg.scan))
@@ -534,7 +551,8 @@ class MorselOp(
         case _ =>
           s
     // Slices of rows that were read ahead aren't input again
-    countsParts = r eq s
+    partsAreReadAhead = r ne s
+    countsParts = !partsAreReadAhead
     // Parts of unknown sizes count together, unless a limit may leave some out
     if countsParts && rowGoal < 0 && s.exists(_.rows.isEmpty) then
       countsParts = false

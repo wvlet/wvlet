@@ -23,10 +23,11 @@ import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.FlowRows
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.fuzz.QuerySurvival
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.engine.plan.UnsupportedCorrelation
 import wvlet.lang.engine.vector.PType
 import wvlet.uni.test.fuzz.Reduce
-import wvlet.uni.test.check.Shrink
 import wvlet.uni.test.result.ResultCompare
 import wvlet.uni.test.result.ResultCompareConfig
 
@@ -537,6 +538,8 @@ class DifferentialRunner(
     (duckdb(sql), runEngine(CompilationUnit.fromSqlString(onEngine))) match
       case (Ran.TimedOut, _) | (_, Ran.TimedOut) =>
         DamagedOutcome.TimedOut
+      case (_, Ran.Failed(m, e)) if QuerySurvival.isCrash(e) =>
+        DamagedOutcome.OtherRows(s"Wvlet crashes: ${m}")
       case (Ran.Failed(_, _), Ran.Failed(_, _)) =>
         DamagedOutcome.BothReject
       case (Ran.Failed(m, _), Ran.Ok(_)) =>
@@ -562,10 +565,14 @@ class DifferentialRunner(
           DamagedOutcome.OtherRows(s"expected ${e.rows.take(3)}, but got ${a.rows.take(3)}")
       case (e, a) =>
         DamagedOutcome.OtherRows(s"${e}, ${a}")
+    end match
 
   end compareDamaged
 
-  /** The results of a known difference's query on DuckDB and on the engine, as text */
+  /**
+    * The results of a known difference's query on DuckDB and on the engine, as text. The rows are
+    * sorted, so a wrong ORDER BY doesn't show
+    */
   def results(e: KnownDifferences.Entry): (String, String) =
     val unit =
       e.language match
@@ -580,6 +587,8 @@ class DifferentialRunner(
       case Ran.Ok(Rows(types, rows)) =>
         val ts = types.map(_.getOrElse("untyped")).mkString(", ")
         s"${ts}: ${rows.map(_.map(showValue).mkString("(", ", ", ")")).sorted.mkString(" ")}"
+      case Ran.Failed(m, e) if !e.isInstanceOf[java.sql.SQLException] && QuerySurvival.isCrash(e) =>
+        s"crash: ${m.take(60)}"
       case Ran.Failed(m, _) =>
         // The JVM leaves the detail out once it has thrown many overflows
         val stable = m.stripSuffix(": long overflow")
@@ -850,8 +859,8 @@ object DifferentialRunner:
         Outcome.OneSideFails("Wvlet", m)
       case (Ran.Failed(_, _), Ran.Failed(_, _)) =>
         Outcome.BothFail
-      case (Ran.Ok(_), Ran.Failed(_, e: WvletLangException))
-          if e.statusCode == StatusCode.NOT_IMPLEMENTED &&
+      case (Ran.Ok(_), Ran.Failed(_, e))
+          if isNotImplemented(e) &&
             unsupported.exists((routes, m, _) =>
               route.forall(routes) && messageOf(e).contains(m)
             ) =>
@@ -910,6 +919,13 @@ object DifferentialRunner:
 
   private val duckdbValueErrors = List("Conversion Error", "Out of Range Error")
 
+  private def isNotImplemented(e: Throwable): Boolean =
+    e match
+      case w: WvletLangException =>
+        w.statusCode == StatusCode.NOT_IMPLEMENTED
+      case _ =>
+        e.isInstanceOf[UnsupportedCorrelation]
+
   /** Wvlet asks to rename a column or an alias with the name of a val or a model parameter */
   private val columnClash = "'(\\w+)' is also the name of a val or a model parameter".r
 
@@ -925,7 +941,7 @@ object DifferentialRunner:
     ),
     (
       Set(Route.Sql),
-      "Unsupported correlated scalar subquery: only equality correlations",
+      "Unsupported correlated scalar subquery: its filter can read the outer row only",
       "A correlation other than an equality in a scalar subquery"
     )
   )

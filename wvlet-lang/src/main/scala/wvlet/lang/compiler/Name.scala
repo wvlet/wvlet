@@ -49,14 +49,6 @@ case class TermName private[compiler] (override val name: String) extends Name(n
 
   def toTypeName: TypeName = _typeName
 
-  def toSQLAttributeName: String =
-    if !NameExpr.requiresQuotation(name) then
-      name
-    else if name.startsWith("\"") && name.endsWith("\"") then
-      name
-    else
-      s""""${name}""""
-
   def toWvletAttributeName: String =
     if !NameExpr.requiresQuotation(name) && !NameExpr.isWvletReserved(name) then
       name

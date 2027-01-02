@@ -10,8 +10,6 @@ import java.time.ZonedDateTime
 
 class CronScheduleTest extends UniTest:
 
-  private val utc = ZoneId.of("UTC")
-
   private def at(s: String): ZonedDateTime = ZonedDateTime.parse(s)
 
   test("fire a daily schedule at the configured time") {
@@ -51,6 +49,36 @@ class CronScheduleTest extends UniTest:
     cron.nextAfter(at("2026-01-02T00:00:00Z")) shouldBe at("2026-01-05T00:00:00Z")
     // From Jan 27 (after Monday Jan 26), day-of-month 1 (Feb 1, a Sunday) comes first
     cron.nextAfter(at("2026-01-27T00:00:00Z")) shouldBe at("2026-02-01T00:00:00Z")
+  }
+
+  test("match both day fields when one starts with *") {
+    def next(cron: String, t: String, n: Int): List[ZonedDateTime] =
+      Iterator
+        .iterate(CronSchedule.parse(cron).nextAfter(at(t)))(CronSchedule.parse(cron).nextAfter)
+        .take(n)
+        .toList
+    // Mondays that are odd days
+    next("0 3 */2 * 1", "2026-01-01T03:00:00Z", 3) shouldBe
+      List(at("2026-01-05T03:00:00Z"), at("2026-01-19T03:00:00Z"), at("2026-02-09T03:00:00Z"))
+    // Days 1 and 15 that are a Sunday, Tuesday, Thursday, or Saturday
+    next("0 3 1,15 * */2", "2026-01-02T00:00:00Z", 3) shouldBe
+      List(at("2026-01-15T03:00:00Z"), at("2026-02-01T03:00:00Z"), at("2026-02-15T03:00:00Z"))
+    next("0 3 */2 * *", "2026-01-30T03:00:00Z", 3) shouldBe
+      List(at("2026-01-31T03:00:00Z"), at("2026-02-01T03:00:00Z"), at("2026-02-03T03:00:00Z"))
+    next("0 3 * * */2", "2026-01-01T03:00:00Z", 2) shouldBe
+      List(at("2026-01-03T03:00:00Z"), at("2026-01-04T03:00:00Z"))
+    // February 29 on a Sunday or Saturday
+    next("0 0 29 2 */6", "2032-03-01T00:00:00Z", 1) shouldBe List(at("2048-02-29T00:00:00Z"))
+    CronSchedule.parse("0 0 30 2 */2").canFire shouldBe false
+  }
+
+  test("refuse a step after a single value") {
+    def message(cron: String) = intercept[WvletLangException](CronSchedule.parse(cron)).getMessage
+    message("5/15 * * * *") shouldContain
+      "write '5-59/15' to start at 5, or '5' for only that value"
+    message("0 0 * * 1/2") shouldContain "write '1-6/2'"
+    message("0 23/2 * * *") shouldContain "write '23'"
+    CronSchedule.parse("5-59/15 * * * *").minutes shouldBe Set(5, 20, 35, 50)
   }
 
   test("evaluate schedules in the given time zone") {

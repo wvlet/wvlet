@@ -25,6 +25,7 @@ object GlobalSymbolIndex:
   case class Entry(unit: CompilationUnit, symbol: Symbol):
     // Cached because they are the sort key of every lookup
     val fileName: String                   = unit.fileName
+    val path: String                       = unit.sourceFile.relativeFilePath
     private val sessionOrder: Option[Long] = unit.sessionOrder
 
     /** Whether a statement of a session has the definition, not a file */
@@ -33,7 +34,8 @@ object GlobalSymbolIndex:
   object Entry:
     /**
       * The order in which definitions of one name are looked up: those of a session's statements,
-      * the newest first, then those of files by file name
+      * the newest first, then those of files by file name. Of one name, the standard library comes
+      * first, and then the files by path
       */
     given lookupOrder: Ordering[Entry] =
       (a, b) =>
@@ -45,7 +47,22 @@ object GlobalSymbolIndex:
           case (None, Some(_)) =>
             1
           case (None, None) =>
-            a.fileName.compareTo(b.fileName)
+            a.fileName.compareTo(b.fileName) match
+              case 0 =>
+                (a.unit.isPreset, b.unit.isPreset) match
+                  case (true, true) =>
+                    // The files of two engines stay in the order of `presetEntries`
+                    0
+                  case (true, false) =>
+                    -1
+                  case (false, true) =>
+                    1
+                  case (false, false) =>
+                    a.path.compareTo(b.path)
+              case c =>
+                c
+
+  end Entry
 
 end GlobalSymbolIndex
 

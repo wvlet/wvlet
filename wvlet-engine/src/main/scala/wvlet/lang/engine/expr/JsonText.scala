@@ -15,6 +15,7 @@ package wvlet.lang.engine.expr
 
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.ValueOps
+import wvlet.uni.json.JSON.*
 
 /** Engine values as compact JSON text, as DuckDB's `to_json` writes them */
 object JsonText:
@@ -24,6 +25,42 @@ object JsonText:
     val sb = StringBuilder()
     appendTyped(sb, v, ptype)
     sb.toString
+
+  /** The compact JSON text of a parsed value */
+  def of(v: JSONValue): String =
+    val sb = StringBuilder()
+    appendJson(sb, v)
+    sb.toString
+
+  private def appendJson(sb: StringBuilder, v: JSONValue): Unit =
+    v match
+      case JSONDouble(d) =>
+        appendDouble(sb, d)
+      case JSONString(s) =>
+        appendString(sb, s)
+      case JSONArray(xs) =>
+        sb.append('[')
+        xs.zipWithIndex
+          .foreach { (x, i) =>
+            if i > 0 then
+              sb.append(',')
+            appendJson(sb, x)
+          }
+        sb.append(']')
+      case JSONObject(fields) =>
+        sb.append('{')
+        fields
+          .zipWithIndex
+          .foreach { case ((k, x), i) =>
+            if i > 0 then
+              sb.append(',')
+            appendString(sb, k)
+            sb.append(':')
+            appendJson(sb, x)
+          }
+        sb.append('}')
+      case other =>
+        sb.append(other.toJSON)
 
   private def appendTyped(sb: StringBuilder, v: Any, ptype: PType): Unit =
     (v, ptype) match
@@ -153,7 +190,13 @@ object JsonText:
           sb.append('.').append(digits.tail)
         sb.append('e').append(exp)
 
-  private def appendString(sb: StringBuilder, s: String): Unit =
+  /** A JSON string of the text `s`, with its quotes */
+  private[engine] def quoted(s: String): String =
+    val sb = StringBuilder()
+    appendString(sb, s)
+    sb.result()
+
+  private[engine] def appendString(sb: StringBuilder, s: String): Unit =
     sb.append('"')
     s.foreach {
       case '"' =>
@@ -171,7 +214,7 @@ object JsonText:
       case '\f' =>
         sb.append("\\f")
       case c if c < ' ' =>
-        sb.append(f"\\u${c.toInt}%04x")
+        sb.append(f"\\u${c.toInt}%04X")
       case c =>
         sb.append(c)
     }

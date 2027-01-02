@@ -759,6 +759,7 @@ class QueuesView(conn: ServerConnection, live: LiveData) extends Polling:
                           "chosen for each query"
                     )
                 ),
+                q.pool.map(p => "flow stages on" -> span(s"the pool ${p}")),
                 Option.when(q.isChanged)("limits" -> span("changed by an admin"))
               ),
               waitingList(path)

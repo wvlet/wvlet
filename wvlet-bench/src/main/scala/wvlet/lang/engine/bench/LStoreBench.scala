@@ -484,11 +484,11 @@ private[bench] object UpsertBench extends LogSupport:
       val same = rows.map(_._3).distinct.size == 1
       if !same then
         failed += s"${name} at ${p}%"
-      val base = median(times("compacted").sorted)
+      val base = median(times("compacted"))
       report += s"${p}%\t${name}\t" +
         arms
           .map { (arm, _, _) =>
-            val m = median(times(arm).sorted)
+            val m = median(times(arm))
             f"${arm} ${m}%.1f ms (${m / base}%.2fx)"
           }
           .mkString("\t") + (

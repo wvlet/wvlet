@@ -21,18 +21,23 @@ import scala.collection.mutable.ArrayBuffer
 
 /** A spool in memory, for tests of the tiers above it */
 class MemorySpool extends ExchangeSpool:
-  val pages                                    = ArrayBuffer.empty[Array[Byte]]
-  var flushes                                  = 0
-  var deleted                                  = false
-  def bytesWritten                             = pages.iterator.map(_.length.toLong).sum
-  def flush(): Unit                            = flushes += 1
-  def delete(): Unit                           = deleted = true
-  var index: SpoolIndex                        = null
+  val pages             = ArrayBuffer.empty[Array[Byte]]
+  var flushes           = 0
+  var deleted           = false
+  def bytesWritten      = pages.iterator.map(_.length.toLong).sum
+  def flush(): Unit     = flushes += 1
+  def delete(): Unit    = deleted = true
+  var index: SpoolIndex = null
+  // Called before a write returns
+  var onWrite: () => Unit                      = () => ()
   def writeIndex(i: SpoolIndex): Unit          = index = i
-  def write(page: ExchangePage): SpoolLocation = synchronized {
-    pages += page.bytes.clone()
-    SpoolLocation(0, pages.size - 1, page.size)
-  }
+  def write(page: ExchangePage): SpoolLocation =
+    val loc = synchronized {
+      pages += page.bytes.clone()
+      SpoolLocation(0, pages.size - 1, page.size)
+    }
+    onWrite()
+    loc
 
   def read(loc: SpoolLocation): ExchangePage = ExchangePage.read(
     synchronized(pages(loc.offset.toInt))
@@ -95,28 +100,6 @@ class ExchangeBufferTest extends UniTest:
     val h    = GroupTable(IndexedSeq(PType.Int64)).keyHashes(Array(one.column(0)), one.size)
     val subs = GroupTable.partitionRows(h, one.size, 16)
     subs.count(_.length > 0) shouldBe 16
-  }
-
-  test("should route by range bounds, with NULLs first or last") {
-    val asc = ExchangePartitioning.Range(0, IndexedSeq(10L, 20L))
-    asc.buckets shouldBe 3
-    Seq(Long.MinValue, 9L, 10L, 19L, 20L, 99L).map(asc.bucketOf) shouldBe Seq(0, 0, 1, 1, 2, 2)
-    val desc = ExchangePartitioning.Range(0, IndexedSeq(20L, 10L), descending = true)
-    Seq(99L, 21L, 20L, 11L, 10L, 0L).map(desc.bucketOf) shouldBe Seq(0, 0, 1, 1, 2, 2)
-    val withNull = Batch(
-      Array(
-        LongVec(PType.Int64, Array(25L, 0L, 15L), Array(false, true, false)),
-        Vec.nullVec(PType.Str, 3)
-      ),
-      3
-    )
-    asc.router(schema).route(withNull).toSeq.map(_.toSeq) shouldBe Seq(Seq(1), Seq(2), Seq(0))
-    ExchangePartitioning
-      .Range(0, IndexedSeq(10L, 20L), nullsLast = true)
-      .router(schema)
-      .route(withNull)
-      .toSeq
-      .map(_.toSeq) shouldBe Seq(Seq(), Seq(2), Seq(0, 1))
   }
 
   test("should send every row to the one bucket of a broadcast or gather") {
@@ -292,6 +275,18 @@ class ExchangeBufferTest extends UniTest:
     }
   }
 
+  test("should never look finished once its attempt is dropped") {
+    val buf = buffer()
+    buf.setReaders(0, Set("c"))
+    buf.add(0, batch(Seq(1L)))
+    buf.discard()
+    // The task may still be writing its last pages
+    buf.add(0, batch(Seq(2L)))
+    buf.finish()
+    buf.fetch("c", 0, 0L, Long.MaxValue) shouldBe FetchResult.UnknownAttempt
+    buf.fetchStarts("c", IndexedSeq(0), Long.MaxValue) shouldBe Seq(FetchResult.UnknownAttempt)
+  }
+
   test("should serve pages from a token up to a byte limit, and say when the producer finished") {
     val buf = buffer()
     (0 until 5).foreach(i => buf.add(0, batch(Seq(i.toLong))))
@@ -348,6 +343,32 @@ class ExchangeBufferTest extends UniTest:
     keysOf(pagesOf(buf.fetch("a", 0, 0L, Long.MaxValue)).pages) shouldBe Seq(0L, 1L, 2L, 3L)
     buf.finish()
     spool.flushes shouldBe 1
+  }
+
+  test("should keep a page acknowledged during its write in memory until its copy is there") {
+    val spool = MemorySpool()
+    val buf   = buffer(durability = ExchangeDurability.Local, spool = spool)
+    buf.setReaders(0, Set("a"))
+    var during = Seq.empty[Long]
+    spool.onWrite =
+      () =>
+        buf.fetch("a", 0, 1L, Long.MaxValue)
+        during = buf.memorySeqs(0)
+    buf.add(0, batch(Seq(0L)))
+    during shouldBe Seq(0L)
+    buf.memorySeqs(0) shouldBe Seq()
+    buf.spooledSeqs(0) shouldBe Seq(0L)
+  }
+
+  test("should forget a page acknowledged while it is spilled") {
+    val spool = MemorySpool()
+    val buf   = buffer(spool = spool, limit = 1L)
+    buf.setReaders(0, Set("a"))
+    spool.onWrite = () => buf.fetch("a", 0, 1L, Long.MaxValue)
+    buf.add(0, batch(Seq(0L)))
+    spool.pages.size shouldBe 1
+    buf.memorySeqs(0) shouldBe Seq()
+    buf.spooledSeqs(0) shouldBe Seq()
   }
 
   test("should spill to the spool once memory stays full past the threshold, never blocking") {

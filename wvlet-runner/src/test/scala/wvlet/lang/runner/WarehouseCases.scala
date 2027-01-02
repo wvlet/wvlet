@@ -181,6 +181,21 @@ abstract class WarehouseCases(property: String) extends UniTest:
     run(w, "from items\ntest _.rows should be [[9, 'z']]")
   }
 
+  test("match a NaN key with a NaN key in keyed appends and merges") {
+    val w = newWarehouse()
+    run(w, "from [['nan'::double, 1], [2.0, 2]] as t(x, v)\nsave to nans")
+    run(w, "from [['nan'::double, 10]] as t(x, v)\nappend to nans on x")
+    run(w, "from nans\nselect v\norder by v\ntest _.rows should be [[2], [10]]")
+    run(
+      w,
+      """from [['nan'::double, 20], [3.0, 3]] as t(x, v)
+        |append to nans on x
+        |  when matched then update v = new.v
+        |  when unmatched then insert""".stripMargin
+    )
+    run(w, "from nans\nselect v\norder by v\ntest _.rows should be [[2], [3], [20]]")
+  }
+
   test("delete and update rows with copy-on-write") {
     val w = newWarehouse()
     run(
@@ -265,6 +280,24 @@ abstract class WarehouseCases(property: String) extends UniTest:
     )
   }
 
+  test("read a decimal default with separators between its digits") {
+    val w = newWarehouse()
+    run(
+      w,
+      """table prices = {
+        |  id: int
+        |  price: decimal[8,2] = 1_000.5
+        |}
+        |create table prices
+        |append to prices (id) {
+        |  from [[1]] as t(id)
+        |}
+        |from prices
+        |select id, price = price::string
+        |test _.rows should be [[1, '1000.50']]""".stripMargin
+    )
+  }
+
   test("keep declared defaults and constraints across sessions") {
     val w = newWarehouse()
     run(
@@ -300,6 +333,55 @@ abstract class WarehouseCases(property: String) extends UniTest:
     nn.getMessage shouldContain "NOT NULL"
     run(w, "drop table decl")
     openWarehouse(w).exists("decl") shouldBe false
+  }
+
+  test("check every declared key of a write against the rows that stay") {
+    val w = newWarehouse()
+    run(
+      w,
+      """table users = {
+        |  note: string
+        |  id: int primary key
+        |  email: string unique
+        |  score: double unique
+        |}
+        |create table users
+        |append to users {
+        |  from [
+        |    ['a', 1, 'a@x', 1.5],
+        |    ['b', 2, null, 'nan'::double]
+        |  ] as t(note, id, email, score)
+        |}
+        |append to users {
+        |  from [['c', 3, 'c@x', null]] as t(note, id, email, score)
+        |}""".stripMargin
+    )
+    def write(head: String, row: String): Unit = run(
+      w,
+      s"from [${row}] as t(note, id, email, score)\n${head}"
+    )
+    def failure(head: String, row: String): String =
+      intercept[WvletLangException](write(head, row)).getMessage
+
+    failure("append to users", "['d', 1, 'd@x', 2.5]") shouldContain "(1)"
+    failure("append to users", "['d', 4, 'a@x', 2.5]") shouldContain "(a@x)"
+    failure("append to users", "['d', 4, 'd@x', 'nan'::double]") shouldContain "(NaN)"
+    // The row with the same email is in a file that holds no row with the key of the write
+    failure("append to users on id", "['c', 3, 'a@x', 2.5]") shouldContain "(a@x)"
+    failure(
+      "append to users on id\n  when matched then update email = new.email",
+      "['c', 3, 'a@x', 2.5]"
+    ) shouldContain "(a@x)"
+    // NULLs never collide, and a row may keep its own key
+    write("append to users", "['d', 4, null, null]")
+    write("append to users on id", "['e', 1, 'a@x', 1.5]")
+    run(
+      w,
+      """from users
+        |order by id
+        |select note
+        |test _.rows should be [['e'], ['b'], ['c'], ['d']]""".stripMargin
+    )
   }
 
   test("group the rows whose unique column is NULL as a GROUP BY does") {

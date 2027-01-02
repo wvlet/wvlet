@@ -5,7 +5,7 @@ This page owns the rules that keep the Scala code in sync with the Lean models u
 ## How it works
 
 - `formal/` is a standalone Lean 4 project, not part of sbt. Install [elan](https://github.com/leanprover/elan); `formal/lean-toolchain` pins the version.
-- Each model has a `lake exe <name>-traces` executable that writes a JSON fixture. A Scala conformance test replays the fixture against the real code.
+- Each model has a `lake exe <name>-traces` executable that writes a JSON fixture. A Scala conformance test reads it with `LeanFixture` (`wvlet-test-util`) and replays it against the real code.
 - `cd formal && lake build --wfail` checks every proof; warnings, including `sorry`, fail the build.
 - The `Formal` workflow fails when a committed fixture is stale.
 
@@ -43,7 +43,7 @@ For every row: update the Lean model first, regenerate the fixture with `cd form
 | When changing | Model | Regenerate | Run |
 | --- | --- | --- | --- |
 | Activity state transitions (`ItemStore`, `TaskQueue`, `BatchExecutor.recoverItems`) | `WvletFormal/Activity/` | `activity-traces` | `./sbt "runnerJVM/testOnly *ActivityModelConformanceTest"` |
-| `unify`, `findCommonType`, `canCoerce`, or `widen` in `TypeInference` | `WvletFormal/Typer/Coercion.lean`, and `CommonType.lean` for decimals | `typer-traces` | `./sbt "langJVM/testOnly *TypeCoercionConformanceTest"` |
+| `unify`, `findCommonType`, or `canCoerce` in `TypeInference` | `WvletFormal/Typer/Coercion.lean`, and `CommonType.lean` for decimals | `typer-traces` | `./sbt "langJVM/testOnly *TypeCoercionConformanceTest"` |
 | `arithmeticType`, `equalityType`, `comparisonType`, or `logicalType` in `TyperRules` | `WvletFormal/Typer/Operators.lean` | `operator-traces` | `./sbt "langJVM/testOnly *OperatorTypingConformanceTest"` |
 | `ModelOrder` (edges through ephemeral models, selectors, `buildOrder`, `findCycle`) | `WvletFormal/ModelBuild/` | `model-build-traces` | `./sbt "langJVM/testOnly *ModelBuildConformanceTest"` |
 | `SQLBlock.accepts`, or which plan node maps to which `FoldOp` in `SqlGenerator.relation` | `WvletFormal/SqlFold/` | `sql-fold-traces` | `./sbt "langJVM/testOnly *SqlFoldConformanceTest"` |
@@ -83,7 +83,7 @@ For every row: update the Lean model first, regenerate the fixture with `cd form
 Term names and type names never compete. A bare identifier in an expression resolves to the first of:
 
 1. A binding of the current scope. `Scope.add` shadows; `Scope.enter` binds only an unbound name. A child scope sees a snapshot of its parent.
-2. The visible top-level definition (preset, default package, the unit's own package, an imported package or one of its enclosing packages) that comes first: those of a session's statements, the newest first, then those of files by basename (`GlobalSymbolIndex.Entry.lookupOrder`). Within a file the newest wins.
+2. The visible top-level definition (preset, default package, the unit's own package, an imported package or one of its enclosing packages) that comes first: those of a session's statements, the newest first, then those of files by basename, and by path for files of one basename (`GlobalSymbolIndex.Entry.lookupOrder`). Within a file the newest wins.
 3. After `import x`, a definition named `x` in any package, the first in the same order.
 4. A column of the input relation, including virtual columns: the one with the same case, or else, after a parameter, one in another case. Then, in the Typer, a parameter of the enclosing model, of its declared type (unknown for `any`).
 
@@ -101,6 +101,8 @@ A session (`Compiler.compileStatement`) keeps these rules:
 - A named result keeps the definitions it was made with. A statement that is compiled again, for this or for another engine, sees only what was defined before it, except in the body of a definition (`Context.visibleDefinitions`).
 - A `ModelScan` has the symbol it was typed with, and SQL generation, the access check, and the engine choice all ask `Context.findModelOf` for its body.
 - A statement is released once each of its names is defined again and no held statement could have read them.
+
+In an expression, `x` of `x.name` is a column, a lambda's parameter, a model's argument, or a `val` of a plain value of 1–4, or else the relation `x` of the input. A model, table value, or function named `x` counts only without such a relation (`TyperRules.identifierQualifierType`), so an alias keeps its meaning whatever the project defines.
 
 `a.b` skips the symbol lookup. When `a` names a catalog of the session (a profile connector, or a database imported on the in-process engine, which carries site `engine` in its `ConnectorCatalogEntry`), `a.b.c` resolves in that catalog whatever connector is active and no table declaration binds it; otherwise a declaration bound to `a.b` and then the active connector's catalog.
 

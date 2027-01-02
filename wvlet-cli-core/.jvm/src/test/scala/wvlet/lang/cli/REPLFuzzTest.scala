@@ -1,7 +1,6 @@
 package wvlet.lang.cli
 
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.catalog.Profile
 import wvlet.lang.cli.terminal.UniTerminal
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.lsp.CompletionItem

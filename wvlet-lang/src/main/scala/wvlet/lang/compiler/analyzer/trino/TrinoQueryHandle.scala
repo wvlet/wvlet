@@ -26,7 +26,6 @@ import wvlet.lang.model.DataType.NamedType
 import wvlet.uni.http.Http
 import wvlet.uni.http.HttpMethod
 import wvlet.uni.http.HttpSyncClient
-import wvlet.uni.http.Request
 import wvlet.uni.json.JSON.JSONArray
 import wvlet.uni.json.JSON.JSONLong
 import wvlet.uni.json.JSON.JSONObject
@@ -189,7 +188,7 @@ class TrinoQueryHandle(
     val json = Trino.parseBody(resp)
     if json.get("error").isDefined then
       // The page of an error also holds what the query used
-      _stats = parseStats(json)
+      updateStats(json)
       reportEnd()
     Trino.checkError(json)
     json
@@ -269,10 +268,9 @@ class TrinoQueryHandle(
     val pageRows = collectRows(json)
     if !streaming then
       rowsBuilder ++= pageRows
-    val newStats = parseStats(json)
-    _stats = newStats
+    updateStats(json)
     lastNextUri = nextUri(json)
-    progressMonitor.reportProgress(newStats)
+    progressMonitor.reportProgress(_stats)
     if lastNextUri.isEmpty then
       reportEnd()
     pageRows
@@ -329,6 +327,13 @@ class TrinoQueryHandle(
     * `processedBytes` (lifetime totals) and `state`. Missing or non-numeric fields fall back to
     * `None` — every numeric is optional on the wvlet side.
     */
+  // A page that was on its way when the query was cancelled leaves it cancelled. The flag is read
+  // after the write, since a cancel in between sets the state after the flag
+  private def updateStats(json: JSONObject): Unit =
+    _stats = parseStats(json)
+    if cancelRequested then
+      _stats = _stats.copy(state = QueryState.Canceled)
+
   private def parseStats(json: JSONObject): QueryStats =
     val statsObj: Option[JSONObject] = json
       .get("stats")

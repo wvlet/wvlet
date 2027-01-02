@@ -85,3 +85,7 @@ select
 from (values (1, ARRAY[250, 400], ARRAY[2, 3]), (2, ARRAY[100], ARRAY[5])) as orders(id, prices, quantities)
 order by id
 ;
+select id, array_to_string(array_except(a, b),',') as rest
+from (values (1, ARRAY[1, 2, 2, null, 3], ARRAY[3, null]), (2, ARRAY[1], null)) as t(id, a, b)
+order by id
+;

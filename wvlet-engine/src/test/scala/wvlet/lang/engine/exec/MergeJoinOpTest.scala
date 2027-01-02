@@ -13,7 +13,11 @@
  */
 package wvlet.lang.engine.exec
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.ScanSplits
+import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
@@ -171,12 +175,91 @@ class MergeJoinOpTest extends UniTest:
       ),
       keys.length
     )
-    val l                    = BatchesOp(s, Seq(batch(Array(1L, 2L)), batch(Array(3L, 1L))))
-    val r                    = BatchesOp(schema("r_"), Seq(batch(Array(1L, 2L, 3L))))
+    val k: IndexedSeq[VExpr]                          = IndexedSeq(ColRef(0, PType.Int64, "k"))
+    def failure(l: Seq[Batch], r: Seq[Batch]): String =
+      val e = intercept[WvletLangException] {
+        rows(
+          MergeJoinOp(
+            BatchesOp(s, l),
+            BatchesOp(schema("r_"), r),
+            k,
+            k,
+            JoinKind.Inner,
+            None,
+            s ++ schema("r_")
+          )
+        )
+      }
+      e.statusCode shouldBe StatusCode.UNEXPECTED_STATE
+      e.getMessage
+    failure(
+      Seq(batch(Array(1L, 2L)), batch(Array(3L, 1L))),
+      Seq(batch(Array(1L, 2L, 3L)))
+    ) shouldContain "not sorted on"
+    // Each batch is sorted, but not the two together
+    val apart = Seq(batch(Array(1L, 5L)), batch(Array(2L, 6L)))
+    val other = Seq(batch(Array(1L, 2L, 6L)))
+    failure(apart, other) shouldContain "The left input"
+    failure(apart, other) shouldContain "2 after 5"
+    failure(other, apart) shouldContain "The right input"
+    failure(other, apart) shouldContain "2 after 5"
+  }
+
+  private class PartsSource(p: String, parts: => ScanSplits) extends TableSource:
+    def name: String                                            = p
+    def schema: Schema                                          = MergeJoinOpTest.this.schema(p)
+    def scan(spec: ScanSpec): Iterator[Batch]                   = Iterator.empty
+    override def canSplit: Boolean                              = true
+    override def scanSplits(spec: ScanSpec): Option[ScanSplits] = Some(parts)
+
+  private def inRanges(l: TableSource, r: TableSource): ParallelMergeJoinOp =
+    def scan(s: TableSource) = ScanOp(s, s.schema, None, None)
     val k: IndexedSeq[VExpr] = IndexedSeq(ColRef(0, PType.Int64, "k"))
-    intercept[WvletLangException] {
-      rows(MergeJoinOp(l, r, k, k, JoinKind.Inner, None, s ++ schema("r_")))
+    val out                  = l.schema ++ r.schema
+    ParallelMergeJoinOp(
+      MergeJoinOp(scan(l), scan(r), k, k, JoinKind.Inner, None, out),
+      MorselOp.Segment(scan(l), x => x),
+      "l_k",
+      MorselOp.Segment(scan(r), x => x),
+      "r_k",
+      IndexedSeq(50L),
+      TaskRunner.Sequential
+    )
+
+  // Keys 0 until 100, whose columns aren't gathered yet
+  private def deferred: Batch =
+    val ids = Array.tabulate(100)(_.toLong)
+    Batch(
+      Array(
+        LongVec(PType.Int64, ids, null),
+        IntVec(PType.Int32, new Array[Int](100), null),
+        LongVec(PType.Int64, ids, null)
+      ),
+      100
+    ).take(Array.tabulate(100)(identity), 100)
+
+  test("should gather a part that several key ranges read before they share it") {
+    val (l, r) = (deferred, deferred)
+    l.isDeferred shouldBe true
+    def source(p: String, b: Batch) = PartsSource(
+      p,
+      ScanSplits(IndexedSeq(() => Iterator.single(b)), () => ())
+    )
+    rows(inRanges(source("l_", l), source("r_", r))).size shouldBe 100
+    Seq(l, r).map(_.isDeferred) shouldBe Seq(false, false)
+  }
+
+  test("should close the parts of the left input when those of the right one fail to open") {
+    var closed = 0
+    val op     = inRanges(
+      PartsSource("l_", ScanSplits(IndexedSeq(() => Iterator.empty), () => closed += 1)),
+      PartsSource("r_", throw IllegalStateException("the scan failed"))
+    )
+    intercept[IllegalStateException] {
+      try op.drain()
+      finally op.close()
     }
+    closed shouldBe 1
   }
 
 end MergeJoinOpTest

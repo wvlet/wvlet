@@ -65,14 +65,20 @@ class SqlTrailingTokensTest extends UniTest:
   }
 
   test("should accept statement separators and comments at the end") {
-    Seq("select 1", "select 1;", "select 1; select 2", "select 1 -- end", "select 1; -- end")
-      .foreach { sql =>
-        parse(sql) match
-          case p: PackageDef =>
-            p.statements.nonEmpty shouldBe true
-          case other =>
-            fail(s"Unexpected plan: ${other}")
-      }
+    Seq(
+      "select 1"                -> 1,
+      "select 1;"               -> 1,
+      "select 1; select 2"      -> 2,
+      "select 1 -- end"         -> 1,
+      "select 1; -- end"        -> 1,
+      "select 1; select 2; -- " -> 2
+    ).foreach { (sql, statements) =>
+      parse(sql) match
+        case p: PackageDef =>
+          (sql, p.statements.size) shouldBe (sql, statements)
+        case other =>
+          fail(s"Unexpected plan: ${other}")
+    }
   }
 
   private def query(sql: String): Relation =
@@ -153,6 +159,24 @@ class SqlTrailingTokensTest extends UniTest:
     query("select * from generate_series(1, 3)") shouldMatch {
       case Project(f: TableFunctionCall, _, _) =>
         f.args.size shouldBe 2
+    }
+  }
+
+  test("should sample the table before TABLESAMPLE, not its join") {
+    Seq(
+      "a cross join b tablesample bernoulli (10)",
+      "a, b tablesample bernoulli (10)",
+      "a left join b tablesample bernoulli (10) on a.x = b.x"
+    ).foreach { from =>
+      query(s"select * from ${from}") shouldMatch {
+        case Project(Join(_, _, _: Sample, _, _, _), _, _) =>
+      }
+    }
+    query("select * from a cross join unnest(a.xs) as t(x) tablesample bernoulli (10)") shouldMatch {
+      case Project(Sample(_: Join, _, _, _, _, _), _, _) =>
+    }
+    query("select * from (a cross join b) tablesample bernoulli (10)") shouldMatch {
+      case Project(Sample(_: Join, _, _, _, _, _), _, _) =>
     }
   }
 

@@ -353,37 +353,16 @@ object CompiledExpr:
     if c.whens.size < MinSwitchWhens then
       None
     else
-      // Only literal constants, as CaseWhen.Lookup takes them
-      val tests = c
-        .whens
-        .map(_._1)
-        .map {
-          case Compare(CmpOp.Eq, l, Const(v, t)) if t == l.ptype && !l.isInstanceOf[Const] =>
-            Some((l, v))
-          case Compare(CmpOp.Eq, Const(v, t), r) if t == r.ptype && !r.isInstanceOf[Const] =>
-            Some((r, v))
-          case _ =>
-            None
+      CaseWhen
+        .constantTests(c.whens.map(_._1))
+        .collect {
+          case (operand, consts)
+              if kindOf(operand.ptype) == L ||
+                operand.ptype == PType.Str && consts.forall(v =>
+                  CompiledBytes.validText(v.toString)
+                ) =>
+            Switch(operand, consts)
         }
-      if tests.exists(_.isEmpty) then
-        None
-      else
-        val ts                        = tests.flatten
-        val operand                   = ts.head._1
-        def constant(v: Any): Boolean =
-          v match
-            case null =>
-              false
-            case s: String =>
-              CompiledBytes.validText(s)
-            case _ =>
-              true
-        if ts.forall((x, v) => x == operand && constant(v)) && !RowFn.callsVolatile(operand) &&
-          (kindOf(operand.ptype) == L || operand.ptype == PType.Str)
-        then
-          Some(Switch(operand, ts.map(_._2).toIndexedSeq))
-        else
-          None
 
   /** Registers, leaf values, and spilled values of one evaluation */
   private[expr] final class Frame(
@@ -863,10 +842,10 @@ object CompiledExpr:
 
   end LongArith
 
-  private inline def floorQuotient(x: Double, y: Double, skipped: Boolean): Double =
+  private inline def checkedQuotient(x: Double, y: Double, skipped: Boolean): Double =
     if y == 0.0 && !skipped then
       throw Bail
-    math.floor(x / y)
+    x / y
 
   /** DOUBLE arithmetic, as [[Kernels.arith]] computes it */
   private final class DoubleArith(op: Int, a: Operand, b: Operand, dst: Int, act: Int) extends Step:
@@ -887,7 +866,7 @@ object CompiledExpr:
         case _ =>
           val nl = nullsOf(f, dst)
           val ac = activeOf(f, act)
-          loopDouble(f, n, o, a, b, (x, y, i) => floorQuotient(x, y, skip(nl, ac, i)))
+          loopDouble(f, n, o, a, b, (x, y, i) => checkedQuotient(x, y, skip(nl, ac, i)))
 
   /** INTEGER or BIGINT comparison */
   private final class CompareLong(op: CmpOp, a: Operand, b: Operand, dst: Int) extends Step:
@@ -1062,9 +1041,9 @@ object CompiledExpr:
       if kind == Y then
         CompiledBytes.blend(f, acc, src, f.bools(mask), n, pending = false)
       else
-        blend(f, s, n)
+        blend(f, n)
 
-    private def blend(f: Frame, s: Int, n: Int): Unit =
+    private def blend(f: Frame, n: Int): Unit =
       val m  = f.bools(mask)
       val an = f.nulls(acc)
       val sn =
@@ -1191,17 +1170,10 @@ object CompiledExpr:
 
   private object SwitchTable:
     def of(consts: IndexedSeq[Any], m: Int): SwitchTable =
-      // The first WHEN of each constant, sorted by the constant
-      val firsts = consts
-        .zipWithIndex
-        .map((c, k) => (ValueOps.toLong(c), k))
-        .groupBy(_._1)
-        .map((c, ks) => (c, ks.map(_._2).min))
-        .toArray
-        .sortBy(_._1)
-      val lo   = firsts.head._1
-      val hi   = firsts.last._1
-      val span = BigInt(hi) - BigInt(lo)
+      val firsts = CaseWhen.firstWhens(consts)
+      val lo     = firsts.head._1
+      val hi     = firsts.last._1
+      val span   = BigInt(hi) - BigInt(lo)
       if span < MaxDenseSwitch then
         val t = Array.fill(span.toInt + 1)(m)
         firsts.foreach((c, k) =>
@@ -1793,7 +1765,6 @@ object CompiledExpr:
       temps: IndexedSeq[VExpr] = IndexedSeq.empty,
       reads: Array[Int] = null
   ):
-    private val tree  = outputs.head
     private val kinds = mutable.ArrayBuffer.empty[Int]
     private val free  = Array.fill(4)(mutable.Stack.empty[Int])
     // Registers holding a value still to be read, in allocation order
@@ -2150,7 +2121,7 @@ object CompiledExpr:
           steps += DateParts.PartStep(v.reg, d, DateParts.of(r), r.args.head.ptype == PType.Date)
           reg(d)
         case r: RowFn =>
-          byteFn(r, CompiledBytes.fnOf(r).get, k, act)
+          byteFn(r, CompiledBytes.fnOf(r).get, act)
         case Arith(op, l, r, t) =>
           val a = gen(l, k, act)
           val b =
@@ -2274,7 +2245,7 @@ object CompiledExpr:
       steps += ByteSteps.Equal(a.reg, b, c, d, negate)
       reg(d)
 
-    private def byteFn(r: RowFn, fn: CompiledBytes.Fn, k: Int, act: Int): Operand =
+    private def byteFn(r: RowFn, fn: CompiledBytes.Fn, act: Int): Operand =
       fn match
         case CompiledBytes.Fn.Substring(start, len, binary) =>
           val v = gen(r.args.head, Y, act)

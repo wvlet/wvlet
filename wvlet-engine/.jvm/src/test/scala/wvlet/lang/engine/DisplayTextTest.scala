@@ -47,6 +47,13 @@ class DisplayTextTest extends UniTest:
     uses shouldBe Nil
   }
 
+  test("read the sources of every platform") {
+    val names = sources.map(_.getName)
+    Seq("ExprId.scala", "ParquetFolder.scala", "ClusterAccelerator.scala").foreach { n =>
+      names shouldContain n
+    }
+  }
+
   test("find display text used as a key or compared") {
     Seq(
       "if x.display == y.display =>",
@@ -87,13 +94,11 @@ object DisplayTextTest:
 
   private def fail(msg: String): Nothing = throw AssertionError(msg)
 
-  private val sources: Seq[File] = Seq(
-    "wvlet-engine/src/main",
-    "wvlet-engine/.jvm/src/main",
-    "wvlet-engine/.js/src/main",
-    "wvlet-engine/.native/src/main",
-    "wvlet-engine-gpu/src/main"
-  ).map(File(root, _))
+  // The engine's shared sources, those of its platforms, and the GPU module
+  private val sources: Seq[File] = (
+    File(root, "wvlet-engine") +: File(root, "wvlet-engine").listFiles.toSeq :+
+      File(root, "wvlet-engine-gpu")
+  ).map(File(_, "src/main"))
     .filter(_.isDirectory)
     .flatMap { d =>
       Files.walk(d.toPath).iterator().asScala.map(_.toFile).filter(_.getName.endsWith(".scala"))

@@ -13,34 +13,13 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /** Lists as text, and concat, concat_ws, and repeat of lists, as in DuckDB */
-class EngineListTextTest extends UniTest:
-  private val runner          = DifferentialRunner()
-  override def afterAll: Unit = runner.close()
-
-  private def run(q: String): (String, String) = runner.results(
-    KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-  )
-
-  private def check(queries: String*): Unit = compare(queries, identity)
+class EngineListTextTest extends DuckDBComparison:
 
   /** Values only: list values are untyped in the engine (column types of nested elements) */
-  private def checkValues(queries: String*): Unit = compare(
-    queries,
-    _.replaceFirst("^[^(]*: \\(", "(")
-  )
-
-  private def compare(queries: Seq[String], f: String => String): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = run(q)
-      Option.when(f(d) != f(e))(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
+  private def checkValues(queries: String*): Unit =
+    def values(r: String) = r.replaceFirst("^[^(]*: \\(", "(")
+    checkResults(queries)((d, e) => values(d) == values(e))
 
   test("should print a list cast to text as DuckDB does") {
     check(
@@ -97,14 +76,14 @@ class EngineListTextTest extends UniTest:
       "select [1, null, 3]::json::varchar as x"
     )
     // A BLOB is not a list: concat gives text, as on main (DuckDB names the type VARCHAR)
-    run("select typeof(concat(blob 'aaa', blob 'b')) as x")._2 shouldBe "string: (VARCHAR)"
+    results("select typeof(concat(blob 'aaa', blob 'b')) as x")._2 shouldBe "string: (VARCHAR)"
     for q <- Seq(
         "select concat([42], 'x')",
         "select concat('a', [1])",
         "select concat_ws(',', [['a', 'b'], ['c']])"
       )
     do
-      run(q)._2 shouldContain "error"
+      results(q)._2 shouldContain "error"
   }
 
   test("should fail a repeat past what a list or string holds, as DuckDB does") {
@@ -114,7 +93,7 @@ class EngineListTextTest extends UniTest:
         "select repeat('a', 99999999999999999)"
       )
     do
-      val (d, e) = run(q)
+      val (d, e) = results(q)
       d shouldContain "error"
       e shouldContain "Cannot create a"
   }

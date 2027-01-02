@@ -21,7 +21,6 @@ import wvlet.lang.compiler.dispatch.EngineEligibility
 import wvlet.lang.compiler.query.QueryMetric
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.runner.connector.trino.TestTrinoServer
-import wvlet.uni.test.TestTag.Integration
 import wvlet.uni.test.UniTest
 
 /** Runs queries that may move, on real engines whose tables hold the same rows */

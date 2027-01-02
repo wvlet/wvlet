@@ -185,14 +185,29 @@ model Test = {}`;
     expect(typesOf("'a/*b' /* c */")).toEqual([['string', "'a/*b'"], ['comment', '/* c */']]);
   });
 
-  test('should recognize every keyword of the language', () => {
+  const keywordsOfLanguage = () => {
     const source = fs.readFileSync(
       path.join(__dirname, '../../wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/WvletToken.scala'), 'utf8');
     const keywords = [...source.matchAll(/^  case \w+\s+extends WvletToken\(Keyword, "(\w+)"\)/gm)].map(m => m[1]);
-
     expect(keywords.length).toBeGreaterThan(90);
+    return keywords;
+  };
+
+  test('should recognize every keyword of the language', () => {
+    const keywords = keywordsOfLanguage();
     const missing = keywords.filter(k =>
       !['keyword', 'boolean', 'builtin'].includes(Prism.tokenize(k, Prism.languages.wvlet)[0].type));
     expect(missing).toEqual([]);
+  });
+
+  test('should have every keyword of the language in the grammar of VS Code', () => {
+    const grammar = JSON.parse(fs.readFileSync(
+      path.join(__dirname, '../../vscode-wvlet/syntaxes/wvlet.tmLanguage.json'), 'utf8'));
+    const patterns = Object.values(grammar.repository)
+      .flatMap(r => r.patterns)
+      .filter(p => /^(keyword|storage|constant\.language)/.test(p.name) && p.match)
+      .map(p => new RegExp(`^(?:${p.match})$`));
+
+    expect(keywordsOfLanguage().filter(k => !patterns.some(p => p.test(k)))).toEqual([]);
   });
 });

@@ -41,8 +41,12 @@ case class RegexOptions(
 
   private val compiled = mutable.HashMap.empty[String, Pattern]
 
+  private[expr] def keptPatterns: Int = compiled.synchronized(compiled.size)
+
   /** The pattern as these options read it */
   def pattern(p: String): Pattern = compiled.synchronized {
+    if compiled.size >= RegexOptions.MaxPatterns && !compiled.contains(p) then
+      compiled.clear()
     compiled.getOrElseUpdate(
       p, {
         val re =
@@ -66,9 +70,28 @@ case class RegexOptions(
     )
   }
 
+  /**
+    * [[pattern]] for one call, whose pattern is most often a constant: it keeps the last one, so
+    * that threads don't take turns at the lock for every row
+    */
+  def patternsOfCall: String => Pattern =
+    @volatile
+    var last: (String, Pattern) = null
+    p =>
+      val l = last
+      if l != null && l._1 == p then
+        l._2
+      else
+        val compiled = pattern(p)
+        last = (p, compiled)
+        compiled
+
 end RegexOptions
 
 object RegexOptions:
+  /** Patterns may come from a column, and [[Default]] lives as long as the process */
+  private[expr] val MaxPatterns = 1000
+
   /** Without options, shared by every call for its compiled patterns */
   val Default: RegexOptions = RegexOptions()
 

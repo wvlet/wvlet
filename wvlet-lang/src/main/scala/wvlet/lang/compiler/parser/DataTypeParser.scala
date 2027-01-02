@@ -31,9 +31,8 @@ import wvlet.lang.model.DataType.TimestampType
 import wvlet.lang.model.DataType.TypeParameter
 import wvlet.lang.model.DataType.TypeVariable
 import wvlet.lang.model.DataType.UnresolvedTypeParameter
+import wvlet.lang.model.DataType.CharType
 import wvlet.lang.model.DataType.VarcharType
-import wvlet.lang.model.expr.Identifier
-import wvlet.lang.model.expr.Literal
 import wvlet.uni.log.LogSupport
 
 /**
@@ -177,6 +176,8 @@ object DataTypeParser extends LogSupport:
           DataType.getPrimitiveType("varchar")
         else
           VarcharType(params.headOption)
+      case "char" if params.size <= 1 =>
+        CharType(params.headOption)
       case "time" if params.size <= 1 =>
         TimestampType(TimestampField.TIME, withTimeZone = false, params.headOption)
       case "array" if params.size == 1 =>
@@ -323,10 +324,19 @@ class DataTypeParser(scanner: WvletScanner, sqlNames: Boolean = true) extends Lo
     val isQuoted = t.token.isStringLiteral
     if isQuoted || t.token.isIdentifier || t.token.isKeyword then
       consumeToken()
-      val next       = scanner.lookAhead()
+      var name = t.str
+      var end  = scanner.lookAhead()
+      // "a""b" is the name a"b, which the scanner reads as two strings
+      var last = t
+      while isQuoted && end.token.isStringLiteral && end.offset == last.span.end do
+        name += s"\"${end.str}"
+        last = end
+        consumeToken()
+        end = scanner.lookAhead()
+      val next       = end
       val startsType = next.token.isStringLiteral || next.token.isIdentifier || next.token.isKeyword
       if startsType && !isZoneOption(next) && !(sqlNames && isSecondWord(t.str, next)) then
-        NamedType(Name.termName(t.str), dataType())
+        NamedType(Name.termName(name), dataType())
       else if isQuoted && t.str.equalsIgnoreCase("null") then
         // DuckDB quotes the type of NULL
         arraysOf(NullType)

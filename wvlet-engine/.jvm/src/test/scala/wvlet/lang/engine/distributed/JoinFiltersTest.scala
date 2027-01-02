@@ -13,37 +13,20 @@
  */
 package wvlet.lang.engine.distributed
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.exec.WireInput
-import wvlet.lang.engine.EngineTPCHBench
-import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.engine.vector.*
-import wvlet.uni.test.UniTest
 
 /** Runtime join filters across stages ([[JoinFilters]]) */
-class JoinFiltersTest extends UniTest:
-  private val compiler = Compiler(
-    CompilerOptions(sourceFolders = List("spec/tpch"), workEnv = WorkEnv("spec/tpch"))
-  )
-
-  private val engine =
-    val e = WvletEngine(baseDir = "spec/tpch")
-    EngineTPCHBench
-      .tables
-      .foreach(t => e.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
-    e
+class JoinFiltersTest extends TpchClusterSuite:
+  private val engine = tpchEngine()
 
   // q3 with every join partitioned
-  private def q3: StagePlan = cut("q3.wv")
+  private def q3: StagePlan = cut("q3")
 
-  private def cut(file: String): StagePlan =
-    val unit      = compiler.localCompilationUnits.find(_.sourceFile.fileName == file).get
-    val ctx       = compiler.compileSingleUnit(unit).context
-    given Context = ctx
-    val plan      = engine.runtimePlan(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, ctx))
+  private def cut(query: String): StagePlan =
+    val plan = withQuery(query)(engine.runtimePlan(_))
     StageCutter(CutOptions().withTasks(4).withBroadcastRows(0).withBroadcastBytes(0)).cut(plan)
 
   private def all(n: RuntimePlan): Seq[RuntimePlan] = n +: n.children.flatMap(all)
@@ -229,7 +212,7 @@ class JoinFiltersTest extends UniTest:
 
   test("should offer a filter per join key and choose the one passing the fewest rows") {
     // q9 joins lineitem to green partsupp on (suppkey, partkey): the part keys filter
-    val plan = cut("q9.wv")
+    val plan = cut("q9")
     val fs   = JoinFilters.candidates(plan, maxBuildRows = 1e9).filter(_.size > 1)
     debug(plan.explain)
     fs.nonEmpty shouldBe true
@@ -252,7 +235,7 @@ class JoinFiltersTest extends UniTest:
   }
 
   test("should bound a build by its committed producers' rows") {
-    val plan  = cut("q21.wv")
+    val plan  = cut("q21")
     val fs    = JoinFilters.candidates(plan, maxBuildRows = Double.MaxValue).map(_.head)
     val semis = fs.filter(f =>
       plan.stages(f.build).inputs.nonEmpty &&

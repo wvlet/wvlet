@@ -16,10 +16,7 @@ package wvlet.lang.compiler.parser
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Phase
-import wvlet.lang.compiler.SourceFile
-import wvlet.lang.model.expr.MarkdownPlan
 import wvlet.lang.model.plan.LogicalPlan
-import wvlet.lang.model.plan.PackageDef
 import wvlet.uni.log.LogSupport
 
 /**
@@ -78,10 +75,6 @@ object ParserPhase extends Phase("parser") with LogSupport:
   private def parseText(unit: CompilationUnit, isContextUnit: Boolean, maxErrors: Int): ParsedText =
     if unit.sourceFile.isSQL then
       SqlParser(unit, isContextUnit).parse(maxErrors)
-    else if unit.sourceFile.isMarkdown then
-      val doc = MarkdownParser(unit).parse()
-      // Wrap MarkdownDocument (Expression) in MarkdownPlan (LogicalPlan)
-      ParsedText(MarkdownPlan(doc, doc.span), Nil)
     else if unit.sourceFile.isWv then
       WvletParser(unit, isContextUnit).parse(maxErrors)
     else

@@ -14,74 +14,40 @@
 package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
-import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.*
 import wvlet.lang.compiler.query.QueryMetric
 import wvlet.lang.compiler.query.QueryProgressMonitor
-import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.TableWriter.ColumnSpec
 import wvlet.lang.engine.TableWriter.TableSpec
 import wvlet.lang.engine.WvletEngine
-import wvlet.lang.engine.SpooledResult
 import wvlet.lang.engine.catalog.IcebergTableTarget
 import wvlet.lang.engine.catalog.IcebergWarehouse
 import wvlet.lang.engine.catalog.IcebergWriter
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableAlteration
-import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.parquet.ParquetWriteMode
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
-import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.DriverManager
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import scala.jdk.CollectionConverters.*
 import scala.util.control.NonFatal
 
 /** `save to` and `append to` an Iceberg table, whose files the tasks of a cluster write */
-class ClusterIcebergWriteTest extends UniTest:
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-  private val dir      = Files.createTempDirectory("wvlet-cluster-iceberg").toRealPath()
-  private val Rows     = 12_000
+class ClusterIcebergWriteTest extends ClusterWriteSuite:
+  private val dir  = Files.createTempDirectory("wvlet-cluster-iceberg").toRealPath()
+  private val Rows = 12_000
 
-  // Several files and row groups, so that every query has several leaf tasks
-  private val source =
-    val d = Files.createDirectory(dir.resolve("source"))
-    val c = DriverManager.getConnection("jdbc:duckdb:")
-    try (0 until 4).foreach { i =>
-        c.createStatement()
-          .execute(s"""copy (select i::bigint as id, (i % 7)::bigint as k, 'n' || i as name
-               |from range(${i * Rows / 4}, ${(i + 1) * Rows / 4}) t(i))
-               |to '${d}/part-${i}.parquet' (format parquet, row_group_size 2048)""".stripMargin)
-      }
-    finally c.close()
-    d
+  private val source = writeSource(dir.resolve("source"), Rows)
 
   private val copy    = s"from '${source}' select id, k, name"
   private val grouped = s"from '${source}' group by id select id, k.sum as k"
-
-  private val options = ClusterOptions()
-    .withWorkers(3)
-    .withSlots(1)
-    .withTasks(3)
-    .withBuckets(4)
-    .withPageRows(100)
-    .withChunkRows(500)
-    .withHeartbeatMillis(20)
-    .withLeaseMillis(300)
-
-  // Re-planning would merge the few rows of these queries into one task
-  private val keepBuckets = OptimizerOptions().withDisabled(Optimization.DistributedAdaptiveBuckets)
 
   private var warehouses = 0
 
@@ -121,18 +87,11 @@ class ClusterIcebergWriteTest extends UniTest:
       w: IcebergWarehouse = newWarehouse(),
       optimizer: OptimizerOptions = OptimizerOptions(),
       on: LocalCluster => QueryCluster = identity,
-      options: ClusterOptions = options
+      options: ClusterOptions = writeOptions
   ): A =
     val cluster = LocalCluster(WvletEngine(optimizer = optimizer), options)
     try f(Session(w, cluster, on(cluster)))
     finally cluster.close()
-
-  private def relation(query: String): (wvlet.lang.model.plan.Relation, Context) =
-    val unit = CompilationUnit.fromWvletString(query)
-    val r    = compiler.compileSingleUnit(unit)
-    if r.hasFailures then
-      fail(r.failureReport.values.mkString("\n"))
-    (EngineTPCHBench.queryOf(unit).get, r.context)
 
   private def unsorted(w: IcebergWarehouse): Seq[Seq[Any]] =
     w.table("t").scan(ScanSpec()).flatMap(b => Iterator.range(0, b.size).map(b.row(_).toSeq)).toSeq
@@ -176,7 +135,7 @@ class ClusterIcebergWriteTest extends UniTest:
     .list()
     .count(_.endsWith(".metadata.json"))
 
-  // The rows DuckDB reads, or None when its iceberg extension can't be loaded
+  // The rows DuckDB reads, or None when its iceberg extension can't be loaded outside CI
   private def duckdb(sql: String): Option[Seq[Seq[String]]] =
     val c = DriverManager.getConnection("jdbc:duckdb:")
     try
@@ -187,7 +146,7 @@ class ClusterIcebergWriteTest extends UniTest:
           s.execute("load iceberg")
           true
         catch
-          case NonFatal(e) =>
+          case NonFatal(e) if sys.env.get("CI").forall(_.isEmpty) =>
             warn(s"DuckDB's iceberg extension is not available: ${e.getMessage}")
             false
       Option.when(loaded) {
@@ -202,14 +161,6 @@ class ClusterIcebergWriteTest extends UniTest:
       }
     finally
       c.close()
-
-  private def failure(run: => Any): WvletLangException =
-    try
-      run
-      fail("The write should fail")
-    catch
-      case e: WvletLangException =>
-        e
 
   private val longSchema                   = Schema(IndexedSeq(Field("id", PType.Int64)))
   private def longs(xs: Long*): Seq[Batch] = Seq(
@@ -391,7 +342,7 @@ class ClusterIcebergWriteTest extends UniTest:
         stored(s.w) shouldBe files(s.w)
       },
       optimizer = keepBuckets,
-      options = options
+      options = writeOptions
         .withDurability(ExchangeDurability.Durable)
         .withExchangeStore(store)
         .withStageByStage(true)
@@ -405,26 +356,7 @@ class ClusterIcebergWriteTest extends UniTest:
       failure(s.save(s"from '${source}' select id, (name::bigint) as n"))
       stored(s.w) shouldBe before
 
-      val caller    = Thread.currentThread()
-      val once      = AtomicBoolean(false)
-      val cancelled = CountDownLatch(1)
-      s.cluster
-        .setOnAttemptStart { (_, _) =>
-          if once.compareAndSet(false, true) then
-            caller.interrupt()
-          cancelled.await(10, TimeUnit.SECONDS)
-        }
-      val stopped =
-        try
-          s.save(copy)
-          false
-        catch
-          case _: Throwable =>
-            true
-        finally
-          Thread.interrupted()
-          cancelled.countDown()
-      stopped shouldBe true
+      interrupted(s.cluster)(s.save(copy))
       ids(s.w) shouldBe (0L until 10L)
       commits(s.w) shouldBe 1
       stored(s.w) shouldBe before
@@ -444,15 +376,6 @@ class ClusterIcebergWriteTest extends UniTest:
     }
   }
 
-  // Runs `change` once, while the query of a write runs
-  private def during(s: Session)(change: => Unit): Unit =
-    val once = AtomicBoolean(false)
-    s.cluster
-      .setOnAttemptStart((_, _) =>
-        if once.compareAndSet(false, true) then
-          change
-      )
-
   test("should append after another writer's commit, and refuse a table that changed under it") {
     withSession { s =>
       val other = IcebergWarehouse(s.w.root)
@@ -468,17 +391,17 @@ class ClusterIcebergWriteTest extends UniTest:
           1
         )
       )
-      during(s)(other.append("t", schema, row))
+      during(s.cluster)(other.append("t", schema, row))
       s.append(s"${copy}\nwhere id >= 10")
       ids(s.w) shouldBe (-1L until Rows.toLong)
 
-      during(s)(other.replace("t", Schema(IndexedSeq(Field("x", PType.Int64))), longs(7)))
+      during(s.cluster)(other.replace("t", Schema(IndexedSeq(Field("x", PType.Int64))), longs(7)))
       failure(s.append(copy)).statusCode shouldBe StatusCode.COMMIT_CONFLICT
       ids(other) shouldBe Seq(7L)
       other.drop("t")
       s.save(copy)
       // A drop also takes the folder that the workers write to
-      during(s)(other.drop("t"))
+      during(s.cluster)(other.drop("t"))
       failure(s.append(copy))
       other.exists("t") shouldBe false
       stored(other) shouldBe Set.empty
@@ -541,16 +464,6 @@ class ClusterIcebergWriteTest extends UniTest:
     ids(w) shouldBe Seq(1L, 7L)
   }
 
-  private class OtherHosts(c: LocalCluster) extends QueryCluster:
-    def prepare(plan: RuntimePlan): ClusterPlan                      = c.prepare(plan)
-    def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult = c.run(plan, cancel)
-    def options: ClusterOptions                                      = c.options
-    def optimizer: OptimizerOptions                                  = c.optimizer
-    def write(plan: ClusterPlan, write: ClusterWrite, cancel: ClusterCancel): Unit =
-      val sink = write.sink
-      val away = sink.iceberg.map(d => d.copy(root = s"${d.root}-elsewhere"))
-      c.write(plan, ClusterWrite(sink.copy(iceberg = away), write.commit), cancel)
-
   test("should have the coordinator write when a worker doesn't see the table's folder") {
     withSession(
       { s =>
@@ -559,7 +472,10 @@ class ClusterIcebergWriteTest extends UniTest:
         stored(s.w).size shouldBe 1
         s.placed.last shouldContain "doesn't see the target's folder"
       },
-      on = OtherHosts(_)
+      on =
+        OtherHosts(_)(s =>
+          s.copy(iceberg = s.iceberg.map(d => d.copy(root = s"${d.root}-elsewhere")))
+        )
     )
   }
 

@@ -73,9 +73,14 @@ object DataFilePath:
     * `.wv`, `.sql`, or a path without an extension.
     */
   def parse(path: String): Option[DataFilePath] =
-    // Drop URL query/fragment (e.g. S3 presigned URLs) before inspecting the extension
-    val pathWithoutQuery = path.takeWhile(c => c != '?' && c != '#')
-    val parts            = SourceIO.fileName(pathWithoutQuery).toLowerCase.split('.').toList
+    // Drop URL query/fragment (e.g. S3 presigned URLs) before inspecting the extension. In the name
+    // of a local file, `?` is a wildcard and `#` a character
+    val pathWithoutQuery =
+      if isRemote(path) then
+        path.takeWhile(c => c != '?' && c != '#')
+      else
+        path
+    val parts = SourceIO.fileName(pathWithoutQuery).toLowerCase.split('.').toList
     parts.reverse match
       case ext :: format :: rest if compressionByExtension.contains(ext) && hasStem(rest) =>
         formatByExtension

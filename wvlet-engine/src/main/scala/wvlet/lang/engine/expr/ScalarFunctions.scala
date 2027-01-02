@@ -15,6 +15,7 @@ package wvlet.lang.engine.expr
 
 import wvlet.lang.ext.NativeFunction
 import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.pipeline.IncrementalSources
 import wvlet.lang.engine.QueryClock
 import wvlet.lang.engine.plan.VExprs
 import wvlet.lang.engine.vector.*
@@ -322,7 +323,7 @@ object ScalarFunctions:
           .newException(s"${name} of ${other} is not supported in the engine; pass a string")
 
   /** Functions that return a new value on every call, so must not be folded or moved */
-  val volatileFunctions: Set[String] = Set("random", "uuid", "uuidv7", "nanoid", "ulid_string")
+  val volatileFunctions: Set[String] = IncrementalSources.perCallFunctions
 
   /** A random version-4 UUID string */
   private def randomUUID(): String =
@@ -434,62 +435,63 @@ object ScalarFunctions:
     * ([[DateParts]]). Equal only to itself, as the closure it replaces was
     */
   final class DatePartFn(val part: String, val t: PType) extends (Array[Any] => Any):
-    def apply(a: Array[Any]): Any = datePart(part, t, a(0))
+    def apply(a: Array[Any]): Any =
+      if ValueOps.isInfiniteTime(t, a(0)) then
+        null
+      else
+        datePart(part, t, a(0))
+
+  /**
+    * A function of dates and timestamps of types `ts` that is NULL for an infinite one, as in
+    * DuckDB: an infinite date has no year, and no distance to another date
+    */
+  private[expr] def ofFinite(ts: PType*)(f: Array[Any] => Any): Array[Any] => Any =
+    a =>
+      if ts.indices.exists(i => ValueOps.isInfiniteTime(ts(i), a(i))) then
+        null
+      else
+        f(a)
 
   private def datePart(part: String, ptype: PType, v: Any): Long =
-    val micros: Long =
+    def ofMicros(micros: Long): (Int, Long) = (
+      Math.floorDiv(micros, ValueOps.MicrosPerDay).toInt,
+      Math.floorMod(micros, ValueOps.MicrosPerDay)
+    )
+    val (day, rest) =
       ptype match
         case PType.Date =>
-          v.asInstanceOf[Int].toLong * ValueOps.MicrosPerDay
+          // The microseconds of a far date don't fit in a long
+          (v.asInstanceOf[Int], 0L)
         case PType.Timestamp | PType.TimestampTz =>
-          v.asInstanceOf[Long]
+          ofMicros(v.asInstanceOf[Long])
         case PType.Str =>
-          ValueOps.parseTimestamp(v.asInstanceOf[String])
+          ofMicros(ValueOps.parseFiniteTimestamp(v.asInstanceOf[String]))
         case _ =>
           throw StatusCode.INVALID_ARGUMENT.newException(s"Cannot extract ${part} from ${ptype}")
-    val day      = Math.floorDiv(micros, ValueOps.MicrosPerDay).toInt
-    val rest     = Math.floorMod(micros, ValueOps.MicrosPerDay)
-    lazy val ymd = ValueOps.civilFromDays(day)
-    part.toLowerCase match
-      case "year" | "years" | "y" =>
-        ymd._1
-      case "month" | "months" | "mon" =>
-        ymd._2
-      case "day" | "days" | "d" | "dayofmonth" =>
-        ymd._3
-      case "quarter" =>
-        (ymd._2 - 1) / 3 + 1
-      case "hour" | "hours" | "h" =>
-        rest / (3600L * ValueOps.MicrosPerSecond)
-      case "minute" | "minutes" | "m" =>
-        (rest / (60L * ValueOps.MicrosPerSecond)) % 60
-      case "second" | "seconds" | "s" =>
-        (rest / ValueOps.MicrosPerSecond) % 60
-      case "millisecond" | "milliseconds" | "ms" =>
-        (rest / 1000L) % 60000L
-      case "microsecond" | "microseconds" | "us" =>
-        rest % (60L * ValueOps.MicrosPerSecond)
-      case "dow" | "dayofweek" =>
-        // Sunday = 0
-        Math.floorMod(day + 4, 7).toLong
-      case "isodow" =>
-        val d = Math.floorMod(day + 3, 7) + 1
-        d.toLong
-      case "doy" | "dayofyear" =>
-        day - ValueOps.daysFromCivil(ymd._1, 1, 1) + 1L
-      case "week" | "weeks" | "w" | "weekofyear" =>
-        DateTimeFunctions.isoWeek(day)
-      case other =>
-        throw StatusCode.INVALID_ARGUMENT.newException(s"Unsupported date part: ${other}")
-    end match
+    DateParts.partOf(part) match
+      case -1 =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Unsupported date part: ${part.toLowerCase}")
+      case p =>
+        DateParts.valueOf(p, day, rest)
 
   end datePart
 
   def dateTrunc(part: String, ptype: PType, v: Any): Any =
+    if ValueOps.isInfiniteTime(ptype, v) then
+      if ptype == PType.Date && !DateTimeFunctions.isDateUnit(part) then
+        ValueOps.dateToTimestamp(v.asInstanceOf[Int])
+      else
+        v
+    else
+      truncateFinite(part, ptype, v)
+
+  private def truncateFinite(part: String, ptype: PType, v: Any): Any =
     val micros: Long =
       ptype match
         case PType.Date =>
-          v.asInstanceOf[Int].toLong * ValueOps.MicrosPerDay
+          ValueOps.dateToTimestamp(v.asInstanceOf[Int])
         case _ =>
           DateTimeFunctions.untypedTimestamp("date_trunc", v)
     val day                       = Math.floorDiv(micros, ValueOps.MicrosPerDay).toInt
@@ -529,47 +531,78 @@ object ScalarFunctions:
                 .newException(s"Unsupported date_trunc unit: ${other}")
         Math.floorDiv(micros, unit) * unit
 
-  end dateTrunc
+  end truncateFinite
 
-  /** Add an interval amount of the given unit to a date or timestamp */
+  /**
+    * Add an interval amount of the given unit to a date or timestamp. An infinite one stays
+    * infinite
+    */
   def addInterval(ptype: PType, v: Any, unit: String, amount: Long): Any =
+    if ValueOps.isInfiniteTime(ptype, v) then
+      v
+    else
+      addToFinite(ptype, v, unit, amount)
+
+  private def addToFinite(ptype: PType, v: Any, unit: String, amount: Long): Any =
     unit.toLowerCase.stripSuffix("s") match
       case "year" =>
-        addMonthsTo(ptype, v, (amount * 12).toInt)
+        addMonthsTo(ptype, v, inUnits(amount, 12))
       case "quarter" =>
-        addMonthsTo(ptype, v, (amount * 3).toInt)
+        addMonthsTo(ptype, v, inUnits(amount, 3))
       case "month" =>
-        addMonthsTo(ptype, v, amount.toInt)
+        addMonthsTo(ptype, v, amount)
       case "week" =>
-        addMicros(ptype, v, amount * 7 * ValueOps.MicrosPerDay)
+        addDays(ptype, v, inUnits(amount, 7))
       case "day" =>
-        addMicros(ptype, v, amount * ValueOps.MicrosPerDay)
+        addDays(ptype, v, amount)
       case "hour" =>
-        addMicros(ptype, v, amount * 3600L * ValueOps.MicrosPerSecond)
+        addMicros(ptype, v, inUnits(amount, 3600L * ValueOps.MicrosPerSecond))
       case "minute" =>
-        addMicros(ptype, v, amount * 60L * ValueOps.MicrosPerSecond)
+        addMicros(ptype, v, inUnits(amount, 60L * ValueOps.MicrosPerSecond))
       case "second" =>
-        addMicros(ptype, v, amount * ValueOps.MicrosPerSecond)
+        addMicros(ptype, v, inUnits(amount, ValueOps.MicrosPerSecond))
       case "millisecond" =>
-        addMicros(ptype, v, amount * 1000L)
+        addMicros(ptype, v, inUnits(amount, 1000L))
       case other =>
         throw StatusCode.INVALID_ARGUMENT.newException(s"Unsupported interval unit: ${unit}")
 
-  private def addMonthsTo(ptype: PType, v: Any, months: Int): Any =
+  /** The product of an amount and its unit, which fails past 64 bits */
+  private def inUnits(amount: Long, unit: Long): Long =
+    try
+      Math.multiplyExact(amount, unit)
+    catch
+      case _: ArithmeticException =>
+        throw amountOutOfRange(amount)
+
+  private def amountOutOfRange(amount: Long): Exception = StatusCode
+    .INVALID_ARGUMENT
+    .newException(s"The value ${amount} is out of range for dates and timestamps")
+
+  private def addMonthsTo(ptype: PType, v: Any, n: Long): Any =
+    if !n.isValidInt then
+      throw amountOutOfRange(n)
+    val months = n.toInt
     ptype match
       case PType.Date =>
         ValueOps.addMonths(v.asInstanceOf[Int], months)
       case _ =>
         ValueOps.addMonthsToTimestamp(DateTimeFunctions.untypedTimestamp("date_add", v), months)
 
+  private def addDays(ptype: PType, v: Any, days: Long): Any =
+    ptype match
+      case PType.Date =>
+        ValueOps.addDays(v.asInstanceOf[Int], days)
+      case _ =>
+        ValueOps.addDaysAndMicros(DateTimeFunctions.untypedTimestamp("date_add", v), days, 0L)
+
   private def addMicros(ptype: PType, v: Any, micros: Long): Any =
     ptype match
       case PType.Date if micros % ValueOps.MicrosPerDay == 0 =>
-        v.asInstanceOf[Int] + (micros / ValueOps.MicrosPerDay).toInt
+        ValueOps.addDays(v.asInstanceOf[Int], micros / ValueOps.MicrosPerDay)
       case PType.Date =>
-        v.asInstanceOf[Int].toLong * ValueOps.MicrosPerDay + micros
+        ValueOps.addDaysAndMicros(0L, v.asInstanceOf[Int], micros)
       case _ =>
-        DateTimeFunctions.untypedTimestamp("date_add", v) + micros
+        ValueOps.addDaysAndMicros(DateTimeFunctions.untypedTimestamp("date_add", v), 0L, micros)
 
   private def dateDiff(unit: String, from: Long, to: Long): Long =
     unit.toLowerCase.stripSuffix("s") match
@@ -599,29 +632,26 @@ object ScalarFunctions:
       case other =>
         throw StatusCode.INVALID_ARGUMENT.newException(s"Unsupported date_diff unit: ${unit}")
 
+  /** The day of a date or a timestamp: a far date has no microseconds */
+  private def toDay(ptype: PType, v: Any): Int =
+    if ptype == PType.Date then
+      v.asInstanceOf[Int]
+    else
+      Math.floorDiv(toMicros(ptype, v), ValueOps.MicrosPerDay).toInt
+
   private def toMicros(ptype: PType, v: Any): Long =
     ptype match
       case PType.Date =>
-        v.asInstanceOf[Int].toLong * ValueOps.MicrosPerDay
+        ValueOps.addDaysAndMicros(0L, v.asInstanceOf[Int], 0L)
       case PType.Timestamp | PType.TimestampTz =>
         v.asInstanceOf[Long]
       case _ =>
-        ValueOps.parseTimestamp(ValueOps.toStr(v))
-
-  // String.codePoints() returns a java.util.stream.IntStream, which Scala.js doesn't provide
-  private def codePointArray(s: String): Array[Int] =
-    val out = Array.newBuilder[Int]
-    var i   = 0
-    while i < s.length do
-      val cp = s.codePointAt(i)
-      out += cp
-      i += Character.charCount(cp)
-    out.result()
+        ValueOps.parseFiniteTimestamp(ValueOps.toStr(v))
 
   /** Levenshtein distance over code points */
   private def levenshtein(x: String, y: String): Int =
-    val a    = codePointArray(x)
-    val b    = codePointArray(y)
+    val a    = TextFunctions.codePoints(x)
+    val b    = TextFunctions.codePoints(y)
     var prev = Array.tabulate(b.length + 1)(identity)
     var cur  = new Array[Int](b.length + 1)
     var i    = 1
@@ -789,9 +819,13 @@ object ScalarFunctions:
     import ArgCount.*
 
     // ---- strings ----
-    reg("length", "char_length", "character_length", "len")(exactly(1)) { args =>
+    reg("length", "char_length", "character_length")(exactly(1)) { args =>
       args.head.ptype match
-        case PType.AnyT | _: PType.ListT | _: PType.StructT | _: PType.MapT =>
+        case t @ (_: PType.StructT | _: PType.MapT) =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"length takes a string or a list, not a value of type ${t.name}")
+        case PType.AnyT | _: PType.ListT =>
           fn("length", args, PType.Int64) { a =>
             a(0) match
               case s: Seq[?] =>
@@ -809,10 +843,14 @@ object ScalarFunctions:
           )
     }
     reg("upper", "ucase")(exactly(1)) { args =>
-      fn("upper", Seq(str(args.head)), PType.Str)(a => a(0).asInstanceOf[String].toUpperCase)
+      fn("upper", Seq(str(args.head)), PType.Str)(a =>
+        TextFunctions.mapCase(a(0).asInstanceOf[String], upper = true)
+      )
     }
     reg("lower", "lcase")(exactly(1)) { args =>
-      fn("lower", Seq(str(args.head)), PType.Str)(a => a(0).asInstanceOf[String].toLowerCase)
+      fn("lower", Seq(str(args.head)), PType.Str)(a =>
+        TextFunctions.mapCase(a(0).asInstanceOf[String], upper = false)
+      )
     }
     reg("trim")(exactly(1, 2)) { args =>
       if args.size == 1 then
@@ -953,7 +991,12 @@ object ScalarFunctions:
     }
     reg("replace")(exactly(3)) { args =>
       fn("replace", args.map(str), PType.Str)(a =>
-        a(0).asInstanceOf[String].replace(a(1).asInstanceOf[String], a(2).asInstanceOf[String])
+        val search = a(1).asInstanceOf[String]
+        // Java's replace would insert the replacement between all characters
+        if search.isEmpty then
+          a(0)
+        else
+          a(0).asInstanceOf[String].replace(search, a(2).asInstanceOf[String])
       )
     }
     reg("lpad")(exactly(3)) { args =>
@@ -1013,10 +1056,18 @@ object ScalarFunctions:
                 null
             case s: Seq[?] =>
               s.exists(x => x != null && ValueOps.compare(x, a(1)) == 0)
-            case _ if a(1) == null =>
-              null
-            case other =>
-              ValueOps.toStr(other).contains(ValueOps.toStr(a(1)))
+            // The key of a map, as map_contains
+            case m: Map[?, ?] if !args.head.ptype.isInstanceOf[PType.StructT] =>
+              if a(1) != null then
+                CollectionArguments.entry(m.asInstanceOf[Map[Any, Any]], a(1)).isDefined
+              else if m.isEmpty then
+                false
+              else
+                null
+            case _ =>
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException("contains takes a list, a map, or a string")
         }
       else
         fn("contains", args.map(str), PType.Bool)(a =>
@@ -1078,7 +1129,8 @@ object ScalarFunctions:
         nullGroup: Boolean = false
     )(f: (Array[Any], java.util.regex.Pattern, RegexOptions) => Any): VExpr =
       val o                        = RegexOptions.of(name, options)
-      def call(a: Array[Any]): Any = f(a, o.pattern(a(1).asInstanceOf[String]), o)
+      val pattern                  = o.patternsOfCall
+      def call(a: Array[Any]): Any = f(a, pattern(a(1).asInstanceOf[String]), o)
       if options.isEmpty then
         fn(name, args, out)(call)
       else
@@ -1333,7 +1385,8 @@ object ScalarFunctions:
     dbl("exp")(math.exp)
     dbl("ln")(math.log)
     dbl("log10")(math.log10)
-    dbl("log2")(d => math.log(d) / math.log(2))
+    // Quotients of log10, as DuckDB's: of ln, log(10, 1000) is below 3
+    dbl("log2")(d => math.log10(d) / math.log10(2))
     dbl("sin")(math.sin)
     dbl("cos")(math.cos)
     dbl("tan")(math.tan)
@@ -1390,7 +1443,7 @@ object ScalarFunctions:
         )
       else
         fn("log", args.map(toDouble), PType.Float64)(a =>
-          math.log(a(1).asInstanceOf[Double]) / math.log(a(0).asInstanceOf[Double])
+          math.log10(a(1).asInstanceOf[Double]) / math.log10(a(0).asInstanceOf[Double])
         )
     }
     reg("power", "pow")(exactly(2)) { args =>
@@ -1525,7 +1578,9 @@ object ScalarFunctions:
           ValueOps.toLong(a(0)).toDouble / ValueOps.MicrosPerSecond
         )
       else
-        fn("epoch", args, PType.Float64)(a => toMicros(t, a(0)).toDouble / ValueOps.MicrosPerSecond)
+        fn("epoch", args, PType.Float64)(
+          ofFinite(t)(a => toMicros(t, a(0)).toDouble / ValueOps.MicrosPerSecond)
+        )
     reg("date_part", "datepart")(exactly(2)) { args =>
       val part = Const
         .textOf(args.head)
@@ -1541,7 +1596,7 @@ object ScalarFunctions:
             DateTimeFunctions.timePart(part, ValueOps.toLong(a(0)))
           )
         case "year" | "years" | "y" =>
-          fn("date_part", Seq(args(1)), PType.Int64)(DateBucket("year")(DatePartFn(part, t)))
+          fn("date_part", Seq(args(1)), PType.Int64)(DateBucket.ofPart("year")(DatePartFn(part, t)))
         case _ =>
           fn("date_part", Seq(args(1)), PType.Int64)(DatePartFn(part, t))
     }
@@ -1551,7 +1606,7 @@ object ScalarFunctions:
         if t == PType.TimeT then
           fn(name, args, PType.Int64)(a => DateTimeFunctions.timePart(name, ValueOps.toLong(a(0))))
         else if name == "year" then
-          fn(name, args, PType.Int64)(DateBucket("year")(DatePartFn(name, t)))
+          fn(name, args, PType.Int64)(DateBucket.ofPart("year")(DatePartFn(name, t)))
         else
           fn(name, args, PType.Int64)(DatePartFn(name, t))
       }
@@ -1619,15 +1674,17 @@ object ScalarFunctions:
     toInterval("to_millennia", PType.Int64)(v => Interval.ofMonths(v.asInstanceOf[Long], 12000))
     reg("dayname")(exactly(1)) { args =>
       val t = args.head.ptype
-      fn("dayname", args, PType.Str)(a => DateTimeFunctions.dayName(toMicros(t, a(0))))
+      fn("dayname", args, PType.Str)(ofFinite(t)(a => DateTimeFunctions.dayName(toDay(t, a(0)))))
     }
     reg("monthname")(exactly(1)) { args =>
       val t = args.head.ptype
-      fn("monthname", args, PType.Str)(a => DateTimeFunctions.monthName(toMicros(t, a(0))))
+      fn("monthname", args, PType.Str)(
+        ofFinite(t)(a => DateTimeFunctions.monthName(toDay(t, a(0))))
+      )
     }
     reg("isoyear")(exactly(1)) { args =>
       val t = args.head.ptype
-      fn("isoyear", args, PType.Int64)(a => DateTimeFunctions.isoYear(toMicros(t, a(0))))
+      fn("isoyear", args, PType.Int64)(ofFinite(t)(a => DateTimeFunctions.isoYear(toDay(t, a(0)))))
     }
     def strptimeFn(name: String, failAsNull: Boolean): Unit =
       def emptyFormat = StatusCode
@@ -1744,7 +1801,12 @@ object ScalarFunctions:
         else
           args(1)
       // DuckDB returns a timestamp for date inputs truncated to a sub-day unit
-      fn("date_trunc", Seq(in), t)(DateBucket(unit)(a => dateTrunc(unit, t, a(0))))
+      val out =
+        if t == PType.Date && !DateTimeFunctions.isDateUnit(unit) then
+          PType.Timestamp
+        else
+          t
+      fn("date_trunc", Seq(in), out)(DateBucket(unit)(a => dateTrunc(unit, t, a(0))))
     }
     reg("date_diff", "datediff")(exactly(3)) { args =>
       val unit = Const
@@ -1754,8 +1816,8 @@ object ScalarFunctions:
         )
       val t1 = args(1).ptype
       val t2 = args(2).ptype
-      fn("date_diff", Seq(args(1), args(2)), PType.Int64)(a =>
-        dateDiff(unit, toMicros(t1, a(0)), toMicros(t2, a(1)))
+      fn("date_diff", Seq(args(1), args(2)), PType.Int64)(
+        ofFinite(t1, t2)(a => dateDiff(unit, toMicros(t1, a(0)), toMicros(t2, a(1))))
       )
     }
     reg("strftime")(exactly(2)) { args =>
@@ -1763,44 +1825,54 @@ object ScalarFunctions:
       // As DuckDB, a constant format fails also when there are no rows
       Const.textOf(args(1)).foreach(DateTimeFunctions.strftime(0L, _, zoned = false))
       fn("strftime", Seq(args(0), str(args(1))), PType.Str)(a =>
-        DateTimeFunctions.strftime(
-          toMicros(t, a(0)),
-          a(1).asInstanceOf[String],
-          zoned = t == PType.TimestampTz
-        )
+        if ValueOps.isInfiniteTime(t, a(0)) then
+          ValueOps.toStr(a(0), t)
+        else
+          DateTimeFunctions.strftime(
+            toMicros(t, a(0)),
+            a(1).asInstanceOf[String],
+            zoned = t == PType.TimestampTz
+          )
       )
     }
     reg("make_date")(exactly(3)) { args =>
       fn("make_date", args.map(toLong), PType.Date)(a =>
-        ValueOps.daysFromCivil(
-          a(0).asInstanceOf[Long].toInt,
-          a(1).asInstanceOf[Long].toInt,
-          a(2).asInstanceOf[Long].toInt
+        ValueOps.checkedDaysFromCivil(
+          a(0).asInstanceOf[Long],
+          a(1).asInstanceOf[Long],
+          a(2).asInstanceOf[Long]
         )
       )
     }
     reg("last_day")(exactly(1)) { args =>
       val t = args.head.ptype
-      fn("last_day", args, PType.Date) { a =>
-        val d         = Math.floorDiv(toMicros(t, a(0)), ValueOps.MicrosPerDay).toInt
-        val (y, m, _) = ValueOps.civilFromDays(d)
-        ValueOps.daysFromCivil(y, m, ValueOps.daysInMonth(y, m))
-      }
+      fn("last_day", args, PType.Date)(
+        ofFinite(t) { a =>
+          val (y, m, _) = ValueOps.civilFromDays(toDay(t, a(0)))
+          ValueOps.daysFromCivil(y, m, ValueOps.daysInMonth(y, m))
+        }
+      )
     }
     // Epoch seconds to an instant, rounded to the nearest microsecond as DuckDB does
     reg("to_timestamp")(exactly(1)) { args =>
-      fn("to_timestamp", Seq(toDouble(args.head)), PType.TimestampTz)(a =>
-        Math.rint(a(0).asInstanceOf[Double] * ValueOps.MicrosPerSecond).toLong
-      )
+      fn("to_timestamp", Seq(toDouble(args.head)), PType.TimestampTz) { a =>
+        val micros = Math.rint(a(0).asInstanceOf[Double] * ValueOps.MicrosPerSecond)
+        if micros.isNaN then
+          throw StatusCode.INVALID_ARGUMENT.newException("Epoch seconds out of range")
+        // A double past 64 bits becomes the largest Long, which is out of the range
+        ValueOps.checkTimestamp(micros.toLong)
+      }
     }
     // Milliseconds to a timestamp, or a date or timestamp to its milliseconds
     reg("epoch_ms")(exactly(1)) { args =>
       args.head.ptype match
         case t @ (PType.Date | PType.Timestamp | PType.TimestampTz) =>
-          fn("epoch_ms", args, PType.Int64)(a => Math.floorDiv(toMicros(t, a(0)), 1000L))
+          fn("epoch_ms", args, PType.Int64)(
+            ofFinite(t)(a => Math.floorDiv(toMicros(t, a(0)), 1000L))
+          )
         case _ =>
           fn("epoch_ms", Seq(toLong(args.head)), PType.Timestamp)(a =>
-            a(0).asInstanceOf[Long] * 1000L
+            ValueOps.checkTimestamp(inUnits(a(0).asInstanceOf[Long], 1000L))
           )
     }
 
@@ -1819,7 +1891,7 @@ object ScalarFunctions:
           case m: Map[?, ?] =>
             m.size.toLong
           case s: String =>
-            s.length.toLong
+            s.codePointCount(0, s.length).toLong
           case other =>
             throw StatusCode.INVALID_ARGUMENT.newException(s"Not a list: ${other}")
       }
@@ -1836,7 +1908,15 @@ object ScalarFunctions:
           throw StatusCode
             .INVALID_ARGUMENT
             .newException(s"${name} takes a list or a map, not a value of type ${t.name}")
-    reg("len", "list_length")(exactly(1))(length)
+    reg("len", "list_length")(exactly(1)) { args =>
+      args.head.ptype match
+        case t @ (_: PType.StructT | _: PType.MapT) =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"len takes a string or a list, not a value of type ${t.name}")
+        case _ =>
+          length(args)
+    }
     reg("cardinality")(exactly(1))(listLength("cardinality"))
     reg("array_length")(exactly(1, 2)) { args =>
       if args.size == 1 then
@@ -1880,17 +1960,9 @@ object ScalarFunctions:
       fn("list_extract", Seq(args(0), toLong(args(1))), element) { a =>
         a(0) match
           case s: Seq[?] =>
-            val i = a(1).asInstanceOf[Long].toInt
-            if i >= 1 && i <= s.size then
-              s(i - 1)
-            else
-              null
+            CollectionArguments.at(s, a(1).asInstanceOf[Long])
           case s: String =>
-            val i = a(1).asInstanceOf[Long].toInt
-            if i >= 1 && i <= s.length then
-              s.substring(i - 1, i)
-            else
-              ""
+            CollectionArguments.charAt(s, a(1).asInstanceOf[Long])
           case _ =>
             null
       }
@@ -1942,7 +2014,37 @@ object ScalarFunctions:
     sortFn("list_sort", false, exactly(1), "sort_array")
     sortFn("list_reverse_sort", true, exactly(1, 2), "list_reverse_sort", "array_reverse_sort")
     listFn("list_reverse", "array_reverse")((s, _) => s.reverse)
-    listFn("list_distinct", "array_distinct")((s, _) => s.filter(_ != null).distinct)
+    listFn("list_distinct", "array_distinct")((s, _) =>
+      s.filter(_ != null).distinctBy(Doubles.boxedKey)
+    )
+    // array.exclude of the standard library: duplicates stay, and NULLs go
+    reg("list_exclude")(exactly(2)) { args =>
+      args.foreach(CollectionArguments.requireList("list_exclude", _))
+      val (keys, excluded) = CollectionArguments.comparableLists(args(0), args(1))
+      // The elements keep their type when they are compared as another one
+      val compared =
+        if keys eq args(0) then
+          Nil
+        else
+          Seq(keys)
+      nullSafeFn("list_exclude", Seq(args(0), excluded) ++ compared, sameList(args(0))) { a =>
+        if a.contains(null) then
+          null
+        else
+          val xs = CollectionArguments.list("list_exclude", args(0), a(0))
+          val ys = CollectionArguments.list("list_exclude", excluded, a(1)).filter(_ != null)
+          val ks =
+            if compared.isEmpty then
+              xs
+            else
+              CollectionArguments.list("list_exclude", keys, a(2))
+          xs.zip(ks)
+            .collect {
+              case (x, k) if x != null && !ys.exists(ValueOps.compare(k, _) == 0) =>
+                x
+            }
+      }
+    }
     reg("list_concat", "array_concat", "array_cat", "list_cat")(atLeast(0)) { args =>
       // NULL lists are skipped; as in DuckDB, only untyped NULLs alone give NULL
       if args.nonEmpty && args.forall(_.ptype == PType.Null) then
@@ -1984,18 +2086,8 @@ object ScalarFunctions:
             throw StatusCode
               .INVALID_ARGUMENT
               .newException("map: the key list does not align with the value list")
-          val b    = scala.collection.immutable.VectorMap.newBuilder[Any, Any]
-          val seen = scala.collection.mutable.HashSet.empty[Any]
-          ks.iterator
-            .zip(vs.iterator)
-            .foreach { (k, v) =>
-              if k == null then
-                throw StatusCode.INVALID_ARGUMENT.newException("map: keys must not be NULL")
-              if !seen.add(k) then
-                throw StatusCode.INVALID_ARGUMENT.newException(s"map: duplicate key ${k}")
-              b += k -> v
-            }
-          b.result()
+          CollectionArguments.checkKeys(ks)
+          scala.collection.immutable.VectorMap.from[Any, Any](ks.iterator.zip(vs.iterator))
         }
     }
     reg("map_keys")(exactly(1)) { args =>
@@ -2010,7 +2102,8 @@ object ScalarFunctions:
     }
     reg("map_contains", "map_contains_key")(exactly(2)) { args =>
       // As list_contains: a NULL key is NULL, except in an empty map
-      nullSafeFn("map_contains", args, PType.Bool) { a =>
+      val (map, key) = CollectionArguments.mapKey(args(0), args(1))
+      nullSafeFn("map_contains", Seq(map, key), PType.Bool) { a =>
         if a(0) == null then
           null
         else
@@ -2021,7 +2114,7 @@ object ScalarFunctions:
             else
               null
           else
-            m.contains(a(1))
+            CollectionArguments.entry(m, a(1)).isDefined
       }
     }
     reg("map_extract_value", "element_at")(exactly(2)) { args =>
@@ -2033,27 +2126,37 @@ object ScalarFunctions:
             e
           case _ =>
             PType.AnyT
-      fn("map_extract_value", args, t) { a =>
+      val (map, key) = CollectionArguments.mapKey(args(0), args(1))
+      fn("map_extract_value", Seq(map, key), t) { a =>
         a(0) match
           case m: Map[?, ?] =>
-            m.asInstanceOf[Map[Any, Any]].getOrElse(a(1), null)
+            CollectionArguments.entry(m.asInstanceOf[Map[Any, Any]], a(1)).orNull
           case s: Seq[?] =>
-            val i = ValueOps.toLong(a(1)).toInt
-            if i >= 1 && i <= s.size then
-              s(i - 1)
-            else
-              null
+            CollectionArguments.at(s, ValueOps.toLong(a(1)))
           case _ =>
             null
       }
     }
 
     // ---- floating point ----
+    def infinityIf(infinite: Boolean): Double =
+      if infinite then
+        Double.PositiveInfinity
+      else
+        0.0
     def dblPredicate(names: String*)(f: Double => Boolean): Unit =
       reg(names*)(exactly(1)) { args =>
         args.head.ptype match
           case PType.Float64 =>
             fn(names.head, args, PType.Bool)(a => f(a(0).asInstanceOf[Double]))
+          case PType.Date =>
+            fn(names.head, args, PType.Bool)(a =>
+              f(infinityIf(ValueOps.isInfiniteDate(a(0).asInstanceOf[Int])))
+            )
+          case PType.Timestamp | PType.TimestampTz =>
+            fn(names.head, args, PType.Bool)(a =>
+              f(infinityIf(ValueOps.isInfinite(a(0).asInstanceOf[Long])))
+            )
           case _ =>
             // Integers and decimals are always finite
             fn(names.head, args, PType.Bool)(_ => f(0.0))
@@ -2082,19 +2185,32 @@ object ScalarFunctions:
     // ---- timestamps ----
     reg("make_timestamp")(exactly(1, 6)) { args =>
       if args.size == 1 then
-        fn("make_timestamp", Seq(toLong(args.head)), PType.Timestamp)(a => a(0))
+        fn("make_timestamp", Seq(toLong(args.head)), PType.Timestamp)(a =>
+          ValueOps.checkTimestamp(a(0).asInstanceOf[Long])
+        )
       else
         fn("make_timestamp", args.take(5).map(toLong) :+ toDouble(args(5)), PType.Timestamp) { a =>
-          def i(k: Int): Int = a(k).asInstanceOf[Long].toInt
-          val seconds        = a(5).asInstanceOf[Double]
+          def i(k: Int): Long = a(k).asInstanceOf[Long]
+          val seconds         = a(5).asInstanceOf[Double]
           if seconds.isNaN || seconds.isInfinite then
             throw StatusCode
               .INVALID_ARGUMENT
               .newException("Time out of range: seconds must be a finite number")
-          val day = ValueOps.daysFromCivil(i(0), i(1), i(2)).toLong
-          day * ValueOps.MicrosPerDay +
-            (i(3) * 3600L + i(4) * 60L) * ValueOps.MicrosPerSecond +
-            math.round(seconds * ValueOps.MicrosPerSecond)
+          val (hour, minute) = (i(3), i(4))
+          val micros         = math.round(seconds * ValueOps.MicrosPerSecond)
+          // DuckDB takes a leap second, and 24:00:00 as the end of the day
+          val valid =
+            hour >= 0 && hour < 24 && minute >= 0 && minute < 60 && micros >= 0 && seconds < 61 ||
+              hour == 24 && minute == 0 && micros == 0
+          if !valid then
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(s"Time out of range: ${hour}:${minute}:${seconds}")
+          ValueOps.addDaysAndMicros(
+            0L,
+            ValueOps.checkedDaysFromCivil(i(0), i(1), i(2)),
+            (hour * 3600L + minute * 60L) * ValueOps.MicrosPerSecond + micros
+          )
         }
     }
 
@@ -2102,10 +2218,15 @@ object ScalarFunctions:
     // An integer path is an index of an array: json_extract('[1, 2]', 1)
     def jsonPathArgs(args: Seq[VExpr]): Seq[VExpr] = Seq(
       str(args(0)),
-      if args(1).ptype.isIntegral then
-        toLong(args(1))
-      else
-        str(args(1))
+      args(1).ptype match
+        case t if t.isIntegral =>
+          toLong(args(1))
+        case _: PType.ListT =>
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException("A list of JSON paths is not supported: extract each path by itself")
+        case _ =>
+          str(args(1))
     )
     reg("json_value")(exactly(2)) { args =>
       // A scalar, unquoted as standard SQL's JSON_VALUE returns it: NULL for an object or array
@@ -2117,7 +2238,7 @@ object ScalarFunctions:
           case Some(s: wvlet.uni.json.JSON.JSONString) =>
             s.v
           case Some(v) =>
-            v.toJSON
+            JsonText.of(v)
       }
     }
     reg("json_extract_string", "json_extract_path_text")(exactly(2)) { args =>
@@ -2128,7 +2249,7 @@ object ScalarFunctions:
           case Some(_: wvlet.uni.json.JSON.JSONNull) | None =>
             null
           case Some(other) =>
-            other.toJSON
+            JsonText.of(other)
       }
     }
     reg("to_json")(exactly(1)) { args =>
@@ -2137,7 +2258,7 @@ object ScalarFunctions:
     }
     reg("json_extract", "json_extract_path")(exactly(2)) { args =>
       fn("json_extract", jsonPathArgs(args), PType.Str) { a =>
-        JsonPath.extract(a(0).asInstanceOf[String], JsonPath.pathOf(a(1))).map(_.toJSON).orNull
+        JsonPath.extract(a(0).asInstanceOf[String], JsonPath.pathOf(a(1))).map(JsonText.of).orNull
       }
     }
 
@@ -2281,13 +2402,16 @@ object JsonPath:
   // Words DuckDB's JSON reader takes as numbers
   private val nonFinite = Set("nan", "-nan", "inf", "-inf", "infinity", "-infinity")
 
+  private val longDigits = "([0-9])[0-9]{18,}".r
+
   /** `json` when it parses as JSON, else an error, or NULL for TRY_CAST */
   def validated(json: String, tryCast: Boolean): String =
     val ok =
       nonFinite.contains(json.trim.toLowerCase) || (
         json.trim.nonEmpty && (
           try
-            JSON.parseAny(json)
+            // The parser refuses an integer past 64 bits, which is valid JSON, so shorten it
+            JSON.parseAny(longDigits.replaceAllIn(json, m => s"${m.group(1)}000"))
             true
           catch
             case _: Exception =>

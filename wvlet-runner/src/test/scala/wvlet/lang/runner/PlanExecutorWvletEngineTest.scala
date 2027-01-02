@@ -427,6 +427,28 @@ class PlanExecutorWvletEngineTest extends UniTest:
     result.getError shouldBe None
   }
 
+  test("call methods in a merge into a table that the script creates") {
+    val result = run("""table merge_methods = {
+        |  id: int
+        |  name: string
+        |}
+        |create table merge_methods
+        |
+        |from [[1, 'Ab']] as t(id, name)
+        |append to merge_methods
+        |
+        |from [[1, 'c'], [2, 'd']] as t(id, name)
+        |append to merge_methods on id
+        |  when matched and merge_methods.name.lower = 'ab' then
+        |    update name = merge_methods.name.lower.concat(new.name.upper)
+        |  when unmatched then insert id = new.id, name = new.name.upper
+        |
+        |from merge_methods
+        |order by id
+        |test _.rows should be [[1, 'abC'], [2, 'D']]""".stripMargin)
+    result.getError shouldBe None
+  }
+
   test("delete table rows the incoming rows lack with when missing") {
     val result = run("""from [[1, 'a'], [2, 'b'], [3, 'c']] as t(id, name)
         |save to merge_missing

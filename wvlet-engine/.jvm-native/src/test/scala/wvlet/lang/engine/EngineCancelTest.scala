@@ -16,10 +16,9 @@ package wvlet.lang.engine
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.*
-import wvlet.lang.compiler.planner.ExecutionPlanner
+import wvlet.lang.engine.exec.MemoryPool
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.TaskRunner
-import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.CountDownLatch
@@ -30,29 +29,24 @@ class EngineCancelTest extends UniTest:
   private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 
   private def execute(engine: WvletEngine, q: String): EngineResult =
-    val unit           = CompilationUnit.fromWvletString(q)
-    val r              = compiler.compileSingleUnit(unit)
-    given ctx: Context = r.context
-    engine.execute(queryOf(ExecutionPlanner.plan(unit, ctx)).getOrElse(fail("No query")))
-
-  private def queryOf(e: ExecutionPlan): Option[Relation] =
-    e match
-      case ExecuteQuery(q: Relation) =>
-        Some(q)
-      case ExecuteTasks(ts) =>
-        ts.iterator.flatMap(queryOf).nextOption()
-      case _ =>
-        None
+    val unit      = CompilationUnit.fromWvletString(q)
+    val r         = compiler.compileSingleUnit(unit)
+    given Context = r.context
+    engine.execute(BenchmarkQueries.queryOf(unit).getOrElse(fail("No query")))
 
   /** Run q on a thread, interrupt it after delayMs, and return its error and the wait in ms */
-  private def interrupted(q: String, delayMs: Long): (Option[Throwable], Boolean, Long) =
+  private def interrupted(
+      q: String,
+      delayMs: Long,
+      engine: WvletEngine = WvletEngine()
+  ): (Option[Throwable], Boolean, Long) =
     var error: Option[Throwable] = None
     var flag                     = false
     val t                        =
       new Thread:
         override def run(): Unit =
           try
-            execute(WvletEngine(), q)
+            execute(engine, q)
           catch
             case e: Throwable =>
               error = Some(e)
@@ -110,9 +104,17 @@ class EngineCancelTest extends UniTest:
   }
 
   test("should run the next query on the same engine after a cancel") {
-    interrupted(queries.head._2, 300)
-    execute(WvletEngine(), "from tpch.tiny.orders agg _.count as c").rows.next().head shouldBe
-      15000L
+    val pool   = MemoryPool()
+    val engine = WvletEngine().withMemoryPool(pool)
+    interrupted(queries.head._2, 300, engine)._1 match
+      case Some(e: WvletLangException) =>
+        e.statusCode shouldBe StatusCode.QUERY_CANCELLED
+      case other =>
+        fail(s"Expected QUERY_CANCELLED, but got ${other}")
+    pool.reservedBytes shouldBe 0L
+    // The table of the canceled query, so that this one may reuse what that one has opened
+    val count = "from tpch.sf1.lineitem agg _.count as c, l_orderkey.sum as s"
+    execute(engine, count).rows.toSeq shouldBe execute(WvletEngine(), count).rows.toSeq
   }
 
   private def onThread(body: => Unit): Thread =

@@ -87,9 +87,12 @@ class CompilerFuzzTest extends UniTest:
       val db     = CompiledText.dialects(random.nextInt(CompiledText.dialects.size))
       db -> tried.find(CompiledText.parses(_, isSql)).getOrElse(tried.last)
     }
-    fuzzGen(target, texts).withShrink(shrink(isSql)) { (db, text) =>
-      compile(text, isSql, db, counts)
-    }
+    fuzzGen(target, texts)
+      .withMaxLength(TextMutator.InputBytes)
+      .withSeedBytes(TextMutator.startInputs*)
+      .withShrink(shrink(isSql)) { (db, text) =>
+        compile(text, isSql, db, counts)
+      }
     info(s"${target}: ${counts}")
     // Fewer would mean that the changes only test the parser
     counts.sql >= atLeast shouldBe true
@@ -284,8 +287,8 @@ class CompilerFuzzTest extends UniTest:
         )}from c40",
       s"${vals}select ${"c16 as z, " * 100}1",
       s"def c1 = where a = 1\n${(2 to 40)
-          .map(i => s"def c${i} = where a = 1 | c${i - 1} | c${i - 1}\n")
-          .mkString}from t | c40"
+          .map(i => s"def c${i} = where a = 1 apply c${i - 1} apply c${i - 1}\n")
+          .mkString}from t apply c40"
     ).foreach { text =>
       errorOf(text, isSql = false, DBType.DuckDB) match
         case w: WvletLangException if CompiledText.needsMoreStack(w) =>

@@ -48,6 +48,7 @@ import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.Compare
 import wvlet.lang.engine.expr.DuckDBHash
 import wvlet.lang.engine.expr.OrExpr
+import wvlet.lang.engine.expr.RowFn
 import wvlet.lang.engine.expr.ExprId
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.expr.VectorDistance
@@ -74,6 +75,8 @@ import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 
+import scala.collection.immutable.Queue
+import scala.collection.mutable
 import scala.util.control.NonFatal
 
 /**
@@ -186,8 +189,6 @@ class RuntimeBinder(planner: Planner):
         bind(r.child)
       case p: PartitioningHint =>
         bind(p.child)
-      case n: NamedRelation =>
-        requalify(bind(n.child), n.name.leafName)
       case e: EmptyRelation =>
         // One row without columns
         RuntimePlan.Values(IndexedSeq.empty, Batch.ofRows(1))
@@ -269,8 +270,6 @@ class RuntimeBinder(planner: Planner):
         unnestProject(p)
       case p: Project =>
         windowProject(p)
-      case s: SQLSelect =>
-        bind(planner.desugarSQLSelect(s))
       // New columns with aggregates or unnest fail in the shared Binder
       case a: AddColumnsToRelation =>
         columnEdit(a.child, prepend = false, a.newColumns)
@@ -813,7 +812,46 @@ class RuntimeBinder(planner: Planner):
       case Some(r) =>
         bindWithKeys(r)
       case None =>
-        filterInPlace(f)
+        val before = boundNow.fold(0)(_.size)
+        val p      = takeBound(f).getOrElse(filterInPlace(f))
+        boundNow.foreach { bound =>
+          // Those below are parts of p
+          bound.takeInPlace(before)
+          bound += f -> p
+        }
+        p
+
+  // The filters bound for the schema of a left join's input, until the input binds again under the
+  // join. Without them, each `where` over a left join doubles the bindings below it
+  private val boundForSchema = java.util.IdentityHashMap[Filter, Queue[RuntimePlan]]()
+  // Those of the binding for a schema that is going on
+  private var boundNow: Option[mutable.ArrayBuffer[(Filter, RuntimePlan)]] = None
+  private var schemasInUse                                                 = 0
+
+  /** A plan that only gave its schema so far. Each is used once, as its column ids are unique */
+  private def takeBound(f: Filter): Option[RuntimePlan] = Option(boundForSchema.get(f))
+    .flatMap(_.dequeueOption)
+    .map { (p, rest) =>
+      boundForSchema.put(f, rest)
+      p
+    }
+
+  /** The schema of `input`, which `body` binds again */
+  private def withSchemaOf[A](input: Relation)(body: Schema => A): A =
+    schemasInUse += 1
+    try
+      val outer = boundNow
+      val bound = mutable.ArrayBuffer.empty[(Filter, RuntimePlan)]
+      boundNow = Some(bound)
+      val schema =
+        try bindWithKeys(input).schema
+        finally boundNow = outer
+      bound.foreach((f, p) => boundForSchema.merge(f, Queue(p), (a, b) => a.enqueueAll(b)))
+      body(schema)
+    finally
+      schemasInUse -= 1
+      if schemasInUse == 0 then
+        boundForSchema.clear()
 
   private def filterInPlace(f: Filter): RuntimePlan =
     f.child match
@@ -846,17 +884,19 @@ class RuntimeBinder(planner: Planner):
         // does, the left input is bound once for its schema, then again under the filter. A
         // filter without subqueries over a join on an ON condition binds as a filter over the
         // join instead, and PushDownFilters moves those conditions
-        val conds          = planner.conjuncts(f.filterExpr)
-        val leftSchema     = bindWithKeys(j.left).schema
-        lazy val right     = bindWithKeys(j.right).schema
-        val (pushed, rest) = conds.partition(c =>
-          !planner.hasSubquery(c) && planner.bindsBeside(c, leftSchema, right)
-        )
-        if pushed.isEmpty then
-          conjunctsOver(bindWithKeys(j), conds)
-        else
-          val left = Filter(j.left, pushed.reduce((a, b) => And(a, b, NoSpan)), f.span)
-          conjunctsOver(bindWithKeys(j.copy(left = left)), rest)
+        val conds = planner.conjuncts(f.filterExpr)
+        withSchemaOf(j.left) { leftSchema =>
+          lazy val right     = bindWithKeys(j.right).schema
+          val (pushed, rest) = conds.partition(c =>
+            !planner.hasSubquery(c) && !Binder.callsVolatile(c) &&
+              planner.bindsBeside(c, leftSchema, right)
+          )
+          if pushed.isEmpty then
+            conjunctsOver(bindWithKeys(j), conds)
+          else
+            val left = Filter(j.left, pushed.reduce((a, b) => And(a, b, NoSpan)), f.span)
+            conjunctsOver(bindWithKeys(j.copy(left = left)), rest)
+        }
       case child =>
         // Common conjuncts of `or`s are factored by the Normalize pass
         val conds = planner.splitConjuncts(f.filterExpr)
@@ -1008,8 +1048,6 @@ class RuntimeBinder(planner: Planner):
     j.cond match
       case JoinOn(e, _) =>
         Some(e)
-      case JoinOnEq(keys, _) =>
-        Some(Expression.concatWithEq(keys))
       case _ =>
         None
 
@@ -1045,6 +1083,9 @@ class RuntimeBinder(planner: Planner):
     * are constants (e.g., d_month_seq = (select ... from date_dim)), and uncorrelated IN conditions
     * reading one input over a subquery no larger than it (estimated, or counted at plan time),
     * which join that input ([[placedSemiJoin]]).
+    *
+    * A volatile condition (`random() < rate`) filters the joined rows, also when it reads one
+    * input.
     *
     * Conditions bind in a fixed order, as they may evaluate scalar subqueries: the single-input
     * ones input by input, then the others. They bind unfactored: the Normalize pass factors their
@@ -1132,10 +1173,13 @@ class RuntimeBinder(planner: Planner):
           }
           .foldLeft(inputs(i))((p, s) => placedSemiJoin(p, s._1, s._2))
       )
-    val node = RuntimePlan.InnerJoins(
-      joined,
-      conds.indices.map(k => JoinCondition(bound(k), literalCounts(conds(k)._1, bound(k).expr)))
-    )
+    val (perRow, movable) = conds
+      .indices
+      .map(k => JoinCondition(bound(k), literalCounts(conds(k)._1, bound(k).expr)))
+      .partition(c => RowFn.drawsPerRow(c.cond.expr))
+    val joins = RuntimePlan.InnerJoins(joined, movable)
+    val node  =
+      perRow.foldLeft[RuntimePlan](joins)((p, c) => RuntimePlan.Filter(p, c.cond, c.literalCounts))
     val overTree = lifted.result()
     val others   = above.result()
     if overTree.isEmpty && others.isEmpty then
@@ -1535,8 +1579,7 @@ class RuntimeBinder(planner: Planner):
           )
         case SubqueryConjunct.Exists(sub, negate) =>
           // A constant condition, decided at plan time
-          val rows = Operator.materialize(planner.plan(sub)).size
-          if (rows > 0) != negate then
+          if planner.hasRows(sub) != negate then
             p
           else
             none
@@ -1828,8 +1871,8 @@ class RuntimeBinder(planner: Planner):
           catch
             case count: SubqueryColumnCount =>
               throw count
-            case NonFatal(_) =>
-              throw e
+            case NonFatal(joined) =>
+              throw planner.correlationError(e, joined, in.schema)
         f(current.plan, rewritten)
 
   /** The rows of a SELECT where the condition holds, evaluated as a hidden select item */

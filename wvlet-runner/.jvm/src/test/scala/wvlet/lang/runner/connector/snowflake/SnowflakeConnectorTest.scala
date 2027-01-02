@@ -17,7 +17,6 @@ import wvlet.lang.connector.snowflake.SnowflakeConfig
 import wvlet.lang.connector.snowflake.SnowflakeConnector
 
 import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.connector.codec.JDBCCodec.ResultSetCodec
 import wvlet.lang.runner.SnowflakeTestEnv
 import wvlet.lang.test.WvletDITest
 

@@ -13,26 +13,36 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
 import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
 
 /** json_extract returns DuckDB's text of the value, and reads DuckDB's paths */
-class EngineJsonExtractTest extends UniTest:
-  private val runner          = DifferentialRunner()
-  override def afterAll: Unit = runner.close()
+class EngineJsonExtractTest extends DuckDBComparison:
+  // A JSON value's type is text in the engine ("JSON is kept as text")
+  override protected def agrees(duckdb: String, engine: String): Boolean =
+    duckdb.replaceAll("^json(?=[,:])|(?<=, )json(?=[,:])", "string") == engine
 
-  private def check(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = runner.results(
-        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-      )
-      // A JSON value's type is text in the engine ("JSON is kept as text")
-      val duckdb = d.replaceAll("^json(?=[,:])|(?<=, )json(?=[,:])", "string")
-      Option.when(duckdb != e)(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
+  test("should write numbers as DuckDB does") {
+    val doc =
+      """'{"a": 12345678.9, "b": 0.0001, "c": 1e16, "d": 0.00001, "e": 1e-7, "f": -1e300, "g": [10000000.0, {"h": 0.0005}], "i": 9007199254740993, "j": -0.0}'"""
+    check(
+      "abcdefgij".flatMap { k =>
+        Seq("json_extract", "json_extract_string").map(f => s"select ${f}(${doc}, '$$.${k}') as x")
+      }*
+    )
+    check(
+      s"select json_value(${doc}, '$$.a') as x",
+      """select to_json(concat(chr(31), chr(11))) as x"""
+    )
+  }
+
+  test("should take a document with an integer past 64 bits as valid JSON") {
+    check(
+      """select try_cast('{"id": 18446744073709551615}' as json)::varchar as x""",
+      """select try_cast('{"id": 18446744073709551615, "n": "\u00001234567890123456789"}' as json)::varchar as x""",
+      """select try_cast('{"id": 18446744073709551615, ' as json)::varchar as x""",
+      """select try_cast('{"id": 000000000000000000001}' as json)::varchar as x"""
+    )
+  }
 
   test("should return the value as compact JSON text") {
     check(
@@ -121,19 +131,22 @@ class EngineJsonExtractTest extends UniTest:
       """select try_cast(s as json) as x from (values ('[1]'), ('{'), (null)) t(s)"""
     )
     for q <- Seq("select ''::json as x", "select ' '::json as x", "select '{'::json as x") do
-      val (_, e) = runner.results(
-        KnownDifferences.Entry("", "", KnownDifferences.Language.Sql, q, "", "")
-      )
+      val (_, e) = results(q)
       e shouldContain "error"
   }
 
   test("should reject wildcards instead of returning one value or NULL") {
     for path <- Seq("$.*", "$..b", "$.a..", "$.a[*]", "$.**") do
       val q      = s"""select json_extract('{"a": {"b": 1}, "*": 2}', '${path}') as x"""
-      val (_, e) = runner.results(
-        KnownDifferences.Entry("", "", KnownDifferences.Language.Sql, q, "", "")
-      )
+      val (_, e) = results(q)
       e shouldContain "error"
+  }
+
+  test("should reject a list of paths instead of returning NULL") {
+    for f <- Seq("json_extract", "json_extract_string", "json_value") do
+      val q      = s"""select ${f}('{"a": 2}', ['$$.x', '$$.a']) as x"""
+      val (_, e) = results(q)
+      e shouldContain "A list of JSON paths is not supported"
   }
 
 end EngineJsonExtractTest

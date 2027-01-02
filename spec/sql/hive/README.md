@@ -14,6 +14,7 @@ These SQL files demonstrate Hive-specific syntax and are **not meant to be execu
 
 - `hive-functions.sql` - Hive-specific function mappings (e.g., collect_list, regexp)
 - `hive-data-types.sql` - Hive data type syntax (arrays, maps, structs)
+- `stored-as-unsupported.sql` - `STORED AS` in `CREATE TABLE`, which doesn't parse yet
 - `hive-lateral-view.sql` - LATERAL VIEW examples (Hive's alternative to UNNEST)
 
 ## Testing

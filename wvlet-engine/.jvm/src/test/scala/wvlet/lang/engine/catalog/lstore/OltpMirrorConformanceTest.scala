@@ -17,7 +17,8 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.vector.*
-import wvlet.uni.json.JSON
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.*
 import wvlet.uni.test.UniTest
 
@@ -41,28 +42,7 @@ class OltpMirrorConformanceTest extends UniTest:
       "wvlet-oltp/.jvm/src/test/resources/wvlet/lang/oltp/oltp-traces.json",
       "../wvlet-oltp/.jvm/src/test/resources/wvlet/lang/oltp/oltp-traces.json"
     ).map(Paths.get(_)).find(Files.exists(_)).getOrElse(fail("oltp-traces.json is missing"))
-    arr(obj(JSON.parse(Files.readString(path)))(name)).map(obj)
-
-  private def obj(v: JSONValue): Map[String, JSONValue] =
-    v match
-      case JSONObject(entries) =>
-        entries.toMap
-      case other =>
-        fail(s"Expected a JSON object: ${other.toJSON}")
-
-  private def arr(v: JSONValue): List[JSONValue] =
-    v match
-      case JSONArray(elems) =>
-        elems.toList
-      case other =>
-        fail(s"Expected a JSON array: ${other.toJSON}")
-
-  private def num(v: JSONValue): Long =
-    v match
-      case JSONLong(n) =>
-        n
-      case other =>
-        fail(s"Expected an integer: ${other.toJSON}")
+    LeanFixture.parse(Files.readString(path)).objects(name)
 
   // The rows after applying the writes in order: the last write of a key wins
   private def applyWrites(
@@ -136,12 +116,12 @@ class OltpMirrorConformanceTest extends UniTest:
       val log  = arr(c("log")).map(ws =>
         arr(ws).map { w =>
           val kv = arr(w)
-          num(kv(0)) -> (
+          long(kv(0)) -> (
             kv(1) match
               case _: JSONNull =>
                 None
               case v =>
-                Some(num(v))
+                Some(long(v))
           )
         }
       )
@@ -160,18 +140,18 @@ class OltpMirrorConformanceTest extends UniTest:
           val landed =
             a.get("batch") match
               case Some(ft) =>
-                val Seq(f, t) = arr(ft).map(num)
+                val Seq(f, t) = arr(ft).map(long)
                 // Built on the rows L-Store holds now: a stale cursor f still reads them
                 val next = applyWrites(rowsOf(w), log.slice(f.toInt, t.toInt).flatten)
                 commit(w, t, next)
               case None =>
-                val t = num(a("reseed"))
+                val t = long(a("reseed"))
                 commit(w, t, applyWrites(Map.empty, log.take(t.toInt).flatten))
-          val expectedRows = arr(e("rows")).map(r => arr(r).map(num)).map(r => r(0) -> r(1))
+          val expectedRows = arr(e("rows")).map(r => arr(r).map(long)).map(r => r(0) -> r(1))
           val props        = w.catalog.latest.tableNamed("m").get._2.properties
           (s"${name} #${i}", landed) shouldBe (s"${name} #${i}", e("applied") == JSONBoolean(true))
           (s"${name} #${i}", props(OltpMirror.versionProperty).toLong) shouldBe
-            (s"${name} #${i}", num(e("cursor")))
+            (s"${name} #${i}", long(e("cursor")))
           (s"${name} #${i}", rowsOf(w).toSeq.sorted) shouldBe (s"${name} #${i}", expectedRows)
         }
     }
@@ -185,16 +165,16 @@ class OltpMirrorConformanceTest extends UniTest:
         arr(log)
           .map(arr)
           .map { entry =>
-            num(entry(0)) ->
+            long(entry(0)) ->
               arr(entry(1))
                 .map(arr)
                 .map(kv =>
-                  num(kv(0)) -> (
+                  long(kv(0)) -> (
                     kv(1) match
                       case _: JSONNull =>
                         None
                       case v =>
-                        Some(num(v))
+                        Some(long(v))
                   )
                 )
           }
@@ -216,13 +196,13 @@ class OltpMirrorConformanceTest extends UniTest:
         .zip(arr(c("results")).map(obj))
         .zipWithIndex
         .foreach { case ((a, e), i) =>
-          val log              = stores(num(a("store")).toInt)
+          val log              = stores(long(a("store")).toInt)
           val (id, now, mark)  = held
-          val List(base, read) = a.get("base").fold(List(now, mark))(b => arr(b).map(num))
+          val List(base, read) = a.get("base").fold(List(now, mark))(b => arr(b).map(long))
           val landed           =
             a.get("batch") match
               case Some(ft) =>
-                val Seq(f, t) = arr(ft).map(num)
+                val Seq(f, t) = arr(ft).map(long)
                 // The subscriber compares what it read with its store; L-Store checks it is still so
                 markAt(log, base).contains(read) &&
                 commit(
@@ -233,7 +213,7 @@ class OltpMirrorConformanceTest extends UniTest:
                   OltpMirror.baseReads(id, base, read)
                 )
               case None =>
-                val t = num(a("rebuild"))
+                val t = long(a("rebuild"))
                 commit(
                   w,
                   t,
@@ -244,9 +224,9 @@ class OltpMirrorConformanceTest extends UniTest:
           val at              = s"${name} #${i}"
           val (_, version, m) = held
           (at, landed) shouldBe (at, e("applied") == JSONBoolean(true))
-          (at, version, m) shouldBe (at, num(e("cursor")), num(e("mark")))
+          (at, version, m) shouldBe (at, long(e("cursor")), long(e("mark")))
           (at, rowsOf(w).toSeq.sorted) shouldBe
-            (at, arr(e("rows")).map(r => arr(r).map(num)).map(r => r(0) -> r(1)))
+            (at, arr(e("rows")).map(r => arr(r).map(long)).map(r => r(0) -> r(1)))
         }
     }
   }

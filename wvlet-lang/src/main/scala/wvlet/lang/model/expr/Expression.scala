@@ -14,8 +14,6 @@
 package wvlet.lang.model.expr
 
 import wvlet.lang.api.Span.NoSpan
-import wvlet.lang.api.Span
-import wvlet.lang.api.StatusCode
 import wvlet.lang.model.*
 import wvlet.lang.model.DataType.*
 import wvlet.lang.model.plan.LogicalPlan
@@ -83,7 +81,7 @@ trait Expression extends SyntaxTreeNode with LogSupport:
         false
 
   /** `f` applied to each element, in a loop that adds few frames per level of a deep expression */
-  private def mapElements(f: Any => AnyRef): IndexedSeq[AnyRef] =
+  protected def mapElements(f: Any => AnyRef): IndexedSeq[AnyRef] =
     val n    = productArity
     val args = Array.ofDim[AnyRef](n)
     var i    = 0
@@ -204,7 +202,8 @@ trait Expression extends SyntaxTreeNode with LogSupport:
     productIterator.foreach(recursiveTraverse)
 
   /**
-    * Recursively transform the expression in breadth-first order
+    * Recursively transform the expression in breadth-first order. In a query inside it, `rule` gets
+    * each expression as a whole ([[LogicalPlan.transformExpressions]])
     * @param rule
     * @return
     */
@@ -471,11 +470,6 @@ object Expression:
   def concatWithAnd(expr: Seq[Expression]): Expression =
     concat(expr) { case (a, b) =>
       And(a, b, NoSpan)
-    }
-
-  def concatWithEq(expr: Seq[Expression]): Expression =
-    concat(expr) { case (a, b) =>
-      Eq(a, b, NoSpan)
     }
 
   def newIdentifier(x: String): Identifier =

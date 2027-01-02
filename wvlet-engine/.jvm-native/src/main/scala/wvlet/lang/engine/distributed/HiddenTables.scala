@@ -20,7 +20,6 @@ import wvlet.lang.engine.catalog.TableFolderMissing
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.runtime.RuntimePlan
-import wvlet.lang.engine.runtime.SharedCTE
 import wvlet.lang.engine.vector.*
 
 import java.util.concurrent.ConcurrentHashMap
@@ -28,21 +27,22 @@ import scala.collection.mutable
 
 /**
   * The Iceberg tables whose folders workers of a cluster didn't see, by a metadata file of each.
-  * Queries on them run on the local engine for a while instead of failing on the workers first
+  * Queries on them run on the local engine for a while instead of failing on the workers first.
+  * `clock` gives the time in milliseconds
   */
-final class HiddenTables:
+final class HiddenTables(clock: () => Long = () => System.currentTimeMillis()):
   // Folders, with the time in milliseconds at which workers may be asked again
   private val until = ConcurrentHashMap[String, Long]()
 
   def add(metadataFile: String): Unit = until.put(
     HiddenTables.folderOf(metadataFile),
-    System.currentTimeMillis() + HiddenTables.KeptMillis
+    clock() + HiddenTables.KeptMillis
   )
 
   def contains(metadataFile: String): Boolean =
     val folder = HiddenTables.folderOf(metadataFile)
     val t      = until.getOrDefault(folder, 0L)
-    val hidden = System.currentTimeMillis() < t
+    val hidden = clock() < t
     if !hidden && t > 0 then
       until.remove(folder, t)
     hidden
@@ -63,19 +63,7 @@ object HiddenTables:
 
   /** The metadata files of the Iceberg tables on file systems that `plan` reads */
   def tablesOf(plan: RuntimePlan): Set[String] =
-    val seen = java.util.IdentityHashMap[SharedCTE, java.lang.Boolean]()
-    def loop(p: RuntimePlan): Set[String] =
-      p match
-        case s: RuntimePlan.Scan =>
-          LocalSnapshot.metadataFileOf(s.source).toSet
-        case RuntimePlan.CTERef(cte, _) =>
-          if seen.put(cte, java.lang.Boolean.TRUE) == null then
-            loop(cte.body)
-          else
-            Set.empty
-        case _ =>
-          p.children.iterator.flatMap(loop).toSet
-    loop(plan)
+    InputSize.scansOf(plan).flatMap(s => LocalSnapshot.metadataFileOf(s.source)).toSet
 
 end HiddenTables
 

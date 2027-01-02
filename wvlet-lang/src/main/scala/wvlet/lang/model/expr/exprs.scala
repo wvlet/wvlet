@@ -15,6 +15,8 @@ package wvlet.lang.model.expr
 
 import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.parser.SqlToken
 import wvlet.lang.compiler.parser.WvletToken
 import wvlet.lang.compiler.Name
@@ -96,8 +98,6 @@ case class TypedExpression(
 ) extends UnaryExpression:
   override protected def structuralType: DataType = targetType
 
-case class TableAlias(name: NameExpr, alias: NameExpr, span: Span) extends LeafExpression
-
 /**
   * variable name, function name, type name, etc. The name might have a qualifier.
   */
@@ -107,9 +107,8 @@ sealed trait NameExpr extends Expression:
   def leafName: String        = nameParts.last
   def fullName: String        = nameParts.mkString(".")
 
-  def nonLeafName: String = fullName.stripSuffix(s".${leafName}")
-  def nonEmpty: Boolean   = !isEmpty
-  def isEmpty: Boolean    =
+  def nonEmpty: Boolean = !isEmpty
+  def isEmpty: Boolean  =
     // TODO: This part is a bit ad-hoc as EmptyName can be copied during the tree transformation, so
     // we can't use the object equality like this eq EmptyName
     this.leafName == "<empty>"
@@ -216,6 +215,13 @@ object NameExpr:
 
   /** Whether the name is made only of letters, digits, and underscores */
   def isPlainName(s: String): Boolean = s.matches("[_a-zA-Z][_a-zA-Z0-9]*")
+
+  /** The name as it is written in Wvlet, in quotes unless it reads as one word */
+  def inWvlet(s: String): String =
+    if isPlainName(s) && !isWvletReserved(s) then
+      s
+    else
+      quotedInWvlet(s)
 
   /** The name in the first kind of quotes that it doesn't have in it */
   def quotedInWvlet(s: String): String =
@@ -450,26 +456,9 @@ sealed trait JoinOnTheSameColumns extends JoinCriteria:
 case class JoinUsing(columns: List[NameExpr], span: Span) extends JoinOnTheSameColumns:
   override def children: Seq[Expression] = columns
 
-case class ResolvedJoinUsing(keys: List[MultiSourceColumn], span: Span)
-    extends JoinOnTheSameColumns:
-  override def columns: List[NameExpr] = keys.map { k =>
-    k.nameExpr
-  }
-
-  override def children: Seq[Expression] = columns
-  override lazy val resolved: Boolean    = true
-
 case class JoinOn(expr: Expression, span: Span) extends JoinCriteria with UnaryExpression:
   override def child: Expression = expr
   override def toString: String  = s"JoinOn(${expr})"
-
-/**
-  * Join condition used only when join keys are resolved
-  */
-case class JoinOnEq(keys: Seq[Expression], span: Span) extends JoinCriteria with LeafExpression:
-  // require(keys.forall(_.resolved), s"all keys of JoinOnEq must be resolved: ${keys}", nodeLocation)
-
-  override def children: Seq[Expression] = keys
 
 case class SortItem(
     sortKey: Expression,
@@ -633,8 +622,6 @@ sealed trait ConditionalExpression extends Expression:
   // Statically known type, assigned at construction (issue #71)
   this.tpe = DataType.BooleanType
 
-case class NoOp(span: Span) extends ConditionalExpression with LeafExpression
-
 case class Eq(left: Expression, right: Expression, span: Span)
     extends ConditionalExpression
     with BinaryExpression:
@@ -713,14 +700,6 @@ case class TupleNotIn(tuple: Expression, list: List[Expression], span: Span)
     extends ConditionalExpression:
   override def children: Seq[Expression] = Seq(tuple) ++ list
 
-case class TupleInRelation(tuple: Expression, in: Relation, span: Span)
-    extends ConditionalExpression:
-  override def children: Seq[Expression] = Seq(tuple) ++ in.childExpressions
-
-case class TupleNotInRelation(tuple: Expression, in: Relation, span: Span)
-    extends ConditionalExpression:
-  override def children: Seq[Expression] = Seq(tuple) ++ in.childExpressions
-
 sealed trait LikeExpression extends ConditionalExpression:
   def left: Expression
   def right: Expression
@@ -747,11 +726,6 @@ case class RLike(left: Expression, right: Expression, span: Span) extends RLikeE
 
 case class NotRLike(left: Expression, right: Expression, span: Span) extends RLikeExpression:
   override def operatorName: String = "not rlike"
-
-case class Contains(left: Expression, right: Expression, span: Span)
-    extends ConditionalExpression
-    with BinaryExpression:
-  override def operatorName: String = "contains"
 
 case class DistinctFrom(left: Expression, right: Expression, span: Span)
     extends ConditionalExpression
@@ -832,9 +806,30 @@ enum BinaryExprType(val expr: String):
   case Multiply  extends BinaryExprType("*")
   case Divide    extends BinaryExprType("/")
   case DivideInt extends BinaryExprType("//")
-  case Modulus   extends BinaryExprType("%")
+
+  /** `a DIV b` of Hive and MySQL: the whole part, where DuckDB's `//` of a fraction keeps it */
+  case DivideWhole extends BinaryExprType("//")
+  case Modulus     extends BinaryExprType("%")
 
 sealed trait ArithmeticExpression extends Expression
+
+object ArithmeticBinaryExpr:
+  // The result has the type of the operand that comes later here
+  private val widths = IndexedSeq(
+    DataType.BooleanType,
+    DataType.IntType,
+    DataType.LongType,
+    DataType.FloatType,
+    DataType.DoubleType
+  )
+
+  /** The error of `DIV` with a fraction, which means the whole part only in Hive and MySQL */
+  def divOfFraction: WvletLangException = StatusCode
+    .INVALID_ARGUMENT
+    .newException(
+      "DIV needs whole numbers, but an operand can have a fraction. Write trunc(a / b) for the " +
+        "whole part of the quotient"
+    )
 
 case class ArithmeticBinaryExpr(
     exprType: BinaryExprType,
@@ -844,90 +839,41 @@ case class ArithmeticBinaryExpr(
 ) extends ArithmeticExpression
     with BinaryExpression:
 
+  /**
+    * The operands of a `DIV` for an engine without it, whose `//` truncates only integers: a
+    * DECIMAL without a fraction is cast to one. Fails for operands known to have fractions
+    */
+  def wholeOperands: (Expression, Expression) =
+    def whole(e: Expression): Expression =
+      e.dataType match
+        case DataType.FloatType | DataType.DoubleType =>
+          throw ArithmeticBinaryExpr.divOfFraction
+        case DataType.DecimalType(_, scale) if scale != DataType.IntConstant(0) =>
+          throw ArithmeticBinaryExpr.divOfFraction
+        case _: DataType.DecimalType if !e.isInstanceOf[DecimalLiteral] =>
+          Cast(e, DataType.GenericType(Name.typeName("hugeint")), span = e.span)
+        case _ =>
+          e
+    (whole(left), whole(right))
+
   override protected def structuralType: DataType =
-    left.dataType match
-      case l if l == right.dataType =>
+    val (l, r) = (left.dataType, right.dataType)
+    val (i, j) = (ArithmeticBinaryExpr.widths.indexOf(l), ArithmeticBinaryExpr.widths.indexOf(r))
+    (l, r) match
+      case _ if l == r =>
         l
-      case DataType.IntType =>
-        right.dataType match
-          case DataType.BooleanType =>
-            DataType.IntType
-          case DataType.IntType =>
-            DataType.IntType
-          case DataType.LongType =>
-            DataType.LongType
-          case DataType.FloatType =>
-            DataType.FloatType
-          case DataType.DoubleType =>
-            DataType.DoubleType
-          case DataType.DecimalType(_, _) =>
-            right.dataType
-          case _ =>
-            DataType.UnknownType
-      case DataType.LongType =>
-        right.dataType match
-          case DataType.BooleanType =>
-            DataType.LongType
-          case DataType.IntType =>
-            DataType.LongType
-          case DataType.LongType =>
-            DataType.LongType
-          case DataType.FloatType =>
-            DataType.FloatType
-          case DataType.DoubleType =>
-            DataType.DoubleType
-          case DataType.DecimalType(_, _) =>
-            right.dataType
-          case _ =>
-            DataType.UnknownType
-      case DataType.FloatType =>
-        right.dataType match
-          case DataType.BooleanType =>
-            DataType.FloatType
-          case DataType.IntType =>
-            DataType.FloatType
-          case DataType.LongType =>
-            DataType.FloatType
-          case DataType.DoubleType =>
-            DataType.DoubleType
-          case DataType.DecimalType(_, _) =>
-            DataType.FloatType
-          case _ =>
-            DataType.UnknownType
-      case DataType.DoubleType =>
-        right.dataType match
-          case DataType.BooleanType =>
-            DataType.DoubleType
-          case DataType.IntType =>
-            DataType.DoubleType
-          case DataType.LongType =>
-            DataType.DoubleType
-          case DataType.FloatType =>
-            DataType.DoubleType
-          case DataType.DecimalType(_, _) =>
-            right.dataType
-          case _ =>
-            DataType.UnknownType
-      case DataType.BooleanType =>
-        right.dataType match
-          case DataType.IntType =>
-            DataType.IntType
-          case DataType.LongType =>
-            DataType.LongType
-          case DataType.FloatType =>
-            DataType.FloatType
-          case DataType.DoubleType =>
-            DataType.DoubleType
-          case DataType.DecimalType(_, _) =>
-            right.dataType
-          case _ =>
-            DataType.UnknownType
+      case _ if i >= 0 && j >= 0 =>
+        ArithmeticBinaryExpr.widths(i.max(j))
+      case (DataType.FloatType | DataType.DoubleType, _: DataType.DecimalType) =>
+        l
+      case (_, _: DataType.DecimalType) if i >= 0 =>
+        r
       case _ =>
         DataType.UnknownType
 
   override def operatorName: String = exprType.expr.toLowerCase
 
-  override def toString: String = s"${exprType}(left:$left, right:$right)"
+  override def toString: String = s"${exprType}(left:${left}, right:${right})"
 
 end ArithmeticBinaryExpr
 
@@ -940,18 +886,6 @@ enum Sign(val symbol: String):
   case NoSign   extends Sign("")
   case Positive extends Sign("+")
   case Negative extends Sign("-")
-
-// Set quantifier
-sealed trait SetQuantifier extends LeafExpression:
-  def isDistinct: Boolean
-  override def toString: String = getClass.getSimpleName
-
-case class All(span: Span) extends SetQuantifier:
-  override def isDistinct: Boolean = false
-
-case class DistinctSet(span: Span) extends SetQuantifier:
-  override def toString: String    = "DISTINCT"
-  override def isDistinct: Boolean = true
 
 case class This(givenDataType: DataType, span: Span) extends LeafExpression:
   override protected def structuralType: DataType = givenDataType
@@ -1043,11 +977,6 @@ case class JsonLiteral(value: String, span: Span) extends Literal with LeafExpre
   this.tpe = DataType.JsonType
   override def stringValue: String = value
 
-case class TimeLiteral(value: String, span: Span) extends Literal with LeafExpression:
-  // Statically known type, assigned at construction (issue #71)
-  this.tpe = DataType.TimestampType(TimestampField.TIME, false)
-  override def stringValue: String = value
-
 case class TimestampLiteral(value: String, span: Span) extends Literal with LeafExpression:
   // Statically known type, assigned at construction (issue #71)
   this.tpe = DataType.TimestampType(TimestampField.TIMESTAMP, false)
@@ -1079,11 +1008,6 @@ case class DecimalLiteral(value: String, override val stringValue: String, span:
           TypeVariable(Name.typeName("scale"))
         )
 
-case class CharLiteral(value: String, span: Span) extends Literal with LeafExpression:
-  // Statically known type, assigned at construction (issue #71)
-  this.tpe = DataType.CharType(None)
-  override def stringValue: String = value
-
 case class DoubleLiteral(value: Double, override val stringValue: String, span: Span)
     extends Literal
     with LeafExpression:
@@ -1099,13 +1023,16 @@ case class DoubleLiteral(value: Double, override val stringValue: String, span: 
         .stripSuffix("f")
         .stripSuffix("F")
     else
-      val number = value.toString
-      // Hive's 3d and 3f. Scala.js writes 3.0 as 3
+      // Scala.js writes 3.0 as 3, which would be an integer
+      val number =
+        value.toString match
+          case s if s.forall(c => c.isDigit || c == '-') =>
+            s"${s}.0"
+          case s =>
+            s
+      // Hive's 3d and 3f
       if stringValue.lastOption.exists("dDfF".contains(_)) && !number.toLowerCase.contains("e") then
-        if number.contains(".") then
-          s"${number}e0"
-        else
-          s"${number}.0e0"
+        s"${number}e0"
       else
         number
 
@@ -1162,14 +1089,20 @@ case class IntervalLiteral(
 /**
   * Duration unit for task-oriented flow syntax (e.g., 5m, 30s, 2h, 1d, 100ms)
   */
-enum DurationUnit(val suffix: String, val toMillis: Long => Long):
-  case Milliseconds extends DurationUnit("ms", identity)
-  case Seconds      extends DurationUnit("s", _ * 1000L)
-  case Minutes      extends DurationUnit("m", _ * 60000L)
-  case Hours        extends DurationUnit("h", _ * 3600000L)
-  case Days         extends DurationUnit("d", _ * 86400000L)
+enum DurationUnit(val suffix: String, val millis: Long):
+  case Milliseconds extends DurationUnit("ms", 1L)
+  case Seconds      extends DurationUnit("s", 1000L)
+  case Minutes      extends DurationUnit("m", 60000L)
+  case Hours        extends DurationUnit("h", 3600000L)
+  case Days         extends DurationUnit("d", 86400000L)
+
+  /** At most [[DurationUnit.MaxMillis]], so that a time plus the duration is never negative */
+  def toMillis(value: Long): Long = value.min(DurationUnit.MaxMillis / millis) * millis
 
 object DurationUnit:
+  /** About 10,000 years */
+  val MaxMillis: Long = 10000L * 366 * 86400000L
+
   def fromSuffix(s: String): Option[DurationUnit] =
     s match
       case "ms" =>
@@ -1196,22 +1129,24 @@ case class DurationLiteral(value: Long, unit: DurationUnit, span: Span) extends 
 
 object IntervalField:
   private val aliases: Map[String, IntervalField] = Map(
-    "dow"          -> DayOfWeek,
+    "dow"          -> DayOfWeekFromSunday,
+    "isodow"       -> DayOfWeek,
     "doy"          -> DayOfYear,
     "yow"          -> YearOfWeek,
     "day_of_month" -> Day
   )
 
+  // `dow` is only a field of EXTRACT: in `interval '1 day' dow` it is an alias
   def unapply(name: String): Option[IntervalField] = IntervalField
     .values
-    .find(_.name.equalsIgnoreCase(name))
+    .find(f => f != DayOfWeekFromSunday && f.name.equalsIgnoreCase(name))
 
   /** The unit of an interval, singular or plural as in DuckDB (`DAY`, `days`) */
   def ofUnit(name: String): Option[IntervalField] = unapply(name).orElse(
     Option.when(name.length > 1 && name.toLowerCase.endsWith("s"))(name.init).flatMap(unapply)
   )
 
-  /** A field of EXTRACT, which also accepts Trino's abbreviations such as DOW and DAY_OF_MONTH */
+  /** A field of EXTRACT, which also accepts abbreviations such as DOY and DAY_OF_MONTH */
   def extractField(name: String): Option[IntervalField] = unapply(name).orElse(
     aliases.get(name.toLowerCase)
   )
@@ -1219,20 +1154,25 @@ object IntervalField:
 enum IntervalField(val name: String):
   override def toString: String = name
 
-  case Year           extends IntervalField("year")
-  case Quarter        extends IntervalField("quarter")
-  case Month          extends IntervalField("month")
-  case Week           extends IntervalField("week")
-  case Day            extends IntervalField("day")
-  case DayOfWeek      extends IntervalField("day_of_week")
-  case DayOfYear      extends IntervalField("day_of_year")
-  case YearOfWeek     extends IntervalField("year_of_week")
-  case Hour           extends IntervalField("hour")
-  case Minute         extends IntervalField("minute")
-  case Second         extends IntervalField("second")
-  case TimezoneHour   extends IntervalField("timezone_hour")
-  case TimezoneMinute extends IntervalField("timezone_minute")
-  case Epoch          extends IntervalField("epoch")
+  case Year    extends IntervalField("year")
+  case Quarter extends IntervalField("quarter")
+  case Month   extends IntervalField("month")
+  case Week    extends IntervalField("week")
+  case Day     extends IntervalField("day")
+
+  /** 1 (Monday) to 7 (Sunday) */
+  case DayOfWeek extends IntervalField("day_of_week")
+
+  /** 0 (Sunday) to 6 (Saturday) */
+  case DayOfWeekFromSunday extends IntervalField("dow")
+  case DayOfYear           extends IntervalField("day_of_year")
+  case YearOfWeek          extends IntervalField("year_of_week")
+  case Hour                extends IntervalField("hour")
+  case Minute              extends IntervalField("minute")
+  case Second              extends IntervalField("second")
+  case TimezoneHour        extends IntervalField("timezone_hour")
+  case TimezoneMinute      extends IntervalField("timezone_minute")
+  case Epoch               extends IntervalField("epoch")
 
 private object ValueTypes:
   /** The type of values of an array or a map: their only type, or any. A uuid is a string */
@@ -1383,17 +1323,11 @@ enum JsonObjectModifier(val expr: String):
 
 abstract sealed class CurrentTimeBase(name: String, precision: Option[Int]) extends LeafExpression
 
-case class CurrentTime(precision: Option[Int], span: Span)
-    extends CurrentTimeBase("current_time", precision)
-
 case class CurrentDate(precision: Option[Int], span: Span)
     extends CurrentTimeBase("current_date", precision)
 
 case class CurrentTimestamp(precision: Option[Int], span: Span)
     extends CurrentTimeBase("current_timestamp", precision)
-
-case class CurrentLocalTime(precision: Option[Int], span: Span)
-    extends CurrentTimeBase("localtime", precision)
 
 case class CurrentLocalTimeStamp(precision: Option[Int], span: Span)
     extends CurrentTimeBase("localtimestamp", precision)
@@ -1414,9 +1348,6 @@ case class Cast(expr: Expression, castType: DataType, tryCast: Boolean = false, 
     extends UnaryExpression:
   override def child: Expression                  = expr
   override protected def structuralType: DataType = castType
-
-case class SchemaProperty(key: NameExpr, value: Expression, span: Span) extends Expression:
-  override def children: Seq[Expression] = Seq(key, value)
 
 sealed trait TableElement extends Expression
 
@@ -1502,7 +1433,9 @@ case class InterpolatedString(
     parts: List[Expression],
     givenDataType: DataType,
     isTripleQuote: Boolean,
-    span: Span
+    span: Span,
+    // Whether the standard library has the text, also once its function is inlined into a query
+    isFromStdLib: Boolean = false
 ) extends Expression:
   override protected def structuralType: DataType = givenDataType
   override def children: Seq[Expression]          = parts

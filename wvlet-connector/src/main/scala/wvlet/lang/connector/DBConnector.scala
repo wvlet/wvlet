@@ -21,19 +21,12 @@ import wvlet.lang.catalog.Catalog.TableColumn
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.catalog.Catalog.TableSchema
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.QueryCancel
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.connector.SqlConnector
 import wvlet.lang.compiler.remote.DuckDBFileAccess
 import wvlet.lang.compiler.query.QueryProgressMonitor
-import wvlet.lang.model.DataType.NamedType
-import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.DataType
-import wvlet.lang.model.RelationType
-import wvlet.lang.model.plan.LogicalPlan
-import wvlet.lang.model.plan.*
-import wvlet.lang.api.StatusCode
 import wvlet.lang.connector.codec.JDBCCodec
 import wvlet.uni.log.LogSupport
 import wvlet.uni.weaver.Weaver
@@ -319,18 +312,24 @@ trait DBConnector(val dbType: DBType, workEnv: WorkEnv)
     None
   )
 
+  /** A condition for the rows of `information_schema` that `name` means in this database */
+  protected def nameIs(column: String, name: String): String =
+    s"${column} = ${dbType.stringLiteral(name)}"
+
   private def tableDefsOf(
       catalog: String,
       schema: String,
       table: Option[String]
   ): List[Catalog.TableDef] =
-    val tableFilter = table.fold("")(t => s" and table_name = ${dbType.stringLiteral(t)}")
+    val tableFilter = table.fold("")(t => s" and ${nameIs("table_name", t)}")
     val columns     = List.newBuilder[JDBCColumn]
     runQuery(
       s"""select table_catalog, table_schema, table_name, column_name, ordinal_position, column_default, is_nullable, data_type
              |from information_schema.columns
-             |where table_catalog = ${dbType.stringLiteral(catalog)} and table_schema = ${dbType
-          .stringLiteral(schema)}${tableFilter}""".stripMargin
+             |where ${nameIs("table_catalog", catalog)} and ${nameIs(
+          "table_schema",
+          schema
+        )}${tableFilter}""".stripMargin
     ): rs =>
       while rs.next() do
         columns +=
@@ -362,8 +361,8 @@ trait DBConnector(val dbType: DBType, workEnv: WorkEnv)
     val foundTables = List.newBuilder[TableName]
     runQuery(
       s"""select * from information_schema.tables
-             |where table_catalog = ${dbType.stringLiteral(catalog)} and table_schema = ${dbType
-          .stringLiteral(schema)}""".stripMargin
+             |where ${nameIs("table_catalog", catalog)} and ${nameIs("table_schema", schema)}"""
+        .stripMargin
     ) { rs =>
       while rs.next() do
         foundTables +=
@@ -380,8 +379,10 @@ trait DBConnector(val dbType: DBType, workEnv: WorkEnv)
   def listSchemas(catalog: String): List[TableSchema] =
     val foundSchemas = List.newBuilder[TableSchema]
     runQuery(
-      s"""select schema_name from information_schema.schemata where catalog_name = ${dbType
-          .stringLiteral(catalog)}"""
+      s"""select schema_name from information_schema.schemata where ${nameIs(
+          "catalog_name",
+          catalog
+        )}"""
     ) { rs =>
       while rs.next() do
         foundSchemas += TableSchema(catalog = Some(catalog), name = rs.getString(1))
@@ -390,12 +391,9 @@ trait DBConnector(val dbType: DBType, workEnv: WorkEnv)
 
   def getSchema(catalog: String, schema: String): Option[TableSchema] =
     val foundSchemas = Seq.newBuilder[TableSchema]
-    runQuery(
-      s"""select * from information_schema.schemata
-             |where catalog_name = ${dbType.stringLiteral(catalog)} and schema_name = ${dbType
-          .stringLiteral(schema)}
-             |""".stripMargin
-    ) { rs =>
+    runQuery(s"""select * from information_schema.schemata
+             |where ${nameIs("catalog_name", catalog)} and ${nameIs("schema_name", schema)}
+             |""".stripMargin) { rs =>
       while rs.next() do
         foundSchemas += TableSchema(catalog = Some(catalog), name = rs.getString("schema_name"))
     }

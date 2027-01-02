@@ -1,7 +1,6 @@
 package wvlet.lang.compiler.analyzer.duckdb
 
 import wvlet.uni.control.Control.withResource
-import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.connector.JdbcDriver
 import wvlet.lang.compiler.remote.DuckDBFileAccess

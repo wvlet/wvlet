@@ -14,17 +14,20 @@
 package wvlet.lang.compiler
 
 import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.uni.test.UniTest
+import wvlet.uni.io.IOPath
 
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.FileTime
 
-class SourceIOTest extends UniTest:
+class SourceIOTest extends TestFolders:
   private def newFolder(): Path =
     Files.createDirectories(Path.of("target"))
-    Files.createTempDirectory(Path.of("target"), "source-io-test")
+    val dir = Files.createTempDirectory(Path.of("target"), "source-io-test")
+    deleteAfterAll(IOPath.parse(dir.toString))
+    dir
 
   test("should read the last-modified time of a file, and 0 for a missing one") {
     val dir  = newFolder()
@@ -35,6 +38,20 @@ class SourceIOTest extends UniTest:
     SourceIO.lastUpdatedAt(file.toString) shouldBe 1_700_000_000_000L
   }
 
+  test("should see an edit of a linked file, and a link to another file") {
+    val dir              = newFolder()
+    val file             = Files.writeString(dir.resolve("a.wv"), "select 1")
+    val link             = Files.createSymbolicLink(dir.resolve("link.wv"), file.toAbsolutePath)
+    val linkedAt         = Files.getLastModifiedTime(link, LinkOption.NOFOLLOW_LINKS).toMillis
+    def setTime(t: Long) = Files.setLastModifiedTime(file, FileTime.fromMillis(t))
+    setTime(linkedAt - 60000L)
+    SourceIO.lastUpdatedAt(link.toString) shouldBe linkedAt
+    setTime(linkedAt + 60000L)
+    SourceIO.lastUpdatedAt(link.toString) shouldBe linkedAt + 60000L
+    Files.delete(file)
+    SourceIO.lastUpdatedAt(link.toString) shouldBe 0L
+  }
+
   test("should list source files in natural order, numbers compared as numbers") {
     val dir = newFolder()
     List("q10.wv", "q2.wv", "q1.wv", "notes.txt").foreach(f =>
@@ -42,6 +59,23 @@ class SourceIOTest extends UniTest:
     )
     CompilationUnit.fromPath(dir.toString).map(_.sourceFile.fileName) shouldBe
       List("q1.wv", "q2.wv", "q10.wv")
+  }
+
+  test("should read a query file by its path in the work folder") {
+    val dir = newFolder()
+    // Subfolders are read if the folder itself has a source file
+    Files.writeString(dir.resolve("top.wv"), "select 1")
+    for (folder, i) <- List("a", "b").zipWithIndex do
+      Files.createDirectories(dir.resolve(folder))
+      Files.writeString(dir.resolve(s"${folder}/daily.wv"), s"from [[${i}]] as t(id)")
+    for path <- List(dir, dir.toAbsolutePath) do
+      val compiler = Compiler(
+        CompilerOptions(sourceFolders = List(path.toString), workEnv = WorkEnv(path.toString))
+      )
+      for (folder, i) <- List("a", "b").zipWithIndex do
+        val unit   = CompilationUnit.fromWvletString(s"from '${folder}/daily.wv'")
+        val result = compiler.compileSingleUnit(unit)
+        GenSQL.generateSQL(unit)(using result.context) shouldContain s"(${i})"
   }
 
   test("should recompile a source file edited after the last compile") {

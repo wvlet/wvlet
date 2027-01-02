@@ -15,9 +15,11 @@ package wvlet.lang.engine.plan
 
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
-import wvlet.lang.engine.catalog.*
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.exec.*
+import wvlet.lang.engine.expr.Selection
 import wvlet.lang.engine.expr.*
+import wvlet.lang.engine.runtime.FactorOr
 import wvlet.lang.engine.vector.*
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
@@ -36,9 +38,12 @@ trait PlannerSubqueries:
   private[engine] def conjuncts(e: Expression): List[Expression] = factorOrs(splitConjuncts(e))
 
   /** Factor the common conjuncts out of the `or`s among conjuncts, when FactorOr is enabled */
-  private[engine] def factorOrs(conds: List[Expression]): List[Expression] =
+  private[engine] def factorOrs(
+      conds: List[Expression],
+      isSafe: Expression => Boolean = cannotFail
+  ): List[Expression] =
     if enabled(Optimization.FactorOr) then
-      conds.flatMap(factorOr)
+      conds.flatMap(factorOr(_, isSafe))
     else
       conds
 
@@ -57,35 +62,62 @@ trait PlannerSubqueries:
         List(other)
 
   /** (a and b) or (a and c) => a and (b or c), so join keys inside OR branches become usable */
-  private[plan] def factorOr(e: Expression): List[Expression] =
+  private[plan] def factorOr(
+      e: Expression,
+      isSafe: Expression => Boolean = cannotFail
+  ): List[Expression] =
     e match
       case o: Or =>
-        val branches = splitOr(o).map(splitAnd)
-        val keyed    = branches.map(_.map(c => (SourceKey.of(c), c)))
-        val keySets  = keyed.map(_.map(_._1).toSet)
-        val common   = keySets.reduce(_ intersect _)
-        if common.isEmpty then
-          List(e)
-        else
-          val commonExprs = keyed
-            .head
-            .collect {
-              case (k, c) if common.contains(k) =>
-                c
-            }
-          val rest = keyed.map(
-            _.collect {
-              case (k, c) if !common.contains(k) =>
-                c
-            }
-          )
-          if rest.exists(_.isEmpty) then
-            commonExprs
-          else
-            commonExprs :+
+        FactorOr.takeOut(splitOr(o).map(splitAnd))(SourceKey.of, isSafe) match
+          case None =>
+            List(e)
+          case Some((taken, rest)) if rest.exists(_.isEmpty) =>
+            taken
+          case Some((taken, rest)) =>
+            taken :+
               rest.map(_.reduce((a, b) => And(a, b, NoSpan))).reduce((a, b) => Or(a, b, NoSpan))
       case other =>
         List(other)
+
+  /**
+    * Whether an unbound condition can't fail on any row: comparisons of columns and literals of one
+    * type, which need no cast, and AND, OR, and NOT of them. `Selection.isSafe` tells it for bound
+    * ones
+    */
+  private def cannotFail(e: Expression): Boolean =
+    def comparable(es: Expression*): Boolean =
+      val types = es.map(_.dataType)
+      es.forall {
+        case _: NameExpr | _: Literal =>
+          true
+        case _ =>
+          false
+      } && types.forall(_.isResolved) &&
+      (types.forall(_.isNumeric) || types.map(_.typeName).distinct.size == 1)
+    e match
+      case c @ (
+            _: Eq | _: NotEq | _: LessThan | _: LessThanOrEq | _: GreaterThan | _: GreaterThanOrEq |
+            _: Between | _: NotBetween | _: In | _: NotIn
+          ) =>
+        comparable(
+          c.children
+            .collect { case x: Expression =>
+              x
+            }*
+        )
+      case IsNull(c, _) =>
+        comparable(c)
+      case IsNotNull(c, _) =>
+        comparable(c)
+      case c @ (_: And | _: Or | _: Not | _: ParenthesizedExpression) =>
+        c.children
+          .forall { case x: Expression =>
+            cannotFail(x)
+          }
+      case _ =>
+        false
+
+  end cannotFail
 
   private[plan] def splitAnd(e: Expression): List[Expression] =
     e match
@@ -394,6 +426,7 @@ trait PlannerSubqueries:
     */
   private[plan] def planCorrelated[P](
       sub: Relation,
+      outer: Schema,
       plan: Relation => P,
       filtered: Filter => P
   ): (P, List[Expression], Option[List[Attribute]]) =
@@ -408,9 +441,21 @@ trait PlannerSubqueries:
     body match
       case f: Filter =>
         // Planning is lazy, so planning the child only to learn its schema is cheap
-        val childSchema         = namedColumns(f.child)
-        val (local, correlated) = conjuncts(f.filterExpr).partition(c => bindsIn(c, childSchema))
-        val body                =
+        val childSchema = namedColumns(f.child)
+        // The subquery's expressions don't know the types of outer columns
+        def isSafe(c: Expression): Boolean =
+          cannotFail(c) ||
+            !hasSubquery(c) && (
+              try
+                Selection.isSafe(residualBinder(outer, childSchema).bind(c))
+              catch
+                case _: ColumnNotFound =>
+                  false
+            )
+        val (local, correlated) = factorOrs(splitConjuncts(f.filterExpr), isSafe).partition(c =>
+          bindsIn(c, childSchema)
+        )
+        val body =
           if local.isEmpty then
             plan(f.child)
           else
@@ -420,6 +465,40 @@ trait PlannerSubqueries:
         throw StatusCode
           .NOT_IMPLEMENTED
           .newException(s"Unsupported correlated subquery shape: ${other.nodeName}")
+
+  end planCorrelated
+
+  /**
+    * The error of a correlated scalar subquery over rows of `outer`, which failed with `alone` when
+    * planned alone and with `joined` when joined to the rows: `alone` if it misses a column that
+    * isn't of `outer` either, such as one of an enclosing query further out
+    */
+  private[engine] def correlationError(
+      alone: ColumnNotFound,
+      joined: Throwable,
+      outer: Schema
+  ): ColumnNotFound =
+    def outerColumn(e: ColumnNotFound): Option[String] = e
+      .column
+      .collect {
+        case (qualifier, name) if BindScope(outer).find(qualifier, name).isDefined =>
+          (qualifier.toList :+ name).mkString(".")
+      }
+    (outerColumn(alone), joined) match
+      case (None, _) =>
+        alone
+      case (_, e: ColumnNotFound) if outerColumn(e).isEmpty =>
+        e
+      case (Some(column), e) =>
+        val unsupported = UnsupportedCorrelation(
+          e match
+            case w: WvletLangException =>
+              w.message
+            case _ =>
+              s"Unsupported correlated scalar subquery: it can read ${column} of the outer row only in equalities of its filter, such as x = ${column}"
+        )
+        alone.errorNodes.foreach(unsupported.addErrorNode)
+        unsupported
 
   private[engine] def bindsIn(e: Expression, schema: Schema): Boolean =
     try
@@ -504,7 +583,7 @@ trait PlannerSubqueries:
       filtered: Filter => P
   ): P =
     val outer                      = b.op(p).schema
-    val (inner, correlated, items) = planCorrelated(s.sub, plan, filtered)
+    val (inner, correlated, items) = planCorrelated(s.sub, outer, plan, filtered)
     val innerSchema                = b.op(inner).schema
     val (pairs, rest)              = correlationKeys(correlated, innerSchema, outer)
     val lb                         = Binder(this, BindScope(outer))
@@ -614,44 +693,54 @@ trait PlannerSubqueries:
       throw StatusCode
         .NOT_IMPLEMENTED
         .newException("Unsupported correlated scalar subquery with GROUP BY or HAVING")
-    val (inner, correlated, items) = planCorrelated(sub, plan, filtered)
+    val (inner, correlated, items) = planCorrelated(sub, outerSchema, plan, filtered)
     val innerSchema                = b.op(inner).schema
     val (pairs, rest)              = correlationKeys(correlated, innerSchema, outerSchema)
     if rest.nonEmpty || pairs.isEmpty then
+      // A column of neither side is the error to report
+      rest.foreach(residualBinder(outerSchema, innerSchema).bind)
       throw StatusCode
         .NOT_IMPLEMENTED
         .newException(
-          s"Unsupported correlated scalar subquery: only equality correlations are supported: ${rest
-              .map(_.toString)
-              .mkString(", ")} (outer: ${outerSchema.names.mkString(",")}; inner: ${innerSchema
-              .names
-              .mkString(",")})"
+          "Unsupported correlated scalar subquery: its filter can read the outer row only in equalities, such as inner_column = outer_column"
         )
-    val innerScope = BindScope(innerSchema)
-    val ib         = Binder(this, innerScope)
-    val ob         = Binder(this, BindScope(outerSchema))
-    val keyNames   = pairs.indices.map(_ => hiddenName("k"))
+    val ib       = Binder(this, BindScope(innerSchema))
+    val ob       = Binder(this, BindScope(outerSchema))
+    val keyNames = pairs.indices.map(_ => hiddenName("k"))
     // Rows whose keys are equal once compared ('1' and '01' with a number) are one group
-    val (outerKeys, innerKeys) = joinKeys(ob, ib, pairs.map(_.swap))
-    val aggCtx                 = AggContext(innerScope, keyNames, innerKeys, singleRow = true)
+    val (outerKeys, bodyKeys) = joinKeys(ob, ib, pairs.map(_.swap))
     items.foreach(its => requireOneColumn(its.size))
-    val item = items
+    val bodyItem = items
       .flatMap(_.headOption)
       .getOrElse {
         throw StatusCode.NOT_IMPLEMENTED.newException("A scalar subquery needs a select item")
       }
-    val value = Binder(this, BindScope(aggCtx.outputSchema), Some(aggCtx)).bind(item)
-    // An item without an aggregate call reads the group's only row, and SQL fails for an outer
-    // row whose group has several: the groups' row counts are checked above the join. Not for
-    // `select distinct`, whose rows are the group's distinct values
     val distinct =
       stripWrappers(sub) match
         case _: Distinct =>
-          true
+          !Binder.containsAggregate(bodyItem)
         case _ =>
           false
+    val (rows, innerKeys, item) =
+      if distinct then
+        // The distinct values of each group, NULL among them, are its rows
+        val v      = ib.bind(bodyItem)
+        val name   = hiddenName("v")
+        val schema = Schema(
+          keyNames.zip(bodyKeys).map((n, k) => Field(n, k.ptype)) :+ Field(name, v.ptype)
+        )
+        val values = b.aggregate(inner, bodyKeys :+ v, IndexedSeq.empty, schema)
+        val refs   = bodyKeys.indices.map(i => ColRef(i, bodyKeys(i).ptype, keyNames(i)))
+        (values, refs, UnquotedIdentifier(name, bodyItem.span))
+      else
+        (inner, bodyKeys, bodyItem)
+    val rowsSchema = b.op(rows).schema
+    val aggCtx     = AggContext(BindScope(rowsSchema), keyNames, innerKeys, singleRow = true)
+    val value      = Binder(this, BindScope(aggCtx.outputSchema), Some(aggCtx)).bind(item)
+    // An item without an aggregate call reads the group's only row, and SQL fails for an outer
+    // row whose group has several: the groups' row counts are checked above the join
     val rowCount =
-      Option.unless(aggCtx.callsAggregate || distinct)(
+      Option.unless(aggCtx.callsAggregate)(
         aggCtx.addCall(
           AggCall(
             "count_star",
@@ -663,7 +752,7 @@ trait PlannerSubqueries:
         )
       )
     val calls     = aggCtx.calls.toIndexedSeq
-    val agg       = b.aggregate(inner, innerKeys, calls, aggCtx.outputSchema)
+    val agg       = b.aggregate(rows, innerKeys, calls, aggCtx.outputSchema)
     val valueName = hiddenName("sq")
     val proj      = b.project(
       agg,
@@ -686,7 +775,7 @@ trait PlannerSubqueries:
     val empty =
       if aggCtx.callsAggregate then
         emptyGroupValue(
-          innerSchema,
+          rowsSchema,
           innerKeys,
           calls,
           aggCtx.outputSchema,
@@ -929,7 +1018,7 @@ trait PlannerSubqueries:
       filtered: Filter => P
   ): (P, String) =
     val outerSchema                = b.op(outer).schema
-    val (inner, correlated, items) = planCorrelated(sub, plan, filtered)
+    val (inner, correlated, items) = planCorrelated(sub, outerSchema, plan, filtered)
     val innerSchema                = b.op(inner).schema
     checkExistsItems(sub, items, outerSchema)
     if alwaysExists(sub, items, correlated, outerSchema, innerSchema) then
@@ -1099,8 +1188,15 @@ trait PlannerSubqueries:
 
   end bindTupleInSubquery
 
-  def bindExists(binder: Binder, e: Exists): VExpr =
-    val op = Planner.nested(this).plan(subqueryRelation(e.child))
-    Const(op.next() != null, PType.Bool)
+  def bindExists(binder: Binder, e: Exists): VExpr = Const(
+    Planner.nested(this).hasRows(subqueryRelation(e.child)),
+    PType.Bool
+  )
+
+  /** Whether an uncorrelated subquery has a row, reading no more batches than it takes to know */
+  private[engine] def hasRows(sub: Relation): Boolean =
+    val op = plan(sub)
+    try Iterator.continually(op.next()).takeWhile(_ != null).exists(_.size > 0)
+    finally op.close()
 
 end PlannerSubqueries

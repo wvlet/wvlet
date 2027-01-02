@@ -15,8 +15,6 @@ BLOB is kept as text	function/string/sha256.test	16	rows differ	745c3d742946	1
 BLOB is kept as text	function/string/test_printf.test	67	rows differ	463dd8c9c3ca	1
 BLOB is kept as text	function/string/test_repeat.test	65	same values, other class	07c98cc7bd9d	1
 BLOB is kept as text	json/scalar/test_json_extract.test	121	same values, other class	598776d59365	1
-BLOB is kept as text	json/scalar/test_json_extract.test	151	same values, other class	66e3a7787dfe	1
-BLOB is kept as text	json/scalar/test_json_value.test	90	same values, other class	c154bb15678b	1
 BLOB is kept as text	json/test_json_cast.test	143	same values, other class	a5639d5e4a92	1
 BLOB is kept as text	types/blob/test_blob.test	104	same values, other class	db7207a31478	1
 BLOB is kept as text	types/blob/test_blob.test	66	the engine accepts what must fail	1db96ff1722c	1
@@ -62,7 +60,6 @@ JSON functions and casts	json/scalar/test_json_create.test	382	rows differ	be59b
 JSON functions and casts	json/scalar/test_json_decimal_no_integer_digits.test	52	rows differ	a26f40823ece	1
 JSON functions and casts	json/scalar/test_json_value.test	28	rows differ	8c040b550529	1
 JSON functions and casts	json/scalar/test_json_value.test	33	rows differ	491e533d2980	1
-JSON functions and casts	json/test_json_cast.test	133	same values, other class	e8e401e0eecc	1
 JSON is kept as text	json/issues/internal_issue391.test	10	same values, other class	50a7f53cc58d	1
 JSON is kept as text	json/issues/issue15038.test	49	same values, other class	1aec712f218d	1
 JSON is kept as text	json/issues/issue15038.test	61	same values, other class	6b5e5dcc3315	1
@@ -123,7 +120,6 @@ JSON is kept as text	sql_export/json_ordering.test	26	same values, other class	f
 JSON is kept as text	types/variant/json_cast.test	113	same values, other class	aacddb45a5c0	1
 JSON is kept as text	json/test_json_empty_object.test	42	rows differ	de3d3609327e	1
 LIKE and regular expressions	error/test_try_constant_regex.test	54	the engine accepts what must fail	cb00ff999fcf	1
-LIKE and regular expressions	function/string/regex_extract.test	157	the engine accepts what must fail	5bd4dc1ddaa1	1
 LIKE and regular expressions	function/string/regex_extract.test	62	the engine accepts what must fail	ce6c43a65d00	1
 LIKE and regular expressions	function/string/regex_extract.test	85	the engine accepts what must fail	c5d26c2b0475	1
 LIKE and regular expressions	function/string/regex_extract_all.test	539	the engine accepts what must fail	6d85f0ac6a02	1
@@ -134,21 +130,8 @@ DuckDB departs from standard SQL	join/inner/test_using_chain.test	68	rows differ
 DuckDB departs from standard SQL	join/natural/natural_join.test	46	rows differ	f29f1ef07df2	1
 DuckDB departs from standard SQL	join/pushdown/pushdown_generated_columns.test	16	rows differ	400f6a2f19fd	1
 NaN, -0.0 and infinity	window/test_boundary_expr.test	96	rows differ	a2b666325d54	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/test_string_cast.test	246	rows differ	c76611b16310	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/test_string_cast.test	251	rows differ	3801b83c2a32	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/timestamp_casts.test	154	rows differ	9904f3cf660b	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/date_trunc_fixed_overflow.test	7	the engine accepts what must fail	0b0b28a85efd	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/date_trunc_fixed_overflow.test	7	the engine accepts what must fail	3094ae50753d	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/date_trunc_fixed_overflow.test	7	the engine accepts what must fail	61eabec82a3a	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/date_trunc_fixed_overflow.test	7	the engine accepts what must fail	82101903b2ad	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/epoch.test	53	the engine accepts what must fail	a7420af151f5	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/icu_get_time_overflow.test	12	the engine accepts what must fail	47db1ec38d8e	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/make_date.test	224	the engine accepts what must fail	591e1f930466	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/make_date.test	309	the engine accepts what must fail	5fce030878df	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/test_timestamp_lower_bound.test	26	the engine accepts what must fail	22ccf9b75139	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/test_timestamp_lower_bound.test	36	rows differ	76349dba8eb7	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	parser/reject_accidental_type_syntax.test	6	the engine accepts what must fail	66af023f6ab1	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	timezone/test_icu_parse_time_zone_per_row.test	18	rows differ	1953fb3de9b8	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/timestamp_ns_interval_add.test	12	rows differ	f39d397af736	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/timestamp_ns_interval_add.test	337	the engine accepts what must fail	2a4e2d95535a	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/timestamp_ns_interval_add.test	342	the engine accepts what must fail	7387d63bb106	1
@@ -215,17 +198,9 @@ a cast to a narrow DECIMAL is not checked	types/decimal/decimal_promotion.test	5
 a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	32	the engine accepts what must fail	3c0fe8538bb0	2
 a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	36	the engine accepts what must fail	6ca7b109d18b	2
 an ambiguous column is accepted	binder/duplicate_alias.test	34	the engine accepts what must fail	adfcc48be755	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	function/date/date_trunc_stats_out_of_range.test	21	the engine accepts what must fail	c72a14648f2e	1
-dates and timestamps: limits, infinity and BC	aggregate/aggregates/test_avg_timestamp_infinity.test	132	rows differ	6c76b1b4c65e	1
-dates and timestamps: limits, infinity and BC	aggregate/aggregates/test_avg_timestamp_infinity.test	73	rows differ	6c76b1b4c65e	1
 dates and timestamps: limits, infinity and BC	types/date/date_try_cast.test	120	rows differ	4ae6d4189892	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	130	rows differ	c5fa537ad963	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	151	rows differ	05c0680232ec	1
 dates and timestamps: limits, infinity and BC	types/date/date_try_cast.test	56	rows differ	4df71258ccb3	1
 dates and timestamps: limits, infinity and BC	types/date/date_try_cast.test	84	rows differ	c0c04402420d	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	94	rows differ	c8807da567b1	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/timestamp/timestamp_limits.test	68	the engine accepts what must fail	af9106dd31f3	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/timestamp/timestamp_offset_boundaries.test	5	rows differ	6906a209f6b9	1
 casts to narrow and unsigned integers are not checked	function/generic/test_barrier.test	48	the engine accepts what must fail	a92f06c71e93	1
 casts to narrow and unsigned integers are not checked	function/list/lambdas/reduce_initial.test	560	the engine accepts what must fail	4dbacfdf06e1	1
 casts to narrow and unsigned integers are not checked	function/numeric/test_round_integers.test	69	the engine accepts what must fail	b860fa3cf19e	1
@@ -244,23 +219,11 @@ column types of nested elements	types/variant/variant_cast_parent_path_order.tes
 column types of nested elements	types/variant/variant_cast_parent_path_order.test	25	same values, other class	9ad3b542fc62	1
 column types of nested elements	types/variant/variant_cast_parent_path_order.test	31	same values, other class	4312ab97bd28	1
 concat, concat_ws and repeat print a list as Scala does	function/string/test_concat_ws.test	70	the engine accepts what must fail	447f817f14bd	1
-dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	143	rows differ	8cb1d20e2e63	1
-dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	143	rows differ	f93c8872b125	1
-dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	155	rows differ	2da26d4b9f6f	1
-dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	155	rows differ	78c07d7566c8	1
-dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	161	rows differ	d1832142380d	3
-dates and timestamps: limits, infinity and BC	function/timestamp/test_timestamp_lower_bound.test	21	the engine accepts what must fail	b00bea704171	1
 dates and timestamps: limits, infinity and BC	function/timestamp/test_timestamp_lower_bound.test	31	rows differ	b8e6270a06dd	1
-dates and timestamps: limits, infinity and BC	types/date/date_limits.test	140	the engine accepts what must fail	a79a959314dc	1
 dates and timestamps: limits, infinity and BC	types/date/test_bc_dates.test	31	rows differ	ef55031c5814	1
 dates and timestamps: limits, infinity and BC	types/date/test_bc_dates.test	67	rows differ	b330e6c69b39	1
-dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	209	rows differ	340d891fc017	1
-dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	265	rows differ	177ceb295d7f	1
-dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	281	rows differ	01a2300596e8	1
-dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	289	rows differ	e4b49b3f9e57	1
+dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	209	rows differ	28236758ac78	1
 dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	92	rows differ	475388600c2d	1
-dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	102	rows differ	dcf8f2f69328	1
-dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	87	rows differ	42d3e9e563f2	1
 decimal types, rounding and precision	function/numeric/decimal_mod.test	27	same values, other class	fb51f38290e8	1
 decimal types, rounding and precision	types/decimal/test_decimal.test	54	rows differ	e8bf4dd91e6d	1
 distances of FLOAT[] are computed in doubles	function/list/list_cosine_similarity.test	17	rows differ	209bdce87995	1
@@ -280,33 +243,12 @@ integer arithmetic does not overflow	function/string/test_substring.test	280	the
 integer arithmetic does not overflow	function/string/test_substring.test	285	the engine accepts what must fail	167df8aa6668	1
 integer arithmetic does not overflow	function/string/test_substring.test	290	the engine accepts what must fail	0d133123f2cc	1
 integer arithmetic does not overflow	function/struct/struct_extract_null_struct.test	36	the engine accepts what must fail	5f6c68588b8e	1
-integer arithmetic does not overflow	overflow/test_numeric_overflow.test	70	rows differ	abdd4bfc6b4a	1
 integer arithmetic does not overflow	types/decimal/decimal_arithmetic.test	177	the engine accepts what must fail	e4b0e96dc74c	1
 integer arithmetic does not overflow	types/nested/list/test_list_extract.test	194	the engine accepts what must fail	a57a94ba7530	1
 integer arithmetic does not overflow	types/nested/list/test_list_extract.test	199	the engine accepts what must fail	9b81192c8db2	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	202	rows differ	7266bab237b6	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	207	rows differ	03b6e66e79a7	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	234	rows differ	889df45e4d88	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	239	rows differ	36534fa1672c	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	244	rows differ	960073d51c9a	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	344	rows differ	cb6626bc3c41	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	354	rows differ	1ccbe77b7573	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	378	rows differ	5028a73e6378	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	383	rows differ	fd0bbb6fa2fd	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	395	rows differ	e3293f072a30	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	62	rows differ	daae7ab1083e	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	67	rows differ	380b406088c8	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	72	rows differ	3dc2de4845a7	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	77	rows differ	28c6f904f757	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	84	rows differ	e22e59fd741a	1
-intervals: months, days and fractions	optimizer/monotone_preimage.test	94	rows differ	274d66c0d393	1
-intervals: months, days and fractions	optimizer/monotone_preimage_tz.test	24	rows differ	d3a2ec53b13d	1
-intervals: months, days and fractions	optimizer/monotone_preimage_tz.test	29	rows differ	e9f32518dd08	1
 lists: printing, contains, position, concat and order	function/array/array_value_size_mismatch.test	5	the engine accepts what must fail	a330e669e25a	1
 lists: printing, contains, position, concat and order	function/list/list_distinct.test	133	rows differ	39c1d0caaadb	1
 lists: printing, contains, position, concat and order	function/list/list_distinct.test	133	rows differ	cc6581a3317c	1
-other	cast/test_string_cast.test	246	rows differ	6f0ea44e93fe	1
-other	cast/test_string_cast.test	246	rows differ	c86c3bef6ef6	1
 other	parser/digit_separators.test	23	rows differ	2ee474564f7d	1
 s[i] of a string is NULL	binder/old_implicit_cast.test	13	the engine accepts what must fail	208bed87e293	1
 s[i] of a string is NULL	binder/old_implicit_cast.test	18	the engine accepts what must fail	9b8b36fbde45	1
@@ -314,9 +256,6 @@ s[i] of a string is NULL	binder/old_implicit_cast.test	8	the engine accepts what
 s[i] of a string is NULL	binder/string_literal_binding.test	100	the engine accepts what must fail	ad607abeda8e	1
 s[i] of a string is NULL	binder/string_literal_binding.test	106	the engine accepts what must fail	ea6c38abf6de	1
 s[i] of a string is NULL	binder/string_literal_binding.test	94	the engine accepts what must fail	dd62153990be	1
-s[i] of a string is NULL	function/string/test_array_extract.test	103	rows differ	555c72fb1b5b	1
-s[i] of a string is NULL	function/string/test_array_extract.test	12	rows differ	cf2a6c08700f	1
-s[i] of a string is NULL	function/string/test_array_extract.test	148	rows differ	b1805d4ebc55	1
 s[i] of a string is NULL	function/string/test_array_extract.test	153	the engine accepts what must fail	368e34932fb9	1
 s[i] of a string is NULL	function/string/test_array_extract.test	158	the engine accepts what must fail	165341d71b42	1
 s[i] of a string is NULL	types/nested/map/test_map_subscript.test	101	rows differ	4971eee9f79a	1
@@ -328,10 +267,6 @@ text positions: negative, past the end, code points, graphemes	function/string/t
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	54	rows differ	d157c5a8bbcd	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	59	rows differ	4ae7cefe17b1	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	64	rows differ	e54849787193	1
-text positions: negative, past the end, code points, graphemes	types/nested/list/test_list_extract.test	215	rows differ	b1805d4ebc55	1
-text positions: negative, past the end, code points, graphemes	types/nested/list/test_list_extract.test	51	rows differ	4afad68d7df9	1
-text positions: negative, past the end, code points, graphemes	types/nested/list/test_list_extract.test	56	rows differ	a6b1c2441361	1
-text positions: negative, past the end, code points, graphemes	types/nested/list/test_list_extract.test	61	rows differ	92a1cd2f990d	1
 typeof prints other names	binder/integer_literal_binding.test	22	rows differ	71a816fd4591	1
 typeof prints other names	copy/parquet/writer/parquet_write_signed.test	67	rows differ	194df394479d	1
 typeof prints other names	copy/parquet/writer/parquet_write_signed.test	67	rows differ	50da0ecd407a	1
@@ -356,6 +291,7 @@ typeof prints other names	sql_export/call_values.test	125	rows differ	0ea8f94b66
 typeof prints other names	sql_export/call_values.test	148	rows differ	ad85b467e9d3	2
 typeof prints other names	sql_export/call_values.test	171	rows differ	41823f9c94ac	2
 typeof prints other names	sql_export/constant_values.test	5	rows differ	85abf8c0e32d	1
+typeof prints other names	sql_export/icu_datepart_roundtrip.test	205	rows differ	9010c6e1a7d2	1
 typeof prints other names	sql_export/json_ordering.test	13	rows differ	ac4606a3d077	1
 typeof prints other names	sql_export/statement_verification.test	103	rows differ	2326c3471a29	1
 typeof prints other names	types/decimal/test_decimal_ops.test	316	rows differ	95402bb79eeb	1

@@ -19,7 +19,8 @@ import java.util.concurrent.ConcurrentHashMap
 
 /** Time zone rules from the system's IANA database, since Scala Native has none */
 trait TimeZoneCompatImpl extends TimeZoneCompat:
-  private val zones = ConcurrentHashMap[String, TimeZoneFile]()
+  private val database = "/usr/share/zoneinfo"
+  private val zones    = ConcurrentHashMap[String, TimeZoneFile]()
 
   def zoneOffsetSeconds(zone: String, epochSecond: Long): Int = zones
     .computeIfAbsent(
@@ -28,11 +29,29 @@ trait TimeZoneCompatImpl extends TimeZoneCompat:
     )
     .offsetAt(epochSecond)
 
+  /** The file of a zone, whose name may have another case than its file */
+  private def fileOf(zone: String): Option[String] =
+    val exact = s"${database}/${zone}"
+    if FileSystem.isFile(exact) then
+      Some(exact)
+    else
+      zone
+        .split('/')
+        .foldLeft(Option(database)) { (dir, name) =>
+          dir
+            .filter(FileSystem.isDirectory(_))
+            .flatMap(d => FileSystem.list(d).find(_.fileName.equalsIgnoreCase(name)).map(_.path))
+        }
+        .filter(FileSystem.isFile(_))
+
   private def readZone(zone: String): TimeZoneFile =
-    val file = s"/usr/share/zoneinfo/${zone}"
     // The name comes from data: keep it inside the database
     val isName = zone.matches("[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*")
     Option
-      .when(isName && FileSystem.isFile(file))(FileSystem.readBytes(file))
+      .when(isName)(fileOf(zone))
+      .flatten
+      .map(FileSystem.readBytes(_))
       .flatMap(TimeZoneFile.parse)
       .getOrElse(throw TimeZones.unknownZone(zone))
+
+end TimeZoneCompatImpl

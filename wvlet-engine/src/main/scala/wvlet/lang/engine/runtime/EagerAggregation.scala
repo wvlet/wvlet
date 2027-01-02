@@ -25,6 +25,7 @@ import wvlet.lang.engine.expr.InList
 import wvlet.lang.engine.expr.Negate
 import wvlet.lang.engine.expr.OrExpr
 import wvlet.lang.engine.expr.ExprId
+import wvlet.lang.engine.expr.Selection
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.VExprs
 import wvlet.lang.engine.plan.Optimization
@@ -218,7 +219,7 @@ object EagerAggregation extends Pass:
     */
   private def mayOverflow(t: PType): Boolean =
     t match
-      case PType.Int32 =>
+      case PType.Int32 | PType.Int64 =>
         true
       case PType.Decimal(p, _) =>
         p >= 38
@@ -231,11 +232,13 @@ object EagerAggregation extends Pass:
         true
       case Negate(child) if child.ptype != PType.Int32 && child.ptype != PType.Int64 =>
         safe(child)
-      // INTEGER arithmetic fails past 32 bits, and decimals past 38 digits
+      // INTEGER and BIGINT arithmetic fails past 32 and 64 bits, and decimals past 38 digits
       case Arith(ArithOp.Add | ArithOp.Sub | ArithOp.Mul, l, r, t) if !mayOverflow(t) =>
         safe(l) && safe(r)
-      case Arith(ArithOp.Div | ArithOp.IntDiv | ArithOp.Mod, l, Const(v: Number, _), _) =>
-        v.doubleValue != 0 && safe(l)
+      case Arith(op @ (ArithOp.Div | ArithOp.IntDiv | ArithOp.Mod), l, Const(v: Number, _), t) =>
+        // The smallest integer // -1 is past the largest one
+        val overflows = op == ArithOp.IntDiv && v.doubleValue == -1 && mayOverflow(t)
+        v.doubleValue != 0 && !overflows && safe(l)
       case CastExpr(child, to, tryCast, _, _) =>
         val widens =
           (child.ptype, to) match
@@ -351,10 +354,7 @@ object EagerAggregation extends Pass:
   ): Option[(RuntimePlan, Map[ColumnId, Column], RuntimePlan => RuntimePlan)] =
     val read   = (a.keys ++ exprs).flatMap(_.refs).toSet
     val groups = in.output.filter(c => read.contains(c.id))
-    val est    =
-      groups.foldLeft(Option(1.0)) { (acc, c) =>
-        acc.flatMap(n => distinct(in, c.id).map(d => n * math.max(1.0, d)))
-      }
+    val est    = combinations(in, groups.map(_.id))
     // The outer groups, unbounded when a key's distinct values are unknown: few outer groups
     // (TPC-DS q36's 100 item classes) aggregate cheaply after the join, while finer partial
     // groups (its 102K items) cost a second aggregation that the join's savings don't repay
@@ -456,10 +456,7 @@ object EagerAggregation extends Pass:
         then
           None
         else
-          val est =
-            groups.foldLeft(Option(1.0)) { (acc, c) =>
-              acc.flatMap(n => distinct(x, c.id).map(d => n * math.max(1.0, d)))
-            }
+          val est           = combinations(x, groups.map(_.id))
           lazy val xRows    = Stats.treeRows(x, options)
           val partialGroups = est.map { e =>
             if options.isEnabled(Optimization.ClusteredGroupEstimates) then
@@ -617,17 +614,7 @@ object EagerAggregation extends Pass:
       .product >= MinRetention
 
   /** The estimated groups of `a`, unknown when a key's distinct values are */
-  private[runtime] def outerGroups(a: Aggregate): Option[Double] =
-    a.keys
-      .foldLeft(Option(1.0)) { (acc, k) =>
-        acc.flatMap(n =>
-          k.expr match
-            case c: ColRef =>
-              distinct(a.child, ColumnId(c.index)).map(d => n * math.max(1.0, d))
-            case _ =>
-              None
-        )
-      }
+  private[runtime] def outerGroups(a: Aggregate): Option[Double] = keyCombinations(a.child, a.keys)
 
   /** e with its references to the keys of `m` replaced by references to their columns */
   private[runtime] def remap(e: BExpr, m: Map[ColumnId, Column]): BExpr = BExpr(
@@ -715,6 +702,27 @@ object EagerAggregation extends Pass:
       case other =>
         Stats.distinct(other, id)
 
+  /**
+    * The product of the distinct values of columns `ids` of p, as [[distinct]] estimates them: None
+    * when those of one are unknown
+    */
+  private[runtime] def combinations(p: RuntimePlan, ids: Seq[ColumnId]): Option[Double] =
+    ids.foldLeft(Option(1.0)) { (acc, id) =>
+      acc.flatMap(n => distinct(p, id).map(d => n * math.max(1.0, d)))
+    }
+
+  /** The [[combinations]] of the keys `keys` over p: None when one is not a column */
+  private[runtime] def keyCombinations(p: RuntimePlan, keys: Seq[BExpr]): Option[Double] =
+    val ids = keys
+      .map(_.expr)
+      .collect { case c: ColRef =>
+        ColumnId(c.index)
+      }
+    if ids.size < keys.size then
+      None
+    else
+      combinations(p, ids)
+
   /** The number of constants condition `e` restricts column `id` to, if it does */
   private def constants(e: VExpr, id: ColumnId): Option[Int] =
     def isCol(x: VExpr): Boolean =
@@ -731,7 +739,7 @@ object EagerAggregation extends Pass:
       case InList(x, values, _, false, _, _) if isCol(x) =>
         Some(values.size)
       case o: OrExpr =>
-        val ds = FactorOr.disjuncts(o).map(constants(_, id))
+        val ds = Selection.disjuncts(o).map(constants(_, id))
         Option.when(ds.forall(_.isDefined))(ds.flatten.sum)
       case _ =>
         None

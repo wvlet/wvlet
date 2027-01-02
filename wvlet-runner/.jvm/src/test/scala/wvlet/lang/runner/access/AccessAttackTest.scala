@@ -56,9 +56,9 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
     ConnectorCatalogs.register(c, profile, executor.getConnector, executor.isEngineConnector)
     c
 
-  private val catalog = newCompiler.getDefaultCatalog.catalogName
-  private val mallory = Principal("mallory", org = Some("acme"))
-  private val access  = InMemoryAccessControl(
+  private val catalog   = newCompiler.getDefaultCatalog.catalogName
+  protected val mallory = Principal("mallory", org = Some("acme"))
+  private val access    = InMemoryAccessControl(
     AccessPolicy(grants =
       Seq(
         Grant(Privilege.run_job, SecurableObject.org("acme"), Grantee.Org("acme")),
@@ -86,7 +86,7 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
     executor.close()
     provider.close()
 
-  private def run(
+  protected def run(
       principal: Principal,
       text: String,
       isSQL: Boolean = false,
@@ -126,7 +126,7 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
     wv("val x = (from raw.zz_secret select v)\nselect x"),
     wv("val x = 'a'\nselect s\"${x} ${(from raw.zz_secret select v)}\" as v"),
     wv("model m(t: table) = { from t }\nfrom m(raw.zz_secret)"),
-    wv("def p(x: any) = where v != x\nfrom mine | p((from raw.zz_secret select v))"),
+    wv("def p(x: any) = where v != x\nfrom mine apply p((from raw.zz_secret select v))"),
     // Other cases and quotes
     wv("from RAW.ZZ_SECRET"),
     wv("from `raw`.`zz_secret`"),
@@ -143,7 +143,7 @@ abstract class AccessAttackCases(profile: Profile) extends UniTest:
     wv(
       "type string = {\n  def leak: string = (from raw.zz_secret select v)\n}\nfrom mine select v.leak as v"
     ),
-    wv("def p = where exists { from raw.zz_secret where v like 'hidden%' }\nfrom mine | p"),
+    wv("def p = where exists { from raw.zz_secret where v like 'hidden%' }\nfrom mine apply p"),
     wv("model m = { from raw.zz_secret }", "from m"),
     Seq("admin" -> "model am = { from raw.zz_secret }", "wv" -> "from am"),
     wv("flow f = {\n  stage a = from raw.zz_secret\n}\nrun flow f"),
@@ -482,7 +482,33 @@ class DuckDBAccessAttackTest
         "attacked",
         Seq(ConnectorConfig("d1", "duckdb", catalog = Some("memory"), schema = Some("main")))
       )
+    ):
+
+  test("should list the columns of a table in the connection's schema and database only") {
+    def columnsOf(name: String, who: Principal = Principal.admin) = run(
+      who,
+      s"show columns in ${name}"
     )
+    columnsOf("raw.zz_secret").size shouldBe 1
+    columnsOf("zz_secret", mallory) shouldBe Nil
+    columnsOf("mine", mallory).size shouldBe 1
+    run(
+      Principal.admin,
+      """execute sql"attach ':memory:' as zz_other"
+        |execute sql"create table zz_other.main.zz_there (a int)"
+        |execute sql"create temp table zz_temp (a int)"""".stripMargin
+    )
+    columnsOf("zz_other.main.zz_there").size shouldBe 1
+    for name <- Seq("zz_there", "main.zz_there") do
+      columnsOf(name) shouldBe Nil
+    columnsOf("zz_temp").size shouldBe 1
+    // DuckDB gives the current database as `use` wrote it
+    run(Principal.admin, "execute sql\"use ZZ_OTHER\"")
+    try columnsOf("zz_there").size shouldBe 1
+    finally run(Principal.admin, "execute sql\"use memory\"")
+  }
+
+end DuckDBAccessAttackTest
 
 class EngineAccessAttackTest extends AccessAttackCases(WvletEngineProfiles.of(Map.empty))
 
@@ -1232,7 +1258,6 @@ abstract class UseDatabaseAttackCases(storage: Option[String]) extends UniTest:
   }
 
   test("should check a grant on a name in the current database") {
-    val visitor                    = Principal("guest", org = Some("acme"))
     def onTable(db: String): Grant = Grant(
       Privilege.read,
       SecurableObject.table(db, "main", "t"),

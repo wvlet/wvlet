@@ -28,10 +28,10 @@ import wvlet.uni.log.LogSupport
 import scala.util.control.NonFatal
 
 /**
-  * The file next to a store's data that keeps the columns its rows were written with. A row holds
-  * its values by position, so with other columns it may read as wrong values without an error.
+  * The record of the columns that a store's rows were written with. A row holds its values by
+  * position, so with other columns it may read as wrong values without an error.
   */
-private[oltp] class StoreSchema(file: IOPath) extends LogSupport:
+private[oltp] class StoreSchema(record: StoreSchema.Record) extends LogSupport:
   import StoreSchema.*
 
   /**
@@ -102,28 +102,24 @@ private[oltp] class StoreSchema(file: IOPath) extends LogSupport:
         false
 
   private def read(): Seq[Columns] =
-    // Not by `exists`, which is also false when the disk fails: any columns would be accepted
-    val bytes =
-      try
-        Some(FileSystem.readBytes(file))
-      catch
-        case _: NoSuchFileException =>
-          None
-    bytes.fold(Nil) { b =>
-      val json = JsonRecord.parse(s"schema file ${file}", b)
-      field(json, "format") match
-        case Some(JSONLong(Format)) =>
-          array(json, "tables").map(tableOf)
-        case Some(JSONLong(v)) =>
-          throw StatusCode
-            .UNSUPPORTED_LOG_FORMAT
-            .newException(s"${file} has format ${v}, which a newer Wvlet wrote: upgrade Wvlet")
-        case _ =>
-          throw invalid("it lacks a format")
-    }
+    record
+      .read()
+      .fold(Nil) { b =>
+        val json = JsonRecord.parse(record.name, b)
+        field(json, "format") match
+          case Some(JSONLong(Format)) =>
+            array(json, "tables").map(tableOf)
+          case Some(JSONLong(v)) =>
+            throw StatusCode
+              .UNSUPPORTED_LOG_FORMAT
+              .newException(
+                s"The ${record.name} has format ${v}, which a newer Wvlet wrote: upgrade Wvlet"
+              )
+          case _ =>
+            throw invalid("it lacks a format")
+      }
 
-  private def write(tables: Seq[Columns]): Unit = DurableFile.replace(
-    file,
+  private def write(tables: Seq[Columns]): Unit = record.write(
     JSONObject(
       Seq("format" -> JSONLong(Format), "tables" -> JSONArray(tables.map(_.toJson).toIndexedSeq))
     ).toJSON
@@ -165,13 +161,57 @@ private[oltp] class StoreSchema(file: IOPath) extends LogSupport:
 
   private def invalid(why: String) = StatusCode
     .UNSUPPORTED_LOG_FORMAT
-    .newException(s"Invalid schema file ${file}: ${why}")
+    .newException(s"Invalid ${record.name}: ${why}")
 
 end StoreSchema
 
 private[oltp] object StoreSchema:
-  /** The name of the file in a store's folder */
-  val fileName = "schema"
+  /** Where a store keeps the columns */
+  trait Record:
+    /** What messages call it */
+    def name: String
+    def read(): Option[Array[Byte]]
+
+    /** Replaces the record. It is durable once this returns */
+    def write(json: String): Unit
+
+  /** The file `schema` in the folder of a store */
+  def inFolder(folder: IOPath): StoreSchema = StoreSchema(
+    new Record:
+      private val file          = folder.resolve("schema")
+      override def name: String = s"schema file ${file}"
+
+      // Not by `exists`, which is also false when the disk fails: any columns would be accepted
+      override def read(): Option[Array[Byte]] =
+        try
+          Some(FileSystem.readBytes(file))
+        catch
+          case _: NoSuchFileException =>
+            None
+
+      override def write(json: String): Unit = DurableFile.replace(file, json)
+  )
+
+  // The keys of tables and indexes start with 0x01 and 0x02
+  private[table] val storeKey: Bytes = Bytes.wrap(Array[Byte](0)) ++ Bytes("wvlet.schema")
+
+  /**
+    * A row of the store itself, for a store that several servers open in turn: the log brings it to
+    * each of them, and takes it only from the one that writes
+    */
+  def inStore(store: OltpStore): StoreSchema = StoreSchema(
+    new Record:
+      override def name: String                = "schema record of the store"
+      override def read(): Option[Array[Byte]] =
+        val tx = store.begin(Isolation.SI)
+        try tx.get(storeKey).map(_.toArray)
+        finally tx.rollback()
+
+      override def write(json: String): Unit =
+        val tx = store.begin(Isolation.SI)
+        tx.put(storeKey, Bytes(json))
+        tx.commit()
+  )
 
   private val Format = 1L
 

@@ -114,7 +114,7 @@ Use `table` for results that are expensive to compute or that other tools read, 
 
 A model reference keeps the model's static type wherever it appears. Wvlet never looks the persisted relation up in the live database to type-check it. A joined model's columns can be qualified by the model's name (`stg_orders.customer_id`), whatever its `materialized:`, `schema:`, or `alias:`. What a reference reads depends on the command:
 
-- During `wvlet build`, a model that reads a materialized model reads its persisted table or view. This also applies when the read goes through ephemeral models without parameters.
+- During `wvlet build`, a model that reads a materialized model reads its persisted table or view. This also applies when the read goes through ephemeral models, with or without parameters.
 - A model can also read another model's relation by its table name, such as `from main.orders` in a model with `schema: 'marts'`. The build still runs it after that model, and `-s +m` selects it.
 - `wvlet run` and the REPL read the tables that `wvlet build` wrote; see [Query what you built](#query-built-models).
 - Everywhere else (`wvlet compile`, flows, spec tests), models are inlined.
@@ -270,7 +270,7 @@ Nothing was published: the tables are those of the last successful build
 
 Copy the command under a failed test to see all its rows. It has `--inline` when the failed build didn't publish the tested table, so it runs the models again.
 
-- `primary key` checks that the columns are unique together and that none is null. `unique` ignores nulls. In a [snapshot](#snapshots), both look only at the current versions.
+- `primary key` checks that the columns are unique together and that none is null. `unique` ignores nulls. In a [snapshot](#snapshots), these and `not null` look only at the current versions.
 - A test query counts as a data test when it names a model of the project and writes nothing. See [Test syntax](test-syntax.md) for what `test` can check.
 - `-s` runs the tests that name a selected model. A test that also reads a model that has never been built is skipped with a warning.
 - A test that reads several models runs after all of them, and stops only the models that are downstream of all of them.

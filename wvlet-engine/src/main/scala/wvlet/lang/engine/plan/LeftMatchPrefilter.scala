@@ -15,6 +15,7 @@ package wvlet.lang.engine.plan
 
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.expr.*
+import wvlet.lang.engine.runtime.PushDownFilters
 import wvlet.lang.engine.vector.*
 
 import scala.collection.mutable
@@ -151,16 +152,19 @@ object LeftMatchPrefilter:
       return None
     val nulls = nullRow(f.child.schema)
     // The joins one conjunct needs a match of, if any
-    val matched = conjuncts(f.cond)
+    val matched = Selection
+      .conjuncts(f.cond)
       .iterator
       .flatMap { c =>
-        val parts = disjuncts(c).map { d =>
-          val refs = mutable.BitSet()
-          VExprs.collectRefs(d, refs)
-          candidates
-            .find((_, _, cols) => refs.nonEmpty && refs.forall(cols.contains))
-            .filter(_ => notTrueOnNulls(d, nulls))
-        }
+        val parts = Selection
+          .disjuncts(c)
+          .map { d =>
+            val refs = mutable.BitSet()
+            VExprs.collectRefs(d, refs)
+            candidates
+              .find((_, _, cols) => refs.nonEmpty && refs.forall(cols.contains))
+              .filter(_ => notTrueOnNulls(d, nulls))
+          }
         Option.when(parts.forall(_.isDefined))(parts.flatten.distinctBy(_._1))
       }
     if !matched.hasNext then
@@ -208,32 +212,23 @@ object LeftMatchPrefilter:
       case _ =>
         None
 
-  private def conjuncts(e: VExpr): List[VExpr] =
-    e match
-      case AndExpr(l, r) =>
-        conjuncts(l) ++ conjuncts(r)
-      case other =>
-        List(other)
-
-  private def disjuncts(e: VExpr): List[VExpr] =
-    e match
-      case OrExpr(l, r) =>
-        disjuncts(l) ++ disjuncts(r)
-      case other =>
-        List(other)
-
   /** One row of NULLs of a schema */
   private def nullRow(schema: Schema): Batch = Batch(
     schema.fields.map(f => Vec.constant(f.ptype, null, 1)).toArray,
     1
   )
 
-  /** Whether `e` is NULL or false over a row of NULLs (false when it can't be evaluated) */
+  /**
+    * Whether `e` is NULL or false over every row of NULLs (false when it can't be evaluated, or
+    * when another evaluation may differ)
+    */
   private def notTrueOnNulls(e: VExpr, nulls: Batch): Boolean =
-    try
-      e.eval(nulls).get(0) != true
-    catch
-      case NonFatal(_) =>
-        false
+    PushDownFilters.isDeterministic(e) && (
+      try
+        e.eval(nulls).get(0) != true
+      catch
+        case NonFatal(_) =>
+          false
+    )
 
 end LeftMatchPrefilter

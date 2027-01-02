@@ -135,6 +135,7 @@ class SearchQueryTest extends UniTest:
     failure("* a") shouldContain "'*' must follow"
     failure("a*b") shouldContain "'*' must be at the end"
     failure("a -b") shouldContain "Use NOT"
+    failure("a -𠮷") shouldContain "Use NOT"
     failure("a -\"b c\"") shouldContain "Use NOT"
     failure("a -(b OR c)") shouldContain "Use NOT"
     failure("title: ") shouldContain "missing at the end"

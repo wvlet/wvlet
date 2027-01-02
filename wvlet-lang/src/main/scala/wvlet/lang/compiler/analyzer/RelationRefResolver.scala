@@ -27,7 +27,6 @@ import wvlet.lang.compiler.RelationAliasSymbolInfo
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.ValSymbolInfo
 import wvlet.lang.compiler.analyzer.duckdb.DuckDB
-import wvlet.lang.compiler.ContextUtil.*
 import wvlet.lang.compiler.typer.ArgumentTypeCheck
 import wvlet.lang.compiler.typer.TableShapeDeclaredAsType
 import wvlet.lang.compiler.typer.TyperRules
@@ -155,21 +154,28 @@ object RelationRefResolver extends ContextLogSupport:
     end match
   end lookupRelation
 
+  private def resolveAsTable(ref: TableRef)(using context: Context): Relation = resolveTableType(
+    ref,
+    context
+  ).orElse(resolveConnectorQualifiedRef(ref, context))
+    .getOrElse(resolveFromDefaultCatalog(ref, context))
+
+  /** The table that a write to `ref` changes, which is never a model or a local relation */
+  def resolveStoredTable(ref: TableRef)(using context: Context): Option[Relation] = Some(
+    resolveAsTable(ref)
+  ).filter(_.relationType.isResolved)
+
   /**
     * Resolve a TableRef into a ModelScan, Values (table value constant), aliased relation, or
     * TableScan using the symbols in scope and the catalog
     */
   def resolveTableRef(ref: TableRef)(using context: Context): Relation =
-    def resolveAsTable: Relation = resolveTableType(ref, context)
-      .orElse(resolveConnectorQualifiedRef(ref, context))
-      .getOrElse(resolveFromDefaultCatalog(ref, context))
-
     ref.pin match
       case Some(pin) =>
         // A pinned read names a stored table at a version, never a model or a local relation
         resolveAt(ref, pin, context)
       case None =>
-        resolveUnpinned(ref, resolveAsTable)
+        resolveUnpinned(ref, resolveAsTable(ref))
 
   // `changes(t, ...)` has the change columns after the table's
   private def withChanges(pin: TablePin)(tbl: Catalog.TableDef): Catalog.TableDef =
@@ -243,7 +249,7 @@ object RelationRefResolver extends ContextLogSupport:
                   case arr: ArrayConstructor =>
                     // arr.values contains the rows - use them directly. The declared schema
                     // (val t1(id, name) = ...) carries no column types, so refine them from
-                    // the first row's values
+                    // the values of the rows
                     Values(arr.values, refineSchemaFromRows(schemaType, arr.values), arr.span)
                   case other =>
                     ref
@@ -516,28 +522,29 @@ object RelationRefResolver extends ContextLogSupport:
   end recordSavedTable
 
   /**
-    * Fill in unresolved column types of a table-value-constant schema from the literal values of
-    * the first row. Also used by SymbolLabeler so that references through the val's symbol (e.g.
-    * alias-qualified columns in joins) see the refined column types
+    * Fill in unresolved column types of a table-value-constant schema from the values of its rows.
+    * Also used by SymbolLabeler so that references through the val's symbol (e.g. alias-qualified
+    * columns in joins) see the refined column types
     */
   def refineSchemaFromRows(schema: SchemaType, rows: List[Expression]): SchemaType =
     if schema.isResolved then
       schema
     else
-      rows.headOption match
-        case Some(row: ArrayConstructor) if row.values.length == schema.columnTypes.length =>
-          val refined = schema
+      val types = Values.columnTypesOf(rows)
+      if types.size != schema.columnTypes.size then
+        schema
+      else
+        schema.copy(columnTypes =
+          schema
             .columnTypes
-            .zip(row.values)
-            .map { (col, v) =>
+            .zip(types)
+            .map { (col, tpe) =>
               if col.dataType.isResolved then
                 col
               else
-                DataType.NamedType(col.name, v.dataType)
+                DataType.NamedType(col.name, tpe)
             }
-          schema.copy(columnTypes = refined)
-        case _ =>
-          schema
+        )
 
   /**
     * `show tables in <connector>[[.<catalog>].<schema>]` and `show schemas in

@@ -13,32 +13,14 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /**
   * Aggregates of dates and timestamps follow DuckDB: AVG, MEDIAN, and QUANTILE_CONT give a
   * timestamp, and SUM, STDDEV, and VARIANCE fail
   */
-class EngineTemporalAggregateTest extends UniTest:
-  private val runner = DifferentialRunner()
-
-  private def check(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = runner.results(
-        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-      )
-      // Rows only: DuckDB names some types differently (timestamp_ns, timestamp with time zone)
-      def rows(r: String) =
-        if r.startsWith("error:") then
-          "error"
-        else
-          r.substring(r.indexOf(':') + 1)
-      Option.when(rows(d) != rows(e))(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
+class EngineTemporalAggregateTest extends DuckDBComparison:
+  // Rows only: DuckDB names some types differently (timestamp_ns, timestamp with time zone)
+  override protected def agrees(duckdb: String, engine: String): Boolean =
+    rowsOf(duckdb) == rowsOf(engine)
 
   private val ts =
     "(values (timestamp '2024-02-29 12:00:00'), (timestamp '2024-03-01 00:00:01')) as t(a)"

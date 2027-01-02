@@ -22,8 +22,10 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.SourceLocator
 import wvlet.lang.compiler.parser.SqlParser
+import wvlet.lang.compiler.udf.UdfCalls
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.expr.*
+import wvlet.lang.engine.runtime.FoldConstants
 import wvlet.lang.engine.udf.*
 import wvlet.lang.engine.vector.*
 import wvlet.lang.ext.NativeFunction
@@ -35,6 +37,7 @@ import wvlet.lang.model.plan.Relation
 
 import java.math.BigDecimal as JBigDecimal
 import scala.collection.mutable
+import scala.util.control.NonFatal
 
 /**
   * Columns visible to an expression. Column indexes resolve to `offset + i`; when a name is not
@@ -121,9 +124,19 @@ object BindScope:
   * where they resolve (`Planner.bindsIn`, `isCorrelated`) and catches this, so without `stackTrace`
   * it is thrown without filling in one
   */
-class ColumnNotFound(msg: String, stackTrace: Boolean = true)
-    extends Exception(msg, null, true, stackTrace)
+class ColumnNotFound(
+    msg: String,
+    stackTrace: Boolean = true,
+    // The qualifier and name that didn't resolve
+    val column: Option[(Option[String], String)] = None
+) extends Exception(msg, null, true, stackTrace)
     with TracedError
+
+/**
+  * A scalar subquery that reads the outer row in a way the engine doesn't support. A
+  * [[ColumnNotFound]], since the callers that try other plans handle it in the same way
+  */
+class UnsupportedCorrelation(msg: String) extends ColumnNotFound(msg)
 
 /** A subquery used as a value that returns `n` columns instead of one */
 class SubqueryColumnCount(n: Int)
@@ -287,6 +300,44 @@ object AggContext:
   val passThrough: Set[String] = Set("arbitrary", "any_value", "first", "last", "min", "max")
 
 object Binder:
+  /**
+    * AVG, MEDIAN, and QUANTILE_CONT of dates and timestamps give a timestamp, and of times a time,
+    * as in DuckDB: AVG as an exact sum of micros over the count, the others interpolating micros.
+    * None for another aggregate
+    *
+    * @param add
+    *   registers an aggregate or window call of a name, arguments, and a result type
+    */
+  def temporalAggregate(name: String, args: Seq[VExpr])(
+      add: (String, Seq[VExpr], PType) => VExpr
+  ): Option[VExpr] =
+    args.headOption.map(_.ptype) match
+      case Some(t @ (PType.Date | PType.Timestamp | PType.TimestampTz | PType.TimeT)) =>
+        val arg = args.head
+        val out =
+          if t == PType.TimestampTz || t == PType.TimeT then
+            t
+          else
+            PType.Timestamp
+        name.toLowerCase match
+          case "avg" | "mean" =>
+            val micros =
+              RowFns("temporal_micros", Seq(arg), PType.decimal(38, 0))("temporal_micros", t, true)
+            val parts = Seq("sum" -> micros, "count" -> arg, "min" -> arg, "max" -> arg).map(
+              (f, x) => add(f, Seq(x), Aggregates.resultType(f, Seq(x.ptype)))
+            )
+            Some(RowFns("micros_timestamp", parts, out, nullSafe = true)("micros_timestamp", t))
+          case "median" | "quantile_cont" =>
+            val micros = RowFns("temporal_micros", Seq(arg), out)("temporal_micros", t, false)
+            Some(add(name, micros +: args.tail, out))
+          case _ =>
+            None
+      case _ =>
+        None
+    end match
+
+  end temporalAggregate
+
   /**
     * The element types for which the body of a lambda over lists of unknown element types is bound
     * to key the call, the first that binds
@@ -629,7 +680,8 @@ object Binder:
       case RowFn("list" | "array", args, _, _, _, _) if !e.isConstant =>
         commonElementType(args.map(_.ptype))
       case RowFn(
-            "list_sort" | "list_reverse_sort" | "list_reverse" | "list_distinct" | "list_slice",
+            "list_sort" | "list_reverse_sort" | "list_reverse" | "list_distinct" | "list_slice" |
+            "list_exclude",
             args,
             _,
             _,
@@ -853,13 +905,6 @@ class Binder(
   /** The aggregation context when binding over aggregated rows */
   def aggContext: Option[AggContext] = agg
 
-  private def withSubst(m: Map[String, Expression]): Binder = Binder(
-    planner,
-    scope,
-    agg,
-    subst ++ m
-  )
-
   /** A binder over the aggregation input, for aggregate arguments and grouping keys */
   private def inputBinder: Binder =
     agg match
@@ -897,7 +942,7 @@ class Binder(
     try
       e.dataType == DataType.FloatType || e.dataType == DataType.RealType
     catch
-      case scala.util.control.NonFatal(_) =>
+      case NonFatal(_) =>
         false
 
   /** `v`, the value of `e`, rounded to 32 bits when `e` is FLOAT, as DuckDB computes FLOAT */
@@ -939,7 +984,7 @@ class Binder(
         try
           Const(r.f(Array(x)), PType.Float64)
         catch
-          case scala.util.control.NonFatal(_) =>
+          case NonFatal(_) =>
             r
       case _ =>
         r
@@ -979,7 +1024,7 @@ class Binder(
           e match
             case i: Identifier =>
               val n = a.keyNames.indexWhere(_.equalsIgnoreCase(i.leafName))
-              Option.when(n >= 0)(n).filter(k => keyNameIsUnambiguous(a, k, i.leafName))
+              Option.when(n >= 0)(n)
             case _ =>
               None
         }
@@ -1021,7 +1066,7 @@ class Binder(
   private def rejectColumnLists(e: Expression, a: AggContext): Unit =
     val operands =
       e match
-        case _: LogicalConditionalExpression | _: Contains =>
+        case _: LogicalConditionalExpression =>
           Nil
         case b: BinaryExpression =>
           List(b.left, b.right)
@@ -1062,56 +1107,21 @@ class Binder(
       .toIndexedSeq
     RowFns("grouping", Seq(a.keyRef(gid)), PType.Int64)("grouping", bits)
 
-  private def keyNameIsUnambiguous(a: AggContext, k: Int, name: String): Boolean = true
-
   private def matchKey(a: AggContext, x: VExpr): Option[Int] =
     val i = a.keys.indexWhere(_.id == x.id)
     Option.when(i >= 0)(i)
 
-  /**
-    * AVG, MEDIAN, and QUANTILE_CONT of dates and timestamps give a timestamp, and of times a time,
-    * as in DuckDB: AVG as an exact sum of micros over the count, the others interpolating micros
-    */
-  private def temporalAggregate(c: AggCall, a: AggContext): VExpr =
-    val name = c.name.toLowerCase
-    c.args.headOption.map(_.ptype) match
-      case Some(t @ (PType.Date | PType.Timestamp | PType.TimestampTz | PType.TimeT))
-          if Set("avg", "mean", "median", "quantile_cont").contains(name) =>
-        val out =
-          if t == PType.TimestampTz || t == PType.TimeT then
-            t
-          else
-            PType.Timestamp
-        val arg = c.args.head
-        if name == "avg" || name == "mean" then
-          val micros =
-            RowFns("temporal_micros", Seq(arg), PType.decimal(38, 0))("temporal_micros", t, true)
-          val sum = a.addAggregate(
-            // ORDER BY inside the call doesn't change an average
-            c.copy(
-              name = "sum",
-              args = Seq(micros),
-              order = Nil,
-              ptype = Aggregates.resultType("sum", Seq(micros.ptype))
-            )
-          )
-          val count = a.addAggregate(
-            c.copy(
-              name = "count",
-              args = Seq(arg),
-              order = Nil,
-              ptype = Aggregates.resultType("count", Seq(t))
-            )
-          )
-          RowFns("micros_timestamp", Seq(sum, count), out)("micros_timestamp")
+  private def temporalAggregate(c: AggCall, a: AggContext): VExpr = Binder
+    .temporalAggregate(c.name, c.args) { (name, args, ptype) =>
+      val order =
+        if name == c.name then
+          c.order
         else
-          val micros = RowFns("temporal_micros", Seq(arg), out)("temporal_micros", t, false)
-          a.addAggregate(c.copy(args = micros +: c.args.tail, ptype = out))
-      case _ =>
-        a.addAggregate(c)
-    end match
-
-  end temporalAggregate
+          // ORDER BY inside the call doesn't change an average
+          Nil
+      a.addAggregate(c.copy(name = name, args = args, order = order, ptype = ptype))
+    }
+    .getOrElse(a.addAggregate(c))
 
   /** Bind an aggregate function call (arguments over the aggregation input) */
   def aggCall(f: FunctionApply): AggCall =
@@ -1174,7 +1184,8 @@ class Binder(
           s"Column not found: ${qualifier
               .map(q => s"${q}.")
               .getOrElse("")}${name} (available: ${scope.schema.names.mkString(", ")})",
-          stackTrace = !planner.enabled(Optimization.PlanningMemo)
+          stackTrace = !planner.enabled(Optimization.PlanningMemo),
+          column = Some((qualifier, name))
         )
 
   // `e` in the type PType.compared gave: a boolean beside a number is an integer first
@@ -1185,8 +1196,8 @@ class Binder(
       castTo(e, t)
 
   /**
-    * A cast to a list type (`INT[]`, `VARCHAR[3]`, `INT[][]`) casts each element, and checks the A
-    * cast to a fixed-size ARRAY type or of text to a list isn't supported yet, and fails
+    * A cast to a list type (`INT[]`, `INT[][]`) casts each element. A cast to a fixed-size ARRAY
+    * type (`VARCHAR[3]`) or of text to a list isn't supported yet, and fails
     */
   private def listCast(c: Cast): VExpr =
     val levels = TypeCasts.listLevels(c.castType)
@@ -1291,7 +1302,7 @@ class Binder(
     try
       levels(e.dataType, shape)
     catch
-      case scala.util.control.NonFatal(_) =>
+      case NonFatal(_) =>
         false
 
   /**
@@ -1402,7 +1413,7 @@ class Binder(
         try
           variant(e.dataType)
         catch
-          case scala.util.control.NonFatal(_) =>
+          case NonFatal(_) =>
             false
 
   /** The unsigned type (UTINYINT to UHUGEINT) of `e`, which DuckDB's arithmetic keeps */
@@ -1465,7 +1476,7 @@ class Binder(
           value(c).map(_.negate())
         case l: LongLiteral =>
           Some(JBigDecimal.valueOf(l.value))
-        case d: DecimalLiteral if d.value.forall(_.isDigit) =>
+        case d: DecimalLiteral if d.value.nonEmpty && d.value.forall(_.isDigit) =>
           Some(JBigDecimal(d.value))
         case _ =>
           None
@@ -1505,14 +1516,15 @@ class Binder(
     else
       e match
         case Const(v, from) =>
-          Const(ValueOps.cast(v, from, t), t)
+          // Unlike an explicit cast, it keeps a DECIMAL past the precision, to compare with
+          try
+            Const(ValueOps.cast(v, from, t), t)
+          catch
+            case NonFatal(_) =>
+              CastExpr(e, t)
         case _ =>
           CastExpr(e, t)
 
-  /**
-    * Concatenate argument values as strings, with NULL as an empty string. Each value is formatted
-    * by its argument type, so integers stay integers on Scala.js.
-    */
   private val foldBoundConstants = planner.enabled(Optimization.FoldBoundConstants)
   private val unwrapCasts        = planner.enabled(Optimization.UnwrapCasts)
   private val vectorRanges       = planner.enabled(Optimization.VectorIntegerRange)
@@ -1541,8 +1553,6 @@ class Binder(
         bind(a.expr)
       case a: Alias =>
         bind(a.expr)
-      case m: MultiSourceColumn =>
-        bindMultiSource(m)
       case d: DotRef =>
         bindDotRef(d)
       case e: Literal =>
@@ -1616,16 +1626,8 @@ class Binder(
     i match
       case _ if subst.contains(i.leafName) =>
         bind(subst(i.leafName))
-      case r: ResolvedIdentifier =>
-        column(None, r.leafName, i)
       case _ =>
-        i.leafName match
-          case "true" =>
-            Const(true, PType.Bool)
-          case "false" =>
-            Const(false, PType.Bool)
-          case _ =>
-            column(None, i.leafName, i)
+        column(None, i.leafName, i)
 
   private def bindNative(n: NativeExpression): VExpr =
     n match
@@ -1767,10 +1769,6 @@ class Binder(
         bindTupleIn(t.tuple, t.list, negate = false)
       case t: TupleNotIn =>
         bindTupleIn(t.tuple, t.list, negate = true)
-      case t: TupleInRelation =>
-        planner.bindTupleInSubquery(this, tupleElements(t.tuple), t.in, negate = false)
-      case t: TupleNotInRelation =>
-        planner.bindTupleInSubquery(this, tupleElements(t.tuple), t.in, negate = true)
       case in: InRelation =>
         planner.bindInSubquery(this, in.a, in.in, negate = false)
       case in: NotInRelation =>
@@ -1783,8 +1781,6 @@ class Binder(
         ScalarFunctions.lookup("regexp_matches", Seq(bind(r.left), bind(r.right))).get
       case r: NotRLike =>
         NotExpr(ScalarFunctions.lookup("regexp_matches", Seq(bind(r.left), bind(r.right))).get)
-      case c: Contains =>
-        ScalarFunctions.lookup("contains", Seq(bind(c.left), bind(c.right))).get
       case _ =>
         unsupported(e)
 
@@ -1813,12 +1809,15 @@ class Binder(
       case f: FunctionApply =>
         bindFunction(f)
 
-  private def bindMultiSource(m: MultiSourceColumn): VExpr =
-    val bound = m.inputs.map(bindExpr)
-    Coalesce(bound, ScalarFunctions.valueType(bound.map(_.ptype)))
-
   private def decimalConst(d: DecimalLiteral): VExpr =
-    val v = JBigDecimal(d.value)
+    try
+      decimalConst(JBigDecimal(d.value), d)
+    catch
+      case _: NumberFormatException =>
+        // Other text fails like a cast of it, when a row reaches it
+        CastExpr(Const(d.value, PType.Str), PType.Decimal(18, 3), checked = true)
+
+  private def decimalConst(v: JBigDecimal, d: DecimalLiteral): VExpr =
     if v.precision() > 38 && d.value.forall(_.isDigit) then
       throw StatusCode
         .INVALID_ARGUMENT
@@ -1832,11 +1831,14 @@ class Binder(
   private def genericConst(g: GenericLiteral): VExpr =
     TypeCasts.checkSupported(g.literalType, planner.otherEngineHint, literal = true)
     TypeCasts.timestampUnit(g.literalType) match
-      case Some(u) =>
-        Const(u.cast(g.value.unquotedValue, PType.Str, tryCast = false), u.ptype)
+      case Some(_) =>
+        bindPlainCast(Cast(g.value, g.literalType, span = g.span))
       case None =>
         val t = PType.fromDataType(g.literalType)
-        Const(ValueOps.cast(g.value.unquotedValue, PType.Str, t), t)
+        val v = g.value.unquotedValue
+        castConst(v, PType.Str, t).getOrElse(
+          CastExpr(Const(v, PType.Str), t, checked = mayNarrow(PType.Str, t))
+        )
 
   private def bindPlainCast(c: Cast): VExpr =
     val child = bind(c.expr)
@@ -1906,21 +1908,48 @@ class Binder(
                 f
           case _ =>
             f
-      // A constant that doesn't fit a DECIMAL fails only when a row evaluates the cast
-      case Const(v, from) if !c.tryCast && fitsCast(v, from, t) =>
-        Const(ValueOps.cast(v, from, t), t)
       case _ =>
-        if child.ptype == t then
-          child
-        else
-          CastExpr(child, t, c.tryCast, checked = mayNarrow(child.ptype, t))
+        def cast =
+          if child.ptype == t then
+            child
+          else
+            CastExpr(child, t, c.tryCast, checked = mayNarrow(child.ptype, t))
+        child match
+          case Const(v, from) if !c.tryCast =>
+            castConst(v, from, t).getOrElse(cast)
+          case _ =>
+            cast
     end match
 
   end bindPlainCast
 
   private def bindArithmetic(a: ArithmeticBinaryExpr): VExpr =
-    val l = bind(a.left)
-    val r = bind(a.right)
+    val l                                   = bind(a.left)
+    val r                                   = bind(a.right)
+    def isFraction(e: Expression, t: PType) =
+      t match
+        case PType.Float64 =>
+          true
+        // The engine holds integers past BIGINT as decimals of these two types
+        case PType.Decimal(20, 0) =>
+          declaredDecimal(e)
+        case PType.Decimal(38, 0) =>
+          declaredDecimal(e) || isDecimalType(e.dataType)
+        case t =>
+          t.isDecimal
+    a.exprType match
+      case BinaryExprType.DivideInt
+          if isFraction(a.left, l.ptype) || isFraction(a.right, r.ptype) =>
+        // DuckDB divides fractions, where its // of integers truncates
+        return bindArith(a.exprType, castTo(l, PType.Float64), castTo(r, PType.Float64))
+      case BinaryExprType.DivideWhole if Seq(l.ptype, r.ptype).exists {
+            case d: PType.Decimal =>
+              d.scale > 0
+            case t =>
+              t == PType.Float64
+          } =>
+        throw ArithmeticBinaryExpr.divOfFraction
+      case _ =>
     narrowRange(a) match
       case Some(u) =>
         rangeChecked(bindArith(a.exprType, l, r), u)
@@ -1931,6 +1960,8 @@ class Binder(
         decimal38Checked(bindArith(a.exprType, l, r))
       case None =>
         bindArith(a.exprType, l, r)
+
+  end bindArithmetic
 
   /**
     * Whether `e` is a DECIMAL by its own type (a cast, or a literal with a fraction), not an
@@ -1948,6 +1979,17 @@ class Binder(
         declaredDecimal(a.left) || declaredDecimal(a.right)
       case u: ArithmeticUnaryExpr =>
         declaredDecimal(u.child)
+      case _ =>
+        false
+
+  /**
+    * Whether this type comes from a DECIMAL. Integers past BIGINT are also typed as decimals: a
+    * UBIGINT column of 20 digits, and a literal of 19 or more
+    */
+  private def isDecimalType(t: DataType): Boolean =
+    t match
+      case DataType.DecimalType(DataType.IntConstant(p), _) =>
+        p < 19 || p == 38
       case _ =>
         false
 
@@ -2002,10 +2044,31 @@ class Binder(
         parts.map(_.ptype)
       )
 
+  /** Whether `e` is JSON, which the engine holds as text; a subscript of JSON is JSON again */
+  private def isJson(e: Expression): Boolean =
+    e match
+      case a: ArrayAccess =>
+        a.dataType == DataType.JsonType || isJson(a.arrayExpr)
+      case p: ParenthesizedExpression =>
+        isJson(p.child)
+      case _ =>
+        e.dataType == DataType.JsonType
+
   private def bindArrayAccess(a: ArrayAccess): VExpr =
     val arr = bind(a.arrayExpr)
     val idx = bind(a.index)
-    if arr.ptype == PType.Str then
+    if arr.ptype == PType.Str && isJson(a.arrayExpr) then
+      // A literal names a key, also one that reads like a path
+      val key =
+        idx match
+          case Const(k: String, t) if k.startsWith("$") || k.startsWith("/") =>
+            Const(s"$$.\"${k}\"", t)
+          case _ if idx.ptype.isNumeric =>
+            castTo(idx, PType.Int64)
+          case _ =>
+            idx
+      ScalarFunctions.lookup("json_extract", Seq(arr, key)).get
+    else if arr.ptype == PType.Str then
       RowFns("string_at", Seq(arr, castTo(idx, PType.Int64)), PType.Str)("string_at")
     else
       val element =
@@ -2024,7 +2087,11 @@ class Binder(
         case (_: PType.StructT, Const(k: String, _)) =>
           structField(arr, k)
         case _ =>
-          RowFns("array_access", Seq(arr, idx), element)("element_at")
+          val (map, key) = CollectionArguments.mapKey(arr, idx)
+          RowFns("array_access", Seq(map, key), element)("element_at")
+    end if
+
+  end bindArrayAccess
 
   private def bindStruct(s: StructValue): VExpr =
     val names = s.fields.map(_.name)
@@ -2042,6 +2109,11 @@ class Binder(
           // map {"a": 1} keys are strings
           case d: DoubleQuotedIdentifier =>
             Const(d.unquotedValue, PType.Str)
+          // The Wvlet parser reads a bare word as a name, also map {true: 1}
+          case UnquotedIdentifier("true", _) =>
+            Const(true, PType.Bool)
+          case UnquotedIdentifier("false", _) =>
+            Const(false, PType.Bool)
           case k =>
             bind(k)
       }
@@ -2064,6 +2136,10 @@ class Binder(
         call("epoch")
       case IntervalField.DayOfYear =>
         call("dayofyear")
+      case IntervalField.DayOfWeek =>
+        call("isodow")
+      case IntervalField.DayOfWeekFromSunday =>
+        call("dayofweek")
       case IntervalField.YearOfWeek =>
         call("isoyear")
       case field @ (IntervalField.TimezoneHour | IntervalField.TimezoneMinute) =>
@@ -2076,6 +2152,8 @@ class Binder(
           child.ptype,
           field == IntervalField.Year
         )
+
+  end bindExtract
 
   /** A call of a user-defined scalar function, with its arguments cast to the parameter types */
   private def bindUserFunction(u: UserFunctionCall): VExpr =
@@ -2227,10 +2305,10 @@ class Binder(
     */
   private def bindsOnce(e: Expression): Boolean =
     var found = false
-    e.traverseExpressions { case _: Between | _: NotBetween | _: UserFunctionCall =>
+    e.traverseExpressions { case _: Between | _: NotBetween =>
       found = true
     }
-    found || Binder.callsVolatile(e)
+    found || UdfCalls.in(e) || Binder.callsVolatile(e)
 
   /**
     * A BETWEEN that binds its operand once ([[BetweenExpr]]), except for nested types and an
@@ -2309,7 +2387,7 @@ class Binder(
           ArithOp.Mul
         case BinaryExprType.Divide =>
           ArithOp.Div
-        case BinaryExprType.DivideInt =>
+        case BinaryExprType.DivideInt | BinaryExprType.DivideWhole =>
           ArithOp.IntDiv
         case BinaryExprType.Modulus =>
           ArithOp.Mod
@@ -2455,21 +2533,20 @@ class Binder(
       case _ =>
         false
 
-  /** Whether an explicit cast of the constant `v` fits `t`: within a DECIMAL's precision */
-  private def fitsCast(v: Any, from: PType, t: PType): Boolean =
-    t match
-      case d: PType.Decimal if v != null =>
-        try
-          ValueOps.cast(v, from, t) match
-            case x: java.math.BigDecimal =>
-              !Kernels.decimalOutOfRange(x, d)
-            case _ =>
-              true
-        catch
-          case scala.util.control.NonFatal(_) =>
-            true
-      case _ =>
-        true
+  /**
+    * The value of an explicit cast of a constant, or None when the cast fails: it fails only when a
+    * row evaluates it
+    */
+  private def castConst(v: Any, from: PType, t: PType): Option[Const] =
+    try
+      (ValueOps.cast(v, from, t), t) match
+        case (x: java.math.BigDecimal, d: PType.Decimal) if Kernels.decimalOutOfRange(x, d) =>
+          None
+        case (x, _) =>
+          Some(Const(x, t))
+    catch
+      case NonFatal(_) =>
+        None
 
   private def decimalOf(t: PType): PType.Decimal =
     t match
@@ -2505,9 +2582,9 @@ class Binder(
           PType.decimal(x.precision + y.precision, x.scale + y.scale)
         case ArithOp.Div =>
           PType.Float64
-        // A quotient of unsigned longs may not fit in a long
-        case ArithOp.IntDiv if x == PType.UInt64 && y.scale == 0 =>
-          PType.UInt64
+        // A quotient of integers past 64 bits, such as sums of unsigned longs, may not fit in a long
+        case ArithOp.IntDiv if x.precision > 19 && x.scale == 0 && y.scale == 0 =>
+          x
         case ArithOp.IntDiv =>
           PType.Int64
         case ArithOp.Mod =>
@@ -2546,8 +2623,12 @@ class Binder(
     val bound = items.map(bind)
     val t     = PType.comparedOf(target.ptype +: bound.map(_.ptype))
     val tgt   = comparedIn(target, t)
-    if bound.forall(_.isInstanceOf[Const]) then
-      val values    = bound.map(b => comparedIn(b, t).asInstanceOf[Const].value)
+    val cast  = bound.map(comparedIn(_, t))
+    val const = cast.collect { case c: Const =>
+      c
+    }
+    if const.size == cast.size then
+      val values    = const.map(_.value)
       val hasNull   = values.contains(null)
       val set       = values.filter(_ != null).toSet
       val unwrapped =
@@ -2561,8 +2642,11 @@ class Binder(
         else
           unwrapped
       dateUnwrapped.getOrElse(InList(tgt, set, hasNull, negate))
+    else if bound.forall(_.isInstanceOf[Const]) then
+      // A constant that can't be cast comes first, so that it fails also for a row that matches
+      InExprs(tgt, cast.filterNot(_.isInstanceOf[Const]) ++ const, negate)
     else
-      InExprs(tgt, bound.map(b => comparedIn(b, t)), negate)
+      InExprs(tgt, cast, negate)
 
   private def tupleElements(e: Expression): List[Expression] =
     unwrapArg(e) match
@@ -2690,7 +2774,7 @@ class Binder(
 
     val inputs       = list +: init.toSeq
     val lambdaText   = KeyedFn.textOf(lambda)
-    val isVolatile   = Binder.callsVolatile(lambda.body)
+    val isVolatile   = Binder.callsVolatile(lambda.body) || UdfCalls.in(lambda.body)
     val readsContext = Binder.readsContext(lambda.body)
     val common       = Seq(name, list.ptype, lambdaText, isVolatile, readsContext)
     listElementType(list) match
@@ -2732,7 +2816,7 @@ class Binder(
       Seq(Binder(planner, BindScope(schema)).bind(lambda.body), xType, yType)
 
     val lambdaText   = KeyedFn.textOf(lambda)
-    val isVolatile   = Binder.callsVolatile(lambda.body)
+    val isVolatile   = Binder.callsVolatile(lambda.body) || UdfCalls.in(lambda.body)
     val readsContext = Binder.readsContext(lambda.body)
     val common       = Seq(xs.ptype, ys.ptype, lambdaText, isVolatile, readsContext)
     val xStatic      = listElementType(xs)
@@ -2953,9 +3037,7 @@ class Binder(
             if args.nonEmpty && args.forall(_.isConstant) && x.isInstanceOf[RowFn] &&
               !ScalarFunctions.volatileFunctions.contains(name)
             then
-              // Fold constant calls
-              val v = x.eval(Batch.ofRows(1))
-              Const(v.get(0), x.ptype)
+              FoldConstants.evaluated(x).getOrElse(x)
             else
               x
           case None =>

@@ -1,25 +1,17 @@
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
-import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.parser.ParserPhase
 
 /**
   * `limit` takes a constant integer expression (a val, a model argument, or a def parameter), and
   * the generated SQL always carries a literal row count
   */
-class LimitExprTest extends UniTest:
-
-  private def generateSQL(wv: String): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv(".")))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    GenSQL.generateSQL(unit)(using result.context)
+class LimitExprTest extends UniTest with SqlPrinting:
 
   private def limitError(wv: String): WvletLangException =
     val e = intercept[WvletLangException] {
@@ -41,7 +33,7 @@ class LimitExprTest extends UniTest:
   test("should generate a literal limit from a def parameter") {
     val sql = generateSQL("""def lim_top(n: int) = order by x desc | limit n
         |from [[1], [2]] as t(x)
-        || lim_top(3)
+        |apply lim_top(3)
         |""".stripMargin)
     sql shouldContain "limit 3"
   }
@@ -98,7 +90,7 @@ class LimitExprTest extends UniTest:
   test("should report a negative limit") {
     val e = limitError("""def lim_neg(n: int) = limit n
         |from [[1], [2]] as t(x)
-        || lim_neg(-1)
+        |apply lim_neg(-1)
         |""".stripMargin)
     e.getMessage shouldContain "-1"
   }

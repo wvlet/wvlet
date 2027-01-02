@@ -18,35 +18,9 @@ import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
 class JoinDirectIndexTest extends UniTest:
-  private def nullsOf(xs: Seq[Any]): Array[Boolean] =
-    if xs.contains(null) then
-      xs.map(_ == null).toArray
-    else
-      null
+  private def ints(xs: Any*): Vec = Vec.fromValues(PType.Int32, xs)
 
-  private def ints(xs: Any*): Vec = IntVec(
-    PType.Int32,
-    xs.map {
-        case null =>
-          0
-        case i: Int =>
-          i
-      }
-      .toArray,
-    nullsOf(xs)
-  )
-
-  private def longs(xs: Any*): Vec = LongVec(
-    PType.Int64,
-    xs.map {
-        case null =>
-          0L
-        case l: Long =>
-          l
-      }
-      .toArray,
-    nullsOf(xs)
-  )
+  private def longs(xs: Any*): Vec = Vec.fromValues(PType.Int64, xs)
 
   private def joinBuild(build: Array[Vec], direct: Boolean, runner: TaskRunner): JoinBuild =
     val schema = Schema(build.indices.map(i => Field(s"k${i}", build(i).ptype)))
@@ -121,16 +95,11 @@ class JoinDirectIndexTest extends UniTest:
     joinBuild(wide, direct = true, TaskRunner.Sequential).usesDirectIndex shouldBe false
   }
 
-  /** Runs tasks on the calling thread but reports parallelism, so hashed builds partition */
-  private object PartitioningRunner extends TaskRunner:
-    def parallelism: Int                               = 4
-    def submit[A](task: () => A): TaskRunner.Handle[A] = TaskRunner.Sequential.submit(task)
-
   test("should match partitioned hash tables on large builds") {
     val n       = 70000
     val build   = Array(ints((0 until n).map(i => (i * 13) % 50000 - 100)*))
     val probe   = Array(ints((0 until 5000).map(i => i * 11 - 500)*))
-    val (jb, m) = directMatches(build, probe, PartitioningRunner)
+    val (jb, m) = directMatches(build, probe, FourAtATime)
     m.count(_.nonEmpty) shouldNotBe 0
     jb.uniqueKeys shouldBe false
   }
@@ -146,7 +115,7 @@ class JoinDirectIndexTest extends UniTest:
     val jb = JoinBuild(
       BatchesOp(schema, batches),
       IndexedSeq(ColRef(0, cols.head.ptype, "c0")),
-      runner = PartitioningRunner
+      runner = FourAtATime
     )
     jb.parallelBuild = parallel
     jb.ensureBuilt()

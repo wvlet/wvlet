@@ -14,17 +14,16 @@
 package wvlet.lang.oltp
 
 import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.http.HttpServer
 import wvlet.uni.json.JSON
-import wvlet.uni.json.JSON.JSONArray
 import wvlet.uni.json.JSON.JSONObject
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
 
 import scala.collection.mutable
-import scala.io.Source
-import scala.util.Using
 
 /**
   * Replays the `epochs` runs of `oltp-traces.json` (`cd formal && lake exe oltp-traces`, from
@@ -35,33 +34,11 @@ import scala.util.Using
   * the model's state, also after the nodes reopen from disk.
   */
 class EpochConformanceTest extends UniTest:
-  private val cases: List[JSONValue] =
-    val text =
-      Using.resource(
-        Source.fromInputStream(getClass.getResourceAsStream("/wvlet/lang/oltp/oltp-traces.json"))
-      )(_.mkString)
-    arr(field(JSON.parse(text), "epochs"))
+  private val cases: List[Map[String, JSONValue]] = LeanFixture
+    .load(getClass, "/wvlet/lang/oltp/oltp-traces.json")
+    .objects("epochs")
 
-  private def field(v: JSONValue, name: String): JSONValue =
-    v match
-      case JSONObject(entries) =>
-        entries
-          .collectFirst { case (`name`, x) =>
-            x
-          }
-          .getOrElse(fail(s"No ${name} in ${v.toJSON}"))
-      case other =>
-        fail(s"Expected a JSON object: ${other.toJSON}")
-
-  private def arr(v: JSONValue): List[JSONValue] =
-    v match
-      case JSONArray(elems) =>
-        elems.toList
-      case other =>
-        fail(s"Expected a JSON array: ${other.toJSON}")
-
-  private def num(v: JSONValue): Long       = v.toJSON.toLong
-  private def nums(v: JSONValue): Seq[Long] = arr(v).map(num)
+  private def nums(v: JSONValue): Seq[Long] = arr(v).map(long)
 
   /** The same JSON text for equal values, whatever the spacing */
   private def norm(json: String): String = JSON.parse(json).toJSON
@@ -81,7 +58,7 @@ class EpochConformanceTest extends UniTest:
     c        <- cases
     overHttp <- Seq(false, true)
   do
-    val name = field(c, "name").toJSON
+    val name = c("name").toJSON
     val via  =
       if overHttp then
         " over HTTP"
@@ -138,8 +115,8 @@ class EpochConformanceTest extends UniTest:
       // The last claim of each writer
       val claims = mutable.Map(0L -> 0L)
 
-      val steps    = arr(field(c, "steps"))
-      val expected = arr(field(c, "results"))
+      val steps    = c.list("steps")
+      val expected = c.list("results")
       steps
         .zip(expected)
         .zipWithIndex
@@ -153,7 +130,7 @@ class EpochConformanceTest extends UniTest:
           val actual: String =
             op match
               case "start" =>
-                val e      = num(args)
+                val e      = long(args)
                 val before =
                   if archive.latestEpoch == 0 then
                     first
@@ -166,7 +143,7 @@ class EpochConformanceTest extends UniTest:
                 s"""{"applied":${ok}}"""
               case "admit" =>
                 val a       = arr(args)
-                val e       = num(a(0))
+                val e       = long(a(0))
                 val members = nums(a(1)).map(d => s"d${d}")
                 val w       = writers(e)
                 val ok      = w
@@ -188,15 +165,15 @@ class EpochConformanceTest extends UniTest:
                 s"""{"applied":${writers.get(e).exists(_.seal(use(i)))}}"""
               case "recover" =>
                 val a = arr(args)
-                writers.get(num(a(0))).flatMap(_.recover(nums(a(1)).map(use))) match
+                writers.get(long(a(0))).flatMap(_.recover(nums(a(1)).map(use))) match
                   case Some(_) =>
-                    s"""{"applied":true,"log":${logJson(writers(num(a(0))).tailFrom(1))}}"""
+                    s"""{"applied":true,"log":${logJson(writers(long(a(0))).tailFrom(1))}}"""
                   case None =>
                     """{"applied":false}"""
               case "append" =>
                 val a  = arr(args)
                 val ok = writers
-                  .get(num(a(0)))
+                  .get(long(a(0)))
                   .exists { w =>
                     val records = nums(a(1))
                       .zipWithIndex
@@ -212,8 +189,8 @@ class EpochConformanceTest extends UniTest:
               case "ack" =>
                 val a  = arr(args)
                 val ok = writers
-                  .get(num(a(0)))
-                  .exists(_.ack(num(a(1)), nums(a(2)).map(d => (d % 3).toInt)))
+                  .get(long(a(0)))
+                  .exists(_.ack(long(a(1)), nums(a(2)).map(d => (d % 3).toInt)))
                 s"""{"applied":${ok}}"""
               case other =>
                 fail(s"Unknown step ${other}")
@@ -221,7 +198,8 @@ class EpochConformanceTest extends UniTest:
           norm(actual) shouldBe norm(want.toJSON)
         }
 
-      def checkNodes(): Unit = arr(field(c, "nodes"))
+      def checkNodes(): Unit = c
+        .list("nodes")
         .zipWithIndex
         .foreach { (want, disk) =>
           norm(nodeJson(nodes.getOrElseUpdate(disk, open(disk)))) shouldBe norm(want.toJSON)
@@ -236,7 +214,7 @@ class EpochConformanceTest extends UniTest:
             s"[${e},${logJson(w.tailFrom(1))}]"
         }
         .mkString("[", ",", "]")
-      norm(logs) shouldBe norm(field(c, "logs").toJSON)
+      norm(logs) shouldBe norm(c("logs").toJSON)
 
       // Every answer was synced, so the nodes reopen in the same state
       remotes.values.foreach(_.close())

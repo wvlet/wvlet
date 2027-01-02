@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.plan
 
+import wvlet.lang.engine.BenchmarkQueries
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
@@ -22,10 +23,6 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.WvletEngine
-import wvlet.lang.model.plan.ExecuteQuery
-import wvlet.lang.model.plan.ExecuteTasks
-import wvlet.lang.model.plan.ExecutionPlan
-import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 /**
@@ -43,16 +40,8 @@ class ScalarSubqueryEmptyTest extends UniTest:
   private def rows(unit: CompilationUnit): Seq[String] =
     val r = compiler.compileSingleUnit(unit)
     r.reportAllErrors
-    given Context                                = r.context
-    def find(e: ExecutionPlan): Option[Relation] =
-      e match
-        case ExecuteQuery(q: Relation) =>
-          Some(q)
-        case ExecuteTasks(ts) =>
-          ts.flatMap(find).headOption
-        case _ =>
-          None
-    val q = find(unit.executionPlan).getOrElse(fail(s"No query: ${unit.executionPlan}"))
+    given Context = r.context
+    val q = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query: ${unit.executionPlan}"))
     WvletEngine()
       .execute(GenSQL.expand(q, summon[Context]))
       .batches
@@ -209,11 +198,11 @@ class ScalarSubqueryEmptyTest extends UniTest:
   }
 
   test("reject unknown columns in EXISTS over an aggregation") {
-    intercept[Exception] {
+    intercept[ColumnNotFound] {
       sql(
         s"select l.a from ${outer} where exists (select count(*) from ${inner} where r.nosuch = l.a)"
       )
-    }
+    }.getMessage shouldContain "nosuch"
   }
 
   test("find a column of an outer query in the HAVING of a nested EXISTS") {
@@ -256,7 +245,8 @@ class ScalarSubqueryEmptyTest extends UniTest:
          |  where r.b = l.a
          |) as v from (values ${keys}) as l(a)""".stripMargin
     sql(query("(1), (3)")) shouldBe Seq("1|1", "3|1")
-    intercept[Exception](sql(query("(1), (2)")))
+    intercept[WvletLangException](sql(query("(1), (2)"))).getMessage shouldContain
+      "Could not convert"
   }
 
   test("give NULL to unmatched rows in flow queries") {

@@ -27,7 +27,7 @@ import wvlet.uni.test.UniTest
 /**
   * The rows of each group that a `group by` without a select returns, on the engine and as SQL on
   * DuckDB, against SQL written by hand. The order of the rows in a group is that of a sorted input,
-  * and otherwise not specified, so those groups are compared as sorted text
+  * and otherwise not specified, so those are compared with the elements of their lists sorted
   */
 class GroupedRowsTest extends UniTest:
   private val defs =
@@ -39,8 +39,55 @@ class GroupedRowsTest extends UniTest:
     "with t(k, s, n) as (values ('a', 'x', 1), ('a', 'y', 2), ('b', null, 3), (null, 'z', 4)), " +
       "u(k, w) as (values ('a', 10), ('b', 20)) "
 
-  /** Each row's text with its characters sorted, equal for groups that hold the same rows */
-  private def unordered(rows: List[String]): List[String] = rows.map(_.sorted).sorted
+  /**
+    * The rows in order, each with the elements of its lists sorted: equal for groups that hold the
+    * same rows. Columns and the fields of a row keep their places
+    */
+  private def unordered(rows: List[String]): List[String] = rows.map(sortedLists).sorted
+
+  private def sortedLists(text: String): String =
+    text.indexOf('[') match
+      case -1 =>
+        text
+      case start =>
+        // The elements up to the matching bracket, each with its own lists sorted
+        val elements = List.newBuilder[String]
+        var depth    = 0
+        var from     = start + 1
+        var i        = start
+        var end      = -1
+        while end < 0 do
+          text.charAt(i) match
+            case '[' | '{' =>
+              depth += 1
+            case ']' | '}' =>
+              depth -= 1
+              if depth == 0 then
+                elements += text.substring(from, i)
+                end = i
+            case ',' if depth == 1 =>
+              elements += text.substring(from, i)
+              from = i + 1
+            case _ =>
+          i += 1
+        elements
+          .result()
+          .map(e => sortedLists(e.trim))
+          .sorted
+          .mkString(
+            s"${text.substring(0, start)}[",
+            ", ",
+            s"]${sortedLists(text.substring(end + 1))}"
+          )
+
+  test("tell apart columns and the fields of a group's rows, but not the order of its rows") {
+    unordered(List("a,[{s: y, n: 2}, {s: x, n: 1}]", "2")) shouldBe
+      unordered(List("2", "a,[{s: x, n: 1}, {s: y, n: 2}]"))
+    unordered(List("a,[{l: [2, 1]}],3")) shouldBe unordered(List("a,[{l: [1, 2]}],3"))
+    unordered(List("2,a,[1]")) shouldNotBe unordered(List("a,[1],2"))
+    unordered(List("[{s: x, n: 1}, {s: y, n: 2}]")) shouldNotBe
+      unordered(List("[{s: y, n: 1}, {s: x, n: 2}]"))
+  }
 
   for (name, flow, sql) <- List(
       (
@@ -451,6 +498,20 @@ class GroupedRowsTest extends UniTest:
 
   end for
 
+  for (name, select) <- List(
+      ("a column of the field's name", "select k, f"),
+      ("the struct left out", "exclude s"),
+      ("the struct kept", "select k, s, f")
+    )
+  do
+    test(s"keep the order by a field of a struct, with ${name}") {
+      val flow =
+        "from [['a', {f: 2}, 1], ['a', {f: 1}, 2]] as t(k, s, f)\norder by s.f\n" +
+          s"${select}\ngroup by k\nagg f.to_array as fs\nselect fs"
+      FlowRows.engine(flow) shouldBe FlowRows.engine("select [2, 1] as fs")
+      FlowRows.generated(flow) shouldBe FlowRows.engine("select [2, 1] as fs")
+    }
+
   test("keep the structs of a join whose input has the name of a column") {
     val flow =
       s"${defs}from t as k\njoin u as b on k.k = b.k\norder by k.n desc\nexclude n\ngroup by w"
@@ -464,7 +525,7 @@ class GroupedRowsTest extends UniTest:
 
   test("reject a column that has the name of a join input, unless the rows are not read") {
     val flow = s"${defs}from t as a\njoin u as b on a.k = b.k\nadd 1 as b\ngroup by s"
-    for run <- List(FlowRows.engine, FlowRows.generated) do
+    for run <- List[String => List[String]](FlowRows.engine(_), FlowRows.generated(_)) do
       intercept[Exception](run(flow)).getMessage shouldContain "two fields named b"
       run(s"${flow}\nagg n.sum as total").size shouldBe 3
   }
@@ -548,18 +609,39 @@ class GroupedRowsTest extends UniTest:
   }
 
   test("sort the groups of an inner grouping without sorting the rows of the outer one") {
-    FlowRows.engine(s"${defs}from t\ngroup by k, s\norder by s\ngroup by k").size shouldBe 3
+    val expected = unordered(
+      FlowRows.duckdb(
+        cte + "select k, list({k: k, s: s, _: r}) from " +
+          "(select k, s, list({k: k, s: s, n: n}) as r from t group by k, s) group by k"
+      )
+    )
+    unordered(FlowRows.engine(s"${defs}from t\ngroup by k, s\norder by s\ngroup by k")) shouldBe
+      expected
     // The engine doesn't sort a bare grouping by an aggregate
-    FlowRows.generated(s"${defs}from t\ngroup by k, s\norder by _.count\ngroup by k").size shouldBe
-      3
+    unordered(
+      FlowRows.generated(s"${defs}from t\ngroup by k, s\norder by _.count\ngroup by k")
+    ) shouldBe expected
   }
 
   test("return the rows of a column without a name") {
     val flow = s"${defs}from { from t | select k, n + 1 }\ngroup by k"
     FlowRows.sql(flow) shouldContain "list(input1)"
-    // The name of the column is each target's own
-    FlowRows.engine(flow).size shouldBe 3
-    FlowRows.generated(flow).size shouldBe 3
+    // The name of the column is each target's own, and rows are printed with their fields by name
+    def unnamed(rows: List[String]): List[String] = unordered(
+      rows.map { r =>
+        "\\{([^{}]*)\\}"
+          .r
+          .replaceAllIn(
+            r.replaceAll("'[^']*'=", ""),
+            m => m.group(1).split(", ").sorted.mkString("{", ", ", "}")
+          )
+      }
+    )
+    val expected = unnamed(
+      FlowRows.duckdb(s"${cte}select k, list({k: k, v: n + 1}) from t group by k")
+    )
+    unnamed(FlowRows.engine(flow)) shouldBe expected
+    unnamed(FlowRows.generated(flow)) shouldBe expected
   }
 
   test("name the tables of a join by the names that the query reads them with") {
@@ -580,9 +662,8 @@ class GroupedRowsTest extends UniTest:
     }
 
   test("filter groups by an aggregate or by a key") {
-    FlowRows
-      .engine(s"${defs}from t\ngroup by k\nwhere n.max > 2 and k = 'b'\nselect k")
-      .size shouldBe 1
+    FlowRows.engine(s"${defs}from t\ngroup by k\nwhere n.max > 2 and k = 'b'\nselect k") shouldBe
+      FlowRows.duckdb("select 'b'")
   }
 
   test("don't build the rows for an aggregation") {
@@ -940,8 +1021,8 @@ class GroupedRowsTest extends UniTest:
     val expected = FlowRows.duckdb(
       s"${cte}select k, list({k: k, s: s, n: n}), count(*) from t group by k having sum(n) <> 4 order by min(n) desc"
     )
-    FlowRows.engine(flow).map(_.sorted) shouldBe expected.map(_.sorted)
-    FlowRows.generated(flow).map(_.sorted) shouldBe expected.map(_.sorted)
+    unordered(FlowRows.engine(flow)) shouldBe unordered(expected)
+    unordered(FlowRows.generated(flow)) shouldBe unordered(expected)
   }
 
   test("leave the column of a function that may be an aggregate of the target") {

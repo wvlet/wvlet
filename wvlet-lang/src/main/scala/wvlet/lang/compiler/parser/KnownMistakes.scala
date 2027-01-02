@@ -119,10 +119,9 @@ object KnownMistakes:
   def isConnective(word: String): Boolean = connectives.contains(word.toLowerCase)
 
   // `a =-1` is read as one symbol
-  private def minusHint(symbol: String, operators: Map[String, String]): Option[String] = Some(
-    symbol.stripSuffix("-")
-  ).filter(_ != symbol)
-    .map(o => operators.getOrElse(o, o))
+  private def minusHint(symbol: String): Option[String] = Some(symbol.stripSuffix("-"))
+    .filter(_ != symbol)
+    .map(o => wvletOperators.getOrElse(o, o))
     .filter(Set("=", "!=", "<>", "<=", ">", ">=", "+", "*", "/").contains)
     .map(o => s"write '${o} -', with a space")
 
@@ -130,7 +129,6 @@ object KnownMistakes:
   def sqlOperatorHint(symbol: String): Option[String] = operators
     .get(symbol)
     .map(o => s"write '${o.toUpperCase}'")
-    .orElse(minusHint(symbol, operators))
 
   /** What to write in Wvlet instead of `symbol`, an operator of another language or SQL */
   def wvletOperatorHint(symbol: String): Option[String] = wvletOperators
@@ -143,7 +141,19 @@ object KnownMistakes:
       case o =>
         s"write '${o}'"
     }
-    .orElse(minusHint(symbol, wvletOperators))
+    .orElse(minusHint(symbol))
+
+  /** What to write for `word`, an operator of SQL or another language that Wvlet doesn't have */
+  def wvletStepHint(word: String, hasOperand: Boolean): Option[String] =
+    word.toLowerCase match
+      case "union" =>
+        Some("use 'concat { ... }', and 'dedup' after it to remove duplicate rows")
+      case "sort" if hasOperand =>
+        Some("use 'order by'")
+      case "filter" if hasOperand =>
+        Some("use 'where'")
+      case _ =>
+        None
 
   /** The keyword of Wvlet that `word`, at the start of a statement or after one, misspells */
   def wvletWordFor(word: String, startsStatement: Boolean): Option[String] = closest(

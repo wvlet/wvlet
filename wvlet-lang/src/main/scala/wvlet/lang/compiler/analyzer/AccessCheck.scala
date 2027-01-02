@@ -29,7 +29,6 @@ import wvlet.lang.compiler.CatalogSite
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.Phase
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.codegen.GenSQL
@@ -78,9 +77,10 @@ object AccessCheck extends Phase("access-check"):
       unit
     else
       given Context = context
-      val checker   = Checker()
-      checker.checkRawSQL(unit.unresolvedPlan)
-      checker.checkStatements(unit.resolvedPlan)
+      if !g.checksStagesOnly then
+        val checker = Checker()
+        checker.checkRawSQL(unit.unresolvedPlan)
+        checker.checkStatements(unit.resolvedPlan)
       unit.resolvedPlan = rewriteGrants(unit.resolvedPlan)
       if !g.isAdmin then
         unit.resolvedPlan = rewriteShows(unit.resolvedPlan)
@@ -307,9 +307,12 @@ object AccessCheck extends Phase("access-check"):
 
   /**
     * Check a stage of a flow run before it runs, as the context's principal: `usage` on the
-    * connection it runs in, its body strictly (reads, `wait until` sensors, saves), then `run_job`.
-    * Names of the flow's stages read its own run tables. A no-op without a policy
+    * connection it runs in, and for raw SQL in the stage or in a definition it uses, its body
+    * strictly (reads, `wait until` sensors, saves), then `run_job`. Names of the flow's stages read
+    * its own run tables. A no-op without a policy
     *
+    * @param routes
+    *   The conditions of other stages that route their rows to this one, whose query applies them
     * @param targetExists
     *   Whether the table that a save of the stage names exists now on the engine that runs it. The
     *   catalogs that the flow was compiled with don't know: they may be empty, or older
@@ -322,14 +325,18 @@ object AccessCheck extends Phase("access-check"):
       stage: StageDef,
       stageNames: Set[String],
       targetExists: String => Boolean,
-      hasSaved: Boolean = false
+      hasSaved: Boolean = false,
+      routes: List[Expression] = Nil
   )(using ctx: Context): AccessNeeds =
     if ctx.global.isAccessControlled then
       val checker = Checker()
-      checker.checkStage(stage, stageNames, targetExists, hasSaved)
+      checker.checkStage(stage, stageNames, targetExists, hasSaved, routes)
       checker.needs
     else
       AccessNeeds()
+
+  /** Whether the plan has `sql"..."` that a user wrote, in a relation or an expression */
+  def hasRawSQL(plan: LogicalPlan): Boolean = RawSQLUse.hasSQL(plan)
 
   /**
     * Check the target of a stage's save again right before the write, as a table that was new in
@@ -642,7 +649,8 @@ object AccessCheck extends Phase("access-check"):
         stage: StageDef,
         stageNames: Set[String],
         targetExists: String => Boolean,
-        hasSaved: Boolean
+        hasSaved: Boolean,
+        routes: List[Expression]
     ): Unit =
       flowStages = stageNames
       stageTargetExists = Some(targetExists)
@@ -653,7 +661,10 @@ object AccessCheck extends Phase("access-check"):
           require(SecurableObject.connection(e.leafName), Privilege.usage, e.span)
           pinnedConnection = Some(e.leafName)
         }
+      if (RawSQLUse.of(stage) ++ routes.map(RawSQLUse.ofExpression)).exists(g.reachesRawSQL) then
+        requireConnection(None, stage.span)
       stage.body.foreach(visit)
+      routes.foreach(visitChildren)
       requireRunJob(stage.span)
 
     def checkStageSave(stage: StageDef, save: Save, targetExists: String => Boolean): Unit =
@@ -1125,7 +1136,7 @@ object AccessCheck extends Phase("access-check"):
         case p: PackageDef =>
           p.statements.foreach(checkStatements)
         case _: ModelDef | _: FlowDef | _: TopLevelFunctionDef | _: TypeDef | _: Import |
-            _: TypeAlias | _: PartialQueryDef | _: ExtendDef =>
+            _: PartialQueryDef | _: ExtendDef =>
           withLenient(visit(plan))
         case other =>
           followUse(other)
@@ -1146,8 +1157,8 @@ object AccessCheck extends Phase("access-check"):
           isJob(q.body)
         case _: Show | _: ShowGrants | _: Describe | _: DescribeInput | _: DescribeOutput |
             _: ShowQuery | _: PrivilegeCommand | _: UseSchema | _: UseDatabase | _: UseConnector |
-            _: UseDevice | _: Import | _: TypeAlias | _: ValDef | _: TopLevelFunctionDef |
-            _: ModelDef | _: FlowDef | _: TypeDef | _: PartialQueryDef | _: ExtendDef =>
+            _: UseDevice | _: Import | _: ValDef | _: TopLevelFunctionDef | _: ModelDef |
+            _: FlowDef | _: TypeDef | _: PartialQueryDef | _: ExtendDef =>
           false
         case _ =>
           true
@@ -1401,11 +1412,22 @@ object AccessCheck extends Phase("access-check"):
             .getOrElse(ctx)
           val checker = Checker(using bodyCtx).inherit(this, symbol, pinned)
           checker.visit(md.child)
+          // The defaults that the scan uses are read where the model is
+          md.params
+            .zipWithIndex
+            .foreach { (p, i) =>
+              val isGiven =
+                m.modelArgs.lift(i).exists(_.name.isEmpty) ||
+                  m.modelArgs.exists(_.name.exists(_.name == p.name.name))
+              if !isGiven then
+                visitChildren(p)
+            }
           needs = AccessNeeds(
             needs.privileges ++ checker.needs.privileges,
             needs.isAdmin || checker.needs.isAdmin
           )
         }
+      end if
 
     end checkModel
 
@@ -1547,6 +1569,26 @@ object AccessCheck extends Phase("access-check"):
 
     end checkSave
 
+    // The location in the `table ... in` declaration of a target, if `q` doesn't name it already: a
+    // SQL database is given this name
+    private def boundTarget(q: QualifiedName): Option[QualifiedName] =
+      // A name with its catalog is the location itself
+      if g.isAdmin || q.nameParts.size > 2 || q.nameParts.exists(_.contains('.')) then
+        None
+      else
+        TableBindings
+          .declarationAtRun(q.fullName)
+          .flatMap(_.boundName)
+          .map(
+            _.qName
+              .map(NameExpr.fromString(_, q.span))
+              .reduceLeft[NameExpr](DotRef(_, _, DataType.NoType, q.span))
+          )
+          .collect { case bound: QualifiedName =>
+            bound
+          }
+          .filter(bound => targetTable(bound)._2 != targetTable(q, pinnedConnection)._2)
+
     // A save to an existing table needs `privilege` on it; to a new one, `create` on its schema
     private def saveTarget(target: TableOrFileName, privilege: Privilege, span: Span): Unit =
       target match
@@ -1555,6 +1597,7 @@ object AccessCheck extends Phase("access-check"):
         case q: QualifiedName if q.nameParts.size > 3 =>
           requireAdmin(s"write ${q.fullName}", span)
         case q: QualifiedName =>
+          boundTarget(q).foreach(saveTarget(_, privilege, span))
           val (cat, obj) = targetOf(q)
           obj match
             case t @ SecurableObject.Table(c, s, name) =>
@@ -1581,6 +1624,7 @@ object AccessCheck extends Phase("access-check"):
         case q: QualifiedName if q.nameParts.size > 3 =>
           requireAdmin(s"write ${q.fullName}", span)
         case q: QualifiedName =>
+          boundTarget(q).foreach(writeTarget(_, privilege, span))
           require(targetOf(q)._2, privilege, span)
 
     private def checkDDL(d: DDL): Unit =
@@ -1632,10 +1676,7 @@ object AccessCheck extends Phase("access-check"):
             case _ =>
         case c: CreateSchema =>
           c.location.foreach(l => checkWritePath(l.unquotedValue, c.span))
-          checkProperties(
-            c.options.map(o => o.key -> o.value) ++
-              c.properties.toSeq.flatten.map(p => p.key -> p.value)
-          )
+          checkProperties(c.options.map(o => o.key -> o.value))
           val obj = schemaTarget(c.schema)
           obj match
             case SecurableObject.Schema(cn, _) =>
@@ -1664,8 +1705,8 @@ object AccessCheck extends Phase("access-check"):
           checkPath(c.path.unquotedValue, Privilege.write, c.span)
           require(SecurableObject.org(principal.org.get), Privilege.create, c.span)
           c.options.foreach(o => requireAdmin(s"set ${o.key.fullName} of a database", c.span))
-        case _: TableDef | _: AlterVariable =>
-        case other                          =>
+        case _: AlterVariable =>
+        case other            =>
           // Databases, snapshots, and branches change a whole catalog or attach new ones
           requireAdmin(s"run ${other.nodeName}", other.span)
 

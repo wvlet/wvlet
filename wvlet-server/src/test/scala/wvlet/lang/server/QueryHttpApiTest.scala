@@ -16,7 +16,6 @@ package wvlet.lang.server
 import wvlet.lang.access.Principal
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QueryStatus
-import wvlet.lang.api.v1.query.StatementProtocol
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv

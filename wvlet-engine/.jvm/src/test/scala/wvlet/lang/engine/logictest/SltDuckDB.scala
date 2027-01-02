@@ -430,6 +430,8 @@ object DuckDBDialect extends SltDialect:
   private val Exact  = "(?:U?(?:TINY|SMALL|BIG|HUGE)?INT(?:EGER)?|DECIMAL.*)".r
   private val Regexp = "(?s)<(!?)REGEX>:(.*)".r
 
+  private val DigitSeparator = "(?<=[0-9])_(?=[0-9])".r
+
   private def same(actual: String, expected: String, t: String): Boolean =
     def number(s: String) = scala.util.Try(java.math.BigDecimal(s.trim)).toOption
     (expected, t) match
@@ -449,7 +451,8 @@ object DuckDBDialect extends SltDialect:
           case _ =>
             false
       case (_, Exact()) =>
-        (number(actual), number(expected)) match
+        // The files may write 1_000, as DuckDB casts their values to the type of the column
+        (number(actual), number(DigitSeparator.replaceAllIn(expected, ""))) match
           case (Some(a), Some(e)) =>
             a.compareTo(e) == 0
           case _ =>

@@ -13,8 +13,8 @@
  */
 package wvlet.lang.compiler.parser
 
-import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.CompiledText
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.codegen.SqlGenerator
@@ -39,7 +39,10 @@ import wvlet.lang.model.plan.Show
 /** Checks that SQL prints as SQL of the same meaning */
 object PrintedSql:
   sealed trait Result
-  case object NotParsed                            extends Result
+  case object NotParsed extends Result
+
+  /** Parsed, but refused when printing it for DuckDB */
+  case object NotPrinted                           extends Result
   case object Fine                                 extends Result
   case class Problem(kind: String, detail: String) extends Result
 
@@ -115,34 +118,26 @@ object PrintedSql:
 
   end withoutAliasKeys
 
-  def isUserError(e: Throwable): Boolean =
-    e match
-      case w: WvletLangException =>
-        w.statusCode.isUserError
-      case _ =>
-        false
+  def isUserError(e: Throwable): Boolean = !CompiledText.isCrash(e, isDeepText = true)
 
   def problemOf(sql: String): Result =
     try
-      val plan = planOf(sql)
-      (readable ++ written)
-        .iterator
-        .map(problemOf(plan, _))
-        .collectFirst { case Some(p) =>
-          p
-        }
-        .getOrElse(Fine)
+      val plan    = planOf(sql)
+      val results = (readable ++ written).flatMap(problemOf(plan, _))
+      // A form that DuckDB lacks may still print wrongly for the others
+      results.find(_.isInstanceOf[Problem]).orElse(results.headOption).getOrElse(Fine)
     catch
       case e if isUserError(e) =>
         NotParsed
 
-  private def problemOf(plan: LogicalPlan, db: DBType): Option[Problem] =
+  private def problemOf(plan: LogicalPlan, db: DBType): Option[Result] =
     val printed =
       try
         Right(print(plan, db))
       catch
         case e if isUserError(e) =>
-          Left(None)
+          // The other databases lack some forms
+          Left(Option.when(db == DBType.DuckDB)(NotPrinted))
         case e: Throwable =>
           Left(
             Some(
@@ -194,7 +189,7 @@ object PrintedSql:
           case e if isUserError(e) =>
             Some(
               Problem(
-                s"read ${db} ${e.getMessage.linesIterator.nextOption.getOrElse("")}",
+                s"read ${db} ${e.getMessage.linesIterator.nextOption().getOrElse("")}",
                 s"${text}\n${e.getMessage}"
               )
             )

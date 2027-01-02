@@ -69,6 +69,43 @@ object DateParts:
       case _ =>
         -1
 
+  /**
+    * The value of a part (one of [[partOf]], not -1) of the time `rest` of a day, in microseconds.
+    * A time of 24:00:00 has hour 24, as in DuckDB
+    */
+  def valueOf(part: Int, day: Int, rest: Long): Long =
+    part match
+      case Year =>
+        ValueOps.civilFromDays(day)._1
+      case Month =>
+        ValueOps.civilFromDays(day)._2
+      case Day =>
+        ValueOps.civilFromDays(day)._3
+      case Quarter =>
+        (ValueOps.civilFromDays(day)._2 - 1) / 3 + 1
+      case Hour =>
+        rest / (3600L * ValueOps.MicrosPerSecond)
+      case Minute =>
+        (rest / (60L * ValueOps.MicrosPerSecond)) % 60
+      case Second =>
+        (rest / ValueOps.MicrosPerSecond) % 60
+      case Millisecond =>
+        (rest / 1000L) % 60000L
+      case Microsecond =>
+        rest % (60L * ValueOps.MicrosPerSecond)
+      case DayOfWeek =>
+        // Sunday = 0
+        Math.floorMod(day + 4, 7).toLong
+      case IsoDayOfWeek =>
+        Math.floorMod(day + 3, 7) + 1L
+      case DayOfYear =>
+        day - ValueOps.daysFromCivil(ValueOps.civilFromDays(day)._1, 1, 1) + 1L
+      case _ =>
+        DateTimeFunctions.isoWeek(day)
+    end match
+
+  end valueOf
+
   /** Whether values of type `t` load into long registers for their parts */
   def isTemporal(t: PType): Boolean =
     t == PType.Date || t == PType.Timestamp || t == PType.TimestampTz
@@ -110,59 +147,44 @@ object DateParts:
         case _ =>
           -1
 
-  /** The part of each row's date (days) or timestamp (microseconds) in src, into dst */
+  /**
+    * The part of each row's date (days) or timestamp (microseconds) in src, into dst. An infinite
+    * one has no parts, so it gives NULL
+    */
   final class PartStep(src: Int, dst: Int, part: Int, date: Boolean) extends Step:
     def run(f: Frame, s: Int, n: Int): Unit =
       copyNulls(f, src, dst, n)
-      val v = f.longs(src)
-      val o = f.longs(dst)
+      val v        = f.longs(src)
+      val o        = f.longs(dst)
+      val infinite =
+        if date then
+          Int.MaxValue.toLong
+        else
+          Long.MaxValue
       var i = 0
       while i < n do
-        // As the kernels: a date's microseconds, then its day and the rest
-        val micros =
-          if date then
-            v(i).toInt.toLong * ValueOps.MicrosPerDay
-          else
-            v(i)
-        o(i) = partOfMicros(micros)
+        val x = v(i)
+        if x == infinite || x == -infinite then
+          setNull(f, dst, i, n)
+        else
+          // The microseconds of a far date don't fit in a long
+          o(i) =
+            if date then
+              valueOf(part, x.toInt, 0L)
+            else
+              valueOf(
+                part,
+                Math.floorDiv(x, ValueOps.MicrosPerDay).toInt,
+                Math.floorMod(x, ValueOps.MicrosPerDay)
+              )
         i += 1
 
-    private def partOfMicros(micros: Long): Long =
-      val day  = Math.floorDiv(micros, ValueOps.MicrosPerDay).toInt
-      val rest = Math.floorMod(micros, ValueOps.MicrosPerDay)
-      part match
-        case Year =>
-          ValueOps.civilFromDays(day)._1
-        case Month =>
-          ValueOps.civilFromDays(day)._2
-        case Day =>
-          ValueOps.civilFromDays(day)._3
-        case Quarter =>
-          (ValueOps.civilFromDays(day)._2 - 1) / 3 + 1
-        case Hour =>
-          rest / (3600L * ValueOps.MicrosPerSecond)
-        case Minute =>
-          (rest / (60L * ValueOps.MicrosPerSecond)) % 60
-        case Second =>
-          (rest / ValueOps.MicrosPerSecond) % 60
-        case Millisecond =>
-          (rest / 1000L) % 60000L
-        case Microsecond =>
-          rest % (60L * ValueOps.MicrosPerSecond)
-        case DayOfWeek =>
-          Math.floorMod(day + 4, 7).toLong
-        case IsoDayOfWeek =>
-          Math.floorMod(day + 3, 7) + 1L
-        case DayOfYear =>
-          day - ValueOps.daysFromCivil(ValueOps.civilFromDays(day)._1, 1, 1) + 1L
-        case _ =>
-          val isoDow   = Math.floorMod(day + 3, 7) + 1
-          val thursday = day - isoDow + 4
-          val y        = ValueOps.civilFromDays(thursday)._1
-          ((thursday - ValueOps.daysFromCivil(y, 1, 1)) / 7 + 1).toLong
-      end match
-
-    end partOfMicros
+    private def setNull(f: Frame, reg: Int, i: Int, n: Int): Unit =
+      val nulls = f.nulls(reg)
+      if !f.has(reg) then
+        java.util.Arrays.fill(nulls, 0, n, false)
+        f.has(reg) = true
+      nulls(i) = true
 
   end PartStep
 

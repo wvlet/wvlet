@@ -13,7 +13,9 @@
  */
 package wvlet.lang.engine.logictest
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.generated.DifferentialRunner
+import wvlet.lang.engine.generated.Ran
 import wvlet.uni.test.UniTest
 
 /** The suite itself: what it reads, what it skips, and that it can fail */
@@ -326,11 +328,27 @@ class SltRunnerTest extends UniTest:
     accepted(zero, SltOutcome.OnlyFileDiffers(z)) shouldBe false
   }
 
+  test("report an internal error as a failure, and other errors as rejected queries") {
+    def outcome(e: Throwable): SltOutcome = SltRunner.failure(Ran.Failed(e.getMessage, e))
+    val bug                               = outcome(
+      StatusCode
+        .INTERNAL_ERROR
+        .newException("failed unexpectedly", java.util.NoSuchElementException("None"))
+    )
+    bug.label shouldBe "internal error"
+    SltReport.fails(bug) shouldBe true
+    outcome(MatchError("x")).label shouldBe "internal error"
+    val rejected = outcome(StatusCode.SYNTAX_ERROR.newException("no 'x' here"))
+    rejected shouldBe SltOutcome.Rejected(rejected.detail)
+    SltReport.fails(rejected) shouldBe false
+  }
+
   test("hand reports between JVMs without loss", Integration) {
     val report = SltReport()
     val o      = SltOutcome.Rejected("a\tb\\n\n")
     report.add(SltResult("random/expr/f.slt", 3, "select 1\n  + '\\t'", o))
     report.add(SltResult("f.slt", 4, "select 2", SltOutcome.Differs("x")))
+    report.add(SltResult("f.slt", 5, "select 3", SltOutcome.InternalError("y")))
     val path = java.nio.file.Files.createTempFile("slt", ".tsv")
     try
       report.write(path)
@@ -409,6 +427,13 @@ class SltRunnerTest extends UniTest:
     query("I", "SELECT d FROM t2 WHERE a = 4", "100000000000000000000.0") shouldBe "compared"
     query("I", "SELECT d FROM t2 WHERE a = 4", "200000000000000000000.0") shouldBe
       "only the file differs"
+    // One _ between digits, in a number only
+    query("I", "SELECT 1000000", "1_000_000") shouldBe "compared"
+    query("I", "SELECT 1000", "1_001") shouldBe "only the file differs"
+    Seq("_1000", "1000_", "1__000").foreach { s =>
+      query("I", "SELECT 1000", s) shouldBe "only the file differs"
+    }
+    query("T", "SELECT '1000'", "1_000") shouldBe "only the file differs"
     query("I", "SELECT f FROM t2 ORDER BY a", "1\n0") shouldBe "compared"
     query("I", "SELECT f FROM t2 ORDER BY a", "true\nfalse") shouldBe "compared"
     query("I", "SELECT f FROM t2 ORDER BY a", "0\n1") shouldBe "only the file differs"

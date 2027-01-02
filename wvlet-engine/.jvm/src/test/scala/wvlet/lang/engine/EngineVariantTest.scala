@@ -13,23 +13,8 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /** VARIANT values of different kinds compare as unequal, as in DuckDB */
-class EngineVariantTest extends UniTest:
-  private val runner = DifferentialRunner()
-
-  private def check(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = runner.results(
-        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-      )
-      Option.when(d != e)(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    failures shouldBe Seq.empty
-
+class EngineVariantTest extends DuckDBComparison:
   test("a number and a string are unequal") {
     check(
       "select 1::TINYINT::VARIANT = '1'::VARIANT, 1::VARIANT <> '1'::VARIANT",

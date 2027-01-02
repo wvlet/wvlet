@@ -2,12 +2,9 @@ package wvlet.lang.compiler.codegen
 
 import wvlet.lang.compiler.DBType
 
-import scala.annotation.tailrec
-
 case class CodeFormatterConfig(
     indentWidth: Int = 2,
     maxLineWidth: Int = 80,
-    preserveNewLines: Int = 1,
     addTrailingCommaToItemList: Boolean = true,
     fitToLine: Boolean = true,
     sqlDBType: DBType = DBType.DuckDB

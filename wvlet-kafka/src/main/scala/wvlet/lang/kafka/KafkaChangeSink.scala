@@ -30,7 +30,6 @@ import java.net.URLDecoder
 import java.time.Duration
 import java.util.Properties
 import java.util.concurrent.ExecutionException
-import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
 /** Registers [[KafkaChangeSink]] for `kafka://` URIs of `wvlet changes --sink` */

@@ -1,0 +1,25 @@
+-- A table's name qualifies its columns after operators that SQL puts in a subquery
+from [[1, 10], [2, 20], [3, 30]] as o(id, price)
+limit 3
+where o.price > 10
+order by o.id
+test _.rows should be [[2, 20], [3, 30]]
+
+from [[1, 10], [1, 10], [3, 30]] as o(id, price)
+dedup
+where o.price > 10
+select o.id
+test _.rows should be [[3]]
+
+from [[1, 10], [2, 20]] as o(id, price)
+sample 2
+where o.price > 10
+select o.*
+test _.rows should be [[2, 20]]
+
+from [[1, 10], [2, 20]] as o(id, price)
+order by o.id desc
+limit 1
+group by o.id
+agg o.price.sum as total
+test _.rows should be [[2, 20]]

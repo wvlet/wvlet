@@ -88,9 +88,10 @@ object GroupKeySemiJoins extends Pass:
                   None
               )
           else if kind == JoinKind.Right && !j.buildLeft then
-            // The mirror of a left join, with B on the left. B is lowered first, but no runtime
-            // join filter from above reaches through a right join into its build side O, so the
-            // copy of S in B can take none of the filters meant for S
+            // The mirror of a left join, with B on the left. B is lowered first, so with
+            // `build_side_join_filters` the copy of S in B takes a runtime filter from above that is
+            // meant for S. That keeps the rows: a row of O that passes the join above has its key in
+            // a row of S that passes the filter
             reduce(left, right, pairs.map(_.swap), ctx).map(l => j.copy(left = l))
           else
             None

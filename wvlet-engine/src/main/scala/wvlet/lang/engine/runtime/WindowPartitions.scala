@@ -22,6 +22,8 @@ import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.Compare
 import wvlet.lang.engine.expr.Const
 import wvlet.lang.engine.expr.DateBucket
+import wvlet.lang.engine.expr.IsNullExpr
+import wvlet.lang.engine.expr.OrExpr
 import wvlet.lang.engine.expr.RowFn
 import wvlet.lang.engine.expr.ScalarFunctions
 import wvlet.lang.engine.expr.VExpr
@@ -77,9 +79,7 @@ private[runtime] class WindowPartitions(w: RuntimePlan.Window):
           ks.exists(k => injectiveIn(k).contains(r.index))
         case _ =>
           ks.exists(VExpr.equal(_, e)) ||
-          bucketOf(e).exists((c, unit) =>
-            ks.exists(k => bucketOf(k).exists((kc, ku) => kc == c && nests(ku, unit)))
-          )
+          bucketOf(e).exists(b => ks.exists(k => bucketOf(k).exists(_.determines(b))))
     here || e.isConstant || (e.children.nonEmpty && e.children.forall(covered(_, ks)))
 
   /**
@@ -102,22 +102,15 @@ private[runtime] class WindowPartitions(w: RuntimePlan.Window):
       case Some((op, col, c)) if w.child.output.exists(_.id.value == col.index) =>
         origin(w.child, col) match
           case base: ColRef =>
-            val units = keys
-              .map(
-                _.flatMap(bucketOf)
-                  .collect {
-                    case (c, u) if c.index == base.index =>
-                      u
-                  }
-              )
-              .reduceOption(_ intersect _)
-              .getOrElse(Nil)
+            val buckets   = keys.map(_.flatMap(bucketOf).filter(_.column.index == base.index))
+            val withNulls = buckets.flatten.filter(_.isPart).map(_.unit).toSet
+            val units     = buckets.map(_.map(_.unit)).reduceOption(_ intersect _).getOrElse(Nil)
             // The finest common bucket implies the tightest bounds
             units
               .sortBy(u => unitOrder.indexOf(u))
               .headOption
               .toSeq
-              .flatMap(u => bounds(op, col, c, u))
+              .flatMap(u => bounds(op, col, c, u, withNulls(u)))
           case _ =>
             Nil
       case _ =>
@@ -156,7 +149,9 @@ private[runtime] object WindowPartitions:
         origin(child, e)
       case Project(child, exprs, columns) =>
         val byId = columns.indices.map(i => columns(i).id.value -> exprs(i).expr).toMap
-        if BExpr(e).refs.forall(id => byId.contains(id.value)) then
+        if BExpr(e).refs.forall(id => byId.contains(id.value)) &&
+          !PushDownFilters.repeatsTooMuch(e, r => byId(r.index))
+        then
           origin(child, VExprs.mapRefs(e, r => byId(r.index)))
         else
           e
@@ -186,15 +181,23 @@ private[runtime] object WindowPartitions:
       case _ =>
         None
 
-  /** The date or timestamp column and the unit, when `e` is the column's calendar bucket */
-  private def bucketOf(e: VExpr): Option[(ColRef, String)] =
+  /**
+    * A calendar bucket of a date or timestamp column. With `isPart` the infinite dates have no
+    * bucket: they are in the partition of NULL ([[DateBucket.isPart]])
+    */
+  private case class Bucket(column: ColRef, unit: String, isPart: Boolean):
+    /** Whether rows with the same bucket here have the same one of `b` */
+    def determines(b: Bucket): Boolean =
+      column == b.column && nests(unit, b.unit) && (!isPart || b.isPart)
+
+  private def bucketOf(e: VExpr): Option[Bucket] =
     e match
       case RowFn(_, Seq(c: ColRef), _, b: DateBucket, _, _)
           if isDate(c.ptype) && unitOrder.contains(b.unit) &&
             (c.ptype != PType.Date || unitOrder.indexOf(b.unit) >= unitOrder.indexOf("day")) =>
-        Some((c, b.unit))
+        Some(Bucket(c, b.unit, b.isPart))
       case CastExpr(c: ColRef, PType.Date, false, _, _) if c.ptype == PType.Timestamp =>
-        Some((c, "day"))
+        Some(Bucket(c, "day", isPart = false))
       case _ =>
         None
 
@@ -211,8 +214,18 @@ private[runtime] object WindowPartitions:
       case _ =>
         None
 
-  /** The bounds of the buckets of `unit` that hold a value for which `col op c` is true */
-  private def bounds(op: CmpOp, col: ColRef, c: Const, unit: String): Seq[VExpr] =
+  /**
+    * The bounds of the buckets of `unit` that hold a value for which `col op c` is true. With
+    * `withNulls`, an infinite date is in the partition of NULL: a comparison that it passes keeps
+    * that partition too
+    */
+  private def bounds(
+      op: CmpOp,
+      col: ColRef,
+      c: Const,
+      unit: String,
+      withNulls: Boolean
+  ): Seq[VExpr] =
     if !isDate(col.ptype) then
       Nil
     else
@@ -241,22 +254,34 @@ private[runtime] object WindowPartitions:
             Const(Math.toIntExact(x), col.ptype)
           else
             Const(x, col.ptype)
-        val from = Compare(CmpOp.Ge, col, const(start))
-        val to   = Compare(CmpOp.Lt, col, const(end))
+        val from     = Compare(CmpOp.Ge, col, const(start))
+        val to       = Compare(CmpOp.Lt, col, const(end))
+        val infinity =
+          if days then
+            Int.MaxValue.toLong
+          else
+            Long.MaxValue
+        def orNulls(bound: VExpr, other: => VExpr): VExpr =
+          if withNulls then
+            OrExpr(OrExpr(bound, other), IsNullExpr(col, negate = false))
+          else
+            bound
         if start > v || end <= v then
           // Overflow at the ends of the type's range
           Nil
         else
           op match
             case CmpOp.Ge | CmpOp.Gt =>
-              Seq(from)
+              Seq(orNulls(from, Compare(CmpOp.Le, col, const(-infinity))))
             case CmpOp.Le =>
-              Seq(to)
+              Seq(orNulls(to, Compare(CmpOp.Ge, col, const(infinity))))
             case CmpOp.Lt =>
-              if start == v then
-                Seq(Compare(CmpOp.Lt, col, c))
-              else
-                Seq(to)
+              val last =
+                if start == v then
+                  Compare(CmpOp.Lt, col, c)
+                else
+                  to
+              Seq(orNulls(last, Compare(CmpOp.Ge, col, const(infinity))))
             case CmpOp.Eq =>
               Seq(from, to)
             case _ =>

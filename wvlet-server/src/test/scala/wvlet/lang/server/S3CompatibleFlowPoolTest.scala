@@ -32,7 +32,6 @@ import wvlet.uni.http.HttpServer
 import wvlet.uni.test.UniTest
 import wvlet.uni.util.ULID
 
-import java.io.File
 import java.net.ServerSocket
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files

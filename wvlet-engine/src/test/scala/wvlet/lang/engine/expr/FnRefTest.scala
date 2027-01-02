@@ -82,7 +82,11 @@ class FnRefTest extends UniTest:
         "add_interval",
         iv
       )
-    add.copy(f = FnRef.resolve(add.ref)).display shouldBe add.display
+    val added = add.copy(f = FnRef.resolve(add.ref))
+    added.display shouldBe add.display
+    val day = 86400000000L
+    // 1970-01-01 plus a month and two days
+    evalRow(added, 0L) shouldBe 33 * day
   }
 
   test("should make lambda calls over lists of their bound bodies") {

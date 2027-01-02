@@ -176,7 +176,7 @@ class PlaygroundChecks(
       case Some(Left(e))
           if TestEvaluator.readsError(t) && last.exists(_.r.isInstanceOf[Query]) &&
             TestedError.isDataError(TestedError.Sent.Engine, e) =>
-        TestEvaluator.evaluate(t, ErrorResult(e), workEnv, rowLimit) match
+        TestEvaluator.evaluate(t, ErrorResult(e), rowLimit) match
           case s: TestSuccess =>
             result(TestStatus.Passed, s.msg, last.map(_.r))
           case f: TestFailure =>
@@ -193,7 +193,7 @@ class PlaygroundChecks(
               Int.MaxValue
             else
               rowLimit
-          TestEvaluator.evaluate(t, EngineTableRows.of(rows, limit), workEnv, rowLimit) match
+          TestEvaluator.evaluate(t, EngineTableRows.of(rows, limit), rowLimit) match
             case s: TestSuccess =>
               result(TestStatus.Passed, s.msg)
             case f: TestFailure =>

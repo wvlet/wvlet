@@ -1,5 +1,7 @@
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.model.plan.DDL
+import wvlet.lang.model.plan.PackageDef
 import wvlet.uni.test.UniTest
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
@@ -8,6 +10,7 @@ import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.compiler.parser.SqlParser
 import wvlet.lang.compiler.parser.WvletParser
 
@@ -22,6 +25,57 @@ class HiveSqlGeneratorTest extends UniTest:
   private def printSQL(sql: String, dbType: DBType = DBType.Hive): String =
     val plan = SqlParser(CompilationUnit.fromSqlString(sql)).parse()
     SqlGenerator(CodeFormatterConfig(sqlDBType = dbType)).print(plan).replaceAll("\\s+", " ")
+
+  test("should read and print types in angle brackets") {
+    for t <- Seq(
+        "struct<a:int>",
+        "array<decimal(10,2)>",
+        "map<string,struct<a:array<int>,b:struct<c:date>>>",
+        "array<array<varchar(10)>>",
+        "array<struct<`timestamp`:timestamp,kind:string,`properties`:map<string,string>>>",
+        "struct<`a b`:double>"
+      )
+    do
+      printSQL(s"select cast(x as ${t}) as y from t")
+        .replace("bigint", "int")
+        .replace("( ", "(")
+        .replace(" )", ")") shouldContain s"cast(x as ${t})"
+    // Words of Hive are names of fields too
+    printSQL("select cast(x as struct<timestamp:int>) as y from t") shouldContain
+      "struct<`timestamp`:"
+    printSQL("select cast(x as array<struct<a:int>>) as y from t", DBType.Trino) shouldContain
+      "array(row(a "
+    printSQL("select cast(x as struct<a:double precision>) as y from t") shouldContain
+      "struct<a:double>"
+    printSQL(
+      "select cast(x as struct<a:timestamp with time zone[], b:array<int[3]>>) as y from t",
+      DBType.DuckDB
+    ).toLowerCase shouldContain "struct(a timestamp with time zone[], b int[3][])"
+  }
+
+  test("should refuse rollup and cube inside grouping sets") {
+    for g <- Seq("rollup(a, b)", "cube (a, b)", "grouping sets (a)") do
+      val e = intercept[WvletLangException](
+        printSQL(s"select count(*) from t group by grouping sets (${g}, c)")
+      )
+      (g, e.statusCode) shouldBe (g, StatusCode.SYNTAX_ERROR)
+  }
+
+  test("should refuse a type in angle brackets that isn't one") {
+    for t <- Seq(
+        "array<a:int>",
+        "map<k:string,v:int>",
+        "struct<int>",
+        "struct<a:>",
+        "struct<a:1>",
+        "array<select>",
+        "struct<a:int b:int>",
+        "array<int"
+      )
+    do
+      val e = intercept[WvletLangException](printSQL(s"select cast(x as ${t}) as y from t"))
+      (t, e.statusCode) shouldBe (t, StatusCode.SYNTAX_ERROR)
+  }
 
   test("should print set operands that need grouping as derived tables") {
     val q = "select a from t except (select b from u union all select c from v)"
@@ -111,6 +165,54 @@ class HiveSqlGeneratorTest extends UniTest:
       .compileSingleUnit(unit)
     GenSQL.generateSQL(unit)(using result.context).replaceAll("\\s+", " ")
 
+  test("should not drop the table whose columns its replacement copies") {
+    def trino(sql: String): String =
+      val unit   = CompilationUnit.fromSqlString(sql)
+      val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.Trino))
+        .compileSingleUnit(unit)
+      unit.resolvedPlan match
+        case PackageDef(_, List(ddl: DDL), _, _) =>
+          GenSQL.generateDDLSQL(ddl, result.context).mkString(";")
+        case other =>
+          fail(s"Not a DDL statement: ${other}")
+    trino("create or replace table t (like u, b int)") shouldContain "drop table if exists t"
+    intercept[WvletLangException](trino("create or replace table t (like t, b int)"))
+      .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+  }
+
+  test("should keep the meaning of SQL that is converted to Wvlet") {
+    def converted(sql: String, dbType: DBType): String = WvletGenerator(
+      CodeFormatterConfig(sqlDBType = dbType),
+      fromSQL = true
+    ).print(ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql)))
+    val zeroBased = List(DBType.Hive, DBType.Snowflake)
+    for db <- zeroBased do
+      val arrays = converted(
+        "select a[0] as x, a[i + 1] as y, m['k'] as z from (select array(1, 2) as a, 1 as i, " +
+          "map('k', 1) as m) s",
+        db
+      )
+      arrays shouldContain "m['k'] as z"
+      val sql = compiledSQL(arrays, db)
+      sql shouldContain "a[0] as x"
+      sql shouldContain "a[i + 1] as y"
+      compiledSQL(
+        converted("select a from t where s rlike 'x' and s not rlike 'y'", db),
+        db
+      ) shouldContain "(s rlike 'x') and (s not rlike 'y')"
+      val sorted = converted("select a from t order by a desc, b", db)
+      sorted shouldContain "a desc nulls first"
+      sorted shouldNotContain "b nulls"
+      compiledSQL(sorted, db).toLowerCase shouldContain "a desc nulls first"
+    val duckdb = converted(
+      "select a[1] as x from t where s rlike 'x' order by a desc",
+      DBType.DuckDB
+    )
+    duckdb shouldContain "a[1]"
+    duckdb shouldContain "regexp_matches(s, 'x')"
+    duckdb shouldNotContain "nulls"
+  }
+
   test("should count the elements of an array from 1") {
     val sql = compiledSQL(
       "from [[[10, 20], 2]] as t(a, i) select a[1] as x, a[i] as y, a[i + 1] as z"
@@ -123,6 +225,45 @@ class HiveSqlGeneratorTest extends UniTest:
     // It may be an array or a map
     intercept[WvletLangException](compiledSQL("from missing_t select a[1] as x"))
       .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+  }
+
+  test("should print case for if where the database has no such function") {
+    val query = "from [[1]] as t(x) select if x > 0 then 'a' else 'b' as y"
+    for dbType <- Seq(DBType.Snowflake, DBType.PostgreSQL) do
+      compiledSQL(query, dbType) shouldContain "case when x > 0 then 'a' else 'b' end as y"
+    compiledSQL(query, DBType.DuckDB) shouldContain "if(x > 0, 'a', 'b') as y"
+  }
+
+  test("should count the elements of an array from 1 in Snowflake too, and keep keys") {
+    def sql(wvlet: String) = compiledSQL(wvlet, DBType.Snowflake)
+    val arrays             = sql("from [[[10, 20], 2]] as t(a, i) select a[1] as x, a[i] as y")
+    arrays shouldContain "a[0] as x"
+    arrays shouldContain "a[i - 1] as y"
+    // The catalog gives an array without the type of its elements
+    val events = sql("""table events = {
+        |  tags: array
+        |  info: variant
+        |  doc: json
+        |  attrs: object
+        |  k: string
+        |}
+        |from events
+        |select tags[1] as a, info[1] as b, info['k'] as c, doc[1] as d, info['k'][1] as e,
+        |  tags[1][2] as f, attrs[k] as g, tags.reverse[1] as h""".stripMargin)
+    events shouldContain "tags[0] as a"
+    events shouldContain "info[1] as b"
+    events shouldContain "info['k'] as c"
+    events shouldContain "doc[1] as d"
+    events shouldContain "info['k'][1] as e"
+    events shouldContain "tags[0][2] as f"
+    events shouldContain "attrs[k] as g"
+    events shouldContain "[0] as h"
+    intercept[WvletLangException](sql("from missing_t select a[1] as x")).getMessage shouldContain
+      "unknown type"
+    val unit   = CompilationUnit.fromSqlString("select a[1] as x from t")
+    val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.Snowflake))
+      .compileSingleUnit(unit)
+    GenSQL.generateSQL(unit)(using result.context) shouldContain "a[1] as x"
   }
 
   test("should keep the array indexes and the order of NULLs of SQL written for Hive") {
@@ -218,20 +359,11 @@ class HiveSqlGeneratorTest extends UniTest:
       "select a from t union all select b from u union all select c from v"
   }
 
-  test("array constructor syntax") {
-    val sql = generateSQL("select [1, 2, 3] as arr")
-    sql shouldContain "array(1, 2, 3)"
-  }
-
-  test("struct syntax for Hive") {
-    generateSQL("select {a: 1, b: 2} as s") shouldContain "named_struct('a', 1, 'b', 2)"
-  }
-
   test("VALUES without parentheses") {
     val unit = CompilationUnit.fromSqlString("insert into t values (1, 'a'), (2, 'b')")
     val plan = SqlParser(unit).parse()
     val sql  = SqlGenerator(CodeFormatterConfig(sqlDBType = DBType.Hive)).print(plan)
-    debug(s"Generated SQL: $sql")
+    debug(s"Generated SQL: ${sql}")
     // Hive doesn't require parentheses around VALUES
     sql shouldContain "values"
     sql shouldNotContain "(values"
@@ -299,6 +431,30 @@ class HiveSqlGeneratorTest extends UniTest:
 
   test("should print a decimal with its leading zero") {
     printSQL("select a from t where a > .06") shouldContain "a > 0.06"
+  }
+
+  test("should list the columns of one input of a join that merges its key") {
+    val a = "[[1, 'x']] as a(id, v)"
+    val b = "{ from [['z', 1]] as b0(w, id) } as b"
+    def compiled(wv: String, dbType: DBType = DBType.Hive): String =
+      val unit   = CompilationUnit.fromWvletString(wv)
+      val result = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
+        .compileSingleUnit(unit)
+      GenSQL.generateSQL(unit)(using result.context).replaceAll("\\s+", " ")
+    // Hive leaves id out of b.*
+    compiled(s"from ${a} left join ${b} on id select b.*") shouldContain "select b.w, b.id from"
+    compiled(s"from ${a} left join ${b} on id select b.* where id is not null") shouldContain
+      "select b.w, b.id from"
+    compiled(s"from ${a} join ${b} on id select distinct a.v, b.*") shouldContain
+      "select distinct a.v, b.w, b.id from"
+    compiled(s"val b(w, id) = [['z', 1]]\nfrom ${a} join b on id select b.*") shouldContain
+      "select b.w, b.id from"
+    // A column without a name can't be listed
+    compiled(s"from ${a} join { from ${a} select id, 1 + 2 } as b on id select b.*") shouldContain
+      "select b.* from"
+    compiled(s"from ${a} join ${b} on a.id = b.id select b.*") shouldContain "select b.* from"
+    compiled(s"from ${a} join ${b} on id") shouldContain "select * from"
+    compiled(s"from ${a} join ${b} on id select b.*", DBType.DuckDB) shouldContain "select b.* from"
   }
 
 end HiveSqlGeneratorTest

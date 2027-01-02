@@ -14,7 +14,6 @@
 package wvlet.lang.server.state
 
 import wvlet.lang.runner.activity.ItemJournal
-import wvlet.lang.runner.activity.JournaledItemStore
 import wvlet.lang.server.job.TaskLogArchive
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.lstore.LogCatalog

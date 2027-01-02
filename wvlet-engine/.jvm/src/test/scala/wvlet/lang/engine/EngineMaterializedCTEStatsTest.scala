@@ -36,15 +36,7 @@ class EngineMaterializedCTEStatsTest extends UniTest:
     options.withDisabled(Optimization.ReplanSemiJoinBuilds)
   )
 
-  private val noReaderStats = engine.withOptimizer(
-    options.withDisabled(Optimization.CTEReaderStats)
-  )
-
   private val rootBodies = engine.withOptimizer(options.withDisabled(Optimization.ReplanCTEBodies))
-
-  private val noSharedInputs = engine.withOptimizer(
-    options.withDisabled(Optimization.ReplanSharedInputs)
-  )
 
   EngineTPCHBench
     .tables

@@ -158,7 +158,7 @@ run flow customer_pipeline(segment = 'premium', min_score = 50)
 
 - Unbound parameters take their declared defaults: `run flow customer_pipeline(segment = 'premium')` runs with `min_score = 0`.
 - A missing required argument, an unknown argument name, or a mistyped literal is reported before any stage executes.
-- Inside stage bodies, a parameter name shadows a column of the same name, so pick parameter names that do not collide with the columns you query. Table and stage names (`from`, `merge` sources, route targets, and `->` jump targets) are never treated as parameter references.
+- Inside stage bodies, a parameter name shadows a column of the same name, so pick parameter names that do not collide with the columns you query. Table and stage names (`from`, `merge` sources, route targets, and `->` jump targets) are never treated as parameter references, and neither are names of functions, such as `date` in `date(ts)`, the parameters of a lambda inside its body, and a table name or alias in front of a column, such as `t` in `t.id`.
 - Flow identity is by name only: `concurrency:` limits and cross-flow dependencies (`depends on X`, `if X.failed`) treat every run of a flow the same, regardless of the arguments it was run with.
 - Don't pass secrets as arguments: they are kept with the run, so that it can be resumed. Lists of runs show `***` for an argument with a name such as `token` or `password`. See [the job history of a server](../usage/remote-server.md#job-history) for safer ways. *Not released yet: newer than 2026.12.3 (the `***`; in 2026.12.3, the secret is shown).*
 
@@ -383,6 +383,13 @@ wvlet flow scheduler -w <dir>
 ```
 
 The daemon evaluates the five-field cron expression of every scheduled flow in the working folder (in the flow's `timezone:`, defaulting to the system zone) and triggers due flows through the regular flow executor. Each run binds its fire time as [`run_time` and `run_date`](#run-time-run_time-and-run_date).
+
+The two day fields work together as in cron:
+
+- If both name days, as in `cron('0 3 1 * 1')`, the flow runs on each day that matches one of them: on the 1st, and on every Monday.
+- If one of them starts with `*`, a day has to match both: `cron('0 3 */2 * 1')` runs on the Mondays that are odd days of the month. Up to version 2026.12.3, it ran on every odd day and on every Monday.
+
+A step needs `*` or a range: `*/15` in the minute field is every 15 minutes, and `5-59/15` is minutes 5, 20, 35, and 50. `5/15` is an error, because cron programs read it differently. Up to version 2026.12.3, it ran at minute 5 only.
 
 When daylight saving time changes the clocks of the `timezone:`, schedules work as in cron:
 

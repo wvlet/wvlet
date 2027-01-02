@@ -58,6 +58,31 @@ abstract class EngineRunFlowCases(warehouseProperty: String) extends UniTest:
     r.getError.foreach(throw _)
     r.lastTableRows.map(_.rows.map(_.values.toSeq)).getOrElse(Nil)
 
+  test("keep a table's name in front of a column, which a parameter has too") {
+    run("""from [[1], [5]] as t(id)
+        |save to flow_ids""".stripMargin)
+    run("""model flow_ids_model = {
+        |  from flow_ids
+        |}
+        |flow Ids(flow_ids: int, flow_ids_model: int, u: int) = {
+        |  stage a = from flow_ids
+        |    | where flow_ids.id = flow_ids
+        |    append to flow_ids_seen
+        |  stage b = from flow_ids_model
+        |    | where flow_ids_model.id = flow_ids_model
+        |    append to flow_ids_seen
+        |  stage c = from flow_ids
+        |    | fork {
+        |      stage d = from flow_ids as u
+        |        | where u.id = u
+        |        append to flow_ids_seen
+        |    }
+        |}
+        |
+        |run flow Ids(5, 1, 5)""".stripMargin)
+    run("from flow_ids_seen\nselect id\norder by id") shouldBe Seq(Seq(1), Seq(5), Seq(5))
+  }
+
   test("bind new arguments on every run of a flow") {
     run("""flow Recorded(x: int) = {
         |  stage s = from [[0]] as t(y)
@@ -72,6 +97,19 @@ abstract class EngineRunFlowCases(warehouseProperty: String) extends UniTest:
     run("from flow_args_seen\nselect v\norder by v") shouldBe Seq(Seq(1), Seq(2), Seq(3))
     // The summary of each run is a table only while its statement runs
     run("show tables").flatten.filter(_.toString.startsWith("__wv_flow_run")) shouldBe Nil
+  }
+
+  test("put texts together in an argument of a flow") {
+    run("""flow Texts(x: string) = {
+        |  stage s = from [[0]] as t(y)
+        |    | select x as v
+        |    append to flow_texts_seen
+        |}
+        |
+        |run flow Texts(x = 'a' + '_b')
+        |;
+        |run flow Texts(x = s"c-${1}")""".stripMargin)
+    run("from flow_texts_seen\nselect v\norder by v") shouldBe Seq(Seq("a_b"), Seq("c-1"))
   }
 
   // A database `db` holding the table `orders`, and the path of its folder

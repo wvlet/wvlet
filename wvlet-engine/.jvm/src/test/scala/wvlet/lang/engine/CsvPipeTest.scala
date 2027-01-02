@@ -13,6 +13,9 @@
  */
 package wvlet.lang.engine
 
+import wvlet.lang.model.RelationType
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -20,8 +23,12 @@ import java.nio.file.Files
 /** Compiling must not read a pipe, whose rows only the query can read */
 class CsvPipeTest extends UniTest:
 
+  private val folder = Files.createTempDirectory("wvlet-csv-pipe")
+
+  override def afterAll: Unit = FileSystem.deleteRecursively(IOPath.parse(folder.toString))
+
   test("leave a pipe and links to it untyped") {
-    val dir  = Files.createTempDirectory("wvlet-csv-pipe")
+    val dir  = Files.createDirectory(folder.resolve("pipe"))
     val pipe = dir.resolve("p.csv")
     // No process writes to the pipe: a scan of it would wait forever
     if scala.sys.process.Process(Seq("mkfifo", pipe.toString)).! != 0 then
@@ -32,11 +39,21 @@ class CsvPipeTest extends UniTest:
       dir.getFileSystem.getPath("a.csv")
     )
     for p <- Seq(pipe, absolute, relative) do
-      WvletEngine().fileSchema(p.toString) shouldBe None
+      @volatile
+      var schema: Option[Option[RelationType]] = None
+      val reader                               =
+        new Thread:
+          override def run(): Unit = schema = Some(WvletEngine().fileSchema(p.toString))
+      reader.setDaemon(true)
+      reader.start()
+      reader.join(20000)
+      if reader.isAlive then
+        fail(s"Typing ${p} waits for the pipe")
+      schema shouldBe Some(None)
   }
 
   test("type a link to a file") {
-    val dir  = Files.createTempDirectory("wvlet-csv-link")
+    val dir  = Files.createDirectory(folder.resolve("link"))
     val file = Files.writeString(dir.resolve("c.csv"), "n\n1\n")
     val link = Files.createSymbolicLink(dir.resolve("l.csv"), file.getFileName)
     WvletEngine().fileSchema(link.toString).get.fields.map(_.name.name) shouldBe Seq("n")

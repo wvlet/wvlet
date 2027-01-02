@@ -61,6 +61,13 @@ enum DBType(
     // the name of a metadata table
     val supportCatalogNames: Boolean = true
 ):
+  /** `if(condition, a, b)` is a function. The others need `case when` */
+  def supportIfFunction: Boolean =
+    this match
+      case PostgreSQL | SQLite | Redshift | Snowflake | Oracle | SQLServer =>
+        false
+      case _ =>
+        true
 
   /**
     * The string literal of `s` in this database. All generated SQL must write text with this, as a
@@ -92,6 +99,17 @@ enum DBType(
       identifierQuote(part.substring(1, part.length - 1).replace("\"\"", "\""))
     else
       identifierQuote(part)
+
+  /** Whether the first element of an array is `a[0]` in the SQL of the engine */
+  def countsArraysFromZero: Boolean = this == Hive || this == Snowflake
+
+  /** Whether the engine puts NULLs first in a descending order that doesn't place them */
+  def sortsNullsHigh: Boolean =
+    this match
+      case Hive | Snowflake | PostgreSQL | Redshift | Oracle =>
+        true
+      case _ =>
+        false
 
   /**
     * True if a subquery's ORDER BY decides the order its rows reach the outer query. SQL lets an

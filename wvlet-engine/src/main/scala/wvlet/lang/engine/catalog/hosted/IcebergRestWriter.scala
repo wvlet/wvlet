@@ -69,7 +69,7 @@ private[hosted] class IcebergRestWriter(
           .newException(s"Table ${name}.${schema}.${table} already exists")
     else
       connect()
-      inSchema(schema) {
+      inSchema {
         requests.change(s"create table ${name}.${schema}.${table}") {
           client.createTable(idOf(schema, table), DataFileWriter.parquetSchemaOf(columns))
         }
@@ -258,7 +258,7 @@ private[hosted] class IcebergRestWriter(
       )
     end write
     own.check()
-    inSchema(schema)(
+    inSchema(
       requests.change(s"write table ${full}")(
         own.explaining {
           val replaced = own.replacedFiles(columns)
@@ -273,7 +273,7 @@ end IcebergRestWriter
 
 private[hosted] object IcebergRestWriter:
   // A write creates a missing table, so what it doesn't find is the schema
-  def inSchema[A](schema: String)(body: => A): A =
+  def inSchema[A](body: => A): A =
     try
       body
     catch

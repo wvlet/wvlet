@@ -35,6 +35,7 @@ import java.nio.file.Files
 import java.nio.file.InvalidPathException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.sql.SQLException
 import java.util.concurrent.atomic.AtomicReference
 import scala.jdk.CollectionConverters.*
 
@@ -151,10 +152,12 @@ class QuerySurvival(deadlineMillis: Long = 3000) extends AutoCloseable:
                   .map(Ending.Refused(_))
                   .toLeft((rel, r.context))
       catch
-        case e: Exception =>
-          Left(Ending.DoesNotCompile(e))
-        case e: StackOverflowError =>
-          Left(Ending.DoesNotCompile(e))
+        case e: Throwable =>
+          QuerySurvival.endingOf(e) match
+            case Ending.Rejected(_) =>
+              Left(Ending.DoesNotCompile(e))
+            case crash =>
+              Left(crash)
     compiled.fold(identity, (rel, ctx) => execute(rel, stopAfterMillis)(using ctx))
 
   end run
@@ -229,11 +232,24 @@ object QuerySurvival:
   private def isExpectedCause(e: Throwable): Boolean =
     e match
       case _: WvletLangException | _: ArithmeticException | _: IOException | _: ParquetException |
-          _: JSONParseException | _: InterruptedException | _: ColumnNotFound =>
+          _: JSONParseException | _: InterruptedException | _: ColumnNotFound |
+          // DuckDB reads what the engine hands over, and may refuse it
+          _: SQLException =>
         true
       case _ =>
         // Of a damaged page, whose class is private in uni
         e.getClass.getSimpleName == "CodecException"
+
+  /** An error of damaged metadata, such as a type that doesn't exist or a value of another type */
+  private def isUnreadableTable(e: Throwable): Boolean = causes(e).exists {
+    case w: WvletLangException =>
+      w.getMessage.contains("can't read the Iceberg table")
+    case _ =>
+      false
+  }
+
+  /** Whether `e` is a bug of the engine or compiler, not an error for the author of a query */
+  def isCrash(e: Throwable): Boolean = endingOf(e).isInstanceOf[Ending.Crashed]
 
   def endingOf(e: Throwable): Ending =
     val unexpected = causes(e).find {
@@ -242,12 +258,15 @@ object QuerySurvival:
         false
       case _: IllegalArgumentException =>
         // The reason why an argument is refused, or a bug when no error says so
+        !isUnreadableTable(e) &&
         !causes(e).exists {
           case w: WvletLangException =>
             w.statusCode == StatusCode.INVALID_ARGUMENT
           case _ =>
             false
         }
+      case _: ClassCastException =>
+        !isUnreadableTable(e)
       case other =>
         !isExpectedCause(other)
     }

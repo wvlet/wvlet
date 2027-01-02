@@ -343,7 +343,8 @@ enum RuntimePlan:
   /**
     * Inner joins of `inputs` in no particular order: the rows of their product for which every
     * condition is true, with the columns of the inputs in order. [[ReorderJoins]] replaces it with
-    * a tree of [[Join]]s, which outputs the same columns in its join order
+    * a tree of [[Join]]s, which outputs the same columns in its join order. Its conditions are
+    * deterministic, as passes move them
     */
   case InnerJoins(inputs: IndexedSeq[RuntimePlan], conds: IndexedSeq[JoinCondition])
 

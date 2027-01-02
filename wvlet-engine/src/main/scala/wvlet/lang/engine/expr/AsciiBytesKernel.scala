@@ -55,8 +55,7 @@ object AsciiBytesKernel:
     * writing ASCII bytes
     */
   def rewrite(e: VExpr, concat: Boolean, caseMap: Boolean): VExpr =
-    val cases = caseMap && asciiCaseIsRoot
-    if !concat && !cases then
+    if !concat && !caseMap then
       e
     else
       val concats =
@@ -65,18 +64,11 @@ object AsciiBytesKernel:
         else
           (_: RowFn) => None
       val maps =
-        if cases then
+        if caseMap then
           caseOp
         else
           (_: RowFn) => None
       rewrite(e, r => concats(r).orElse(maps(r)))
-
-  // String.toLowerCase/toUpperCase use the default locale, which maps ASCII letters as the byte
-  // path does in every locale but Turkish and Azeri (dotted and dotless i)
-  private[expr] val asciiCaseIsRoot: Boolean =
-    val upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    val lower = "abcdefghijklmnopqrstuvwxyz"
-    upper.toLowerCase == lower && lower.toUpperCase == upper
 
   private def concatOp(r: RowFn): Option[Op] =
     r.name match

@@ -22,8 +22,6 @@ import wvlet.lang.compiler.Symbol.NoSymbol
 import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.plan.DefArg
 import wvlet.lang.model.plan.DefContext
-import wvlet.lang.model.plan.EmptyRelation
-import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.Relation
 import wvlet.uni.log.LogSupport
 
@@ -161,7 +159,7 @@ case class ModelSymbolInfo(
 
 /**
   * Symbol info for partial query definitions. Partial queries are reusable query fragments (where,
-  * select, etc.) that can be applied via pipe.
+  * select, etc.) that can be applied with `apply`.
   *
   * @param owner
   *   The owning symbol (typically package)

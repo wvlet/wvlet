@@ -23,7 +23,6 @@ import wvlet.uni.log.LogSupport
 import sun.misc.Signal
 
 import java.io.File
-import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -185,19 +184,20 @@ object ClusterWorkerMain extends LogSupport:
               )
           }
     WorkerHeap.keep()
-    val spool  = newSpoolFolder(config.spoolDir)
+    val spool = newSpoolFolder(config.spoolDir)
+    SpoolFolders.deleteLeftOvers(spool)
     val worker =
       try
         start(config, token, spool, ClusterTlsConfig.fromEnv().map(ClusterTls(_)))
       catch
         case e: Throwable =>
-          LocalWorkerStarter.delete(spool)
+          SpoolFolders.delete(spool)
           throw e
     println(s"wvlet-worker ${worker.info.id} ${worker.info.address}")
     System.out.flush()
     sys.addShutdownHook {
       try worker.close()
-      finally LocalWorkerStarter.delete(spool)
+      finally SpoolFolders.delete(spool)
     }
     Seq("TERM", "INT").foreach(drainOn(_, worker, config))
     worker.setOnReleased { () =>
@@ -316,10 +316,9 @@ object ClusterWorkerMain extends LogSupport:
     * A new folder in `parent`, or in the system's temporary folder, that only this user can read:
     * spilled pages hold rows of queries, and other users of the machine can guess a fixed name
     */
-  private[distributed] def newSpoolFolder(parent: Option[String]): File =
-    val dir = Path.of(parent.getOrElse(System.getProperty("java.io.tmpdir")))
-    Files.createDirectories(dir)
-    Files.createTempDirectory(dir, "wvlet-spool-").toFile
+  private[distributed] def newSpoolFolder(parent: Option[String]): File = SpoolFolders.create(
+    Path.of(parent.getOrElse(System.getProperty("java.io.tmpdir")))
+  )
 
   /** A worker's slots when none are set: as a coordinator resolves them for this host */
   def defaultSlots(optimizer: OptimizerOptions): Int =

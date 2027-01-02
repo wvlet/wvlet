@@ -68,6 +68,9 @@ object QueryErrors:
           )
       case _: ParquetException =>
         StatusCode.QUERY_EXECUTION_FAILURE.newException(s"Could not read data: ${e.getMessage}", e)
+      // A path that no file can have, such as one of a damaged table. By name, as for missing files
+      case e if e.getClass.getSimpleName == "InvalidPathException" =>
+        StatusCode.QUERY_EXECUTION_FAILURE.newException(s"Not a file path: ${e.getMessage}", e)
       // A read, or a write of a spill file or a result
       case e if e.isInstanceOf[IOException] || e.getCause.isInstanceOf[IOException] =>
         StatusCode.QUERY_EXECUTION_FAILURE.newException(s"I/O failure: ${e.getMessage}", e)

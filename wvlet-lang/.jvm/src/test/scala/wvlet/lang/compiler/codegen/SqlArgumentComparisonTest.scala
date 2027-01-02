@@ -15,65 +15,18 @@ package wvlet.lang.compiler.codegen
 
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.*
-import wvlet.uni.test.UniTest
 
 import java.io.File
 import java.nio.file.Files
-import java.sql.DriverManager
-import scala.util.Using
 
 /**
   * `f(x = 1)` is a comparison unless x is a parameter. The engine's conformance tests run the
   * generated SQL as their oracle, so the results are compared with SQL that DuckDB reads as written
   */
-class SqlArgumentComparisonTest extends UniTest:
-  // The driver isn't registered by itself in sbt's JVM, where these tests run
-  Class.forName("org.duckdb.DuckDBDriver")
-  private val duckdb = DriverManager.getConnection("jdbc:duckdb:")
-
-  override def afterAll: Unit = duckdb.close()
-
-  private def rows(sql: String): List[List[Any]] =
-    Using.resource(duckdb.createStatement()) { st =>
-      Using.resource(st.executeQuery(sql)) { rs =>
-        val n = rs.getMetaData.getColumnCount
-        Iterator
-          .continually(rs.next())
-          .takeWhile(identity)
-          .map(_ => (1 to n).map(i => rs.getString(i)).toList)
-          .toList
-      }
-    }
-
-  private def compile(name: String, text: String, dbType: DBType): String =
-    val unit     = CompilationUnit(SourceFile.fromString(name, text))
-    val compiler = Compiler(
-      CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("target"), dbType = dbType)
-    )
-    val result = compiler.compileSingleUnit(unit)
-    result.reportAllErrors
-    GenSQL.generateSQL(unit)(using result.context)
-
-  private def fromSql(text: String, dbType: DBType = DBType.DuckDB): String = compile(
-    "q.sql",
-    text,
-    dbType
-  )
-
-  private def fromWv(text: String, dbType: DBType = DBType.DuckDB): String = compile(
-    "q.wv",
-    text,
-    dbType
-  )
+class SqlArgumentComparisonTest extends DuckDBRows:
 
   // (3, 1), (NULL, 2), ... tell x = v apart from v
   private val data = "(values (1, 'F', 10), (2, 'O', 20), (3, 'F', 30), (4, null, 40)) t"
-
-  private def normalized(sql: String): String = sql
-    .linesIterator
-    .filterNot(_.startsWith("--"))
-    .mkString(" ")
-    .replaceAll("\\s+", " ")
 
   private val calls = List(
     "count_if(x = 'F')",
@@ -128,12 +81,25 @@ class SqlArgumentComparisonTest extends UniTest:
         fromWv("from t\nagg count_if(x = 'F') as a, count(distinct x = 'F') as b", db)
       )
       wv shouldContain (
-        if db == DBType.DuckDB then
+        if db == DBType.DuckDB || db == DBType.Hive then
           "count(case when x = 'F' then 1 end)"
         else
           "count_if(x = 'F')"
       )
       wv.replace("(distinct ", "( distinct ") shouldContain "distinct x = 'F'"
+  }
+
+  test("name the aggregates of conditions as Hive does") {
+    val sql = normalized(
+      fromWv(
+        "from t\nagg bool_and(x) as a, every(x = 1) as b, BOOL_OR(x) as c, mydb.every(x) as d",
+        DBType.Hive
+      )
+    )
+    sql shouldContain "min(x) as a"
+    sql shouldContain "min(x = 1) as b"
+    sql shouldContain "max(x) as c"
+    sql shouldContain "every(x) as d"
   }
 
   test("keep the comparison in window arguments") {
@@ -189,13 +155,16 @@ class SqlArgumentComparisonTest extends UniTest:
 
   test("print trim with a compared or a second argument") {
     for q <- List(
-        "select trim(a = 'b') as r from (values ('b')) t(a)",
-        "select trim(both 'x' from (a = 'b')) as r from (values ('b')) t(a)",
+        "select trim((a = 'b')::varchar) as r from (values ('b')) t(a)",
+        "select trim(both 't' from (a = 'b')::varchar) as r from (values ('b')) t(a)",
         "select trim(leading x from s) as r from (values ('a', 'aab')) t(x, s)"
       )
     do
       val sql = fromSql(q)
-      (sql, scala.util.Try(rows(sql)).toOption) shouldBe (sql, scala.util.Try(rows(q)).toOption)
+      (sql, rows(sql)) shouldBe (sql, rows(q))
+    // DuckDB has no trim of a boolean
+    fromSql("select trim(a = 'b') as r from t") shouldContain "trim(a = 'b')"
+    fromSql("select trim(both 'x' from (a = 'b')) as r from t") shouldContain "a = 'b'"
   }
 
   test("keep the option names of a table function") {
@@ -251,7 +220,7 @@ class SqlArgumentComparisonTest extends UniTest:
         "q(hi = 3, 2)"
       )
     do
-      val sql = fromWv(s"${q}| ${call}\norder by k")
+      val sql = fromWv(s"${q}apply ${call}\norder by k")
       (sql, rows(sql)) shouldBe (sql, List(List("2"), List("3")))
   }
 
@@ -263,7 +232,7 @@ class SqlArgumentComparisonTest extends UniTest:
   test("reject a parameter bound twice") {
     intercept[WvletLangException] {
       fromWv(
-        "def q(lo: int, hi: int) = where k >= lo and k <= hi\nfrom [[1]] as t(k) | q(lo = 1, lo = 2)"
+        "def q(lo: int, hi: int) = where k >= lo and k <= hi\nfrom [[1]] as t(k) apply q(lo = 1, lo = 2)"
       )
     }.getMessage shouldContain "Duplicate argument for parameter 'lo'"
   }
@@ -368,10 +337,8 @@ class SqlArgumentComparisonTest extends UniTest:
   }
 
   test("pass arguments named with => and :=") {
-    val st = duckdb.createStatement()
-    st.execute("create or replace macro named_args(a, b := 1) as a + 10 * b")
-    st.execute("create or replace macro named_rows(n, m := 1) as table select n + m as r")
-    st.close()
+    execute("create or replace macro named_args(a, b := 1) as a + 10 * b")
+    execute("create or replace macro named_rows(n, m := 1) as table select n + m as r")
     for q <- List(
         "select named_args(1, b => 5) as r",
         "select named_args(1, b := 5) as r",

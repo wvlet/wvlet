@@ -188,8 +188,9 @@ private[engine] object TypeCasts:
           )
       // The value's own errors, which a try_cast turns into NULL
       try
-        val m = ValueOps.cast(v, from, ptype).asInstanceOf[Long]
-        if nanos && (m < -MaxNanosMicros || m > MaxNanosMicros) then
+        val m        = ValueOps.cast(v, from, ptype).asInstanceOf[Long]
+        val infinite = ValueOps.isInfinite(m)
+        if nanos && !infinite && (m < -MaxNanosMicros || m > MaxNanosMicros) then
           throw StatusCode
             .INVALID_ARGUMENT
             .newException("Could not convert Timestamp to higher precision.")
@@ -202,19 +203,22 @@ private[engine] object TypeCasts:
             else
               0
           )
-        if q > MaxTimestampMicros / unit then
+        if infinite then
+          m
+        else if q > MaxTimestampMicros / unit then
           throw StatusCode
             .INVALID_ARGUMENT
             .newException(
               s"The timestamp can't be cast to the destination type ${name.toUpperCase}"
             )
-        if m < 0 then
+        else if m < 0 then
           -q * unit
         else
           q * unit
       catch
         case _: WvletLangException if tryCast =>
           null
+      end try
 
     end cast
 

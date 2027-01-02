@@ -14,18 +14,15 @@
 package wvlet.lang.model.plan
 
 import wvlet.lang.catalog.Catalog.TableName
-import wvlet.lang.api.LinePosition
 import wvlet.lang.api.Span
 import wvlet.lang.compiler.TermName
 import wvlet.lang.compiler.TypeName
 import wvlet.lang.compiler.SourceFile
 import wvlet.lang.model.DataType.EmptyRelationType
-import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.TypeParameter
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.SubQueryExpression
 import wvlet.lang.model.RelationType
-import wvlet.lang.model.expr.Attribute
 import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.expr.NameExpr
 import wvlet.lang.model.expr.QualifiedName
@@ -53,9 +50,6 @@ case class PackageDef(
   override def children: List[LogicalPlan] = statements
 
 case class Import(importRef: NameExpr, alias: Option[NameExpr], span: Span)
-    extends LanguageStatement
-
-case class TypeAlias(alias: NameExpr, sourceTypeName: NameExpr, span: Span)
     extends LanguageStatement
 
 case class TypeDef(
@@ -122,7 +116,7 @@ case class DefArg(
 case class FieldDef(
     name: TermName,
     fieldType: NameExpr,
-    params: List[TypeParameter],
+    params: List[DataType],
     body: Option[Expression],
     span: Span,
     // Column constraints (#1997): soft words in field position, e.g. `id: int primary key`
@@ -193,14 +187,14 @@ case class TransactionBlock(body: List[LogicalPlan], rollback: Boolean, span: Sp
   override def children: List[LogicalPlan] = body
 
 /**
-  * A partial query definition that can be applied to relations via pipe. Unlike ModelDef which
+  * A partial query definition that can be applied to relations with `apply`. Unlike ModelDef which
   * defines a complete query starting with 'from', PartialQueryDef defines a query fragment starting
   * with an operator (where, select, etc.) that can be composed with any relation.
   *
   * Example: def is_active = where age > 18 def core_fields = select id, name def older_than(min:
   * int) = where age > min
   *
-  * Usage: from users | is_active | core_fields
+  * Usage: from users apply is_active apply core_fields
   */
 case class PartialQueryDef(
     name: TermName,

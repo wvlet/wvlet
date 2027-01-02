@@ -35,6 +35,8 @@ import wvlet.lang.lstore.ObjectLogStorage
 import wvlet.uni.cloud.storage.ObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.cloud.storage.S3Config
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 import wvlet.uni.util.ULID
 
@@ -151,7 +153,7 @@ class S3CompatibleClusterTest extends UniTest with wvlet.uni.log.LogSupport:
   }
 
   test("should run TPC-H over Iceberg tables with delete files on S3 on worker processes") {
-    withFiles(IcebergTpchTables.files(IcebergTpchTables.write()))((root, s3) =>
+    withFiles(IcebergTpchTables.files())((root, s3) =>
       runTpch(IcebergTpchTables.conformance(root, s3, _))
     )
   }
@@ -221,6 +223,7 @@ class S3CompatibleClusterTest extends UniTest with wvlet.uni.log.LogSupport:
       finally
         lake.close()
         fake.close()
+        FileSystem.deleteRecursively(IOPath.parse(source.toString))
         store
           .list(ObjectUri.parse(s"${root}/"), recursive = true)
           .toSeq

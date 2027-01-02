@@ -13,34 +13,19 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /**
   * Casts to JSON give DuckDB's rows or fail where DuckDB fails. Column types aren't compared: the
   * engine keeps JSON as text
   */
-class EngineJsonCastTest extends UniTest:
-  private val runner          = DifferentialRunner()
-  override def afterAll: Unit = runner.close()
-
+class EngineJsonCastTest extends DuckDBComparison:
   // DuckDB prints a JSON value bare, and the engine prints its text quoted
-  private def rowsOf(text: String): String =
-    if text.startsWith("error:") then
-      "error"
-    else
-      text.substring(text.indexOf(':') + 1).replace(":JsonNode", "").replace("'", "")
+  override protected def rowsOf(result: String): String = super
+    .rowsOf(result)
+    .replace(":JsonNode", "")
+    .replace("'", "")
 
-  private def check(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = runner.results(
-        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-      )
-      Option.when(rowsOf(d) != rowsOf(e))(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
+  override protected def agrees(duckdb: String, engine: String): Boolean =
+    rowsOf(duckdb) == rowsOf(engine)
 
   test("should parse each text element of a list cast to JSON[]") {
     check(

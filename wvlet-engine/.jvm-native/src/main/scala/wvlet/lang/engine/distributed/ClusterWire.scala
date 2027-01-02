@@ -19,7 +19,6 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.exec.WireInput
 
-import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -145,10 +144,6 @@ object ClusterWire:
         out.writeByte(1)
       case ExchangePartitioning.Gather =>
         out.writeByte(2)
-      case r: ExchangePartitioning.Range =>
-        throw StatusCode
-          .NOT_IMPLEMENTED
-          .newException(s"Range partitioning can't be sent to another process yet: ${r}")
 
   def readPartitioning(in: DataInputStream): ExchangePartitioning =
     in.readByte() match

@@ -17,17 +17,22 @@ import java.time.DateTimeException
 import java.time.Instant
 import java.time.ZoneId
 import java.util.concurrent.ConcurrentHashMap
+import scala.jdk.CollectionConverters.*
 
 /** Time zone rules from the JDK's IANA database */
 trait TimeZoneCompatImpl extends TimeZoneCompat:
   private val zones = ConcurrentHashMap[String, ZoneId]()
+
+  // The JDK reads names only with their exact case
+  private lazy val names: Map[String, String] =
+    ZoneId.getAvailableZoneIds.asScala.map(n => n.toLowerCase -> n).toMap
 
   def zoneOffsetSeconds(zone: String, epochSecond: Long): Int =
     val z = zones.computeIfAbsent(
       zone,
       name =>
         try
-          ZoneId.of(name)
+          ZoneId.of(names.getOrElse(name.toLowerCase, name))
         catch
           case _: DateTimeException =>
             throw TimeZones.unknownZone(name)

@@ -65,8 +65,7 @@ private[codegen] object SqlPrecedence:
       case _: LambdaExpr =>
         Lowest
       case _: LikeExpression | _: IsNull | _: IsNotNull | _: Between | _: NotBetween | _: In |
-          _: NotIn | _: InRelation | _: NotInRelation | _: TupleIn | _: TupleNotIn |
-          _: TupleInRelation | _: TupleNotInRelation =>
+          _: NotIn | _: InRelation | _: NotInRelation | _: TupleIn | _: TupleNotIn =>
         Comparison
       case _: BinaryExpression =>
         Comparison
@@ -164,8 +163,9 @@ private[codegen] object SqlPrecedence:
     "%"   -> Multiplicative
   )
 
+  // A doubled quote inside quotes makes two tokens, which are one operand just the same
   private val TokenPattern =
-    """'(?:[^']|'')*'|"(?:[^"]|"")*"|[A-Za-z0-9_][A-Za-z0-9_.]*|[(\[{]|[)\]}]|,|[^\s]""".r
+    """'[^']*'|"[^"]*"|[A-Za-z0-9_][A-Za-z0-9_.]*|[(\[{]|[)\]}]|,|[^\s]""".r
 
   /** The precedence of SQL text, or Atom if it isn't one complete scalar expression */
   private[codegen] def ofText(sql: String): Int =
@@ -185,64 +185,61 @@ private[codegen] object SqlPrecedence:
         level = math.min(level, p)
       operand = false
 
-    while pos < sql.length && isScalar do
-      TokenPattern.findPrefixMatchOf(sql.subSequence(pos, sql.length)) match
-        case None =>
-          pos += 1
-        case Some(m) =>
-          val rest  = sql.substring(pos)
-          val op    = Operators.find((o, _) => rest.startsWith(o))
-          val token = op.map(_._1).getOrElse(m.matched).toLowerCase
-          pos += token.length
-          token match
-            case "(" | "[" | "{" =>
-              depth += 1
-              operand = false
-            case ")" | "]" | "}" =>
-              depth -= 1
-              operand = true
-            case "case" =>
-              depth += 1
-            case "end" if depth > 0 =>
-              depth -= 1
-              operand = true
-            case _ if depth > 0 =>
-              ()
-            case "," =>
-              isScalar = false
-            case "+" | "-" if !operand =>
-              level = math.min(level, Unary)
-            case "not" if prev == "is" =>
-              ()
-            case "not" =>
-              if !operand then
-                level = math.min(level, Not)
-            case "distinct" if prev == "is" || prev == "not" =>
-              ()
-            case "from" if prev == "distinct" =>
-              ()
-            case "and" if betweens > 0 =>
-              betweens -= 1
-              operand = false
-            case w if NonScalar.contains(w) =>
-              isScalar = false
-            case w
-                if InfixWords.contains(w) &&
-                  (operand || prev == "not" || w == "and" || w == "or") =>
-              if w == "between" then
-                betweens += 1
-              infix(InfixWords(w))
-            case w if op.isDefined =>
-              infix(op.get._2)
-            case w if w.head.isLetterOrDigit || "_'\"".indexOf(w.head) >= 0 =>
-              operand = true
-            case w if "|&^~!:#@".indexOf(w.head) >= 0 =>
-              level = math.min(level, Other)
-              operand = false
-            case _ =>
-              operand = true
-          end match
-          prev = token
+    val matcher = TokenPattern.pattern.matcher(sql)
+    while isScalar && pos < sql.length && matcher.find(pos) do
+      pos = matcher.start
+      val op   = Operators.find((o, _) => sql.startsWith(o, pos))
+      val text = op.map(_._1).getOrElse(matcher.group)
+      // Not the length of the token: İ has two characters in lower case
+      pos += text.length
+      val token = text.toLowerCase
+      token match
+        case "(" | "[" | "{" =>
+          depth += 1
+          operand = false
+        case ")" | "]" | "}" =>
+          depth -= 1
+          operand = true
+        case "case" =>
+          depth += 1
+        case "end" if depth > 0 =>
+          depth -= 1
+          operand = true
+        case _ if depth > 0 =>
+          ()
+        case "," =>
+          isScalar = false
+        case "+" | "-" if !operand =>
+          level = math.min(level, Unary)
+        case "not" if prev == "is" =>
+          ()
+        case "not" =>
+          if !operand then
+            level = math.min(level, Not)
+        case "distinct" if prev == "is" || prev == "not" =>
+          ()
+        case "from" if prev == "distinct" =>
+          ()
+        case "and" if betweens > 0 =>
+          betweens -= 1
+          operand = false
+        case w if NonScalar.contains(w) =>
+          isScalar = false
+        case w if InfixWords.contains(w) && (operand || prev == "not" || w == "and" || w == "or") =>
+          if w == "between" then
+            betweens += 1
+          infix(InfixWords(w))
+        case w if op.isDefined =>
+          infix(op.get._2)
+        case w if w.head.isLetterOrDigit || "_'\"".indexOf(w.head) >= 0 =>
+          operand = true
+        case w if "|&^~!:#@".indexOf(w.head) >= 0 =>
+          level = math.min(level, Other)
+          operand = false
+        case _ =>
+          operand = true
+      end match
+      prev = token
     end while
     if isScalar && operand then
       level

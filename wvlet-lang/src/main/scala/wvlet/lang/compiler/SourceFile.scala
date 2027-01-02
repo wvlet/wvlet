@@ -15,12 +15,9 @@ package wvlet.lang.compiler
 
 import wvlet.lang.api.LinePosition
 import wvlet.lang.api.SourceLocation
-import wvlet.lang.api.Span
 import wvlet.lang.api.StatementSecrets
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.UrlRedaction
-import wvlet.lang.compiler.parser.WvletScanner
-import wvlet.lang.compiler.parser.WvletToken
 import wvlet.lang.compiler.parser.Tokens.*
 import wvlet.uni.util.ULID
 
@@ -44,23 +41,25 @@ class SourceFile(val file: VirtualFile):
   def isEmpty: Boolean          = file eq EmptyFile
   override def toString: String = file.path
 
-  def isSQL: Boolean      = file.isSQL
-  def isWv: Boolean       = file.isWv
-  def isMarkdown: Boolean = file.isMarkdown
-  // isSourceFile excludes markdown until parser is stable
+  def isSQL: Boolean        = file.isSQL
+  def isWv: Boolean         = file.isWv
   def isSourceFile: Boolean = file.isSourceFile
 
   /**
     * Returns the leaf file name
     * @return
     */
-  def fileName: String               = file.name
-  def relativeFilePath: String       = file.path
-  def toCompileUnit: CompilationUnit = CompilationUnit(this)
-  def lastUpdatedAt: Long            = file.lastUpdatedAt
+  def fileName: String         = file.name
+  def relativeFilePath: String = file.path
+  def lastUpdatedAt: Long      = file.lastUpdatedAt
 
   /** Whether the text was given by a host, such as a REPL's statement, rather than by a file */
-  def isInMemory: Boolean = file.isInstanceOf[MemoryFile]
+  def isInMemory: Boolean =
+    file match
+      case _: MemoryFile | LoadedFile(_: MemoryFile, _) =>
+        true
+      case _ =>
+        false
 
   private val isLoaded                = AtomicBoolean(false)
   private var content: IArray[Char]   = IArray.emptyCharIArray
@@ -149,7 +148,7 @@ class SourceFile(val file: VirtualFile):
     lines(count) = size + 1
     java.util.Arrays.copyOf(lines, count + 1)
 
-  private def findLineIndex(offset: Int, hint: Int = -1): Int =
+  private def findLineIndex(offset: Int): Int =
     ensureLoaded
     val idx = java.util.Arrays.binarySearch(lineIndexes, offset)
     if idx >= 0 then

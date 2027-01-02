@@ -201,31 +201,3 @@ private[duckdb] object DuckDBApi:
       Some(v.toString).filter(_.nonEmpty)
 
 end DuckDBApi
-
-/**
-  * Mirror of `enum DUCKDB_TYPE` from `duckdb.h`. Only the codes we map to wvlet types are named;
-  * everything else falls through to `DataType.AnyType` in `DuckDBCompat`. Identical to the Native
-  * binding.
-  */
-private[duckdb] object DuckDBType:
-  inline val INVALID   = 0
-  inline val BOOLEAN   = 1
-  inline val TINYINT   = 2
-  inline val SMALLINT  = 3
-  inline val INTEGER   = 4
-  inline val BIGINT    = 5
-  inline val UTINYINT  = 6
-  inline val USMALLINT = 7
-  inline val UINTEGER  = 8
-  inline val UBIGINT   = 9
-  inline val FLOAT     = 10
-  inline val DOUBLE    = 11
-  inline val TIMESTAMP = 12
-  inline val DATE      = 13
-  inline val TIME      = 14
-  inline val INTERVAL  = 15
-  inline val HUGEINT   = 16
-  inline val VARCHAR   = 17
-  inline val BLOB      = 18
-  inline val DECIMAL   = 19
-end DuckDBType

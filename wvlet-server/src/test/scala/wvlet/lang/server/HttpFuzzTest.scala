@@ -133,7 +133,6 @@ class HttpFuzzTest extends WvletDITest:
   private def check(request: String, counts: Counts): Unit =
     val sent     = withIds(request)
     val before   = state
-    val start    = System.nanoTime()
     val received =
       try
         answerOf(sent)

@@ -13,6 +13,8 @@
  */
 package wvlet.lang.compiler
 
+import wvlet.uni.log.LogSupport
+
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -20,10 +22,11 @@ import java.util.concurrent.ConcurrentHashMap
   * stands: adding, removing, or renaming an entry changes that time, and editing a file doesn't.
   * Listing an unchanged folder again reads one time per folder and none per file.
   */
-class SourceFolders:
+class SourceFolders extends LogSupport:
   import SourceFolders.*
 
-  private val kept = ConcurrentHashMap[String, Entries]()
+  private val kept    = ConcurrentHashMap[String, Entries]()
+  private val skipped = ConcurrentHashMap[String, String]()
 
   /** The files that [[SourceIO.listSourceFiles]] lists, in no particular order */
   def listSourceFiles(path: String): Seq[VirtualFile] = list(path, descendAlways = false)
@@ -53,7 +56,10 @@ class SourceFolders:
 
     def visit(folder: String, level: Int): Unit =
       val name = SourceIO.fileName(folder)
-      if level < SourceIO.maxScanDepth && !SourceIO.ignoredFolders.contains(name) &&
+      if level >= SourceIO.maxScanDepth then
+        if skipped.putIfAbsent(folder, folder) == null then
+          warn(s"Skipping ${folder}: folder nesting exceeds ${SourceIO.maxScanDepth} levels")
+      else if !SourceIO.ignoredFolders.contains(name) &&
         !(descendAlways && level > 0 && SourceIO.isToolFolder(name))
       then
         val e = entriesOf(folder)

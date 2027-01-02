@@ -35,7 +35,6 @@ import wvlet.lang.compiler.parser.SqlParser
 import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.compiler.query.QuerySelector
 import wvlet.lang.compiler.typer.Typer
-import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.expr.LongLiteral
@@ -364,7 +363,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv, protected val defaultProfi
     * The statement with the values of its interpolated names, such as of a loop variable. The
     * access check couldn't see them before, so the statement to run is checked by its real names
     */
-  private def withKnownNames[P <: LogicalPlan](statement: P)(using Context): P =
+  protected def withKnownNames[P <: LogicalPlan](statement: P)(using Context): P =
     if !GenSQL.hasUnboundName(statement) then
       statement
     else
@@ -489,17 +488,39 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv, protected val defaultProfi
       rootContext: Context
   ): QueryResult =
     workEnv.info(s"Executing ${u.sourceFile.fileName} (${linePosition}, ${querySelection})")
-    val targetStatement: LogicalPlan = QuerySelector.selectQuery(u, linePosition, querySelection)
-    trace(rootContext.hideSecrets(s"Selected statement: ${targetStatement}, ${querySelection}"))
-    val ctx = rootContext.withCompilationUnit(u).newContext(Symbol.NoSymbol)
-
-    val executionPlan = ExecutionPlanner.plan(u, targetStatement)(using ctx)
-    val result        = readingBuiltModels(ctx)(execute(executionPlan, ctx))
+    val ctx       = rootContext.withCompilationUnit(u).newContext(Symbol.NoSymbol)
+    val selection = Some((querySelection, linePosition))
+    val saved     = selected
+    selected = selection
+    val result =
+      try
+        val executionPlan = executionPlanOf(u, selection)(using ctx)
+        readingBuiltModels(ctx)(execute(executionPlan, ctx))
+      finally
+        selected = saved
 
     workEnv.info(s"Completed ${u.sourceFile.fileName}")
     result
 
   end executeSelectedStatement
+
+  private var selected: Option[(QuerySelection, LinePosition)] = None
+
+  /** What [[executeSelectedStatement]] runs of its unit, None for a whole unit */
+  protected def runningSelection: Option[(QuerySelection, LinePosition)] = selected
+
+  /** The plan that runs the selected part of `unit`, or all of it */
+  protected def executionPlanOf(
+      unit: CompilationUnit,
+      selection: Option[(QuerySelection, LinePosition)]
+  )(using context: Context): ExecutionPlan =
+    selection match
+      case Some((querySelection, linePosition)) =>
+        val target = QuerySelector.selectQuery(unit, linePosition, querySelection)
+        trace(context.hideSecrets(s"Selected statement: ${target}, ${querySelection}"))
+        ExecutionPlanner.plan(unit, target)
+      case None =>
+        ExecutionPlanner.plan(unit, context)
 
   private var readsBuiltModels = false
 
@@ -1083,7 +1104,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv, protected val defaultProfi
           debugInput
         case ExecuteTest(test) =>
           trace(ctx.hideSecrets(s"run test: ${test.testExpr}"))
-          report(TestEvaluator.evaluate(test, lastResult, workEnv, displayRowLimit))
+          report(TestEvaluator.evaluate(test, lastResult, displayRowLimit))
         case ExecuteTasks(tasks) =>
           val results = tasks.map { task =>
             process(task)

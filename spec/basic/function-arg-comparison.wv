@@ -19,6 +19,6 @@ select fac_add(fac_b = fac_v, fac_a = fac_k) as r
 test _.rows should be [[21]]
 
 from [[1], [2], [3], [4]] as fac(fac_k)
-| fac_between(fac_hi = 3, fac_lo = 2)
+apply fac_between(fac_hi = 3, fac_lo = 2)
 agg fac_k.sum as r
 test _.rows should be [[5]]

@@ -280,7 +280,7 @@ These are the conditions and the result of a selector:
 | `queue` | The queue that the query goes to. Required |
 | `user`, `group`, `org` | Of the [signed-in user](#users-and-sign-in) (default: any) |
 | `project` | The deployed project of a flow run (default: any) |
-| `kind` | `query`, `statement`, or `flow_run` (default: any) |
+| `kind` | `query` (the web UI), `statement` (`wvlet run`, JDBC, and the HTTP API), or `flow_run` (default: any) |
 | `clientTag`, `source` | What the client says about the query (default: any) |
 
 The file can also tell what the engines behind the queues can take:
@@ -634,6 +634,7 @@ How stages run there:
 - [`sh"..."` stages](../syntax/flow.md#shell-commands-with-sh) go where their `machine:` says. Sensors and activations run on the server.
 - Queries that aren't part of a flow run where they would without the target.
 - The server doesn't start if its machines file has no pool of that name.
+- `wvlet queue list` and the web UI name the pool of a queue. *Not released yet: newer than 2026.12.3.*
 
 ### Settings of the machines file {#machines-file}
 

@@ -3,6 +3,9 @@ package wvlet.lang.compiler.codegen
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.parser.WvletParser
 import wvlet.lang.compiler.transform.RewriteExpr
+import wvlet.lang.compiler.Compiler
+import wvlet.lang.compiler.CompilerOptions
+import wvlet.lang.compiler.WorkEnv
 import wvlet.uni.test.UniTest
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.api.StatusCode
@@ -33,7 +36,7 @@ class WvletGeneratorTest extends UniTest:
   }
 
   test("should print partial query applications with apply") {
-    val printed = print("from t | in_segment('a') | is_adult")
+    val printed = print("from t apply in_segment('a') apply is_adult")
     printed shouldContain "apply in_segment('a')"
     printed shouldContain "apply is_adult"
     print(printed) shouldBe printed
@@ -135,7 +138,10 @@ class WvletGeneratorTest extends UniTest:
   }
 
   test("should print a comma only between the sources of a query") {
-    val printed = print("flow c = { stage e = from p e, e, r save to a }").replaceAll(" +", " ")
+    val printed = print("flow c = { stage e = from p apply e, e, r save to a }").replaceAll(
+      " +",
+      " "
+    )
     printed shouldContain "cross join e cross join r | save to a"
   }
 
@@ -354,13 +360,15 @@ class WvletGeneratorTest extends UniTest:
   }
 
   test("should keep a step after describe parseable") {
-    val printed = print("from t\ndescribe\n| is_adult")
-    printed shouldContain "| is_adult"
+    val printed = print("from t\ndescribe\n| apply is_adult")
+    printed shouldContain "| apply is_adult"
     print(printed) shouldBe printed
   }
 
   test("should keep columns named exactly") {
-    print("from t select exactly, x as exactly2 where exactly = 1") shouldContain "exactly"
+    val printed = print("from t select exactly, x as exactly2 where exactly = 1")
+    printed.replaceAll("\\s+", " ").trim shouldBe
+      "from t select exactly, x as exactly2 where exactly = 1"
   }
 
   private def fromSql(sql: String): String =
@@ -369,7 +377,7 @@ class WvletGeneratorTest extends UniTest:
 
   test("should keep the files that SQL reads") {
     fromSql("select a from 'x.parquet'") shouldContain "from 'x.parquet'"
-    fromSql("select a from 'it''s.json' as t where a > 1") shouldContain "it"
+    fromSql("select a from 'it''s.json' as t where a > 1") shouldContain "from 'it''s.json' as t"
     fromSql("select * from 'a.csv' a join 'b.csv' b on a.id = b.id") shouldContain "join 'b.csv'"
     fromSql("select * from t where id in (select id from 'x.json')") shouldContain "'x.json'"
   }
@@ -839,10 +847,17 @@ class WvletGeneratorTest extends UniTest:
     val flow = print("from t where a = { from { select 1 } concat { select 2 } }")
     flow shouldContain "{ from { select 1 } concat"
     print(flow) shouldContain "concat"
-    for op <- Seq("union", "union all", "except", "intersect") do
+    for (op, flowOp) <- Seq(
+        "union"     -> "dedup",
+        "union all" -> "concat",
+        "except"    -> "except",
+        "intersect" -> "intersect"
+      )
+    do
       val printed = fromSql(s"select * from t where a = (select 1 ${op} select 2)")
       printed shouldContain "{ from"
-      print(printed) shouldContain "{ from"
+      printed shouldContain flowOp
+      print(printed) shouldBe printed
   }
 
   test("should print nested queries with the braces that they have") {
@@ -865,13 +880,13 @@ class WvletGeneratorTest extends UniTest:
     print("select map {\"a\": 1, b: 2}") shouldContain "map {\"a\": 1, b: 2}"
     print("from t select a | -> f") shouldContain "a | -> f"
     print("from t | group by | count") shouldContain "| count"
-    print("from t | f(a => 1)") shouldContain "f(a => 1)"
+    print("from t apply f(a => 1)") shouldContain "f(a => 1)"
     // `x = y` would name the argument
-    print("from t | f(x is y)") shouldContain "f((x = y))"
+    print("from t apply f(x is y)") shouldContain "f((x = y))"
     print("flow f = {\n  stage a = from t | group by ;\n  stage b = from a\n}") shouldContain ";"
     print("flow f = {\n  stage a = b as c\n}") shouldContain "stage a = b as c"
     // `apply` would be a key
-    print("from t | group by | f | agg _.count as n") shouldContain "| f"
+    print("from t | group by | apply f | agg _.count as n") shouldContain "| apply f"
     print("flow f = {\n  stage a = b\n}") shouldContain "stage a = b"
     print("from t where (a like 'x' escape '!') like 'y'") shouldContain
       "(a like 'x' escape '!') like 'y'"
@@ -903,7 +918,9 @@ class WvletGeneratorTest extends UniTest:
     fromSql("select a in (1, x and y)") shouldContain "(x and y)"
     fromSql("select * from (values (1), (f(2))) t") shouldContain "[[1], [f(2)]]"
     fromSql("select map(array[1 + 1], array[2])") shouldContain "`map`([1 + 1], [2])"
-    fromSql("select map {1: 'a'}") shouldContain "`map`([1], ['a'])"
+    fromSql("select map {1: 'a'}") shouldContain "map {1: 'a'}"
+    fromSql("select map {1.5: 'a'}") shouldContain "`map`([1.5], ['a'])"
+    fromSql("select map {-1: 'a'}") shouldContain "`map`([-1], ['a'])"
     fromSql("select map {'k': 1}") shouldContain "map {\"k\": 1}"
     // Can be a map of two lists
     fromSql("select map(ks, vs) from t") shouldContain "`map`(ks, vs)"
@@ -1163,6 +1180,21 @@ class WvletGeneratorTest extends UniTest:
       val sql = s"(${first}) ${op} select * from t"
       fromSql(sql) shouldContain "from { with t as"
     fromSql(s"${query} union all select * from t") shouldNotContain "from { with"
+  }
+
+  test("should keep the body of a def apart from the operators around its call") {
+    def printed(call: String): String =
+      val unit = CompilationUnit.fromWvletString(s"""def f(x: int): boolean = x = 1 or x = 2
+           |def g(x: int): int = x + 1
+           |from [[1, 3]] as t(a, c)
+           |where ${call}""".stripMargin)
+      Compiler(CompilerOptions(workEnv = WorkEnv("."))).compileSingleUnit(unit)
+      WvletGenerator().print(unit.resolvedPlan)
+    printed("f(a) and c = 3") shouldContain "where (a = 1 or a = 2) and c = 3"
+    printed("not f(a)") shouldContain "where not (a = 1 or a = 2)"
+    printed("f(a) is null") shouldContain "where (a = 1 or a = 2) is null"
+    printed("g(a) * 2 > c") shouldContain "where (a + 1) * 2 > c"
+    printed("c * g(a) > 2") shouldContain "where c * (a + 1) > 2"
   }
 
 end WvletGeneratorTest

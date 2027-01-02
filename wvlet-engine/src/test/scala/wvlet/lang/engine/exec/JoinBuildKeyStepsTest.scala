@@ -19,11 +19,6 @@ import wvlet.uni.test.UniTest
 
 /** The key steps of a join build run in tasks (`parallel_join_keys`) give the serial results */
 class JoinBuildKeyStepsTest extends UniTest:
-  /** Runs tasks on the calling thread but reports parallelism, so steps split into chunks */
-  private object ChunkingRunner extends TaskRunner:
-    def parallelism: Int                               = 4
-    def submit[A](task: () => A): TaskRunner.Handle[A] = TaskRunner.Sequential.submit(task)
-
   private def longs(n: Int)(f: Int => Long, isNull: Int => Boolean = _ => false): LongVec =
     val nulls = Array.tabulate(n)(isNull)
     LongVec(
@@ -48,7 +43,7 @@ class JoinBuildKeyStepsTest extends UniTest:
     val parts  = 8
     val h      = Array.tabulate(nv)(j => LongJoinTable.hash(key(valid(j))))
     val serial = GroupTable.partitionRows(h, nv, parts).map(_.map(valid(_)).toSeq).toSeq
-    JoinBuildSteps.flatPartitions(key, valid, nv, parts, ChunkingRunner).map(_.toSeq).toSeq shouldBe
+    JoinBuildSteps.flatPartitions(key, valid, nv, parts, FourAtATime).map(_.toSeq).toSeq shouldBe
       serial
   }
 
@@ -60,18 +55,18 @@ class JoinBuildKeyStepsTest extends UniTest:
     val rows  = (0 until n).filter(i => i % 41 != 0 && i % 3 != 0).toArray
     val keys  = Array[Vec](a, b)
     val p1    = KeyPacker.of(types, keys, rows, rows.length)
-    val p2    = KeyPacker.of(types, keys, rows, rows.length, ChunkingRunner)
+    val p2    = KeyPacker.of(types, keys, rows, rows.length, FourAtATime)
     p1 shouldNotBe null
     p2 shouldNotBe null
     // Probe values outside the build ranges pack as NULL
     val probe = Array[Vec](longs(n)(i => (i % 101).toLong - 2, _ % 43 == 0), b)
     for k <- Seq(keys, probe) do
       val s = p1.pack(k, n)
-      val c = p2.pack(k, n, ChunkingRunner)
+      val c = p2.pack(k, n, FourAtATime)
       c.values.toSeq shouldBe s.values.toSeq
       c.nulls.toSeq shouldBe s.nulls.toSeq
     // No NULL rows: no mask
-    p2.pack(Array[Vec](longs(n)(i => (i % 97).toLong), b), n, ChunkingRunner).nulls shouldBe null
+    p2.pack(Array[Vec](longs(n)(i => (i % 97).toLong), b), n, FourAtATime).nulls shouldBe null
   }
 
   test("should find the same matches with the key steps in tasks") {
@@ -86,7 +81,7 @@ class JoinBuildKeyStepsTest extends UniTest:
       val jb = JoinBuild(
         BatchesOp(schema, Seq(Batch(build, n))),
         IndexedSeq(ColRef(0, PType.Int64, "a"), ColRef(1, PType.Int64, "b")),
-        runner = ChunkingRunner
+        runner = FourAtATime
       )
       jb.directIndex = false
       jb.parallelKeys = parallelKeys
@@ -112,7 +107,6 @@ class JoinBuildKeyStepsTest extends UniTest:
   test("should find the same rows in a flat table whose partitions take their own ranges") {
     val n     = 20000
     val key   = Array.tabulate(n)(i => (i % 9001).toLong * 1000003L - 77L)
-    val rows  = (0 until n).toArray
     val h     = Array.tabulate(n)(i => LongJoinTable.hash(key(i)))
     val parts = GroupTable.partitionRows(h, n, 8)
     def firstRows(parallelSteps: Boolean): Seq[Int] =
@@ -122,7 +116,7 @@ class JoinBuildKeyStepsTest extends UniTest:
         parts,
         3,
         chain,
-        ChunkingRunner,
+        FourAtATime,
         parallelSteps = parallelSteps
       )
       val probe = Array.tabulate(4000)(i => (i * 3L) * 1000003L - 77L + (i % 2))
@@ -144,7 +138,7 @@ class JoinBuildKeyStepsTest extends UniTest:
     val columns = Seq(Seq("JAPAN", null), Seq("C\u00d4TE D'IVOIRE"), Seq("PERU", "", "FIJI"))
     val batches =
       columns.map(c => Batch(Array[Vec](strings(c*), longs(c.size)(_.toLong)), c.size)).toIndexedSeq
-    val out = JoinBuildSteps.concat(schema, batches, ChunkingRunner)
+    val out = JoinBuildSteps.concat(schema, batches, FourAtATime)
     (0 until out.size).map(out.columns(0).get) shouldBe columns.flatten
     (0 until out.size).map(out.columns(1).get) shouldBe Seq(0L, 1L, 0L, 0L, 1L, 2L)
   }

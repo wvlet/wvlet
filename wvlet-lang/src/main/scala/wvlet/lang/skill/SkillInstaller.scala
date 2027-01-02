@@ -16,6 +16,7 @@ package wvlet.lang.skill
 import wvlet.lang.api.StatusCode
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
+import wvlet.uni.io.ListOptions
 import wvlet.uni.io.WriteMode
 import wvlet.uni.weaver.Weaver
 
@@ -251,7 +252,13 @@ class SkillInstaller(
         WriteMode.Create
       )
 
-    inspect(root) match
+    val state =
+      inspect(root) match
+        case p: NotManaged =>
+          p.withoutAdded.getOrElse(p)
+        case s =>
+          s
+    state match
       case Missing =>
         write(Nil)
         SkillResult(names, root.path, "installed", Some(version))
@@ -293,7 +300,8 @@ class SkillInstaller(
           root
         else
           root.resolve(d)
-      if FileSystem.isDirectory(p) && FileSystem.list(p).isEmpty then
+      if FileSystem.isDirectory(p) && FileSystem.list(p, ListOptions(includeHidden = true)).isEmpty
+      then
         FileSystem.delete(p)
 
   private def inspect(root: IOPath): FolderState =
@@ -302,7 +310,11 @@ class SkillInstaller(
     else
       val markerPath = root.resolve(markerFile)
       if !FileSystem.isFile(markerPath) then
-        NotManaged("not installed by wvlet", None, Nil)
+        // `remove` leaves a folder that holds only a hidden file, such as `.DS_Store`
+        if filesUnder(root).isEmpty then
+          Missing
+        else
+          NotManaged("not installed by wvlet", None, Nil)
       else
         try
           val marker = Weaver.of[SkillMarker].fromJson(FileSystem.readString(markerPath))
@@ -316,7 +328,8 @@ class SkillInstaller(
               NotManaged(
                 s"has files wvlet did not write: ${extra.mkString(", ")}",
                 Some(marker.version),
-                marker.files
+                marker.files,
+                Option.when(!extra.exists(isInTheWay))(Managed(marker, marker.files))
               )
             else
               Managed(marker, marker.files)
@@ -358,8 +371,29 @@ object SkillInstaller:
   private case class Managed(marker: SkillMarker, files: Seq[String]) extends FolderState:
     def version: Option[String] = Some(marker.version)
 
-  private case class NotManaged(reason: String, version: Option[String], files: Seq[String])
-      extends FolderState
+  /**
+    * @param withoutAdded
+    *   the install beside the files someone added, when an update would leave those files as they
+    *   are
+    */
+  private case class NotManaged(
+      reason: String,
+      version: Option[String],
+      files: Seq[String],
+      withoutAdded: Option[Managed] = None
+  ) extends FolderState
+
+  /**
+    * Whether a file in the folder has the place of a bundled file or of a folder that holds one,
+    * also when only the case differs, which is the same place on macOS and Windows
+    */
+  private def isInTheWay(path: String): Boolean =
+    val p = path.toLowerCase
+    BundledSkill
+      .files
+      .keys
+      .map(_.toLowerCase)
+      .exists(f => f == p || f.startsWith(s"${p}/") || p.startsWith(s"${f}/"))
 
   /**
     * A marker entry must be a relative path inside the folder, like the bundled ones
@@ -368,7 +402,7 @@ object SkillInstaller:
     path.nonEmpty && !path.startsWith("/") && !path.contains('\\') && !path.contains(':') &&
       path.split('/').forall(part => part.nonEmpty && part != "." && part != "..")
 
-  private def hash(files: Seq[(String, String)]): String =
+  private[skill] def hash(files: Seq[(String, String)]): String =
     MurmurHash3.orderedHash(files.sortBy(_._1).map((p, c) => s"${p}\u0000${c}")).toHexString
 
   /**

@@ -47,6 +47,14 @@ final class PackedGroupTable(
   /** Whether the groups are still keyed by packed values (for tests) */
   private[exec] def isPacked: Boolean = unpacked == null
 
+  /** Whether the packed keys have come in sorted runs only (for tests) */
+  private[exec] def isSorted: Boolean =
+    packed match
+      case t: LongGroupTable =>
+        t.isSorted
+      case _ =>
+        false
+
   def numGroups: Int =
     if unpacked != null then
       unpacked.numGroups

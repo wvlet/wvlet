@@ -24,8 +24,11 @@ class PerSharedDictEntryTest extends UniTest:
   private val col  = ColRef(1, PType.Str, "day")
   private val rnd  = Random(7)
 
+  // The same days with other codes, and one more
+  private val otherDict = Array("Monday", "Sunday", "Friday", "Tuesday", "Wednesday")
+
   /** n rows over `dict` in column 1, NULL (code -1) when `withNulls` and drawn so */
-  private def batch(n: Int, withNulls: Boolean): Batch =
+  private def batch(n: Int, withNulls: Boolean, dict: Array[String] = dict): Batch =
     val codes =
       Array.fill(n)(
         if withNulls && rnd.nextInt(6) == 0 then
@@ -70,6 +73,23 @@ class PerSharedDictEntryTest extends UniTest:
       // The second batch reads the results kept for the dictionary
       for b <- Seq(batch(100, withNulls), batch(37, withNulls)) do
         values(wrapped.eval(b)) shouldBe values(cond.eval(b))
+  }
+
+  test("keep the results of the first dictionary apart from the rows of another one") {
+    for
+      cond      <- conditions
+      withNulls <- Seq(false, true)
+    do
+      val wrapped = DictionaryPredicates.wrapShared(cond)
+      for d <- Seq(dict, otherDict, dict) do
+        val b = batch(100, withNulls, d)
+        values(wrapped.eval(b)) shouldBe values(cond.eval(b))
+      wrapped match
+        case p: PerSharedDictEntry =>
+          p.resultsFor(dict, 100) shouldNotBe null
+          p.resultsFor(otherDict, 100) shouldBe null
+        case other =>
+          fail(s"Unexpected ${other}")
   }
 
   test("give vectors without nulls when no row or entry is NULL") {

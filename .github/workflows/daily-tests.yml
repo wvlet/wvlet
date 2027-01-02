@@ -57,6 +57,9 @@ jobs:
           SERVICE_NAME: hiveserver2
           # Shows functions that depend on the time zone of the session
           TZ: America/New_York
+          # One statement at a time: side by side they break each other's map joins. The second
+          # thread is for Hive's check of idle sessions. See "Hive" in design/testing.md
+          SERVICE_OPTS: -Dhive.server2.async.exec.threads=2
         ports:
           - 10000:10000
     steps:
@@ -111,9 +114,5 @@ jobs:
       - name: Open or update the issue
         env:
           GH_TOKEN: ${{ github.token }}
-          WORKFLOW: ${{ github.workflow }}
           RESULTS: ${{ toJSON(needs) }}
-          REPO: ${{ github.repository }}
-          SHA: ${{ github.sha }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: .github/scripts/report-scheduled-failure.sh

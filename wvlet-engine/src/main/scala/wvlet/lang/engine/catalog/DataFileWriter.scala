@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteLocation
+import wvlet.lang.engine.expr.JsonText
 import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
@@ -1106,7 +1107,7 @@ object DataFileWriter extends LogSupport:
 
   private def jsonLines(schema: Schema, b: Batch): String =
     val sb    = StringBuilder()
-    val names = schema.names.map(jsonString)
+    val names = schema.names.map(JsonText.quoted)
     val types = schema.types
     locally {
       var r = 0
@@ -1129,7 +1130,7 @@ object DataFileWriter extends LogSupport:
       case null =>
         sb.append("null")
       case _ if ptype == PType.Date || ptype == PType.TimeT || ptype.isTimestamp =>
-        sb.append(jsonString(ValueOps.toStr(v, ptype)))
+        JsonText.appendString(sb, ValueOps.toStr(v, ptype))
       // Before Double: on Scala.js an integer also matches it
       case n: (Int | Long) if ptype != PType.Float64 =>
         sb.append(n.toString)
@@ -1181,31 +1182,12 @@ object DataFileWriter extends LogSupport:
                   ValueOps.toStr(k, kt)
                 case _ =>
                   k.toString
-            sb.append(jsonString(key)).append(':')
+            JsonText.appendString(sb, key)
+            sb.append(':')
             appendJson(sb, x, t)
           }
         sb.append('}')
       case other =>
-        sb.append(jsonString(ValueOps.toStr(other)))
-
-  private def jsonString(s: String): String =
-    val sb = StringBuilder("\"")
-    s.foreach {
-      case '"' =>
-        sb.append("\\\"")
-      case '\\' =>
-        sb.append("\\\\")
-      case '\n' =>
-        sb.append("\\n")
-      case '\r' =>
-        sb.append("\\r")
-      case '\t' =>
-        sb.append("\\t")
-      case c if c < ' ' =>
-        sb.append(f"\\u${c.toInt}%04x")
-      case c =>
-        sb.append(c)
-    }
-    sb.append('"').result()
+        JsonText.appendString(sb, ValueOps.toStr(other))
 
 end DataFileWriter

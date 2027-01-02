@@ -14,16 +14,12 @@
 package wvlet.lang.model
 
 import wvlet.lang.api.StatusCode
-import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.parser.DataTypeParser
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.TermName
 import wvlet.lang.compiler.TypeName
-import wvlet.lang.model.DataType.GenericType
 import wvlet.lang.model.DataType.NamedType
-import wvlet.lang.model.DataType.PrimitiveType
-import wvlet.lang.model.DataType.TypeParameter
 import wvlet.lang.model.expr.NameExpr
 import wvlet.uni.log.LogSupport
 import wvlet.uni.msgpack.spi.Packer
@@ -105,6 +101,9 @@ sealed abstract class RelationType(
     * Column operators such as exclude or rename then cannot expand to an explicit column list
     */
   def hasUnknownColumns: Boolean = false
+
+  /** Whether [[fields]] lacks the names of some columns, which may be behind a field `*` */
+  def hasOpenColumns: Boolean = hasUnknownColumns || fields.exists(_.name.name == "*")
 
   /**
     * The names in [[fields]] that several grouping keys have. Computed once for each type, as types
@@ -209,9 +208,9 @@ object DataType extends LogSupport:
     * Serialize DataType as a single parseable string so that JSON/MessagePack round-trips preserve
     * the concrete type (e.g., decimal(10,2), array(string), timestamp with time zone). Without
     * this, derived weavers fall back to a structural encoding of the abstract class that degrades
-    * to a bare type name on read (#1891). `toString` is used because it keeps timestamp time-zone
-    * information, unlike `sqlExpr`; the trailing `?` that `typeDescription` appends for unresolved
-    * types is stripped before parsing.
+    * to a bare type name on read (#1891). `parseableText` keeps timestamp time-zone information,
+    * unlike `sqlExpr`; the trailing `?` that `typeDescription` appends for unresolved types is
+    * stripped before parsing.
     */
   given weaver: Weaver[DataType] =
     new Weaver[DataType]:
@@ -219,7 +218,7 @@ object DataType extends LogSupport:
         if v == null then
           p.packNil
         else
-          p.packString(v.toString)
+          p.packString(parseableText(v))
 
       override def unpack(u: Unpacker, context: WeaverContext): Unit =
         u.getNextValueType match
@@ -239,6 +238,16 @@ object DataType extends LogSupport:
               IllegalArgumentException(s"Cannot convert ${other} to DataType, expected STRING")
             )
 
+  /** As toString, which writes the fields of a struct as `a:long`, but as `parse` reads them */
+  private def parseableText(t: DataType): String =
+    t match
+      case NamedType(name, fieldType) =>
+        s""""${name.name}" ${parseableText(fieldType)}"""
+      case _ if hasNamedField(t) =>
+        s"${t.typeName}(${t.typeParams.map(parseableText).mkString(",")})"
+      case _ =>
+        t.toString
+
   def parse(s: String): DataType =
     try
       if s == null || s.isEmpty then
@@ -249,8 +258,10 @@ object DataType extends LogSupport:
       case NonFatal(e) =>
         throw StatusCode.SYNTAX_ERROR.newException(s"Invalid data type: ${s}", e)
 
-  private[lang] def parse(s: String, typeParams: List[TypeParameter]): DataType = DataTypeParser
-    .parse(s, typeParams)
+  private[lang] def parse(s: String, typeParams: List[DataType]): DataType = DataTypeParser.parse(
+    s,
+    typeParams
+  )
 
   private[lang] def parseSqlType(s: String, typeParams: List[TypeParameter]): DataType =
     DataTypeParser.parseSqlType(s, typeParams)
@@ -320,7 +331,6 @@ object DataType extends LogSupport:
       * Produces a double-quoted (SQL) or backquoted name (Wvlet) name if necessary
       * @return
       */
-    def toSQLAttributeName: String   = name.toSQLAttributeName
     def toWvletAttributeName: String = name.toWvletAttributeName
 
   /** `t` as a Wvlet query declares it. Unlike `wvExpr`, it keeps the time zone of a timestamp */
@@ -346,11 +356,11 @@ object DataType extends LogSupport:
 
   private def quotedTypeName(name: String): String =
     val isTypeVariable = name.startsWith("$") && NameExpr.isPlainName(name.drop(1))
-    if isTypeVariable || NameExpr.isPlainName(name) && !NameExpr.isWvletReserved(name) then
+    if isTypeVariable then
       name
     else
       // Also a SQL type held as text, such as `row(id bigint)`, which reads back as the same text
-      NameExpr.quotedInWvlet(name)
+      NameExpr.inWvlet(name)
 
   /** Whether `t` is a struct with named fields, or holds one */
   def hasNamedField(t: DataType): Boolean = t
@@ -690,7 +700,6 @@ object DataType extends LogSupport:
     * data type names that will be mapped to GenericType
     */
   val knownGenericTypeNames: Set[TypeName] = Set(
-    "char",
     // trino-specific types
     "bingtile",
     "ipaddress",
@@ -708,18 +717,15 @@ object DataType extends LogSupport:
 
   val knownTypeNames: Set[String] = (
     primitiveTypeTable.map(_._1.name) ++ knownGenericTypeNames.map(_.name) ++
-      // decimal and time are parsed with dedicated grammar rules, so they are not in the
+      // char, decimal, and time are parsed with dedicated grammar rules, so they are not in the
       // primitive type table, but they must not be mistaken for type variables when they
       // appear nested in type parameters, e.g., array(decimal(10,2)). record has no dedicated
       // grammar (it parses as GenericType), but recognizing the name keeps nested forms like
       // array(record(int,string)) parseable
-      Set("array", "map", "row", "struct", "decimal", "time", "record")
+      Set("array", "map", "row", "struct", "char", "decimal", "time", "record")
   ).toSet
 
   def isKnownTypeName(s: String): Boolean = knownTypeNames.contains(s)
-
-  def isKnownGenericTypeName(s: String): Boolean   = isKnownGenericTypeName(Name.typeName(s))
-  def isKnownGenericTypeName(s: TypeName): Boolean = knownGenericTypeNames.contains(s)
 
   def isPrimitiveTypeName(s: String): Boolean         = isPrimitiveTypeName(Name.typeName(s))
   def isPrimitiveTypeName(tpeName: TypeName): Boolean = primitiveTypeTable.contains(tpeName)
@@ -773,11 +779,15 @@ object DataType extends LogSupport:
 
   case class CharType(length: Option[DataType])
       extends DataType(Name.typeName("char"), length.toList):
+    override def isText: Boolean     = true
     override def isResolved: Boolean = length.forall(_.isResolved)
 
-  case object StringType extends PrimitiveType("string")
+  case object StringType extends PrimitiveType("string"):
+    override def isText: Boolean = true
+
   case class VarcharType(length: Option[DataType])
       extends DataType(Name.typeName("varchar"), length.toList):
+    override def isText: Boolean     = true
     override def isResolved: Boolean = length.forall(_.isResolved)
 
   case class DecimalType(precision: TypeParameter, scale: TypeParameter)
@@ -814,6 +824,17 @@ object DataType extends LogSupport:
     override def bind(typeArgMap: Map[TypeName, DataType]): DataType = ArrayType(
       elemType.bind(typeArgMap)
     )
+
+  /** The element type of an array, with or without a fixed size as in `float[384]` */
+  object AnyArrayType:
+    def unapply(t: DataType): Option[DataType] =
+      t match
+        case ArrayType(elem) =>
+          Some(elem)
+        case FixedSizeArrayType(elem, _) =>
+          Some(elem)
+        case _ =>
+          None
 
   case class FixedSizeArrayType(elemType: DataType, size: Int)
       extends DataType(Name.typeName("array"), List(elemType)):

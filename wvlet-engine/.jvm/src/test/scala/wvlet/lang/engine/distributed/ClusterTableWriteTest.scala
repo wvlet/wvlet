@@ -14,12 +14,8 @@
 package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
-import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.*
 import wvlet.lang.compiler.query.QueryMetric
 import wvlet.lang.compiler.query.QueryProgressMonitor
-import wvlet.lang.engine.EngineTPCHBench
-import wvlet.lang.engine.SpooledResult
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.TableWriter.ColumnSpec
 import wvlet.lang.engine.TableWriter.TableSpec
@@ -34,55 +30,24 @@ import wvlet.lang.engine.catalog.lstore.LogTableTarget
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.exec.MemoryPool
-import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
-import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
-import wvlet.uni.test.UniTest
 import wvlet.uni.util.ULID
 
 import java.nio.file.Files
-import java.sql.DriverManager
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** `save to` and `append to` an L-Store table, whose files the tasks of a cluster write */
-class ClusterTableWriteTest extends UniTest:
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-  private val dir      = Files.createTempDirectory("wvlet-cluster-table").toRealPath()
-  private val Rows     = 12_000
+class ClusterTableWriteTest extends ClusterWriteSuite:
+  private val dir  = Files.createTempDirectory("wvlet-cluster-table").toRealPath()
+  private val Rows = 12_000
 
-  // Several files and row groups, so that every query has several leaf tasks
-  private val source =
-    val d = Files.createDirectory(dir.resolve("source"))
-    val c = DriverManager.getConnection("jdbc:duckdb:")
-    try (0 until 4).foreach { i =>
-        c.createStatement()
-          .execute(s"""copy (select i::bigint as id, (i % 7)::bigint as k, 'n' || i as name
-               |from range(${i * Rows / 4}, ${(i + 1) * Rows / 4}) t(i))
-               |to '${d}/part-${i}.parquet' (format parquet, row_group_size 2048)""".stripMargin)
-      }
-    finally c.close()
-    d
+  private val source = writeSource(dir.resolve("source"), Rows)
 
   private val copy    = s"from '${source}' select id, k, name"
   private val grouped = s"from '${source}' group by id select id, k.sum as k"
-
-  private val options = ClusterOptions()
-    .withWorkers(3)
-    .withSlots(1)
-    .withTasks(3)
-    .withBuckets(4)
-    .withPageRows(100)
-    .withChunkRows(500)
-    .withHeartbeatMillis(20)
-    .withLeaseMillis(300)
-
-  // Re-planning would merge the few rows of these queries into one task
-  private val keepBuckets = OptimizerOptions().withDisabled(Optimization.DistributedAdaptiveBuckets)
 
   private var databases = 0
 
@@ -124,16 +89,9 @@ class ClusterTableWriteTest extends UniTest:
       optimizer: OptimizerOptions = OptimizerOptions(),
       on: LocalCluster => QueryCluster = identity
   ): A =
-    val cluster = LocalCluster(WvletEngine(optimizer = optimizer), options)
+    val cluster = LocalCluster(WvletEngine(optimizer = optimizer), writeOptions)
     try f(Session(w, cluster, on(cluster)))
     finally cluster.close()
-
-  private def relation(query: String): (wvlet.lang.model.plan.Relation, Context) =
-    val unit = CompilationUnit.fromWvletString(query)
-    val r    = compiler.compileSingleUnit(unit)
-    if r.hasFailures then
-      fail(r.failureReport.values.mkString("\n"))
-    (EngineTPCHBench.queryOf(unit).get, r.context)
 
   private def rows(w: LogWarehouse, table: String = "t"): Seq[Seq[Any]] =
     w.refresh()
@@ -153,14 +111,6 @@ class ClusterTableWriteTest extends UniTest:
 
   private def stored(w: LogWarehouse): Set[String] =
     w.catalog.database.list("data/", limit = Int.MaxValue).toSet
-
-  private def failure(run: => Any): WvletLangException =
-    try
-      run
-      fail("The write should fail")
-    catch
-      case e: WvletLangException =>
-        e
 
   private val longSchema                   = Schema(IndexedSeq(Field("id", PType.Int64)))
   private def longs(xs: Long*): Seq[Batch] = Seq(
@@ -285,11 +235,16 @@ class ClusterTableWriteTest extends UniTest:
     val target = LogTableTarget(w, "t", "01TESTPARTS", append = false)
     val sink   = target.sink(longSchema, IndexedSeq(0))
     val small  = sink.copy(database = sink.database.map(_.copy(fileBytes = 1L)))
-    val fs     = small.write("01TESTPARTS-0-0-", longSchema, (longs(1, 2) ++ longs(3)).iterator)
-    fs.map(_.rows).sum shouldBe 3L
-    fs.map(_.path).distinct.size shouldBe fs.size
+    // The first rows are read ahead to size the row groups, so a file has at least 16K of them
+    val all = 1L to 20000L
+    val fs  = small.write(
+      "01TESTPARTS-0-0-",
+      longSchema,
+      (longs(all.init*) ++ longs(all.last)).iterator
+    )
+    fs.map(_.rows) shouldBe Seq(19999L, 1L)
     target.publish(target.version(), fs) shouldBe PublishResult.Committed
-    ids(w) shouldBe Seq(1L, 2L, 3L)
+    ids(w) shouldBe all
   }
 
   test("should end an object's file early when the task's memory runs short") {
@@ -338,46 +293,18 @@ class ClusterTableWriteTest extends UniTest:
     }
   }
 
-  test("should leave the table and no files when the query fails or is cancelled") {
+  test("should leave the table when the query fails or is cancelled, and no files when it fails") {
     withSession { s =>
       s.save(s"${copy}\nwhere id < 10")
       val before = stored(s.w)
       failure(s.save(s"from '${source}' select id, (name::bigint) as n"))
       stored(s.w) shouldBe before
 
-      val caller    = Thread.currentThread()
-      val once      = AtomicBoolean(false)
-      val cancelled = CountDownLatch(1)
-      s.cluster
-        .setOnAttemptStart { (_, _) =>
-          if once.compareAndSet(false, true) then
-            caller.interrupt()
-          cancelled.await(10, TimeUnit.SECONDS)
-        }
-      val stopped =
-        try
-          s.save(copy)
-          false
-        catch
-          case _: Throwable =>
-            true
-        finally
-          Thread.interrupted()
-          cancelled.countDown()
-      stopped shouldBe true
+      interrupted(s.cluster)(s.save(copy))
       ids(s.w) shouldBe (0L until 10L)
       s.w.catalog.head shouldBe 1L
     }
   }
-
-  // Runs `change` once, while the query of a write runs
-  private def during(s: Session)(change: => Unit): Unit =
-    val once = AtomicBoolean(false)
-    s.cluster
-      .setOnAttemptStart((_, _) =>
-        if once.compareAndSet(false, true) then
-          change
-      )
 
   test("should append after another writer's commit, and refuse a table that changed under it") {
     withSession { s =>
@@ -394,12 +321,12 @@ class ClusterTableWriteTest extends UniTest:
           1
         )
       )
-      during(s)(other.append("t", schema, row))
+      during(s.cluster)(other.append("t", schema, row))
       s.append(s"${copy}\nwhere id >= 10")
       ids(s.w) shouldBe (-1L until Rows.toLong)
 
       // Replaced by another table of the same name, and dropped
-      during(s) {
+      during(s.cluster) {
         other.drop("t")
         other.replace("t", schema, row)
       }
@@ -407,7 +334,7 @@ class ClusterTableWriteTest extends UniTest:
       failure(s.append(copy)).statusCode shouldBe StatusCode.COMMIT_CONFLICT
       ids(other) shouldBe Seq(-1L)
       (stored(other) -- before).size shouldBe 1
-      during(s)(other.drop("t"))
+      during(s.cluster)(other.drop("t"))
       failure(s.append(copy)).statusCode shouldBe StatusCode.TABLE_NOT_FOUND
       (stored(other) -- before).size shouldBe 1
     }
@@ -428,13 +355,13 @@ class ClusterTableWriteTest extends UniTest:
           1
         )
       )
-      during(s)(other.append("t", schema, row))
+      during(s.cluster)(other.append("t", schema, row))
       failure(s.save("from t where id < 100")).statusCode shouldBe StatusCode.COMMIT_CONFLICT
       s.cluster.stats.resultRows.get() shouldBe 0L
       ids(other) shouldBe (-1L until Rows.toLong)
 
       // A save that doesn't read the table replaces whatever is there
-      during(s)(other.append("t", schema, row))
+      during(s.cluster)(other.append("t", schema, row))
       s.save(s"${copy}\nwhere id < 10")
       ids(other) shouldBe (0L until 10L)
     }
@@ -443,7 +370,7 @@ class ClusterTableWriteTest extends UniTest:
   test("should not replace a table made while an append to a new name ran") {
     withSession { s =>
       val other = new LogWarehouse(s.w.root, LogWarehouse.openOrCreate(s.w.root))
-      during(s)(other.replace("t", longSchema, longs(7)))
+      during(s.cluster)(other.replace("t", longSchema, longs(7)))
       failure(s.append(copy)).statusCode shouldBe StatusCode.COMMIT_CONFLICT
       ids(other) shouldBe Seq(7L)
     }
@@ -563,16 +490,6 @@ class ClusterTableWriteTest extends UniTest:
     target.files() shouldBe Nil
   }
 
-  private class OtherHosts(c: LocalCluster) extends QueryCluster:
-    def prepare(plan: RuntimePlan): ClusterPlan                      = c.prepare(plan)
-    def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult = c.run(plan, cancel)
-    def options: ClusterOptions                                      = c.options
-    def optimizer: OptimizerOptions                                  = c.optimizer
-    def write(plan: ClusterPlan, write: ClusterWrite, cancel: ClusterCancel): Unit =
-      val sink = write.sink
-      val away = sink.database.map(d => d.copy(root = s"${d.root}-elsewhere"))
-      c.write(plan, ClusterWrite(sink.copy(database = away), write.commit), cancel)
-
   test("should have the coordinator write when a worker doesn't see the database") {
     withSession(
       { s =>
@@ -581,7 +498,10 @@ class ClusterTableWriteTest extends UniTest:
         files(s.w).size shouldBe 1
         s.placed.last shouldContain "doesn't see the target's folder"
       },
-      on = OtherHosts(_)
+      on =
+        OtherHosts(_)(s =>
+          s.copy(database = s.database.map(d => d.copy(root = s"${d.root}-elsewhere")))
+        )
     )
   }
 

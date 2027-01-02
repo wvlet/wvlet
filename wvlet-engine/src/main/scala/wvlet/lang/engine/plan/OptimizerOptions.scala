@@ -14,6 +14,7 @@
 package wvlet.lang.engine.plan
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.skill.SkillEnv
 
 /**
   * An optimization of the engine planner that can be turned off. The names are stable: they are the
@@ -291,9 +292,9 @@ enum Optimization(val name: String):
     * With `unwrap_casts`, a comparison of a cast that only adds fraction digits to an integer or
     * decimal `x` with a literal (`cast(x as decimal(38,12)) > 81029137.652468`) compares x with the
     * literal rounded to x's scale: down for `>` and `<=`, up for `>=` and `<`, since x's values lie
-    * on that grid. Such casts keep every value (the engine never enforces a decimal precision), so
-    * they unwrap even when the target has fewer integer digits. TPC-H q11's HAVING filter cast each
-    * of its plan-time groups through BigDecimal on the calling thread
+    * on that grid. Only casts that the binder adds are unwrapped, also to fewer integer digits:
+    * they keep every value, while an explicit cast fails past the target's precision. TPC-H q11's
+    * HAVING filter cast each of its plan-time groups through BigDecimal on the calling thread
     * ([[BoundExprSimplifier.unwrapCompare]])
     */
   case RoundUnwrappedLiterals extends Optimization("round_unwrapped_literals")
@@ -366,6 +367,12 @@ enum Optimization(val name: String):
     * input ([[wvlet.lang.engine.exec.TopRowsOp]])
     */
   case TopRowsBeforeSort extends Optimization("top_rows_before_sort")
+
+  /**
+    * The inputs of an unnest, an ASOF join, and a user-defined table function run in parallel, and
+    * their aggregations can spill. Off, one thread reads them, except below a sample
+    */
+  case ParallelRowInputs extends Optimization("parallel_row_inputs")
 
   /**
     * `nearest` over an L-Store table with a vector index of the column and metric searches the
@@ -1166,7 +1173,8 @@ enum Optimization(val name: String):
   /**
     * A Parquet row group decoded in parallel (`parallel_column_decode`) builds the Strings of its
     * PLAIN string columns by row ranges, as tasks of their own after the columns are decoded. TPC-H
-    * q2's supplier scan built the 100K Strings of `s_comment` on one thread while the others waited
+    * q2's supplier scan built the 100K Strings of `s_comment` on one thread while the others
+    * waited. Scans that keep the bytes (`plain_string_bytes`, the default) build no Strings here
     */
   case ParallelStringDecode extends Optimization("parallel_string_decode")
 
@@ -1259,9 +1267,10 @@ enum Optimization(val name: String):
   case RemoteFileScans extends Optimization("remote_file_scans")
 
   /**
-    * With `parallelize`, a LIMIT directly over a scan pipeline reads the first parts (row groups)
-    * that hold as many rows, then twice as many at a time until it has its rows, instead of as many
-    * as fit in the window: `limit 10` of a remote file reads one row group
+    * With `parallelize`, a LIMIT over a scan pipeline, also with an unnest, an ASOF join, or a
+    * table function between them, reads the first parts (row groups) that hold as many rows, then
+    * twice as many at a time until it has its rows, instead of as many as fit in the window:
+    * `limit 10` of a remote file reads one row group
     */
   case LimitFirstParts extends Optimization("limit_first_parts")
 
@@ -2666,7 +2675,7 @@ object OptimizerOptions:
   def fromSystem(): OptimizerOptions = sys
     .props
     .get(PropertyName)
-    .orElse(sys.env.get(EnvName))
+    .orElse(SkillEnv.get(EnvName))
     .map(parse)
     .getOrElse(OptimizerOptions())
 

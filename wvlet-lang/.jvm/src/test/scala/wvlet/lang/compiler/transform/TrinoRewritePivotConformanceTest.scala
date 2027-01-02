@@ -23,15 +23,10 @@ import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
-import wvlet.uni.json.JSON
-import wvlet.uni.json.JSON.JSONArray
-import wvlet.uni.json.JSON.JSONObject
-import wvlet.uni.json.JSON.JSONString
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
-
-import scala.io.Source
-import scala.util.Using
 
 /**
   * Replays the traces of the Lean model of PIVOT to GROUP BY (formal/, exported by `lake exe
@@ -41,35 +36,9 @@ import scala.util.Using
   */
 class TrinoRewritePivotConformanceTest extends UniTest:
 
-  private def obj(v: JSONValue): Map[String, JSONValue] =
-    v match
-      case JSONObject(entries) =>
-        entries.toMap
-      case other =>
-        fail(s"Expected a JSON object: ${other.toJSON}")
-
-  private def arr(v: JSONValue): List[JSONValue] =
-    v match
-      case JSONArray(elems) =>
-        elems.toList
-      case other =>
-        fail(s"Expected a JSON array: ${other.toJSON}")
-
-  private def str(v: JSONValue): String =
-    v match
-      case JSONString(s) =>
-        s
-      case other =>
-        fail(s"Expected a string: ${other.toJSON}")
-
-  private val cases: List[Map[String, JSONValue]] =
-    val text =
-      Using.resource(
-        Source.fromInputStream(
-          getClass.getResourceAsStream("/wvlet/lang/compiler/transform/pivot-traces.json")
-        )
-      )(_.mkString)
-    arr(obj(JSON.parse(text))("cases")).map(obj)
+  private val cases: List[Map[String, JSONValue]] = LeanFixture
+    .load(getClass, "/wvlet/lang/compiler/transform/pivot-traces.json")
+    .objects("cases")
 
   private case class Item(name: String, sql: String)
 

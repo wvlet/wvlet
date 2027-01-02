@@ -19,6 +19,8 @@ import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.DBType.*
 import wvlet.lang.compiler.parser.ParserPhase
+import wvlet.lang.model.expr.SingleColumn
+import wvlet.lang.model.expr.UnresolvedGroupingKey
 import wvlet.uni.test.UniTest
 
 /** Printed SQL says what the text said. `ParserFuzzTest` checks the same with random texts */
@@ -42,6 +44,19 @@ class SqlPrinterTest extends UniTest:
     print(sql, Hive) shouldBe "with a as ( select 1 as x ) insert into t select * from a"
     // No table to read
     print("with a as (select 1 as x) insert into t select *") shouldContain "insert into t"
+  }
+
+  test("should print ALTER TABLE SET AUTHORIZATION and EXECUTE as Trino reads them") {
+    for (principal, form) <- List("alice" -> "alice", "user alice" -> "USER alice") do
+      for sql <- List(principal, s"(${principal})") do
+        print(s"alter table t set authorization ${sql}", Trino) shouldBe
+          s"alter table t set authorization ${form}"
+        print(s"alter table t set authorization ${sql}") shouldBe
+          s"alter table t set authorization (${form})"
+    for assign <- List("=", "=>") do
+      val sql = s"alter table t execute optimize(file_size_threshold ${assign} '10MB')"
+      print(sql, Trino) shouldContain "(file_size_threshold => '10MB')"
+      print(sql) shouldContain "(file_size_threshold = '10MB')"
   }
 
   test("should print INSERT OVERWRITE for the databases that have it") {
@@ -77,6 +92,20 @@ class SqlPrinterTest extends UniTest:
     // Was `execute sql"delete from t"`
     WvletGenerator(CodeFormatterConfig()).print(plan).trim shouldBe
       "from t\nwhere a = 1 or a = 2\nwhere b = 3\ndelete"
+  }
+
+  test("should read what follows a parameter or a window") {
+    print("select $1::int as a, $1[1] as b from t where c =$2 and d=?") shouldBe
+      "select cast($1 as int) as a, $1[1] as b from t where c = $2 and d = ?"
+    print("select ?::int as a from t where ?=b and ?!=c") shouldBe
+      "select cast(? as int) as a from t where ? = b and ? != c"
+    // The cast is of the zone, as with `'UTC'::text`
+    print("select ts at time zone $1::text as a from t") shouldContain "AT TIME ZONE cast($1 as"
+    val call = "sum(x) filter (where c) over (partition by y)"
+    print(s"select ${call}::int as s from t") shouldContain
+      "over (partition by y) as int) as s from t"
+    val first = "first_value(x) ignore nulls over (order by i)"
+    print(s"select ${first}::int as s from t", Trino) shouldContain "as int) as s from t"
   }
 
   test("should print recursive CTEs") {
@@ -174,6 +203,46 @@ class SqlPrinterTest extends UniTest:
     print("select * from a, b semi join c on b.x = c.x") shouldContain "from a, b where exists"
   }
 
+  test("should refuse LATERAL without a comma or a join") {
+    val e = intercept[WvletLangException](print("select * from t lateral (select t.a + 1 as b)"))
+    e.statusCode shouldBe StatusCode.SYNTAX_ERROR
+    e.getMessage shouldContain "LATERAL needs a comma or a join before it"
+    for sep <- List(",", "cross join", "join") do
+      val on =
+        if sep == "join" then
+          " on true"
+        else
+          ""
+      ParserPhase.parseOnly(
+        CompilationUnit.fromSqlString(
+          s"select * from t ${sep} lateral (select t.a + 1 as b) as s${on}"
+        )
+      )
+  }
+
+  test("should keep a column as the condition of a join in Wvlet text") {
+    import wvlet.lang.model.expr.JoinOn
+    import wvlet.lang.model.plan.Join
+    def conditionOf(unit: CompilationUnit) =
+      var found = List.empty[Any]
+      ParserPhase
+        .parseOnly(unit)
+        .traverse { case j: Join =>
+          found :+= j.cond
+        }
+      found
+    val sql  = CompilationUnit.fromSqlString("select * from a join b on ok")
+    val text = WvletGenerator().print(ParserPhase.parseOnly(sql))
+    text shouldContain "on (ok)"
+    conditionOf(CompilationUnit.fromWvletString(text)) shouldMatch { case List(_: JoinOn) =>
+    }
+    // c may have a column ok, too, which the condition doesn't see
+    val joined = ParserPhase.parseOnly(
+      CompilationUnit.fromSqlString("select * from c, a join b on ok")
+    )
+    WvletGenerator().print(joined).replaceAll("\\s+", " ") shouldContain "{ from a join b"
+  }
+
   test("should print the words DEFAULT and ALL that aren't names") {
     print("insert into t values (DEFAULT, 1), (default, \"default\")") shouldBe
       "insert into t values (DEFAULT, 1), (default, \"default\")"
@@ -213,7 +282,7 @@ class SqlPrinterTest extends UniTest:
 
   test("should print rows of VALUES that hold an array") {
     print("select * from (values (1), a = b in (c)) as t(x)", Trino) shouldContain
-      "(values (1), ((a = b) in (c)))"
+      "(values (1), (a = (b in (c))))"
     print("select * from (values array[1, 2]) as t(a)") shouldContain "(values ([1, 2])) as t(a)"
   }
 
@@ -416,6 +485,100 @@ class SqlPrinterTest extends UniTest:
   test("should print a computed time zone in parentheses") {
     print("select a at time zone (not b) from t") shouldContain "ZONE (not b)"
     print("select a at time zone 'UTC' from t") shouldContain "ZONE 'UTC'"
+  }
+
+  test("should print the attributes of columns and the keys of CREATE TABLE") {
+    print("create or replace table t (a int)") shouldBe "create or replace table t(a int)"
+    val inOrder = print("create table t (a int not null default 0, b int)")
+    print("create table t (a int default 0 not null, b int)") shouldBe inOrder
+    print("create table t (a boolean default 1 = 1 not null)") shouldContain "1 = 1"
+    print("create table t (a int default case when 1 not in (2) then 1 end not null)") shouldContain
+      "not in"
+    print("create table t (a boolean default 1 between 0 and 2 not null)") shouldContain "0 and 2"
+    val inColumn = print("create table t (id int primary key, a int unique)")
+    inColumn shouldContain "id int primary key"
+    inColumn shouldContain "a int unique"
+    for keys <- List(
+        "primary key (id), unique (a)",
+        "constraint pk primary key (id), constraint u unique (A)"
+      )
+    do
+      print(s"create table t (id int, a int, ${keys})") shouldBe inColumn
+    // These words are names before a type
+    print("create table t (\"primary\" int, constraint int, unique varchar)") shouldContain "unique"
+    failure("create table t (a int, b int, primary key (a, b))") shouldBe StatusCode.NOT_IMPLEMENTED
+    failure("create table t (a int, primary key (b))") shouldBe StatusCode.COLUMN_NOT_FOUND
+  }
+
+  test("should assign to quoted columns") {
+    print("update t set \"a\" = 1, b = 2, where c = 3") shouldBe
+      "update t set a = 1, b = 2 where c = 3"
+    print("update t set \"Total Sum\" = 1") shouldContain "\"Total Sum\" = 1"
+    val merge = ParserPhase.parseOnly(
+      CompilationUnit.fromSqlString("""merge into t as "T2" using s as "s2" on "T2".id = "s2".id
+          |when matched then update set "a" = "s2".a""".stripMargin)
+    )
+    merge.toString shouldContain "UpdateAssignment"
+    failure("update t set") shouldBe StatusCode.SYNTAX_ERROR
+    failure("update t set where a = 1") shouldBe StatusCode.SYNTAX_ERROR
+  }
+
+  test("should read json and decimal as names unless a value follows") {
+    print("select json, t.decimal from t where json is not null") shouldBe
+      """select "json", t."decimal" from t where "json" is not null"""
+    print("select decimal from t group by decimal") shouldBe
+      "select \"decimal\" from t group by \"decimal\""
+    print("select json + 1, json(a) from t") shouldContain "(a)"
+    print("select json '{}'") shouldContain "'{}'"
+    print("select decimal '1.5'") shouldContain "1.5"
+  }
+
+  test("should bind IN, LIKE, and BETWEEN more tightly than a comparison") {
+    for (sql, expected) <- List(
+        "0 = 5 in (1, 2)"                 -> "0 = (5 in (1, 2))",
+        "a <> b not in (1)"               -> "a != (b not in (1))",
+        "a = b like 'x%'"                 -> "a = (b like 'x%')",
+        "a < b between 1 and 2"           -> "a < (b between 1 and 2)",
+        "a = b not between 1 and 2"       -> "a = (b not between 1 and 2)",
+        "a in (1) = b"                    -> "(a in (1)) = b",
+        "a = b is null"                   -> "(a = b) is null",
+        "a is distinct from b = c"        -> "a is distinct from (b = c)",
+        "a is not distinct from b in (1)" -> "a is not distinct from (b in (1))",
+        "a = b in (1) and c"              -> "a = (b in (1)) and c"
+      )
+    do
+      print(s"select ${sql} as x") shouldBe print(s"select ${expected} as x")
+    for sql <- List("a = b in (1) = c", "a = b = c", "a between 1 and 2 in (3)") do
+      failure(s"select ${sql}") shouldBe StatusCode.SYNTAX_ERROR
+  }
+
+  test("should keep the precedence of SQL in Wvlet text") {
+    val plan = ParserPhase.parseOnly(CompilationUnit.fromSqlString("select a = b in (1, 2) from t"))
+    WvletGenerator().print(plan) shouldContain "a = (b in (1, 2))"
+  }
+
+  test("should print a comparison at the start of a select item so that Wvlet gives it no name") {
+    for condition <- List(
+        "a = b and c",
+        "a = b or c",
+        "a = b and c and d",
+        "a = b is null",
+        "(a = b) in (true)",
+        "count = b or c"
+      )
+    do
+      val plan = ParserPhase.parseOnly(
+        CompilationUnit.fromSqlString(s"select ${condition}, 1 from t group by ${condition}")
+      )
+      val text = WvletGenerator().print(plan)
+      debug(text)
+      val read = ParserPhase.parseOnly(CompilationUnit.fromWvletString(text))
+      read.collectExpressions {
+        case c: SingleColumn =>
+          !c.nameExpr.isEmpty
+        case k: UnresolvedGroupingKey =>
+          !k.name.isEmpty
+      } shouldBe Nil
   }
 
 end SqlPrinterTest

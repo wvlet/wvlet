@@ -24,6 +24,7 @@ import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.SourceFolders
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.model.expr.DurationUnit
 import wvlet.lang.model.expr.FunctionArg
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.runner.CronSchedule
@@ -199,8 +200,6 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands wit
         // System.exit is deferred until the resource blocks release the connector and run store
         var failed = false
         Control.withResource(ConnectorProvider(workEnv)) { dbConnectorProvider =>
-          val connector = dbConnectorProvider.getConnector(profile.defaultEngine)
-
           given ctx: Context = loaded
             .compileResult
             .context
@@ -514,20 +513,9 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands wit
     s.trim match
       case m(n, unit) =>
         try
-          val base       = n.toLong
-          val unitMillis =
-            unit match
-              case "d" =>
-                24L * 3600_000L
-              case "h" =>
-                3600_000L
-              case "m" =>
-                60_000L
-              case _ =>
-                1000L
           // An absurdly large value would overflow into a negative TTL, which would make
           // every finished run look expired
-          Math.multiplyExact(base, unitMillis)
+          Math.multiplyExact(n.toLong, DurationUnit.fromSuffix(unit).getOrElse(fail()).millis)
         catch
           case _: NumberFormatException | _: ArithmeticException =>
             fail()

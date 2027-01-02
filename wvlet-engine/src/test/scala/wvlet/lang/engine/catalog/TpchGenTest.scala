@@ -13,13 +13,13 @@
  */
 package wvlet.lang.engine.catalog
 
+import wvlet.lang.engine.BenchmarkQueries
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.model.plan.ExecutionPlan
 import wvlet.lang.model.plan.ExecuteQuery
 import wvlet.lang.model.plan.ExecuteTasks
 import wvlet.lang.engine.EngineResult
@@ -47,16 +47,8 @@ class TpchGenTest extends UniTest:
     val unit = CompilationUnit.fromWvletString(query)
     val r    = compiler.compileSingleUnit(unit)
     r.reportAllErrors
-    given ctx: wvlet.lang.compiler.Context       = r.context
-    def find(e: ExecutionPlan): Option[Relation] =
-      e match
-        case ExecuteQuery(q: Relation) =>
-          Some(q)
-        case ExecuteTasks(ts) =>
-          ts.iterator.flatMap(find).nextOption()
-        case _ =>
-          None
-    engine.execute(find(unit.executionPlan).get)
+    given ctx: wvlet.lang.compiler.Context = r.context
+    engine.execute(BenchmarkQueries.queryOf(unit).get)
 
   test("should scale row counts as the TPC-H specification does") {
     rows("region").size shouldBe 5

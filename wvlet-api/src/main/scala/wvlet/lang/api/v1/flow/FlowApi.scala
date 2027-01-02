@@ -20,9 +20,10 @@ import wvlet.uni.http.router.RxRouterProvider
 /**
   * Inspection and control of recorded flow runs for the web UI: read endpoints for the runs view,
   * plus cancel/resume mutations delegating to the same run-store and launcher paths as the `wvlet
-  * flow session` CLI. On a server, each call runs as the request's principal: it sees and controls
-  * the runs of projects it holds `trigger`, `deploy`, or `ownership` on (or administers the org
-  * of), and only a server admin sees the runs and flows of the server's work folder
+  * flow session` CLI. On a server, each call runs as the request's principal: it sees the runs of
+  * projects it has any grant on, controls those of projects it holds `trigger`, `deploy`, or
+  * `ownership` on (or administers the org of), and only a server admin sees the runs and flows of
+  * the server's work folder
   */
 trait FlowApi:
   import FlowApi.*

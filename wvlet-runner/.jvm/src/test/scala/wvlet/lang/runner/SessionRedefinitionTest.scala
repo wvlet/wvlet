@@ -118,7 +118,7 @@ class SessionRedefinitionTest extends UniTest:
     Session(
       "a partial query",
       Seq("def p = where x = 1", "def p = where x = 2"),
-      "from [[1], [2]] as t(x) | p",
+      "from [[1], [2]] as t(x) apply p",
       "2"
     ),
     Session(

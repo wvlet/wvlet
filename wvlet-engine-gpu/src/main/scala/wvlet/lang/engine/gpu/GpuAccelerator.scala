@@ -26,13 +26,17 @@ import ai.rapids.cudf.OutOfBoundsPolicy
 import ai.rapids.cudf.Scalar
 import ai.rapids.cudf.Table
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ParquetFooterCache
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.exec.JoinKind
+import wvlet.lang.engine.exec.OffloadedOp
 import wvlet.lang.engine.exec.Operator
+import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.expr.AndExpr
 import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.OrExpr
+import wvlet.lang.engine.expr.Selection
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.runtime.*
 import wvlet.lang.engine.runtime.RuntimePlan.*
@@ -59,9 +63,6 @@ class GpuAccelerator(config: GpuConfig = GpuConfig.fromEnv())
   // One cache per JVM, so that accelerators with different settings (A/B runs) share columns
   private def cache: GpuColumnCache = GpuAccelerator.sharedCache(config)
 
-  /** The columns cached on the device */
-  def columnCache: GpuColumnCache = cache
-
   override def accelerate(p: RuntimePlan, cpu: RuntimePlan => Operator): Option[Operator] =
     // A subtree without a join or aggregation returns about as many rows as it reads: copying
     // them back to the host costs more than the CPU's own scan (TPC-H q13 and q22 read o_comment
@@ -72,15 +73,8 @@ class GpuAccelerator(config: GpuConfig = GpuConfig.fromEnv())
     else
       val q = GpuPlans.inlineCTEs(p)(using config)
       if GpuPlans.reduces(q) && supported(q) && withinLimits(q) then
-        val fallback: () => Operator =
-          if q eq p then
-            () => cpu(p)
-          else
-            // Lowered now, while planning: a shared CTE counts its readers before it is finalized
-            // and rejects one that reads it later
-            val op = cpu(p)
-            () => op
-        Some(GpuOp(q, () => GpuPlans(cache, config), fallback, config))
+        // Only a plan with a shared CTE changes when its CTEs are inlined
+        Some(GpuOp(q, () => GpuPlans(cache, config), () => cpu(p), readsSharedCTE = q ne p, config))
       else
         None
 
@@ -426,11 +420,17 @@ end PartialAgg
 /** Counters of the GPU executor, for tests and logs */
 object GpuStats:
   private val ranges = java.util.concurrent.atomic.AtomicLong()
+  private val fallen = java.util.concurrent.atomic.AtomicLong()
 
   /** The row ranges that streamed scans have run so far in this JVM */
   def streamedRanges: Long = ranges.get()
 
   private[gpu] def addRange(): Unit = ranges.incrementAndGet()
+
+  /** The plans that the CPU ran so far in this JVM, because their run on the device failed */
+  def fallbacks: Long = fallen.get()
+
+  private[gpu] def addFallback(): Unit = fallen.incrementAndGet()
 
 /** Plan-time support checks and device execution of runtime plan nodes */
 private[gpu] class GpuPlans(cache: GpuColumnCache, config: GpuConfig) extends LogSupport:
@@ -644,6 +644,7 @@ private[gpu] class GpuPlans(cache: GpuColumnCache, config: GpuConfig) extends Lo
 
   /** Run `p`, passing the key filters it can push down to its children */
   private def execNode(p: RuntimePlan, kfs: List[KeyFilter]): GTable =
+    QueryToken.check()
     def child0(c: RuntimePlan): GTable = exec(c, childFilters(p, kfs, 0))
     p match
       case s: Scan if bound.containsKey(s) =>
@@ -1026,7 +1027,12 @@ private[gpu] class GpuPlans(cache: GpuColumnCache, config: GpuConfig) extends Lo
               0L
           )
         if kept * 2 >= t.rows && kept > 0 then
-          groupByOver(a, t, positions(a.child), Some(m))
+          try
+            groupByOver(a, t, positions(a.child), Some(m))
+          catch
+            // An integer may be out of range only in a row that the condition drops
+            case e: WvletLangException if e.statusCode == StatusCode.INVALID_ARGUMENT =>
+              aggregate(a, filterBy(t, m))
         else
           aggregate(a, filterBy(t, m))
       }
@@ -1300,7 +1306,78 @@ private[gpu] class GpuPlans(cache: GpuColumnCache, config: GpuConfig) extends Lo
               c
             )
       case Some(p) =>
-        AggInput.single(GpuExprs.evalColumn(c.args.head.lower(pos), p, t.cols, t.rows), c)
+        val e     = c.args.head.lower(pos)
+        val input = GpuExprs.evalColumn(e, p, t.cols, t.rows)
+        // A table has fewer than 2^31 rows, so a sum of 32-bit integers always fits
+        if p == PType.Int64 && isSum(c) && e.ptype != PType.Int32 &&
+          !DecimalSum.fitsSum(GpuExprs.bound(e), 0, t.rows)
+        then
+          AggInput(
+            IndexedSeq(input),
+            IndexedSeq(GroupByAggregation.sumOverflow()),
+            r => checkedSum(r.head)
+          )
+        else if p == PType.Float64 && isMinMax(c) && hasNaN(e, input) then
+          minMaxOfNaN(input, c)
+        else
+          AggInput.single(input, c)
+
+  /** Whether `input` (owned), the value of `e`, has a NaN. Closes it when the check fails */
+  private def hasNaN(e: VExpr, input: ColumnVector): Boolean =
+    try
+      GpuExprs.hasNaN(e, input)
+    catch
+      case t: Throwable =>
+        input.close()
+        throw t
+
+  /**
+    * min or max of doubles (owned) with a NaN, which is above every other double, while cudf's
+    * result depends on the order of the rows: NaN is left out, and becomes the result of a group
+    * that has one (max) or nothing else (min)
+    */
+  private def minMaxOfNaN(input: ColumnVector, c: AggregateCall): AggInput =
+    using(input) { in =>
+      val others = in.nansToNulls()
+      val isNaN  =
+        try
+          in.isNan()
+        catch
+          case e: Throwable =>
+            others.close()
+            throw e
+      AggInput(
+        IndexedSeq(others, isNaN),
+        IndexedSeq(aggregation(c), GroupByAggregation.max()),
+        r =>
+          def select(pred: ColumnVector): ColumnVector =
+            using(Scalar.fromDouble(Double.NaN))(nan => pred.ifElse(nan, r(0)))
+          if c.name.toLowerCase == "max" then
+            select(r(1))
+          else
+            using(r(0).isNull())(empty => using(empty.and(r(1)))(select))
+      )
+    }
+
+  /**
+    * The sums of a `sumOverflow` aggregation. Fails when one overflowed: the plan then runs on the
+    * CPU, which reports it
+    */
+  private def checkedSum(sums: ColumnVector): ColumnVector =
+    val overflowed = sums.getChildColumnView(1)
+    val any        =
+      try
+        val s = overflowed.any()
+        try s.isValid && s.getBoolean
+        finally s.close()
+      finally
+        overflowed.close()
+    if any then
+      throw StatusCode.INVALID_ARGUMENT.newException("Integer overflow in sum")
+    val values = sums.getChildColumnView(0)
+    // A group without values is a NULL struct
+    try values.mergeAndSetValidity(ai.rapids.cudf.BinaryOp.BITWISE_AND, values, sums)
+    finally values.close()
 
   /**
     * The inputs of an exact sum of `e` (a decimal or integer) with 64-bit accumulators: one sum, or
@@ -2142,10 +2219,12 @@ private[gpu] object GpuPlans:
           if j.kind == JoinKind.Left && j.residual.isDefined &&
             streamOf(j.right, streamed).isDefined =>
         val rightIds      = j.right.output.map(_.id).toSet
-        val (moved, kept) = conjuncts(j.residual.get.expr).partition { e =>
-          val refs = BExpr(e).refs
-          refs.nonEmpty && refs.subsetOf(rightIds)
-        }
+        val (moved, kept) = Selection
+          .conjuncts(j.residual.get.expr)
+          .partition { e =>
+            val refs = BExpr(e).refs
+            refs.nonEmpty && refs.subsetOf(rightIds)
+          }
         if moved.isEmpty then
           j
         else
@@ -2189,9 +2268,6 @@ private[gpu] object GpuPlans:
         s.copy()
       case other =>
         other.withChildren(other.children.map(freshScans))
-
-  /** Whether all of `p` runs on the GPU */
-  def supports(p: RuntimePlan)(using GpuConfig): Boolean = unsupported(p).isEmpty
 
   /**
     * Why `p` can't run on the GPU as a whole: the first node (or expression) under it that the GPU
@@ -2289,9 +2365,11 @@ private[gpu] object GpuPlans:
     val q = p.withChildren(p.children.map(impliedFilters))
     q match
       case f @ Filter(j: Join, cond, _) =>
-        val ors = conjuncts(cond.expr).collect { case o: OrExpr =>
-          o
-        }
+        val ors = Selection
+          .conjuncts(cond.expr)
+          .collect { case o: OrExpr =>
+            o
+          }
         if ors.isEmpty then
           f
         else
@@ -2336,13 +2414,6 @@ private[gpu] object GpuPlans:
         case _ =>
           None
 
-  private def conjuncts(e: VExpr): Seq[VExpr] =
-    e match
-      case AndExpr(l, r) =>
-        conjuncts(l) ++ conjuncts(r)
-      case other =>
-        Seq(other)
-
   /** The type both keys of a join pair are compared in, or None */
   def joinKeyType(l: PType, r: PType): Option[PType] =
     (l, r) match
@@ -2352,6 +2423,10 @@ private[gpu] object GpuPlans:
         Some(PType.Int64)
       case _ =>
         None
+
+  private def isMinMax(c: AggregateCall): Boolean =
+    val n = c.name.toLowerCase
+    n == "min" || n == "max"
 
   def isSum(c: AggregateCall): Boolean = c.name.toLowerCase == "sum" && !c.distinct
 
@@ -2432,36 +2507,22 @@ end GpuPlans
   * Runs a supported plan subtree on the GPU when first read, and returns its rows from the host. If
   * the device fails at run time (e.g. out of memory), the subtree runs on the CPU instead.
   */
-class GpuOp(plan: RuntimePlan, plans: () => GpuPlans, cpu: () => Operator, config: GpuConfig)
-    extends Operator
-    with LogSupport:
+class GpuOp(
+    plan: RuntimePlan,
+    plans: () => GpuPlans,
+    cpu: () => Operator,
+    readsSharedCTE: Boolean,
+    config: GpuConfig
+) extends OffloadedOp(cpu, readsSharedCTE):
   override val schema: Schema = plan.schema
-
-  private var batches: Iterator[Batch] = null
-  private var fallback: Operator       = null
 
   override def name: String = "Gpu"
 
   override protected def details: String = s"[${GpuOp.describe(plan)}]"
 
-  protected def nextBatch(): Batch =
-    if fallback != null then
-      fallback.next()
-    else
-      if batches == null then
-        try
-          batches = run()
-        catch
-          case e: Throwable if NonFatal(e) || e.isInstanceOf[OutOfMemoryError] =>
-            warn(s"GPU execution failed, running on the CPU instead: ${e.getMessage}")
-            fallback = cpu()
-            return fallback.next()
-      if batches.hasNext then
-        batches.next()
-      else
-        null
+  override protected def onFallback(): Unit = GpuStats.addFallback()
 
-  private def run(): Iterator[Batch] =
+  protected def offload(): Iterator[Batch] =
     val nano = System.nanoTime()
     val p    = GpuOp.rewrite(plan, config)
     val gp   = plans()
@@ -2478,10 +2539,6 @@ class GpuOp(plan: RuntimePlan, plans: () => GpuPlans, cpu: () => Operator, confi
         Iterator(Batch(vecs, t.rows))
     finally
       t.close()
-
-  override def close(): Unit =
-    if fallback != null then
-      fallback.close()
 
 end GpuOp
 

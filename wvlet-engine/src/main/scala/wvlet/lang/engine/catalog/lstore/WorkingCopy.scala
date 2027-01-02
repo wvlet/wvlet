@@ -1575,12 +1575,7 @@ object WorkingCopy:
     val m  = readMeta(dir, "workspace.json").getOrElse(throw invalid(f))
     val i  = meta(dir, "index.json")
     val x  = readMeta(dir, "index.json").getOrElse(throw invalid(i))
-    val id =
-      str(x, "workspace_id", i).split('.') match
-        case Array(s, t, o) =>
-          LogId(s.toLong, t.toInt, o.toInt)
-        case _ =>
-          throw invalid(i)
+    val id = LogId.parse(str(x, "workspace_id", i)).getOrElse(throw invalid(i))
     State(
       str(m, "database", f),
       str(m, "workspace", f),

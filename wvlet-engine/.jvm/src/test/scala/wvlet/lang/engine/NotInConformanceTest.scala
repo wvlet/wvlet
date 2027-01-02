@@ -20,17 +20,13 @@ import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.model.plan.Relation
-import wvlet.uni.json.JSON
-import wvlet.uni.json.JSON.JSONArray
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONBoolean
 import wvlet.uni.json.JSON.JSONLong
 import wvlet.uni.json.JSON.JSONNull
-import wvlet.uni.json.JSON.JSONObject
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
-
-import scala.io.Source
-import scala.util.Using
 
 /**
   * Replays the traces of the Lean model of NOT IN (formal/, exported by `lake exe not-in-traces`)
@@ -43,28 +39,10 @@ import scala.util.Using
 class NotInConformanceTest extends UniTest:
   import RuntimePlan.*
 
-  private val fixture: Map[String, JSONValue] =
-    val text =
-      Using.resource(
-        Source.fromInputStream(
-          getClass.getResourceAsStream("/wvlet/lang/engine/runtime/not-in-traces.json")
-        )
-      )(_.mkString)
-    obj(JSON.parse(text))
-
-  private def obj(v: JSONValue): Map[String, JSONValue] =
-    v match
-      case JSONObject(entries) =>
-        entries.toMap
-      case other =>
-        fail(s"Expected a JSON object: ${other.toJSON}")
-
-  private def arr(v: JSONValue): List[JSONValue] =
-    v match
-      case JSONArray(elems) =>
-        elems.toList
-      case other =>
-        fail(s"Expected a JSON array: ${other.toJSON}")
+  private val fixture: Map[String, JSONValue] = LeanFixture.load(
+    getClass,
+    "/wvlet/lang/engine/runtime/not-in-traces.json"
+  )
 
   /** A cell: an integer, a boolean, or NULL, as text */
   private def cell(v: JSONValue): String =
@@ -84,7 +62,7 @@ class NotInConformanceTest extends UniTest:
 
   private val leftRows  = rows(fixture("left"))
   private val rightRows = rows(fixture("right"))
-  private val cases     = arr(fixture("cases")).map(obj)
+  private val cases     = fixture.objects("cases")
 
   private def inlineTable(rs: List[List[String]]): String = rs
     .map(_.mkString("[", ", ", "]"))

@@ -1,5 +1,12 @@
 package wvlet.lang.compiler.lsp
 
+import wvlet.lang.access.AccessPolicy
+import wvlet.lang.access.Grant
+import wvlet.lang.access.Grantee
+import wvlet.lang.access.InMemoryAccessControl
+import wvlet.lang.access.Principal
+import wvlet.lang.access.Privilege
+import wvlet.lang.access.SecurableObject
 import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.InMemoryCatalog
 import wvlet.lang.compiler.Compiler
@@ -75,5 +82,18 @@ class CatalogCompletionTest extends UniTest:
     val before = warehouse.schemaLists
     labels("from sales\nwhere ") shouldContain "id"
     warehouse.schemaLists shouldBe before
+
+  test("should list tables only of a default schema that the user may see"):
+    def tablesFor(schema: String): List[String] =
+      val c = Compiler(CompilerOptions(workEnv = WorkEnv(path = ".")))
+      c.setDefaultCatalog(warehouse)
+      c.setDefaultSchema("main")
+      val grants = List(SecurableObject.catalog("wh"), SecurableObject.schema("wh", schema)).map(
+        Grant(Privilege.usage, _, Grantee.parse("user alice"))
+      )
+      c.setAccessControl(Principal("alice"), InMemoryAccessControl(AccessPolicy(grants = grants)))
+      CompletionProvider.complete("from ", 5, c).filter(_.detail == "table").map(_.label)
+    tablesFor("main") shouldBe List("sales")
+    tablesFor("sales") shouldBe Nil
 
 end CatalogCompletionTest

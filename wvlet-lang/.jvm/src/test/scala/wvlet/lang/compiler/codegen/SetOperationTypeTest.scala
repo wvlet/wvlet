@@ -17,34 +17,9 @@ import wvlet.lang.compiler.*
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.*
 import wvlet.lang.model.plan.SetOperation
-import wvlet.uni.test.UniTest
-
-import java.sql.DriverManager
-import scala.util.Using
 
 /** Flow over a set operation with a text branch beside a number sees a text column on DuckDB */
-class SetOperationTypeTest extends UniTest:
-  // The driver isn't registered by itself in sbt's JVM, where these tests run
-  Class.forName("org.duckdb.DuckDBDriver")
-  private val duckdb = DriverManager.getConnection("jdbc:duckdb:")
-
-  override def afterAll: Unit = duckdb.close()
-
-  private def rows(sql: String): List[String] =
-    Using.resource(duckdb.createStatement()) { st =>
-      Using.resource(st.executeQuery(sql)) { rs =>
-        Iterator.continually(rs.next()).takeWhile(identity).map(_ => rs.getString(1)).toList
-      }
-    }
-
-  private def fromWv(text: String, dbType: DBType = DBType.DuckDB): String =
-    val unit     = CompilationUnit(SourceFile.fromString("q.wv", text))
-    val compiler = Compiler(
-      CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("target"), dbType = dbType)
-    )
-    val result = compiler.compileSingleUnit(unit)
-    result.reportAllErrors
-    GenSQL.generateSQL(unit)(using result.context)
+class SetOperationTypeTest extends DuckDBRows:
 
   test("should concatenate + over a column that a text branch makes text") {
     for (q, expected) <- List(
@@ -63,7 +38,35 @@ class SetOperationTypeTest extends UniTest:
       )
     do
       val sql = fromWv(q)
-      (sql, rows(sql)) shouldBe (sql, expected)
+      (sql, firstColumn(sql)) shouldBe (sql, expected)
+  }
+
+  test("should take the number type that holds the values of all inputs") {
+    for (q, expected) <- List(
+        "from [[1]] as t(x) concat { from [[2.7]] as t(x) } select x.to_int as y order by y" ->
+          List("1", "2"),
+        "from [[2.7]] as t(x) concat { from [[1]] as t(x) } select x.to_int as y order by y" ->
+          List("1", "2"),
+        "from [[1, 2.7]] as t(a, b) unpivot v for k in (a, b) select v.to_int as y order by y" ->
+          List("1", "2"),
+        "from [[1]] as t(x) full join { from [[2.7]] as u(x) } on x select x.to_int as y order by y" ->
+          List("1", "2"),
+        "from [[1]] as t(x) right join { from [[2.7]] as u(x) } on x select x.to_int as y" ->
+          List("2")
+      )
+    do
+      val sql = fromWv(q)
+      (sql, firstColumn(sql)) shouldBe (sql, expected)
+  }
+
+  test("should unpivot the columns of the names in any case") {
+    val t   = "from [[1, 10, 20]] as t(id, Jan, Feb)"
+    val sql = fromWv(
+      s"${t} unpivot v for m in (jan, FEB) exclude id select v.to_double as v order by v"
+    )
+    (sql, firstColumn(sql)) shouldBe (sql, List("10.0", "20.0"))
+    val all = fromWv(s"${t} unpivot v for m in (jan, feb) exclude id, m order by v")
+    (all, firstColumn(all)) shouldBe (all, List("10", "20"))
   }
 
   private def schema(types: DataType*): SchemaType = SchemaType(
@@ -83,6 +86,19 @@ class SetOperationTypeTest extends UniTest:
       .mergeTypes(schema(VarcharType(None)), List(schema(StringType)))
       .fields
       .map(_.dataType) shouldBe List(VarcharType(None))
+  }
+
+  test("should widen the number types of branches") {
+    def merged(types: DataType*): DataType =
+      SetOperation
+        .mergeTypes(schema(types.head), types.tail.map(schema(_)).toList)
+        .fields
+        .head
+        .dataType
+    merged(IntType, LongType) shouldBe LongType
+    merged(DecimalType.of(2, 1), LongType) shouldBe DecimalType.of(20, 1)
+    merged(NullType, IntType, DoubleType) shouldBe DoubleType
+    merged(DateType, NullType) shouldBe DateType
   }
 
   test("should keep the first branch's type when a branch has columns not known yet") {

@@ -1,22 +1,17 @@
 package wvlet.lang.model.plan
 
 import wvlet.lang.compiler.pipeline.SnapshotConfig
-import wvlet.lang.api.LinePosition
 import wvlet.lang.api.Span
 import wvlet.lang.model.DataType.EmptyRelationType
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 
-import scala.collection.immutable.ListMap
-
 /**
   * A base trait for all update operations (e.g., add/delete the table contents).
   */
 trait Update extends TopLevelStatement with HasTableOrFileName:
-  override def relationType: RelationType = EmptyRelationType
-  // Default category for Update is DML, but can be overridden (e.g., Truncate is DDL)
-  override def category: StatementCategory    = StatementCategory.DML
+  override def relationType: RelationType     = EmptyRelationType
   override def requiresExecuteUpdate: Boolean = true
 
 object Update:
@@ -118,6 +113,19 @@ case class MergeClause(
 ) extends Expression:
   override def children: Seq[Expression] = condition.toSeq ++ action.assignments
 
+  // The assignments are in the action, which isn't an expression
+  override protected def mapElements(f: Any => AnyRef): IndexedSeq[AnyRef] =
+    def mapped(sets: List[UpdateAssignment]) = f(sets).asInstanceOf[List[UpdateAssignment]]
+    val newAction                            =
+      action match
+        case MergeAction.Update(sets) =>
+          MergeAction.Update(mapped(sets))
+        case MergeAction.Insert(sets) =>
+          MergeAction.Insert(mapped(sets))
+        case MergeAction.Delete =>
+          action
+    IndexedSeq(kind, f(condition), newAction, f(span))
+
 object MergeClause:
   /** Fails on an action its kind of row can't take: only an incoming row with a new key inserts */
   def validate(c: MergeClause)(using wvlet.lang.compiler.CompilationUnit): Unit =
@@ -185,8 +193,7 @@ case class Truncate(target: TableOrFileName, span: Span) extends Update with Lea
   * semantically DDL (defines a catalog object)
   */
 case class CreateView(target: TableOrFileName, replace: Boolean, child: Relation, span: Span)
-    extends Save:
-  override def category: StatementCategory = StatementCategory.DDL
+    extends Save
 
 // SQL equivalent operators
 
@@ -206,8 +213,6 @@ case class CreateTableAs(
     comment: Option[String] = None
 ) extends Save:
   override def relationType: RelationType = EmptyRelationType
-  // CreateTableAs is semantically DDL (creates schema), kept under Save/Update for JDBC routing
-  override def category: StatementCategory = StatementCategory.DDL
 
 case class InsertInto(
     target: TableOrFileName,

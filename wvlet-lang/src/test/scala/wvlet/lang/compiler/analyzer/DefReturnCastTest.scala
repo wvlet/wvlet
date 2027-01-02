@@ -13,23 +13,15 @@
  */
 package wvlet.lang.compiler.analyzer
 
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.codegen.GenSQL
 
 /** A def's declared return type casts its body: `def f(...): int = expr` means `(expr)::int` */
-class DefReturnCastTest extends UniTest:
+class DefReturnCastTest extends UniTest with SqlPrinting:
 
-  private def generateSQL(wv: String, dbType: DBType = DBType.DuckDB): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    result.reportAllErrors
-    GenSQL.generateSQL(unit)(using result.context).toLowerCase
+  override protected def generateSQL(wv: String, dbType: DBType): String =
+    super.generateSQL(wv, dbType).toLowerCase
 
   test("cast a body whose type differs from the declared return type") {
     val query =
@@ -200,7 +192,7 @@ class DefReturnCastTest extends UniTest:
     val query =
       """def small_rc(n: int) = where x < n
         |from [[7], [1]] as t_rc(x)
-        |small_rc(5)
+        |apply small_rc(5)
         |""".stripMargin
     generateSQL(query) shouldNotContain "cast("
   }

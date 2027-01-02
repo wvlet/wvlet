@@ -24,7 +24,6 @@ import wvlet.uni.io.ListOptions
 import wvlet.uni.cloud.parquet.DatasetFile
 import wvlet.uni.cloud.iceberg.Iceberg
 import wvlet.uni.cloud.iceberg.IcebergTableChange
-import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.cloud.parquet.ParquetColumn
 import wvlet.uni.cloud.parquet.format.Repetition
 import wvlet.uni.cloud.parquet.ParquetDataset

@@ -52,7 +52,7 @@ test _.rows should be [[1, 10]]
 ```
 
 - `select distinct a, b` keeps unique rows of the selected columns; `dedup` keeps unique rows.
-- `limit n` keeps the first n rows. `n` is an integer or a constant expression: a `val`, a model argument, or a `def` parameter (`def top(k: int) = order by v desc | limit k`); a column is an error.
+- `limit n` keeps the first n rows. `n` is an integer or a constant expression: a `val`, a model argument, or a `def` parameter (`def top(k: int) = order by v desc limit k`); a column is an error.
 - `f(x = v)` names an argument only if `def f` declares a parameter `x`; otherwise it compares, as in SQL (`count_if(status = 'F')`). `f((x = v))` always compares; `f(x => v)` and `f(x := v)` always name an argument.
 - `sample 1000`, `sample 10%`, `sample reservoir (1000)`, `sample system (10%)`,
   `sample bernoulli (10%)`.
@@ -74,9 +74,12 @@ test _.columns should be ['full_name', 'key', 'id', 'given_name', 'family']
 
 If two columns after a join share a name, `rename id as x` and `shift id` are errors. Qualify the name: `rename b.id as item_id`, `shift b.id`.
 
+`add is_big = price > 100` is the same as `add price > 100 as is_big`: after `name =`, the rest of the item is the value.
+To compare instead, write `(a = b) as is_same`.
+
 `add` with the name of an existing column replaces that column in place: `add price * 2 as price`.
 
-`shift to right c` moves columns to the right end. Separate the columns of `exclude`, `shift`, and `group by` with commas: `exclude a, b`.
+`shift to right c` moves columns to the right end. Separate the columns of `exclude`, `shift`, `pivot on`, and `group by` with commas: `exclude a, b`.
 
 ## Aggregation
 
@@ -339,7 +342,7 @@ A `{ ... }` block is a subquery wherever a relation is expected: `from { from t 
 
 ## Pivot and unpivot
 
-`pivot on month` without `in (...)` finds the values itself, except on Trino, where it fails at compile time: list them there.
+`pivot on month` without `in (...)` finds the values itself, except on Trino, where it fails at compile time: list them there. Trino also needs a `group by` over an input of unknown columns, such as raw SQL.
 
 ```wvlet run
 val sales(region, month, amount) = [
@@ -400,7 +403,7 @@ Frames: `rows [,0]` (unbounded preceding to current), `rows [-1,1]`, `rows [0,]`
 | `` s`events_${d}` `` | Interpolated identifier, e.g. a table name |
 | `[1, 2, 3]`, `arr[1]` | Array, 1-origin index |
 | `{k: 1, s: 'v'}`, `obj.k` | Struct |
-| `map {"a": 1}` | Map |
+| `map {"a": 1}`, `map {1: 'x'}` | Map; a bare name as a key is a column |
 | `xs.transform(x -> x + 1)`, `xs.filter(x -> x > 0)`, `xs.reduce((a, b) -> a + b)`, `xs.reduce(0, (acc, x) -> acc + x)`, `xs.exists(x -> x > 0)`, `xs.forall(x -> x > 0)`, `xs.zip_with(ys, (x, y) -> x * y)` | Lambda over array elements; the parameter has the element type |
 | `_` | The input relation, e.g. `_.count`, `_.size` in tests |
 | `sql"..."` | Raw SQL expression; `${...}` interpolates |
@@ -453,7 +456,7 @@ from new_orders
 append to orders                  -- insert; creates the table if missing
 
 from new_orders
-append to orders on order_id      -- insert or update by key (MERGE)
+append to orders on order_id      -- insert or update by key (MERGE); `exclude` columns that orders lacks first
 
 from order_changes                -- merge: the first clause whose condition holds applies
 append to orders on order_id
@@ -661,3 +664,6 @@ These words cannot be bare column or table names. Quote them with back quotes
 <!-- BEGIN GENERATED: reserved-keywords -->
 `add`, `agg`, `all`, `and`, `append`, `as`, `asc`, `asof`, `be`, `between`, `by`, `case`, `contain`, `create`, `cross`, `debug`, `dedup`, `def`, `delete`, `desc`, `describe`, `distinct`, `drop`, `else`, `escape`, `except`, `exclude`, `execute`, `exists`, `explain`, `export`, `extends`, `false`, `first`, `for`, `from`, `full`, `group`, `having`, `if`, `import`, `in`, `inline`, `inner`, `intersect`, `is`, `join`, `last`, `left`, `let`, `like`, `limit`, `map`, `model`, `native`, `not`, `null`, `nulls`, `of`, `on`, `or`, `order`, `over`, `package`, `partition`, `pivot`, `rename`, `right`, `rows`, `run`, `sample`, `save`, `select`, `shift`, `should`, `show`, `test`, `then`, `this`, `to`, `true`, `truncate`, `type`, `unpivot`, `update`, `use`, `val`, `when`, `where`, `with`
 <!-- END GENERATED: reserved-keywords -->
+
+Words such as `count`, `end`, and `stage` are names without quotes, also after a comma:
+`exclude user_id, count` drops two columns. After a trailing comma, start the next operator with `|`.

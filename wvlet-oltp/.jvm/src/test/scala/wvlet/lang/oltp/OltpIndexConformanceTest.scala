@@ -15,6 +15,7 @@ package wvlet.lang.oltp
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONBoolean
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
@@ -57,16 +58,16 @@ class OltpIndexConformanceTest extends UniTest:
         .zipWithIndex
         .foreach { case ((t, e), i) =>
           val iso = Isolation.valueOf(str(t("iso")).toUpperCase)
-          val txn = store.beginAt(num(t("readVersion")), iso)
+          val txn = store.beginAt(long(t("readVersion")), iso)
           arr(t("ops"))
             .map(obj)
             .foreach { op =>
               op.get("upsert") match
                 case Some(v) =>
-                  val List(pk, col, payload) = arr(v).map(num)
+                  val List(pk, col, payload) = arr(v).map(long)
                   table.upsert(txn, key(pk), row(col, payload))
                 case None =>
-                  table.delete(txn, key(num(op("delete"))))
+                  table.delete(txn, key(long(op("delete"))))
             }
           val got =
             try
@@ -76,7 +77,7 @@ class OltpIndexConformanceTest extends UniTest:
                 None
           val want =
             if e("accepted") == JSONBoolean(true) then
-              Some(num(e("version")))
+              Some(long(e("version")))
             else
               None
           if got != want then
@@ -87,8 +88,8 @@ class OltpIndexConformanceTest extends UniTest:
       versions
         .zipWithIndex
         .foreach { case (want, v) =>
-          val wantTable = arr(want("table")).map(x => arr(x).map(num))
-          val wantIndex = arr(want("index")).map(x => arr(x).map(num))
+          val wantTable = arr(want("table")).map(x => arr(x).map(long))
+          val wantIndex = arr(want("index")).map(x => arr(x).map(long))
           for (where, t) <- Seq("store" -> store.beginAt(v), "replica" -> replica.beginAt(v)) do
             val gotTable =
               table

@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler.analyzer
 
+import wvlet.lang.compiler.SourceIO
 import wvlet.lang.model.SyntaxTreeNode
 import wvlet.lang.model.Type
 import wvlet.lang.model.expr.*
@@ -90,8 +91,6 @@ private[compiler] object RawSQLUse:
           functions.collect { case f: FunctionDef =>
             ofFunction(f)
           }
-      case a: TypeAlias =>
-        List(read(a).copy(defined = Set(lower(a.alias.leafName))))
       case i: Import =>
         i.alias.map(a => read(i).copy(defined = Set(lower(a.leafName)))).toList
       case v: ValDef =>
@@ -108,6 +107,18 @@ private[compiler] object RawSQLUse:
 
   end of
 
+  def ofExpression(e: Expression): RawSQLUse = read(e)
+
+  /** Whether a user wrote `sql"..."` somewhere in `n` */
+  def hasSQL(n: SyntaxTreeNode): Boolean =
+    n match
+      case s: InterpolatedString if s.prefix.fullName == "sql" && !s.isFromStdLib =>
+        true
+      case _ =>
+        var found = false
+        foreachChild(n)(c => found ||= hasSQL(c))
+        found
+
   /** What the statements of a unit say, and the file as a whole, which `from 'query.wv'` reads */
   def ofUnit(fileName: String, plan: LogicalPlan): List[RawSQLUse] =
     val uses = statementsOf(plan).flatMap(of)
@@ -118,8 +129,8 @@ private[compiler] object RawSQLUse:
       uses.flatMap(_.uses).toSet
     ) :: uses
 
-  // As `Context.findCompilationUnit` finds the file
-  private def fileKey(path: String): String = s"file:${path}"
+  // Covers every file that `Context.findCompilationUnit` may find for the path
+  private def fileKey(path: String): String = s"file:${SourceIO.fileName(path)}"
 
   private def ofFunction(f: FunctionDef): RawSQLUse = read(f).copy(defined =
     Set(f.name.name.toLowerCase)
@@ -130,7 +141,7 @@ private[compiler] object RawSQLUse:
     val uses                          = Set.newBuilder[String]
     def loop(n: SyntaxTreeNode): Unit =
       n match
-        case s: InterpolatedString if isRawSQL(s) =>
+        case s: InterpolatedString if isRawSQL(s) && !s.isFromStdLib =>
           hasRawSQL = true
         case _: RawSQL | _: RawJSON =>
           hasRawSQL = true

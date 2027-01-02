@@ -21,7 +21,6 @@ import wvlet.lang.compiler.MethodSymbolInfo
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.TypeSymbolInfo
-import wvlet.lang.compiler.ContextUtil.*
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.VarArgType
 import wvlet.lang.model.RelationType
@@ -37,13 +36,9 @@ object AggregationResolver extends ContextLogSupport:
     * Aggregation functions (members of the array type) that can be applied to a column or
     * expression via dot syntax, e.g. {{{(l_extendedprice * l_discount).sum}}}
     */
-  private def aggregationFunctions(ctx: Context): List[Symbol] = ctx
-    .findSymbolByName(Name.typeName("array"))
-    .map(_.symbolInfo)
-    .collect { case t: TypeSymbolInfo =>
-      t.members
-    }
-    .getOrElse(Nil)
+  private def aggregationFunctions(ctx: Context): List[Symbol] = FunctionInliner
+    .typeDefinitions(Name.typeName("array"), ctx)
+    .flatMap(_.symbolInfo.members)
 
   /**
     * Select an aggregation-shorthand definition for the member reference `d` with the given call
@@ -63,21 +58,38 @@ object AggregationResolver extends ContextLogSupport:
       val qualType = d.qualifier.dataType
       knownArgs.isEmpty && FunctionInliner.isStructField(d.qualifier, d.name) ||
       qualType.isResolved &&
-      ctx
-        .findSymbolByName(qualType.typeName)
+      FunctionInliner
+        .typeDefinitions(qualType.typeName, ctx)
         .exists(sym => !sym.symbolInfo.findMember(nme).isNoSymbol)
 
-    aggFunctions
-      .find(_.name == nme)
-      .filterNot(_ => hasOwnMember)
-      .flatMap { sym =>
+    val variants = aggFunctions.filter(_.name == nme).map(_.symbolInfo)
+    if variants.isEmpty || hasOwnMember then
+      None
+    else
+      val selected =
         knownArgs match
           case Some(args) =>
-            FunctionInliner.selectMethodVariant(List(sym.symbolInfo), args, ctx)
+            FunctionInliner.selectMethodVariant(variants, args, ctx)
           case None =>
-            FunctionInliner.selectBareMethodVariant(List(sym.symbolInfo), ctx)
-      }
-      .map(bindElementType(_, d.qualifier))
+            FunctionInliner.selectBareMethodVariant(variants, ctx)
+      selected.map(bindElementType(_, d.qualifier))
+
+  /**
+    * Whether [[resolveAggregations]] will replace `e` by an aggregation of the rows of its relation
+    */
+  def isAggregationShorthand(e: Expression)(using ctx: Context): Boolean =
+    def isShorthand(d: DotRef, args: Option[List[FunctionArg]]): Boolean =
+      AggregationFunctions.isMember(d.name.leafName) &&
+        // `p.first` may be a column of a table p
+        !(Set("first", "last").contains(d.name.leafName) && !d.qualifier.dataType.isResolved) &&
+        findAggShorthand(aggregationFunctions(ctx), d, args).isDefined
+    e match
+      case FunctionApply(d: DotRef, args, _, _, _, _) =>
+        isShorthand(d, Some(args))
+      case d: DotRef =>
+        isShorthand(d, None)
+      case _ =>
+        false
 
   /**
     * `t.count` of a relation t counts its rows, as `_.count` does. A column of the name comes first
@@ -131,41 +143,22 @@ object AggregationResolver extends ContextLogSupport:
         other.relationType.fields.map(_.name.name).toSet
 
   /**
-    * Aggregations declared to return A whose value is fractional even when the input is an integer
-    */
-  private val fractionalAggregations = Set(
-    "avg",
-    "median",
-    "variance",
-    "stddev",
-    "stddev_pop",
-    "stddev_samp",
-    "var_pop",
-    "var_samp",
-    "approx_quantile"
-  )
-
-  /**
     * Bind the array's element type (A in array[A]) to the type of the aggregated expression.
     * Without a group by, the receiver is the row value itself rather than an array of it, and an
     * unbound return type would leave the next method of a chain (e.g. {{{x.sum.sqrt}}}) unresolved
     */
-  private def bindElementType(m: MethodSymbolInfo, qualifier: Expression)(using
-      ctx: Context
-  ): MethodSymbolInfo =
+  private def bindElementType(m: MethodSymbolInfo, qualifier: Expression): MethodSymbolInfo =
     val elemType: Option[DataType] =
       qualifier.dataType match
         case t if !t.isResolved =>
           None
-        case DataType.IntType | DataType.LongType if fractionalAggregations.contains(m.name.name) =>
-          Some(DataType.DoubleType)
         case DataType.BooleanType =>
           // The sum of booleans is a number
           None
         case t =>
-          Some(t)
-    (elemType, ctx.findSymbolByName(Name.typeName("array")).map(_.symbolInfo)) match
-      case (Some(elem), Some(t: TypeSymbolInfo)) =>
+          Some(AggregationFunctions.elementTypeFor(m.name.name, t))
+    (elemType, m.owner.symbolInfo) match
+      case (Some(elem), t: TypeSymbolInfo) =>
         m.bind(
           t.typeParams
             .collect { case p: DataType.TypeParameter =>
@@ -246,11 +239,12 @@ object AggregationResolver extends ContextLogSupport:
           if d.name.leafName == "concat" && isUnknown && !isArray &&
             arg.value.dataType == DataType.StringType &&
             (!grouped || isAggregated(d.qualifier)) =>
-        ctx
-          .findSymbolByName(DataType.StringType.typeName)
+        val variants = FunctionInliner
+          .typeDefinitions(DataType.StringType.typeName, ctx)
           .map(_.symbolInfo.findMember(d.name.toTermName))
           .filterNot(_.isNoSymbol)
-          .flatMap(m => FunctionInliner.selectMethodVariant(List(m.symbolInfo), args, ctx))
+          .map(_.symbolInfo)
+        FunctionInliner.selectMethodVariant(variants, args, ctx)
       case _ =>
         None
 
@@ -423,11 +417,29 @@ object AggregationResolver extends ContextLogSupport:
       )
     findAggregate(p.child).exists(g => g.groupingKeys.forall(isNamed(g.child.relationType)))
 
+  /** Whether the item is a grouping key index (`_1`), not another expression named `_1` */
+  def isGroupingKeyIndex(item: Attribute): Boolean =
+    item match
+      case SingleColumn(name, i: Identifier, _) =>
+        name.isGroupingKeyIndex && i.fullName == name.fullName
+      case _ =>
+        false
+
+  /** Whether a select above the group by has a column of the name, such as `v.sum as _1` */
+  private def isSelected(r: Relation, name: String): Boolean =
+    r match
+      case p: Project =>
+        p.relationType.fields.exists(_.name.name == name) || isSelected(p.child, name)
+      case f: FilteringRelation =>
+        isSelected(f.child, name)
+      case _ =>
+        false
+
   /**
     * Replace grouping key indexes (_1, _2, ...) in select clauses with the referenced grouping keys
     */
   def resolveGroupingKeyIndexes(p: AggSelect)(using ctx: Context): Relation =
-    if !p.selectItems.exists(_.nameExpr.isGroupingKeyIndex) then
+    if !p.selectItems.exists(isGroupingKeyIndex) then
       p
     else
       findAggregate(p.child) match
@@ -435,13 +447,14 @@ object AggregationResolver extends ContextLogSupport:
           // Those of a rollup, a cube, or grouping sets are the expressions in it
           val groupingKeys = GroupedRows.keysOf(agg.groupingKeys)
           val resolved     = p.transformChildExpressions {
-            case attr: SingleColumn if attr.nameExpr.isGroupingKeyIndex =>
-              val index = attr.nameExpr.fullName.stripPrefix("_").toInt - 1
-              if index >= groupingKeys.length then
+            case attr: SingleColumn
+                if isGroupingKeyIndex(attr) && !isSelected(p.child, attr.nameExpr.fullName) =>
+              val index = attr.nameExpr.fullName.stripPrefix("_").toIntOption.getOrElse(0) - 1
+              if !groupingKeys.isDefinedAt(index) then
                 throw StatusCode
                   .SYNTAX_ERROR
                   .newException(
-                    s"Invalid grouping key index: ${attr.nameExpr}",
+                    s"Invalid grouping key index: ${attr.nameExpr.fullName}",
                     SourceLocator.locationOf(attr)
                   )
 

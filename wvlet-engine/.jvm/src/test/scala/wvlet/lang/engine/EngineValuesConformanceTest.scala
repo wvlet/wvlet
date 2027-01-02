@@ -13,32 +13,15 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
 import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
 
 /**
   * Scalar values and functions of SQL input give DuckDB's rows, or fail where DuckDB fails. Column
   * types aren't compared: some functions give untyped lists on the engine
   */
-class EngineValuesConformanceTest extends UniTest:
-  private val runner = DifferentialRunner()
-
-  private def rowsOf(text: String): String =
-    if text.startsWith("error:") then
-      "error"
-    else
-      text.substring(text.indexOf(':') + 1)
-
-  private def check(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = runner.results(
-        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-      )
-      Option.when(rowsOf(d) != rowsOf(e))(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
+class EngineValuesConformanceTest extends DuckDBComparison:
+  override protected def agrees(duckdb: String, engine: String): Boolean =
+    rowsOf(duckdb) == rowsOf(engine)
 
   test("COLLATE c, which is the default") {
     check(
@@ -52,15 +35,11 @@ class EngineValuesConformanceTest extends UniTest:
 
   test("COLLATE nocase, and a collated literal ORDER BY key, fail") {
     val q      = "select 'a' collate nocase = 'A' as b"
-    val (d, e) = runner.results(
-      KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-    )
+    val (d, e) = results(q)
     rowsOf(d) shouldContain "true"
     e shouldContain "applies only the binary collation"
     val p       = "select s from (values ('a'), ('B')) t(s) order by 1 collate nocase"
-    val (_, e2) = runner.results(
-      KnownDifferences.Entry(p, "", KnownDifferences.Language.Sql, p, "", "")
-    )
+    val (_, e2) = results(p)
     e2 shouldContain "applies only the binary collation"
     val (_, e3) = runner.results(
       KnownDifferences.Entry(
@@ -94,9 +73,7 @@ class EngineValuesConformanceTest extends UniTest:
     )
     // The engine can't order a window function's arguments, so it rejects them instead
     val q = "select ntile(2 ORDER BY a DESC) over (order by a) as n from (values (1), (2)) t(a)"
-    val (_, e) = runner.results(
-      KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-    )
+    val (_, e) = results(q)
     e shouldContain "ORDER BY is not supported in the window function ntile"
   }
 

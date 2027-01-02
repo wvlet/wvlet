@@ -14,7 +14,6 @@
 package wvlet.lang.lstore
 
 import wvlet.lang.api.StatusCode
-import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONLong
 import wvlet.uni.json.JSON.JSONObject
 import wvlet.uni.json.JSON.JSONString

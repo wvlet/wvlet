@@ -41,10 +41,11 @@ import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.iceberg.Iceberg
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.cloud.parquet.ParquetWriteMode
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
-import java.nio.file.Path
 import java.sql.DriverManager
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
@@ -93,10 +94,12 @@ class ClusterWarehouseTablesTest extends UniTest:
     s"create table t as select i::bigint as id, (i % 7)::bigint as v from range(${3 *
         PerFile}) r(i)"
 
+  private val base = Files.createTempDirectory("wvlet-cluster-warehouse").toRealPath()
+
+  override def afterAll: Unit = FileSystem.deleteRecursively(IOPath.parse(base.toString))
+
   private def newWarehouse(): IcebergWarehouse =
-    val w = IcebergWarehouse(
-      Files.createTempDirectory("wvlet-cluster-warehouse").toRealPath().toString
-    )
+    val w = IcebergWarehouse(Files.createTempDirectory(base, "").toString)
     IcebergWriter.write(
       w.pathOf("t"),
       two,
@@ -343,7 +346,7 @@ class ClusterWarehouseTablesTest extends UniTest:
     val w = newWarehouse()
     // Another writer commits once the query's plan is made
     def committing(c: LocalCluster) =
-      new Delegate(c):
+      new DelegateCluster(c):
         override def write(plan: ClusterPlan, write: ClusterWrite, cancel: ClusterCancel): Unit =
           w.append("t", two, rowsOf(9 * PerFile, 10 * PerFile))
           super.write(plan, write, cancel)
@@ -366,17 +369,6 @@ class ClusterWarehouseTablesTest extends UniTest:
         }
     }
   }
-
-  private class Delegate(c: LocalCluster) extends QueryCluster:
-    def prepare(plan: RuntimePlan): ClusterPlan                      = c.prepare(plan)
-    def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult = c.run(plan, cancel)
-    def options: ClusterOptions                                      = c.options
-    def optimizer: OptimizerOptions                                  = c.optimizer
-    def write(plan: ClusterPlan, write: ClusterWrite, cancel: ClusterCancel): Unit = c.write(
-      plan,
-      write,
-      cancel
-    )
 
   // A source as workers without its folder open it
   private class Unmounted(s: TableSource) extends TableSource:
@@ -405,7 +397,7 @@ class ClusterWarehouseTablesTest extends UniTest:
       case other =>
         other
 
-  private class OtherHosts(c: LocalCluster) extends Delegate(c):
+  private class OtherHosts(c: LocalCluster) extends DelegateCluster(c):
     override def prepare(plan: RuntimePlan): ClusterPlan =
       val p = c.prepare(unmounted(plan))
       // A plan bound to this process would find the table
@@ -479,7 +471,7 @@ class ClusterWarehouseTablesTest extends UniTest:
     val slowStarted = CountDownLatch(1)
     val slowStopped = CountDownLatch(1)
     val hiddenPlans = ConcurrentLinkedQueue[StagePlan]()
-    class Parts(c: LocalCluster) extends Delegate(c):
+    class Parts(c: LocalCluster) extends DelegateCluster(c):
       // The aggregations: the engine builds joins at once over a scan that it runs itself
       override def accepts(plan: ClusterPlan): Boolean =
         plan.stages.stages.size > 1 && !plan.explain.contains("Join")
@@ -516,6 +508,18 @@ class ClusterWarehouseTablesTest extends UniTest:
       s.placed.head shouldContain "the cluster in part"
       s.moved shouldBe Seq(Hidden)
     }
+  }
+
+  test("should ask the workers again for a hidden table as long after as for a failing worker") {
+    var now    = 1000L
+    val hidden = HiddenTables(() => now)
+    hidden.add("/w/s/t/metadata/v1.metadata.json")
+    now += ClusterCoordinator.StrikeKeptMillis - 1
+    // The folder counts, not the version
+    hidden.contains("/w/s/t/metadata/v2.metadata.json") shouldBe true
+    hidden.contains("/w/s/u/metadata/v1.metadata.json") shouldBe false
+    now += 1
+    hidden.contains("/w/s/t/metadata/v2.metadata.json") shouldBe false
   }
 
   test("should move a query for a hidden table only before it returns rows") {
@@ -616,7 +620,7 @@ class ClusterWarehouseTablesTest extends UniTest:
 
   test("should fail a query whose table is gone for every process") {
     val w = newWarehouse()
-    class Dropping(c: LocalCluster) extends Delegate(c):
+    class Dropping(c: LocalCluster) extends DelegateCluster(c):
       override def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult =
         w.drop("t")
         c.run(plan, cancel)

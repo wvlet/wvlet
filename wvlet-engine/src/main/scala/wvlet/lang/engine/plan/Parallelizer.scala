@@ -23,6 +23,75 @@ import wvlet.lang.engine.vector.*
 import scala.collection.mutable
 
 /**
+  * The toggles of `options` that [[Parallelizer]] reads, and the planner's settings of the joins
+  * and aggregations it makes
+  */
+private[plan] class ParallelOptions(
+    options: OptimizerOptions,
+    val configureJoin: HashJoinOp => Unit,
+    val configureAgg: HashAggOp => Unit
+):
+  // The output of a grouped aggregation is a source whose parts are its batches, so that the
+  // filters, projections, and join probes above it run as morsels too ([[BreakerSource]])
+  val aboveBreakers = options.isEnabled(Optimization.ParallelAboveBreakers)
+  // ... and the output of a window one of row ranges ([[WindowSource]])
+  val aboveWindows = options.isEnabled(Optimization.ParallelAboveWindows)
+  // Partitioned aggregations route their input rows to partitions as tasks
+  val parallelPartitioning = options.isEnabled(Optimization.ParallelAggPartitioning)
+  // The join builds of a pipeline run at the same time
+  val concurrentBuilds = options.isEnabled(Optimization.ConcurrentJoinBuilds)
+  // ... after those whose input holds a large breaker
+  val breakerBuildsFirst = options.isEnabled(Optimization.BreakerBuildsFirst)
+  val sharedPartials     = options.isEnabled(Optimization.SharedAggPartials)
+  // The partial aggregates of two-phase aggregations stop grouping when the groups don't reduce the
+  // rows ([[PartialAggSkip]])
+  val adaptivePartials = options.isEnabled(Optimization.AdaptivePartialAggs)
+  // Partial aggregates without a repeated key see as many rows as groups are expected
+  val patientPartials      = options.isEnabled(Optimization.PatientPartialAggs)
+  val setOpJoins           = options.isEnabled(Optimization.SetOpJoins)
+  val packAggKeys          = options.isEnabled(Optimization.PackAggKeys)
+  val unionPipelines       = options.isEnabled(Optimization.UnionAllPipelines)
+  val streamPackAggKeys    = options.isEnabled(Optimization.StreamPackAggKeys)
+  val longDecimalKeys      = options.isEnabled(Optimization.LongDecimalKeys)
+  val fusedAccumulators    = options.isEnabled(Optimization.FusedAccumulators)
+  val oneRowPartials       = options.isEnabled(Optimization.OneRowPartials)
+  val selectedInputs       = options.isEnabled(Optimization.AggregateSelectedRows)
+  val longGroupTables      = options.isEnabled(Optimization.LongGroupTables)
+  val sortedGroupRuns      = options.isEnabled(Optimization.SortedGroupRuns)
+  val unionDistinctOnce    = options.isEnabled(Optimization.UnionDistinctOnce)
+  val parallelDistinctAggs = options.isEnabled(Optimization.ParallelDistinctAggs)
+  // any_value splits into two phases (`dependent_group_keys`, which emits it)
+  val anyValuePartials  = options.isEnabled(Optimization.DependentGroupKeys)
+  val parallelOuterTail = options.isEnabled(Optimization.ParallelOuterTail)
+  // A pipeline over one in-memory batch runs over its row ranges when it probes large builds
+  val sliceSingleBatches = options.isEnabled(Optimization.SliceSingleBatchProbes)
+  // A range join's probe input of few parts is read first and joined in row ranges
+  val sliceRangeProbes   = options.isEnabled(Optimization.SliceRangeJoinProbes)
+  val sampleScanParts    = options.isEnabled(Optimization.SampleScanParts)
+  val parallelMergeJoin  = options.isEnabled(Optimization.ParallelMergeJoin)
+  val boundedMergeOutput = options.isEnabled(Optimization.BoundedMergeJoinOutput)
+  // A sort with a small limit, or each part below it, reads only the rows that can be among the
+  // first ones ([[TopRowsOp]])
+  val topRowsBeforeSort = options.isEnabled(Optimization.TopRowsBeforeSort)
+  // The inputs of an unnest, an ASOF join, and a table function run in parallel
+  val rowInputs = options.isEnabled(Optimization.ParallelRowInputs)
+
+  /** The settings of a partial aggregation of `a`, which it makes per part */
+  def configurePartial(partial: HashAggOp, a: HashAggOp): HashAggOp = partial
+    .withKeyOptions(streamPackAggKeys, longDecimalKeys)
+    .withFusedAccumulators(fusedAccumulators)
+    .withColumnMajorSums(a.columnMajorSums)
+    .withOneRowPartials(oneRowPartials)
+    .withSelectedInputs(selectedInputs)
+    .withDenseSelected(a.denseSelected)
+    .withScratchBuffers(a.scratch != null)
+    .withLongGroupTables(longGroupTables)
+    .withSortedGroupRuns(sortedGroupRuns)
+    .withStringKeyBytes(a.stringKeyBytes)
+
+end ParallelOptions
+
+/**
   * Runs scan pipelines (a splittable scan with the filters, projections, and hash join probes over
   * it) as [[MorselOp]]s, so that parts of the scan are read and processed concurrently. Operators
   * above the pipelines still run on the calling thread. Below operators this pass doesn't know, the
@@ -31,126 +100,22 @@ import scala.collection.mutable
 object Parallelizer:
 
   /**
-    * With `aboveBreakers`, the output of a grouped aggregation is a source whose parts are its
-    * batches, so that the filters, projections, and join probes above it run as morsels too. With
-    * `parallelPartitioning`, partitioned aggregations route their input rows to partitions as
-    * tasks. With `adaptivePartials`, the partial aggregates of two-phase aggregations stop grouping
-    * when the groups don't reduce the rows ([[PartialAggSkip]]). With `aboveWindows`, the output of
-    * a window is a source of row ranges in the same way ([[WindowSource]]). With
-    * `topRowsBeforeSort`, a sort with a small limit, or each part below it, reads only the rows
-    * that can be among the first ones ([[TopRowsOp]])
+    * Run the pipelines of `op` in parallel with the toggles of `options`. `configureJoin` and
+    * `configureAgg` set the planner's toggles of the joins and aggregations made here: those of
+    * INTERSECT and EXCEPT, and the parts of a DISTINCT
     */
   def apply(
       op: Operator,
       runner: TaskRunner,
-      aboveBreakers: Boolean = true,
-      parallelPartitioning: Boolean = true,
-      concurrentBuilds: Boolean = true,
-      breakerBuildsFirst: Boolean = true,
-      sharedPartials: Boolean = true,
-      adaptivePartials: Boolean = true,
-      patientPartials: Boolean = true,
-      setOpJoins: Boolean = true,
-      packAggKeys: Boolean = true,
-      unionPipelines: Boolean = true,
-      streamPackAggKeys: Boolean = true,
-      longDecimalKeys: Boolean = true,
-      fusedAccumulators: Boolean = true,
-      oneRowPartials: Boolean = true,
-      selectedInputs: Boolean = true,
-      longGroupTables: Boolean = true,
-      sortedGroupRuns: Boolean = true,
-      unionDistinctOnce: Boolean = true,
-      parallelDistinctAggs: Boolean = true,
-      anyValuePartials: Boolean = true,
-      parallelOuterTail: Boolean = true,
-      sliceSingleBatches: Boolean = true,
-      sliceRangeProbes: Boolean = true,
-      sampleScanParts: Boolean = true,
-      parallelMergeJoin: Boolean = true,
-      boundedMergeOutput: Boolean = true,
-      aboveWindows: Boolean = true,
-      topRowsBeforeSort: Boolean = true,
-      configureJoin: HashJoinOp => Unit = _ => ()
+      options: OptimizerOptions = OptimizerOptions(),
+      configureJoin: HashJoinOp => Unit = _ => (),
+      configureAgg: HashAggOp => Unit = _ => ()
   ): Operator =
     if runner.parallelism <= 1 then
       op
     else
-      given AboveBreakers = AboveBreakers(
-        aboveBreakers,
-        parallelPartitioning,
-        concurrentBuilds,
-        breakerBuildsFirst,
-        sharedPartials,
-        adaptivePartials,
-        patientPartials,
-        setOpJoins,
-        packAggKeys,
-        unionPipelines,
-        streamPackAggKeys,
-        longDecimalKeys,
-        fusedAccumulators,
-        oneRowPartials,
-        selectedInputs,
-        longGroupTables,
-        sortedGroupRuns,
-        unionDistinctOnce,
-        parallelDistinctAggs,
-        anyValuePartials,
-        parallelOuterTail,
-        sliceSingleBatches,
-        sliceRangeProbes,
-        sampleScanParts,
-        parallelMergeJoin,
-        boundedMergeOutput,
-        aboveWindows,
-        topRowsBeforeSort,
-        configureJoin
-      )
+      given ParallelOptions = ParallelOptions(options, configureJoin, configureAgg)
       rewrite(op, runner)
-
-  /**
-    * Whether pipelines start at the outputs of grouped aggregations ([[BreakerSource]]), whether
-    * partitioned aggregations route their input in parallel, and whether the builds of a pipeline
-    * run at the same time
-    */
-  private case class AboveBreakers(
-      enabled: Boolean,
-      parallelPartitioning: Boolean,
-      concurrentBuilds: Boolean,
-      breakerBuildsFirst: Boolean,
-      sharedPartials: Boolean,
-      adaptivePartials: Boolean,
-      // Partial aggregates without a repeated key see as many rows as groups are expected
-      patientPartials: Boolean,
-      setOpJoins: Boolean,
-      packAggKeys: Boolean,
-      unionPipelines: Boolean,
-      streamPackAggKeys: Boolean,
-      longDecimalKeys: Boolean,
-      fusedAccumulators: Boolean,
-      oneRowPartials: Boolean,
-      selectedInputs: Boolean,
-      longGroupTables: Boolean,
-      sortedGroupRuns: Boolean,
-      unionDistinctOnce: Boolean,
-      parallelDistinctAggs: Boolean,
-      // any_value splits into two phases (`dependent_group_keys`, which emits it)
-      anyValuePartials: Boolean,
-      parallelOuterTail: Boolean,
-      // A pipeline over one in-memory batch runs over its row ranges when it probes large builds
-      sliceSingleBatches: Boolean,
-      // A range join's probe input of few parts is read first and joined in row ranges
-      sliceRangeProbes: Boolean,
-      sampleScanParts: Boolean,
-      parallelMergeJoin: Boolean,
-      boundedMergeOutput: Boolean,
-      // Pipelines start at the outputs of windows too
-      aboveWindows: Boolean,
-      topRowsBeforeSort: Boolean,
-      // The planner's join toggles for the joins made here (the INTERSECT / EXCEPT joins)
-      configureJoin: HashJoinOp => Unit
-  )
 
   /**
     * A build step whose input holds a grouped aggregation, a sort, or a window over at least a
@@ -161,7 +126,7 @@ object Parallelizer:
     def apply(): Unit = run()
 
   /** The step that builds `input`, marked when its input holds a large breaker */
-  private def buildStep(input: Operator, run: () => Unit)(using o: AboveBreakers): () => Unit =
+  private def buildStep(input: Operator, run: () => Unit)(using o: ParallelOptions): () => Unit =
     val threshold = MemoryContext.current.spillThresholdBytes
     if o.breakerBuildsFirst && threshold < Long.MaxValue && holdsBreaker(input, threshold / 4) then
       BreakerBuild(run)
@@ -190,7 +155,7 @@ object Parallelizer:
     * builds run as one step that runs them at the same time ([[TaskRunner.runTogether]])
     */
   private def prepareSteps(p: Pipeline, runner: TaskRunner)(using
-      o: AboveBreakers
+      o: ParallelOptions
   ): List[() => Unit] =
     if o.concurrentBuilds && p.prepare.size > 1 then
       val (first, rest) = p.prepare.partition(_.isInstanceOf[BreakerBuild])
@@ -264,7 +229,7 @@ object Parallelizer:
 
     /** The parts of every segment in order, as one [[MorselOp]] */
     def morsels(schema: Schema, runner: TaskRunner, prepareSteps: List[() => Unit])(using
-        AboveBreakers
+        ParallelOptions
     ): MorselOp = MorselOp(
       segments,
       schema,
@@ -282,7 +247,7 @@ object Parallelizer:
       * The rows of the builds, for a run over one in-memory batch to decide whether to slice it
       * (`slice_single_batch_probes`)
       */
-    def sliceRows(using o: AboveBreakers): Option[() => Long] =
+    def sliceRows(using o: ParallelOptions): Option[() => Long] =
       val rows = buildRows
       Option.when(o.sliceSingleBatches && rows.nonEmpty && !sampled)(() => rows.map(_()).sum)
 
@@ -299,15 +264,15 @@ object Parallelizer:
   private def isOuterBuild(kind: JoinKind): Boolean = kind.tracksBuildMatches
 
   private def pipeline(op: Operator, runner: TaskRunner)(using
-      breakers: AboveBreakers
+      breakers: ParallelOptions
   ): Option[Pipeline] =
     op match
       case s: ScanOp if s.source.canSplit =>
         Some(Pipeline.of(s))
       case s: SetOpOp if convertsToJoin(s) =>
         // As a semi / anti join, so that operators above it (count(*)) join its pipeline
-        pipeline(setOpJoin(s, runner), runner)
-      case a: HashAggOp if breakers.enabled && a.keys.nonEmpty =>
+        pipeline(setOpJoin(s), runner)
+      case a: HashAggOp if breakers.aboveBreakers && a.keys.nonEmpty =>
         // The aggregation runs on the calling thread before any part starts (it parallelizes
         // its own work); its output batches are the parts
         val source = BreakerSource(aggregate(a, runner), "Aggregate")
@@ -343,15 +308,7 @@ object Parallelizer:
           _.map(
             pr.copies(x => ProjectOp(x, pr.exprs, pr.schema).withDenseSelected(pr.denseSelected)),
             // Selecting, renaming, or adding constant columns (grouping sets) is not worth a task
-            work =
-              !pr
-                .exprs
-                .forall {
-                  case _: ColRef | _: Const =>
-                    true
-                  case _ =>
-                    false
-                }
+            work = computes(pr)
           )
         )
       case j: HashJoinOp =>
@@ -544,6 +501,44 @@ object Parallelizer:
       case _ =>
         None
 
+  private def computes(p: ProjectOp): Boolean =
+    !p.exprs
+      .forall {
+        case _: ColRef | _: Const =>
+          true
+        case _ =>
+          false
+      }
+
+  /**
+    * Whether `op` is a union of several inputs whose [[pipeline]] would have no work. Told before
+    * building the pipeline, which rewrites everything below the inputs, as they are rewritten on
+    * their own then
+    */
+  private def isPlainUnion(op: Operator): Boolean =
+    op match
+      case t: TopRowsOp =>
+        isPlainUnion(t.child)
+      case p: ProjectOp =>
+        !computes(p) && isPlainUnion(p.child)
+      case u: UnionAllOp =>
+        u.inputs.size > 1 && !u.inputs.exists(mayHaveWork)
+      case _ =>
+        false
+
+  private def mayHaveWork(op: Operator): Boolean =
+    op match
+      case _: ScanOp | _: HashAggOp | _: WindowOp =>
+        false
+      case t: TopRowsOp =>
+        mayHaveWork(t.child)
+      case p: ProjectOp =>
+        computes(p) || mayHaveWork(p.child)
+      case u: UnionAllOp =>
+        u.inputs.exists(mayHaveWork)
+      case _ =>
+        true
+
   /**
     * A UNION ALL of pipelines as one pipeline (`union_all_pipelines`): the segments of every input
     * in input order, each cast to the union's columns, so that the operators above the union (hash
@@ -553,7 +548,7 @@ object Parallelizer:
     * before building the inputs' pipelines, as [[startsPipeline]] does
     */
   private def unionPipeline(u: UnionAllOp, runner: TaskRunner)(using
-      breakers: AboveBreakers
+      breakers: ParallelOptions
   ): Option[Pipeline] =
     if !startsPipeline(u) then
       None
@@ -630,28 +625,31 @@ object Parallelizer:
       )
 
   /** An aggregation grouping by every column of op, with no aggregates: its distinct rows */
-  private def distinctAgg(op: Operator): Operator = HashAggOp(
-    op,
-    op.schema.fields.indices.map(i => ColRef(i, op.schema(i).ptype, op.schema(i).name)),
-    IndexedSeq.empty,
-    op.schema
-  )
+  private def distinctAgg(op: Operator)(using o: ParallelOptions): Operator =
+    val agg = HashAggOp(
+      op,
+      op.schema.fields.indices.map(i => ColRef(i, op.schema(i).ptype, op.schema(i).name)),
+      IndexedSeq.empty,
+      op.schema
+    )
+    o.configureAgg(agg)
+    agg
 
   /**
     * Whether DISTINCT over op can run as a two-phase aggregation: op is a scan pipeline, whose
     * parts are reduced to their distinct rows. Otherwise the partitioned aggregation would buffer
     * every input row, while DistinctOp keeps only the distinct ones
     */
-  private def parallelDistinct(op: Operator, runner: TaskRunner)(using AboveBreakers): Boolean =
+  private def parallelDistinct(op: Operator)(using ParallelOptions): Boolean =
     op.schema.size > 0 && startsPipeline(op)
 
   /** Whether [[pipeline]] finds a pipeline in op, without building it */
-  private def startsPipeline(op: Operator)(using breakers: AboveBreakers): Boolean =
+  private def startsPipeline(op: Operator)(using breakers: ParallelOptions): Boolean =
     op match
       case s: ScanOp =>
         s.source.canSplit
       case a: HashAggOp =>
-        breakers.enabled && a.keys.nonEmpty
+        breakers.aboveBreakers && a.keys.nonEmpty
       case _: WindowOp =>
         breakers.aboveWindows
       case f: FilterOp =>
@@ -683,7 +681,7 @@ object Parallelizer:
     * among the first ones, of each part when the input is a pipeline. `nearest` returns few rows
     * itself
     */
-  private def topRows(s: SortOp)(using o: AboveBreakers): Operator =
+  private def topRows(s: SortOp)(using o: ParallelOptions): Operator =
     s.child match
       case _: NearestOp | _: NearestIndexOp =>
         s.child
@@ -791,27 +789,55 @@ object Parallelizer:
     * With `union_distinct_once`, the union (nested UNION (distinct) inputs flattened) that a
     * distinct over a UNION ALL reads, when it is one pipeline to aggregate in two phases
     */
-  private def onceDistinctUnion(d: DistinctOp, runner: TaskRunner)(using
-      o: AboveBreakers
-  ): Option[UnionAllOp] =
+  private def onceDistinctUnion(d: DistinctOp)(using o: ParallelOptions): Option[UnionAllOp] =
     d.child match
       case u: UnionAllOp if o.unionDistinctOnce =>
-        Some(UnionAllOp(distinctUnionInputs(u), u.schema)).filter(parallelDistinct(_, runner))
+        Some(UnionAllOp(distinctUnionInputs(u), u.schema)).filter(parallelDistinct(_))
       case _ =>
         None
 
+  /** DISTINCT, and UNION (distinct), which is one over a UNION ALL */
+  private def distinct(d: DistinctOp, runner: TaskRunner)(using ParallelOptions): Operator =
+    onceDistinctUnion(d) match
+      case Some(u) =>
+        // One two-phase distinct over the union of the inputs' pipelines (nested UNION (distinct)
+        // inputs included), whose partials reduce each scan part
+        rewrite(distinctAgg(u), runner)
+      case None =>
+        d.child match
+          case u: UnionAllOp if d.schema.size > 0 && u.inputs.exists(parallelDistinct) =>
+            // The distinct rows of each input (in parallel for scan pipelines, streaming through
+            // DistinctOp otherwise), then merged by key. The final aggregation holds only the
+            // inputs' distinct rows
+            val inputs = u
+              .inputs
+              .map { i =>
+                distinctInput(i) match
+                  case same if (same eq i) && !alreadyDistinct(i) && i.schema.size > 0 =>
+                    DistinctOp(i)
+                  case reduced =>
+                    reduced
+              }
+            rewrite(distinctAgg(UnionAllOp(inputs, u.schema)), runner)
+          case child if parallelDistinct(child) =>
+            // DISTINCT groups by every column: as an aggregation, it runs in two phases (partial
+            // per scan part, then partitioned by key), like DuckDB's distinct
+            rewrite(distinctAgg(child), runner)
+          case child =>
+            DistinctOp(rewrite(child, runner))
+
   /** The distinct rows of a set operation input, unless they already are */
-  private def distinctInput(op: Operator, runner: TaskRunner)(using AboveBreakers): Operator =
+  private def distinctInput(op: Operator)(using ParallelOptions): Operator =
     op match
       case _ if alreadyDistinct(op) =>
         op
-      case _ if parallelDistinct(op, runner) =>
+      case _ if parallelDistinct(op) =>
         distinctAgg(op)
       case _ =>
         op
 
   /** A hash aggregation run in parallel: in two phases over a pipeline, or partitioned by key */
-  private def aggregate(a: HashAggOp, runner: TaskRunner)(using o: AboveBreakers): Operator =
+  private def aggregate(a: HashAggOp, runner: TaskRunner)(using o: ParallelOptions): Operator =
     def r(x: Operator): Operator = rewrite(x, runner)
     if TwoPhaseAgg.supports(a, o.anyValuePartials) then
       pipeline(a.child, runner) match
@@ -823,18 +849,6 @@ object Parallelizer:
             runner,
             prepareSteps(p, runner),
             p.close,
-            o.parallelPartitioning,
-            o.sharedPartials,
-            o.adaptivePartials,
-            o.patientPartials,
-            o.packAggKeys,
-            o.streamPackAggKeys,
-            o.longDecimalKeys,
-            o.fusedAccumulators,
-            o.oneRowPartials,
-            o.selectedInputs,
-            o.longGroupTables,
-            o.sortedGroupRuns,
             p.sliceRows,
             p.done,
             p.spillTails,
@@ -895,7 +909,7 @@ object Parallelizer:
         agg
 
   /** Whether [[setOpJoin]] turns s into a semi / anti join (`set_op_joins`) */
-  private def convertsToJoin(s: SetOpOp)(using o: AboveBreakers): Boolean =
+  private def convertsToJoin(s: SetOpOp)(using o: ParallelOptions): Boolean =
     o.setOpJoins && !s.all && s.schema.size > 0
 
   /**
@@ -904,30 +918,30 @@ object Parallelizer:
     * Nested set operations convert first, so a chain of them becomes one probe pipeline over the
     * distinct rows of its first input. Other operators are returned as they are
     */
-  private def setOpJoin(op: Operator, runner: TaskRunner)(using o: AboveBreakers): Operator =
+  private def setOpJoin(op: Operator)(using o: ParallelOptions): Operator =
     op match
       case s: SetOpOp if convertsToJoin(s) =>
         // Cast before the distinct: values that differ can be equal in the common type
         val left =
-          setOpJoin(s.left, runner) match
+          setOpJoin(s.left) match
             case d: DistinctOp if d.schema.types != s.schema.types =>
               DistinctOp(asSetOpColumns(d.child, s.schema))
             case other =>
               asSetOpColumns(other, s.schema)
-        val right = setOpJoin(s.right, runner)
+        val right = setOpJoin(s.right)
         val probe =
           left match
             // As an aggregation, so that the probe pipeline starts at its output
-            case d: DistinctOp if parallelDistinct(d.child, runner) =>
+            case d: DistinctOp if parallelDistinct(d.child) =>
               distinctAgg(d.child)
             case _ =>
-              distinctInput(left, runner) match
+              distinctInput(left) match
                 case same if (same eq left) && !alreadyDistinct(left) =>
                   DistinctOp(left)
                 case reduced =>
                   reduced
         // The right input needs no distinct rows, but reducing them in parallel shrinks the build
-        val build = distinctInput(right, runner)
+        val build = distinctInput(right)
         // Keys in the set operation's column types, as SetOpOp compares them
         def keys(in: Operator): IndexedSeq[VExpr] = s
           .schema
@@ -959,14 +973,14 @@ object Parallelizer:
       case _ =>
         op
 
-  private def rewrite(op: Operator, runner: TaskRunner)(using AboveBreakers): Operator =
+  private def rewrite(op: Operator, runner: TaskRunner)(using ParallelOptions): Operator =
     op match
       case s: SetOpOp if convertsToJoin(s) =>
-        rewrite(setOpJoin(s, runner), runner)
+        rewrite(setOpJoin(s), runner)
       case _ =>
         rewriteOp(op, runner).replacing(op)
 
-  private def window(w: WindowOp, runner: TaskRunner)(using AboveBreakers): WindowOp = WindowOp(
+  private def window(w: WindowOp, runner: TaskRunner)(using ParallelOptions): WindowOp = WindowOp(
     rewrite(w.child, runner),
     w.calls,
     w.schema,
@@ -984,7 +998,7 @@ object Parallelizer:
     * are, as their readers are counted
     */
   private def sampledParts(s: SampleOp, runner: TaskRunner)(using
-      breakers: AboveBreakers
+      breakers: ParallelOptions
   ): Option[SampleOp.Parts] =
     def over(op: Operator): Option[(SampledSource, Operator)] =
       op match
@@ -1008,10 +1022,15 @@ object Parallelizer:
     else
       None
 
-  private def rewriteOp(op: Operator, runner: TaskRunner)(using AboveBreakers): Operator =
+  private def rewriteOp(op: Operator, runner: TaskRunner)(using o: ParallelOptions): Operator =
     def r(x: Operator): Operator = rewrite(x, runner)
     // A union with nothing above it worth running as one pipeline keeps its inputs' own ones
-    pipeline(op, runner).filter(p => p.segments.size == 1 || p.hasWork) match
+    val parts =
+      if isPlainUnion(op) then
+        None
+      else
+        pipeline(op, runner)
+    parts match
       case Some(p) =>
         p.scan.source match
           case b: BreakerSource if !p.hasWork =>
@@ -1061,39 +1080,8 @@ object Parallelizer:
             // The edges are read in parallel; with `parallel`, the node ids are computed in
             // parallel too, and the components on one thread
             c.withChild(r(c.child)).withRunner(runner)
-          case d: DistinctOp if onceDistinctUnion(d, runner).isDefined =>
-            // UNION (distinct) over pipelines: one two-phase distinct over the union of the
-            // inputs' pipelines (nested UNION (distinct) inputs included), whose partials reduce
-            // each scan part
-            r(distinctAgg(onceDistinctUnion(d, runner).get))
-          case d: DistinctOp
-              if d.schema.size > 0 && (
-                d.child match
-                  case u: UnionAllOp =>
-                    u.inputs.exists(parallelDistinct(_, runner))
-                  case _ =>
-                    false
-              ) =>
-            // UNION (distinct): the distinct rows of each input (in parallel for scan pipelines,
-            // streaming through DistinctOp otherwise), then merged by key. The final aggregation
-            // holds only the inputs' distinct rows
-            val u      = d.child.asInstanceOf[UnionAllOp]
-            val inputs = u
-              .inputs
-              .map { i =>
-                distinctInput(i, runner) match
-                  case same if (same eq i) && !alreadyDistinct(i) && i.schema.size > 0 =>
-                    DistinctOp(i)
-                  case reduced =>
-                    reduced
-              }
-            r(distinctAgg(UnionAllOp(inputs, u.schema)))
-          case d: DistinctOp if parallelDistinct(d.child, runner) =>
-            // DISTINCT groups by every column: as an aggregation, it runs in two phases (partial
-            // per scan part, then partitioned by key), like DuckDB's distinct
-            r(distinctAgg(d.child))
           case d: DistinctOp =>
-            DistinctOp(r(d.child))
+            distinct(d, runner)
           case u: UnionAllOp =>
             UnionAllOp(u.inputs.map(r), u.schema)
           case j: HashJoinOp =>
@@ -1117,8 +1105,8 @@ object Parallelizer:
             // INTERSECT / EXCEPT (without ALL) need only the distinct rows of each side: reduce
             // them in parallel first
             SetOpOp(
-              r(distinctInput(s.left, runner)),
-              r(distinctInput(s.right, runner)),
+              r(distinctInput(s.left)),
+              r(distinctInput(s.right)),
               s.isIntersect,
               false,
               s.schema
@@ -1127,13 +1115,13 @@ object Parallelizer:
             SetOpOp(r(s.left), r(s.right), s.isIntersect, s.all, s.schema)
           case w: WindowOp =>
             window(w, runner)
-          // Read sequentially otherwise, where a sample would not draw per part as it does for the
-          // other readers of its relation
-          case u: UnnestOp if holdsSample(u) =>
+          // A sample draws per part also with the toggle off, as for the other readers of its
+          // relation
+          case u: UnnestOp if o.rowInputs || holdsSample(u) =>
             u.withChild(r(u.child))
-          case u: UserTableFunctionOp if holdsSample(u) =>
+          case u: UserTableFunctionOp if o.rowInputs || holdsSample(u) =>
             u.withChild(r(u.child))
-          case j: AsOfJoinOp if holdsSample(j) =>
+          case j: AsOfJoinOp if o.rowInputs || holdsSample(j) =>
             j.withInputs(r(j.left), r(j.right))
           case j: MergeJoinOp =>
             // The inputs keep their order: parallel scans emit their parts in order
@@ -1149,7 +1137,7 @@ object Parallelizer:
     * a scan pipeline (of filters and projections) whose source knows its row groups' key ranges
     */
   private def rangeMergeJoin(j: MergeJoinOp, runner: TaskRunner)(using
-      o: AboveBreakers
+      o: ParallelOptions
   ): Option[Operator] =
     def side(op: Operator, key: VExpr): Option[(MorselOp.Segment, String)] =
       for
@@ -1312,26 +1300,14 @@ private[plan] object TwoPhaseAgg:
       runner: TaskRunner,
       prepare: List[() => Unit],
       release: List[() => Unit],
-      parallelPartitioning: Boolean,
-      sharedPartials: Boolean,
-      adaptivePartials: Boolean = false,
-      patientPartials: Boolean = false,
-      packAggKeys: Boolean = false,
-      streamPackAggKeys: Boolean = false,
-      longDecimalKeys: Boolean = false,
-      fusedAccumulators: Boolean = true,
-      oneRowPartials: Boolean = true,
-      selectedInputs: Boolean = true,
-      longGroupTables: Boolean = true,
-      sortedGroupRuns: Boolean = true,
-      buildRows: Option[() => Long] = None,
-      done: List[() => Unit] = Nil,
-      spillTails: Seq[MorselOp.Tail] = Nil,
-      spilled: List[() => Boolean] = Nil
-  ): Operator =
+      buildRows: Option[() => Long],
+      done: List[() => Unit],
+      spillTails: Seq[MorselOp.Tail],
+      spilled: List[() => Boolean]
+  )(using o: ParallelOptions): Operator =
     val nk = a.keys.size
     // Partial aggregates, and for each original aggregate the partial columns it reads
-    val (partialAggs, rel) = decompose(a.aggs, sharedPartials)
+    val (partialAggs, rel) = decompose(a.aggs, o.sharedPartials)
     val srcs               = rel.map(_.map(_ + nk))
     val partialSchema      = Schema(
       a.schema.fields.take(nk) ++
@@ -1340,9 +1316,9 @@ private[plan] object TwoPhaseAgg:
     // Sized per part: the query-wide estimate would pre-size one table per scan part
     val sizer                            = PartialGroupSizer(a.expectedGroups)
     def newSkip(): PartialAggSkip | Null =
-      if !adaptivePartials then
+      if !o.adaptivePartials then
         null
-      else if patientPartials then
+      else if o.patientPartials then
         PartialAggSkip(minDistinctRows = PartialAggSkip.minDistinctRowsFor(a.expectedGroups))
       else
         PartialAggSkip()
@@ -1354,44 +1330,26 @@ private[plan] object TwoPhaseAgg:
     val tailSkip = newSkip()
     // The partial aggregation over a tail's rows, which may be most rows (the sales without a return
     // in a LEFT join that builds on them)
-    def tailPartial(x: Operator): Operator = HashAggOp(
-      x,
-      a.keys,
-      partialAggs,
-      partialSchema,
-      skip = tailSkip
-    ).withKeyOptions(streamPackAggKeys, longDecimalKeys)
-      .withFusedAccumulators(fusedAccumulators)
-      .withColumnMajorSums(a.columnMajorSums)
-      .withOneRowPartials(oneRowPartials)
-      .withSelectedInputs(selectedInputs)
-      .withDenseSelected(a.denseSelected)
-      .withScratchBuffers(a.scratch != null)
-      .withLongGroupTables(longGroupTables)
-      .withSortedGroupRuns(sortedGroupRuns)
-      .withStringKeyBytes(a.stringKeyBytes)
+    def tailPartial(x: Operator): Operator = o.configurePartial(
+      HashAggOp(x, a.keys, partialAggs, partialSchema, skip = tailSkip),
+      a
+    )
     val partial = MorselOp(
       segments.map(s =>
         s.copy(pipeline =
           counted(x =>
-            HashAggOp(
-              s.pipeline(x),
-              a.keys,
-              partialAggs,
-              partialSchema,
-              sizer.hint(x),
-              sizer.report,
-              skip
-            ).withKeyOptions(streamPackAggKeys, longDecimalKeys)
-              .withFusedAccumulators(fusedAccumulators)
-              .withColumnMajorSums(a.columnMajorSums)
-              .withOneRowPartials(oneRowPartials)
-              .withSelectedInputs(selectedInputs)
-              .withDenseSelected(a.denseSelected)
-              .withScratchBuffers(a.scratch != null)
-              .withLongGroupTables(longGroupTables)
-              .withSortedGroupRuns(sortedGroupRuns)
-              .withStringKeyBytes(a.stringKeyBytes)
+            o.configurePartial(
+              HashAggOp(
+                s.pipeline(x),
+                a.keys,
+                partialAggs,
+                partialSchema,
+                sizer.hint(x),
+                sizer.report,
+                skip
+              ),
+              a
+            )
           )
         )
       ),
@@ -1422,8 +1380,8 @@ private[plan] object TwoPhaseAgg:
           finalSchema,
           runner,
           expectedGroups = a.expectedGroups,
-          parallelPartitioning = parallelPartitioning,
-          packKeys = packAggKeys
+          parallelPartitioning = o.parallelPartitioning,
+          packKeys = o.packAggKeys
         )
       else
         HashAggOp(partial, (0 until nk).map(col), finalAggs, finalSchema)

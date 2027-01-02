@@ -12,20 +12,6 @@ import wvlet.uni.log.LogSupport
 object ContextUtil:
 
   extension (ctx: Context)
-    def linePositionOf(span: Span): LinePosition =
-      if span.isEmpty then
-        LinePosition.NoPosition
-      else
-        val src  = ctx.compilationUnit.sourceFile
-        val line = src.offsetToLine(span.start)
-        val pos  = src.offsetToColumn(span.start)
-        LinePosition(line + 1, pos)
-
-    def endLinePositionOf(span: Span): LinePosition =
-      val src  = ctx.compilationUnit.sourceFile
-      val line = src.offsetToLine(span.end)
-      val pos  = src.offsetToColumn(span.end)
-      LinePosition(line + 1, pos)
 
     def sourceLocationAt(nodeLocation: LinePosition): SourceLocation =
       val cu = ctx.compilationUnit
@@ -36,12 +22,6 @@ object ContextUtil:
     def sourceLocationAt(nodeLocation: LinePosition): SourceLocation = cu.toSourceLocation(
       nodeLocation
     )
-
-    def endLinePositionAt(span: Span): LinePosition =
-      val src  = cu.sourceFile
-      val line = src.offsetToLine(span.end)
-      val pos  = src.offsetToColumn(span.end)
-      LinePosition(line + 1, pos)
 
     def linePositionAt(span: Span): LinePosition =
       val src  = cu.sourceFile
@@ -56,18 +36,6 @@ end ContextUtil
   */
 trait ContextLogSupport extends LogSupport:
   extension (c: Context)
-    inline def logInfo(inline msg: => String): Unit =
-      if c.isContextCompilationUnit then
-        info(msg)
-
-    inline def logWarn(inline msg: => String): Unit =
-      if c.isContextCompilationUnit then
-        warn(msg)
-
-    inline def logDebug(inline msg: => String): Unit =
-      if c.isContextCompilationUnit then
-        debug(msg)
-
     inline def logTrace(inline msg: => String): Unit =
       if c.isContextCompilationUnit then
         trace(msg)

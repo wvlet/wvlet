@@ -13,17 +13,16 @@ object WvcMain:
 
   /**
     * Internal programmatic compile API, kept for [[WvcLib]] (the dynamic C library surface).
-    * Accepts legacy flag-style args (`-q "query"`, `-w "folder"`, `-f "file"`, `-t "dbtype"`, `-x`)
-    * and returns the generated SQL plus the `-x` (returnResult) flag. Maintained outside the
-    * unified subcommand CLI because the C ABI consumers passed pre-built arg arrays before the
+    * Accepts legacy flag-style args (`-q "query"`, `-w "folder"`, `-f "file"`, `-t "dbtype"`) and
+    * returns the generated SQL. Other args are ignored, such as the former `-x`. Maintained outside
+    * the unified subcommand CLI because the C ABI consumers passed pre-built arg arrays before the
     * unification.
     */
-  def compileWvletQuery(args: Array[String]): (String, Boolean) =
+  def compileWvletQuery(args: Array[String]): String =
     var workFolder: String     = "."
     var query: Option[String]  = None
     var file: Option[String]   = None
     var target: Option[String] = None
-    var returnResult           = false
 
     val it = args.iterator
     while it.hasNext do
@@ -36,8 +35,6 @@ object WvcMain:
           file = Some(it.next())
         case "-t" | "--target" if it.hasNext =>
           target = Some(it.next())
-        case "-x" =>
-          returnResult = true
         case _ =>
         // ignore unknown args; keeps behavior loose for FFI callers
 
@@ -47,7 +44,7 @@ object WvcMain:
       query = query,
       targetDBType = target
     )
-    (WvletCliCompiler(opt).generateSQL, returnResult)
+    WvletCliCompiler(opt).generateSQL
 
   end compileWvletQuery
 

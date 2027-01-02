@@ -401,11 +401,16 @@ def run_logic_tests(corpus, full, workers, log, timeout):
 
 
 def logic_tests_verdict(found, code):
-    """Found only by a result that is wrong: new, or more often than listed. Undecided are findings
-    that can come without one: a known difference is also gone when its query is skipped or rejected
-    now, "unknown" is without DuckDB's answer, and the engine agrees with DuckDB when only the file
-    differs, which is also what most ceilings count"""
-    evidence = ("rows differ", "same values, other class", "the engine accepts what must fail")
+    """Found only by a wrong result or an internal error that is new, or more often than listed.
+    Undecided are findings that can come without one: a known difference is also gone when its query
+    is skipped or rejected now, "unknown" is without DuckDB's answer, and the engine agrees with
+    DuckDB when only the file differs, which is also what most ceilings count"""
+    evidence = (
+        "rows differ",
+        "same values, other class",
+        "the engine accepts what must fail",
+        "internal error",
+    )
     if any(re.match("(new|more): ", k) and k.split(": ", 1)[1] in evidence for k in found):
         return "found"
     if any(k.endswith(": timed out") for k in found):

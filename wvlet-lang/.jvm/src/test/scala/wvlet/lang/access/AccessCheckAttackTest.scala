@@ -21,7 +21,6 @@ import wvlet.lang.catalog.InMemoryCatalog
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
-import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.analyzer.AccessCheck
@@ -147,6 +146,7 @@ class AccessCheckAttackTest extends UniTest:
     "DeallocateStatement.name",
     "DescribeInput.name",
     "DescribeOutput.name",
+    "ExcludeColumnsFromRelation.columnNames",
     "ExecuteStatement.name",
     "ExecuteStatement.parameters",
     "Filter.filterExpr",
@@ -169,11 +169,13 @@ class AccessCheckAttackTest extends UniTest:
     "Project.selectItems",
     "RunFlow.args",
     "Sample.keys",
+    "Sample.size",
     "SelectAsAlias.target",
     "ShiftColumns.shiftItems",
     "ShowQuery.name",
     "Sort.orderBy",
     "TableFunctionCall.args",
+    "Unnest.columns",
     "UnresolvedLimit.limit",
     "ValDef.expr",
     "Values.rows"
@@ -190,11 +192,20 @@ class AccessCheckAttackTest extends UniTest:
     // Long queries repeat what the short ones have
     .filter(_.text.length < 6000)
 
+  private def isTemplate(n: SyntaxTreeNode): Boolean =
+    n match
+      case s: InterpolatedString =>
+        s.prefix.leafName == "s"
+      case _ =>
+        false
+
   private def placesOf(q: Query): Seq[Place] =
     val places                                                   = Seq.newBuilder[Place]
     def loop(owner: SyntaxTreeNode, field: String, x: Any): Unit =
       x match
-        case n: SyntaxTreeNode =>
+        // Text put into s"..." stays text
+        case _: StringPart if isTemplate(owner) =>
+        case n: SyntaxTreeNode                  =>
           n match
             case e: Expression if e.span.exists && e.span.size > 0 && e.span.end <= q.text.length =>
               places +=
@@ -377,7 +388,7 @@ class AccessCheckAttackTest extends UniTest:
         }
         val running = statements.filter {
           case _: ModelDef | _: FlowDef | _: TopLevelFunctionDef | _: TypeDef | _: Import |
-              _: TypeAlias | _: PartialQueryDef | _: ExtendDef | _: ValDef | _: ExecuteStatement =>
+              _: PartialQueryDef | _: ExtendDef | _: ValDef | _: ExecuteStatement =>
             false
           case s =>
             mentions(s)
@@ -421,7 +432,8 @@ class AccessCheckAttackTest extends UniTest:
       ("Wvlet on the engine", () => wvletQueries, DBType.Wvlet, 100),
       ("SQL on Trino", () => sqlQueries, DBType.Trino, 80),
       ("SQL on Snowflake", () => sqlQueries, DBType.Snowflake, 80),
-      ("SQL on DuckDB", () => sqlQueries, DBType.DuckDB, 80)
+      ("SQL on DuckDB", () => sqlQueries, DBType.DuckDB, 80),
+      ("SQL on the engine", () => sqlQueries, DBType.Wvlet, 80)
     )
   do
     test(s"should let no place of a query reach a hidden table: ${name}") {

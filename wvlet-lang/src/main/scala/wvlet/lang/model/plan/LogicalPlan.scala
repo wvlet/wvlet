@@ -14,22 +14,11 @@
 package wvlet.lang.model.plan
 
 import wvlet.lang.compiler.Context
-import wvlet.lang.compiler.Name
-import wvlet.lang.compiler.SourceFile
 import wvlet.lang.model.DataType.EmptyRelationType
 import wvlet.lang.model.expr.NameExpr.EmptyName
-import wvlet.lang.model.expr.Attribute
-import wvlet.lang.model.expr.AttributeList
 import wvlet.lang.model.expr.Expression
-import wvlet.lang.model.expr.NameExpr
 import wvlet.lang.model.RelationType
-import wvlet.lang.model.RelationTypeList
 import wvlet.lang.model.SyntaxTreeNode
-import wvlet.lang.model.TreeNode
-import wvlet.uni.util.ULID
-import wvlet.lang.api.StatusCode
-import wvlet.lang.api.LinePosition
-import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
 
 enum PlanProperty:
@@ -44,7 +33,6 @@ trait LogicalPlan extends SyntaxTreeNode:
     properties += key -> value
     this
 
-  def hasProperty(key: PlanProperty): Boolean      = properties.contains(key)
   def getProperty[A](key: PlanProperty): Option[A] = properties.get(key).map(_.asInstanceOf[A])
 
   def isEmpty: Boolean  = false
@@ -56,18 +44,6 @@ trait LogicalPlan extends SyntaxTreeNode:
   lazy val resolved: Boolean = childExpressions.forall(_.resolved) && resolvedChildren
 
   def resolvedChildren: Boolean = children.forall(_.resolved)
-
-  def unresolvedExpressions: Seq[Expression] = collectExpressions { case x: Expression =>
-    !x.resolved
-  }
-
-  // def inputAttributeList: AttributeList  = AttributeList.fromSeq(inputAttributes)
-  // def outputAttributeList: AttributeList = AttributeList.fromSeq(outputAttributes)
-
-  // Input attributes (column names) of the relation
-  // def inputAttributes: Seq[Attribute] = children.flatMap(_.outputAttributes)
-  // Output attributes (column names) of the relation
-  // def outputAttributes: Seq[Attribute]
 
   /**
     * All child nodes of this plan node
@@ -358,10 +334,8 @@ trait LogicalPlan extends SyntaxTreeNode:
       this
 
   /**
-    * Recursively transform all nested expressions
-    *
-    * @param rule
-    * @return
+    * Applies `rule` to the expressions of this plan and of the plans below it. It gets each of them
+    * as a whole, not the expressions nested in it
     */
   def transformExpressions(rule: PartialFunction[Expression, Expression]): LogicalPlan =
     var changed = false
@@ -568,11 +542,6 @@ trait UnaryPlan extends LogicalPlan:
         r.relationType
       case _ =>
         EmptyRelationType
-
-trait BinaryPlan extends LogicalPlan:
-  def left: LogicalPlan
-  def right: LogicalPlan
-  override def children: List[LogicalPlan] = List(left, right)
 
 object LogicalPlan:
   val empty = PackageDef(name = EmptyName, statements = Nil, span = NoSpan)

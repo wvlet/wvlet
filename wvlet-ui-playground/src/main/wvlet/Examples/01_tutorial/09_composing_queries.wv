@@ -59,11 +59,11 @@ count
 -- %% [markdown]
 -- ## Reuse operators with def
 --
--- `def` names a few operators, applied with `|`; it can take parameters like a function.
+-- `def` names a few operators, used with `apply`; it can take parameters like a function.
 -- %%
-def top(n: int) = order by revenue desc | limit n
+def top(n: int) = order by revenue desc limit n
 
 from revenue_by_nation
-| top(3)
+apply top(3)
 -- %% [markdown]
 -- [Next: Nested data →](#example=01_tutorial/10_nested_data.wv)

@@ -83,13 +83,6 @@ case class WorkEnv(path: String = ".", logLevel: LogLevel = Logger.getDefaultLog
       outLogger.warn(msg)
       errorLogger.warn(msg)
 
-  inline def logWarn(e: Throwable): Unit =
-    val msg = UrlRedaction.redact(e.getMessage)
-    compilerLogger.warn(msg)
-    if !isScalaJS then
-      outLogger.warn(msg)
-      errorLogger.warn(msg, e)
-
   inline def logError(e: Throwable): Unit =
     val msg = e.getMessage
     compilerLogger.error(msg)

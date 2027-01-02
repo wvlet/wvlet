@@ -15,16 +15,13 @@ package wvlet.lang.compiler.pipeline
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.uni.json.JSON
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONArray
 import wvlet.uni.json.JSON.JSONNull
-import wvlet.uni.json.JSON.JSONObject
 import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
-
-import scala.io.Source
-import scala.util.Using
 
 /**
   * Replays the traces of the Lean model of `wvlet build` ordering (formal/, exported by
@@ -35,39 +32,14 @@ import scala.util.Using
   */
 class ModelBuildConformanceTest extends UniTest:
 
-  private val fixture: Map[String, JSONValue] =
-    val text =
-      Using.resource(
-        Source.fromInputStream(
-          getClass.getResourceAsStream("/wvlet/lang/compiler/pipeline/model-build-traces.json")
-        )
-      )(_.mkString)
-    obj(JSON.parse(text))
-
-  private def obj(v: JSONValue): Map[String, JSONValue] =
-    v match
-      case JSONObject(entries) =>
-        entries.toMap
-      case other =>
-        fail(s"Expected a JSON object: ${other.toJSON}")
-
-  private def arr(v: JSONValue): List[JSONValue] =
-    v match
-      case JSONArray(elems) =>
-        elems.toList
-      case other =>
-        fail(s"Expected a JSON array: ${other.toJSON}")
-
-  private def str(v: JSONValue): String =
-    v match
-      case JSONString(s) =>
-        s
-      case other =>
-        fail(s"Expected a string: ${other.toJSON}")
+  private val fixture: Map[String, JSONValue] = LeanFixture.load(
+    getClass,
+    "/wvlet/lang/compiler/pipeline/model-build-traces.json"
+  )
 
   private def names(v: JSONValue): List[String] = arr(v).map(str)
 
-  private def cases(name: String): List[Map[String, JSONValue]] = arr(fixture(name)).map(obj)
+  private def cases(name: String): List[Map[String, JSONValue]] = fixture.objects(name)
 
   private val models: List[String] = names(fixture("models"))
 

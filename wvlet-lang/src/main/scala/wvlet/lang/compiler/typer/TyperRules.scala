@@ -327,14 +327,14 @@ object TyperRules:
       case _ if isDeferredOperand(leftTpe) || isDeferredOperand(rightTpe) =>
         NoType
       // SQL's + has no string concatenation, as in DuckDB
-      case (BinaryExprType.Add, StringType, _) | (BinaryExprType.Add, _, StringType) if sql =>
+      case (BinaryExprType.Add, l, r) if sql && (l.isText || r.isText) =>
         ErrorType(
           s"Type error in ${op}: ${leftTpe} ${op} ${rightTpe}: cast the text, or concatenate with concat()"
         )
       // A date or a timestamp takes an interval or days, never a string to concatenate
-      case (BinaryExprType.Add, l, StringType) if isInstant(l) =>
+      case (BinaryExprType.Add, l, r) if isInstant(l) && r.isText =>
         ErrorType(s"Type error in ${op}: ${leftTpe} ${op} ${rightTpe}")
-      case (BinaryExprType.Add, StringType, r) if isInstant(r) =>
+      case (BinaryExprType.Add, l, r) if l.isText && isInstant(r) =>
         ErrorType(s"Type error in ${op}: ${leftTpe} ${op} ${rightTpe}")
       case (BinaryExprType.Divide, l, r)
           if exactDivision && isNumberOrNull(l) && isNumberOrNull(r) =>
@@ -362,7 +362,7 @@ object TyperRules:
         d
       // A flow's string concatenation for Add: a string operand absorbs the other side, which is
       // coerced to string (see RewriteExpr.RewriteStringConcat)
-      case (BinaryExprType.Add, StringType, _) | (BinaryExprType.Add, _, StringType) =>
+      case (BinaryExprType.Add, l, r) if l.isText || r.isText =>
         StringType
       // Type error between two resolved, incompatible operand types
       case _ =>
@@ -482,14 +482,14 @@ object TyperRules:
       case (l, r) if TypeInference.isNumeric(l) && TypeInference.isNumeric(r) =>
         BooleanType
       // String comparisons
-      case (StringType, StringType) =>
+      case (l, r) if l.isText && r.isText =>
         BooleanType
       // Dates and timestamps compare with each other, and like times with strings that hold them
       case (l, r) if isInstant(l) && isInstant(r) =>
         BooleanType
-      case (l, StringType) if isInstant(l) || isTime(l) =>
+      case (l, r) if (isInstant(l) || isTime(l)) && r.isText =>
         BooleanType
-      case (StringType, r) if isInstant(r) || isTime(r) =>
+      case (l, r) if l.isText && (isInstant(r) || isTime(r)) =>
         BooleanType
       // Same types (for custom types that support ordering)
       case (l, r) if l == r && l != BooleanType =>
@@ -590,7 +590,7 @@ object TyperRules:
   def arrayAccessRules(using ctx: Context): PartialFunction[Expression, Expression] = {
     case a: ArrayAccess =>
       a.arrayExpr.dataType match
-        case DataType.ArrayType(elemType) if elemType.isResolved =>
+        case DataType.AnyArrayType(elemType) if elemType.isResolved =>
           a.tpe = elemType
         case DataType.MapType(_, valueType) if valueType.isResolved =>
           a.tpe = valueType
@@ -598,6 +598,34 @@ object TyperRules:
           ()
       a
   }
+
+  /**
+    * The type of `x` in `x.name`. A relation of the input named `x` hides the models, table values,
+    * and functions of that name, but not a column, a name that the query binds, or a `val` of a
+    * plain value, which GenSQL puts in place of its name
+    */
+  private[compiler] def identifierQualifierType(id: Identifier)(using ctx: Context): Type =
+    def isHidden(sym: Symbol): Boolean =
+      sym.isCompleting || (
+        sym.symbolInfo match
+          case v: ValSymbolInfo =>
+            sym.tree.isInstanceOf[ValDef] && v.dataType.isInstanceOf[RelationType]
+          case _ =>
+            true
+      )
+    val mayNameRelation =
+      id.tpe match
+        case _: (ErrorType | Type.FunctionType) =>
+          true
+        case _: RelationType | DataType.UnknownType =>
+          id.symbol != Symbol.NoSymbol && isHidden(id.symbol)
+        case _ =>
+          // A column, whose identifier may still have the symbol of an earlier pass
+          false
+    Option
+      .when(mayNameRelation)(id.unquotedValue)
+      .flatMap(RelationType.findRelation(ctx.inputType, _))
+      .getOrElse(id.tpe)
 
   /**
     * Rules for typing DotRef expressions: field access on a schema-typed qualifier, or a method
@@ -617,9 +645,8 @@ object TyperRules:
                   r
               }
               .getOrElse(row.tpe)
-          case (id: Identifier, _: (ErrorType | Type.FunctionType)) =>
-            // Not a column: the qualifier may name a relation in the input, which hides a function
-            RelationType.findRelation(ctx.inputType, id.unquotedValue).getOrElse(id.tpe)
+          case (id: Identifier, _) =>
+            identifierQualifierType(id)
           case (_, t) =>
             t
       val fieldName = dotRef.name.leafName
@@ -653,7 +680,7 @@ object TyperRules:
               dotRef.tpe = field.dataType
             case None =>
               dotRef.tpe = methodReturnType.getOrElse(
-                ErrorType(s"Field $fieldName not found in schema")
+                ErrorType(s"Field ${fieldName} not found in schema")
               )
 
         case r: DataType.RecordType if r.fieldType(fieldName).isDefined =>

@@ -63,7 +63,24 @@ object ShareSubplans:
 
   private class NoKey extends RuntimeException(null, null, false, false)
 
-  private class Canonicalizer(ids: mutable.HashMap[Int, Int], loose: Boolean):
+  /**
+    * @param apart
+    *   the keys of the inputs of inner joins on their own, which every level of nested joins needs
+    */
+  private class Canonicalizer(
+      ids: mutable.HashMap[Int, Int],
+      loose: Boolean,
+      apart: java.util.IdentityHashMap[RuntimePlan, String] = java.util.IdentityHashMap()
+  ):
+    private def keyApart(p: RuntimePlan): String =
+      apart.get(p) match
+        case null =>
+          val k = Canonicalizer(mutable.HashMap.empty, loose, apart).canon(p).toString
+          apart.put(p, k)
+          k
+        case k =>
+          k
+
     private def define(cs: IndexedSeq[Column]): IndexedSeq[Any] = cs.map { c =>
       val id = ids.size + 1
       ids(c.id.value) = id
@@ -148,11 +165,7 @@ object ShareSubplans:
           ("asof_join", l, r, kind, exprs(lk), exprs(rk), expr(lv), expr(rv), op)
         case RuntimePlan.InnerJoins(inputs, conds) if loose =>
           // Inputs in the order of their own keys, each numbered apart, then numbered in that order
-          val sorted = inputs
-            .map(in => (Canonicalizer(mutable.HashMap.empty, loose).canon(in).toString, in))
-            .sortBy(_._1)
-            .map(_._2)
-          val in = sorted.map(canon)
+          val in = inputs.sortBy(keyApart).map(canon)
           ("inner_joins", in, conds.map(c => expr(c.cond)).sortBy(_.toString))
         case RuntimePlan.InnerJoins(inputs, conds) =>
           val in = inputs.map(canon)

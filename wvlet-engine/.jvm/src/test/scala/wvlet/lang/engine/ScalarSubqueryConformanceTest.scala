@@ -20,18 +20,14 @@ import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.*
 import wvlet.lang.model.plan.Relation
-import wvlet.uni.json.JSON
-import wvlet.uni.json.JSON.JSONArray
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONBoolean
 import wvlet.uni.json.JSON.JSONLong
 import wvlet.uni.json.JSON.JSONNull
-import wvlet.uni.json.JSON.JSONObject
 import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
-
-import scala.io.Source
-import scala.util.Using
 
 /**
   * Replays the traces of the Lean model of correlated scalar subqueries (formal/, exported by `lake
@@ -46,35 +42,10 @@ import scala.util.Using
 class ScalarSubqueryConformanceTest extends UniTest:
   import RuntimePlan.*
 
-  private val fixture: Map[String, JSONValue] =
-    val text =
-      Using.resource(
-        Source.fromInputStream(
-          getClass.getResourceAsStream("/wvlet/lang/engine/runtime/scalar-subquery-traces.json")
-        )
-      )(_.mkString)
-    obj(JSON.parse(text))
-
-  private def obj(v: JSONValue): Map[String, JSONValue] =
-    v match
-      case JSONObject(entries) =>
-        entries.toMap
-      case other =>
-        fail(s"Expected a JSON object: ${other.toJSON}")
-
-  private def arr(v: JSONValue): List[JSONValue] =
-    v match
-      case JSONArray(elems) =>
-        elems.toList
-      case other =>
-        fail(s"Expected a JSON array: ${other.toJSON}")
-
-  private def str(v: JSONValue): String =
-    v match
-      case JSONString(s) =>
-        s
-      case other =>
-        fail(s"Expected a JSON string: ${other.toJSON}")
+  private val fixture: Map[String, JSONValue] = LeanFixture.load(
+    getClass,
+    "/wvlet/lang/engine/runtime/scalar-subquery-traces.json"
+  )
 
   /** A cell: an integer, NULL, or an error, as text */
   private def cell(v: JSONValue): String =
@@ -167,7 +138,7 @@ class ScalarSubqueryConformanceTest extends UniTest:
   private def sub(c: Map[String, JSONValue]): String =
     s"(select ${str(c("agg"))} from ${right} as r(c, d) where ${str(c("where"))})"
 
-  private val cases = arr(fixture("cases")).map(obj)
+  private val cases = fixture.objects("cases")
 
   /**
     * The query's runtime plan has one left join, over an aggregation, and above it a `CASE WHEN key
@@ -228,7 +199,7 @@ class ScalarSubqueryConformanceTest extends UniTest:
       )
   }
 
-  private val itemCases = arr(fixture("itemCases")).map(obj)
+  private val itemCases = fixture.objects("itemCases")
 
   test("give unmatched outer rows NULL for an item without an aggregate call") {
     itemCases.size shouldBe 24
@@ -256,7 +227,7 @@ class ScalarSubqueryConformanceTest extends UniTest:
       rs.exists(r => r(0) == "null" && r(2) == "null") shouldBe true
   }
 
-  private val checkedCases = arr(fixture("checkedCases")).map(obj)
+  private val checkedCases = fixture.objects("checkedCases")
 
   test("fail for an outer row with several rows of an item without an aggregate call") {
     checkedCases.size shouldBe 24
@@ -283,6 +254,24 @@ class ScalarSubqueryConformanceTest extends UniTest:
     val expected = rowsOf(noDecorrelate, query)
     expected.exists(r => r(0) == "1" && r(2) == "100") shouldBe true
     check(query, expected)
+  }
+
+  test("fail for an outer row with several values of select distinct") {
+    def query(rows: String): String =
+      s"""select o.k, (select distinct v from (values ${rows}) t(k, v) where t.k = o.k) as s
+         |from (values (1), (2)) o(k)""".stripMargin
+    for rows <- Seq("(1, 10), (1, 20)", "(1, 10), (1, null)", "(1, null), (1, 10), (1, 10)") do
+      for e <- Seq(engine, noDecorrelate) do
+        intercept[Exception](rowsOf(e, query(rows))).getMessage shouldContain "more than one row"
+      val duckdb = intercept[AssertionError](
+        compiled(query(rows))(conformance.assertMatches(query(rows), _))
+      )
+      duckdb.getMessage shouldContain "More than one row returned by a subquery"
+    check(query("(1, null), (1, null)"), List(List("1", "null"), List("2", "null")))
+    check(query("(1, 10), (1, 10), (2, 5)"), List(List("1", "10"), List("2", "5")))
+    // An aggregate gives one row
+    val counted = query("(1, 10), (1, 20)").replace("distinct v", "distinct count(*)")
+    check(counted, List(List("1", "2"), List("2", "0")))
   }
 
   /** The model's rows grouped by `key` (outer columns), with the value and the group's row count */

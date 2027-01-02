@@ -19,7 +19,6 @@ import wvlet.uni.json.JSON.*
 import wvlet.uni.test.UniTest
 
 import scala.util.Random
-import scala.util.Try
 
 class JsonFieldsTest extends UniTest:
   private val atoms = IndexedSeq(

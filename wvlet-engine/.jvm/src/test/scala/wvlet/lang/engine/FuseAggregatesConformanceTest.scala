@@ -25,17 +25,14 @@ import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.Schema
 import wvlet.lang.model.plan.Relation
-import wvlet.uni.json.JSON
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONArray
 import wvlet.uni.json.JSON.JSONNull
-import wvlet.uni.json.JSON.JSONObject
-import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.atomic.AtomicInteger
-import scala.io.Source
-import scala.util.Using
 
 /**
   * Replays the traces of the Lean model of aggregate fusion (formal/, exported by `lake exe
@@ -49,35 +46,10 @@ import scala.util.Using
   */
 class FuseAggregatesConformanceTest extends UniTest:
 
-  private val fixture: Map[String, JSONValue] =
-    val text =
-      Using.resource(
-        Source.fromInputStream(
-          getClass.getResourceAsStream("/wvlet/lang/engine/fusion-traces.json")
-        )
-      )(_.mkString)
-    obj(JSON.parse(text))
-
-  private def obj(v: JSONValue): Map[String, JSONValue] =
-    v match
-      case JSONObject(entries) =>
-        entries.toMap
-      case other =>
-        fail(s"Expected a JSON object: ${other.toJSON}")
-
-  private def arr(v: JSONValue): List[JSONValue] =
-    v match
-      case JSONArray(elems) =>
-        elems.toList
-      case other =>
-        fail(s"Expected a JSON array: ${other.toJSON}")
-
-  private def str(v: JSONValue): String =
-    v match
-      case JSONString(s) =>
-        s
-      case other =>
-        fail(s"Expected a JSON string: ${other.toJSON}")
+  private val fixture: Map[String, JSONValue] = LeanFixture.load(
+    getClass,
+    "/wvlet/lang/engine/fusion-traces.json"
+  )
 
   /** A traced value as text: an avg's fraction as a double */
   private def cell(v: JSONValue): String =
@@ -252,7 +224,7 @@ class FuseAggregatesConformanceTest extends UniTest:
     .map((w, i) => s"${call(agg)} filter (where ${w}) as v${i}")
     .mkString("select ", ", ", s" from t where ${filters.map(w => s"(${w})").mkString(" or ")}")
 
-  private val cases = arr(fixture("cases")).map(obj)
+  private val cases = fixture.objects("cases")
 
   test("the fixture has traces") {
     cases.size shouldBe 8
@@ -290,7 +262,7 @@ class FuseAggregatesConformanceTest extends UniTest:
     }
   }
 
-  private val joinCases = arr(fixture("joins")).map(obj)
+  private val joinCases = fixture.objects("joins")
 
   /** An aggregate over t joined to `d` on its key, and the same aggregate over t alone */
   private def joined(agg: String, d: String): String =

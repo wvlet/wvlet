@@ -1,6 +1,5 @@
 package wvlet.lang.compiler.codegen
 
-import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.DBType
 import wvlet.lang.access.Grantee
 import wvlet.lang.api.StatusCode
@@ -64,13 +63,16 @@ class WvletGenerator(
       case _ =>
         e
 
-  /** Whether a key can be written before the colon of an entry, where a number would be a string */
+  /** Whether a key can be written before the colon of an entry */
   private def isMapKey(k: Expression): Boolean =
     k match
       case s: StringLiteral =>
         !s.unquotedValue.contains('"')
-      case _: Identifier =>
+      case _: (Identifier | LongLiteral | BooleanLiteral | NullLiteral) =>
         true
+      case d: DecimalLiteral =>
+        // A whole number past 64 bits
+        d.stringValue.forall(c => c.isDigit || c == '_')
       case _ =>
         false
 
@@ -146,6 +148,8 @@ class WvletGenerator(
               )
             ) + ws + indentedBrace(concatStmts(f.body))
           }
+        case t: TransactionBlock if t.rollback =>
+          unsupportedNode("A transaction that ends with ROLLBACK", t.span)
         case t: TransactionBlock =>
           code(t) {
             text("transaction") + ws + indentedBrace(concatStmts(t.body))
@@ -178,13 +182,13 @@ class WvletGenerator(
           false
 
   // `describe apply f` would read as `describe <table>`, and `pivot on a apply f` as three keys, so
-  // a step after them keeps `|`
+  // a step after them needs `|`
   private def applyHead(child: Relation): Doc =
     child match
       case _: Describe | _: Pivot =>
-        text("|")
+        text(s"| ${WvletParser.applyKeyword}")
       case EmptyGroups() =>
-        text("|")
+        text(s"| ${WvletParser.applyKeyword}")
       case _ =>
         text(WvletParser.applyKeyword)
 
@@ -939,7 +943,18 @@ class WvletGenerator(
             relationWithFrom(j.right)(using InStatement)
           else
             // Its steps would apply to the join
-            codeBlock(relation(j.right)(using InStatement))
+            val block = codeBlock(relation(j.right)(using InStatement))
+            // The braces hide the name of a sampled table
+            j.right match
+              case s: Sample =>
+                group(
+                  wl(
+                    block,
+                    JoinInput.visibleName(s.child).map(n => wl("as", expr(NameExpr.fromString(n))))
+                  )
+                )
+              case _ =>
+                block
 
         val asof: Option[Doc] =
           if j.asof then
@@ -997,10 +1012,11 @@ class WvletGenerator(
               else
                 // In parentheses, the keys would be a condition
                 Some(wl("on", cl(expr(u.columns.head) :: u.columns.tail.map(listedName))))
+            case JoinOn(column: Identifier, _) =>
+              // `on ok` would join on the columns ok of both sides
+              Some(wl("on", paren(expr(column))))
             case u: JoinOn =>
               Some(wl("on", expr(u.expr)))
-            case u: JoinOnEq =>
-              Some(wl("on", expr(Expression.concatWithEq(u.keys))))
 
         code(j) {
           group(left + joinType + ws + right + nest(wsOrNL + cond))
@@ -1010,6 +1026,15 @@ class WvletGenerator(
         code(u) {
           relation(Dedup(Concat(u.left, u.right, u.span), u.span))
         }
+      case other =>
+        combinedRelation(other)
+
+  /**
+    * Set operations, samples, pivots, and writes, apart from `relation` for the size of its stack
+    * frame
+    */
+  private def combinedRelation(r: Relation)(using sc: SyntaxContext): Doc =
+    r match
       case s: SetOperation =>
         // TODO union is not supported in Wvlet. Replace tree to dedup(concat)
         val op              = s.toWvOp
@@ -1203,6 +1228,12 @@ class WvletGenerator(
           code(c) {
             group(wl("cast", "as", expr(c.target)))
           }
+      case other =>
+        appliedRelation(other)
+
+  /** Applied functions, `show`, and calls, apart from `relation` for the size of its stack frame */
+  private def appliedRelation(r: Relation)(using sc: SyntaxContext): Doc =
+    r match
       case p: PartialQueryApply =>
         val partialQueryCall =
           if p.args.isEmpty then
@@ -1303,7 +1334,7 @@ class WvletGenerator(
             if r.args.isEmpty then
               expr(r.flowName)
             else
-              expr(r.flowName) + paren(cl(r.args.map(a => expr(a))))
+              expr(r.flowName) + paren(cl(r.args.map(a => expr(itemArg(a)))))
           wl("run", "flow", call)
         }
       case c: CallTool =>
@@ -1318,10 +1349,19 @@ class WvletGenerator(
               case f: FunctionArg if f.name.isDefined =>
                 wl(fieldName(f.name.get.name) + ":", expr(f.value))
               case a =>
-                expr(a)
+                expr(itemArg(a))
             }
           wl("call", target + paren(cl(args)))
         }
+      case other =>
+        flowRelation(other)
+
+  /**
+    * Stages and steps of a flow, and what is left, apart from `relation` for the size of its stack
+    * frame
+    */
+  private def flowRelation(r: Relation)(using sc: SyntaxContext): Doc =
+    r match
       // Flow-related relations
       case s: StageDef =>
         // Note: inputRefs are tracked for dependency analysis but the body already contains
@@ -1431,6 +1471,8 @@ class WvletGenerator(
               .map {
                 case f: FunctionArg if f.name.isDefined =>
                   wl(fieldName(f.name.get.name), "=", expr(f.value))
+                case f: FunctionArg =>
+                  expr(itemArg(f))
                 case p =>
                   expr(p)
               }
@@ -1752,7 +1794,7 @@ class WvletGenerator(
       if name.matches("[A-Za-z_][A-Za-z0-9_]*") && !WvletToken.keywords.exists(_.str == name) then
         name
       else
-        s"'${name.replace("'", "\\'")}'"
+        s"'${name.replace("'", "''")}'"
     wl(g.kind, quoted)
 
   /**
@@ -1764,14 +1806,30 @@ class WvletGenerator(
     */
   private def operand(e: Expression)(using sc: SyntaxContext): Doc =
     e match
+      // Has parentheses of its own
+      case r: RLikeExpression if config.sqlDBType.supportRLike =>
+        expr(r)
       // `not regexp_matches(...)` would negate the comparison it is an operand of
       case _: CaseExpr | _: IfExpr | _: NotRLike | _: NotBetween | _: ShouldExpr | _: LambdaExpr =>
         paren(expr(e))
       // The escape character would go on with the next operator
       case l: LikeExpression if l.escape.isDefined =>
         paren(expr(l))
+      // The inlined body of a def
+      case t: TypedExpression if SqlPrecedence.of(t) < SqlPrecedence.Atom =>
+        paren(expr(t))
       case _ =>
         expr(e)
+
+  /**
+    * An operand of `and`, `or`, or `not`. A rewrite puts an `or` below an `and` without parentheses
+    */
+  private def condition(e: Expression, precedence: Int)(using sc: SyntaxContext): Doc =
+    e match
+      case c: LogicalConditionalExpression if SqlPrecedence.of(c) < precedence =>
+        paren(expr(c))
+      case _ =>
+        operand(e)
 
   /** An item of `in (...)`, which takes no condition */
   private def listItem(e: Expression)(using sc: SyntaxContext): Doc =
@@ -1918,7 +1976,9 @@ class WvletGenerator(
         // The columns of `on k` could be ambiguous with the left side
         val keepsKeys =
           j.cond match
-            case NoJoinCriteria | _: JoinOn | _: JoinOnEq =>
+            case JoinOn(_: Identifier, _) =>
+              false
+            case NoJoinCriteria | _: JoinOn =>
               true
             case _ =>
               false
@@ -2014,6 +2074,9 @@ class WvletGenerator(
       case _ =>
         false
 
+  /** Whether the plan is from SQL text, which means what its database does */
+  private def ofSqlText: Boolean = fromSQL || ctx.compilationUnit.isSQL
+
   /** SQL that Wvlet has no form of. An operand is evaluated once, where its hole is */
   private def sqlTemplate(parts: (Doc | String)*): Doc =
     val body = parts.map {
@@ -2091,12 +2154,36 @@ class WvletGenerator(
       case _ =>
         false
 
-  /** An item of a list where `x = v` would name v */
+  /** Whether the text of `e` starts with `x = `, which Wvlet reads as a name for the rest */
+  @scala.annotation.tailrec
+  private def startsWithAssignment(e: Expression): Boolean =
+    e match
+      case _ if isAssignment(e) =>
+        true
+      case b: BinaryExpression =>
+        startsWithAssignment(b.left)
+      case l: LikeExpression =>
+        startsWithAssignment(l.left)
+      case b: Between =>
+        startsWithAssignment(b.e)
+      case u @ (_: IsNull | _: IsNotNull | _: TypedExpression | _: In | _: NotIn) =>
+        startsWithAssignment(u.children.head)
+      case _ =>
+        false
+
+  /** An item of a list where `x = v` would name v, which takes the rest of the item */
   private def notAssignment(e: Expression)(using sc: SyntaxContext): Doc =
-    if isAssignment(e) then
+    if startsWithAssignment(e) then
       paren(expr(e))
     else
       expr(e)
+
+  /** An argument in a list where `x = v` always names v: of table functions, flows, and tools */
+  private def itemArg(a: FunctionArg): FunctionArg =
+    if a.name.isEmpty && a.paramName.isEmpty && startsWithAssignment(a.value) then
+      a.copy(value = ParenthesizedExpression(a.value, a.value.span))
+    else
+      a
 
   /**
     * An argument of a scalar or aggregate call, where `x = v` names an argument if the function has
@@ -2248,9 +2335,9 @@ class WvletGenerator(
             Option.when(f.isDistinct)(text("distinct")),
             f.name.map(n => fieldName(n.name) + ws + text("=")),
             f.value match
-              case v if f.name.isEmpty && f.paramName.isEmpty =>
-                notAssignment(v)
-              // `x = a = b` would compare `x = a` with b
+              case v if f.name.isEmpty && f.paramName.isEmpty && isAssignment(v) =>
+                paren(expr(v))
+              // `x = a = b` is hard to read
               case c: BinaryExpression
                   if f.name.nonEmpty && !c.isInstanceOf[ArithmeticBinaryExpr] =>
                 paren(expr(c))
@@ -2275,371 +2362,403 @@ class WvletGenerator(
               s += text(f.frameType.expr) + "[" + f.start.wvExpr + "," + f.end.wvExpr + "]"
             }
           wl("over", paren(wl(s.result())))
-        case Eq(left, n: NullLiteral, _) =>
-          wl(operand(left), "is", expr(n))
-        case NotEq(left, n: NullLiteral, _) =>
-          wl(operand(left), "is not", expr(n))
-        case IsNull(child, _) =>
-          wl(operand(child), "is null")
-        case IsNotNull(child, _) =>
-          wl(operand(child), "is not null")
-        case d @ DistinctFrom(_, _: BooleanLiteral, _) =>
-          truthTest(d, whenNull = true)
-        case d @ NotDistinctFrom(_, _: BooleanLiteral, _) =>
-          truthTest(d, whenNull = false)
-        case DistinctFrom(left, right, _) =>
-          sqlTemplate(hole(left), " is distinct from ", hole(right))
-        case NotDistinctFrom(left, right, _) =>
-          sqlTemplate(hole(left), " is not distinct from ", hole(right))
-        case a: ArithmeticUnaryExpr =>
-          a.sign match
-            case Sign.NoSign =>
-              expr(a.child)
-            case Sign.Positive =>
-              signed("+", a.child)
-            case Sign.Negative =>
-              signed("-", a.child)
-        case l: LikeExpression =>
-          // Handle LIKE and NOT LIKE with optional ESCAPE clause
-          val escapeClause = l.escape.map(e => ws + text("escape") + ws + expr(e)).getOrElse(empty)
-          val left         =
-            l.left match
-              case _: LikeExpression =>
-                paren(expr(l.left))
-              case e =>
-                operand(e)
-          left + ws + text(l.operatorName) + ws + operand(l.right) + escapeClause
-        case r: RLikeExpression =>
-          // Wvlet doesn't have native RLIKE, translate to regexp_matches
-          r match
-            case _: RLike =>
-              text("regexp_matches") + paren(cl(expr(r.left), expr(r.right)))
-            case _: NotRLike =>
-              text("not") + ws + text("regexp_matches") + paren(cl(expr(r.left), expr(r.right)))
-        case c: LogicalConditionalExpression =>
-          operand(c.left) + wsOrNL + text(c.operatorName) + ws + operand(c.right)
-        case ArithmeticBinaryExpr(BinaryExprType.DivideInt, l, r, _)
-            if WvletGenerator.isInteger(l) && WvletGenerator.isInteger(r) =>
-          receiver(l) + text(".div") + paren(expr(r))
-        case ArithmeticBinaryExpr(BinaryExprType.DivideInt, l, r, _) =>
-          sqlTemplate("(", hole(l), " // ", hole(r), ")")
-        case a @ ArithmeticBinaryExpr(_, l, r, _)
-            if (
-              fromSQL || ctx.compilationUnit.isSQL
-            ) && WvletGenerator.isTextAddition(a) =>
-          // The + of Wvlet would join the text
-          sqlTemplate("(", hole(l), " + ", hole(r), ")")
-        case ArithmeticBinaryExpr(BinaryExprType.Divide, l, r, _)
-            if (
-              fromSQL || ctx.compilationUnit.isSQL
-            ) && config.sqlDBType == DBType.Trino &&
-              !WvletGenerator.isFraction(l) && !WvletGenerator.isFraction(r) =>
-          // Trino drops the fraction if both are integers, and the / of Wvlet doesn't
-          sqlTemplate("(", hole(l), " / ", hole(r), ")")
-        case b: BinaryExpression =>
-          wl(operand(b.left), b.operatorName, operand(b.right))
-        case s: StringPart =>
-          text(s.stringValue)
-        case i: IntervalLiteral =>
-          val d = DurationText
-            .of(i)
-            .getOrElse(
-              throw StatusCode
-                .NOT_IMPLEMENTED
-                .newException(s"${i.sqlExpr} can't be converted to Wvlet")
-            )
-          text(s"'${d}':duration")
-        case d: DurationLiteral =>
-          text(d.stringValue)
-        case g: GenericLiteral =>
-          text(s"${g.value.stringValue}:") + typeAfterColon(g.literalType)
-        case c: ConfigItem =>
-          wl(expr(c.key) + ":", expr(c.value))
-        case b: BinaryLiteral =>
-          text(s"from_hex('${b.hex}')")
-        case d: DecimalLiteral if d.stringValue.headOption.exists(_.isLetter) =>
-          // DECIMAL '1.5'
-          d.dataType match
-            case t: DataType.DecimalType if d.value.matches("-?\\d+(\\.\\d+)?") =>
-              text(s"'${d.value}':") + typeAfterColon(t)
-            case _ =>
-              unsupportedNode(d.stringValue, d.span)
-        case j: JsonLiteral =>
-          expr(GenericLiteral(DataType.JsonType, SingleQuoteString(j.value, j.span), j.span))
-        case l: Literal =>
-          text(l.stringValue)
-        case bq: BackquoteInterpolatedIdentifier =>
-          val p    = expr(bq.prefix)
-          val body = bq
-            .parts
-            .map {
-              case s: StringPart =>
-                text(s.value.replace("`", "\\`").replace("${", "\\${"))
-              case e =>
-                text("${") + expr(e) + text("}")
-            }
-          p + text("`") + concat(body) + text("`")
-        case w: Wildcard =>
-          text(w.toWvletAttributeName)
-        case i: Identifier =>
-          ownName(i)
-        case s: SortItem =>
-          wl(
-            operand(s.sortKey),
-            s.ordering.map(x => text(x.expr)),
-            s.nullOrdering.map(x => text(x.expr))
-          )
-        case a: Alias =>
-          wl(expr(a.expr), "as", expr(a.nameExpr))
-        case s: SingleColumn =>
-          val item      = notAssignment(s.expr)
-          val firstWord = formatter.render(0, item).takeWhile(c => c.isLetterOrDigit || c == '_')
-          val left      =
-            if firstWord == WvletToken.THIS.str then
-              // The list of columns would end before `this`
-              paren(item)
-            else
-              item
-          val leftStr = formatter.render(0, left)
-          // Its text may start with a comment
-          val isOwnName = s.expr.isInstanceOf[Identifier] && (s.expr eq s.nameExpr)
-          if s.nameExpr.isEmpty || isOwnName then
-            left
-          else if s.expr.isInstanceOf[StringLiteral] ||
-            leftStr != s.nameExpr.toWvletAttributeName
-          then
-            group(left + wsOrNL + "as" + ws + aliasName(s.nameExpr))
-          else
-            left
-        case a: Attribute =>
-          text(a.fullName)
-        case t: TypedExpression =>
-          expr(t.child)
-        case p: ParenthesizedExpression =>
-          paren(expr(p.child))
-        case i: InterpolatedString =>
-          // TODO: Switch sql"..." (single quote) or sql""" ... """ (triple quote)
-          def doc(e: Expression): Doc =
-            e match
-              case s: StringPart =>
-                text(
-                  if i.isTripleQuote then
-                    s.value.replace("${", "\\${")
-                  else if i.prefix.leafName == FlowShell.Prefix then
-                    s.value.replace("${", "\\${").replace("\"", "\\\"")
-                  else
-                    escapedPart(s.value)
-                )
-              case other =>
-                text("$") + brace(expr(e))
-
-          def loop(lst: List[Expression]): Doc =
-            lst match
-              case Nil =>
-                empty
-              case head :: Nil =>
-                doc(head)
-              case head :: tail =>
-                doc(head) + loop(tail)
-
-          // Not in backquotes, as in json"...", though a column of this name needs them
-          val prefix =
-            if i.prefix.isEmpty then
-              empty
-            else
-              text(i.prefix.leafName)
-
-          val quote =
-            if i.isTripleQuote then
-              text("\"\"\"")
-            else
-              text("\"")
-          prefix + quote + loop(i.parts) + quote
-        case s: SubQueryExpression =>
-          val wv =
-            if startsWithDefs(s.query) then
-              // `{ with` would start a struct
-              text("from") + ws + codeBlock(relation(s.query)(using InStatement))
-            else
-              relationWithFrom(s.query)(using InStatement)
-          codeBlock(wv)
-        case i: IfExpr =>
-          wl("if", expr(i.cond), "then", block(expr(i.onTrue)), "else", block(expr(i.onFalse)))
-        case n @ Not(_: Not, _) =>
-          wl("not", paren(expr(n.child)))
-        case n: Not =>
-          wl("not", operand(n.child))
-        case l: ListExpr =>
-          cl(l.exprs.map(x => expr(x)))
-        case d @ DotRef(qual: Expression, name: NameExpr, _, _) =>
-          receiver(qual) + text(".") + memberName(name)
-        case in: In =>
-          val left  = operand(in.a)
-          val right = cl(in.list.map(listItem))
-          wl(left, "in", paren(right))
-        case notIn: NotIn =>
-          val left  = operand(notIn.a)
-          val right = cl(notIn.list.map(listItem))
-          wl(left, "not in", paren(right))
-        case tupleIn: TupleIn =>
-          val left  = expr(tupleIn.tuple)
-          val right = cl(tupleIn.list.map(listItem))
-          wl(left, "in", paren(right))
-        case tupleNotIn: TupleNotIn =>
-          val left  = expr(tupleNotIn.tuple)
-          val right = cl(tupleNotIn.list.map(listItem))
-          wl(left, "not in", paren(right))
-        case tupleInRel: TupleInRelation =>
-          val left  = expr(tupleInRel.tuple)
-          val right = codeBlock(relation(tupleInRel.in)(using InStatement))
-          wl(left, "in", right)
-        case tupleNotInRel: TupleNotInRelation =>
-          val left  = expr(tupleNotInRel.tuple)
-          val right = codeBlock(relation(tupleNotInRel.in)(using InStatement))
-          wl(left, "not in", right)
-        case e: Exists =>
-          wl("exists", expr(e.child))
-        case a: ArrayConstructor =>
-          bracket(cl(a.values.map(x => expr(x))))
-        case r: RowBag =>
-          text("{") + cl(r.rows.map(x => expr(x))) + text("}")
-        case r: RowConstructor =>
-          paren(cl(r.values.map(x => expr(x))))
-        case a: ArrayAccess =>
-          receiver(a.arrayExpr) + text("[") + expr(a.index) + text("]")
-        case c: CaseExpr =>
-          wl(
-            // A case has no end, so one inside would take the branches after it
-            wl("case", c.target.map(operand)),
-            c.whenClauses
-              .map { w =>
-                nest(newline + wl("when", operand(w.condition), "then", operand(w.result)))
-              },
-            c.elseClause
-              .map { e =>
-                nest(newline + wl("else", operand(e)))
-              }
-          )
-        case l: LambdaExpr if l.args.isEmpty =>
-          unsupportedNode("A lambda without parameters", l.span)
-        case l: LambdaExpr =>
-          val args = paren(cl(l.args.map(expr(_))))
-          wl(args, "->", expr(l.body))
-        case s: StructValue =>
-          val fields = s
-            .fields
-            .map { f =>
-              val name =
-                if WvletToken.keywords.exists(_.str == f.name) then
-                  // `{count` starts a query
-                  text(quoted(f.name))
-                else
-                  keyName(f.name)
-              wl(name + ":", expr(f.value))
-            }
-          brace(cl(fields))
-        case m: MapValue =>
-          mapOf(m.entries.map(e => e.key -> e.value))
-        case b: Between =>
-          wl(operand(b.e), "between", operand(b.a), "and", operand(b.b))
-        case b: NotBetween =>
-          // Wvlet has no `not between`
-          wl("not", paren(wl(operand(b.e), "between", operand(b.a), "and", operand(b.b))))
-        // Wvlet has no type with both
-        case Cast(child, t: DataType.TimestampType, false, _)
-            if t.withTimeZone && t.precision.nonEmpty =>
-          sqlTemplate("cast(", hole(child), s" as ${sqlTypeName(t)})")
-        case c: Cast
-            if c.tryCast && !(
-              fromSQL || ctx.compilationUnit.isSQL
-            ) =>
-          text("try_cast") + paren(wl(expr(c.child), "as", typeAfterColon(c.castType)))
-        case c: Cast if c.tryCast =>
-          sqlTemplate("try_cast(", hole(c.child), s" as ${sqlTypeName(c.castType)})")
-        case Cast(s: StringLiteral, DataType.DurationType, false, _) =>
-          // INTERVAL '1 month 2 days'
-          expr(GenericLiteral(DataType.DurationType, s, s.span))
-        case c: Cast =>
-          // `::` cast keeps type parameters (e.g. decimal[7,2]), which `.to_xxx` cannot express
-          val value =
-            c.child match
-              // `*::` would read as one operator
-              case _: Wildcard | DotRef(_, _: Wildcard, _, _) =>
-                paren(expr(c.child))
-              // Nothing may follow the window of a function
-              case f: FunctionApply if f.window.nonEmpty =>
-                paren(expr(f))
-              case w: WindowApply =>
-                paren(expr(w))
-              case child =>
-                tightOperand(child)
-          value + text("::") + typeAfterColon(c.castType)
-        case a: AtTimeZone =>
-          receiver(a.expr) + text(".atTimeZone") + paren(expr(a.timezone))
-        case c: Collate =>
-          throw StatusCode
-            .NOT_IMPLEMENTED
-            .newException(s"Wvlet has no syntax for COLLATE ${c.collation}")
-        case n: NativeExpression =>
-          text(n.name)
-        case u: UserFunctionCall =>
-          text(u.name) + paren(cl(u.args.map(expr)))
-        case p: PivotKey =>
-          wl(
-            expr(p.name),
-            if p.values.isEmpty then
-              None
-            else
-              Some(wl("in", paren(cl(p.values.map(expr)))))
-          )
-        case s: ShouldExpr =>
-          val left  = expr(s.left)
-          val right = expr(s.right)
-          val op    = s.testType.expr
-          wl(left, op, right)
-        case s: SaveOption =>
-          val key =
-            s.key match
-              case k: UnquotedIdentifier =>
-                // A name such as $compression has no quoted form in the options of save
-                code(k)(text(k.unquotedValue))
-              case k =>
-                expr(k)
-          wl(key + ":", expr(s.value))
-        case d: DefArg =>
-          wl(
-            fieldName(d.name.name) + ":" + typeAfterColon(d.givenDataType),
-            d.defaultValue.map(x => wl("=", expr(x)))
-          )
-        case f: FieldDef =>
-          group(
-            wl(
-              fieldName(f.name.name) + ":",
-              expr(f.fieldType) +
-                Option.when(f.params.nonEmpty)(
-                  bracket(cl(f.params.map(p => text(declarationOf(p)))))
-                ),
-              Option.when(f.primaryKey)(text("primary key")),
-              Option.when(f.unique)(text("unique")),
-              Option.when(f.notNull)(text("not null")),
-              f.body.map(b => wl("=", expr(b)))
-            )
-          )
-        case f: FunctionDef =>
-          functionDef(f)
-        case _: This =>
-          text("this")
-        case e: Extract =>
-          // Convert EXTRACT(field FROM expr) to expr.extract(field)
-          receiver(e.expr) + text(".extract") + paren(text(s"'${e.interval.toString.toLowerCase}'"))
-        case r: Rollup =>
-          // Print as a function-style grouping key; SQL generators emit it back as ROLLUP(...)
-          text("rollup") + paren(cl(r.groupingKeys.map(x => expr(x))))
-        case c: Cube =>
-          text("cube") + paren(cl(c.groupingKeys.map(x => expr(x))))
         case other =>
-          unsupportedNode(other.nodeName, other.span)
+          operatorExpr(other)
     }
+
+  /** Operators, literals, and names, apart from `expr` for the size of its stack frame */
+  private def operatorExpr(e: Expression)(using sc: SyntaxContext): Doc =
+    e match
+      case Eq(left, n: NullLiteral, _) =>
+        wl(operand(left), "is", expr(n))
+      case NotEq(left, n: NullLiteral, _) =>
+        wl(operand(left), "is not", expr(n))
+      case IsNull(child, _) =>
+        wl(operand(child), "is null")
+      case IsNotNull(child, _) =>
+        wl(operand(child), "is not null")
+      case d @ DistinctFrom(_, _: BooleanLiteral, _) =>
+        truthTest(d, whenNull = true)
+      case d @ NotDistinctFrom(_, _: BooleanLiteral, _) =>
+        truthTest(d, whenNull = false)
+      case DistinctFrom(left, right, _) =>
+        sqlTemplate(hole(left), " is distinct from ", hole(right))
+      case NotDistinctFrom(left, right, _) =>
+        sqlTemplate(hole(left), " is not distinct from ", hole(right))
+      case a: ArithmeticUnaryExpr =>
+        a.sign match
+          case Sign.NoSign =>
+            expr(a.child)
+          case Sign.Positive =>
+            signed("+", a.child)
+          case Sign.Negative =>
+            signed("-", a.child)
+      case l: LikeExpression =>
+        // Handle LIKE and NOT LIKE with optional ESCAPE clause
+        val escapeClause = l.escape.map(e => ws + text("escape") + ws + expr(e)).getOrElse(empty)
+        val left         =
+          l.left match
+            case _: LikeExpression =>
+              paren(expr(l.left))
+            case e =>
+              operand(e)
+        left + ws + text(l.operatorName) + ws + operand(l.right) + escapeClause
+      case r: RLikeExpression if config.sqlDBType.supportRLike =>
+        sqlTemplate("(", hole(r.left), s" ${r.operatorName} ", hole(r.right), ")")
+      case r: RLikeExpression =>
+        // Wvlet doesn't have native RLIKE, translate to regexp_matches
+        r match
+          case _: RLike =>
+            text("regexp_matches") + paren(cl(expr(r.left), expr(r.right)))
+          case _: NotRLike =>
+            text("not") + ws + text("regexp_matches") + paren(cl(expr(r.left), expr(r.right)))
+      case c: LogicalConditionalExpression =>
+        val p = SqlPrecedence.of(c)
+        condition(c.left, p) + wsOrNL + text(c.operatorName) + ws + condition(c.right, p)
+      case ArithmeticBinaryExpr(BinaryExprType.DivideInt | BinaryExprType.DivideWhole, l, r, _)
+          if WvletGenerator.isInteger(l) && WvletGenerator.isInteger(r) =>
+        receiver(l) + text(".div") + paren(expr(r))
+      case a @ ArithmeticBinaryExpr(BinaryExprType.DivideWhole, _, _, _) =>
+        val (l, r) = a.wholeOperands
+        sqlTemplate("(", hole(l), " // ", hole(r), ")")
+      case ArithmeticBinaryExpr(BinaryExprType.DivideInt, l, r, _) =>
+        sqlTemplate("(", hole(l), " // ", hole(r), ")")
+      case a @ ArithmeticBinaryExpr(_, l, r, _) if ofSqlText && WvletGenerator.isTextAddition(a) =>
+        // The + of Wvlet would join the text
+        sqlTemplate("(", hole(l), " + ", hole(r), ")")
+      case ArithmeticBinaryExpr(BinaryExprType.Divide, l, r, _)
+          if ofSqlText && config.sqlDBType == DBType.Trino &&
+            !WvletGenerator.isFraction(l) && !WvletGenerator.isFraction(r) =>
+        // Trino drops the fraction if both are integers, and the / of Wvlet doesn't
+        sqlTemplate("(", hole(l), " / ", hole(r), ")")
+      case b: BinaryExpression =>
+        val right =
+          if SqlPrecedence.of(b) == SqlPrecedence.Comparison &&
+            b.right.isInstanceOf[ConditionalExpression]
+          then
+            // Wvlet reads `a = b in (1)` from left to right, and SQL as `a = (b in (1))`
+            paren(expr(b.right))
+          else
+            operand(b.right)
+        wl(operand(b.left), b.operatorName, right)
+      case s: StringPart =>
+        text(s.stringValue)
+      case i: IntervalLiteral =>
+        val d = DurationText
+          .of(i)
+          .getOrElse(
+            throw StatusCode
+              .NOT_IMPLEMENTED
+              .newException(s"${i.sqlExpr} can't be converted to Wvlet")
+          )
+        text(s"'${d}':duration")
+      case d: DurationLiteral =>
+        text(d.stringValue)
+      case g: GenericLiteral =>
+        text(s"${g.value.stringValue}:") + typeAfterColon(g.literalType)
+      case c: ConfigItem =>
+        wl(expr(c.key) + ":", expr(c.value))
+      case b: BinaryLiteral =>
+        text(s"from_hex('${b.hex}')")
+      case d: DecimalLiteral if d.stringValue.headOption.exists(_.isLetter) =>
+        // DECIMAL '1.5'
+        d.dataType match
+          case t: DataType.DecimalType if d.value.matches("-?\\d+(\\.\\d+)?") =>
+            text(s"'${d.value}':") + typeAfterColon(t)
+          case _ =>
+            unsupportedNode(d.stringValue, d.span)
+      case j: JsonLiteral =>
+        expr(GenericLiteral(DataType.JsonType, SingleQuoteString(j.value, j.span), j.span))
+      case l: Literal =>
+        text(l.stringValue)
+      case bq: BackquoteInterpolatedIdentifier =>
+        val p    = expr(bq.prefix)
+        val body = bq
+          .parts
+          .map {
+            case s: StringPart =>
+              text(s.value.replace("`", "\\`").replace("${", "\\${"))
+            case e =>
+              text("${") + expr(e) + text("}")
+          }
+        p + text("`") + concat(body) + text("`")
+      case w: Wildcard =>
+        text(w.toWvletAttributeName)
+      case i: Identifier =>
+        ownName(i)
+      case s: SortItem =>
+        val nulls = s
+          .nullOrdering
+          .orElse(
+            // Wvlet sorts NULLs last
+            Option.when(
+              ofSqlText && config.sqlDBType.sortsNullsHigh &&
+                s.ordering.contains(SortOrdering.Descending)
+            )(NullOrdering.NullIsFirst)
+          )
+        wl(operand(s.sortKey), s.ordering.map(x => text(x.expr)), nulls.map(x => text(x.expr)))
+      case a: Alias =>
+        wl(expr(a.expr), "as", expr(a.nameExpr))
+      case s: SingleColumn =>
+        val item      = notAssignment(s.expr)
+        val firstWord = formatter.render(0, item).takeWhile(c => c.isLetterOrDigit || c == '_')
+        val left      =
+          if firstWord == WvletToken.THIS.str then
+            // The list of columns would end before `this`
+            paren(item)
+          else
+            item
+        val leftStr = formatter.render(0, left)
+        // Its text may start with a comment
+        val isOwnName = s.expr.isInstanceOf[Identifier] && (s.expr eq s.nameExpr)
+        if s.nameExpr.isEmpty || isOwnName then
+          left
+        else if s.expr.isInstanceOf[StringLiteral] ||
+          leftStr != s.nameExpr.toWvletAttributeName
+        then
+          group(left + wsOrNL + "as" + ws + aliasName(s.nameExpr))
+        else
+          left
+      case a: Attribute =>
+        text(a.fullName)
+      case t: TypedExpression =>
+        expr(t.child)
+      case p: ParenthesizedExpression =>
+        paren(expr(p.child))
+      case i: InterpolatedString =>
+        // TODO: Switch sql"..." (single quote) or sql""" ... """ (triple quote)
+        def doc(e: Expression): Doc =
+          e match
+            case s: StringPart =>
+              text(
+                if i.isTripleQuote then
+                  s.value.replace("${", "\\${")
+                else if i.prefix.leafName == FlowShell.Prefix then
+                  s.value.replace("${", "\\${").replace("\"", "\\\"")
+                else
+                  escapedPart(s.value)
+              )
+            case other =>
+              text("$") + brace(expr(e))
+
+        def loop(lst: List[Expression]): Doc =
+          lst match
+            case Nil =>
+              empty
+            case head :: Nil =>
+              doc(head)
+            case head :: tail =>
+              doc(head) + loop(tail)
+
+        // Not in backquotes, as in json"...", though a column of this name needs them
+        val prefix =
+          if i.prefix.isEmpty then
+            empty
+          else
+            text(i.prefix.leafName)
+
+        val quote =
+          if i.isTripleQuote then
+            text("\"\"\"")
+          else
+            text("\"")
+        prefix + quote + loop(i.parts) + quote
+      case s: SubQueryExpression =>
+        val wv =
+          if startsWithDefs(s.query) then
+            // `{ with` would start a struct
+            text("from") + ws + codeBlock(relation(s.query)(using InStatement))
+          else
+            relationWithFrom(s.query)(using InStatement)
+        codeBlock(wv)
+      case other =>
+        compoundExpr(other)
+
+  /**
+    * Conditions, lists, casts, and what is left, apart from `expr` for the size of its stack frame
+    */
+  private def compoundExpr(e: Expression)(using sc: SyntaxContext): Doc =
+    e match
+      case i: IfExpr =>
+        wl("if", expr(i.cond), "then", block(expr(i.onTrue)), "else", block(expr(i.onFalse)))
+      case n @ Not(_: Not, _) =>
+        wl("not", paren(expr(n.child)))
+      case n: Not =>
+        wl("not", condition(n.child, SqlPrecedence.Not))
+      case l: ListExpr =>
+        cl(l.exprs.map(x => expr(x)))
+      case d @ DotRef(qual: Expression, name: NameExpr, _, _) =>
+        receiver(qual) + text(".") + memberName(name)
+      case in: In =>
+        val left  = operand(in.a)
+        val right = cl(in.list.map(listItem))
+        wl(left, "in", paren(right))
+      case notIn: NotIn =>
+        val left  = operand(notIn.a)
+        val right = cl(notIn.list.map(listItem))
+        wl(left, "not in", paren(right))
+      case tupleIn: TupleIn =>
+        val left  = expr(tupleIn.tuple)
+        val right = cl(tupleIn.list.map(listItem))
+        wl(left, "in", paren(right))
+      case tupleNotIn: TupleNotIn =>
+        val left  = expr(tupleNotIn.tuple)
+        val right = cl(tupleNotIn.list.map(listItem))
+        wl(left, "not in", paren(right))
+      case e: Exists =>
+        wl("exists", expr(e.child))
+      case a: ArrayConstructor =>
+        bracket(cl(a.values.map(x => expr(x))))
+      case r: RowBag =>
+        text("{") + cl(r.rows.map(x => expr(x))) + text("}")
+      case r: RowConstructor =>
+        paren(cl(r.values.map(x => expr(x))))
+      case a: ArrayAccess
+          if ofSqlText && config.sqlDBType.countsArraysFromZero && !a
+            .index
+            .isInstanceOf[StringLiteral] =>
+        // Wvlet counts from 1, and only the database knows an array from a map
+        sqlTemplate(hole(a.arrayExpr), "[", hole(a.index), "]")
+      case a: ArrayAccess =>
+        receiver(a.arrayExpr) + text("[") + expr(a.index) + text("]")
+      case c: CaseExpr =>
+        wl(
+          // A case has no end, so one inside would take the branches after it
+          wl("case", c.target.map(operand)),
+          c.whenClauses
+            .map { w =>
+              nest(newline + wl("when", operand(w.condition), "then", operand(w.result)))
+            },
+          c.elseClause
+            .map { e =>
+              nest(newline + wl("else", operand(e)))
+            }
+        )
+      case l: LambdaExpr if l.args.isEmpty =>
+        unsupportedNode("A lambda without parameters", l.span)
+      case l: LambdaExpr =>
+        val args = paren(cl(l.args.map(expr(_))))
+        wl(args, "->", expr(l.body))
+      case s: StructValue =>
+        val fields = s
+          .fields
+          .map { f =>
+            val name =
+              if WvletToken.keywords.exists(_.str == f.name) then
+                // `{count` starts a query
+                text(quoted(f.name))
+              else
+                keyName(f.name)
+            wl(name + ":", expr(f.value))
+          }
+        brace(cl(fields))
+      case m: MapValue =>
+        mapOf(m.entries.map(e => e.key -> e.value))
+      case b: Between =>
+        wl(operand(b.e), "between", operand(b.a), "and", operand(b.b))
+      case b: NotBetween =>
+        // Wvlet has no `not between`
+        wl("not", paren(wl(operand(b.e), "between", operand(b.a), "and", operand(b.b))))
+      // Wvlet has no type with both
+      case Cast(child, t: DataType.TimestampType, false, _)
+          if t.withTimeZone && t.precision.nonEmpty =>
+        sqlTemplate("cast(", hole(child), s" as ${sqlTypeName(t)})")
+      case c: Cast if c.tryCast && !ofSqlText =>
+        text("try_cast") + paren(wl(expr(c.child), "as", typeAfterColon(c.castType)))
+      case c: Cast if c.tryCast =>
+        sqlTemplate("try_cast(", hole(c.child), s" as ${sqlTypeName(c.castType)})")
+      case Cast(s: StringLiteral, DataType.DurationType, false, _) =>
+        // INTERVAL '1 month 2 days'
+        expr(GenericLiteral(DataType.DurationType, s, s.span))
+      case c: Cast =>
+        // `::` cast keeps type parameters (e.g. decimal[7,2]), which `.to_xxx` cannot express
+        val value =
+          c.child match
+            // `*::` would read as one operator
+            case _: Wildcard | DotRef(_, _: Wildcard, _, _) =>
+              paren(expr(c.child))
+            // Nothing may follow the window of a function
+            case f: FunctionApply if f.window.nonEmpty =>
+              paren(expr(f))
+            case w: WindowApply =>
+              paren(expr(w))
+            case child =>
+              tightOperand(child)
+        value + text("::") + typeAfterColon(c.castType)
+      case a: AtTimeZone =>
+        receiver(a.expr) + text(".atTimeZone") + paren(expr(a.timezone))
+      case c: Collate =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(s"Wvlet has no syntax for COLLATE ${c.collation}")
+      case n: NativeExpression =>
+        text(n.name)
+      case u: UserFunctionCall =>
+        text(u.name) + paren(cl(u.args.map(expr)))
+      case p: PivotKey =>
+        wl(
+          expr(p.name),
+          if p.values.isEmpty then
+            None
+          else
+            Some(wl("in", paren(cl(p.values.map(expr)))))
+        )
+      case s: ShouldExpr =>
+        val left  = expr(s.left)
+        val right = expr(s.right)
+        val op    = s.testType.expr
+        wl(left, op, right)
+      case s: SaveOption =>
+        val key =
+          s.key match
+            case k: UnquotedIdentifier =>
+              // A name such as $compression has no quoted form in the options of save
+              code(k)(text(k.unquotedValue))
+            case k =>
+              expr(k)
+        wl(key + ":", expr(s.value))
+      case d: DefArg =>
+        wl(
+          fieldName(d.name.name) + ":" + typeAfterColon(d.givenDataType),
+          d.defaultValue.map(x => wl("=", expr(x)))
+        )
+      case f: FieldDef =>
+        group(
+          wl(
+            fieldName(f.name.name) + ":",
+            expr(f.fieldType) +
+              Option.when(f.params.nonEmpty)(
+                bracket(cl(f.params.map(p => text(declarationOf(p)))))
+              ),
+            Option.when(f.primaryKey)(text("primary key")),
+            Option.when(f.unique)(text("unique")),
+            Option.when(f.notNull)(text("not null")),
+            f.body.map(b => wl("=", expr(b)))
+          )
+        )
+      case f: FunctionDef =>
+        functionDef(f)
+      case _: This =>
+        text("this")
+      case e: Extract =>
+        // Convert EXTRACT(field FROM expr) to expr.extract(field)
+        // The names that extract of the standard library takes for every engine
+        val field =
+          e.interval match
+            case IntervalField.DayOfWeek =>
+              "isodow"
+            case IntervalField.DayOfYear =>
+              "doy"
+            case f =>
+              f.name
+        receiver(e.expr) + text(".extract") + paren(text(s"'${field}'"))
+      case r: Rollup =>
+        // Print as a function-style grouping key; SQL generators emit it back as ROLLUP(...)
+        text("rollup") + paren(cl(r.groupingKeys.map(x => expr(x))))
+      case c: Cube =>
+        text("cube") + paren(cl(c.groupingKeys.map(x => expr(x))))
+      case other =>
+        unsupportedNode(other.nodeName, other.span)
 
   private def nameExpr(e: NameExpr)(using sc: SyntaxContext): Doc =
     e match
@@ -2783,11 +2902,7 @@ class WvletGenerator(
     keyName(name)
 
   /** The key of a struct, which can also be in single quotes */
-  private def keyName(name: String): Doc =
-    if NameExpr.isPlainName(name) && !NameExpr.isWvletReserved(name) then
-      text(name)
-    else
-      text(NameExpr.quotedInWvlet(name))
+  private def keyName(name: String): Doc = text(NameExpr.inWvlet(name))
 
   /** A relation to print in braces, without those of its own */
   private def subquery(r: Relation): Doc =
@@ -2810,8 +2925,6 @@ class WvletGenerator(
           false
         case u: UnaryRelation =>
           lacksFrom(u.child)
-        case q: Query =>
-          lacksFrom(q.body)
         case s: SetOperation =>
           lacksFrom(s.children.head)
         case j: Join =>
@@ -2827,7 +2940,7 @@ class WvletGenerator(
   private def unnest(u: Unnest)(using sc: SyntaxContext): Doc =
     text("unnest") + paren(cl(u.columns.map(notAssignment)))
 
-  /** The name of a table, which can't start with a word such as `count` though columns can */
+  /** The name of a table, where a keyword such as `count` is in quotes, unlike in a column */
   private def sourceName(e: NameExpr)(using sc: SyntaxContext): Doc =
     e match
       case DotRef(qual: NameExpr, name, _, _) =>
@@ -2852,7 +2965,7 @@ class WvletGenerator(
         // Wvlet would read the files of a workspace with this name
         unsupportedNode(s"${t.name.fullName} of a column", t.span)
       case t: TableFunctionCall =>
-        sourceName(t.name) + paren(cl(t.args.map(callArg)))
+        sourceName(t.name) + paren(cl(t.args.map(a => callArg(itemArg(a)))))
       case r: RawSQL =>
         expr(r.sqlExpr) + r.connector.map(c => ws + text("in") + ws + fieldName(c)).getOrElse(empty)
       case other =>
@@ -2954,7 +3067,7 @@ object WvletGenerator:
   /** Whether `e` is a `+` with a text, which adds numbers in SQL and joins texts in Wvlet */
   private[compiler] def isTextAddition(e: ArithmeticBinaryExpr): Boolean =
     e.exprType == BinaryExprType.Add &&
-      (e.left.dataType == DataType.StringType || e.right.dataType == DataType.StringType)
+      (e.left.dataType.isText || e.right.dataType.isText)
 
   /**
     * Whether `e` is an integer in Wvlet too, where `/` keeps the fraction. The type of other

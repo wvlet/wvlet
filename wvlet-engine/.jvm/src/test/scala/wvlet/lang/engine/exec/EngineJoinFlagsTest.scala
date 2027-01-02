@@ -27,11 +27,6 @@ import wvlet.uni.test.UniTest
   */
 class EngineJoinFlagsTest extends UniTest:
 
-  /** Plans as if tasks ran four at a time, running each when it is submitted */
-  private object FourAtATime extends TaskRunner:
-    def parallelism: Int                               = 4
-    def submit[A](task: () => A): TaskRunner.Handle[A] = TaskRunner.Sequential.submit(task)
-
   /** Computed while building, not set by the planner */
   private val buildState = Set("uniqueKeys")
 
@@ -64,16 +59,6 @@ class EngineJoinFlagsTest extends UniTest:
     Array(LongVec(PType.Int64, xs.toArray, null)),
     xs.size
   )
-
-  /** A table whose batches are its parts, so that a join over its scan runs as morsels */
-  private class Parts(val name: String) extends TableSource:
-    val schema: Schema                                          = EngineJoinFlagsTest.this.schema
-    private val parts                                           = Seq(batch(1L, 2L), batch(3L, 4L))
-    def scan(spec: ScanSpec): Iterator[Batch]                   = parts.iterator
-    override def canSplit: Boolean                              = true
-    override def scanSplits(spec: ScanSpec): Option[ScanSplits] = Some(
-      ScanSplits(parts.toIndexedSeq.map(b => () => Iterator.single(b)), () => ())
-    )
 
   private def morsels(op: Operator): Seq[MorselOp] =
     op match
@@ -138,7 +123,7 @@ class EngineJoinFlagsTest extends UniTest:
   }
 
   test("should keep every flag in the join of a Parallelizer pipeline") {
-    val parts    = Parts("l")
+    val parts    = PartsTable("l", schema, Seq(batch(1L, 2L), batch(3L, 4L)))
     val original = flipped(ScanOp(parts, parts.schema, None, None))
     val segments = morsels(Parallelizer(original, FourAtATime)).flatMap(_.segments)
     segments.size shouldBe 1

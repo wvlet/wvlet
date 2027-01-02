@@ -53,15 +53,27 @@ object EqualSubplans:
     if onlyScans(p) then
       None
     else
-      ShareSubplans.key(inlined(p))
+      inlined(p).flatMap(ShareSubplans.key)
 
-  private def inlined(p: RuntimePlan): RuntimePlan =
-    p match
-      case CTERef(cte, columns) =>
-        val body = inlined(cte.body)
-        Project(body, columns.indices.map(i => BExpr.ref(body.output(i))), columns)
-      case other =>
-        other.withChildren(other.children.map(inlined))
+  // CTEs that read each other twice would double the plan at each level
+  private val MaxInlinedNodes = 10_000
+
+  /** `p` with its shared reads inlined, unless that gives more than [[MaxInlinedNodes]] nodes */
+  private def inlined(p: RuntimePlan): Option[RuntimePlan] =
+    var nodes                               = 0
+    def expand(p: RuntimePlan): RuntimePlan =
+      nodes += 1
+      if nodes > MaxInlinedNodes then
+        p
+      else
+        p match
+          case CTERef(cte, columns) =>
+            val body = expand(cte.body)
+            Project(body, columns.indices.map(i => BExpr.ref(body.output(i))), columns)
+          case other =>
+            other.withChildren(other.children.map(expand))
+    val plan = expand(p)
+    Option.when(nodes <= MaxInlinedNodes)(plan)
 
   private def onlyScans(p: RuntimePlan): Boolean = StageCutter.onlyScans(p, throughCTEs = true)
 

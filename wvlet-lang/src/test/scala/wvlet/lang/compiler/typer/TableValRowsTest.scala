@@ -39,7 +39,7 @@ class TableValRowsTest extends UniTest:
       newCompiler,
       """def p = where id = 1
         |val w(id, b) = [[1, 'a'], [2, 'c']]
-        |val v(id, n) = [[1, (from w | p | count)]]
+        |val v(id, n) = [[1, (from w apply p | count)]]
         |from v""".stripMargin
     )
     sql shouldContain "id = 1"
@@ -67,6 +67,17 @@ class TableValRowsTest extends UniTest:
         |from counts""".stripMargin
     )
     sql shouldNotContain "from t"
+  }
+
+  test("should take the type of a column from all rows") {
+    def sqls(columns: String, rows: String, select: String): List[String] = List(
+      sqlOf(newCompiler, s"val t(${columns}) = ${rows}\nfrom t select ${select}"),
+      sqlOf(newCompiler, s"from ${rows} as t(${columns}) select ${select}")
+    )
+    sqls("id, v", "[[1, null], [2, 'Abc']]", "v.lower").foreach(_ shouldContain "lower(v)")
+    sqls("x", "[[1], [2.5]]", "x.to_int").foreach(_ shouldContain "trunc(x)")
+    sqls("id, v", "[[1, null], [2, 'Abc'.lower]]", "v.upper").foreach(_ shouldContain "upper(v)")
+    sqls("x", "[[null], [1], [2.5]]", "x.to_int").foreach(_ shouldContain "trunc(x)")
   }
 
 end TableValRowsTest

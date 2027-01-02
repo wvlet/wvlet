@@ -21,7 +21,6 @@ import wvlet.uni.cli.launcher.option
 import wvlet.uni.cloud.parquet.*
 import wvlet.uni.cloud.parquet.ColumnVector.*
 import wvlet.uni.cloud.parquet.format.CompressionCodec
-import wvlet.uni.cloud.parquet.format.LogicalType
 import wvlet.uni.cloud.plazma.MPC1
 import wvlet.uni.cloud.plazma.MPC1Compression
 import wvlet.uni.cloud.plazma.MPC1File
@@ -31,8 +30,6 @@ import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.cloud.storage.S3Config
 import wvlet.uni.log.LogSupport
 import wvlet.uni.msgpack.spi.Value
-import wvlet.uni.msgpack.spi.Value.DoubleValue
-import wvlet.uni.msgpack.spi.Value.LongValue
 import wvlet.uni.msgpack.spi.Value.StringValue
 
 import java.io.ByteArrayOutputStream

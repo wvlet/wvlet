@@ -35,7 +35,9 @@ import scala.collection.mutable
   * bytes while the engine compares UTF-16 code units). A timestamp constant T (micros) bounds `=`,
   * `<=` and `>` by T + 999ns: the engine floors TIMESTAMP(NANOS) values to micros, so a row at T +
   * 500ns equals T. For MILLIS and MICROS columns, which uni compares exactly, this is the same
-  * filter. With `numeric`, also:
+  * filter. An infinite NANOS value is a number of nanoseconds in 2262 (or 1677) to uni, so a bound
+  * past that range keeps the row groups at its end too, except in [[exact]], which no NANOS column
+  * reaches. With `numeric`, also:
   *
   *   - Decimal comparisons, with the constant as a `java.math.BigDecimal`. uni doesn't skip row
   *     groups by decimal statistics, so [[wvlet.lang.engine.catalog.DecimalStats]] checks them for
@@ -54,6 +56,13 @@ object ScanFilters:
       cond: VExpr,
       columnName: Int => Option[String],
       numeric: Boolean = false
+  ): Option[ParquetFilter] = toParquet(cond, columnName, numeric, infiniteNanos = true)
+
+  private def toParquet(
+      cond: VExpr,
+      columnName: Int => Option[String],
+      numeric: Boolean,
+      infiniteNanos: Boolean
   ): Option[ParquetFilter] =
     def go(e: VExpr): Option[ParquetFilter] =
       e match
@@ -69,9 +78,9 @@ object ScanFilters:
             y <- go(b)
           yield x || y
         case Compare(op, c: ColRef, k: Const) =>
-          columnName(c.index).flatMap(compare(_, c.ptype, op, k, numeric))
+          columnName(c.index).flatMap(compare(_, c.ptype, op, k, numeric, infiniteNanos))
         case Compare(op, k: Const, c: ColRef) =>
-          columnName(c.index).flatMap(compare(_, c.ptype, flip(op), k, numeric))
+          columnName(c.index).flatMap(compare(_, c.ptype, flip(op), k, numeric, infiniteNanos))
         case IsNullExpr(c: ColRef, negate, _) =>
           columnName(c.index).map { name =>
             if negate then
@@ -80,7 +89,7 @@ object ScanFilters:
               ParquetFilter.IsNull(name)
           }
         case InList(c: ColRef, values, _, false, _, _) =>
-          columnName(c.index).flatMap(equalities(_, c.ptype, values.toSeq, numeric))
+          columnName(c.index).flatMap(equalities(_, c.ptype, values.toSeq, numeric, infiniteNanos))
         case _ =>
           None
     go(cond)
@@ -122,7 +131,7 @@ object ScanFilters:
           realName(c.index).flatMap(compare(_, c.ptype, flip(op), k, numeric = true))
         // Without `numeric`: its floating-point and decimal leaves are implied, not exact
         case _ =>
-          toParquet(e, columnName, numeric = false)
+          toParquet(e, columnName, numeric = false, infiniteNanos = false)
     go(cond)
 
   /**
@@ -417,7 +426,8 @@ object ScanFilters:
       case _: OrExpr if refs(cond).size > 1 =>
         // Per branch, its single-position conjuncts by position
         val byPos = branches(cond).map { b =>
-          conjuncts(b)
+          Selection
+            .conjuncts(b)
             .flatMap { c =>
               refs(c).toList match
                 case List(i) =>
@@ -448,14 +458,6 @@ object ScanFilters:
       case _ =>
         None
 
-  /** The top-level conjuncts of `cond` */
-  def conjuncts(cond: VExpr): List[VExpr] =
-    cond match
-      case AndExpr(a, b) =>
-        conjuncts(a) ++ conjuncts(b)
-      case other =>
-        List(other)
-
   /**
     * A filter implied by `column` holding one of `values` (of type `t`, non-null): their [min, max]
     * range for ordered types, or up to 64 equalities otherwise. None when it can't be expressed
@@ -485,12 +487,13 @@ object ScanFilters:
       column: String,
       t: PType,
       values: Seq[Any],
-      numeric: Boolean
+      numeric: Boolean,
+      infiniteNanos: Boolean = true
   ): Option[ParquetFilter] =
     if values.isEmpty || values.size > 64 then
       None
     else
-      val eqs = values.map(v => compare(column, t, CmpOp.Eq, Const(v, t), numeric))
+      val eqs = values.map(v => compare(column, t, CmpOp.Eq, Const(v, t), numeric, infiniteNanos))
       Option.when(eqs.forall(_.isDefined))(eqs.flatten.reduce(_ || _))
 
   private def flip(op: CmpOp): CmpOp =
@@ -506,17 +509,54 @@ object ScanFilters:
       case other =>
         other
 
+  // The last whole second that TIMESTAMP(NANOS) has, and the first one negated
+  private val MaxNanosSecond = Long.MaxValue / 1000000000L
+
+  /** `f`, the filter of `column op micros`, or the values where an infinite NANOS one is */
+  private def orInfiniteNanos(
+      f: ParquetFilter,
+      column: String,
+      op: CmpOp,
+      micros: Long
+  ): ParquetFilter =
+    val col = ParquetFilter.col(column)
+    val max = MaxNanosSecond * ValueOps.MicrosPerSecond
+    op match
+      case CmpOp.Gt | CmpOp.Ge | CmpOp.Eq if micros > max =>
+        f || (col >= Instant.ofEpochSecond(MaxNanosSecond))
+      case CmpOp.Lt | CmpOp.Le | CmpOp.Eq if micros < -max =>
+        f || (col <= Instant.ofEpochSecond(-MaxNanosSecond))
+      case _ =>
+        f
+
+  /**
+    * The filter of `column op infinity`, or `-infinity` unless `positive`. The units of a file have
+    * different infinities, so no instant stands for it: what it doesn't rule out passes
+    */
+  private def infiniteCompare(column: String, op: CmpOp, positive: Boolean): ParquetFilter =
+    val col = ParquetFilter.col(column)
+    op match
+      case CmpOp.Eq | CmpOp.Ge if positive =>
+        col >= Instant.ofEpochSecond(MaxNanosSecond)
+      case CmpOp.Eq | CmpOp.Le if !positive =>
+        col <= Instant.ofEpochSecond(-MaxNanosSecond)
+      case _ =>
+        ParquetFilter.IsNotNull(column)
+
   private def compare(
       column: String,
       t: PType,
       op: CmpOp,
       k: Const,
-      numeric: Boolean
+      numeric: Boolean,
+      infiniteNanos: Boolean = true
   ): Option[ParquetFilter] =
     if k.value == null || k.ptype != t then
       None
     else if numeric && t == PType.Float64 then
       realCompare(column, op, k.value)
+    else if t.isTimestamp && ValueOps.isInfiniteTime(t, k.value) then
+      Option.when(infiniteNanos)(infiniteCompare(column, op, ValueOps.toLong(k.value) > 0))
     else
       val value: Option[Any] =
         t match
@@ -545,33 +585,40 @@ object ScanFilters:
           case _ =>
             None
       val col = ParquetFilter.col(column)
-      value.flatMap {
-        // The engine floors TIMESTAMP(NANOS) values to micros, while uni compares the nanos in
-        // the statistics: every nanosecond of the constant's micro equals it to the engine
-        case t: Instant if op == CmpOp.Eq || op == CmpOp.Le || op == CmpOp.Gt =>
-          val last = t.plusNanos(999)
-          op match
-            case CmpOp.Eq =>
-              Some(col >= t && col <= last)
-            case CmpOp.Le =>
-              Some(col <= last)
-            case _ =>
-              Some(col > last)
-        case v =>
-          op match
-            case CmpOp.Eq =>
-              Some(col === v)
-            case CmpOp.Lt =>
-              Some(col < v)
-            case CmpOp.Le =>
-              Some(col <= v)
-            case CmpOp.Gt =>
-              Some(col > v)
-            case CmpOp.Ge =>
-              Some(col >= v)
-            case CmpOp.Ne =>
-              None
-      }
+      value
+        .flatMap {
+          // The engine floors TIMESTAMP(NANOS) values to micros, while uni compares the nanos in
+          // the statistics: every nanosecond of the constant's micro equals it to the engine
+          case t: Instant if op == CmpOp.Eq || op == CmpOp.Le || op == CmpOp.Gt =>
+            val last = t.plusNanos(999)
+            op match
+              case CmpOp.Eq =>
+                Some(col >= t && col <= last)
+              case CmpOp.Le =>
+                Some(col <= last)
+              case _ =>
+                Some(col > last)
+          case v =>
+            op match
+              case CmpOp.Eq =>
+                Some(col === v)
+              case CmpOp.Lt =>
+                Some(col < v)
+              case CmpOp.Le =>
+                Some(col <= v)
+              case CmpOp.Gt =>
+                Some(col > v)
+              case CmpOp.Ge =>
+                Some(col >= v)
+              case CmpOp.Ne =>
+                None
+        }
+        .map { f =>
+          if infiniteNanos && t.isTimestamp then
+            orInfiniteNanos(f, column, op, ValueOps.toLong(k.value))
+          else
+            f
+        }
 
   /**
     * A floating-point comparison whose row groups uni may skip without losing rows the engine's

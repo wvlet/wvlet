@@ -18,40 +18,9 @@ import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
 class LongJoinTableTest extends UniTest:
-  private def nullsOf(xs: Seq[Any]): Array[Boolean] =
-    if xs.contains(null) then
-      xs.map(_ == null).toArray
-    else
-      null
+  private def ints(xs: Any*): Vec = Vec.fromValues(PType.Int32, xs)
 
-  private def ints(xs: Any*): Vec = IntVec(
-    PType.Int32,
-    xs.map {
-        case null =>
-          0
-        case i: Int =>
-          i
-      }
-      .toArray,
-    nullsOf(xs)
-  )
-
-  private def longs(xs: Any*): Vec = LongVec(
-    PType.Int64,
-    xs.map {
-        case null =>
-          0L
-        case l: Long =>
-          l
-      }
-      .toArray,
-    nullsOf(xs)
-  )
-
-  /** Runs tasks on the calling thread but reports parallelism, so builds partition their rows */
-  private object PartitioningRunner extends TaskRunner:
-    def parallelism: Int                               = 4
-    def submit[A](task: () => A): TaskRunner.Handle[A] = TaskRunner.Sequential.submit(task)
+  private def longs(xs: Any*): Vec = Vec.fromValues(PType.Int64, xs)
 
   private def joinBuild(build: Array[Vec], flat: Boolean, runner: TaskRunner): JoinBuild =
     val schema = Schema(build.indices.map(i => Field(s"k${i}", build(i).ptype)))
@@ -110,7 +79,7 @@ class LongJoinTableTest extends UniTest:
       val n       = 70000
       val build   = Array(longs((0 until n).map(i => (i % 40000).toLong * step - 7L)*))
       val probe   = Array(longs((0 until 5000).map(i => (i * 7).toLong * step - 7L + (i % 3))*))
-      val (jb, m) = flatMatches(build, probe, PartitioningRunner)
+      val (jb, m) = flatMatches(build, probe, FourAtATime)
       m.count(_.nonEmpty) shouldNotBe 0
       jb.uniqueKeys shouldBe false
   }
@@ -354,9 +323,9 @@ class LongJoinTableTest extends UniTest:
       )
     )
     val probe  = Array(longs(7L, 0L, 100L * 1000003L, 8L))
-    val skewed = joinBuild(build, flat = true, PartitioningRunner)
+    val skewed = joinBuild(build, flat = true, FourAtATime)
     skewed.usesFlatTable shouldBe false
-    val grouped = joinBuild(build, flat = false, PartitioningRunner)
+    val grouped = joinBuild(build, flat = false, FourAtATime)
     allMatches(skewed, probe) shouldBe allMatches(grouped, probe)
     allMatches(skewed, probe)(0).size shouldBe n - n / 100
   }

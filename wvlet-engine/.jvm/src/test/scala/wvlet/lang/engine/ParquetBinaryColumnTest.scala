@@ -34,8 +34,8 @@ class ParquetBinaryColumnTest extends UniTest:
       conn.close()
     path
 
-  private def firstRow(source: ParquetSource): Seq[Any] =
-    source.scan(ScanSpec()).next().row(0).toSeq
+  private def row(source: ParquetSource, i: Int): Seq[Any] =
+    source.scan(ScanSpec()).next().row(i).toSeq
 
   private def blob(s: String): Blob = Blob.wrap(s.getBytes("UTF-8"))
 
@@ -43,7 +43,8 @@ class ParquetBinaryColumnTest extends UniTest:
     val s = ParquetSource("t", file)
     s.schema.types.take(2) shouldBe
       IndexedSeq(PType.BinaryT, PType.StructT(List("x" -> PType.BinaryT)))
-    firstRow(s) shouldBe Seq(blob("ab"), Map("x" -> blob("q")), Seq(blob("z")))
+    row(s, 0) shouldBe Seq(blob("ab"), Map("x" -> blob("q")), Seq(blob("z")))
+    row(s, 1) shouldBe Seq(Blob.wrap(Array(0xff.toByte)), Map("x" -> null), Nil)
     // Their statistics are bytes, which a text filter must not be compared with
     s.canFilterOn("b") shouldBe false
     s.canRowFilterOn("b") shouldBe false
@@ -52,7 +53,7 @@ class ParquetBinaryColumnTest extends UniTest:
   test("should read them as text with binaryAsString") {
     val s = ParquetSource("t", file, binaryAsString = true)
     s.schema.types.take(2) shouldBe IndexedSeq(PType.Str, PType.StructT(List("x" -> PType.Str)))
-    firstRow(s) shouldBe Seq("ab", Map("x" -> "q"), Seq("z"))
+    row(s, 0) shouldBe Seq("ab", Map("x" -> "q"), Seq("z"))
     s.canRowFilterOn("b") shouldBe true
   }
 

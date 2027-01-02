@@ -126,7 +126,7 @@ final class JoinBuild(
         flat = null
         matched = null
         excluded = null
-        if hasLargeBloom then
+        if filtersHoldMemory then
           filters.foreach(_.dropRowFilter())
       }
       memory.release()
@@ -437,6 +437,7 @@ final class JoinBuild(
     else if filterKeys != null then
       // From every build key, not only the kept partitions'
       filterKeys.set(steps)
+      filtersHoldMemory = filterKeys.holdsBitmap
       filterKeys = null
     val keySteps =
       if parallelKeys then
@@ -501,10 +502,11 @@ final class JoinBuild(
       memory.spillHeadroom >= bytes && memory.room >= bytes + rows * JoinBuild.HashedBytesPerRow &&
         memory.reserveIfRoom(bytes)
     if fits then
-      hasLargeBloom = true
+      filtersHoldMemory = true
     fits
 
-  private var hasLargeBloom = false
+  // Whether a row filter takes memory reserved here, so that it must go with it
+  private var filtersHoldMemory = false
 
   /** The bytes of the build's chains, tables or direct index, and match marks */
   private def structureBytes: Long =
@@ -1077,7 +1079,6 @@ class HashJoinOp(
   private var buildMatched: Array[Boolean]  = null
   private var buildExcluded: Array[Boolean] = null
   private var emittedUnmatched              = false
-  private val leftWidth                     = left.schema.size
 
   /** Whether the output columns are deferred instead of gathered (`late_gather`) */
   var lateGather: Boolean = true
@@ -1122,6 +1123,38 @@ class HashJoinOp(
   /** Whether this join may be a stage of its pipeline's spill tail (`parallel_spill_stages`) */
   def withStagedSpillTails(enabled: Boolean): this.type =
     joinBuild.stagedSpillTails = enabled
+    this
+
+  /**
+    * Whether the narrow entries of the join's flat table give the row only the bits the build rows
+    * need (`narrow_join_entries`); set before the build is made
+    */
+  def withNarrowEntries(enabled: Boolean): this.type =
+    joinBuild.narrowEntries = enabled
+    this
+
+  /**
+    * Whether the join's flat table may pass [[LongJoinTable.MaxSlots]] slots when its entries take
+    * one Long (`large_flat_tables`); set before the build is made
+    */
+  def withLargeFlatTables(enabled: Boolean): this.type =
+    joinBuild.largeFlatTables = enabled
+    this
+
+  /**
+    * Whether the join's hash tables group string keys held as ASCII bytes by their bytes
+    * (`string_key_bytes`); set before the build is made
+    */
+  def withStringKeyBytes(enabled: Boolean): this.type =
+    joinBuild.stringKeyBytes = enabled
+    this
+
+  /**
+    * Whether a large build computes its key ranges, packed keys, partitions, and flat table on the
+    * build runner (`parallel_join_keys`); set before the build is made
+    */
+  def withParallelKeys(enabled: Boolean): this.type =
+    joinBuild.parallelKeys = enabled
     this
 
   /** Whether tasks fill a spilled build's Bloom filter (`spill_bloom_parallel_fill`) */

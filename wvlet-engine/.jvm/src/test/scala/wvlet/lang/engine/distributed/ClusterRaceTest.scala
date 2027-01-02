@@ -16,47 +16,24 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.query.QueryOutcome
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.query.InputMeter
 import wvlet.lang.compiler.query.QueryResources
-import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
-import wvlet.uni.test.UniTest
 
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /** [[RaceOp]]: a query run on the local engine and a cluster at once (`distributed_race_local`) */
-class ClusterRaceTest extends UniTest:
-  private val compiler = Compiler(
-    CompilerOptions(sourceFolders = List("spec/tpch"), workEnv = WorkEnv("spec/tpch"))
-  )
-
-  private def engine(o: OptimizerOptions = OptimizerOptions()): WvletEngine =
-    val e = WvletEngine(baseDir = "spec/tpch", optimizer = o)
-    EngineTPCHBench
-      .tables
-      .foreach(t => e.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
-    e
-
-  private def withQuery[A](name: String)(f: Context ?=> wvlet.lang.model.plan.Relation => A): A =
-    val unit      = compiler.localCompilationUnits.find(_.sourceFile.fileName == s"${name}.wv").get
-    given Context = compiler.compileSingleUnit(unit).context
-    f(EngineTPCHBench.queryOf(unit).get)
-
-  private def rows(e: WvletEngine, query: String): Seq[String] =
-    withQuery(query)(q =>
-      e.execute(GenSQL.expand(q, summon[Context])).toExternalRows().map(_.mkString("|")).sorted
-    )
-
+class ClusterRaceTest extends TpchClusterSuite:
   private def options: ClusterOptions = ClusterOptions()
     .withWorkers(2)
     .withWorkerThreads(2)
@@ -69,7 +46,7 @@ class ClusterRaceTest extends UniTest:
   // A cluster query of q3 and its rows as a ClusterOp
   private def clusterOp(e: WvletEngine, cluster: LocalCluster): ClusterOp =
     withQuery("q3") { q =>
-      val p = e.runtimePlan(GenSQL.expand(q, summon[Context]))
+      val p = e.runtimePlan(q)
       ClusterOp(cluster, cluster.prepare(p), p.schema)
     }
 
@@ -79,17 +56,29 @@ class ClusterRaceTest extends UniTest:
   // Wait until the cluster's workers dropped every attempt (they learn of an ended query from a
   // heartbeat)
   private def awaitDropped(cluster: LocalCluster): Unit =
-    val deadline = System.currentTimeMillis() + 10_000
-    while cluster.liveAttempts > 0 && System.currentTimeMillis() < deadline do
-      Thread.sleep(10)
-    cluster.liveAttempts shouldBe 0
+    eventually("the end of every attempt")(cluster.liveAttempts == 0)
     cluster.spoolFiles shouldBe 0
 
+  /**
+    * A local side that returns no rows, and runs until its query is cancelled. It fails after a
+    * minute, so that a test fails instead of hanging when nothing stops it.
+    */
+  private class Endless(val schema: Schema) extends Operator:
+    val closed                       = AtomicBoolean(false)
+    protected def nextBatch(): Batch =
+      val deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(1)
+      while System.nanoTime() < deadline do
+        QueryToken.check()
+        Thread.sleep(5)
+      throw IllegalStateException("Nothing stopped the local side")
+
+    override def close(): Unit = closed.set(true)
+
   test("should return the local rows and cancel the cluster query when the local side wins") {
-    val e       = engine()
+    val e       = tpchEngine()
     val cluster = LocalCluster(e, options)
     try
-      val expected = rows(engine(), "q3")
+      val expected = rows(tpchEngine(), "q3")
       val started  = CountDownLatch(1)
       // Every cluster task stalls, so the local side finishes first
       cluster.setOnTaskStart { (_, _, _, _) =>
@@ -97,8 +86,7 @@ class ClusterRaceTest extends UniTest:
         Thread.sleep(200)
       }
       val remote = clusterOp(e, cluster)
-      val q3     =
-        withQuery("q3")(q => e.noAccelerator().physicalPlan(GenSQL.expand(q, summon[Context])))
+      val q3     = withQuery("q3")(q => e.noAccelerator().physicalPlan(q))
       // Under load the local side could finish before a cluster task starts: it waits for one
       val local =
         new Operator:
@@ -117,28 +105,40 @@ class ClusterRaceTest extends UniTest:
       cluster.close()
   }
 
+  test("should run the local side alone when the cluster side's thread can't start") {
+    val e       = tpchEngine()
+    val cluster = LocalCluster(e, options)
+    try
+      val remote                            = clusterOp(e, cluster)
+      val expected                          = rows(tpchEngine(), "q3")
+      def noThread(r: Runnable): Thread     = throw OutOfMemoryError("no threads left")
+      def race(local: Operator): Seq[Batch] = CompletableFuture
+        .supplyAsync(() => QueryToken.asQuery(_ => RaceOp(local, remote, noThread).drain()))
+        .get(30, TimeUnit.SECONDS)
+      val q3 = withQuery("q3")(q => e.noAccelerator().physicalPlan(q))
+      strings(q3.schema, race(q3)) shouldBe expected
+      // Both sides failed: the query fails instead of waiting for the cluster's rows
+      val failing =
+        new Operator:
+          def schema: Schema               = remote.schema
+          protected def nextBatch(): Batch = throw IllegalStateException("local failure")
+      intercept[ExecutionException](race(failing)).getCause.getMessage shouldBe "local failure"
+    finally
+      cluster.close()
+  }
+
   test("should return the cluster rows and stop the local side when the cluster wins") {
-    val e       = engine()
+    val e       = tpchEngine()
     val cluster = LocalCluster(e, options)
     try
       val remote   = clusterOp(e, cluster)
       val expected = strings(remote.schema, cluster.execute(remote.plan))
-      // A local side that never finishes until its query is cancelled
-      val closed = AtomicBoolean(false)
-      val local  =
-        new Operator:
-          def schema: Schema               = remote.schema
-          protected def nextBatch(): Batch =
-            while true do
-              QueryToken.check()
-              Thread.sleep(5)
-            null
-          override def close(): Unit = closed.set(true)
-      val race = RaceOp(local, remote)
-      val out  = QueryToken.asQuery(_ => race.drain())
+      val local    = Endless(remote.schema)
+      val race     = RaceOp(local, remote)
+      val out      = QueryToken.asQuery(_ => race.drain())
       race.winner shouldBe ExecutionMode.Distributed
       strings(race.schema, out) shouldBe expected
-      closed.get() shouldBe true
+      local.closed.get() shouldBe true
       // The local side's cancellation doesn't leave the thread interrupted
       Thread.currentThread().isInterrupted shouldBe false
       awaitDropped(cluster)
@@ -158,20 +158,14 @@ class ClusterRaceTest extends UniTest:
     .newException(s"The query read more than ${QueryOutcome.MaxQueryInput} allows")
 
   test("should count what the cluster reads in a race for the limits of the query") {
-    val e       = engine()
+    val e       = tpchEngine()
     val cluster = LocalCluster(e, options)
     try
       def run(limit: Limit): Seq[Batch] =
         val remote = clusterOp(e, cluster)
-        val local  =
-          new Operator:
-            def schema: Schema               = remote.schema
-            protected def nextBatch(): Batch =
-              while true do
-                QueryToken.check()
-                Thread.sleep(5)
-              null
-        QueryToken.asCountedQuery(QueryResources(limit))(_ => RaceOp(local, remote).drain())
+        QueryToken.asCountedQuery(QueryResources(limit))(_ =>
+          RaceOp(Endless(remote.schema), remote).drain()
+        )
       val all = Limit(Long.MaxValue)
       run(all).nonEmpty shouldBe true
       all.sum.get() > 1000L shouldBe true
@@ -183,7 +177,7 @@ class ClusterRaceTest extends UniTest:
   }
 
   test("should not wait for the cluster when the local side is stopped at a limit") {
-    val e       = engine()
+    val e       = tpchEngine()
     val cluster = LocalCluster(e, options)
     try
       def run(failure: Throwable): Seq[Batch] =
@@ -193,8 +187,14 @@ class ClusterRaceTest extends UniTest:
             def schema: Schema               = remote.schema
             protected def nextBatch(): Batch = throw failure
         QueryToken.asQuery(_ => RaceOp(local, remote).drain())
-      intercept[WvletLangException](run(overLimit)).statusCode shouldBe
-        StatusCode.RESOURCE_EXHAUSTED
+      // No task of the cluster ends before the race does
+      val ended = CountDownLatch(1)
+      cluster.setOnTaskStart((_, _, _, _) => ended.await(30, TimeUnit.SECONDS))
+      try
+        CompletableFuture
+          .supplyAsync(() => intercept[WvletLangException](run(overLimit)).statusCode)
+          .get(10, TimeUnit.SECONDS) shouldBe StatusCode.RESOURCE_EXHAUSTED
+      finally ended.countDown()
       awaitDropped(cluster)
       // The cluster's rows replace those of a local side that failed otherwise
       run(IllegalStateException("broken")).nonEmpty shouldBe true
@@ -203,62 +203,63 @@ class ClusterRaceTest extends UniTest:
   }
 
   test("should stop both sides when the query's thread is interrupted") {
-    val e       = engine()
+    val e       = tpchEngine()
     val cluster = LocalCluster(e, options)
+    val started = CountDownLatch(1)
+    val stopped = CountDownLatch(1)
     try
-      cluster.setOnTaskStart((_, _, _, _) => Thread.sleep(200))
-      val remote = clusterOp(e, cluster)
-      val local  =
-        new Operator:
-          def schema: Schema               = remote.schema
-          protected def nextBatch(): Batch =
-            while true do
-              QueryToken.check()
-              Thread.sleep(5)
-            null
+      cluster.setOnTaskStart { (_, _, _, _) =>
+        started.countDown()
+        stopped.await(30, TimeUnit.SECONDS)
+      }
+      val remote  = clusterOp(e, cluster)
       val failure = java.util.concurrent.atomic.AtomicReference[Throwable]()
       val t       = Thread(() =>
         try
-          QueryToken.asQuery(_ => RaceOp(local, remote).drain())
+          QueryToken.asQuery(_ => RaceOp(Endless(remote.schema), remote).drain())
           ()
         catch
           case x: Throwable =>
             failure.set(x)
       )
       t.start()
-      Thread.sleep(100)
+      // The cluster side runs, and can't win
+      started.await(10, TimeUnit.SECONDS) shouldBe true
       t.interrupt()
-      t.join(5_000)
+      t.join(10_000)
       t.isAlive shouldBe false
       failure.get().getMessage shouldContain "cancelled"
+      stopped.countDown()
       awaitDropped(cluster)
     finally
+      stopped.countDown()
       cluster.close()
+    end try
   }
 
   test("should race a query planned near the threshold") {
-    val local   = rows(engine(), "q3")
-    val e       = engine()
+    val local   = rows(tpchEngine(), "q3")
+    val e       = tpchEngine()
     val cluster = LocalCluster(e, options)
     try
       val race = ModeOptions().withMode(ExecutionMode.Race)
       val a    = ClusterAccelerator(cluster, race)
       val r    = e.withAccelerator(a)
       rows(r, "q3") shouldBe local
-      withQuery("q3")(q => r.explain(GenSQL.expand(q, summon[Context]))) shouldContain "Race"
+      withQuery("q3")(q => r.explain(q)) shouldContain "Race"
       awaitDropped(cluster)
     finally
       cluster.close()
   }
 
   test("should run a forced race on the cluster without distributed_race_local") {
-    val e       = engine(OptimizerOptions().withDisabled(Optimization.DistributedRaceLocal))
+    val e       = tpchEngine(OptimizerOptions().withDisabled(Optimization.DistributedRaceLocal))
     val cluster = LocalCluster(e, options)
     try
       val r = e.withAccelerator(
         ClusterAccelerator(cluster, ModeOptions().withMode(ExecutionMode.Race))
       )
-      val plan = withQuery("q6")(q => r.explain(GenSQL.expand(q, summon[Context])))
+      val plan = withQuery("q6")(q => r.explain(q))
       plan shouldContain "Distributed"
       (plan.contains("Race")) shouldBe false
     finally

@@ -13,7 +13,6 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
-import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.lstore.CommitResult

@@ -29,7 +29,6 @@ import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.compiler.LocalFile
-import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.SourceIO
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.codegen.GenSQL
@@ -50,6 +49,7 @@ import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.plan.ColumnNotFound
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.engine.plan.UnsupportedCorrelation
 import wvlet.lang.engine.catalog.BenchmarkCatalogs
 import wvlet.lang.engine.catalog.CsvSource
 import wvlet.lang.engine.catalog.EngineCatalog
@@ -130,7 +130,6 @@ import wvlet.uni.json.JSON
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ULID
 
-import scala.collection.immutable.ListMap
 import scala.util.control.NonFatal
 
 /**
@@ -1035,6 +1034,8 @@ class WvletEngineSession private (
     try
       body
     catch
+      case e: UnsupportedCorrelation =>
+        throw StatusCode.NOT_IMPLEMENTED.newException(e.getMessage, e)
       case e: ColumnNotFound =>
         throw StatusCode.COLUMN_NOT_FOUND.newException(e.getMessage, e)
 
@@ -2132,6 +2133,18 @@ class WvletEngineSession private (
         tableName.name
       )
 
+      override def findTableAt(
+          tableName: Catalog.TableName,
+          defaultSchema: String,
+          pin: TablePin
+      ): Option[Catalog.TableDef] =
+        val schema = tableName.schema.getOrElse(defaultSchema)
+        catalog.findTableAt(
+          Catalog.TableName(Some(name), Some(schema), tableName.name),
+          schema,
+          pin
+        )
+
       override def listTables(schemaName: String): Seq[Catalog.TableDef] =
         val schema = s"${name}.${schemaName}"
         if catalog.schemaExists(schema) then
@@ -2393,37 +2406,12 @@ class WvletEngineSession private (
   // policy as JSON
   private def setRetention(w: LogWarehouse, c: CallTool)(using Context): String =
     val loc  = c.sourceLocation
-    val args =
-      c.args
-        .map { a =>
-          val key = a
-            .name
-            .map(_.name.toLowerCase)
-            .getOrElse(
-              throw StatusCode
-                .INVALID_ARGUMENT
-                .newException(
-                  "set_retention takes named arguments: days, versions, dropped_days, table",
-                  loc
-                )
-            )
-          val value =
-            a.value match
-              case l: Literal =>
-                l.unquotedValue
-              case other =>
-                throw StatusCode
-                  .INVALID_ARGUMENT
-                  .newException(s"Argument ${key} of set_retention must be a literal value", loc)
-          key -> value
-        }
-        .toMap
-    args
-      .keys
-      .find(k => !Set("days", "versions", "dropped_days", "table").contains(k))
-      .foreach(k =>
-        throw StatusCode.INVALID_ARGUMENT.newException(s"set_retention has no argument ${k}", loc)
-      )
+    val args = literalArgs(
+      c,
+      Set("days", "versions", "dropped_days", "table"),
+      "set_retention takes named arguments: days, versions, dropped_days, table",
+      takesTable = false
+    )
     def number[A](key: String, f: String => Option[A]): Option[A] = args
       .get(key)
       .map(v =>
@@ -2522,41 +2510,53 @@ class WvletEngineSession private (
             c.sourceLocation
           )
 
+  // The literal arguments of `c`, keyed by name. The first one is the table when it has no name and
+  // the procedure `takesTable` there
+  private def literalArgs(
+      c: CallTool,
+      allowed: Set[String],
+      usage: String,
+      takesTable: Boolean = true
+  )(using Context): Map[String, String] =
+    val loc  = c.sourceLocation
+    val proc = c.toolName.fullName
+    c.args
+      .zipWithIndex
+      .map { (a, i) =>
+        val key =
+          a.name match
+            case Some(n) =>
+              n.name.toLowerCase
+            case None if i == 0 && takesTable =>
+              "table"
+            case None =>
+              throw StatusCode.INVALID_ARGUMENT.newException(usage, loc)
+        if !allowed.contains(key) then
+          throw StatusCode.INVALID_ARGUMENT.newException(s"${proc} has no argument ${key}", loc)
+        a.value match
+          case l: Literal =>
+            key -> l.unquotedValue
+          case _ =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(s"Argument ${key} of ${proc} must be a literal value", loc)
+      }
+      .toMap
+
+  end literalArgs
+
   // The arguments of `call <procedure>('<table>'[, name: value...])`, keyed by name, with the
   // table under "table"
   private def tableArgs(c: CallTool, named: Set[String])(using Context): Map[String, String] =
-    val loc   = c.sourceLocation
     val proc  = c.toolName.fullName
     val usage =
       s"${proc} takes a table" +
         Option
           .when(named.nonEmpty)(s", then named arguments: ${named.toSeq.sorted.mkString(", ")}")
           .getOrElse("")
-    val args =
-      c.args
-        .zipWithIndex
-        .map { (a, i) =>
-          val key =
-            a.name match
-              case Some(n) =>
-                n.name.toLowerCase
-              case None if i == 0 =>
-                "table"
-              case None =>
-                throw StatusCode.INVALID_ARGUMENT.newException(usage, loc)
-          if key != "table" && !named.contains(key) then
-            throw StatusCode.INVALID_ARGUMENT.newException(s"${proc} has no argument ${key}", loc)
-          a.value match
-            case l: Literal =>
-              key -> l.unquotedValue
-            case _ =>
-              throw StatusCode
-                .INVALID_ARGUMENT
-                .newException(s"Argument ${key} of ${proc} must be a literal value", loc)
-        }
-        .toMap
+    val args = literalArgs(c, named + "table", usage)
     if !args.contains("table") then
-      throw StatusCode.INVALID_ARGUMENT.newException(usage, loc)
+      throw StatusCode.INVALID_ARGUMENT.newException(usage, c.sourceLocation)
     args
 
   end tableArgs
@@ -2564,43 +2564,12 @@ class WvletEngineSession private (
   // `call rewrite_files(['<table>'][, sort_by: 'c1,c2', small_bytes: n, target_bytes: n])`: one
   // table, or every table of the current branch, as JSON
   private def rewriteFiles(w: LogWarehouse, c: CallTool)(using Context): String =
-    val loc     = c.sourceLocation
-    val allowed = Set("table", "sort_by", "small_bytes", "target_bytes")
-    val args    =
-      c.args
-        .zipWithIndex
-        .map { (a, i) =>
-          val key =
-            a.name match
-              case Some(n) =>
-                n.name.toLowerCase
-              case None if i == 0 =>
-                "table"
-              case None =>
-                throw StatusCode
-                  .INVALID_ARGUMENT
-                  .newException(
-                    "rewrite_files takes a table, then named arguments: sort_by, small_bytes, " +
-                      "target_bytes",
-                    loc
-                  )
-          val value =
-            a.value match
-              case l: Literal =>
-                l.unquotedValue
-              case other =>
-                throw StatusCode
-                  .INVALID_ARGUMENT
-                  .newException(s"Argument ${key} of rewrite_files must be a literal value", loc)
-          key -> value
-        }
-        .toMap
-    args
-      .keys
-      .find(k => !allowed.contains(k))
-      .foreach(k =>
-        throw StatusCode.INVALID_ARGUMENT.newException(s"rewrite_files has no argument ${k}", loc)
-      )
+    val loc  = c.sourceLocation
+    val args = literalArgs(
+      c,
+      Set("table", "sort_by", "small_bytes", "target_bytes"),
+      "rewrite_files takes a table, then named arguments: sort_by, small_bytes, target_bytes"
+    )
     def bytes(key: String): Option[Long] = args
       .get(key)
       .map(v =>
@@ -3628,7 +3597,7 @@ class WvletEngineSession private (
     val rows    = QueryClock.at(micros)(run(s.child))
     val schema  = rows.schema.mapFields(_.noQualifier)
     val columns = schema.names.toList
-    SnapshotModel.checkColumns(s.model, columns, s.key, s.config).foreach(e => throw invalid(e))
+    SnapshotModel.checkColumns(columns, s.key, s.config).foreach(e => throw invalid(e))
     val now = s"cast('${ValueOps.formatTimestamp(micros)}' as timestamp)"
     val sql = SnapshotSQL.engine(columns, s.key, s.config, now)
     // Rows of an SQL query, whose text doubles the quotes in a table's name as in a column's
@@ -4828,8 +4797,7 @@ class WvletEngineSession private (
         checkNotHosted(t.targetName, "truncate")
         registerSchema(writer.truncate(tableKey(t.targetName)))
       case c: CreateSchema
-          if c.location.isEmpty && c.options.isEmpty && c.properties.isEmpty &&
-            logSchema(c.schema.fullName).isDefined =>
+          if c.location.isEmpty && c.options.isEmpty && logSchema(c.schema.fullName).isDefined =>
         val (w, name, prefix) = logSchema(c.schema.fullName).get
         if w.hasSchema(name) then
           if !c.ifNotExists then
@@ -4856,7 +4824,7 @@ class WvletEngineSession private (
           schemaWriter(w, s"${prefix}${name}").dropSchema(name, d.cascade).foreach(unregisterTable)
       case r: RenameDatabase =>
         renameSchema(r)
-      case c: CreateSchema if c.location.isEmpty && c.options.isEmpty && c.properties.isEmpty =>
+      case c: CreateSchema if c.location.isEmpty && c.options.isEmpty =>
         val name = schemaKey(c.schema.fullName)
         checkNotAlias(name)
         if hasSchema(name) && !c.ifNotExists then
@@ -5160,7 +5128,7 @@ class WvletEngineSession private (
       case l: DoubleLiteral =>
         Some(l.value)
       case l: DecimalLiteral =>
-        Some(java.math.BigDecimal(l.stringValue))
+        Some(java.math.BigDecimal(l.value))
       case _: TrueLiteral =>
         Some(true)
       case _: FalseLiteral =>

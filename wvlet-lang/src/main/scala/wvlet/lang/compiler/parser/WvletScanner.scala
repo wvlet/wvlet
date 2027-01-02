@@ -13,24 +13,14 @@
  */
 package wvlet.lang.compiler.parser
 
-import wvlet.lang.api.LinePosition
-import wvlet.lang.api.SourceLocation
-import wvlet.lang.api.Span
-import wvlet.lang.api.StatusCode
-import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.parser.Scanner.BeforeHole
 import wvlet.lang.compiler.parser.Scanner.InBackquoteString
 import wvlet.lang.compiler.parser.Scanner.InBraces
 import wvlet.lang.compiler.parser.Scanner.InString
-import wvlet.lang.compiler.parser.Scanner.Indented
 import wvlet.lang.compiler.parser.Scanner.Region
-import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.SourceFile
-import wvlet.lang.compiler.ContextUtil.*
 import wvlet.lang.model.plan.FlowShell
-import wvlet.uni.log.LogSupport
 
-import java.io.ObjectInputFilter.Status
 import scala.annotation.switch
 import scala.annotation.tailrec
 import Tokens.*
@@ -41,13 +31,6 @@ import Tokens.*
 class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig())
     extends ScannerBase[WvletToken](sourceFile, config):
   import WvletToken.*
-
-  def inStringInterpolation: Boolean =
-    currentRegion match
-      case _: InString =>
-        true
-      case _ =>
-        false
 
   // The last result of peekAhead, the offset it starts from, and the region there
   private var peeked: Array[TokenData[WvletToken]] = Array.empty
@@ -279,23 +262,6 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
         nextRawChar()
         getStringPart(multiline)
 
-  /**
-    * Skip the comment and return true if the comment is skipped
-    */
-  private def skipComment(): Boolean =
-    @tailrec
-    def skipLine(): Unit =
-      nextChar()
-      if (ch != CR) && (ch != LF) && (ch != SU) then
-        skipLine()
-
-    // Skip `-- line comment`
-    if ch == '-' then
-      skipLine()
-      true
-    else
-      false
-
   override protected def getBackQuoteString(): Unit =
     if current.token == BACKQUOTE_INTERPOLATION_PREFIX then
       currentRegion = InBackquoteString(offset, currentRegion)
@@ -314,7 +280,7 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
 
   @tailrec
   private def getBackquotePart(): Unit =
-    (ch: @switch) match
+    ch match
       case '`' => // end of string
         // Last part of the interpolated string
         nextChar()

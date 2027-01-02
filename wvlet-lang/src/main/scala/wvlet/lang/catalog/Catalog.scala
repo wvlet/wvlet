@@ -26,8 +26,6 @@ import wvlet.lang.compiler.Name
 import wvlet.uni.weaver.Weaver
 import wvlet.uni.weaver.codec.PrimitiveWeaver.given
 
-import java.lang.invoke.MethodHandles.loop
-
 /**
   * connector -> catalog* -> schema* -> table* -> column*
   *   - catalog
@@ -125,18 +123,6 @@ trait Catalog extends LogSupport:
   def getTable(schemaName: String, tableName: String): Catalog.TableDef
   def tableExists(schemaName: String, tableName: String): Boolean
   def createTable(tableName: Catalog.TableDef, createMode: Catalog.CreateMode): Unit
-
-  def findTableFromQName(contextDatabase: String, qname: NameExpr): Option[Catalog.TableDef] =
-    qname.fullName.split(".").toList match
-      case catalog :: schema :: tbl :: Nil =>
-        if catalog == catalogName then
-          findTable(schema, tbl)
-        else
-          None
-      case schema :: tbl :: Nil =>
-        findTable(schema, tbl)
-      case _ =>
-        findTable(contextDatabase, qname.toString)
 
   def listFunctions: Seq[SQLFunction]
 

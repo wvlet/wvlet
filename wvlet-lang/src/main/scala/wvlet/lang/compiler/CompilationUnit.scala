@@ -19,8 +19,6 @@ import wvlet.lang.api.Span
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler
 import wvlet.lang.compiler.SourceFile.NoSourceFile
-import wvlet.lang.compiler.analyzer.DependencyDAG
-import wvlet.lang.model.SyntaxTreeNode
 import wvlet.lang.model.plan.Command
 import wvlet.lang.model.plan.DCL
 import wvlet.lang.model.plan.DDL
@@ -30,11 +28,9 @@ import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.ForLoop
 import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.ModelDef
-import wvlet.lang.model.plan.NamedRelation
 import wvlet.lang.model.plan.PackageDef
 import wvlet.lang.model.plan.PartialQueryDef
 import wvlet.lang.model.plan.Query
-import wvlet.lang.model.plan.Relation
 import wvlet.lang.model.plan.SelectAsAlias
 import wvlet.lang.model.plan.TableFunctionCall
 import wvlet.lang.model.plan.TableRef
@@ -253,9 +249,8 @@ case class CompilationUnit(
   var savedTableTypes: Map[String, wvlet.lang.model.DataType.SchemaType] = Map.empty
 
   // Fully-typed plan tree
-  var resolvedPlan: LogicalPlan        = LogicalPlan.empty
-  var modelDependencies: DependencyDAG = DependencyDAG.empty
-  var executionPlan: ExecutionPlan     = ExecutionPlan.empty
+  var resolvedPlan: LogicalPlan    = LogicalPlan.empty
+  var executionPlan: ExecutionPlan = ExecutionPlan.empty
 
   var knownSymbols: List[Symbol] = List.empty
 
@@ -293,7 +288,6 @@ case class CompilationUnit(
     unresolvedPlan = LogicalPlan.empty
     syntaxErrors = Nil
     resolvedPlan = LogicalPlan.empty
-    modelDependencies = DependencyDAG.empty
     executionPlan = ExecutionPlan.empty
     knownSymbols = List.empty
     firstSymbolId = None
@@ -342,14 +336,6 @@ case class CompilationUnit(
       .getOrElse("")
 
     SourceLocation(sourceFile.relativeFilePath, sourceFile.fileName, codeLineAt, nodeLocation)
-
-  def findRelationRef(name: String): Option[LogicalPlan] =
-    var result: Option[Relation] = None
-    resolvedPlan.traverse {
-      case r: NamedRelation if r.name.leafName == name =>
-        result = Some(r)
-    }
-    result
 
   override def compare(that: CompilationUnit): Int = sourceFile.file.compare(that.sourceFile.file)
 

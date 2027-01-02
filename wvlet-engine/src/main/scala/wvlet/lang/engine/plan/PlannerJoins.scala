@@ -15,10 +15,8 @@ package wvlet.lang.engine.plan
 
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
-import wvlet.lang.engine.catalog.*
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.expr.*
-import wvlet.lang.engine.runtime.Stats
 import wvlet.lang.engine.vector.*
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
@@ -60,8 +58,6 @@ trait PlannerJoins:
           j.cond match
             case JoinOn(e, _) =>
               split(e)
-            case JoinOnEq(keys, _) =>
-              split(Expression.concatWithEq(keys))
             case _ =>
               Nil
         (l ++ rr, lc ++ rc ++ cond)
@@ -83,14 +79,21 @@ trait PlannerJoins:
     * whether it keeps left rows without elements (LEFT JOIN ... ON true), and its ON conjuncts
     */
   private[engine] def lateralUnnest(j: Join): Option[Planner.LateralUnnest] = lateralCall(j.right)
+    // Any other join of a list that reads no column is a join of two tables
+    .filter((call, _) => isOnJoin(j) || call.args.exists(a => readsName(a.value)))
     .map { (call, alias) =>
+      if !isOnJoin(j) then
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            "The engine doesn't support USING, NATURAL, and ASOF joins with unnest(...) of a " +
+              "column of the other input. Write the condition with ON"
+          )
       val conds =
         (
           j.cond match
             case JoinOn(e, _) =>
               conjuncts(e)
-            case JoinOnEq(keys, _) =>
-              conjuncts(Expression.concatWithEq(keys))
             case _ =>
               Nil
         ).filterNot(isTrueLiteral)
@@ -110,6 +113,15 @@ trait PlannerJoins:
               .newException(s"${other} with unnest(...) is not supported by the engine")
       Planner.LateralUnnest(call, alias, outer, conds)
     }
+
+  private def isOnJoin(j: Join): Boolean =
+    !j.asof && (
+      j.cond match
+        case _: JoinOn | NoJoinCriteria =>
+          true
+        case _ =>
+          false
+    )
 
   private def readsName(e: Expression): Boolean =
     var found = false
@@ -295,8 +307,6 @@ trait PlannerJoins:
           other match
             case JoinOn(e, _) =>
               e
-            case JoinOnEq(keys, _) =>
-              Expression.concatWithEq(keys)
             case x =>
               throw StatusCode.NOT_IMPLEMENTED.newException(s"Unsupported join condition: ${x}")
         val conds       = conjuncts(condExpr)
@@ -483,8 +493,6 @@ trait PlannerJoins:
       j.cond match
         case JoinOn(e, _) =>
           e
-        case JoinOnEq(keys, _) =>
-          Expression.concatWithEq(keys)
         case other =>
           throw StatusCode
             .NOT_IMPLEMENTED

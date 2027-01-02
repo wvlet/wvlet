@@ -479,16 +479,6 @@ object SqlToken:
   )
 
   val allKeywordsAndSymbols = keywords ++ literalStartKeywords ++ specialSymbols
-  val joinKeywords          = Set(
-    SqlToken.JOIN,
-    SqlToken.LEFT,
-    SqlToken.RIGHT,
-    SqlToken.OUTER,
-    SqlToken.INNER,
-    SqlToken.CROSS,
-    SqlToken.NATURAL,
-    SqlToken.ON
-  )
 
   val queryStartTokens  = List(SqlToken.SELECT, SqlToken.VALUES, SqlToken.WITH)
   val updateStartTokens = List(

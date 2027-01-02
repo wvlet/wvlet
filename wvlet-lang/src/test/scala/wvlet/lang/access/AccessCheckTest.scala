@@ -13,6 +13,7 @@
  */
 package wvlet.lang.access
 
+import wvlet.lang.access.TestGrants.grantOf
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
@@ -67,11 +68,6 @@ class AccessCheckTest extends UniTest:
     ).map(grantOf)
   )
 
-  private def grantOf(s: String): Grant =
-    val (priv, rest)  = s.span(_ != ' ')
-    val Array(on, to) = rest.trim.stripPrefix("on ").split(" to ")
-    Grant(Privilege.parse(priv), SecurableObject.parse(on), Grantee.parse(to))
-
   private val alice = Principal("alice", org = Some("acme"))
   private val bob   = Principal("bob", org = Some("acme"))
   private val carol = Principal("carol", org = Some("acme"))
@@ -105,6 +101,26 @@ class AccessCheckTest extends UniTest:
   test("should read a table under a granted schema") {
     sqlOf(newCompiler(alice), "from daily") shouldContain "daily"
     sqlOf(newCompiler(alice), "from sales.analytics.weekly") shouldContain "weekly"
+  }
+
+  test("should check the location that a declaration gives to a written table") {
+    val writer = AccessPolicy(
+      groups = Map.empty,
+      grants = Seq(
+        "usage on catalog sales to user alice",
+        "usage on catalog hr to user alice",
+        "usage on schema hr.analytics to user alice",
+        "write on schema sales.analytics to user alice",
+        "read on schema sales.analytics to user alice",
+        "run_job on org acme to org acme"
+      ).map(grantOf)
+    )
+    def run(wv: String): String = sqlOf(newCompiler(alice, InMemoryAccessControl(writer)), wv)
+    val table                   = "table daily in hr.analytics = {\n  id: long\n  v: string\n}\n"
+    val save                    = "from [[1, 'a']] as t(id, v) save to analytics.daily"
+    run(save) shouldContain "daily"
+    intercept[WvletLangException](run(s"${table}${save}")).statusCode shouldBe
+      StatusCode.PERMISSION_DENIED
   }
 
   test("should report objects without usage as not found") {
@@ -319,6 +335,7 @@ class AccessCheckTest extends UniTest:
       s"type string = {\n  def a: string = sql\"${hiddenRows}\"\n}" -> "from daily select v.a as m",
       s"flow etl = {\n  stage s = ${query}\n}"                      -> "run flow etl",
       query                                                         -> "from 'other.wv'",
+      query                                                         -> "from './other.wv'",
       query -> "model m = { from 'other.wv' }\nfrom m"
     )
     def compile(who: Principal, other: String, wv: String): Unit = newCompiler(who)
@@ -479,6 +496,8 @@ class AccessCheckTest extends UniTest:
     codeOf(ac, "rename table daily to raw.stolen") shouldBe Some(StatusCode.PERMISSION_DENIED)
     codeOf(ac, "alter table daily rename to raw.stolen", isSQL = true) shouldBe
       Some(StatusCode.PERMISSION_DENIED)
+    codeOf(ac, "restore table daily as raw.stolen") shouldBe Some(StatusCode.PERMISSION_DENIED)
+    codeOf(ac, "restore table daily as analytics.old") shouldBe None
     codeOf(ac, "rename table daily to monthly") shouldBe None
     codeOf(ac, "rename table daily to analytics.monthly") shouldBe None
   }
@@ -526,6 +545,7 @@ class AccessCheckTest extends UniTest:
     codeOf(ac, "alter table daily execute optimize", isSQL = true) shouldBe None
     for q <- Seq(
         "alter table daily execute add_files(location = 's3://b/raw', format = 'ORC')",
+        "alter table daily execute add_files(location => 's3://b/raw', format => 'ORC')",
         "alter table daily execute add_files_from_table(schema_name = 'raw', table_name = 'events')"
       )
     do
@@ -551,6 +571,15 @@ class AccessCheckTest extends UniTest:
     sinkCode(alice, "mirror_status") shouldBe None
     sinkCode(alice, "rebuild_mirror") shouldBe Some(StatusCode.PERMISSION_DENIED)
     sinkCode(Principal.admin, "rebuild_mirror") shouldBe None
+  }
+
+  test("should check the default of a model's parameter where the model uses it") {
+    val model = "model m(x: string = getenv('HOME')) = { from daily select x as y }"
+    failure(newCompiler(alice), s"${model}\nfrom m").statusCode shouldBe
+      StatusCode.PERMISSION_DENIED
+    // The default isn't used
+    planOf(newCompiler(alice), s"${model}\nfrom m('a')")
+    planOf(newCompiler(alice), s"${model}\nfrom m(x = 'a')")
   }
 
   test("should need usage on the connection for functions that take names as text") {
@@ -605,6 +634,25 @@ class AccessCheckTest extends UniTest:
       )
     sqlOf(compiler, "from pg_import") shouldContain "pg_import"
     sqlOf(compiler, "from PG_Import") shouldContain "PG_Import"
+  }
+
+  test("should need usage on the connection for the system views of other databases") {
+    for
+      (dbType, views) <- Seq(
+        DBType.SQLite     -> Seq("sqlite_master", "pragma_table_list"),
+        DBType.PostgreSQL -> Seq("pg_class"),
+        DBType.Redshift   -> Seq("pg_class", "stl_query", "svv_tables", "sys_query_history")
+      )
+      view <- views
+    do
+      def compiler(principal: Principal): Compiler =
+        val c = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
+        c.setDefaultCatalog(newCatalog("sales", dbType))
+        c.setDefaultSchema("analytics")
+        c.setAccessControl(principal, InMemoryAccessControl(policy))
+        c
+      failure(compiler(alice), s"from ${view}").statusCode shouldBe StatusCode.PERMISSION_DENIED
+      sqlOf(compiler(Principal.admin), s"from ${view}") shouldContain view
   }
 
   test("should refuse a table name that DuckDB reads as a file") {

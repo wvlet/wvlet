@@ -20,7 +20,6 @@ import wvlet.uni.json.JSON.*
 import wvlet.uni.log.LogSupport
 
 import java.util.concurrent.ConcurrentHashMap
-import scala.jdk.CollectionConverters.*
 import scala.util.control.NonFatal
 
 /**

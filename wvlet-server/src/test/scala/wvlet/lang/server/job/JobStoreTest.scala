@@ -1,6 +1,5 @@
 package wvlet.lang.server.job
 
-import wvlet.lang.api.v1.query.PastRun
 import wvlet.lang.api.v1.query.PlanFeatures
 import wvlet.lang.api.v1.query.QueryEngine
 import wvlet.lang.api.v1.query.QueryOutcome
@@ -937,7 +936,7 @@ class JobStoreTest extends UniTest with Eventually:
           Seq("canceled", (t0.getEpochSecond + 9) * 1000000, "bob", null, "", "CANCELED") ++
             Seq(9L, null, null, null, null, null, null, null),
           Seq("moved", (t0.getEpochSecond + 1) * 1000000, "alice", "a", "cluster,local") ++
-            Seq("FINISHED", 5L, 2000L, 140L, 1L << 30, null, null, null, null)
+            Seq("FINISHED", 10L, 2000L, 140L, 1L << 30, null, null, null, null)
         )
     }
     // Also after a restart

@@ -883,10 +883,43 @@ object QueryGenerator:
 
     protected val cmps = Seq("=", "=", "<>", "<", "<=", ">", ">=", ">=")
 
+    /** An expression that fails for some rows on both engines, or on none */
+    private def failingItem(cols: List[E.Col]): E =
+      val l                 = cols.find(_.name == "l").get
+      def lit(v: String): E = E.Const(Lit(Some(v), T.Int64))
+      val sums              =
+        for
+          op <- Seq("+", "-", "*")
+          v  <- Seq("0", "1", "-1", "2")
+        yield E.Arith(op, l, lit(v), T.Int64): E
+      val casts = Seq[E](
+        E.Cast(l, T.Int32),
+        E.Cast(cols.find(_.name == "i").get, T.Int64),
+        E.Cast(l, T.Float64),
+        E.Cast(cols.find(_.name == "s").get, T.Int32),
+        E.Cast(cols.find(_.name == "k").get, T.Bool),
+        E.Cast(cols.find(_.name == "t").get, T.Timestamp),
+        E.Cast(cols.find(_.name == "u").get, T.Date),
+        E.Cast(cols.find(_.name == "l").get, T.Str),
+        E.Cast(cols.find(_.name == "t").get, T.Str),
+        E.Cast(cols.find(_.name == "u").get, T.Str),
+        E.Cast(cols.find(_.name == "b").get, T.Str),
+        E.Cast(cols.find(_.name == "b").get, T.Int32),
+        E.Cast(cols.find(_.name == "m").get, T.Int64),
+        E.Cast(cols.find(_.name == "p").get, T.Int32),
+        E.Cast(cols.find(_.name == "f").get, T.Int32)
+      )
+      if chance(40) then
+        pick(sums)
+      else
+        pick(casts)
+
+    end failingItem
+
     def failing(): Query =
       val src  = Source.Table(pick(Seq("t1", "t2", "one")), fresh("r"))
       val cols = src.columns
-      val e    = KnownDifferences.failingItems(cols, pick, chance)
+      val e    = failingItem(cols)
       // The twin of a cast gives NULL where the cast fails
       val twin =
         e match

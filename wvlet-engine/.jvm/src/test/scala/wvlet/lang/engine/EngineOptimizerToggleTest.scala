@@ -161,10 +161,21 @@ class EngineOptimizerToggleTest extends UniTest:
       .zipWithIndex
       .exists { (suite, i) =>
         val expected = basePlans.getOrElseUpdate((base, i), suite.plans(base).toMap)
-        suite.plans(options).exists((file, plan) => expected(file) != plan)
+        suite
+          .plans(options)
+          .exists { (file, plan) =>
+            // An error isn't another plan
+            plan
+              .linesIterator
+              .find(_.startsWith("error: "))
+              .foreach(e => fail(s"${file} can't be planned: ${e}"))
+            expected(file) != plan
+          }
       }
 
     def close(): Unit = opened.foreach(_.close())
+
+  end plans
 
   /**
     * Queries too slow to run without an optimization: without OR factoring, q19's join has no
@@ -257,8 +268,8 @@ class EngineOptimizerToggleTest extends UniTest:
     // join filters into the probe scans' row filters, with the same rows
     Optimization.ScanJoinRowFilters ->
       "Changes where probe scans test per-row join filters, not the plan",
-    // EngineScanRowFiltersTest checks that the flag orders the probe scans' row filters, with the
-    // same rows
+    // EngineScanRowFiltersTest checks the order of the probe scans' row filters, and
+    // EngineToggleWiringTest that the flag sets it
     Optimization.JoinRowFiltersFirst ->
       "Changes the order of a probe scan's row filter conjuncts, not the plan",
     // EngineScanRowFiltersTest checks that the flag orders a sparse key's filter after a dense one
@@ -295,8 +306,8 @@ class EngineOptimizerToggleTest extends UniTest:
     // tasks, with the same rows
     Optimization.ParallelColumnDecode ->
       "Changes how a single row group's columns are decoded, not the plan",
-    // EngineParallelColumnDecodeTest checks that the flag builds PLAIN strings by row ranges, with
-    // the same rows
+    // EngineParallelColumnDecodeTest checks that PLAIN strings are built by row ranges, with the
+    // same rows, and EngineToggleWiringTest that the flag sets it
     Optimization.ParallelStringDecode ->
       "Changes how a parallel decode builds its strings, not the plan",
     // MorselOpTest and EngineSliceSingleBatchProbesTest check that a run over one batch slices,
@@ -482,7 +493,7 @@ class EngineOptimizerToggleTest extends UniTest:
     Optimization.LogCatalogExpiry -> "Changes when L-Store writes delete expired files, not plans",
     // LogFileRewriteTest checks that writes merge small files only with the flag
     Optimization.LogFileRewrite -> "Changes when L-Store writes merge small files, not plans",
-    // LogIcebergExportTest checks that writes refresh a following export only with the flag
+    // LogIcebergExportTest checks that writes refresh a following export, which is the default
     Optimization.LogIcebergExportRefresh ->
       "Changes when L-Store writes refresh Iceberg exports, not plans",
     // TextIndexesTest checks that writes build a text index only with the flag
@@ -613,7 +624,7 @@ class EngineOptimizerToggleTest extends UniTest:
       "Changes whether shared CTE results past the spill threshold go to a file, not the plan",
     // SpillBlocksTest and AggSpillTest check the spilled rows and bytes with and without the flag
     Optimization.Latin1SpillStrings -> "Changes how spill files hold strings, not the plan",
-    // CTESpillTest checks the encoded rows with and without the flag
+    // CTESpillTest checks the encoded rows on one thread and on several
     Optimization.ParallelSharedSpill ->
       "Changes which thread encodes a spilled shared result, not the plan",
     // ScanDecodeBudgetTest checks that the flag lets every part run at once
@@ -807,11 +818,14 @@ class EngineOptimizerToggleTest extends UniTest:
       "Only remote parts of federated statements take string build keys; no golden plan has one",
     // KeyedJoinFilterTest (runner) checks the rows read with and without it
     Optimization.KeyedJoinFilters -> "No TPC-H or TPC-DS table is a keyed (OLTP) table",
-    // EngineRemoteFilesTest and EngineRemoteIcebergTest check the rows with and without it
+    // RemoteDatasetScanTest checks the scans and rows with and without it
     Optimization.RemoteFileScans ->
       "Only remote globs and Iceberg tables read by row groups; no golden plan has one",
     // SmallReadsTest checks the rows and what is read with and without it
     Optimization.LimitFirstParts -> "Changes how many parts a limit reads at once, not the plan",
+    // EngineParallelRowInputsTest checks the plans and the rows with and without it
+    Optimization.ParallelRowInputs ->
+      "No golden TPC-H or TPC-DS plan has an unnest, an ASOF join, or a table function",
     // SmallReadsTest checks the rows and what is read with and without it
     Optimization.RowCountScans ->
       "No golden TPC-H or TPC-DS plan has a scan that nothing reads a column of",
@@ -827,7 +841,7 @@ class EngineOptimizerToggleTest extends UniTest:
     // EngineBoundExprSimplifierTest checks its scan filters and rows
     Optimization.UnwrapDateCasts ->
       "The golden-plan TPC-H and TPC-DS queries compare dates with date literals",
-    // ReachableQueryTest checks the rows with and without it
+    // ReachableQueryTest checks the plan and the rows with and without it
     Optimization.ReachableSeeds ->
       "Changes where reachable applies a filter on origin; no TPC-H or TPC-DS query has one",
     // ReachableOpTest checks the parallel searches' rows
@@ -838,7 +852,7 @@ class EngineOptimizerToggleTest extends UniTest:
     Optimization.SearchTextIndex -> "Changes how search computes; no TPC-H or TPC-DS query has one",
     Optimization.SearchTopK      ->
       "Changes what search returns to a sort; no TPC-H or TPC-DS query has one",
-    // NearestQueryTest checks the rows with and without it
+    // EngineNearestTest checks the rows of several parts with and without it
     Optimization.ParallelNearest ->
       "Changes how nearest computes; no TPC-H or TPC-DS query has one",
     // VectorIndexesTest checks the rows with and without it
@@ -961,7 +975,8 @@ class EngineOptimizerToggleTest extends UniTest:
           OptimizerOptions().withDisabled(Optimization.CountInSubqueries)
         else
           OptimizerOptions()
-      val changed = plans.differ(base, base.withDisabled(o))
+      val checked = base.withValidatePlans(true)
+      val changed = plans.differ(checked, checked.withDisabled(o))
       if !changed then
         fail(s"Disabling ${o.name} changed no plan: is the flag wired to the optimization?")
     }

@@ -1,0 +1,6 @@
+-- error: COLUMN_NOT_FOUND has no column note
+from [[1, 'a']] as t(id, v)
+save to keyed_unknown_column
+
+from [[1, 'b', 'x']] as s(id, v, note)
+append to keyed_unknown_column on id

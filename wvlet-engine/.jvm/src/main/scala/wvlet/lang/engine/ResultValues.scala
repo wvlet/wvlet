@@ -36,6 +36,13 @@ object ResultValues:
     // The engine has no JSON type: its JSON values are text
     else if rs.getMetaData.getColumnTypeName(i) == "JSON" then
       rs.getString(i)
+    // The driver gives these as text, in the session's zone
+    else if rs.getMetaData.getColumnTypeName(i) == "TIMESTAMPTZ_NS" then
+      Option(rs.getString(i))
+        .map(s =>
+          Tagged("timestamptz", ValueOps.toStr(ValueOps.parseTimestampTz(s), PType.TimestampTz))
+        )
+        .orNull
     // Binary values compare by their bytes
     else if rs.getMetaData.getColumnTypeName(i) == "BLOB" then
       Option(rs.getBytes(i)).map(b => Tagged("blob", Blob.hex(Blob.wrap(b), upper = true))).orNull
@@ -72,21 +79,16 @@ object ResultValues:
       case t: java.time.LocalDateTime =>
         Tagged(
           "timestamp",
-          ValueOps.formatTimestamp(
-            Math.addExact(
-              Math.multiplyExact(t.toEpochSecond(java.time.ZoneOffset.UTC), 1000000L),
-              t.getNano / 1000L
-            )
+          ValueOps.toStr(
+            ValueOps.instantToMicros(t.toInstant(java.time.ZoneOffset.UTC)),
+            PType.Timestamp
           )
         )
       case t: java.time.OffsetDateTime =>
         // JDBC shows TIMESTAMPTZ in the JVM's zone: render the instant in UTC, as the engine does
-        val i = t.toInstant
         Tagged(
           "timestamptz",
-          ValueOps.formatTimestampTz(
-            Math.addExact(Math.multiplyExact(i.getEpochSecond, 1000000L), i.getNano / 1000L)
-          )
+          ValueOps.toStr(ValueOps.instantToMicros(t.toInstant), PType.TimestampTz)
         )
       case t: java.time.LocalTime =>
         Tagged("time", ValueOps.formatTime(t.toNanoOfDay / 1000L))
@@ -163,9 +165,9 @@ object ResultValues:
         case PType.Date =>
           Tagged("date", ValueOps.formatDate(v.asInstanceOf[Int]))
         case PType.Timestamp =>
-          Tagged("timestamp", ValueOps.formatTimestamp(v.asInstanceOf[Long]))
+          Tagged("timestamp", ValueOps.toStr(v, PType.Timestamp))
         case PType.TimestampTz =>
-          Tagged("timestamptz", ValueOps.formatTimestampTz(v.asInstanceOf[Long]))
+          Tagged("timestamptz", ValueOps.toStr(v, PType.TimestampTz))
         case PType.TimeT =>
           Tagged("time", ValueOps.formatTime(v.asInstanceOf[Long]))
         case PType.IntervalT =>

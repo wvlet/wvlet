@@ -142,8 +142,6 @@ private[plan] object SharedKeys:
           j.cond match
             case JoinOn(e, _) =>
               equalitiesOf(e)
-            case JoinOnEq(keys, _) =>
-              equalitiesOf(Expression.concatWithEq(keys))
             case on: JoinOnTheSameColumns =>
               on.columns.flatMap(c => sameColumns(j, c.leafName))
             case _ =>

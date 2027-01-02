@@ -16,17 +16,15 @@ package wvlet.lang.compiler.codegen
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.compiler.parser.SqlParser
 import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
 
 /** `transaction { … }` and SQL `BEGIN; … COMMIT;` / `ROLLBACK` */
-class TransactionSyntaxTest extends UniTest:
+class TransactionSyntaxTest extends UniTest, SqlPrinting:
   private def parse(wv: String): LogicalPlan = ParserPhase.parseOnly(
     CompilationUnit.fromWvletString(wv)
   )
@@ -44,13 +42,6 @@ class TransactionSyntaxTest extends UniTest:
         p.statements
       case other =>
         List(other)
-
-  private def generateSQL(wv: String, dbType: DBType): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    result.reportAllErrors
-    GenSQL.generateSQL(unit)(using result.context)
 
   private val block =
     """transaction {
@@ -108,6 +99,15 @@ class TransactionSyntaxTest extends UniTest:
     intercept[WvletLangException] {
       parseSql("BEGIN; INSERT INTO a VALUES (1);")
     }.getMessage shouldContain "without COMMIT"
+  }
+
+  test("should not convert a transaction that ends with ROLLBACK, which Wvlet can't write") {
+    def convert(end: String): String = WvletGenerator(fromSQL = true).print(
+      SqlParser(CompilationUnit.fromSqlString(s"BEGIN; INSERT INTO a VALUES (1); ${end};")).parse()
+    )
+    convert("COMMIT") shouldContain "transaction {"
+    intercept[WvletLangException](convert("ROLLBACK")).statusCode shouldBe
+      StatusCode.NOT_IMPLEMENTED
   }
 
   test("should print BEGIN TRANSACTION and COMMIT in SQL") {

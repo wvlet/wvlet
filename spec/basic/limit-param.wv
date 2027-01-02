@@ -13,7 +13,7 @@ test _.rows should be [[1], [2]]
 def lim_top(n: int) = order by x desc | limit n
 
 from [[1], [2], [3], [4]] as lim_def(x)
-| lim_top(3)
+apply lim_top(3)
 test _.rows should be [[4], [3], [2]]
 ;
 

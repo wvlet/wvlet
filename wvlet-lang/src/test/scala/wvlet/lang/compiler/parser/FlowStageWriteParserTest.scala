@@ -59,7 +59,7 @@ class FlowStageWriteParserTest extends UniTest:
           |}""".stripMargin)
     }
     e.statusCode shouldBe StatusCode.SYNTAX_ERROR
-    e.getMessage shouldContain "without a { } block"
+    e.getMessage shouldContain "without { } to write the rows"
   }
 
 end FlowStageWriteParserTest

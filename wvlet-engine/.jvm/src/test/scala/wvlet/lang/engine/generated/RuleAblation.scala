@@ -14,7 +14,6 @@
 package wvlet.lang.engine.generated
 
 import wvlet.lang.engine.plan.Optimization
-import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.fuzz.Reduce
 import wvlet.uni.test.result.ResultCompare
 import wvlet.uni.test.result.ResultCompareConfig
@@ -120,7 +119,14 @@ object RuleAblation:
         config.withOrderedBy[Seq[Any]](DifferentialRunner.orderKey(order))
     )
 
-  def check(runner: DifferentialRunner, q: Query, route: Route, storage: Storage): AblationOutcome =
+  /** `reference` changes the query that runs without the rules: a test plants a fault with it */
+  def check(
+      runner: DifferentialRunner,
+      q: Query,
+      route: Route,
+      storage: Storage,
+      reference: Query => Query = identity
+  ): AblationOutcome =
     if q.limit.nonEmpty then
       // Without a total order, LIMIT may keep other rows under another plan
       AblationOutcome.NotApplicable("limit")
@@ -136,7 +142,7 @@ object RuleAblation:
             val off = runner
               .defaultOptimizer
               .withDisabled(closure(rs.toSet).toSeq.flatMap(Optimization.fromName)*)
-            runner.withOptimizer(off)(runner.run(q, route, storage))
+            runner.withOptimizer(off)(runner.run(reference(q), route, storage))
           (runner.run(q, route, storage), ran(rules)) match
             case (Ran.Ok(on), Ran.Ok(off)) =>
               diff(q, off, on) match

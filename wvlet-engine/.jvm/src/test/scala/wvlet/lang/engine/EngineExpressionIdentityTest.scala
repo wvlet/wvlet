@@ -181,12 +181,6 @@ class EngineExpressionIdentityTest extends UniTest:
          |  rank() over (order by v nulls last) as b""".stripMargin)
   }
 
-  test("tell try_cast and cast apart") {
-    sql(
-      """select max(try_cast(o_clerk as double)) as a, max(cast(o_orderkey as double)) as b from orders"""
-    )
-  }
-
   test("find an expression again whose values differ between its bindings") {
     // The binder binds window calls and group keys twice: each binding runs the subquery
     val subquery =

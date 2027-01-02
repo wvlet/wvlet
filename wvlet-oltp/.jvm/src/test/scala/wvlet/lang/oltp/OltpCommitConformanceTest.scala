@@ -15,19 +15,15 @@ package wvlet.lang.oltp
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.uni.json.JSON
-import wvlet.uni.json.JSON.JSONArray
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONBoolean
 import wvlet.uni.json.JSON.JSONLong
 import wvlet.uni.json.JSON.JSONNull
-import wvlet.uni.json.JSON.JSONObject
-import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.atomic.AtomicInteger
-import scala.io.Source
-import scala.util.Using
 
 /**
   * Replays the `commits` traces of the Lean model (`formal/WvletFormal/Oltp/Commit.lean`, exported
@@ -99,8 +95,8 @@ class OltpCommitConformanceTest extends UniTest:
             answered.get().toLong
           )
           val want =
-            Seq("checked", "written", "applied").map(k => num(step(k))) :+ 0L :+
-              num(step("answered"))
+            Seq("checked", "written", "applied").map(k => long(step(k))) :+ 0L :+
+              long(step("answered"))
           HeldLog.eventually(s"${str(c("name"))}, step ${i}: got ${got}, want ${want}")(got == want)
         }
     finally // Appends that a failed check left waiting
@@ -129,7 +125,7 @@ class OltpCommitConformanceTest extends UniTest:
           val got                      = submit(store, iso, rv, reads, writes)
           val want                     =
             if e("accepted") == JSONBoolean(true) then
-              Some(num(e("version")))
+              Some(long(e("version")))
             else
               None
           if got != want then
@@ -141,7 +137,7 @@ class OltpCommitConformanceTest extends UniTest:
       states
         .zipWithIndex
         .foreach { case (s, v) =>
-          val want = arr(s).map(kv => arr(kv).map(num))
+          val want = arr(s).map(kv => arr(kv).map(long))
           for (where, source) <- Seq("store" -> store, "replica" -> replica) do
             val got =
               source
@@ -161,9 +157,9 @@ class OltpCommitConformanceTest extends UniTest:
 
   private def txnOf(t: Map[String, JSONValue]): (Isolation, Long, List[(Long, Long)], List[Write]) =
     val iso   = Isolation.valueOf(str(t("iso")).toUpperCase)
-    val rv    = num(t("readVersion"))
+    val rv    = long(t("readVersion"))
     val reads = arr(t("reads")).map { r =>
-      val List(lo, hi) = arr(r).map(num)
+      val List(lo, hi) = arr(r).map(long)
       (lo, hi)
     }
     val writes = writesOf(t("writes")).map((k, v) => Write(key(k), v.map(key)))
@@ -223,12 +219,10 @@ end OltpCommitConformanceTest
 
 /** Reading the Lean model's trace fixture */
 object OltpConformance:
-  lazy val fixture: Map[String, JSONValue] =
-    val text =
-      Using.resource(
-        Source.fromInputStream(getClass.getResourceAsStream("/wvlet/lang/oltp/oltp-traces.json"))
-      )(_.mkString)
-    obj(JSON.parse(text))
+  lazy val fixture: Map[String, JSONValue] = LeanFixture.load(
+    getClass,
+    "/wvlet/lang/oltp/oltp-traces.json"
+  )
 
   /** Trace keys and values are natural numbers, encoded so byte order matches number order */
   def key(n: Long): Bytes = Bytes.ofLong(n)
@@ -245,42 +239,14 @@ object OltpConformance:
       case n =>
         (1 until n).map(i => key(i.toLong))
 
-  def obj(v: JSONValue): Map[String, JSONValue] =
-    v match
-      case JSONObject(entries) =>
-        entries.toMap
-      case other =>
-        throw AssertionError(s"Expected a JSON object: ${other.toJSON}")
-
-  def arr(v: JSONValue): List[JSONValue] =
-    v match
-      case JSONArray(elems) =>
-        elems.toList
-      case other =>
-        throw AssertionError(s"Expected a JSON array: ${other.toJSON}")
-
-  def num(v: JSONValue): Long =
-    v match
-      case JSONLong(n) =>
-        n
-      case other =>
-        throw AssertionError(s"Expected an integer: ${other.toJSON}")
-
-  def str(v: JSONValue): String =
-    v match
-      case JSONString(s) =>
-        s
-      case other =>
-        throw AssertionError(s"Expected a string: ${other.toJSON}")
-
   /** The writes of a traced transaction: `[key, value]` pairs, whose value is null for a delete */
   def writesOf(v: JSONValue): List[(Long, Option[Long])] = arr(v)
     .map(arr)
     .map {
       case List(k, _: JSONNull) =>
-        num(k) -> None
+        long(k) -> None
       case List(k, v) =>
-        num(k) -> Some(num(v))
+        long(k) -> Some(long(v))
       case other =>
         throw AssertionError(s"Unexpected write: ${other}")
     }

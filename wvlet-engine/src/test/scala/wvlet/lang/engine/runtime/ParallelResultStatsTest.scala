@@ -37,22 +37,40 @@ class ParallelResultStatsTest extends UniTest:
       Batch(Array(col(start, n)), n)
     } :+ Batch(Array(LongVec(PType.Int64, Array.empty[Long], null)), 0)
 
-  // 300K rows of 54,321 distinct longs (0 included) with every 7th row NULL
+  // 300K rows of 54,321 distinct longs (0 included) with every 7th row NULL. The value under each
+  // NULL is in no other row, so counting it would show.
   private val longBatches =
     batchesOf(300000, 4096) { (start, n) =>
       LongVec(
         PType.Int64,
-        Array.tabulate(n)(i => ((start + i) % 54321).toLong * 1000003L),
+        Array.tabulate(n) { i =>
+          val row = start + i
+          if row % 7 == 3 then
+            -1L - row
+          else
+            (row % 54321).toLong * 1000003L
+        },
         Array.tabulate(n)(i => (start + i) % 7 == 3)
       )
     }
 
   test("count the distinct longs and ints of a result as a group table does") {
     val expected = Stats.resultDistinct(longBatches, 0, PType.Int64, primitive = false)
-    val ints     =
-      batchesOf(200000, 1000)((start, n) =>
-        IntVec(PType.Int32, Array.tabulate(n)(i => (start + i) % 777 - 300), null)
-      )
+    expected shouldBe 54321L
+    val ints =
+      batchesOf(200000, 1000) { (start, n) =>
+        IntVec(
+          PType.Int32,
+          Array.tabulate(n) { i =>
+            val row = start + i
+            if row % 5 == 3 then
+              -1000 - row
+            else
+              row % 777 - 300
+          },
+          Array.tabulate(n)(i => (start + i) % 5 == 3)
+        )
+      }
     runners.foreach { r =>
       ParallelResultStats.distinct(longBatches, 0, r) shouldBe Some(expected)
       ParallelResultStats.distinct(ints, 0, r) shouldBe Some(777L)

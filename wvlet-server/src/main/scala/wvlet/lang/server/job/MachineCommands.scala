@@ -15,7 +15,6 @@ package wvlet.lang.server.job
 
 import wvlet.lang.access.Principal
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.api.v1.job.JobState
 import wvlet.lang.api.v1.job.TaskLabels
 import wvlet.lang.api.v1.job.TaskSpec

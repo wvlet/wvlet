@@ -22,6 +22,10 @@ import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.plan.Planner
 import wvlet.lang.engine.plan.SourceResolver
 import wvlet.lang.engine.runtime.*
+import wvlet.lang.engine.udf.UserFunction
+import wvlet.lang.model.DataType
+import wvlet.lang.model.expr.FunctionApply
+import wvlet.lang.model.expr.UserFunctionCall
 import wvlet.lang.model.plan.RawSQL
 import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
@@ -71,14 +75,14 @@ class EnginePushDownFiltersTest extends UniTest:
     .lift(p)
     .orElse(p.children.iterator.flatMap(find(_)(f)).nextOption())
 
-  private def count(e: WvletEngine, query: String): Long =
-    withQuery(query)(q => e.execute(q).batches.map(_.size.toLong).sum)
+  private def rows(e: WvletEngine, query: String): Seq[String] =
+    withQuery(query)(q => e.execute(q).rows.map(_.mkString("|")).toSeq.sorted)
 
   /** The query returns the same rows with the pass and without it */
   private def sameRows(query: String, o: OptimizerOptions = options): Unit =
     val on = engine.withOptimizer(o)
-    count(on, query) shouldBe
-      count(on.withOptimizer(o.withDisabled(Optimization.PushDownFilters)), query)
+    rows(on, query) shouldBe
+      rows(on.withOptimizer(o.withDisabled(Optimization.PushDownFilters)), query)
 
   test("push a filter through a projection to the scan") {
     val query =
@@ -93,6 +97,21 @@ class EnginePushDownFiltersTest extends UniTest:
     sameRows(query)
   }
 
+  test("push a filter through a projection of a large expression, unless it reads that twice") {
+    def query(cond: String) =
+      val cases = (1 to 300).map(i => s"when ${i} then ${i + 1}").mkString(" ")
+      s"""from nation
+         |select n_name, (case n_nationkey ${cases} else 0) as c
+         |where ${cond}""".stripMargin
+    def isBelow(q: String): Boolean =
+      sameRows(q)
+      find(pushed(bound(q))._1) { case Project(Filter(_: Scan, _, _), _, _) =>
+        ()
+      }.isDefined
+    isBelow(query("c > 10")) shouldBe true
+    isBelow(query("c * c > 10")) shouldBe false
+  }
+
   test("keep two tuple IN conjuncts over different subqueries") {
     // Both are tuple_in(#a,#b) by signature; only their closures differ
     val query =
@@ -100,7 +119,7 @@ class EnginePushDownFiltersTest extends UniTest:
         |where (n_nationkey, n_regionkey) in (from nation where n_regionkey = 1 select n_nationkey, n_regionkey)
         |  and (n_nationkey, n_regionkey) in (from nation where n_nationkey < 10 select n_nationkey, n_regionkey)
         |select n_name""".stripMargin
-    count(engine, query) shouldBe 3
+    rows(engine, query).size shouldBe 3
     sameRows(query)
   }
 
@@ -158,6 +177,53 @@ class EnginePushDownFiltersTest extends UniTest:
       ()
     } shouldBe None
     o.firedRules shouldBe Map.empty
+  }
+
+  test("keep a volatile condition over an inner join above the joined rows") {
+    Seq(
+      "from nation join region on n_regionkey = r_regionkey where random() < r_regionkey",
+      "from nation join region on n_regionkey = r_regionkey and random() < r_regionkey"
+    ).foreach { query =>
+      val (p, _) = pushed(bound(query))
+      p shouldMatch { case Filter(j: InnerJoins, cond, _) =>
+        cond.toString shouldContain "random"
+        j.conds.size shouldBe 1
+      }
+    }
+  }
+
+  test("keep a left join with a volatile ON condition, and don't join on its values") {
+    val (p, _) = pushed(bound("""from nation
+          |left join region on n_regionkey = r_regionkey + floor(random())
+          |where r_name = 'ASIA'""".stripMargin))
+    find(p) { case j: Join =>
+      j.kind shouldBe JoinKind.Left
+      j.leftKeys.size shouldBe 0
+    } shouldNotBe None
+  }
+
+  test("join on the values of a user-defined function") {
+    engine
+      .catalog
+      .registerFunction(
+        UserFunction.scalarRows("same_key", Seq("k" -> "long"), "long", deterministic = true)(
+          _.head
+        )
+      )
+    Seq("join", "left join").foreach { join =>
+      val p =
+        withQuery(s"from nation ${join} region on abs(n_regionkey) = r_regionkey") { q =>
+          // As the compiler binds a call of a registered function
+          val r = q.transformUpExpressions { case f: FunctionApply =>
+            UserFunctionCall("same_key", f.args.map(_.value), DataType.LongType, f.span)
+          }
+          engine.runtimePlan(r.asInstanceOf[Relation])
+        }
+      debug(p.explain)
+      find(p) { case j: Join =>
+        j.leftKeys.size
+      } shouldBe Some(1)
+    }
   }
 
   test("push conjuncts over the preserved input of a left join, and extract its keys") {
@@ -399,17 +465,19 @@ class EnginePushDownFiltersTest extends UniTest:
   test("push a filter into both inputs of intersect and except") {
     for op <- Seq("intersect", "intersect all", "except", "except all") do
       val query =
-        s"""from orders
-           |select o_custkey as k
+        // A third of the customers have no order
+        s"""from customer
+           |select c_custkey as k
            |${op} {
-           |  from customer
-           |  select c_custkey as k
+           |  from orders
+           |  select o_custkey as k
            |}
            |where k < 100""".stripMargin
       val (p, _) = pushed(bound(query))
       p shouldMatch { case _: SetOp =>
       }
       filtersEveryInput(p) shouldBe true
+      rows(engine, query).nonEmpty shouldBe true
       sameRows(query)
   }
 

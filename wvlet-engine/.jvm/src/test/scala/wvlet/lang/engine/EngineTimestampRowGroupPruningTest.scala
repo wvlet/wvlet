@@ -14,6 +14,8 @@
 package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
+import wvlet.lang.engine.exec.Operator
+import wvlet.lang.engine.exec.ScanOp
 import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
 
@@ -64,21 +66,39 @@ class EngineTimestampRowGroupPruningTest extends UniTest:
 
   private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 
-  private def engineIds(cond: String): Seq[Long] =
+  private def withQuery[A](cond: String)(f: Context ?=> Relation => A): A =
     val unit           = CompilationUnit.fromWvletString(s"from '${file}' where ${cond} select id")
     val r              = compiler.compileSingleUnit(unit)
     given ctx: Context = r.context
-    val q              = queryOf(unit.executionPlan).getOrElse(fail(s"No query in ${cond}"))
-    engine.execute(q).rows.map(_.head.toString.toLong).toSeq.sorted
+    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${cond}"))
+    f(q)
 
-  private def queryOf(e: ExecutionPlan): Option[Relation] =
-    e match
-      case ExecuteQuery(q: Relation) =>
-        Some(q)
-      case ExecuteTasks(ts) =>
-        ts.iterator.flatMap(queryOf).nextOption()
-      case _ =>
-        None
+  private def engineIds(cond: String): Seq[Long] =
+    withQuery(cond)(q => engine.execute(q).rows.map(_.head.toString.toLong).toSeq.sorted)
+
+  /** How many of the 5 row groups the scan reads */
+  private def rowGroupsRead(cond: String): Int =
+    withQuery(cond) { q =>
+      def scans(op: Operator): Seq[ScanOp] =
+        op match
+          case s: ScanOp =>
+            Seq(s)
+          case other =>
+            other.children.flatMap(scans)
+      val op = engine.physicalPlan(q)
+      try
+        val scan = scans(op).head
+        // None: a single part
+        scan
+          .source
+          .scanSplits(scan.spec)
+          .fold(1) { splits =>
+            splits.close()
+            splits.parts.size
+          }
+      finally
+        op.close()
+    }
 
   private def duckdbIds(cond: String): Seq[Long] = duckdb { st =>
     // DuckDB's ::timestamp rounds nanos to the nearest micro, so floor them explicitly
@@ -105,6 +125,9 @@ class EngineTimestampRowGroupPruningTest extends UniTest:
     s"${col} in (${at}, ${later})"
   )
 
+  // For each of `predicates`. Row 2048 is the first of the second row group, row 6144 of the fourth
+  private val expectedRowGroups = Seq(2, 1, 1, 4, 4, 2, 3, 2)
+
   private def check(col: String, wvAt: String, wvLater: String, sqlAt: String, sqlLater: String) =
     predicates(col, wvAt, wvLater)
       .zip(predicates(col, sqlAt, sqlLater))
@@ -114,6 +137,7 @@ class EngineTimestampRowGroupPruningTest extends UniTest:
         expected.nonEmpty shouldBe true
         engineIds(wv) shouldBe expected
       }
+    predicates(col, wvAt, wvLater).map(rowGroupsRead) shouldBe expectedRowGroups
 
   test("keep NANOS row groups whose rows floor to a matching micros value") {
     check(

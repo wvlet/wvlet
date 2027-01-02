@@ -241,6 +241,10 @@ class DuckDBConnector(
       case e: InvocationTargetException =>
         throw e.getCause
 
+  // DuckDB ignores the case of names, quoted ones too, and keeps the one of their creation
+  override protected def nameIs(column: String, name: String): String =
+    s"lower(${column}) = lower(${dbType.stringLiteral(name)})"
+
   override def listFunctions(catalog: String): List[SQLFunction] =
     val functionList = List.newBuilder[SQLFunction]
 

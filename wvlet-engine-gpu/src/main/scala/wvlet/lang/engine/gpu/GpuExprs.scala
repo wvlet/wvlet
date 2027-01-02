@@ -31,6 +31,7 @@ import wvlet.lang.engine.vector.PType
 
 import java.math.BigDecimal as JBigDecimal
 import scala.util.Try
+import scala.util.Using
 
 /**
   * A value of an expression on the device: a column of the input's rows, or a scalar for constants.
@@ -315,6 +316,12 @@ object GpuExprs:
         val d = dtype(c.ptype)
         // In the declared type: a narrowed DECIMAL64 child would not match the zero's type
         withOperand(evalAs(c, c.ptype, input, rows)) { o =>
+          c.ptype match
+            case PType.Int32 =>
+              checkRange(c, o, Int.MinValue + 1, Int.MaxValue)
+            case PType.Int64 =>
+              checkRange(c, o, Long.MinValue + 1, Long.MaxValue)
+            case _ =>
           val zero =
             if d.isDecimalType then
               Scalar.fromDecimal(java.math.BigInteger.ZERO, d)
@@ -323,6 +330,8 @@ object GpuExprs:
           try col(zero.binaryOp(BinaryOp.SUB, o.operable, d))
           finally zero.close()
         }
+      case c: Compare if mayCompareNaN(c) =>
+        compareDoubles(c, input, rows)
       case c: Compare =>
         val t = comparable(c.left.ptype, c.right.ptype).get
         withOperand(evalAs(c.left, t, input, rows)) { l =>
@@ -395,7 +404,7 @@ object GpuExprs:
                     cv.month()
                   case _ =>
                     cv.day()
-              try col(p.castTo(DType.INT64))
+              try col(nullOfInfinite(cv, p))
               finally p.close()
             }
           case GpuFn.Substring(start, length) =>
@@ -421,7 +430,7 @@ object GpuExprs:
   def evalPredicate(e: VExpr, input: IndexedSeq[ColumnVector], rows: Int, ast: Boolean)(using
       Bounds
   ): ColumnVector =
-    val parts    = conjuncts(e)
+    val parts    = Selection.conjuncts(e)
     val compiled = parts.map(c =>
       if ast then
         astOf(c, input)
@@ -465,13 +474,6 @@ object GpuExprs:
 
   end evalPredicate
 
-  private def conjuncts(e: VExpr): Seq[VExpr] =
-    e match
-      case AndExpr(l, r) =>
-        conjuncts(l) ++ conjuncts(r)
-      case other =>
-        Seq(other)
-
   private def comparisons(e: VExpr): Int =
     e match
       case _: Compare =>
@@ -505,38 +507,172 @@ object GpuExprs:
       case ColRef(i, PType.Bool, _) if input(i).getType == DType.BOOL8 =>
         Some(ColumnReference(i))
       case c: Compare =>
-        val op =
-          c.op match
-            case CmpOp.Eq =>
-              BinaryOperator.EQUAL
-            case CmpOp.Ne =>
-              BinaryOperator.NOT_EQUAL
-            case CmpOp.Lt =>
-              BinaryOperator.LESS
-            case CmpOp.Le =>
-              BinaryOperator.LESS_EQUAL
-            case CmpOp.Gt =>
-              BinaryOperator.GREATER
-            case CmpOp.Ge =>
-              BinaryOperator.GREATER_EQUAL
         (c.left, c.right) match
           case (a: ColRef, b: ColRef) =>
             Option.when(
               astType(input(a.index).getType) && input(a.index).getType == input(b.index).getType &&
                 comparable(a.ptype, b.ptype).isDefined
-            )(BinaryOperation(op, ColumnReference(a.index), ColumnReference(b.index)))
+            )(compareAst(c, ColumnReference(a.index), ColumnReference(b.index)))
           case (a: ColRef, Const(v, p)) =>
             literalFor(v, p, a.ptype, input(a.index).getType).map(lit =>
-              BinaryOperation(op, ColumnReference(a.index), lit)
+              compareAst(c, ColumnReference(a.index), lit)
             )
           case (Const(v, p), b: ColRef) =>
             literalFor(v, p, b.ptype, input(b.index).getType).map(lit =>
-              BinaryOperation(op, lit, ColumnReference(b.index))
+              compareAst(c, lit, ColumnReference(b.index))
             )
           case _ =>
             None
       case _ =>
         None
+
+  /**
+    * `l op r` of the comparison `c` as an AST. cudf compares doubles by IEEE 754, where every
+    * comparison with NaN but `<>` is false; in the engine, NaN equals NaN and is above every other
+    * double ([[wvlet.lang.engine.vector.Doubles]]). The operators that combine the parts return
+    * NULL when a side is NULL
+    */
+  private def compareAst(c: Compare, l: AstExpression, r: AstExpression): AstExpression =
+    def not(e: AstExpression)   = UnaryOperation(UnaryOperator.NOT, e)
+    def isNaN(e: AstExpression) = BinaryOperation(BinaryOperator.NOT_EQUAL, e, e)
+    val (lNaN, rNaN)            = (mayBeNaN(c.left), mayBeNaN(c.right))
+
+    def equal: AstExpression =
+      val eq = BinaryOperation(BinaryOperator.EQUAL, l, r)
+      if lNaN && rNaN then
+        BinaryOperation(
+          BinaryOperator.LOGICAL_OR,
+          eq,
+          BinaryOperation(BinaryOperator.LOGICAL_AND, isNaN(l), isNaN(r))
+        )
+      else
+        eq
+
+    // a < b, or not (b <= a) when b may be NaN, which is still false for a NaN a
+    def less(a: AstExpression, b: AstExpression, aNaN: Boolean, bNaN: Boolean): AstExpression =
+      if !bNaN then
+        BinaryOperation(BinaryOperator.LESS, a, b)
+      else
+        val notAbove = not(BinaryOperation(BinaryOperator.LESS_EQUAL, b, a))
+        if aNaN then
+          BinaryOperation(
+            BinaryOperator.LOGICAL_AND,
+            notAbove,
+            BinaryOperation(BinaryOperator.EQUAL, a, a)
+          )
+        else
+          notAbove
+
+    def lessOrEqual(a: AstExpression, b: AstExpression, aNaN: Boolean, bNaN: Boolean) =
+      if bNaN then
+        not(less(b, a, bNaN, aNaN))
+      else
+        BinaryOperation(BinaryOperator.LESS_EQUAL, a, b)
+
+    c.op match
+      case CmpOp.Eq =>
+        equal
+      case CmpOp.Ne =>
+        if lNaN && rNaN then
+          not(equal)
+        else
+          BinaryOperation(BinaryOperator.NOT_EQUAL, l, r)
+      case CmpOp.Lt =>
+        less(l, r, lNaN, rNaN)
+      case CmpOp.Le =>
+        lessOrEqual(l, r, lNaN, rNaN)
+      case CmpOp.Gt =>
+        less(r, l, rNaN, lNaN)
+      case CmpOp.Ge =>
+        lessOrEqual(r, l, rNaN, lNaN)
+
+  end compareAst
+
+  /** Whether `e` can have a NaN. A value cast to a double from another type is none */
+  private def mayBeNaN(e: VExpr): Boolean =
+    e match
+      case Const(v, _) =>
+        v match
+          case d: Double =>
+            d.isNaN
+          case _ =>
+            false
+      case c: CastExpr =>
+        mayBeNaN(c.child)
+      case _ =>
+        e.ptype == PType.Float64
+
+  /** Whether the doubles `cv`, the values of `e`, have a NaN */
+  def hasNaN(e: VExpr, cv: ColumnVector): Boolean =
+    mayBeNaN(e) && {
+      val isNaN = cv.isNan()
+      try
+        val any = isNaN.any()
+        try any.isValid && any.getBoolean
+        finally any.close()
+      finally
+        isNaN.close()
+    }
+
+  /** Whether cudf's comparison of `c` can differ from the engine's, because of a NaN */
+  private def mayCompareNaN(c: Compare): Boolean =
+    c.op match
+      case CmpOp.Eq | CmpOp.Ne =>
+        mayBeNaN(c.left) && mayBeNaN(c.right)
+      case CmpOp.Lt | CmpOp.Le =>
+        mayBeNaN(c.right)
+      case CmpOp.Gt | CmpOp.Ge =>
+        mayBeNaN(c.left)
+
+  /** The comparison `c` in doubles, as one AST kernel over its sides */
+  private def compareDoubles(c: Compare, input: IndexedSeq[ColumnVector], rows: Int)(using
+      Bounds
+  ): Operand =
+    val sides = scala.collection.mutable.ArrayBuffer.empty[ColumnVector]
+    def side(e: VExpr, other: VExpr): AstExpression =
+      (e, other) match
+        case (Const(n: Number, _), o) if !o.isInstanceOf[Const] =>
+          Literal.ofDouble(n.doubleValue)
+        case _ =>
+          sides += evalColumn(e, PType.Float64, input, rows)
+          ColumnReference(sides.size - 1)
+    try
+      val ce = compareAst(c, side(c.left, c.right), side(c.right, c.left)).compile()
+      try
+        val t = ai.rapids.cudf.Table(sides.toSeq*)
+        try col(ce.computeColumn(t))
+        finally t.close()
+      finally
+        ce.close()
+    finally
+      sides.foreach(_.close())
+
+  /**
+    * Fail when an integer of `o`, the value of `e`, is outside `min` to `max`, where the device
+    * would wrap: the plan then runs on the CPU, which reports the overflow if the row counts. The
+    * values are read only when their bound is unknown or too large
+    */
+  private def checkRange(e: VExpr, o: Operand, min: Long, max: Long)(using Bounds): Unit =
+    def long(s: Scalar): Option[Long] =
+      try
+        Option.when(s.isValid)(
+          if s.getType == DType.INT32 then
+            s.getInt.toLong
+          else
+            s.getLong
+        )
+      finally s.close()
+    def check(low: => Option[Long], high: => Option[Long]): Unit =
+      if low.exists(_ < min) || high.exists(_ > max) then
+        throw StatusCode.INVALID_ARGUMENT.newException(s"Integer overflow in ${e.display}")
+    if !bound(e).exists(_.compareTo(JBigDecimal.valueOf(max)) <= 0) then
+      o match
+        case c: ColOperand =>
+          check(long(c.cv.min()), long(c.cv.max()))
+        case s: LitOperand =>
+          val cv = s.toColumn(1)
+          try check(long(cv.min()), long(cv.max()))
+          finally cv.close()
 
   private def astType(d: DType): Boolean =
     d == DType.INT32 || d == DType.INT64 || d == DType.FLOAT64 || d == DType.TIMESTAMP_DAYS ||
@@ -679,8 +815,10 @@ object GpuExprs:
               n.doubleValue()
             case (n: Number, PType.Int64) =>
               n.longValue()
-            case (n: Number, PType.Int32) =>
+            case (n: Number, PType.Int32) if n.longValue.isValidInt =>
               n.intValue()
+            case (n: Number, PType.Int32) =>
+              throw StatusCode.INVALID_ARGUMENT.newException(s"Integer overflow: ${n}")
             case (other, _) =>
               other
         scalarOf(converted, p) match
@@ -693,6 +831,13 @@ object GpuExprs:
       case _ =>
         val o = eval(e, input, rows)
         val d = dtype(p)
+        if p == PType.Int32 && e.ptype == PType.Int64 then
+          try
+            checkRange(e, o, Int.MinValue, Int.MaxValue)
+          catch
+            case ex: Throwable =>
+              o.close()
+              throw ex
         o match
           case c: ColOperand if c.cv.getType != d =>
             try col(c.cv.castTo(d))
@@ -816,13 +961,11 @@ object GpuExprs:
               case ArithOp.Mul =>
                 binary(l, r, BinaryOp.MUL, out, rows)
               // A double divided by zero is an infinity or NaN, as on the CPU
-              case ArithOp.Div if floating =>
+              case ArithOp.Div | ArithOp.IntDiv if floating =>
                 binary(l, r, BinaryOp.TRUE_DIV, out, rows)
               case op =>
                 val bop =
                   op match
-                    case ArithOp.IntDiv if floating =>
-                      BinaryOp.FLOOR_DIV
                     case ArithOp.Mod =>
                       BinaryOp.MOD
                     case _ =>
@@ -902,6 +1045,22 @@ object GpuExprs:
     finally search.close()
 
   end inList
+
+  /**
+    * `part`, a part of the dates `days`, as BIGINT: NULL for an infinite date, which has no parts
+    */
+  private def nullOfInfinite(days: ColumnVector, part: ColumnVector): ColumnVector =
+    def isNot(day: Int): ColumnVector =
+      Using.resource(Scalar.timestampDaysFromInt(day))(d =>
+        days.binaryOp(BinaryOp.NOT_EQUAL, d, DType.BOOL8)
+      )
+    Using
+      .Manager { use =>
+        val finite = use(use(isNot(Int.MaxValue)).and(use(isNot(-Int.MaxValue))))
+        val values = use(part.castTo(DType.INT64))
+        finite.ifElse(values, use(Scalar.fromNull(DType.INT64)))
+      }
+      .get
 
   private def caseWhen(cw: CaseWhen, input: IndexedSeq[ColumnVector], rows: Int)(using
       Bounds

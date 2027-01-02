@@ -15,7 +15,6 @@ package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.engine.exec.HashAggOp
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.exec.ProjectOp
 import wvlet.lang.engine.expr.CaseWhen
@@ -46,17 +45,8 @@ class EngineMaskedCaseWhenTest extends UniTest:
     val unit           = CompilationUnit.fromWvletString(query)
     val r              = compiler.compileSingleUnit(unit)
     given ctx: Context = r.context
-    val q              = queryOf(unit.executionPlan).getOrElse(fail(s"No query in ${query}"))
+    val q              = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query in ${query}"))
     body(q)
-
-  private def queryOf(e: ExecutionPlan): Option[Relation] =
-    e match
-      case ExecuteQuery(q: Relation) =>
-        Some(q)
-      case ExecuteTasks(ts) =>
-        ts.iterator.flatMap(queryOf).nextOption()
-      case _ =>
-        None
 
   /** The maskNulls flags of the CASE expressions in the physical plan's projections */
   private def maskFlags(e: WvletEngine): Seq[Boolean] =

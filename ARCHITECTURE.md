@@ -35,7 +35,7 @@ flowchart LR
 | `wvlet-cli`, `wvlet-cli-core` | JVM (+JS, Native core) | The `wvlet` command: shared commands, options, and the REPL (`WvletREPL`) in `wvlet-cli-core`, JVM-only commands in `WvletMain`; the JVM REPL runs on `WvletScriptRunner` and npm/Native on `PlanScriptRunner`; `wv` (`WvletREPLMain`) is an alias of `wvlet repl` |
 | `wvc`, `wvc-lib` | Native | Standalone native compiler and the C library for C/C++/Rust bindings |
 | `wvlet-server`, `wvlet-http-server`, `wvlet-client` | JVM (+JS, Native client) | HTTP API server and client |
-| `wvlet-ui`, `wvlet-ui-main`, `wvlet-ui-playground` | JS | Scala.js + uni-dom/uni-ui: the server web UI's screens and the shared Wvlet syntax for uni's code editor, the Vite app `wvlet server` serves, and the playground |
+| `wvlet-ui`, `wvlet-ui-main`, `wvlet-ui-playground`, `wvlet-ui-docs-runner` | JS | Scala.js + uni-dom/uni-ui: the server web UI's screens and the shared Wvlet syntax for uni's code editor, the Vite app `wvlet server` serves, the playground, and what runs the examples of the docs site |
 | `wvlet-jdbc` | JVM | JDBC driver over `WvletEmbed` or a server ([design](design/embedding.md)) |
 | `wvlet-engine-gpu` | JVM | GPU plugin of the engine ([design](design/engine.md)) |
 | `wvlet-kafka` | JVM | Kafka sink of `wvlet changes` |
@@ -44,7 +44,9 @@ flowchart LR
 | `wvlet-stdlib` | `.wv` | Standard function library ([design](design/stdlib.md)) |
 | `spec/`, `wvlet-spec` | — | Spec-driven test cases; most of their runners are tests of `wvlet-runner` ([design](design/testing.md)) |
 | `wvlet-bench` | JVM | Benchmark commands: `cdp-bench` (the data generator and the benchmark driver over `spec/cdp-bench`, [README](spec/cdp-bench/README.md)) and `engine-bench` (the engine against DuckDB on TPC-H and TPC-DS, [guide](website/docs/development/benchmark.md)) |
-| `formal/` | Lean 4 | Machine-checked models replayed by conformance tests ([design](design/formal-verification.md)) |
+| `wvlet-test-util` | JVM | Helpers that the tests of several modules share: Lean fixtures, code blocks of the docs, damaged JSON |
+| `wvlet-labs` | JVM | Parser experiments and `ParserBench`; not published |
+| `formal/` | Lean 4, Quint | Machine-checked models replayed by conformance tests, and specs of what happens sooner or later ([design](design/formal-verification.md)) |
 
 Build logic is in `build.sbt` (`projectJVM`, `projectJS`, `projectNative` aggregate each platform); sbt plugins are in `project/`.
 
@@ -52,7 +54,7 @@ Build logic is in `build.sbt` (`projectJVM`, `projectJS`, `projectNative` aggreg
 
 `Compiler.allPhases` in `wvlet-lang` runs three groups over each compilation unit:
 
-1. **Analysis:** `ParserPhase` (Wvlet or SQL → untyped `LogicalPlan`), `ResolveVariables` (`var.<name>` to the value in `wvlet.json`), `PreprocessLocalExpr`, `SymbolLabeler` (symbols for named entities), `RemoveUnusedQueries`, `Typer` (bottom-up typing with `TyperRules` and `TypeInference`), `QualifyTableNames`, `AccessCheck` (grants, only when an [access policy](design/access-control.md) is set), `EngineFunctionValidator`, `SQLValidator`, `ModelDependencyAnalyzer`.
+1. **Analysis:** `ParserPhase` (Wvlet or SQL → untyped `LogicalPlan`), `ResolveVariables` (`var.<name>` to the value in `wvlet.json`), `PreprocessLocalExpr`, `SymbolLabeler` (symbols for named entities), `RemoveUnusedQueries`, `Typer` (bottom-up typing with `TyperRules` and `TypeInference`), `QualifyTableNames`, `AccessCheck` (grants, only when an [access policy](design/access-control.md) is set), `EngineFunctionValidator`, `SQLValidator`.
 2. **Transform:** `RewriteExpr`, `FoldReachableSeeds`, and engine-specific rewrites (`TrinoRewritePivot`, `HiveRewriteFunctions`, `HiveRewriteUnnest`).
 3. **Code generation:** `ExecutionPlanner` produces the execution plan; `SqlGenerator` folds plan nodes into SELECT blocks per `DBType` dialect.
 

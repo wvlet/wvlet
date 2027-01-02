@@ -14,7 +14,6 @@
 package wvlet.lang.oltp.connector
 
 import wvlet.lang.api.StatusCode
-import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.Name
@@ -419,7 +418,7 @@ private[connector] class OpenStores(open: (IOPath, OltpConfig, Option[Long]) => 
     // Before the mirror starts, since nothing else may use the store meanwhile
     OltpConnector.checked {
       // First, since the index entries are read from the rows
-      StoreSchema(IOPath.of(path).resolve(StoreSchema.fileName)).align(store, setup.tables)
+      StoreSchema.inFolder(IOPath.of(path)).align(store, setup.tables)
       setup.tables.foreach(IndexBuilder(store).align)
     }
     val old = StoreMirror.dropOldPins(store, setup.mirror)

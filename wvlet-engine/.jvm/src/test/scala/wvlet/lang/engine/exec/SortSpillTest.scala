@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.exec
 
+import wvlet.lang.engine.BenchmarkQueries
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
@@ -29,9 +30,6 @@ import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
-import wvlet.lang.model.plan.ExecuteQuery
-import wvlet.lang.model.plan.ExecuteTasks
-import wvlet.lang.model.plan.ExecutionPlan
 import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
@@ -70,16 +68,8 @@ class SortSpillTest extends UniTest:
     val unit = CompilationUnit.fromWvletString(query)
     val r    = compiler.compileSingleUnit(unit)
     r.reportAllErrors
-    given ctx: Context                           = r.context
-    def find(e: ExecutionPlan): Option[Relation] =
-      e match
-        case ExecuteQuery(q: Relation) =>
-          Some(q)
-        case ExecuteTasks(ts) =>
-          ts.iterator.flatMap(find).nextOption()
-        case _ =>
-          None
-    f(find(unit.executionPlan).get)
+    given ctx: Context = r.context
+    f(BenchmarkQueries.queryOf(unit).get)
 
   private def rowsOf(r: EngineResult): Seq[String] = r.rows.map(_.mkString("|")).toSeq
 
@@ -157,8 +147,7 @@ class SortSpillTest extends UniTest:
     val expected             = rowsOf(run(engineOf(), q))
     val (actual, runs, _, _) = spills(rowsOf(run(engineOf().withSpillThreshold(256L * 1024), q)))
     runs > 1 shouldBe true
-    actual.map(_.takeWhile(_ != '|')) shouldBe expected.map(_.takeWhile(_ != '|'))
-    actual.sorted shouldBe expected.sorted
+    actual shouldBe expected
   }
 
   // 10 batches of 1000 rows: k has many ties and NULLs, id is the input position
@@ -281,6 +270,21 @@ class SortSpillTest extends UniTest:
     val e      = intercept[WvletLangException](run(engine, queries.head))
     e.statusCode shouldBe StatusCode.RESOURCE_EXHAUSTED
     spillFolders shouldBe Nil
+  }
+
+  test("should stop merging runs when the query is cancelled") {
+    val schema = Schema(IndexedSeq(Field("k", PType.Int64)))
+    def run    = Iterator.single(Batch(Array(LongVec(PType.Int64, Array(1L, 2L), null)), 2))
+    val keys   = IndexedSeq(SortKey(ColRef(0, PType.Int64, "k"), true, false))
+    val merge  = SortSpill.Merge(schema, keys, IndexedSeq(run, run), Long.MaxValue)
+    intercept[WvletLangException] {
+      QueryToken.asQuery { token =>
+        token.cancel()
+        merge.next()
+      }
+    }.statusCode shouldBe StatusCode.QUERY_CANCELLED
+    // Stopped before it took a row
+    merge.next().size shouldBe 4
   }
 
 end SortSpillTest

@@ -9,7 +9,7 @@ Machine-checked models of Wvlet behavior where example-based tests sample poorly
 - The activity item state machine: the fenced `ItemStore` operations, `TaskQueue` restarts and
   lease expiry, and `BatchExecutor` restart reconciliation.
 - The compiler's common-type and coercion rules (`TypeInference` in wvlet-lang): `unify`,
-  `findCommonType`, `canCoerce`, and `widen`.
+  `findCommonType`, and `canCoerce`.
 - The typer's operator result types (`TyperRules` in wvlet-lang): sign prefixes, arithmetic,
   `=` / `!=`, ordering comparisons, and `and` / `or`.
 - `wvlet build` ordering (`ModelOrder` in wvlet-lang): edges through ephemeral models, selector
@@ -127,7 +127,7 @@ lake exe oltp-traces        # regenerate the OLTP conformance fixture
 | `WvletFormal/Activity/Store.lean` | `claimItem`, `markCancelling`, `reportResult` | stale attempts and final items are never changed; attempts are never changed by the store; the transition table (`StoreEdge`) |
 | `WvletFormal/Activity/Protocol.lean` | new attempts, lease expiry, `TaskQueue.recover`, `BatchExecutor.recoverItems`, the interruption of a batch | work that outlives its batch is found again by a resumed one (`detached_then_resumed`); a restart never re-executes an in-flight attempt; reruns need their policy flag; `claimed_nodup`: no attempt is ever claimed twice, under any interleaving |
 | `WvletFormal/Activity/Traces.lean`, `Main.lean` | — | exports the activity conformance fixture |
-| `WvletFormal/Typer/Coercion.lean` | `unify`, `findCommonType`, `canCoerce`, `widen` over a type domain where `other n` stands for every type no rule mentions | `unify` is the least upper bound of a widening order (`unify_isLub`), hence commutative, associative, and idempotent, with NoType as identity and `error` absorbing; `findCommonType_eq_foldl`: on NoType-free lists, `findCommonType` is a fold of `unify`, so `CASE` typing ignores branch order; `unify_upper_canCoerce` / `unify_least_canCoerce`: the result relates to `canCoerce` as an upper bound, and as the least one once the string-concatenation rule is excluded |
+| `WvletFormal/Typer/Coercion.lean` | `unify`, `findCommonType`, `canCoerce` over a type domain where `other n` stands for every type no rule mentions | `unify` is the least upper bound of a widening order (`unify_isLub`), hence commutative, associative, and idempotent, with NoType as identity and `error` absorbing; `findCommonType_eq_foldl`: on NoType-free lists, `findCommonType` is a fold of `unify`, so `CASE` typing ignores branch order; `unify_upper_canCoerce` / `unify_least_canCoerce`: the result relates to `canCoerce` as an upper bound, and as the least one once the string-concatenation rule is excluded |
 | `WvletFormal/Typer/CommonType.lean` | `findCommonType` of a list with decimals | the common type of integers and decimals holds the digits of every branch (`withDecimals_holds`) and is the smallest that does (`withDecimals_least`) up to 38 digits, whatever the order of the branches |
 | `WvletFormal/Typer/Traces.lean`, `TyperTraces.lean` | — | exports the typer conformance fixture |
 | `WvletFormal/Typer/Operators.lean` | `arithmeticType`, `equalityType`, `comparisonType`, `logicalType` over the coercion model's `Ty` plus dates, timestamps, times, durations, known and unresolved decimals, unresolved types, and function references | operand order matters only for subtraction and division (`d - 5`, `i / 2`): `arith_comm`, `compare_comm`, `logical_comm`; `arithIn_divide`: an exact `/` of numbers (DuckDB, the engine) is a REAL, FLOAT, or DOUBLE; `arith_numeric`: otherwise, on numeric and NULL operands arithmetic is `unify`, hence their least upper bound (`arith_numeric_isLub`); an error operand yields an error (`arith_error_left`, `compare_error_left`, `logical_error_left`, and their right-hand versions); `arith_noType_iff`: arithmetic is untyped exactly while an operand is untyped and none is an error (likewise `logical_deferred`), and a comparison is boolean or an error, never untyped (`compare_cases`); `arith_decimal`: a decimal result keeps the larger scale and, below 38 digits, the larger integer part |
@@ -148,7 +148,7 @@ lake exe oltp-traces        # regenerate the OLTP conformance fixture
 | `WvletFormal/Rewrite/Findings.lean` | — | what the old rules got wrong: a NULL operand made `concat` NULL on Trino but not DuckDB (`f1_*`), no cast for a non-string operand (`f2_no_cast`), a string `+` with the string on the right was never rewritten (`f3_right_string`), and `s"${x}"` stayed `x` (`f4_single_part`) |
 | `WvletFormal/Rewrite/Traces.lean`, `RewriteExprTraces.lean` | — | exports the expression rewrite conformance fixture |
 | `WvletFormal/NameLookup/Scope.lean` | `Scope.add`, `enter`, `newChildScope`, `newFreshScope`, `lookupSymbol`; scope programs over handles | `lookup_add_self`: the newest `add` wins; `lookup_add_ne` / `lookup_add_comm`: a binding never changes another name, so entry order of different names is irrelevant; `enter_bound`: `enter` never shadows; `lookup_child_add`: an inner `add` shadows the outer binding; `step_frame`: an operation changes only its own handle, so a child never sees later parent bindings |
-| `WvletFormal/NameLookup/Global.lean` | `visibleEntries` (visible packages, buckets, stable sort by basename), `findFirstAnywhere` | `mem_visiblePackages` / `mem_entriesIn`: exactly presets, the default package, the own package, and every prefix of an import are visible; `visibleEntries_head`: the winner has the smallest basename; `visibleEntries_unique_min`: a strictly smallest basename wins whatever the registration order |
+| `WvletFormal/NameLookup/Global.lean` | `visibleEntries` (visible packages, buckets, stable sort by basename, then path), `findFirstAnywhere` | `mem_visiblePackages` / `mem_entriesIn`: exactly presets, the default package, the own package, and every prefix of an import are visible; `visibleEntries_head`: the winner has the smallest rank; `visibleEntries_unique_min`: a strictly smallest rank wins whatever the registration order |
 | `WvletFormal/NameLookup/Resolve.lean` | `findSymbolByName` tiers, the identifier rule, relation-name resolution over symbol kinds | `findSymbol_local` / `findSymbol_global` / `findSymbol_anywhere`: scope, then visible globals, then the import-by-name fallback; `findSymbol_add` / `identify_after_add`: re-running lookup after a pass adds a local binding returns it (multi-pass typing); `identify_column_iff`: a column wins exactly over nothing, a function definition that is not completing, or a model argument, whatever the column's type (`identify_argument_column`, `identify_argument_untyped`); `identify_constant_parameter`: a model's parameter also hides a `val`; `resolveRelation_table_iff`: tables are the last tier; `resolveQualified_imported`: `<alias>.<schema>.<table>` of a database imported on the engine resolves there whatever connector is active, and `resolveQualified_engine_iff` / `resolveQualified_declared_iff`: only an imported alias reaches the engine's tables, and a table declaration binds only names whose first part names no catalog of the session |
 | `WvletFormal/NameLookup/Traces.lean`, `NameLookupTraces.lean` | — | exports the name lookup conformance fixture |
 | `WvletFormal/Algebra/Bag.lean` | rows as maps from column ids to `Rewrite.Value`, relations as lists (bags), conditions in Kleene logic (`Rewrite.Tri`), WHERE (keeps TRUE rows only), and inner, left, right, full, semi, and anti joins with a general ON condition and NULL padding; shared by the optimizer rule models | `Cond.eval_congr`: a condition sees only the columns it reads; `Cond.holds_and`: `p and q` is TRUE exactly when both are |
@@ -258,7 +258,7 @@ behavior as traces:
   `InMemoryItemStore`, `SQLiteItemStore`, `TaskQueue`, and `BatchExecutor.recoverItems`.
 - `lake exe typer-traces` writes
   `wvlet-lang/.jvm/src/test/resources/wvlet/lang/compiler/typer/typer-traces.json`: every pair of
-  the domain for `unify`, `canCoerce`, and `widen`, and every list of up to three types for
+  the domain for `unify` and `canCoerce`, and every list of up to three types for
   `findCommonType`, with lists of decimals and other numbers. `TypeCoercionConformanceTest` (langJVM) replays it against `TypeInference`,
   binding each `other n` to a concrete type (date and varchar) and comparing errors
   by error-ness, since the model abstracts error messages.
@@ -590,16 +590,16 @@ The model proves today's behavior. These are left for follow-ups:
   or a `group by`, avoids it.
 - Values are equal only when they are the same value: no collations, padding, NaN, or casts of a
   listed value to the type of its key.
-- A pivot that lists no values isn't rewritten, and Trino reports it.
+- A pivot that lists no values isn't rewritten, and Trino reports it. So is a pivot without a group by over an
+  input of unknown columns.
 - DuckDB rejects a value listed twice, and only Trino takes an expression over several aggregates;
   the fixture names these cases, and the test checks that they fail.
 
 ## Known gaps of the name lookup model
 
-- Tie order is replayed but not proved: within one file, and between same-named files of
-  different folders, the newest registration wins; the proofs cover only strictly smaller
-  basenames. `findFirstAnywhere` breaks basename ties in hash-map order, so the fixture accepts any
-  tied candidate.
+- Tie order is replayed but not proved: within one file, and between presets of
+  one basename, the newest registration wins; the proofs cover only strictly smaller ranks.
+  `findFirstAnywhere` breaks ties in hash-map order, so the fixture accepts any tied candidate.
 - Relation symbols are assumed well formed: `resolveTableRef` also leaves `from x` unresolved
   for a model whose type is not a relation, a table value whose expression is not a row array, or
   an alias whose tree is not a relation, which the model does not distinguish.

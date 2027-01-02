@@ -255,8 +255,17 @@ object QueryFusion:
                 restore += ident(column(h, s"having_${m.label}"))
               }
             val items = outputs.map { (item, i, target) =>
-              // An unnamed item takes the model column's unique name
-              SingleColumn(ident(item.name.getOrElse(target)), ident(target), NoSpan): Attribute
+              // An unnamed column keeps its name, and another item takes the model column's unique
+              // name
+              val name =
+                item.expr match
+                  case e: NameExpr
+                      if ColumnRefs.refOf(e, m.block.aliases).isDefined ||
+                        !QueryBlock.isAggregateCall(e) =>
+                    item.outputName(i)
+                  case _ =>
+                    item.name.getOrElse(target)
+              SingleColumn(ident(name), ident(target), NoSpan): Attribute
             }
             restores += ((m, ExprKey.andAll(restore.result()).orNull, items))
           catch

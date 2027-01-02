@@ -50,13 +50,12 @@ class SharedSourcesTest extends UniTest:
   test("should open a descriptor again once it was evicted") {
     val sources = SharedSources(maxEntries = 2)
     val a       = sources.open("q1", parquet("/data/a"))
-    sources.open("q1", parquet("/data/b"))
+    val b       = sources.open("q1", parquet("/data/b"))
     sources.open("q1", parquet("/data/a")) shouldBeTheSameInstanceAs a
     sources.open("q1", parquet("/data/c"))
     // b was the least recently used
     sources.open("q1", parquet("/data/a")) shouldBeTheSameInstanceAs a
-    sources.open("q1", parquet("/data/b"))
-    (sources.open("q1", parquet("/data/c")) eq a) shouldBe false
+    (sources.open("q1", parquet("/data/b")) eq b) shouldBe false
   }
 
   test("should decode a fragment's Parquet sources through the given opener") {

@@ -268,9 +268,17 @@ private class SearchQueryParser(
   // `-word`, `-"some words"`, and `-(a OR b)`, but not the punctuation of `a - b` and `a -> b`
   private def isExclusion(text: String, end: Int): Boolean =
     text.charAt(0) == '-' && (
-      text.exists(c => UnicodeTable.classOf(c) != UnicodeTable.Separator) ||
-        (text.length == 1 && end < query.length && "\"(".contains(query.charAt(end)))
+      hasWord(text) || (text.length == 1 && end < query.length && "\"(".contains(query.charAt(end)))
     )
+
+  private def hasWord(text: String): Boolean =
+    var i     = 0
+    var found = false
+    while !found && i < text.length do
+      val c = text.codePointAt(i)
+      found = UnicodeTable.classOf(c) != UnicodeTable.Separator
+      i += Character.charCount(c)
+    found
 
   private def readText(text: String, isQuoted: Boolean, end: Int): Int =
     val isPrefix = end < query.length && query.charAt(end) == '*'

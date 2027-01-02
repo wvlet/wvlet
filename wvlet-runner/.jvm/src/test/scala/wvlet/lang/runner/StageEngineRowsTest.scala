@@ -19,8 +19,9 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.analyzer.duckdb.DuckDBSqlConnector
 import wvlet.lang.compiler.query.QueryProgressMonitor
-import wvlet.lang.connector.DBConnector
 import wvlet.lang.engine.catalog.StringRows
+import wvlet.lang.engine.vector.PType
+import wvlet.lang.engine.vector.ValueOps
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.connector.ResultSetBatches
 import wvlet.uni.test.UniTest
@@ -145,6 +146,43 @@ class StageEngineRowsTest extends UniTest:
       values shouldBe List(expected.row(0).toSeq)
     finally
       TimeZone.setDefault(zone)
+      provider.close()
+  }
+
+  test("should read the times, dates, and bits of DuckDB in a part of a federated query") {
+    val values = List(
+      "time '24:00:00'"              -> "24:00:00",
+      "time '03:04:05.12'"           -> "03:04:05.12",
+      "timetz '03:04:05+09'"         -> "03:04:05+09",
+      "date '2026-01-02'"            -> "2026-01-02",
+      "date '12024-03-15'"           -> "12024-03-15",
+      "date 'infinity'"              -> "infinity",
+      "date '-infinity'"             -> "-infinity",
+      "timestamp 'infinity'"         -> "infinity",
+      "timestamp '-infinity'"        -> "-infinity",
+      "timestamp '2026-01-02 03:04'" -> "2026-01-02 03:04:00",
+      "'1'::bit"                     -> "1",
+      "'0101'::bit"                  -> "0101",
+      "null::bit"                    -> null,
+      "null::time"                   -> null,
+      "true"                         -> "true"
+    )
+    val provider = ConnectorProvider(WorkEnv("."))
+    try
+      val db   = provider.getConnector(Profile.defaultDuckDBProfile)
+      val rows = values.map { (sql, _) =>
+        db.runQuery(s"select ${sql} as c") { rs =>
+          val schema = ResultSetBatches.schemaOf(rs)
+          val batch  = ResultSetBatches.batchesOf(rs, schema).next()
+          batch.column(0).get(0) match
+            case _ if batch.column(0).isNull(0) =>
+              null
+            case v =>
+              ValueOps.cast(v, schema(0).ptype, PType.Str).toString
+        }
+      }
+      rows shouldBe values.map(_._2)
+    finally
       provider.close()
   }
 

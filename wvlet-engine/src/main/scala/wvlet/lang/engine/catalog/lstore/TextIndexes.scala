@@ -13,9 +13,7 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
-import wvlet.lang.api.StatusCode
 import wvlet.lang.api.search.TextAnalyzer
-import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.exec.SpillCompat
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.Optimization
@@ -82,54 +80,26 @@ object TextIndexes extends TableIndex:
   // What encoding one chunk may take at most, to choose how many are encoded at a time
   private val GroupBytes = 1L << 29
 
-  def build(
+  protected def columnType: PType = PType.Str
+
+  protected def writeSegment(
       storage: LogStorage,
-      file: DataFile,
-      location: String,
-      settings: TextIndexSettings
-  ): Long =
-    val path = IndexFiles
-      .pathOf(file.path, settings)
-      .getOrElse(
-        throw StatusCode.NOT_IMPLEMENTED.newException(s"${file.path} can't have a text index")
-      )
-    val columns = settings.columnIds.map(id => LogColumn(id, s"c${id}", PType.Str.name))
-    val source  = LogTableFiles.part(
-      "text_index",
-      location.stripSuffix(file.path),
-      file.copy(path = location),
-      older = true,
-      columns
-    )
-    val batches  = source.scan(ScanSpec(columns = Some(columns.map(_.name)))).filter(_.size > 0)
+      path: String,
+      settings: TextIndexSettings,
+      batches: Iterator[Batch]
+  ): Unit =
     val runner   = TaskRunner.default
     val parallel =
       math
         .min(runner.parallelism.toLong, SpillCompat.defaultThresholdBytes / GroupBytes)
         .max(1L)
         .toInt
-    var rows    = 0L
-    val encoded = groups(batches)
+    val encoded = groups(batches.filter(_.size > 0))
       .grouped(parallel)
       .flatMap { gs =>
-        rows += gs.iterator.flatten.map(_.size.toLong).sum
         TaskRunner.inParallel(runner, gs.size)(i => encode(gs(i), settings)).iterator.flatten
       }
-    def checkRows(): Unit =
-      if rows != file.rows then
-        throw StatusCode
-          .CORRUPTED_DATA_FILE
-          .newException(s"${file.path} has ${rows} rows, but its entry records ${file.rows}")
-    // Checked before the segment is complete, so that a wrong one never exists
-    TextSegment.write(storage, path, settings)(
-      encoded ++ {
-        checkRows()
-        Iterator.empty
-      }
-    )
-    storage.info(path).map(_.size).getOrElse(0L)
-
-  end build
+    TextSegment.write(storage, path, settings)(encoded)
 
   private def encode(
       batches: Seq[Batch],

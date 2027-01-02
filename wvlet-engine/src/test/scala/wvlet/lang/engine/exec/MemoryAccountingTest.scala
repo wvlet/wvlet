@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.exec
 
+import wvlet.lang.engine.BenchmarkQueries
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
@@ -31,9 +32,6 @@ import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
-import wvlet.lang.model.plan.ExecuteQuery
-import wvlet.lang.model.plan.ExecuteTasks
-import wvlet.lang.model.plan.ExecutionPlan
 import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
@@ -57,16 +55,8 @@ class MemoryAccountingTest extends UniTest:
     val unit = CompilationUnit.fromWvletString(query)
     val r    = compiler.compileSingleUnit(unit)
     r.reportAllErrors
-    given ctx: Context                           = r.context
-    def find(e: ExecutionPlan): Option[Relation] =
-      e match
-        case ExecuteQuery(q: Relation) =>
-          Some(q)
-        case ExecuteTasks(ts) =>
-          ts.iterator.flatMap(find).nextOption()
-        case _ =>
-          None
-    f(find(unit.executionPlan).get)
+    given ctx: Context = r.context
+    f(BenchmarkQueries.queryOf(unit).get)
 
   private def run(engine: WvletEngine, query: String): EngineResult =
     withQuery(query)(engine.execute(_))
@@ -404,16 +394,22 @@ class MemoryAccountingTest extends UniTest:
         MemoryContext.withCurrent(q)(
           JoinBuild(
             BatchesOp(schema, Seq(batch)),
-            IndexedSeq(ColRef(0, PType.Int64, "a"), ColRef(1, PType.Int64, "b")),
+            // A flat table takes one key
+            IndexedSeq(ColRef(0, PType.Int64, "a"), ColRef(1, PType.Int64, "b")).take(
+              if flat then
+                1
+              else
+                2
+            ),
             packKeys = false,
             flatTable = flat
           )
         )
       jb.directIndex = false
       jb.ensureBuilt()
-      jb.usesFlatTable shouldBe false
-      // Two-column keys use per-partition hash tables: slots, hashes, and key copies past the
-      // 12 bytes per row reserved before the build
+      jb.usesFlatTable shouldBe flat
+      // The slots of either table, and the hashes and key copies of the per-partition ones, are
+      // past the 12 bytes per row reserved before the build
       q.reservedBytes shouldMatch {
         case r: Long if r > MemoryContext.estimatedBytes(batch) + n * JoinBuild.IndexBytesPerRow =>
       }
@@ -498,10 +494,6 @@ class MemoryAccountingTest extends UniTest:
   }
 
   test("should count the groups of a partitioned aggregation's partitions") {
-    // Runs tasks on the calling thread, but partitions as a parallel runner does
-    object PartitioningRunner extends TaskRunner:
-      def parallelism: Int                               = 4
-      def submit[A](task: () => A): TaskRunner.Handle[A] = TaskRunner.Sequential.submit(task)
     val n      = 10000
     val keys   = LongVec(PType.Int64, Array.tabulate(n)(_.toLong), null)
     val schema = Schema(IndexedSeq(Field("k", PType.Int64)))
@@ -514,7 +506,7 @@ class MemoryAccountingTest extends UniTest:
           IndexedSeq(ColRef(0, PType.Int64, "k")),
           IndexedSeq(AggCall("count_star", Nil, false, None, PType.Int64)),
           Schema(IndexedSeq(Field("k", PType.Int64), Field("n", PType.Int64))),
-          PartitioningRunner,
+          FourAtATime,
           minParallelRows = 1
         )
       }

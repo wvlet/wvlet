@@ -205,7 +205,7 @@ class CdpCellStore(dir: Path, identity: CdpCellIdentity):
   /** Store the state and the database of `arm` after `epoch` */
   def saveArm(arm: CdpBenchArm, epoch: Int): Unit =
     val to = armFolder(arm.arm, epoch)
-    deleteTree(to)
+    CdpDataset.deleteTree(to)
     copyParts(arm.dbPath, to.resolve("db").toString)
     write(to.resolve("state.bin"), arm.state)
 
@@ -227,7 +227,9 @@ class CdpCellStore(dir: Path, identity: CdpCellIdentity):
         progress
           .lastEpoch(s)
           .foreach { last =>
-            children(checkpoint.resolve(s)).filterNot(_ == armFolder(s, last)).foreach(deleteTree)
+            children(checkpoint.resolve(s))
+              .filterNot(_ == armFolder(s, last))
+              .foreach(CdpDataset.deleteTree)
           }
       }
 
@@ -250,7 +252,7 @@ class CdpCellStore(dir: Path, identity: CdpCellIdentity):
     dropCheckpoint()
 
   /** Delete the stored state of the running cell */
-  def dropCheckpoint(): Unit = deleteTree(checkpoint)
+  def dropCheckpoint(): Unit = CdpDataset.deleteTree(checkpoint)
 
   private def armFolder(strategy: String, epoch: Int): Path = checkpoint
     .resolve(strategy)
@@ -290,7 +292,7 @@ object CdpCellStore:
 
   /** Delete an arm's database and its other files */
   def deleteArm(dbPath: String): Unit = allParts.foreach(s =>
-    deleteTree(Paths.get(s"${dbPath}${s}"))
+    CdpDataset.deleteTree(Paths.get(s"${dbPath}${s}"))
   )
 
   private def copyParts(from: String, to: String): Unit = stateParts.foreach { s =>
@@ -320,12 +322,6 @@ object CdpCellStore:
       Using.resource(Files.list(dir))(_.iterator().asScala.toList)
     else
       Nil
-
-  private def deleteTree(path: Path): Unit =
-    if Files.exists(path) then
-      Using.resource(Files.walk(path)) { files =>
-        files.sorted(java.util.Comparator.reverseOrder()).forEach(Files.delete(_))
-      }
 
   // Moved into place, so a killed process leaves the old file or the new one
   private def write(file: Path, value: Any): Unit =

@@ -14,85 +14,46 @@
 package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
-import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.query.ClusterTaskStatus
-import wvlet.lang.compiler.*
 import wvlet.lang.compiler.query.QueryProgressMonitor
-import wvlet.lang.engine.EngineTPCHBench
-import wvlet.lang.engine.SpooledResult
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.lstore.LogProtocol
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
-import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 import java.nio.file.Path
-import java.sql.DriverManager
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import scala.jdk.CollectionConverters.*
 
 /** `save to` and `append to` a folder of Parquet files, written by the tasks of a cluster */
-class ClusterFolderWriteTest extends UniTest:
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-  private val dir      = Files.createTempDirectory("wvlet-cluster-write").toRealPath()
-  private val Rows     = 12_000
-  private val parquet  = Map[String, Any]("format" -> "parquet")
+class ClusterFolderWriteTest extends ClusterWriteSuite:
+  private val dir     = Files.createTempDirectory("wvlet-cluster-write").toRealPath()
+  private val Rows    = 12_000
+  private val parquet = Map[String, Any]("format" -> "parquet")
 
-  // Several files and row groups, so that every query has several leaf tasks
-  private val source =
-    val d = Files.createDirectory(dir.resolve("source"))
-    val c = DriverManager.getConnection("jdbc:duckdb:")
-    try (0 until 4).foreach { i =>
-        c.createStatement()
-          .execute(s"""copy (select i::bigint as id, (i % 7)::bigint as k, 'n' || i as name
-               |from range(${i * Rows / 4}, ${(i + 1) * Rows / 4}) t(i))
-               |to '${d}/part-${i}.parquet' (format parquet, row_group_size 2048)""".stripMargin)
-      }
-    finally c.close()
-    d
+  private val source = writeSource(dir.resolve("source"), Rows)
 
   // The rows leave the leaf stage
   private val copy = s"from '${source}' select id, k, name"
   // The rows leave a stage that reads an exchange
   private val grouped = s"from '${source}' group by id select id, k.sum as k"
 
-  private val options = ClusterOptions()
-    .withWorkers(3)
-    .withSlots(1)
-    .withTasks(3)
-    .withBuckets(4)
-    .withPageRows(100)
-    .withChunkRows(500)
-    .withHeartbeatMillis(20)
-    .withLeaseMillis(300)
-
-  // Re-planning would merge the few rows of these queries into one task
-  private val keepBuckets = OptimizerOptions().withDisabled(Optimization.DistributedAdaptiveBuckets)
-
   private def withCluster[A](
       f: (LocalCluster, WvletEngine) => A,
       optimizer: OptimizerOptions = OptimizerOptions()
   ): A =
-    val cluster = LocalCluster(WvletEngine(optimizer = optimizer), options)
+    val cluster = LocalCluster(WvletEngine(optimizer = optimizer), writeOptions)
     try f(
         cluster,
         WvletEngine(optimizer = optimizer, accelerator = Some(ClusterAccelerator(cluster)))
       )
     finally cluster.close()
-
-  private def relation(query: String): (wvlet.lang.model.plan.Relation, Context) =
-    val unit = CompilationUnit.fromWvletString(query)
-    val r    = compiler.compileSingleUnit(unit)
-    if r.hasFailures then
-      fail(r.failureReport.values.mkString("\n"))
-    (EngineTPCHBench.queryOf(unit).get, r.context)
 
   private def save(e: WvletEngine, query: String, to: Path): Unit =
     val (q, ctx) = relation(query)
@@ -121,14 +82,6 @@ class ClusterFolderWriteTest extends UniTest:
     try s.iterator().asScala.map(_.getFileName.toString).filter(_.startsWith(".")).toVector
     finally s.close()
 
-  private def failure(run: => Any): WvletLangException =
-    try
-      run
-      fail("The write should fail")
-    catch
-      case e: WvletLangException =>
-        e
-
   private lazy val expectedCopy =
     val to = dir.resolve("expected-copy")
     save(WvletEngine(), copy, to)
@@ -156,6 +109,21 @@ class ClusterFolderWriteTest extends UniTest:
       },
       keepBuckets
     )
+    leftovers shouldBe Nil
+  }
+
+  test("should write on the cluster alone when the query would race") {
+    val cluster = LocalCluster(WvletEngine(), writeOptions)
+    try
+      val race = ModeOptions().withMode(ExecutionMode.Race)
+      val e    = WvletEngine(accelerator = Some(ClusterAccelerator(cluster, race)))
+      val to   = dir.resolve("race")
+      save(e, copy, to)
+      rows(to) shouldBe expectedCopy
+      // Tasks write several files, the coordinator one
+      filesUnder(to).size > 1 shouldBe true
+    finally
+      cluster.close()
     leftovers shouldBe Nil
   }
 
@@ -205,6 +173,19 @@ class ClusterFolderWriteTest extends UniTest:
       val text = Files.createDirectory(dir.resolve("text"))
       Files.writeString(text.resolve("a.txt"), "a")
       failure(append(e, copy, text)).getMessage shouldContain "no Parquet files"
+      // Their Parquet files alone don't make a folder of files
+      for (marker, kind) <- Seq(
+          "_delta_log/00000000000000000000.json" -> "Delta table",
+          LogProtocol.path(1)                    -> "L-Store database"
+        )
+      do
+        val table = Files.createDirectory(dir.resolve(kind.replace(' ', '-')))
+        Files.copy(source.resolve("part-0.parquet"), table.resolve("part-0.parquet"))
+        Files.createDirectories(table.resolve(marker).getParent)
+        Files.writeString(table.resolve(marker), "{}")
+        val files = filesUnder(table)
+        failure(append(e, copy, table)).getMessage shouldContain kind
+        filesUnder(table) shouldBe files
       // An empty folder is as good as none
       val empty = Files.createDirectory(dir.resolve("made"))
       save(e, copy, empty)
@@ -311,25 +292,7 @@ class ClusterFolderWriteTest extends UniTest:
       Files.exists(to) shouldBe false
 
       // Cancelled while every attempt is still about to start
-      val caller    = Thread.currentThread()
-      val once      = AtomicBoolean(false)
-      val cancelled = CountDownLatch(1)
-      cluster.setOnAttemptStart { (_, _) =>
-        if once.compareAndSet(false, true) then
-          caller.interrupt()
-        cancelled.await(10, TimeUnit.SECONDS)
-      }
-      val stopped =
-        try
-          save(e, copy, to)
-          false
-        catch
-          case _: Exception =>
-            true
-        finally
-          cancelled.countDown()
-          Thread.interrupted()
-      stopped shouldBe true
+      interrupted(cluster)(save(e, copy, to))
       Files.exists(to) shouldBe false
     }
     leftovers shouldBe Nil
@@ -380,21 +343,11 @@ class ClusterFolderWriteTest extends UniTest:
     leftovers shouldBe Nil
   }
 
-  // A cluster whose workers don't see the coordinator's folders
-  private class OtherHosts(c: LocalCluster) extends QueryCluster:
-    def prepare(plan: wvlet.lang.engine.runtime.RuntimePlan): ClusterPlan = c.prepare(plan)
-    def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult      = c.run(plan, cancel)
-    def options: ClusterOptions                                           = c.options
-    def optimizer: OptimizerOptions                                       = c.optimizer
-    def write(plan: ClusterPlan, write: ClusterWrite, cancel: ClusterCancel): Unit = c.write(
-      plan,
-      ClusterWrite(write.sink.copy(dir = s"${write.sink.dir}-elsewhere"), write.commit),
-      cancel
-    )
-
   test("should have the coordinator write when a worker doesn't see the folder") {
     withCluster { (cluster, _) =>
-      val e       = WvletEngine(accelerator = Some(ClusterAccelerator(OtherHosts(cluster))))
+      val e = WvletEngine(accelerator =
+        Some(ClusterAccelerator(OtherHosts(cluster)(s => s.copy(dir = s"${s.dir}-elsewhere"))))
+      )
       val to      = dir.resolve("unshared")
       var placed  = Seq.empty[String]
       val monitor =

@@ -16,6 +16,9 @@ package wvlet.lang.compiler.typer
 import wvlet.uni.test.UniTest
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
+import wvlet.lang.compiler.SourceFile
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
@@ -69,6 +72,37 @@ class CrossUnitModelTypingTest extends UniTest:
     sql shouldContain ") as base_model"
     sql shouldNotContain "from wrapper_model"
     sql shouldNotContain "from base_model"
+  }
+
+  private def unitOf(name: String, text: String): CompilationUnit = CompilationUnit(
+    SourceFile.fromString(name, text)
+  )
+
+  test("report query files that read each other, with their names") {
+    for files <- List(
+        List("a.wv" -> "from 'b.wv'", "b.wv" -> "from 'c.wv'", "c.wv" -> "from 'a.wv'"),
+        List("a.wv" -> "from 'a.wv'")
+      )
+    do
+      val units    = files.map(unitOf(_, _))
+      val compiler = Compiler(CompilerOptions(workEnv = WorkEnv(".")))
+      val e        = intercept[WvletLangException] {
+        compiler.compileMultipleUnits(units, units.head).reportAllErrors
+      }
+      e.statusCode shouldBe StatusCode.CYCLIC_SYMBOL_REFERENCE
+      e.getMessage shouldContain (files.map(_._1) :+ "a.wv").mkString(" -> ")
+  }
+
+  test("read a query file twice in one query") {
+    val units = List(
+      unitOf("q.wv", "from 'f.wv' as a join 'f.wv' as b on a.id = b.id select a.id, b.name"),
+      unitOf("f.wv", "from [[1, 'a']] as t(id, name)")
+    )
+    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv(".")))
+    val result   = compiler.compileMultipleUnits(units, units.head)
+    result.reportAllErrors
+    val sql = GenSQL.generateSQL(units.head)(using result.context)
+    sql.split("values", -1).length shouldBe 3
   }
 
 end CrossUnitModelTypingTest

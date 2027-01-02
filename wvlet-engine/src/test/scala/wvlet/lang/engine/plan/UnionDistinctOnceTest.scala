@@ -25,20 +25,6 @@ import wvlet.uni.test.UniTest
   */
 class UnionDistinctOnceTest extends UniTest:
 
-  /** Runs each task when it is submitted, but plans as if tasks ran four at a time */
-  private object FourAtATime extends TaskRunner:
-    def parallelism: Int                               = 4
-    def submit[A](task: () => A): TaskRunner.Handle[A] = TaskRunner.Sequential.submit(task)
-
-  /** A table whose batches are its parts */
-  private class Parts(val name: String, val schema: Schema, batches: Seq[Batch])
-      extends TableSource:
-    def scan(spec: ScanSpec): Iterator[Batch]                   = batches.iterator
-    override def canSplit: Boolean                              = true
-    override def scanSplits(spec: ScanSpec): Option[ScanSplits] = Some(
-      ScanSplits(batches.toIndexedSeq.map(b => () => Iterator.single(b)), () => ())
-    )
-
   private def longs(xs: Long*): Vec = LongVec(PType.Int64, xs.toArray, null)
 
   private val schema = Schema(IndexedSeq(Field("k", PType.Int64), Field("v", PType.Int64)))
@@ -49,7 +35,7 @@ class UnionDistinctOnceTest extends UniTest:
       Array(longs(rows.map(_._1)*), longs(rows.map(_._2)*)),
       rows.size
     )
-    val t = Parts(name, schema, Seq(batch(a), batch(b)))
+    val t = PartsTable(name, schema, Seq(batch(a), batch(b)))
     ScanOp(t, t.schema, None, None)
 
   // Duplicates within a part, across the parts of an input, and across inputs
@@ -76,8 +62,11 @@ class UnionDistinctOnceTest extends UniTest:
   ): Operator = Parallelizer(
     op,
     FourAtATime,
-    unionDistinctOnce = once,
-    parallelOuterTail = parallelOuterTail
+    withToggle(
+      Optimization.UnionDistinctOnce,
+      once,
+      withToggle(Optimization.ParallelOuterTail, parallelOuterTail)
+    )
   )
 
   private def count(text: String, word: String): Int = text.split(word, -1).length - 1
@@ -105,7 +94,7 @@ class UnionDistinctOnceTest extends UniTest:
   test("should keep a nested union whose column types differ from the outer one") {
     // A union of Int32 columns, cast to the outer union's Int64 ones
     val intSchema = Schema(IndexedSeq(Field("k", PType.Int32), Field("v", PType.Int32)))
-    val t         = Parts(
+    val t         = PartsTable(
       "i",
       intSchema,
       Seq(

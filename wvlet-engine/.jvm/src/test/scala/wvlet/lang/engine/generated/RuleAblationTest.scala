@@ -50,6 +50,28 @@ class RuleAblationTest extends UniTest:
 
   private val routes = Seq(Route.Sql, Route.Flow)
 
+  /** The rules that fire on the fixed seeds, each on at least one query that holds */
+  private val checkedRules = Set(
+    "aggregate_input_rows",
+    "collapse_window_frames",
+    "commute_filtered_left_joins",
+    "commute_left_joins",
+    "factor_or",
+    "footer_min_max",
+    "group_key_semi_joins",
+    "implied_join_equalities",
+    "join_key_filters",
+    "or_implied_filters",
+    "outer_to_inner",
+    "prune_columns",
+    "push_down_filters",
+    "push_scan_filters",
+    "reduce_semi_joins",
+    "reduce_window_keys",
+    "reorder_joins",
+    "self_join_aggregate"
+  )
+
   test("read which rules need others") {
     (RuleAblation.needs.size >= 5) shouldBe true
     RuleAblation
@@ -108,6 +130,31 @@ class RuleAblationTest extends UniTest:
     info(text.linesIterator.take(40).mkString("\n"))
     if failures.nonEmpty then
       fail(text)
+    // The rules must be checked, not only skipped
+    if replay.isEmpty && cases.isEmpty then
+      routes.foreach { r =>
+        val held = counts.getOrElse((r.label, "holds"), 0)
+        (r.label, held * 2 >= seeds.size) shouldBe (r.label, true)
+      }
+      if full then
+        checkedRules.diff(rules.keySet) shouldBe Set.empty
+  }
+
+  test("notice other rows without the rules") {
+    val found = (0 until 100).exists { seed =>
+      RuleAblation.check(
+        runner,
+        QueryGenerator.fromSeed(seed),
+        Route.Sql,
+        Storage.Parquet,
+        reference = SeededFaults.dropWhere
+      ) match
+        case _: AblationOutcome.Differs =>
+          true
+        case _ =>
+          false
+    }
+    found shouldBe true
   }
 
 end RuleAblationTest

@@ -142,6 +142,26 @@ class EngineReorderJoinsTest extends UniTest:
     } shouldBe true
   }
 
+  test("keep a left join whose ON condition draws a value below the inner joins") {
+    // Above them it would draw again for each region that a nation joins
+    val p = plan("""from nation
+        |left join customer on n_nationkey = c_nationkey and random() < 0.5, region
+        |where n_regionkey = r_regionkey and r_name = 'ASIA'
+        |select n_name, c_name""".stripMargin)
+    debug(p.explain)
+    nodes(p).exists {
+      case j: RuntimePlan.Join if j.kind == JoinKind.Left =>
+        nodes(j.left).exists {
+          case _: RuntimePlan.Join =>
+            true
+          case _ =>
+            false
+        }
+      case _ =>
+        false
+    } shouldBe false
+  }
+
   test("move a left join filtered by its right input above the inner joins, with its filter") {
     // TPC-DS q78's sales without a return
     val query =
@@ -168,6 +188,25 @@ class EngineReorderJoinsTest extends UniTest:
     joinedFirst(
       engine.withOptimizer(options.withDisabled(Optimization.CommuteFilteredLeftJoins))
     ) shouldBe false
+  }
+
+  test("order many left joins with conditions, whose tree adds rows, in a moment") {
+    // Each of them would double the join searches, which then don't end
+    val n      = 16
+    val inputs = (1 to n).map(i =>
+      s"(nation a${i} left join region b${i} on a${i}.n_nationkey = b${i}.r_regionkey)"
+    )
+    val conds = (1 to n).map(i => s"b${i}.r_name is null") ++
+      (2 to n).map(i => s"a1.n_regionkey = a${i}.n_regionkey")
+    val p = plan(
+      s"select count(*) as n from ${inputs.mkString(", ")} where ${conds.mkString(" and ")}"
+    )
+    nodes(p).count {
+      case j: RuntimePlan.Join =>
+        j.kind == JoinKind.Left
+      case _ =>
+        false
+    } shouldBe n
   }
 
   test("push a later condition below the filter of a moved left join") {
@@ -342,7 +381,7 @@ class EngineReorderJoinsTest extends UniTest:
 
   test("reject unordered joins in lowering") {
     val e = intercept[wvlet.lang.api.WvletLangException] {
-      Lowering(joins)
+      Lowering(joins, options)
     }
     e.getMessage shouldContain "ReorderJoins"
   }

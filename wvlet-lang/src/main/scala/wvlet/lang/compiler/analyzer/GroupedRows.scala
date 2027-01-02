@@ -336,7 +336,9 @@ object GroupedRows:
         key.sortKey match
           case k: Identifier =>
             Some(k)
-          case d @ DotRef(_: Identifier, _, _, _) if sql.isEmpty || hasStructs =>
+          // A field of a struct isn't the column of its name
+          case d @ DotRef(q: Identifier, name, _, _)
+              if (sql.isEmpty || hasStructs) && !FunctionInliner.isStructField(q, name) =>
             Some(d)
           case _ =>
             None

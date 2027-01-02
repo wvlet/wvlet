@@ -169,6 +169,9 @@ private[catalog] final class ParquetFolder(
     .concurrent
     .ConcurrentHashMap[(ScanSpec, Option[Set[Int]]), IndexedSeq[IndexedSeq[(Int, Long, Long)]]]()
 
+  /** How many selections of row groups the scans of this folder share (for tests) */
+  def keptSelections: Int = selections.size
+
   // With `only`, those of the files at these positions, and none of the others
   private def selectedRowGroups(
       spec: ScanSpec,

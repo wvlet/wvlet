@@ -293,29 +293,40 @@ end IncrementalState
   */
 object IncrementalSources:
 
+  /** Functions that return a new value on every call, on any engine */
+  val perCallFunctions: Set[String] = Set(
+    "random",
+    "rand",
+    "shuffle",
+    "uuid",
+    "uuidv4",
+    "uuidv7",
+    "uuid_string",
+    "gen_random_uuid",
+    "generate_uuid",
+    "nanoid",
+    "ulid_string"
+  )
+
   /**
     * Functions whose result changes between builds without any source change. A model calling one
     * is rebuilt fully on every build, except the build's time in one filter ([[ContextWindow]])
     */
-  val volatileFunctions: Set[String] = Set(
-    "random",
-    "rand",
-    "uuid",
-    "uuidv4",
-    "uuidv7",
-    "gen_random_uuid",
-    "nanoid",
-    "ulid_string",
-    "now",
-    "today",
-    "current_date",
-    "current_time",
-    "current_timestamp",
-    "localtime",
-    "localtimestamp",
-    "getdate",
-    "sysdate"
-  )
+  val volatileFunctions: Set[String] =
+    perCallFunctions ++
+      Set(
+        "now",
+        "today",
+        "current_date",
+        "current_time",
+        "current_timestamp",
+        "localtime",
+        "localtimestamp",
+        "getdate",
+        "sysdate"
+      )
+
+  private val perCallSql = s"(?i)\\b(?:${perCallFunctions.toList.sorted.mkString("|")})\\s*\\(".r
 
   // Volatile calls in SQL text: SQL's special date/time values, and the other functions when called
   private val volatileSql =
@@ -366,6 +377,24 @@ object IncrementalSources:
 
   end of
 
+  /** Whether `e` itself, not its children, calls one of [[perCallFunctions]] */
+  def callsPerCall(e: Expression): Boolean =
+    e match
+      case f: FunctionApply =>
+        functionName(f).exists(perCallFunctions.contains)
+      case n: NativeExpression =>
+        perCallFunctions.contains(n.name)
+      case s: InterpolatedString =>
+        s.parts
+          .exists {
+            case p: StringPart =>
+              perCallSql.findFirstIn(p.value).isDefined
+            case _ =>
+              false
+          }
+      case _ =>
+        false
+
   /**
     * The call that `e` itself makes, not one in its children, when its value differs between two
     * evaluations: another value per row, or the current time
@@ -411,14 +440,10 @@ object IncrementalSources:
 
   private def currentTimeName(c: CurrentTimeBase): String =
     c match
-      case _: CurrentTime =>
-        "current_time"
       case _: CurrentDate =>
         "current_date"
       case _: CurrentTimestamp =>
         "current_timestamp"
-      case _: CurrentLocalTime =>
-        "localtime"
       case _: CurrentLocalTimeStamp =>
         "localtimestamp"
 
@@ -485,7 +510,7 @@ object IncrementalDelta:
         case f: Filter =>
           exprRule(f.filterExpr).orElse(rel(f.child))
         case p @ (
-              _: Project | _: Transform | _: AddColumnsToRelation | _: PrependColumnsToRelation |
+              _: Project | _: AddColumnsToRelation | _: PrependColumnsToRelation |
               _: ExcludeColumnsFromRelation | _: RenameColumnsFromRelation | _: ShiftColumns
             ) =>
           p.childExpressions
@@ -498,7 +523,7 @@ object IncrementalDelta:
           rel(c.left).orElse(rel(c.right))
         case j: Join if hasJoinRule(j) =>
           joinCond(j.cond).orElse(rel(j.left)).orElse(rel(j.right))
-        case w @ (_: Query | _: BracedRelation | _: AliasedRelation | _: NamedRelation) =>
+        case w @ (_: Query | _: BracedRelation | _: AliasedRelation) =>
           rel(w.asInstanceOf[UnaryRelation].child)
         case other =>
           Some(operatorName(other))
@@ -507,8 +532,6 @@ object IncrementalDelta:
       c match
         case JoinOn(e, _) =>
           exprRule(e)
-        case JoinOnEq(keys, _) =>
-          keys.flatMap(exprRule(_)).headOption
         case _ =>
           None
 
@@ -541,8 +564,7 @@ object IncrementalDelta:
           Some("a window function")
         case f: FunctionApply if f.window.isDefined =>
           Some("a window function")
-        case _: SubQueryExpression | _: InRelation | _: NotInRelation | _: TupleInRelation |
-            _: TupleNotInRelation | _: Exists =>
+        case _: SubQueryExpression | _: InRelation | _: NotInRelation | _: Exists =>
           Some("a subquery")
         case _ if !allowAggregates && AggregationFunctions.operandsOf(e).isDefined =>
           Some("an aggregation")

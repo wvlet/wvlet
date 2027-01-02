@@ -15,7 +15,6 @@ package wvlet.lang.oltp.bench
 
 import wvlet.lang.oltp.Isolation
 import wvlet.lang.oltp.OltpConfig
-import wvlet.lang.oltp.OltpStore
 import wvlet.lang.oltp.table.TableDdl
 import wvlet.uni.io.IOPath
 

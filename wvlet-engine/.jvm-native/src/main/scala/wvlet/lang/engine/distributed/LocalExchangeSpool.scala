@@ -50,12 +50,14 @@ final class LocalExchangeSpool(val dir: File, concurrentReads: Boolean = true)
   def bytesWritten: Long = synchronized(position)
 
   def write(page: ExchangePage): SpoolLocation =
-    require(!deleted, s"Writing to deleted spool ${dir}")
-    if out == null then
-      if !dir.isDirectory && !dir.mkdirs() && !dir.isDirectory then
-        throw java.io.IOException(s"Cannot create spool folder ${dir}")
-      FileSpillSpace.ownerOnly(dir)
-      out = FileOutputStream(dataFile)
+    synchronized {
+      require(!deleted, s"Writing to deleted spool ${dir}")
+      if out == null then
+        if !dir.isDirectory && !dir.mkdirs() && !dir.isDirectory then
+          throw java.io.IOException(s"Cannot create spool folder ${dir}")
+        FileSpillSpace.ownerOnly(dir)
+        out = FileOutputStream(dataFile)
+    }
     out.write(page.bytes)
     synchronized {
       val loc = SpoolLocation(0, position, page.size)
@@ -120,12 +122,14 @@ final class LocalExchangeSpool(val dir: File, concurrentReads: Boolean = true)
     if out != null then
       out.flush()
 
-  def writeIndex(index: SpoolIndex): Unit =
+  def writeIndex(index: SpoolIndex): Unit = synchronized {
+    require(!deleted, s"Writing the index of deleted spool ${dir}")
     flush()
     dir.mkdirs()
     val tmp = File(dir, "index.tmp")
     Files.write(tmp.toPath, index.encode)
     Files.move(tmp.toPath, File(dir, "index").toPath, StandardCopyOption.REPLACE_EXISTING)
+  }
 
   def delete(): Unit = synchronized {
     if !deleted then

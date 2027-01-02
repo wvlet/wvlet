@@ -16,10 +16,8 @@ package wvlet.lang.compiler.codegen
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
@@ -29,7 +27,7 @@ import wvlet.uni.test.UniTest
   * snapshot`, `create table ... clone`, branches, and reads `at version` / `at snapshot` / `at
   * branch`
   */
-class TablePinSyntaxTest extends UniTest:
+class TablePinSyntaxTest extends UniTest, SqlPrinting:
   private def parse(wv: String): LogicalPlan = ParserPhase.parseOnly(
     CompilationUnit.fromWvletString(wv)
   )
@@ -86,6 +84,22 @@ class TablePinSyntaxTest extends UniTest:
       )
     do
       print(s).trim shouldBe s
+  }
+
+  test("should keep the quotes of names in pins") {
+    for s <- Seq(
+        "from t at snapshot `2026-01`",
+        "from t at snapshot `v1.2`",
+        "from t at branch `select`",
+        "restore table t at snapshot `a b`",
+        "from changes(t, from: 1, key: `a b`)",
+        "from changes(t, from: 1, key: [id, `order no`])",
+        "from changes(t, since: subscription 'it''s')"
+      )
+    do
+      val printed = print(s)
+      printed.trim shouldBe s
+      pinsOf(parse(printed)) shouldBe pinsOf(parse(s))
   }
 
   test("should parse restore as a plain name outside restore table") {
@@ -149,16 +163,13 @@ class TablePinSyntaxTest extends UniTest:
     }
     pinsOf(parse("from orders at branch exp")) shouldBe List(Some(TablePin.AtBranch("exp")))
     // A branch pins only a table reference, and starts at a version
-    intercept[WvletLangException] {
-      parse("use prod at branch exp")
-    }
-    intercept[WvletLangException] {
-      parse("create branch exp at snapshot s")
-    }
+    intercept[WvletLangException](parse("use prod at branch exp")).statusCode shouldBe
+      StatusCode.SYNTAX_ERROR
+    intercept[WvletLangException](parse("create branch exp at snapshot s")).statusCode shouldBe
+      StatusCode.SYNTAX_ERROR
     // Branches exist only in L-Store databases
-    intercept[WvletLangException] {
-      sql("from orders at branch exp", DBType.Trino)
-    }
+    intercept[WvletLangException](sql("from orders at branch exp", DBType.Trino))
+      .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
   }
 
   test("should parse changes() of a table as a read pinned to its changes") {
@@ -237,7 +248,7 @@ class TablePinSyntaxTest extends UniTest:
   }
 
   test("should keep put, remove, files, and read_text usable as names") {
-    statements("from t\nput\nremove") shouldMatch { case List(_: Query) =>
+    statements("from t\napply put\napply remove") shouldMatch { case List(_: Query) =>
     }
     statements(
       "from t\nresolve docs/'a' using base\nmerge branch b\nabort merge\nfrom u"
@@ -387,11 +398,6 @@ class TablePinSyntaxTest extends UniTest:
   }
 
   test("should reject use database, use device, and workspaces off the wvlet engine") {
-    def compileToSQL(query: String): String =
-      val unit     = CompilationUnit.fromWvletString(query)
-      val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.DuckDB))
-      val result   = compiler.compileSingleUnit(unit)
-      GenSQL.generateSQL(unit)(using result.context)
     for s <- Seq(
         "use database prod",
         "use device gpu",
@@ -404,7 +410,7 @@ class TablePinSyntaxTest extends UniTest:
       )
     do
       intercept[WvletLangException] {
-        compileToSQL(s)
+        generateSQL(s)
       }.getMessage shouldContain "supported only by the wvlet engine"
   }
 
@@ -428,12 +434,10 @@ class TablePinSyntaxTest extends UniTest:
 
   test("should generate FOR VERSION AS OF only for Trino") {
     sql("from orders at version 120", DBType.Trino) shouldContain "orders FOR VERSION AS OF 120"
-    intercept[WvletLangException] {
-      sql("from orders at version 120", DBType.DuckDB)
-    }
-    intercept[WvletLangException] {
-      sql("from orders at snapshot s", DBType.Trino)
-    }
+    intercept[WvletLangException](sql("from orders at version 120", DBType.DuckDB))
+      .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+    intercept[WvletLangException](sql("from orders at snapshot s", DBType.Trino))
+      .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
     sql("create table a clone b", DBType.Snowflake) shouldContain "create table a clone b"
   }
 

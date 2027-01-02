@@ -13,30 +13,12 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /**
   * A DECIMAL value past its type's precision fails, as in DuckDB (rule 5 of SQL semantics):
   * arithmetic and SUM past 38 digits, and explicit casts to a narrower DECIMAL, which TRY_CAST
   * makes NULL
   */
-class EngineDecimalRangeTest extends UniTest:
-  private val runner = DifferentialRunner()
-
-  private def results(q: String): (String, String) = runner.results(
-    KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-  )
-
-  private def check(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = results(q)
-      Option.when(d != e)(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
-
+class EngineDecimalRangeTest extends DuckDBComparison:
   private def fails(duckdb: String, engine: String, queries: String*): Unit = queries.foreach { q =>
     val (d, e) = results(q)
     d shouldContain duckdb
@@ -82,6 +64,32 @@ class EngineDecimalRangeTest extends UniTest:
       "select case when a < 100 then cast(a as decimal(4,2)) end as x from (values (123.456), (1.5)) t(a)",
       "select try_cast(a as decimal(2,2)) as x from (values (true), (false)) t(a)"
     )
+  }
+
+  test("a cast of a list, struct, or map checks the DECIMAL type of its values") {
+    fails(
+      "Conversion Error",
+      "Could not c",
+      "select cast([12345.67] as decimal(4,1)[]) as x",
+      "select cast([99.96] as decimal(3,1)[]) as x",
+      "select cast([12345] as decimal(4,1)[]) as x",
+      "select cast([[12345.67]] as decimal(4,1)[][]) as x",
+      "select cast(struct_pack(a := 12345.67) as struct(a decimal(4,1))) as x"
+    )
+    check(
+      "select cast([123.46, null] as decimal(4,1)[]) as x",
+      "select try_cast([12345.67, 1.5] as decimal(4,1)[]) as x",
+      "select try_cast(struct_pack(a := 12345.67, b := 1) as struct(a decimal(4,1), b int)) as x",
+      "select try_cast(map([1], [12345.67]) as map(int, decimal(4,1))) as x"
+    )
+  }
+
+  test("a cast of a struct keeps an INTERVAL, and doesn't make a TIME NULL") {
+    check(
+      "select s.t as x from (select cast(struct_pack(t := interval '1' day) as struct(t interval)) as s) q"
+    )
+    val q = "select try_cast(struct_pack(t := time '10:00') as struct(t time)) as x"
+    results(q)._2 shouldContain "unknown type to time"
   }
 
   test("a DECIMAL type wider than 38 digits is an error") {

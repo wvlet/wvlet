@@ -1,0 +1,17 @@
+-- The names given to the columns of raw SQL can be excluded, renamed, and moved
+from sql"select 1, 2" as t(a, b)
+exclude a
+test _.rows should be [[2]]
+;
+
+from sql"select 1, 2" as t(a, b)
+rename t.a as x
+test _.columns should be ['x', 'b']
+;
+
+from sql"select 1, 2" as t(a, b)
+shift b
+add a + b as c
+exclude a
+test _.rows should be [[2, 3]]
+;

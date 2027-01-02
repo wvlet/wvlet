@@ -13,6 +13,9 @@
  */
 package wvlet.lang.engine.exec
 
+import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.ScanSplits
+import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
@@ -118,7 +121,8 @@ class SampleOpTest extends UniTest:
   }
 
   test("should count the positions of the sampled rows") {
-    val memory = MemoryPool().newQuery(limitBytes = 1000000L)
+    // The rows take at most 1.6 MB, their positions as much, and the slots of the sample 3.4 MB
+    val memory = MemoryPool().newQuery(limitBytes = 6000000L)
     try
       val op = MemoryContext.withCurrent(memory)(SampleOp(input(200000, 1000), 190000, 1))
       intercept[wvlet.lang.api.WvletLangException](op.drain()).getMessage shouldContain "memory"
@@ -141,6 +145,30 @@ class SampleOpTest extends UniTest:
         x = op.next()
       rows shouldBe 3000
       memory.reservedBytes shouldBe 0L
+    finally
+      memory.close()
+  }
+
+  test("should close the parts of a scan when the sample can't be drawn") {
+    var closed = 0
+    val source =
+      new TableSource:
+        def name: String                                            = "ids"
+        def schema: Schema                                          = SampleOpTest.this.schema
+        def scan(spec: ScanSpec): Iterator[Batch]                   = Iterator.empty
+        override def scanSplits(spec: ScanSpec): Option[ScanSplits] = Some(
+          ScanSplits(IndexedSeq(() => Iterator.empty), () => closed += 1, IndexedSeq(1000000L))
+        )
+    val memory = MemoryPool().newQuery(limitBytes = 1000L)
+    try
+      val sampled =
+        MemoryContext.withCurrent(memory)(
+          SampledSource(ScanOp(source, schema, None, None), 500000, 1)
+        )
+      sampled.open() shouldBe true
+      intercept[wvlet.lang.api.WvletLangException](sampled.scanSplits(ScanSpec()))
+      sampled.close()
+      closed shouldBe 1
     finally
       memory.close()
   }

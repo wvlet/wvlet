@@ -65,16 +65,9 @@ class ParserFuzzTest extends UniTest:
         "99999999999999999999"
       )
 
-  private def isSyntaxError(e: Throwable): Boolean =
-    e match
-      case w: WvletLangException =>
-        w.statusCode.isUserError
-      case _ =>
-        false
-
   /** Reads the text as an editor does, then as a run does */
   private def parse(unit: => CompilationUnit): Unit =
-    ParserPhase.parseIntact(unit).errors.filterNot(isSyntaxError).foreach(e => throw e)
+    ParserPhase.parseIntact(unit).errors.filterNot(PrintedSql.isUserError).foreach(e => throw e)
     ParserPhase.parseOnly(unit)
 
   test("should end any .wv text in a plan or a syntax error") {
@@ -82,7 +75,7 @@ class ParserFuzzTest extends UniTest:
       .withSeeds(wvSpecs*)
       .withDictionary(dictionary(wvSpecs)*)
       .withExpectedCases {
-        case e if isSyntaxError(e) =>
+        case e if PrintedSql.isUserError(e) =>
       } { s =>
         parse(CompilationUnit.fromWvletString(s))
       }
@@ -93,7 +86,7 @@ class ParserFuzzTest extends UniTest:
       .withSeeds(sqlSpecs*)
       .withDictionary(dictionary(sqlSpecs)*)
       .withExpectedCases {
-        case e if isSyntaxError(e) =>
+        case e if PrintedSql.isUserError(e) =>
       } { s =>
         parse(CompilationUnit.fromSqlString(s))
       }
@@ -111,34 +104,9 @@ class ParserFuzzTest extends UniTest:
       .withSeeds(types*)
       .withDictionary(dictionary(types)*)
       .withExpectedCases {
-        case e if isSyntaxError(e) =>
+        case e if PrintedSql.isUserError(e) =>
       } { s =>
         DataTypeParser.parse(s)
-      }
-  }
-
-  test("should read any text as Markdown") {
-    val doc =
-      """# a
-        |
-        |- b
-        |  - c
-        |
-        |```sql
-        |select
-        |```
-        |
-        || a | b |
-        ||---|---|
-        || 1 | 2 |
-        |
-        |> q *e* **s** [l](u) ![i](u)
-        |1. x
-        |""".stripMargin
-    fuzzString("markdown-parse")
-      .withSeeds(doc)
-      .withDictionary("#", "```", "|", "- ", "1. ", "> ", "**", "[", "](", "![", "\n", "\t") { s =>
-        MarkdownParser(CompilationUnit.fromWvletString(s)).parse()
       }
   }
 
@@ -239,6 +207,8 @@ class ParserFuzzTest extends UniTest:
       n => s"select ${"if a then 1 else " * n}1",
       n => s"select f(${"x -> " * n}1)",
       n => s"def f(x: ${nested("array[", "int", "]")(n)}): int = 1",
+      n => s"flow f = { stage a = from t stage b if ${nested("(", "a.done", ")")(n)} = from a }",
+      n => s"from t ${nested("debug { ", "count", " }")(n)}",
       nested("from {", "from t", "}"),
       nested("for x in t { ", "from t", " }")
     )
@@ -282,9 +252,26 @@ class ParserFuzzTest extends UniTest:
       s"from t${"\njoin u on a = b" * levels}",
       s"${"with a as { from t }\n" * levels}from a",
       s"table t = {\n${"  a: int\n" * levels}}",
-      s"${"-- a\n" * levels}select 1"
+      s"${"-- a\n" * levels}select 1",
+      s"from t order by a${", a" * levels}",
+      s"from t group by a${", a" * levels}",
+      s"from t exclude a${", a" * levels}",
+      s"from t rename a as b${", a as b" * levels}",
+      s"from t unpivot v for m in (a${", a" * levels})",
+      s"from t select sum(a) over (partition by a${", a" * levels})",
+      s"from t as u(a${", a" * levels})",
+      s"def f(a: int${", a: int" * levels}): int = 1"
     )
     acceptsLong(CompilationUnit.fromSqlString(_))(
+      s"select a from t group by a${", a" * levels}",
+      s"select a from t group by rollup (a${", a" * levels})",
+      s"select a from t group by grouping sets (a${", (a)" * levels})",
+      s"select a from t order by a${", a" * levels}",
+      s"select a from t as u(a${", a" * levels})",
+      s"insert into t (a${", a" * levels}) select 1",
+      s"select * from t join u using (a${", a" * levels})",
+      s"update t set a = 1${", a = 1" * levels}",
+      s"create table t (a int${", a int" * levels})",
       s"select 1${", 1" * levels}",
       s"select a in (1${", 1" * levels})",
       s"-- comment\nselect 1${" + 1" * levels} -- comment",

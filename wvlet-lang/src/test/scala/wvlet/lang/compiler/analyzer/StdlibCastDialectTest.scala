@@ -13,25 +13,15 @@
  */
 package wvlet.lang.compiler.analyzer
 
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.codegen.GenSQL
 
 /**
   * `to_int` / `to_long` on fractional values truncate toward zero on every engine, so the variants
   * for engines whose casts round wrap the cast in their truncation function
   */
-class StdlibCastDialectTest extends UniTest:
-  private def generateSQL(wv: String, dbType: DBType): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    GenSQL.generateSQL(unit)(using result.context)
-
+class StdlibCastDialectTest extends UniTest, SqlPrinting:
   private val query =
     """from [[2.5]] as t(x)
       |select x.to_int as a, x.to_double.to_long as b, x.to_double.to_boolean as c,
@@ -44,19 +34,33 @@ class StdlibCastDialectTest extends UniTest:
     duckdb shouldContain "cast(trunc(cast(x as double)) as bigint) as b"
     duckdb shouldContain "cast(cast(x as double) as boolean) as c"
 
+    duckdb shouldContain "cast(trunc(cast(x as double)) as bigint) as f"
+    duckdb shouldContain "cast(trunc(x) as bigint) as l"
+
     val trino = generateSQL(query, DBType.Trino)
     trino shouldContain "cast(truncate(x) as bigint) as a"
     trino shouldContain "cast(truncate(cast(x as double)) as bigint) as b"
     trino shouldContain "cast(truncate(cast(x as double)) as bigint) as f"
+    trino shouldContain "cast(truncate(x) as bigint) as l"
 
     val snowflake = generateSQL(query, DBType.Snowflake)
     snowflake shouldContain "cast(trunc(x) as bigint) as a"
     snowflake shouldContain "cast(trunc(x) as bigint) as l"
 
+    snowflake shouldContain "cast(trunc(cast(x as double)) as bigint) as f"
+
     val bigquery = generateSQL(query, DBType.BigQuery)
     bigquery shouldContain "cast(trunc(x) as int64) as a"
+    bigquery shouldContain "cast(trunc(cast(x as float64)) as int64) as f"
+    bigquery shouldContain "cast(trunc(x) as int64) as l"
     bigquery shouldContain "(cast(x as float64) != 0) as c"
     bigquery shouldContain "(x != 0) as xb"
+  }
+
+  test("compare a real with zero on BigQuery, which casts no FLOAT64 to BOOL") {
+    val real = "from [[2.5]] as t(x: real) select x.to_boolean as b"
+    generateSQL(real, DBType.BigQuery) shouldContain "(x != 0) as b"
+    generateSQL(real, DBType.DuckDB) shouldContain "cast(x as boolean) as b"
   }
 
   test("keep Hive's cast, which already truncates") {

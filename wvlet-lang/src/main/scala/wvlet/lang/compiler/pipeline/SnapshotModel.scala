@@ -13,12 +13,12 @@
  */
 package wvlet.lang.compiler.pipeline
 
-import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.codegen.KeyFilterSQL
+import wvlet.lang.compiler.codegen.SqlTemplate.*
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
@@ -139,12 +139,11 @@ object SnapshotModel:
       )
     GenSQL
       .outputColumnNamesOf(sourceOf(m.child))
-      .flatMap(columns => checkColumns(m.name.name, columns, key, config))
+      .flatMap(columns => checkColumns(columns, key, config))
       .foreach(e => throw invalid(e))
 
   /** Why a query with these columns can't be the source of a snapshot */
   def checkColumns(
-      model: String,
       columns: Seq[String],
       key: List[String],
       config: SnapshotConfig
@@ -206,18 +205,18 @@ case class SnapshotSQL(
 
   /** The versions of the first build: each source row as a current version */
   def firstVersions(source: String): String =
-    s"""with __wv_source as (
+    sql"""with __wv_source as (
        |${checkedRows(source)}
        |)
        |select ${names}, __wv_at as ${ValidFrom}, cast(null as timestamp) as ${ValidTo}
-       |from __wv_source""".stripMargin
+       |from __wv_source"""
 
   /** The keys of `source` that can't be recorded, with the problem of each */
   def invalidRows(source: String): String =
-    s"""select problem, key_text from (
+    sql"""select problem, key_text from (
        |  select ${problem} as problem, ${keyText} as key_text
        |  from (select ${names}, ${startsAt} as __wv_at from ${source}) as r
-       |) as p where problem is not null limit 1""".stripMargin
+       |) as p where problem is not null limit 1"""
 
   // Why a source row can't be recorded, or NULL
   private def problem: String =
@@ -234,11 +233,11 @@ case class SnapshotSQL(
           s"|| __wv_problem || ' (key: ' || ${keyText} || ')') end"
       else
         "__wv_at"
-    s"""  select ${names}, ${time} as __wv_at
+    sql"""  select ${names}, ${time} as __wv_at
        |  from (
        |    select ${names}, __wv_at, ${problem} as __wv_problem
        |    from (select ${names}, ${startsAt} as __wv_at from ${source}) as r
-       |  ) as p""".stripMargin
+       |  ) as p"""
 
   /**
     * The versions this build ends and starts, given the rows of `source` and the versions in
@@ -285,7 +284,7 @@ case class SnapshotSQL(
         changed
     val start   = "case when s.__wv_at < l.__wv_next then l.__wv_next else s.__wv_at end"
     val deleted = s"case when ${now} < l.__wv_next then l.__wv_next else ${now} end"
-    s"""with __wv_source as (
+    sql"""with __wv_source as (
        |${checkedRows(source)}
        |),
        |__wv_latest as (
@@ -312,19 +311,19 @@ case class SnapshotSQL(
        |  side.ends = 1 and l.${ValidFrom} is not null and l.${ValidTo} is null and (${ended})
        |  or side.ends = 0 and s.__wv_at is not null
        |    and (l.${ValidFrom} is null or l.${ValidTo} is not null or (${changed}))
-       |)${sameTypes}""".stripMargin
+       |)${sameTypes}"""
 
   end changes
 
   /** Applies [[changes]] to the table in one MERGE */
   def merge(source: String, table: String): String =
-    s"""merge into ${table} as t using (
+    sql"""merge into ${table} as t using (
        |${changes(source, table)}
        |) as n on ${on("t", "n")} and t.${ValidFrom} = n.${ValidFrom}
        |when matched then update set ${ValidTo} = n.${ValidTo}
        |when not matched then insert (${allColumns.mkString(", ")}) values (${allColumns
         .map(c => s"n.${c}")
-        .mkString(", ")})""".stripMargin
+        .mkString(", ")})"""
 
 end SnapshotSQL
 

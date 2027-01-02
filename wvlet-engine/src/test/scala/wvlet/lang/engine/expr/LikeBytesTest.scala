@@ -83,6 +83,20 @@ class LikeBytesTest extends UniTest:
     }
   }
 
+  test("use no byte of the text for both a middle fragment and the suffix") {
+    val texts = Seq("ab", "abb", "b", "bb", "abab")
+    val v     = bytesVec(texts)
+    val o     = v.bytesView.offsets
+    Seq("a%b%b" -> Seq("abb", "abab"), "%b%b" -> Seq("abb", "bb", "abab")).foreach {
+      (p, expected) =>
+        val m = LikeBytes.compile(p, caseInsensitive = false, escape = None)
+        val s = LikeMatcher.compile(p, caseInsensitive = false, escape = None)
+        texts.indices.filter(i => m.matches(v.bytesView.data, o(i), o(i + 1))).map(texts) shouldBe
+          expected
+        texts.filter(s(_)) shouldBe expected
+    }
+  }
+
   test("leave patterns with _, an escape, or case folding to the String matcher") {
     LikeBytes.compile("a_c", false, None) shouldBe null
     LikeBytes.compile("a%", true, None) shouldBe null

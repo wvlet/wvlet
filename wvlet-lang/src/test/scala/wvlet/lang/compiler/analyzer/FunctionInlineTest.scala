@@ -13,21 +13,15 @@
  */
 package wvlet.lang.compiler.analyzer
 
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 import wvlet.lang.api.{StatusCode, WvletLangException}
-import wvlet.lang.compiler.{CompilationUnit, Compiler, CompilerOptions, DBType, WorkEnv}
-import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.compiler.DBType
 
 /**
   * Tests for the cycle/depth guarded inlining of function bodies and partial queries
   */
-class FunctionInlineTest extends UniTest:
-
-  private def generateSQL(wv: String, dbType: DBType = DBType.DuckDB): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    GenSQL.generateSQL(unit)(using result.context)
+class FunctionInlineTest extends UniTest, SqlPrinting:
 
   test("inline function calls nested in a function body") {
     val sql = generateSQL("""def fn_double(x: int): int = x + x
@@ -51,6 +45,16 @@ class FunctionInlineTest extends UniTest:
         |""".stripMargin)
     sql shouldContain "coalesce(10,0)"
     sql shouldNotContain "other"
+  }
+
+  test("end a variable-length argument at the next named one") {
+    val join = "def j(xs: string*, sep: string = ','): string = sql\"f(${xs}; ${sep})\"\n"
+    val sql  = generateSQL(s"${join}select j('a', 'b', sep = ';') as v")
+    sql shouldContain "'a'"
+    sql shouldContain "'b'"
+    sql shouldContain "; ';')"
+    generateSQL(s"${join}select j(xs = 'a', 'b', sep = ';') as v") shouldBe sql
+    generateSQL(s"${join}select j('a', 'b') as v") shouldContain "; ',')"
   }
 
   test("find the methods of a list whose elements have no known type") {
@@ -95,9 +99,9 @@ class FunctionInlineTest extends UniTest:
 
   test("pass parameters through nested partial queries") {
     val sql = generateSQL("""def pq_older_than(min_age: int) = where age > min_age
-        |def pq_names(bound: int) = where name is not null | pq_older_than(bound) | select name
+        |def pq_names(bound: int) = where name is not null apply pq_older_than(bound) | select name
         |
-        |from [[10, 'a'], [25, 'b'], [30, 'c']] as person(age, name) | pq_names(18)
+        |from [[10, 'a'], [25, 'b'], [30, 'c']] as person(age, name) apply pq_names(18)
         |""".stripMargin)
     sql shouldContain "age > 18"
     sql shouldNotContain "min_age"
@@ -106,9 +110,9 @@ class FunctionInlineTest extends UniTest:
 
   test("report a user error for a self-recursive partial query reference") {
     val e = intercept[WvletLangException] {
-      generateSQL("""def rec_pq = where age >= 18 | rec_pq
+      generateSQL("""def rec_pq = where age >= 18 apply rec_pq
           |
-          |from [[10], [25]] as person(age) | rec_pq
+          |from [[10], [25]] as person(age) apply rec_pq
           |""".stripMargin)
     }
     e.statusCode shouldBe StatusCode.RECURSIVE_PARTIAL_QUERY_REFERENCE
@@ -117,10 +121,10 @@ class FunctionInlineTest extends UniTest:
 
   test("report a user error with the cycle path for mutually recursive partial queries") {
     val e = intercept[WvletLangException] {
-      generateSQL("""def pq_a = where age >= 18 | pq_b
-          |def pq_b = where age <= 60 | pq_a
+      generateSQL("""def pq_a = where age >= 18 apply pq_b
+          |def pq_b = where age <= 60 apply pq_a
           |
-          |from [[10], [25]] as person(age) | pq_a
+          |from [[10], [25]] as person(age) apply pq_a
           |""".stripMargin)
     }
     e.statusCode shouldBe StatusCode.RECURSIVE_PARTIAL_QUERY_REFERENCE
@@ -129,63 +133,15 @@ class FunctionInlineTest extends UniTest:
 
   test("report a user error for an undefined partial query") {
     val e = intercept[WvletLangException] {
-      generateSQL("from [[10], [25]] as person(age) | no_such_pq")
+      generateSQL("from [[10], [25]] as person(age) apply no_such_pq")
     }
     e.statusCode shouldBe StatusCode.PARTIAL_QUERY_NOT_FOUND
     e.getMessage shouldContain "no_such_pq"
   }
 
-  test("suggest concat when union is used as a set operator") {
-    val e = intercept[WvletLangException] {
-      generateSQL("""val a(x) = [[1]]
-          |val b(x) = [[2]]
-          |from a union { from b }
-          |""".stripMargin)
-    }
-    e.statusCode shouldBe StatusCode.PARTIAL_QUERY_NOT_FOUND
-    e.getMessage shouldContain "concat"
-  }
-
-  test("suggest as when a select item has a SQL-style implicit alias") {
-    for q <- List(
-        "select c1 total",
-        "select c1 + 1 total",
-        "select distinct c1 total",
-        "add c1 * 2 total",
-        "add to left c1 * 2 total",
-        "agg c1.sum total",
-        "group by c1 agg c1.count total"
-      )
-    do
-      val e = intercept[WvletLangException] {
-        generateSQL(s"from [[1], [2]] as t(c1) | ${q}")
-      }
-      e.statusCode shouldBe StatusCode.PARTIAL_QUERY_NOT_FOUND
-      e.getMessage shouldContain "`<expr> as total`"
-      e.getMessage shouldContain "`total = <expr>`"
-  }
-
-  test("suggest as when an implicit alias matches an existing table name") {
-    val e = intercept[WvletLangException] {
-      generateSQL("""val region(r) = [[1]]
-          |from [[1], [2]] as t(c1) | select c1 region
-          |""".stripMargin)
-    }
-    e.statusCode shouldBe StatusCode.PARTIAL_QUERY_NOT_FOUND
-    e.getMessage shouldContain "`<expr> as region`"
-  }
-
-  test("not suggest as for an undefined partial query after a non-column-list operator") {
-    val e = intercept[WvletLangException] {
-      generateSQL("from [[1], [2]] as t(c1) | where c1 > 1 | no_such_pq")
-    }
-    e.statusCode shouldBe StatusCode.PARTIAL_QUERY_NOT_FOUND
-    e.getMessage.contains("as no_such_pq") shouldBe false
-  }
-
   test("still resolve a partial query applied after select") {
     val sql = generateSQL("""def pq_big = where c1 > 1
-        |from [[1], [2]] as t(c1) | select c1 pq_big
+        |from [[1], [2]] as t(c1) | select c1 apply pq_big
         |""".stripMargin)
     sql shouldContain "c1 > 1"
   }
@@ -233,7 +189,7 @@ class FunctionInlineTest extends UniTest:
         |from [[[1, 2]]] as t(this_1) select this_1.add_this([1]) as v
         |""".stripMargin) shouldContain "lambda this_1_1: this_1_1 + "
     generateSQL(s"""def f(n: int) = select ys.transform(x -> x + n) as v
-        |${lists} | f(x)
+        |${lists} apply f(x)
         |""".stripMargin) shouldContain "lambda x_1: x_1 + x"
     generateSQL(s"""def f(xs: any, n: int) = sql"list_transform($${xs}, lambda x: x + $${n})"
         |${lists} select f(ys, x) as v
@@ -291,6 +247,42 @@ class FunctionInlineTest extends UniTest:
     generateSQL(s"""def add_to(xs: array[int], n: int) = xs.transform(e -> e + n)
         |${lists} select add_to(ys, x) as v
         |""".stripMargin) shouldContain "lambda e: e + x"
+  }
+
+  // The definition has a text column n, whose methods aren't those of the number
+  for definition <- List(
+      "model u = { from [['x']] as t(n) }",
+      "val u(n) = [['x']]",
+      "def u(n: int): string = 'x'"
+    )
+  do
+    test(s"find the methods of an alias's columns beside ${definition}") {
+      for (query, call) <- List(
+          "from [[1, -2]] as u(id, n) select u.n.abs as a" -> "abs(u.n)",
+          "from [[1, -2]] as u(id, n) where u.n.abs > 1"   -> "abs(u.n)",
+          """from [[1]] as t(id)
+            |join { from [[1, -2]] as r(id, n) } as u on t.id = u.id
+            |select u.n.abs as a""".stripMargin -> "abs(u.n)"
+        )
+      do
+        generateSQL(s"${definition}\n${query}") shouldContain call
+    }
+
+  test("find the methods of an alias's columns in the body of a model of that name") {
+    generateSQL("""model u = { from [[1, -2]] as u(id, n) select u.n.abs as a }
+        |from u""".stripMargin) shouldContain "abs(u.n)"
+  }
+
+  test("read a lambda's parameter, not the alias of its name") {
+    generateSQL("""from [[['a'], -2]] as u(xs, n)
+        |select xs.transform(u -> u.length) as a, u.n.abs as b""".stripMargin) shouldContain
+      "length(u)"
+  }
+
+  test("read the fields of a val beside a table of its name") {
+    generateSQL("""table t = { n: int }
+        |val t = {n: 'x'}
+        |from t select t.n.length as a""".stripMargin) shouldContain "length("
   }
 
 end FunctionInlineTest

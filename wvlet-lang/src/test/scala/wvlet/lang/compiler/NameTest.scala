@@ -40,7 +40,7 @@ class NameTest extends UniTest:
 
   test("NoName") {
     Name.NoName.isEmpty shouldBe true
-    Name.NoName.isTermName
+    Name.NoName.isTermName shouldBe true
   }
 
   test("Compare Name objects") {

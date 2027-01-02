@@ -13,10 +13,14 @@
  */
 package wvlet.lang.engine.fuzz
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.QueryErrors
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.exec.MemoryContext
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
+import java.nio.file.InvalidPathException
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
 import scala.jdk.CollectionConverters.*
@@ -77,6 +81,21 @@ class QueryFuzzTest extends UniTest:
     target
     debug(s"${executed.get()} queries ran")
     executed.get() >= atLeast shouldBe true
+
+  test("should tell a crash from an error for the author of the query") {
+    Seq(
+      MatchError(1),
+      StackOverflowError(),
+      StatusCode.INTERNAL_ERROR.newException("x"),
+      StatusCode.SYNTAX_ERROR.newException("x", java.util.NoSuchElementException("None.get"))
+    ).filterNot(QuerySurvival.isCrash(_)) shouldBe Nil
+    QuerySurvival.isCrash(StatusCode.SYNTAX_ERROR.newException("x")) shouldBe false
+  }
+
+  test("should not call a path that no file can have a bug of the engine") {
+    val e = QueryErrors.of(MemoryContext.NoOp, InvalidPathException("a\u0000", "Nul character"))
+    QuerySurvival.isCrash(e) shouldBe false
+  }
 
   test("should survive changed .wv queries") {
     val seeds = specs(".wv").filter(s => survival.run(s, isSQL = false).isInstanceOf[Ending.Rows])
@@ -168,7 +187,7 @@ class QueryFuzzTest extends UniTest:
         fail(other.toString)
   }
 
-  test("should name the column that a sort over a pivot doesn't have") {
+  test("should refuse an aggregate in a sort over a pivot") {
     survival.newSession()
     val q =
       """from 'books.json'
@@ -179,7 +198,7 @@ class QueryFuzzTest extends UniTest:
         |order by `1951` desc""".stripMargin
     survival.run(q, isSQL = false) match
       case Ending.Rejected(e) =>
-        debug(e.getMessage)
+        e.getMessage shouldContain "Aggregate function count is not allowed here"
       case other =>
         fail(other.toString)
   }

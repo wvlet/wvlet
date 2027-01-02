@@ -1,0 +1,11 @@
+-- The text infinity is a date or timestamp past all others, as in DuckDB
+from [['infinity'], ['-Infinity'], ['2020-01-01'], ['x']] as t(s)
+add try_cast(s as date) as d
+order by s
+select s, d, d < 'infinity':date as before, (d + 1.days)::string as next, year(d) as y
+test _.rows should be [
+  ["-Infinity", "-infinity", true, "-infinity", null],
+  ["2020-01-01", "2020-01-01", true, "2020-01-02 00:00:00", 2020],
+  ["infinity", "infinity", false, "infinity", null],
+  ["x", null, null, null, null],
+]

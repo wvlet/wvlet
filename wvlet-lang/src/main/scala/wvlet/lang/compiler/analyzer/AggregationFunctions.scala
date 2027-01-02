@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler.analyzer
 
+import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
 
 /**
@@ -67,6 +68,33 @@ object AggregationFunctions:
     "kurtosis",
     "skewness"
   )
+
+  /** Whether the array type has an aggregation of this name */
+  def isMember(name: String): Boolean = aggregates.contains(name) || statistics.contains(name)
+
+  /**
+    * Aggregations declared to return A whose value is fractional even when the input is an integer
+    */
+  private val fractional = Set(
+    "avg",
+    "median",
+    "variance",
+    "stddev",
+    "stddev_pop",
+    "stddev_samp",
+    "var_pop",
+    "var_samp",
+    "approx_quantile"
+  )
+
+  /** The type that A stands for in a method of `array[A]` for elements of type `elem` */
+  def elementTypeFor(method: String, elem: DataType): DataType =
+    elem match
+      case DataType.ByteType | DataType.ShortType | DataType.IntType | DataType.LongType
+          if fractional.contains(method) =>
+        DataType.DoubleType
+      case _ =>
+        elem
 
   /**
     * SQL aggregates of DuckDB, Trino, and the engine that are not members of the array type, called
@@ -163,9 +191,7 @@ object AggregationFunctions:
   /** Whether the value of the aggregate `name` depends on the order of the rows */
   def followsOrder(name: String): Boolean = orderedAggregates(name.toLowerCase)
 
-  private def isMember(d: DotRef): Boolean =
-    val n = d.name.leafName
-    aggregates(n) || statistics(n)
+  private def isMember(d: DotRef): Boolean = isMember(d.name.leafName)
 
   private def isCall(i: Identifier): Boolean = isAggregateCall(i.leafName)
 

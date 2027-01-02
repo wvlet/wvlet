@@ -14,6 +14,7 @@
 package wvlet.lang.engine.vector
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 
 import java.math.BigDecimal as JBigDecimal
 import java.math.RoundingMode
@@ -26,10 +27,10 @@ object ValueOps:
       case b: Boolean =>
         b
       case s: String =>
-        s.trim.toLowerCase match
-          case "true" | "t" | "1" | "yes" =>
+        s.toLowerCase match
+          case "true" | "t" | "1" | "yes" | "y" =>
             true
-          case "false" | "f" | "0" | "no" =>
+          case "false" | "f" | "0" | "no" | "n" =>
             false
           case other =>
             throw castError(s, "boolean")
@@ -72,27 +73,26 @@ object ValueOps:
           throw castError(d, "long")
         r.toLong
       case b: JBigDecimal =>
-        b.setScale(0, RoundingMode.HALF_UP).longValueExact()
+        val n = b.setScale(0, RoundingMode.HALF_UP).toBigInteger
+        if n.bitLength() > 63 then
+          throw castError(b.toPlainString, "long: it is out of the range of 64 bits")
+        n.longValue()
       case b: Boolean =>
         if b then
           1L
         else
           0L
       case s: String =>
-        val t = s.trim
         try
-          t.toLong
+          val t = numberText(s)
+          t.toLongOption.getOrElse(toLong(exactText(t)))
         catch
           case _: NumberFormatException =>
-            try
-              toLong(exactText(t))
-            catch
-              case _: NumberFormatException =>
-                radixInteger(s) match
-                  case Some(n) if n.bitLength() < 64 =>
-                    n.longValue()
-                  case _ =>
-                    throw castError(s, "long")
+            radixInteger(s) match
+              case Some(n) if n.bitLength() < 64 =>
+                n.longValue()
+              case _ =>
+                throw castError(s, "long")
       case other =>
         throw castError(other, "long")
 
@@ -140,6 +140,30 @@ object ValueOps:
       case other =>
         throw castError(other, "double")
 
+  /**
+    * The number in `s` without the spaces around it and the `_` between its digits, which DuckDB
+    * reads. Fails for what Java's parsers take beyond that: the digits of other scripts, `0x1p3`,
+    * and a suffix as in `5f`.
+    */
+  private def numberText(s: String): String =
+    val t                      = s.trim
+    def digit(i: Int): Boolean = i >= 0 && i < t.length && isAsciiDigit(t.charAt(i))
+    var underscore             = false
+    var i                      = 0
+    while i < t.length do
+      val c = t.charAt(i)
+      // Called for each row of a cast
+      if !isAsciiDigit(c) && c != '.' && c != '-' && c != '+' && c != 'e' && c != 'E' then
+        if c == '_' && digit(i - 1) && digit(i + 1) then
+          underscore = true
+        else
+          throw NumberFormatException(s"Not a number: ${s}")
+      i += 1
+    if underscore then
+      t.replace("_", "")
+    else
+      t
+
   private val textExponent = "[eE]([+-]?[0-9]+)$".r.unanchored
 
   /** The exact number of a text; DuckDB reads its exponent as a 16-bit integer */
@@ -164,7 +188,7 @@ object ValueOps:
         JBigDecimal(java.lang.Double.toString(d))
       case s: String =>
         try
-          exactText(s.trim)
+          exactText(numberText(s))
         catch
           case _: NumberFormatException =>
             throw castError(s, "decimal")
@@ -179,6 +203,34 @@ object ValueOps:
           JBigDecimal.ZERO
       case other =>
         throw castError(other, "decimal")
+
+  /** 10^i as the nearest double, for each scale of a DECIMAL. Up to 10^22 it is exact */
+  private[engine] val DoublePow10: Array[Double] = Array.tabulate(39)(i => s"1e${i}".toDouble)
+
+  /** A double as a DECIMAL of this scale: DuckDB rounds the product with 10^scale, a double too */
+  private def doubleToDecimal(d: Double, scale: Int): JBigDecimal =
+    val scaled = d * DoublePow10(scale)
+    if scaled.isNaN || scaled.isInfinite then
+      throw castError(d, "decimal")
+    val abs = math.abs(scaled)
+    if abs < (1L << 53) then
+      // The fraction is exact here, as adding 0.5 wouldn't be
+      val whole   = abs.toLong
+      val rounded =
+        if abs - whole >= 0.5 then
+          whole + 1
+        else
+          whole
+      JBigDecimal.valueOf(
+        if scaled < 0 then
+          -rounded
+        else
+          rounded
+        ,
+        scale
+      )
+    else
+      JBigDecimal(JBigDecimal(scaled).toBigInteger, scale)
 
   def rescale(v: JBigDecimal, scale: Int): JBigDecimal =
     if v.scale() == scale then
@@ -362,10 +414,11 @@ object ValueOps:
       Double.NaN
     else
       try
+        val number = numberText(t)
         if plus == 1 && neg then
-          t.substring(1).toDouble
+          number.substring(1).toDouble
         else
-          t.toDouble
+          number.toDouble
       catch
         case _: NumberFormatException =>
           throw castError(s, "double")
@@ -509,7 +562,11 @@ object ValueOps:
         case d: PType.Decimal =>
           if v == true && d.precision == d.scale then
             throw castError(v, d.toString)
-          rescale(toBigDecimal(v), d.scale)
+          v match
+            case x: Double =>
+              doubleToDecimal(x, d.scale)
+            case _ =>
+              rescale(toBigDecimal(v), d.scale)
         case PType.Str =>
           if hasUntypedMap(v, from) then
             throw StatusCode
@@ -524,7 +581,7 @@ object ValueOps:
             case PType.Str =>
               parseDate(v.asInstanceOf[String])
             case PType.Timestamp | PType.TimestampTz =>
-              Math.floorDiv(v.asInstanceOf[Long], MicrosPerDay).toInt
+              timestampToDate(v.asInstanceOf[Long])
             case _ =>
               throw castError(v, "date")
         case PType.Timestamp =>
@@ -532,7 +589,7 @@ object ValueOps:
             case PType.Str =>
               parseTimestamp(v.asInstanceOf[String])
             case PType.Date =>
-              v.asInstanceOf[Int].toLong * MicrosPerDay
+              dateToTimestamp(v.asInstanceOf[Int])
             // The session time zone is UTC: the wall-clock time of an instant has the same micros
             case PType.TimestampTz =>
               v
@@ -543,7 +600,7 @@ object ValueOps:
             case PType.Str =>
               parseTimestampTz(v.asInstanceOf[String])
             case PType.Date =>
-              v.asInstanceOf[Int].toLong * MicrosPerDay
+              dateToTimestamp(v.asInstanceOf[Int])
             case PType.Timestamp =>
               v
             case _ =>
@@ -656,6 +713,34 @@ object ValueOps:
   val MinTimestampMicros: Long = -9223372022400000000L
   val MaxTimestampMicros: Long = 9223372036854775806L
 
+  /** DuckDB's finite dates, 5877642-06-25 (BC) to 5881580-07-10: the next ones are infinite */
+  private val MaxDateDays = Int.MaxValue - 1
+
+  /** `days + n`, failing past DuckDB's range of dates. An infinite date stays infinite */
+  def addDays(days: Int, n: Long): Int =
+    if days.toLong.abs > MaxDateDays then
+      days
+    else
+      // A sum past 64 bits is far out of the range too
+      val sum = days + math.max(-(1L << 33), math.min(1L << 33, n))
+      if sum.abs > MaxDateDays then
+        throw StatusCode.INVALID_ARGUMENT.newException("Date out of range")
+      sum.toInt
+
+  /** The days of a date that the calendar has, as `make_date` takes it */
+  def checkedDaysFromCivil(y: Long, m: Long, d: Long): Int =
+    def invalid =
+      throw StatusCode.INVALID_ARGUMENT.newException(s"Date out of range: ${y}-${m}-${d}")
+    if y < -5881580L || y > 5881580L || m < 1 || m > 12 || d < 1 ||
+      d > daysInMonth(y.toInt, m.toInt)
+    then
+      invalid
+    val days = daysFromCivil(y.toInt, m.toInt, d.toInt)
+    // The sum of days wraps around in the last years of the range
+    if days.toLong.abs > MaxDateDays || (days < 0) != (y < 1970) then
+      invalid
+    days
+
   /** Add months to a date, clamping the day to the end of the target month */
   def addMonths(days: Int, months: Int): Int =
     val (y, m, d) = civilFromDays(days)
@@ -677,11 +762,28 @@ object ValueOps:
       throw StatusCode.INVALID_ARGUMENT.newException("Date and time not in timestamp range")
     micros
 
+  /** The midnight of a date, where an infinite date is an infinite timestamp */
+  private[engine] def dateToTimestamp(days: Int): Long =
+    if days == Int.MaxValue then
+      Long.MaxValue
+    else if days == -Int.MaxValue then
+      -Long.MaxValue
+    else
+      addDaysAndMicros(0L, days, 0L)
+
+  private[engine] def timestampToDate(micros: Long): Int =
+    if micros == Long.MaxValue then
+      Int.MaxValue
+    else if micros == -Long.MaxValue then
+      -Int.MaxValue
+    else
+      Math.floorDiv(micros, MicrosPerDay).toInt
+
   /** `micros + days + extra`, failing past DuckDB's timestamp range */
-  def addDaysAndMicros(micros: Long, days: Int, extra: Long): Long =
+  def addDaysAndMicros(micros: Long, days: Long, extra: Long): Long =
     try
       checkTimestamp(
-        Math.addExact(Math.addExact(micros, Math.multiplyExact(days.toLong, MicrosPerDay)), extra)
+        Math.addExact(Math.addExact(micros, Math.multiplyExact(days, MicrosPerDay)), extra)
       )
     catch
       case _: ArithmeticException =>
@@ -694,6 +796,55 @@ object ValueOps:
       s
     else
       ("0" * (width - s.length)) + s
+
+  private[engine] def isInfinite(micros: Long): Boolean =
+    micros == Long.MaxValue || micros == -Long.MaxValue
+
+  /** Whether `days` is one of DuckDB's infinite dates */
+  private[engine] def isInfiniteDate(days: Int): Boolean =
+    days == Int.MaxValue || days == -Int.MaxValue
+
+  /**
+    * The microseconds of a TIMESTAMP(NANOS) value, rounded down. DuckDB's infinite ones are the
+    * largest number of nanoseconds and its negation
+    */
+  private[engine] def nanosToMicros(nanos: Long): Long =
+    if isInfinite(nanos) then
+      nanos
+    else
+      Math.floorDiv(nanos, 1000L)
+
+  /** The microseconds of a TIMESTAMP(MILLIS) value, whose infinite ones are as of NANOS */
+  private[engine] def millisToMicros(millis: Long): Long =
+    if isInfinite(millis) then
+      millis
+    else
+      millis * 1000L
+
+  // The infinite values of TIMESTAMP(NANOS) and TIMESTAMP(MILLIS) as instants
+  private val InfiniteNanos          = java.time.Instant.ofEpochSecond(0L, Long.MaxValue)
+  private val NegativeInfiniteNanos  = java.time.Instant.ofEpochSecond(0L, -Long.MaxValue)
+  private val InfiniteMillis         = java.time.Instant.ofEpochMilli(Long.MaxValue)
+  private val NegativeInfiniteMillis = java.time.Instant.ofEpochMilli(-Long.MaxValue)
+
+  /** The microseconds of a timestamp of a file, rounded down */
+  private[engine] def instantToMicros(t: java.time.Instant): Long =
+    if t == InfiniteNanos || t == InfiniteMillis then
+      Long.MaxValue
+    else if t == NegativeInfiniteNanos || t == NegativeInfiniteMillis then
+      -Long.MaxValue
+    else
+      t.getEpochSecond * MicrosPerSecond + t.getNano / 1000
+
+  /** Whether `v`, a value of type `t`, is an infinite date or timestamp */
+  private[engine] def isInfiniteTime(t: PType, v: Any): Boolean =
+    v match
+      case days: Int =>
+        t == PType.Date && isInfiniteDate(days)
+      case micros: Long =>
+        (t == PType.Timestamp || t == PType.TimestampTz) && isInfinite(micros)
+      case _ =>
+        false
 
   /**
     * DuckDB's text of its infinite dates and timestamps, which it stores as the largest value of
@@ -737,7 +888,7 @@ object ValueOps:
   def parseTimeOfDay(s: String): Long =
     val t = s.strip
     if t.takeWhile(_ != ':').exists(c => !isAsciiDigit(c)) then
-      Math.floorMod(parseTimestamp(t), MicrosPerDay)
+      Math.floorMod(parseFiniteTimestamp(t), MicrosPerDay)
     else
       def fail = castError(s, "time")
       val end  = t.indexWhere(c => !isAsciiDigit(c) && c != ':' && c != '.')
@@ -794,23 +945,39 @@ object ValueOps:
   // An offset after a time: +05, +05:30, -0530, +05:30:15
   private val TimeOffset = """[+-](\d{2})(:?\d{2})?(:?\d{2})?""".r
 
+  // Of a timestamp also +9, which DuckDB doesn't read
+  private val HourOffset = """[+-]\d""".r
+
   /** Format an instant in the session time zone, UTC, as DuckDB does (`2024-01-01 01:00:00+00`) */
   def formatTimestampTz(micros: Long): String = s"${formatTimestamp(micros)}+00"
 
   /**
     * Parse a DATE string as DuckDB does: the year, the month, and the day, with `-`, `/`, or a
     * space between them (the same one twice), and then nothing or a time after a space or `T`.
-    * Years run from 1 to 294247
+    * Years run from 1 to 294247. `infinity` and `-infinity` are the infinite dates
     */
   def parseDate(s: String): Int =
-    val t         = s.trim
-    val (days, i) = datePrefix(s, t, "date")
-    if i < t.length then
-      if t(i) != ' ' && t(i) != 'T' then
-        throw castError(s, "date")
-      // The time must be well-formed, but doesn't change the date; DuckDB ignores the zone
-      parseTime(s, t.substring(i + 1).trim, "date")
-    days
+    val t        = s.trim
+    val infinite = infinitySign(t)
+    if infinite != 0 then
+      infinite * Int.MaxValue
+    else
+      val (days, i) = datePrefix(s, t, "date")
+      if i < t.length then
+        if t(i) != ' ' && t(i) != 'T' then
+          throw castError(s, "date")
+        // The time must be well-formed, but doesn't change the date; DuckDB ignores the zone
+        parseTime(s, t.substring(i + 1).trim, "date")
+      days
+
+  /** 1 for the text `infinity` in any case, -1 for `-infinity`, and 0 for another text */
+  private[engine] def infinitySign(t: String): Int =
+    if t.equalsIgnoreCase("infinity") then
+      1
+    else if t.equalsIgnoreCase("-infinity") then
+      -1
+    else
+      0
 
   /** The days of the date at the start of `t`, and the index after it */
   private def datePrefix(s: String, t: String, tpe: String): (Int, Int) =
@@ -843,9 +1010,18 @@ object ValueOps:
 
   /**
     * Parse a TIMESTAMP string. A trailing zone (`Z`, `+09`, `+09:30`, `-0500`, or a zone name such
-    * as `Asia/Tokyo`) is dropped, as DuckDB does for a cast to TIMESTAMP
+    * as `Asia/Tokyo`) is dropped, as DuckDB does for a cast to TIMESTAMP. `infinity` and
+    * `-infinity` are the infinite timestamps
     */
   def parseTimestamp(s: String): Long =
+    val infinite = infinitySign(s.trim)
+    if infinite != 0 then
+      infinite * Long.MaxValue
+    else
+      parseFiniteTimestamp(s)
+
+  /** [[parseTimestamp]] for a caller that computes with the micros, which fails on `infinity` */
+  private[engine] def parseFiniteTimestamp(s: String): Long =
     val (local, zone) = parseLocalTimestamp(s)
     // The zone is dropped, but it must still be an offset or a known zone name
     zone.foreach(checkZone)
@@ -857,19 +1033,23 @@ object ValueOps:
 
   /**
     * Parse a TIMESTAMP WITH TIME ZONE string: a trailing offset or zone name is applied, and a time
-    * without one is in the session time zone, UTC
+    * without one is in the session time zone, UTC. `infinity` and `-infinity` have no zone
     */
   def parseTimestampTz(s: String): Long =
-    val (local, zone) = parseLocalTimestamp(s)
-    zone match
-      case None =>
-        local
-      case Some(z) =>
-        parseOffsetSeconds(z) match
-          case Some(sec) =>
-            local - sec * MicrosPerSecond
-          case None =>
-            TimeZones.toInstant(local, z)
+    val infinite = infinitySign(s.trim)
+    if infinite != 0 then
+      infinite * Long.MaxValue
+    else
+      val (local, zone) = parseLocalTimestamp(s)
+      zone match
+        case None =>
+          local
+        case Some(z) =>
+          parseOffsetSeconds(z) match
+            case Some(sec) =>
+              addDaysAndMicros(local, 0L, -sec * MicrosPerSecond)
+            case None =>
+              TimeZones.toInstant(local, z)
 
   /** A numeric UTC offset (`Z`, `+09`, `+0930`, `+09:30`, `-05`) in seconds */
   private def parseOffsetSeconds(z: String): Option[Long] =
@@ -881,12 +1061,12 @@ object ValueOps:
           -1L
         else
           1L
-      val digits = z.tail.filter(_ != ':')
-      if digits.isEmpty || digits.length > 6 || !digits.forall(_.isDigit) then
+      if !TimeOffset.matches(z) && !HourOffset.matches(z) then
         throw castError(z, "time zone offset")
-      val hh = digits.take(2).toLong
-      val mm = (digits.slice(2, 4) + "00").take(2).toLong
-      val ss = (digits.slice(4, 6) + "00").take(2).toLong
+      val digits = z.tail.filter(_ != ':')
+      val hh     = digits.take(2).toLong
+      val mm     = (digits.slice(2, 4) + "00").take(2).toLong
+      val ss     = (digits.slice(4, 6) + "00").take(2).toLong
       Some(sign * (hh * 3600L + mm * 60L + ss))
     else
       None
@@ -904,9 +1084,9 @@ object ValueOps:
         parseTime(s, t.substring(i + 1).trim, "timestamp")
     // Past 294247-01-10 the micros don't fit a Long
     try
-      (Math.addExact(Math.multiplyExact(days.toLong, MicrosPerDay), micros), zone)
+      (addDaysAndMicros(0L, days, micros), zone)
     catch
-      case _: ArithmeticException =>
+      case _: WvletLangException =>
         throw castError(s, "timestamp")
 
   end parseLocalTimestamp
@@ -1037,12 +1217,8 @@ object ValueOps:
       ptype match
         case PType.Int32 =>
           v.asInstanceOf[Int].toLong
-        case PType.Date =>
-          formatDate(v.asInstanceOf[Int])
-        case PType.Timestamp =>
-          formatTimestamp(v.asInstanceOf[Long])
-        case PType.TimestampTz =>
-          formatTimestampTz(v.asInstanceOf[Long])
+        case PType.Date | PType.Timestamp | PType.TimestampTz =>
+          toStr(v, ptype)
         case PType.TimeT =>
           formatTime(v.asInstanceOf[Long])
         case _: PType.Decimal =>

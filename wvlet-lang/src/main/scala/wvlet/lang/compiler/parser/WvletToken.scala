@@ -24,8 +24,6 @@ enum TokenType:
 
 import TokenType.*
 
-import scala.annotation.switch
-
 enum WvletToken(val tokenType: TokenType, val str: String):
   def isIdentifier: Boolean      = tokenType == Identifier
   def isLiteral: Boolean         = tokenType == Literal
@@ -33,6 +31,9 @@ enum WvletToken(val tokenType: TokenType, val str: String):
   def isReservedKeyword: Boolean = isKeyword && !WvletToken.nonReservedKeywords.contains(this)
 
   def isNonReservedKeyword: Boolean = isKeyword && WvletToken.nonReservedKeywords.contains(this)
+
+  /** Whether this is a name without backquotes: an identifier, or a keyword that isn't reserved */
+  def isName: Boolean = isIdentifier || isNonReservedKeyword
 
   def canStartSelectItem: Boolean =
     tokenType != Keyword || WvletToken.literalStartKeywords.contains(this) ||
@@ -64,10 +65,6 @@ enum WvletToken(val tokenType: TokenType, val str: String):
   case COMMENT extends WvletToken(Doc, "<comment>")
   // doc comment enclosed with --- (triple hyphen)
   case DOC_COMMENT extends WvletToken(Doc, "<doc comment>")
-
-  // For indentation
-  case INDENT  extends WvletToken(Control, "<indent>")
-  case OUTDENT extends WvletToken(Control, "<outdent>")
 
   // Literals
   case INTEGER_LITERAL     extends WvletToken(Literal, "<integer literal>")
@@ -105,7 +102,6 @@ enum WvletToken(val tokenType: TokenType, val str: String):
 
   case SINGLE_QUOTE extends WvletToken(Quote, "'")
   case DOUBLE_QUOTE extends WvletToken(Quote, "\"")
-  case BACK_QUOTE   extends WvletToken(Quote, "`")
 
   // Parentheses
   case L_PAREN   extends WvletToken(Op, "(")

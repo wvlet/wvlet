@@ -20,6 +20,7 @@ import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.WarehouseTable
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.plan.JoinOrderOptimizer
+import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.expr.AndExpr
 import wvlet.lang.engine.expr.AsciiBytesKernel
@@ -31,9 +32,9 @@ import wvlet.lang.engine.expr.FusedArith
 import wvlet.lang.engine.expr.SubstringKernel
 import wvlet.lang.engine.expr.IntegerTextBytes
 import wvlet.lang.engine.expr.AsciiByteReaders
+import wvlet.lang.engine.expr.Selection
 import wvlet.lang.engine.expr.Utf8Kernel
 import wvlet.lang.engine.expr.VExpr
-import wvlet.lang.engine.plan.Planner
 import wvlet.lang.engine.plan.ScanFilters
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.Schema
@@ -50,173 +51,17 @@ object Lowering:
   import RuntimePlan.*
 
   /**
-    * Lower `p`. With `joinFilters`, hash joins whose unmatched probe rows are dropped give the
-    * Parquet scans on their probe side the range of their build keys ([[RuntimeFilter]]), and with
-    * `rowJoinFilters` a per-row test of their keys too ([[wvlet.lang.engine.exec.RowKeyFilter]]).
-    * With `buildSideJoinFilters`, the filters also reach scans on the build sides of joins below
-    * the probe side that keep the rows of that side ([[scanColumns]]). With `remoteKeyFilters`,
-    * they also reach scans of sources that take the build keys ([[TableSource.takesKeyFilters]])
-    * when the build is small ([[remoteKeys]]); with `remoteStringKeyFilters`, so do string keys, to
-    * the string columns such sources take ([[TableSource.takesStringKeys]]). With
-    * `keyedJoinFilters`, both reach scans of keyed tables ([[TableSource.takesKeyRanges]]) from a
-    * build of any size. With `inSet`, p's consumer reads only its distinct rows
-    * ([[ReduceSemiJoins.childContexts]]). With `footerCache`, Parquet scans reuse cached footers
-    * ([[wvlet.lang.engine.catalog.ParquetFooterCache]]). With `windowTopN`, a filter bounding the
-    * rank of a window keeps only the top rows of each partition ([[WindowOp.topNOf]]). With
-    * `windowKernels`, running window aggregates fold primitive values
-    * ([[WindowOp.runningPrimitive]]). With `windowSortKernels`, window partitions ordered by one
-    * integer or date key sort packed longs ([[WindowOp.sortByPrimitiveKey]]). With
-    * `scanRowFilters`, the conjuncts of a filter over a scan that its source evaluates exactly move
-    * into the scan's row filter ([[ScanOp.rowFilter]]); with `selectiveRowFilters`, only when they
-    * are estimated to keep at most [[ScanFilters.MaxRowFilterSelectivity]] of its rows, or
-    * [[ScanFilters.MaxListRowFilterSelectivity]] with `listScanRowFilters` when it reads a list.
-    * With `dictionaryCodes`, Parquet strings decoded from a dictionary carry their codes
-    * ([[ScanOp.dictionaryCodes]]); with `dictionaryEntries`, such rows are read as their dictionary
-    * entries only ([[ScanOp.dictionaryEntries]]); with `lazyStrings`, such vectors hold only their
-    * codes and entries ([[ScanOp.lazyStrings]]); with `plainStringBytes`, PLAIN strings are held as
-    * their bytes ([[ScanOp.plainStringBytes]]), and with `flatFloatLists`, lists of floats as
-    * primitive arrays ([[ScanOp.flatFloatLists]]). With `maskedCaseWhen`, a CASE of one WHEN
-    * without ELSE masks its THEN vector ([[MaskCaseWhen]]). With `windowSharePartitions`, window
-    * calls with the same PARTITION BY and ORDER BY are partitioned and sorted once
-    * ([[WindowOp.callGroups]]). With `constCaseSelect`, a CASE of one WHEN with constant THEN and
-    * ELSE picks one per row ([[MaskCaseWhen]]). With `caseLookup`, a CASE whose conditions test one
-    * operand for equality with constants looks each row's branch up in a table ([[MaskCaseWhen]]).
-    * With `caseAggFilters`, an aggregate of a CASE of one WHEN without ELSE aggregates its THEN
-    * value with the condition as FILTER ([[CaseAggFilters]]). With `dictionaryAggFilters`,
-    * aggregate FILTERs over one string column run once per dictionary entry
-    * ([[AggCall.dictionaryFilter]]); with `routedAggFilters`, several such FILTERs over one column
-    * route each row by its code in one pass ([[AggCall.routedFilter]]). With `byteMinMax`, MIN and
-    * MAX compare rows held as bytes in place ([[AggCall.byteMinMax]]). With `substringInLists`,
-    * `substring(s, k, n) IN (strings)` compares string regions with the values
-    * ([[SubstringInLists]]). With `windowTopNStream`, a window under a rank bound keeps each input
-    * chunk's top rows as it reads them ([[wvlet.lang.engine.exec.WindowTopN.keepTop]]). With
-    * `valueSelectivity`, the row-filter gate estimates string conjuncts from the source's sampled
-    * values ([[ScanFilters.valueSelectivity]]). With `columnImpliedRowFilters`, a row filter also
-    * takes the per-column filters implied by a multi-column `or` conjunct
-    * ([[ScanFilters.columnImplied]]). With `deferredNullChecks`, IS NULL of a column not gathered
-    * yet reads the column's positions and source nulls ([[DeferredNullChecks]]). With
-    * `fusedDecimalArith`, decimal `x * (c ± y)` computes in one loop ([[FuseDecimalArith]]). With
-    * `fusedArith`, numeric operator trees of projections and filters evaluate in one pass per
-    * batch, after common subexpressions are shared ([[FusedArith]]). With `compiledExprs`, the
-    * expressions of projections and filters compile into programs over chunk-sized registers
-    * instead, after common subexpressions are shared ([[CompiledExpr]])
+    * Lower `p` with the toggles of `options`. With `inSet`, p's consumer reads only its distinct
+    * rows ([[ReduceSemiJoins.childContexts]]). With an `accelerator`, the subtrees it takes run
+    * there, and their CPU fallbacks are lowered with the same toggles
     */
   def apply(
       p: RuntimePlan,
-      joinFilters: Boolean = false,
-      rowJoinFilters: Boolean = false,
-      buildSideJoinFilters: Boolean = false,
-      remoteKeyFilters: Boolean = false,
-      remoteStringKeyFilters: Boolean = false,
-      keyedJoinFilters: Boolean = false,
-      presizeAggs: Boolean = false,
+      options: OptimizerOptions,
       inSet: Boolean = false,
-      accelerator: Option[PlanAccelerator] = None,
-      estimates: Option[OptimizerOptions] = None,
-      footerCache: Boolean = false,
-      windowTopN: Boolean = false,
-      windowKernels: Boolean = false,
-      commonSubexpressions: Boolean = false,
-      foldConstants: Boolean = false,
-      windowSortKernels: Boolean = false,
-      scanRowFilters: Boolean = false,
-      dictionaryCodes: Boolean = false,
-      dictionaryEntries: Boolean = false,
-      lazyStrings: Boolean = false,
-      plainStringBytes: Boolean = false,
-      flatFloatLists: Boolean = false,
-      selectiveRowFilters: Boolean = false,
-      listScanRowFilters: Boolean = false,
-      maskedCaseWhen: Boolean = false,
-      windowSharePartitions: Boolean = false,
-      constCaseSelect: Boolean = false,
-      caseLookup: Boolean = false,
-      caseAggFilters: Boolean = false,
-      dictionaryAggFilters: Boolean = false,
-      routedAggFilters: Boolean = false,
-      byteMinMax: Boolean = false,
-      substringInLists: Boolean = false,
-      windowTopNStream: Boolean = false,
-      windowTopNPrefix: Boolean = false,
-      valueSelectivity: Boolean = false,
-      columnImpliedRowFilters: Boolean = false,
-      deferredNullChecks: Boolean = false,
-      fusedDecimalArith: Boolean = false,
-      fusedArith: Boolean = false,
-      compiledExprs: Boolean = false,
-      semiAntiOneProbe: Boolean = false,
-      cseHashedKeys: Boolean = false,
-      cseFunctionIds: Boolean = false,
-      vectorSubstring: Boolean = false,
-      vectorUtf8: Boolean = false,
-      integerTextBytes: Boolean = false,
-      asciiByteReaders: Boolean = false,
-      concatBytes: Boolean = false,
-      substringBytes: Boolean = false,
-      caseMapBytes: Boolean = false,
-      mergeJoin: Boolean = false,
-      mergeAnyKey: Boolean = false,
-      mergeMinBuildRows: Double = MergeJoinOp.MinBuildRows,
-      rangeJoins: Boolean = false,
-      rangeJoinExpressions: Boolean = false
+      accelerator: Option[PlanAccelerator] = None
   ): Operator =
-    val l = Lower(
-      joinFilters,
-      rowJoinFilters,
-      buildSideJoinFilters,
-      remoteKeyFilters,
-      remoteStringKeyFilters,
-      keyedJoinFilters,
-      presizeAggs,
-      accelerator,
-      estimates,
-      footerCache,
-      windowTopN,
-      windowKernels,
-      commonSubexpressions,
-      foldConstants,
-      windowSortKernels,
-      scanRowFilters,
-      dictionaryCodes,
-      dictionaryEntries,
-      lazyStrings,
-      plainStringBytes,
-      flatFloatLists,
-      selectiveRowFilters,
-      listScanRowFilters,
-      maskedCaseWhen,
-      windowSharePartitions,
-      constCaseSelect,
-      caseLookup,
-      caseAggFilters,
-      dictionaryAggFilters,
-      routedAggFilters,
-      byteMinMax,
-      substringInLists,
-      windowTopNStream,
-      windowTopNPrefix,
-      valueSelectivity,
-      columnImpliedRowFilters,
-      deferredNullChecks,
-      fusedDecimalArith,
-      fusedArith,
-      compiledExprs,
-      semiAntiOneProbe,
-      cseHashedKeys,
-      cseFunctionIds,
-      vectorSubstring,
-      vectorUtf8,
-      integerTextBytes,
-      asciiByteReaders,
-      concatBytes,
-      substringBytes,
-      caseMapBytes,
-      mergeJoin,
-      mergeAnyKey,
-      mergeMinBuildRows,
-      rangeJoins,
-      rangeJoinExpressions
-    )
+    val l = Lower(options, accelerator)
     if inSet then
       l.markInSet(p)
     l.lower(p)
@@ -235,64 +80,115 @@ object Lowering:
         .map(g => math.min(g, GroupTable.MaxPresizeGroups.toDouble).toInt)
         .getOrElse(0)
 
-  private class Lower(
-      joinFilters: Boolean,
-      rowJoinFilters: Boolean,
-      buildSideJoinFilters: Boolean,
-      remoteKeyFilters: Boolean,
-      remoteStringKeyFilters: Boolean,
-      keyedJoinFilters: Boolean,
-      presizeAggs: Boolean,
-      accelerator: Option[PlanAccelerator],
-      // Set for a profiled query: record the expected rows of each operator
-      estimates: Option[OptimizerOptions],
-      footerCache: Boolean,
-      windowTopN: Boolean,
-      windowKernels: Boolean,
-      commonSubexpressions: Boolean,
-      foldConstants: Boolean,
-      windowSortKernels: Boolean,
-      scanRowFilters: Boolean,
-      dictionaryCodes: Boolean,
-      dictionaryEntries: Boolean,
-      lazyStrings: Boolean,
-      plainStringBytes: Boolean,
-      flatFloatLists: Boolean,
-      selectiveRowFilters: Boolean,
-      listScanRowFilters: Boolean,
-      maskedCaseWhen: Boolean,
-      windowSharePartitions: Boolean,
-      constCaseSelect: Boolean,
-      caseLookup: Boolean,
-      caseAggFilters: Boolean,
-      dictionaryAggFilters: Boolean,
-      routedAggFilters: Boolean,
-      byteMinMax: Boolean,
-      substringInLists: Boolean,
-      windowTopNStream: Boolean,
-      windowTopNPrefix: Boolean,
-      valueSelectivity: Boolean,
-      columnImpliedRowFilters: Boolean,
-      deferredNullChecks: Boolean,
-      fusedDecimalArith: Boolean,
-      fusedArith: Boolean,
-      compiledExprs: Boolean,
-      semiAntiOneProbe: Boolean,
-      cseHashedKeys: Boolean,
-      cseFunctionIds: Boolean,
-      vectorSubstring: Boolean,
-      vectorUtf8: Boolean,
-      integerTextBytes: Boolean,
-      asciiByteReaders: Boolean,
-      concatBytes: Boolean,
-      substringBytes: Boolean,
-      caseMapBytes: Boolean,
-      mergeJoin: Boolean,
-      mergeAnyKey: Boolean,
-      mergeMinBuildRows: Double,
-      rangeJoins: Boolean,
-      rangeJoinExpressions: Boolean
-  ):
+  private class Lower(options: OptimizerOptions, accelerator: Option[PlanAccelerator]):
+    // Hash joins whose unmatched probe rows are dropped give the Parquet scans on their probe side
+    // the range of their build keys ([[RuntimeFilter]])
+    private val joinFilters = options.isEnabled(Optimization.RuntimeJoinFilters)
+    // ... and a per-row test of their keys ([[wvlet.lang.engine.exec.RowKeyFilter]])
+    private val rowJoinFilters = options.isEnabled(Optimization.RowJoinFilters)
+    // ... also for scans on the build sides of joins below the probe side that keep the rows of that
+    // side ([[scanColumns]])
+    private val buildSideJoinFilters = options.isEnabled(Optimization.BuildSideJoinFilters)
+    // ... also for sources that take the build keys ([[TableSource.takesKeyFilters]]), when the build
+    // is small ([[remoteKeys]])
+    private val remoteKeyFilters = options.isEnabled(Optimization.RemoteKeyFilters)
+    // ... and string keys for the string columns such sources take ([[TableSource.takesStringKeys]])
+    private val remoteStringKeyFilters = options.isEnabled(Optimization.RemoteStringKeyFilters)
+    // ... also for keyed tables ([[TableSource.takesKeyRanges]]), from a build of any size
+    private val keyedJoinFilters = options.isEnabled(Optimization.KeyedJoinFilters)
+    private val presizeAggs      = options.isEnabled(Optimization.PresizeAggregates)
+    // Parquet scans reuse cached footers ([[wvlet.lang.engine.catalog.ParquetFooterCache]])
+    private val footerCache = options.isEnabled(Optimization.ParquetFooterCache)
+    // A filter bounding the rank of a window keeps only the top rows of each partition
+    // ([[WindowOp.topNOf]])
+    private val windowTopN = options.isEnabled(Optimization.WindowTopN)
+    // Running window aggregates fold primitive values ([[WindowOp.runningPrimitive]])
+    private val windowKernels        = options.isEnabled(Optimization.RunningWindowKernels)
+    private val commonSubexpressions = options.isEnabled(Optimization.CommonSubexpressions)
+    private val foldConstants        = options.isEnabled(Optimization.FoldConstants)
+    // Window partitions ordered by one integer or date key sort packed longs
+    // ([[WindowOp.sortByPrimitiveKey]])
+    private val windowSortKernels = options.isEnabled(Optimization.WindowSortKernels)
+    // The conjuncts of a filter over a scan that its source evaluates exactly move into the scan's
+    // row filter ([[ScanOp.rowFilter]])
+    private val scanRowFilters = options.isEnabled(Optimization.ScanRowFilters)
+    // ... only when they are estimated to keep at most [[ScanFilters.MaxRowFilterSelectivity]] of its
+    // rows
+    private val selectiveRowFilters = options.isEnabled(Optimization.SelectiveScanRowFilters)
+    // ... or [[ScanFilters.MaxListRowFilterSelectivity]] when the scan reads a list
+    private val listScanRowFilters = options.isEnabled(Optimization.ListScanRowFilters)
+    // Parquet strings decoded from a dictionary carry their codes ([[ScanOp.dictionaryCodes]])
+    private val dictionaryCodes = options.isEnabled(Optimization.DictionaryGroupKeys)
+    // ... such rows are read as their dictionary entries only ([[ScanOp.dictionaryEntries]])
+    private val dictionaryEntries = options.isEnabled(Optimization.DictionaryEntryScans)
+    // ... such vectors hold only their codes and entries ([[ScanOp.lazyStrings]])
+    private val lazyStrings = options.isEnabled(Optimization.LazyDictionaryStrings)
+    // PLAIN strings are held as their bytes ([[ScanOp.plainStringBytes]])
+    private val plainStringBytes = options.isEnabled(Optimization.PlainStringBytes)
+    // Lists of floats are held as primitive arrays ([[ScanOp.flatFloatLists]])
+    private val flatFloatLists = options.isEnabled(Optimization.FlatFloatLists)
+    // A CASE of one WHEN without ELSE masks its THEN vector ([[MaskCaseWhen]])
+    private val maskedCaseWhen = options.isEnabled(Optimization.MaskedCaseWhen)
+    // A CASE of one WHEN with constant THEN and ELSE picks one per row ([[MaskCaseWhen]])
+    private val constCaseSelect = options.isEnabled(Optimization.ConstCaseSelect)
+    // A CASE whose conditions test one operand for equality with constants looks each row's branch up
+    // in a table ([[MaskCaseWhen]])
+    private val caseLookup = options.isEnabled(Optimization.CaseLookup)
+    // Window calls with the same PARTITION BY and ORDER BY are partitioned and sorted once
+    // ([[WindowOp.callGroups]])
+    private val windowSharePartitions = options.isEnabled(Optimization.WindowSharePartitions)
+    // An aggregate of a CASE of one WHEN without ELSE aggregates its THEN value with the condition as
+    // FILTER ([[CaseAggFilters]])
+    private val caseAggFilters = options.isEnabled(Optimization.CaseAggFilters)
+    // Aggregate FILTERs over one string column run once per dictionary entry
+    // ([[AggCall.dictionaryFilter]])
+    private val dictionaryAggFilters = options.isEnabled(Optimization.DictionaryAggFilters)
+    // ... several such FILTERs over one column route each row by its code in one pass
+    // ([[AggCall.routedFilter]])
+    private val routedAggFilters = options.isEnabled(Optimization.RoutedAggFilters)
+    // MIN and MAX compare rows held as bytes in place ([[AggCall.byteMinMax]])
+    private val byteMinMax = options.isEnabled(Optimization.ByteMinMax)
+    // `substring(s, k, n) IN (strings)` compares string regions with the values
+    // ([[SubstringInLists]])
+    private val substringInLists = options.isEnabled(Optimization.SubstringInLists)
+    // A window under a rank bound keeps each input chunk's top rows as it reads them
+    // ([[wvlet.lang.engine.exec.WindowTopN.keepTop]])
+    private val windowTopNStream = options.isEnabled(Optimization.WindowTopNStream)
+    private val windowTopNPrefix = options.isEnabled(Optimization.WindowTopNPrefix)
+    // The row-filter gate estimates string conjuncts from the source's sampled values
+    // ([[ScanFilters.valueSelectivity]])
+    private val valueSelectivity = options.isEnabled(Optimization.StringValueSelectivity)
+    // A row filter also takes the per-column filters implied by a multi-column `or` conjunct
+    // ([[ScanFilters.columnImplied]])
+    private val columnImpliedRowFilters = options.isEnabled(Optimization.ColumnImpliedRowFilters)
+    // IS NULL of a column not gathered yet reads the column's positions and source nulls
+    // ([[DeferredNullChecks]])
+    private val deferredNullChecks = options.isEnabled(Optimization.DeferredNullChecks)
+    // Decimal `x * (c ± y)` computes in one loop ([[FuseDecimalArith]])
+    private val fusedDecimalArith = options.isEnabled(Optimization.FusedDecimalArith)
+    // Numeric operator trees of projections and filters evaluate in one pass per batch, after common
+    // subexpressions are shared ([[FusedArith]])
+    private val fusedArith = options.isEnabled(Optimization.FusedArith)
+    // ... or compile into programs over chunk-sized registers instead ([[CompiledExpr]])
+    private val compiledExprs        = options.isEnabled(Optimization.CompiledExprs)
+    private val semiAntiOneProbe     = options.isEnabled(Optimization.SemiAntiOneProbe)
+    private val cseHashedKeys        = options.isEnabled(Optimization.CseHashedKeys)
+    private val cseFunctionIds       = options.isEnabled(Optimization.CseFunctionIds)
+    private val vectorSubstring      = options.isEnabled(Optimization.VectorSubstring)
+    private val vectorUtf8           = options.isEnabled(Optimization.VectorUtf8)
+    private val integerTextBytes     = options.isEnabled(Optimization.IntegerTextBytes)
+    private val asciiByteReaders     = options.isEnabled(Optimization.AsciiByteReaders)
+    private val concatBytes          = options.isEnabled(Optimization.ConcatBytes)
+    private val substringBytes       = options.isEnabled(Optimization.SubstringBytes)
+    private val caseMapBytes         = options.isEnabled(Optimization.CaseMapBytes)
+    private val mergeJoin            = options.isEnabled(Optimization.MergeJoin)
+    private val mergeAnyKey          = options.isEnabled(Optimization.MergeJoinAnyKey)
+    private val rangeJoins           = options.isEnabled(Optimization.RangeJoinIndex)
+    private val rangeJoinExpressions = options.isEnabled(Optimization.RangeJoinExpressions)
+    private val mergeMinBuildRows    = options.mergeJoinMinBuildRows
+    // Record the expected rows of each operator
+    private val profiled = QueryProfile.current != null
+
     // Filters for the scans not lowered yet, by the id of the column they filter
     private val pending = mutable.Map.empty[Int, List[RuntimeFilter]]
     // The nodes not lowered yet that are in a duplicate-insensitive context, set by their parent
@@ -320,59 +216,16 @@ object Lowering:
             setNodes.put(kids(i), c)
           }
       // An accelerator takes the whole subtree, or none of it; its CPU fallback lowers p alone
-      accelerator.flatMap(
-        _.accelerate(
-          p,
-          q =>
-            Lowering(
-              q,
-              presizeAggs = presizeAggs,
-              inSet = inSet,
-              footerCache = footerCache,
-              commonSubexpressions = commonSubexpressions,
-              cseHashedKeys = cseHashedKeys,
-              cseFunctionIds = cseFunctionIds,
-              foldConstants = foldConstants,
-              scanRowFilters = scanRowFilters,
-              dictionaryCodes = dictionaryCodes,
-              dictionaryEntries = dictionaryEntries,
-              lazyStrings = lazyStrings,
-              plainStringBytes = plainStringBytes,
-              flatFloatLists = flatFloatLists,
-              selectiveRowFilters = selectiveRowFilters,
-              listScanRowFilters = listScanRowFilters,
-              maskedCaseWhen = maskedCaseWhen,
-              constCaseSelect = constCaseSelect,
-              caseLookup = caseLookup,
-              caseAggFilters = caseAggFilters,
-              dictionaryAggFilters = dictionaryAggFilters,
-              routedAggFilters = routedAggFilters,
-              byteMinMax = byteMinMax,
-              substringInLists = substringInLists,
-              vectorSubstring = vectorSubstring,
-              vectorUtf8 = vectorUtf8,
-              integerTextBytes = integerTextBytes,
-              asciiByteReaders = asciiByteReaders,
-              concatBytes = concatBytes,
-              substringBytes = substringBytes,
-              caseMapBytes = caseMapBytes,
-              valueSelectivity = valueSelectivity,
-              columnImpliedRowFilters = columnImpliedRowFilters,
-              deferredNullChecks = deferredNullChecks
-            )
-        )
-      ) match
+      accelerator.flatMap(_.accelerate(p, q => Lowering(q, options, inSet))) match
         case Some(op) =>
           op
         case None =>
           val op = lowerNode(p, inSet)
-          estimates.foreach { options =>
-            if op.stats != null then
-              QueryProfile
-                .current
-                .estimate(Stats.expectedRows(p, options))
-                .foreach(op.stats.estimatedRows = _)
-          }
+          if profiled && op.stats != null then
+            QueryProfile
+              .current
+              .estimate(Stats.expectedRows(p, options))
+              .foreach(op.stats.estimatedRows = _)
           op
       end match
 
@@ -588,7 +441,7 @@ object Lowering:
         case Filter(s: Scan, cond, _) if scanRowFilters && s.source.supportsRowFilter =>
           lower(s) match
             case scan: ScanOp =>
-              val conds = ScanFilters.conjuncts(expr(cond, positions(s), compiled = true))
+              val conds = Selection.conjuncts(expr(cond, positions(s), compiled = true))
               val name  = (i: Int) => Some(scan.sourceColumnName(i)).filter(s.source.canRowFilterOn)
               val lists =
                 listScanRowFilters && scan.schema.fields.exists(_.ptype.isInstanceOf[PType.ListT])
@@ -652,7 +505,7 @@ object Lowering:
           // The join planner makes an inner join on inequalities a filter over a cross join. The
           // join takes the conjuncts its index searches by, and the filter keeps the others
           val pos      = positions(j)
-          val conds    = ScanFilters.conjuncts(cond.expr)
+          val conds    = Selection.conjuncts(cond.expr)
           val searched = RangeJoinIndex.searchedBy(
             conds.map(BExpr(_).lower(pos)),
             left.schema.size,

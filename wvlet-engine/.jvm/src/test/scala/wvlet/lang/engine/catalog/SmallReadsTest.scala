@@ -174,6 +174,22 @@ class SmallReadsTest extends UniTest:
     reads(s"from '${file}' select id limit 25000") shouldBe ((0L until 25000L).map(Seq(_)), 3)
   }
 
+  test("should read as many row groups as a limit over an unnest or an ASOF join needs") {
+    reads(s"from '${file}' cross join unnest([id, id]) as t(x) select x limit 10") shouldBe
+      ((0L until 10L).map(i => Seq(i / 2)), 1)
+    reads(
+      s"from '${file}' cross join unnest([id, -1]) as t(x) where x >= 0 select x limit 10"
+    ) shouldBe ((0L until 10L).map(Seq(_)), 1)
+    reads(s"""from '${file}' as a asof join { from [[0]] as s(k) } as b on a.id >= b.k
+         |select a.id as id limit 10""".stripMargin) shouldBe ((0L until 10L).map(Seq(_)), 1)
+    // Few rows have an element
+    val (rows, n) = reads(
+      s"from '${file}' cross join unnest(if id % 20000 = 19999 then [id] else []) as t(x) select x limit 4"
+    )
+    rows shouldBe (1L to 4L).map(i => Seq(i * 20000 - 1))
+    n <= 10 shouldBe true
+  }
+
   test("should go on reading until a filter leaves the limit's rows") {
     val (rows, n) = reads(s"from '${file}' where g = 7 and s like '%7' select id limit 950")
     rows shouldBe (0L until 950L).map(i => Seq(i * 100 + 7))

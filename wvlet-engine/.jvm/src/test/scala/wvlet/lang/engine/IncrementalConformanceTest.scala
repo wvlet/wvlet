@@ -35,17 +35,12 @@ import wvlet.lang.engine.vector.Field
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.Schema
 import wvlet.lang.engine.vector.ValueOps
-import wvlet.uni.json.JSON
-import wvlet.uni.json.JSON.JSONArray
-import wvlet.uni.json.JSON.JSONLong
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONNull
-import wvlet.uni.json.JSON.JSONObject
 import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
-
-import scala.io.Source
-import scala.util.Using
 
 /**
   * Replays the traces of the Lean model of incremental models (formal/WvletFormal/Incremental/,
@@ -65,28 +60,10 @@ import scala.util.Using
   */
 class IncrementalConformanceTest extends UniTest:
 
-  private val fixture: Map[String, JSONValue] =
-    val text =
-      Using.resource(
-        Source.fromInputStream(
-          getClass.getResourceAsStream("/wvlet/lang/engine/incremental/incremental-traces.json")
-        )
-      )(_.mkString)
-    obj(JSON.parse(text))
-
-  private def obj(v: JSONValue): Map[String, JSONValue] =
-    v match
-      case JSONObject(entries) =>
-        entries.toMap
-      case other =>
-        fail(s"Expected a JSON object: ${other.toJSON}")
-
-  private def arr(v: JSONValue): List[JSONValue] =
-    v match
-      case JSONArray(elems) =>
-        elems.toList
-      case other =>
-        fail(s"Expected a JSON array: ${other.toJSON}")
+  private val fixture: Map[String, JSONValue] = LeanFixture.load(
+    getClass,
+    "/wvlet/lang/engine/incremental/incremental-traces.json"
+  )
 
   private def str(v: JSONValue): String =
     v match
@@ -94,13 +71,6 @@ class IncrementalConformanceTest extends UniTest:
         s
       case other =>
         other.toJSON
-
-  private def long(v: JSONValue): Long =
-    v match
-      case JSONLong(n) =>
-        n
-      case other =>
-        fail(s"Expected a number: ${other.toJSON}")
 
   private def row(v: JSONValue): ZSet.Row =
     arr(v)
@@ -283,7 +253,7 @@ class IncrementalConformanceTest extends UniTest:
       ZSet.consolidate(fresh.iterator, stored.iterator)
     }
 
-  private val cases = arr(fixture("cases")).map(obj)
+  private val cases = fixture.objects("cases")
 
   test("the fixture has traces") {
     cases.size shouldBe 150

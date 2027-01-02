@@ -27,7 +27,6 @@ import wvlet.lang.model.RelationType
 import wvlet.lang.model.expr.And
 import wvlet.lang.model.expr.ContextInputRef
 import wvlet.lang.model.expr.Expression
-import wvlet.lang.model.expr.Identifier
 import wvlet.lang.model.expr.InterpolatedString
 import wvlet.lang.model.expr.JoinOn
 import wvlet.lang.model.expr.SingleColumn
@@ -46,7 +45,8 @@ import wvlet.lang.model.plan.Project
 import wvlet.lang.model.plan.Relation
 import wvlet.lang.model.plan.TableScan
 import wvlet.lang.model.plan.Values
-import wvlet.uni.json.JSON
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONArray
 import wvlet.uni.json.JSON.JSONBoolean
 import wvlet.uni.json.JSON.JSONObject
@@ -55,8 +55,6 @@ import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
 
 import java.util.IdentityHashMap
-import scala.io.Source
-import scala.util.Using
 
 /**
   * Loads the traces of the Lean model of the federated split (formal/, exported by `lake exe
@@ -67,48 +65,17 @@ import scala.util.Using
   */
 class FederationPushdownConformanceTest extends UniTest:
 
-  private val fixture: Map[String, JSONValue] =
-    val text =
-      Using.resource(
-        Source.fromInputStream(
-          getClass.getResourceAsStream(
-            "/wvlet/lang/runner/federation/federation-pushdown-traces.json"
-          )
-        )
-      )(_.mkString)
-    obj(JSON.parse(text))
-
-  private def obj(v: JSONValue): Map[String, JSONValue] =
-    v match
-      case JSONObject(entries) =>
-        entries.toMap
-      case other =>
-        fail(s"Expected a JSON object: ${other.toJSON}")
-
-  private def arr(v: JSONValue): List[JSONValue] =
-    v match
-      case JSONArray(elems) =>
-        elems.toList
-      case other =>
-        fail(s"Expected a JSON array: ${other.toJSON}")
-
-  private def str(v: JSONValue): String =
-    v match
-      case JSONString(s) =>
-        s
-      case other =>
-        fail(s"Expected a string: ${other.toJSON}")
-
-  extension (m: Map[String, JSONValue])
-    private def s(key: String): String             = str(m(key))
-    private def list(key: String): List[JSONValue] = arr(m(key))
+  private val fixture: Map[String, JSONValue] = LeanFixture.load(
+    getClass,
+    "/wvlet/lang/runner/federation/federation-pushdown-traces.json"
+  )
 
   private val engine = "engine"
 
   private val tables: Map[String, Map[String, JSONValue]] =
-    fixture.list("tables").map(obj).map(t => t.s("name") -> t).toMap
+    fixture.list("tables").map(obj).map(t => t.str("name") -> t).toMap
 
-  private def siteOf(table: String): String = tables(table).s("site")
+  private def siteOf(table: String): String = tables(table).str("site")
 
   private def checkRows(rows: List[JSONValue], width: Int): Unit = rows.foreach { r =>
     arr(r).size shouldBe width
@@ -116,7 +83,7 @@ class FederationPushdownConformanceTest extends UniTest:
 
   private def scans(plan: Map[String, JSONValue]): List[String] =
     if plan.contains("scan") then
-      List(plan.s("scan"))
+      List(plan.str("scan"))
     else if plan.contains("filter") then
       scans(obj(plan("input")))
     else if plan.contains("join") then
@@ -136,28 +103,28 @@ class FederationPushdownConformanceTest extends UniTest:
     else if plan.contains("join") then
       remotes(obj(plan("left"))) ++ remotes(obj(plan("right")))
     else if plan.contains("remote") then
-      List(plan.s("remote") -> obj(plan("fragment")))
+      List(plan.str("remote") -> obj(plan("fragment")))
     else if plan.contains("ship") then
       remotes(obj(plan("input")))
     else
       fail(s"Unknown plan node: ${plan.keys.mkString(", ")}")
 
   test("the fixture gives every table a site by how it is named") {
-    val active = fixture.s("active")
+    val active = fixture.str("active")
     tables
       .values
       .foreach { t =>
         val expected =
-          t.s("leaf") match
+          t.str("leaf") match
             case "connector" =>
-              t.s("connector")
+              t.str("connector")
             case "unqualified" =>
               active
             case "source" | "engineLocal" | "values" =>
               engine
             case other =>
               fail(s"Unknown leaf kind: ${other}")
-        t.s("site") shouldBe expected
+        t.str("site") shouldBe expected
         checkRows(t.list("rows"), t.list("columns").size)
       }
   }
@@ -166,8 +133,8 @@ class FederationPushdownConformanceTest extends UniTest:
     val cases = fixture.list("joins").map(obj)
     cases.nonEmpty shouldBe true
     cases.foreach { c =>
-      val kind = c.s("kind")
-      val side = c.s("side")
+      val kind = c.str("kind")
+      val side = c.str("side")
       List("inner", "left", "semi", "anti") shouldContain kind
       List("left", "right", "above") shouldContain side
       if side == "right" then
@@ -189,8 +156,8 @@ class FederationPushdownConformanceTest extends UniTest:
   test("the fixture gives keys only to the aggregations that move") {
     val cases = fixture.list("aggregations").map(obj)
     cases.foreach { c =>
-      List("left", "right", "none") shouldContain c.s("side")
-      if c.s("side") == "none" then
+      List("left", "right", "none") shouldContain c.str("side")
+      if c.str("side") == "none" then
         c.list("keys") shouldBe Nil
     }
   }
@@ -210,13 +177,13 @@ class FederationPushdownConformanceTest extends UniTest:
         site shouldNotBe engine
         scans(fragment).foreach(t => siteOf(t) shouldBe site)
       }
-      p.s("label") match
+      p.str("label") match
         case "mixed" =>
           cut.contains("remote") shouldBe false
         case `engine` =>
           remotes(cut) shouldBe Nil
         case site =>
-          cut.s("remote") shouldBe site
+          cut.str("remote") shouldBe site
       checkRows(p.list("rows"), p.list("columns").size)
     }
   }
@@ -262,10 +229,10 @@ class FederationPushdownConformanceTest extends UniTest:
 
     def toPlan(plan: Map[String, JSONValue]): Relation =
       if plan.contains("scan") then
-        val name = plan.s("scan")
+        val name = plan.str("scan")
         val t    = tables(name)
         val leaf =
-          t.s("leaf") match
+          t.str("leaf") match
             case "engineLocal" | "values" if engineAsTables =>
               val t = TableScan(TableName(None, None, name), schemaOf(name), Nil, Span.NoSpan)
               engineTables.put(t, true)
@@ -280,7 +247,7 @@ class FederationPushdownConformanceTest extends UniTest:
                 schemaOf(name),
                 Nil,
                 Span.NoSpan,
-                connectorName = Some(t.s("connector"))
+                connectorName = Some(t.str("connector"))
               )
         names.put(leaf, name)
         leaf
@@ -289,7 +256,7 @@ class FederationPushdownConformanceTest extends UniTest:
         Filter(toPlan(obj(plan("input"))), ps.reduceLeft(And(_, _, Span.NoSpan)), Span.NoSpan)
       else if plan.contains("join") then
         val kind =
-          plan.s("join") match
+          plan.str("join") match
             case "inner" =>
               JoinType.InnerJoin
             case "left" =>
@@ -304,7 +271,7 @@ class FederationPushdownConformanceTest extends UniTest:
           kind,
           toPlan(obj(plan("left"))),
           toPlan(obj(plan("right"))),
-          JoinOn(cond(plan.s("on")), Span.NoSpan),
+          JoinOn(cond(plan.str("on")), Span.NoSpan),
           asof = false,
           Span.NoSpan
         )
@@ -377,16 +344,16 @@ class FederationPushdownConformanceTest extends UniTest:
     if plan.contains("filter") then
       hasSemiOrAnti(obj(plan("input")))
     else if plan.contains("join") then
-      List("semi", "anti").contains(plan.s("join")) || hasSemiOrAnti(obj(plan("left"))) ||
+      List("semi", "anti").contains(plan.str("join")) || hasSemiOrAnti(obj(plan("left"))) ||
       hasSemiOrAnti(obj(plan("right")))
     else
       false
 
   private val sites = FederationSplit.Sites(
     leafSite = FederationSplit.leafSite(
-      fixture.s("active"),
+      fixture.str("active"),
       c =>
-        if tables.values.exists(t => t.s("leaf") == "source" && t.s("connector") == c) then
+        if tables.values.exists(t => t.str("leaf") == "source" && t.str("connector") == c) then
           engine
         else
           c
@@ -409,8 +376,8 @@ class FederationPushdownConformanceTest extends UniTest:
         val replay = Replay()
         val l      = replay.toPlan(Map("scan" -> JSONString("l")))
         val r      = replay.toPlan(Map("scan" -> JSONString("r")))
-        val where  = replay.cond(c.s("where"))
-        c.s("kind") match
+        val where  = replay.cond(c.str("where"))
+        c.str("kind") match
           case kind @ ("inner" | "left") =>
             val join = Join(
               if kind == "inner" then
@@ -420,7 +387,7 @@ class FederationPushdownConformanceTest extends UniTest:
               ,
               l,
               r,
-              JoinOn(replay.cond(c.s("on")), Span.NoSpan),
+              JoinOn(replay.cond(c.str("on")), Span.NoSpan),
               asof = false,
               Span.NoSpan
             )
@@ -432,17 +399,17 @@ class FederationPushdownConformanceTest extends UniTest:
                   "right"
                 case FederationPushdown.Side.Above =>
                   "above"
-            side shouldBe c.s("side")
+            side shouldBe c.str("side")
           case _ =>
             // A semi or anti join keeps the left input's columns only, so a conjunct over it
             // reads the left input: the runner's filter next to the subquery is already there
-            c.s("side") shouldBe "left"
+            c.str("side") shouldBe "left"
             FederationPushdown.side(
               Join(
                 JoinType.InnerJoin,
                 l,
                 r,
-                JoinOn(replay.cond(c.s("on")), Span.NoSpan),
+                JoinOn(replay.cond(c.str("on")), Span.NoSpan),
                 false,
                 Span.NoSpan
               ),
@@ -474,7 +441,7 @@ class FederationPushdownConformanceTest extends UniTest:
             s
           case FederationSplit.Label.Mixed =>
             "mixed"
-      label shouldBe p.s("label")
+      label shouldBe p.str("label")
       val cut = FederationSplit.cut(pushed, sites)(replay.remote)
       replay.toJSON(cut) shouldBe plain(p("cut"))
     }
@@ -533,15 +500,15 @@ class FederationPushdownConformanceTest extends UniTest:
         input.traverse { case t: TableScan =>
           val table = tables(t.name.name)
           val owner =
-            table.s("leaf") match
+            table.str("leaf") match
               case "values" =>
                 DataBoundary.RowOwner.Query
               case "engineLocal" =>
                 DataBoundary.RowOwner.Engine
               case "unqualified" =>
-                DataBoundary.RowOwner.Connector(fixture.s("active"))
+                DataBoundary.RowOwner.Connector(fixture.str("active"))
               case _ =>
-                DataBoundary.RowOwner.Connector(table.s("connector"))
+                DataBoundary.RowOwner.Connector(table.str("connector"))
           ok &&= boundary.permits(owner, site)
         }
         ok
@@ -554,14 +521,14 @@ class FederationPushdownConformanceTest extends UniTest:
                 case (plan, n) if plan == replay.toJSON(input) =>
                   n
               }
-              .getOrElse(fail(s"No size for ${replay.toJSON(input)} in ${p.s("name")}"))
+              .getOrElse(fail(s"No size for ${replay.toJSON(input)} in ${p.str("name")}"))
             Option.when(rows <= shipMaxRows)(replay.ship(site, input))
       )
       val pushed = FederationPushdown.pushFilters(replay.toPlan(obj(p("plan"))))
       val result = FederationShipping.ship(pushed, rules, shipper)
       def check(what: String, actual: Any, expected: Any): Unit =
         if actual != expected then
-          fail(s"${p.s("name")}: ${what}\n  runner: ${actual}\n  model:  ${expected}")
+          fail(s"${p.str("name")}: ${what}\n  runner: ${actual}\n  model:  ${expected}")
       check("shipped", replay.toJSON(result.plan), plain(p("shipped")))
       val cut = FederationSplit.cut(result.plan, result.sites)(replay.remote)
       check("cut", replay.toJSON(cut), plain(p("cut")))
@@ -603,8 +570,8 @@ class FederationPushdownConformanceTest extends UniTest:
       val replay = Replay()
       val join   = replay.toPlan(
         Map(
-          "join"  -> JSONString(c.s("kind")),
-          "on"    -> JSONString(c.s("on")),
+          "join"  -> JSONString(c.str("kind")),
+          "on"    -> JSONString(c.str("on")),
           "left"  -> JSONObject(Seq("scan" -> JSONString("l"))),
           "right" -> JSONObject(Seq("scan" -> JSONString("r")))
         )
@@ -651,10 +618,10 @@ class FederationPushdownConformanceTest extends UniTest:
           case Some(e) if e.input eq join.asInstanceOf[Join].right =>
             "right"
           case Some(e) =>
-            fail(s"${c.s("name")}: aggregates an input that isn't the join's: ${e.input}")
+            fail(s"${c.str("name")}: aggregates an input that isn't the join's: ${e.input}")
           case None =>
             "none"
-      (c.s("name"), side) shouldBe (c.s("name"), c.s("side"))
+      (c.str("name"), side) shouldBe (c.str("name"), c.str("side"))
       decision.map(_.keys.sorted).getOrElse(Nil) shouldBe c.list("keys").map(str).sorted
       if side != "none" then
         plain(c("eager")) shouldBe plain(c("rows"))

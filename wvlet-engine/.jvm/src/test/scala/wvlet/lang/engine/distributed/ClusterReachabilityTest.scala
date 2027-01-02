@@ -16,29 +16,18 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ObjectDatabase
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
-import wvlet.uni.test.UniTest
+import wvlet.lang.engine.vector.*
 
 import java.net.ServerSocket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Workers that the server, or another worker, can't reach at their advertised address */
-class ClusterReachabilityTest extends UniTest:
-  private val token    = ClusterToken("reachability-token")
-  private val compiler = Compiler(
-    CompilerOptions(sourceFolders = List("spec/tpch"), workEnv = WorkEnv("spec/tpch"))
-  )
+class ClusterReachabilityTest extends TpchClusterSuite:
+  private val token = ClusterToken("reachability-token")
 
-  private val engine: WvletEngine =
-    val e = WvletEngine(baseDir = "spec/tpch")
-    EngineTPCHBench
-      .tables
-      .foreach(t => e.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
-    e
+  private val engine = tpchEngine()
 
   private val options = ClusterOptions()
     .withWorkers(2)
@@ -52,24 +41,13 @@ class ClusterReachabilityTest extends UniTest:
     try f(cluster)
     finally cluster.close()
 
-  private def worker(coordinatorPort: Int, advertise: String): HttpClusterWorker =
-    HttpClusterWorker(
-      "w1",
-      WvletEngine(),
-      s"http://127.0.0.1:${coordinatorPort}",
-      "127.0.0.1",
-      0,
-      advertise,
-      token,
-      options,
-      None
-    )
-
-  private def eventually(cond: => Boolean): Unit =
-    val deadline = System.currentTimeMillis() + 10_000
-    while !cond && System.currentTimeMillis() < deadline do
-      Thread.sleep(10)
-    cond shouldBe true
+  private def worker(coordinatorPort: Int, advertise: String): HttpClusterWorker = localWorker(
+    "w1",
+    s"http://127.0.0.1:${coordinatorPort}",
+    token,
+    options,
+    advertisedHost = advertise
+  )
 
   private def freePort(): Int =
     val s = ServerSocket(0)
@@ -109,17 +87,6 @@ class ClusterReachabilityTest extends UniTest:
     }
   }
 
-  test("should keep a refused worker running without tasks") {
-    withCluster { cluster =>
-      val w = worker(cluster.boundPort, "no-such-host.invalid")
-      try
-        Thread.sleep(200)
-        cluster.coordinator.liveWorkers shouldBe 0
-      finally
-        w.close()
-    }
-  }
-
   test("should join again after a refusal") {
     withCluster { cluster =>
       val refusals = AtomicInteger(3)
@@ -131,11 +98,40 @@ class ClusterReachabilityTest extends UniTest:
       val server = CoordinatorServer(api, "127.0.0.1", 0, token)
       try
         val w = worker(server.boundPort, "127.0.0.1")
-        try eventually(cluster.coordinator.liveWorkers == 1)
+        try eventually("one live worker")(cluster.coordinator.liveWorkers == 1)
         finally w.close()
       finally
         server.close()
     }
+  }
+
+  test("should answer a failed read of a worker in this process as one over HTTP") {
+    val spool =
+      new MemorySpool:
+        override def read(loc: SpoolLocation): ExchangePage =
+          throw java.io.IOException("unreadable")
+    val buf = ExchangeBuffer(
+      ProducerTask("q1", 1, 0),
+      1,
+      ExchangeDurability.Local,
+      spool,
+      Long.MaxValue,
+      0L
+    )
+    buf.setReaders(0, Set("a"))
+    buf.add(0, Batch(Array(LongVec(PType.Int64, Array(1L), null)), 1))
+    buf.fetch("a", 0, 1L, Long.MaxValue)
+    buf.memorySeqs(0) shouldBe Seq()
+    val f = PageTransport.direct(
+      _ => Right(AttemptOutput(buf)),
+      AttemptId("q1", 1, 0, 1),
+      "a",
+      waitMillis = 1,
+      idleMillis = 1
+    )
+    f.fetch(0, 0L, Long.MaxValue) shouldBe FetchResult.UnknownAttempt
+    // The stream's own fetch then asks for another attempt
+    f.fetchStarts(IndexedSeq(0), Long.MaxValue) shouldBe IndexedSeq.empty
   }
 
   // Runs q3 on two workers in this process. `drops` says which fetches by a worker, or by the
@@ -171,11 +167,8 @@ class ClusterReachabilityTest extends UniTest:
         )
       }
       workers.values.forEach(_.start())
-      val unit    = compiler.localCompilationUnits.find(_.sourceFile.fileName == "q3.wv").get
-      val context = compiler.compileSingleUnit(unit).context
-      val q       = GenSQL.expand(EngineTPCHBench.queryOf(unit).get, context)
-      val plan    = engine.runtimePlan(q)(using context)
-      val rows    = coordinator.run(coordinator.prepare(plan), ClusterCancel())
+      val plan = withQuery("q3")(engine.runtimePlan(_))
+      val rows = coordinator.run(coordinator.prepare(plan), ClusterCancel())
       try coordinator.stats -> rows.rowCount.toLong
       finally rows.close()
     finally

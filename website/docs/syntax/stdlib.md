@@ -122,6 +122,13 @@ Pattern strings stay engine-specific even when Wvlet maps the function name:
 - Snowflake's JSON paths omit the leading `$.`.
 - `a.div(b)` divides two integers and drops the remainder, on every engine. *Not released yet: newer than 2026.12.3.*
 
+These methods give the same text on Trino and Hive as on DuckDB and the Wvlet engine. *Not released yet: newer than 2026.12.3.* Check flows for Trino and Hive that rely on the results before:
+
+- `to_string` of a timestamp keeps the fraction of a second, without its trailing zeros (`2026-01-31 10:30:00.12`). Trino dropped it.
+- `to_string` of a double gives `1.5`, where Trino gave `1.5E0`, and Hive gave `1.0E7` for `10000000.0`. A cast (`x::string`) still gives the text of the engine.
+- `trim`, `ltrim`, and `rtrim` remove spaces, also non-breaking and full-width ones, but not tabs and line breaks. Trino removed those too.
+- The replacement of `regexp_replace` writes a group of the pattern as `\1`, and `$` is an ordinary character. Trino and Hive took `$1`.
+
 On the Wvlet engine, a call must name a standard library function or a function that the engine implements. Any other name fails with `FUNCTION_NOT_FOUND` when the query compiles. When you compile for DuckDB or Trino, their own functions are bundled with the standard library, so calls such as `bit_count(x)` type-check offline and pass through to the generated SQL. For other databases, or for user-defined functions of a database, import its function catalog with [`wvlet catalog import`](../usage/catalog-import.md).
 
 </HighlightInlineCode>
@@ -199,7 +206,7 @@ Convert to lower case
 
 `trim: string`
 
-Remove whitespace from both ends
+Remove spaces from both ends, but not tabs or line breaks
 
 <StdlibMeta on={"string"} />
 
@@ -211,7 +218,7 @@ Remove whitespace from both ends
 
 `ltrim: string`
 
-Remove whitespace from the start
+Remove spaces from the start, but not tabs or line breaks
 
 <StdlibMeta on={"string"} />
 
@@ -223,7 +230,7 @@ Remove whitespace from the start
 
 `rtrim: string`
 
-Remove whitespace from the end
+Remove spaces from the end, but not tabs or line breaks
 
 <StdlibMeta on={"string"} />
 
@@ -517,7 +524,7 @@ True if the regular expression matches the string or a part of it
 
 `regexp_replace(pattern: string, replacement: string): string`
 
-Replace every substring matching the regular expression with the replacement
+Replace every substring matching the regular expression with the replacement. In it, a backslash and a digit stand for a group of the pattern, and a backslash and 0 for the whole match
 
 <StdlibMeta on={"string"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
@@ -1492,7 +1499,7 @@ This wall-clock time in an IANA zone, such as 'Asia/Tokyo', as UTC wall-clock ti
 
 current_date / current_timestamp: today's date and the current time, in UTC (stdlib timestamps are UTC wall-clock times). Written without parentheses
 
-<StdlibMeta engines={"duckdb, trino, snowflake, bigquery"} />
+<StdlibMeta engines={"duckdb, trino, snowflake, hive, bigquery"} />
 
 </StdlibFn>
 
@@ -1500,7 +1507,7 @@ current_date / current_timestamp: today's date and the current time, in UTC (std
 
 `current_timestamp: timestamp`
 
-<StdlibMeta engines={"duckdb, trino, snowflake, bigquery"} />
+<StdlibMeta engines={"duckdb, trino, snowflake, hive, bigquery"} />
 
 </StdlibFn>
 
@@ -1912,7 +1919,7 @@ Cast to a string
 
 `to_int: int`
 
-Cast to a 64-bit integer. A fraction is truncated toward zero (2.5 -> 2, -2.5 -> -2), so use round to round
+Cast to a 64-bit integer. A fraction is truncated toward zero (2.5 -> 2, -2.5 -> -2), except for a column of an unknown type, which each engine casts its own way. Use round to round
 
 <StdlibMeta on={"any, int, long, float, real, double, decimal, boolean, string, null"} />
 
@@ -1926,7 +1933,7 @@ Cast to a 64-bit integer. A fraction is truncated toward zero (2.5 -> 2, -2.5 ->
 
 `to_long: long`
 
-Cast to a 64-bit integer. A fraction is truncated toward zero (2.5 -> 2, -2.5 -> -2), so use round to round
+Cast to a 64-bit integer. A fraction is truncated toward zero (2.5 -> 2, -2.5 -> -2), except for a column of an unknown type, which each engine casts its own way. Use round to round
 
 <StdlibMeta on={"any, int, long, float, real, double, decimal, boolean, string, null"} />
 
@@ -2244,7 +2251,7 @@ Largest value
 
 `min_by(expr: sql): A`
 
-Value of this column at the row where the given expression is smallest, skipping rows where either is NULL
+Value of this column at the row where the given expression is smallest, skipping rows where either is NULL. Trino skips only NULLs of the expression
 
 <StdlibMeta on={"array"} />
 
@@ -2256,7 +2263,7 @@ Value of this column at the row where the given expression is smallest, skipping
 
 `max_by(expr: sql): A`
 
-Value of this column at the row where the given expression is largest, skipping rows where either is NULL
+Value of this column at the row where the given expression is largest, skipping rows where either is NULL. Trino skips only NULLs of the expression
 
 <StdlibMeta on={"array"} />
 
@@ -2280,7 +2287,7 @@ Map each grouped key (this column) to the value of the same row, e.g. key.map_ag
 
 `to_array: array[A]`
 
-Collect the values of the group into an array
+Collect the values of the group into an array. Hive skips NULLs
 
 <StdlibMeta on={"array"} />
 
@@ -2328,7 +2335,7 @@ True if any value of the group is true
 
 `string_agg(separator: string): string`
 
-Concatenate grouped string values with the separator
+Concatenate grouped string values with the separator, skipping NULLs. NULL when all are NULL
 
 <StdlibMeta on={"array"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
@@ -2782,7 +2789,9 @@ Element at the 1-origin index, the same as a[index]
 
 `exclude(arr: sql): array[A]`
 
-<StdlibMeta on={"array"} engines={"duckdb, trino"} />
+The elements that are not in the given array, without NULLs. Duplicates stay. Hive keeps NULLs and removes duplicates
+
+<StdlibMeta on={"array"} />
 
 - `[1, 2, 3, 4].exclude([2, 4])` → `[1, 3]`
 
@@ -2846,7 +2855,7 @@ Concatenate the array elements into a string with the separator
 
 `distinct: array[A]`
 
-Remove duplicate elements
+Remove duplicate elements and NULLs. Hive keeps one NULL
 
 <StdlibMeta on={"array"} />
 
@@ -2868,7 +2877,7 @@ Flatten an array of arrays into a single array
 
 `sort: array[A]`
 
-Sort the elements in ascending order
+Sort the elements in ascending order. NULLs come last, and first on Hive
 
 <StdlibMeta on={"array"} engines={"duckdb, trino, hive, snowflake"} />
 
@@ -2892,7 +2901,7 @@ Reverse the order of the elements
 
 `index_of(elem: A): int`
 
-1-origin position of the first occurrence of the element (0 if not found)
+1-origin position of the first occurrence of the element (0 if not found), and NULL for a NULL array or element
 
 <StdlibMeta on={"array"} engines={"duckdb, trino, snowflake"} />
 
@@ -3144,7 +3153,13 @@ Read values from JSON text and convert values to JSON.
 
 `to_json: json`
 
+Convert to a JSON value. Engines write the text of a timestamp in their own way
+
 <StdlibMeta on={"any"} engines={"duckdb, trino"} />
+
+- `42.to_json` → `'42'`
+- `'blue whale'.to_json` → `'"blue whale"'`
+- `[1, 2, 3].to_json` → `'[1,2,3]'`
 
 </StdlibFn>
 
@@ -3167,7 +3182,7 @@ Extract the JSON value at the JSONPath expression (e.g. '$.store.book')
 
 Extract the value at the JSONPath expression as a plain string
 
-<StdlibMeta on={"string, json"} engines={"string: duckdb, trino, hive, snowflake, bigquery; json: duckdb, trino, hive"} />
+<StdlibMeta on={"string, json"} engines={"string: duckdb, trino, hive, snowflake, bigquery; json: duckdb, trino, bigquery, hive"} />
 
 - `'{"name": "Ada", "age": 36}'.json_extract_string('$.name')` → `'Ada'`
 - `from [['{"a": {"b": "x"}}']] as t(j) select j.json_extract('$.a').json_extract_string('$.b')` → `'x'`
@@ -3356,7 +3371,7 @@ The number of bytes
 
 `substring(start: long, length: long): binary`
 
-The bytes from position start (1-based) for length bytes
+The bytes from position start (1-based) for length bytes. A negative start counts from the end
 
 <StdlibMeta on={"binary"} />
 
@@ -3476,7 +3491,7 @@ Generate a new ULID
 
 A random version-4 UUID as a lowercase string, e.g. 'f47ac10b-58cc-4372-a567-0e02b2c3d479'. A new value for every row. Write uuid or uuid()
 
-<StdlibMeta engines={"duckdb, trino, snowflake, bigquery"} />
+<StdlibMeta engines={"duckdb, trino, snowflake, hive, bigquery"} />
 
 </StdlibFn>
 

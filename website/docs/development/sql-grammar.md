@@ -95,9 +95,10 @@ alterTableAction:
   |   ADD COLUMN [ IF NOT EXISTS ] column type [ columnAttribute ]*
   |   DROP COLUMN [ IF EXISTS ] column
   |   ALTER [ COLUMN ] column alterColumnAction
+  |   SET AUTHORIZATION [ USER | ROLE ] identifier
   |   SET AUTHORIZATION '(' [ USER | ROLE ] identifier ')'
   |   SET PROPERTIES property [, property ]*
-  |   EXECUTE identifier [ '(' property [, property ]* ')' ] [ WHERE booleanExpression ]
+  |   EXECUTE identifier [ '(' argument [, argument ]* ')' ] [ WHERE booleanExpression ]
 
 alterColumnAction:
       SET DATA TYPE type [ USING expression ]
@@ -198,9 +199,12 @@ createTable:
 tableElement:
       LIKE qualifiedName [ { INCLUDING | EXCLUDING } PROPERTIES ]
   |   column type [ columnAttribute ]*
+  |   [ CONSTRAINT identifier ] { PRIMARY KEY | UNIQUE } '(' column ')'
 
 columnAttribute:
       NOT NULL
+  |   PRIMARY KEY
+  |   UNIQUE
   |   COMMENT stringLiteral
   |   DEFAULT expression
   |   WITH '(' property [, property ]* ')'
@@ -215,6 +219,9 @@ drop:
 
 prepare:
       PREPARE identifier { FROM | AS } explainable
+
+argument:
+      identifier { '=>' | '=' } expression
 
 execute:
       EXECUTE identifier [ '(' [ expression [, expression ]* ] ')' ]
@@ -305,12 +312,10 @@ tableExpression:
   |   tableExpression NATURAL [ INNER | { LEFT | RIGHT | FULL } [ OUTER ] ] JOIN tableReference
   |   tableExpression LATERAL VIEW [ OUTER ] functionName '(' expression [, expression ]* ')'
           tableAlias [ AS columnAlias [, columnAlias ]* ]
-  |   tableExpression LATERAL '(' query ')'
-  |   tableExpression tableSample [ AS alias ]
+  |   tableExpression tableSample [ AS alias ]    // after a joinCondition or a LATERAL VIEW: samples the joined rows
 
 joinCondition:
       ON booleanExpression
-  |   ON column [, column ]*        // the same as USING
   |   USING '(' column [, column ]* ')'
 
 tableSample:
@@ -324,6 +329,7 @@ sampleSize:
 tableReference:
       tablePrimary
       [ [ AS ] alias [ '(' typedColumn [, typedColumn ]* ')' ] ]
+      [ tableSample [ AS alias ] ]   // samples this table, not a join before it
 
 tablePrimary:
       qualifiedName
@@ -354,7 +360,7 @@ groupingSet:
 
 expression:
       booleanExpression
-      // Precedence, lowest first: OR, AND, NOT, predicates, + and -, * / % // DIV, unary + and -
+      // Precedence, lowest first: OR, AND, NOT, IS, comparisons, IN and LIKE and BETWEEN, + and -, * / % // DIV, unary + and -
 
 booleanExpression:
       booleanExpression OR booleanExpression
@@ -363,14 +369,23 @@ booleanExpression:
   |   valueExpression
 
 valueExpression:
-      arithmeticExpression
-  |   valueExpression { '=' | '!=' | '<>' | '<' | '>' | '<=' | '>=' } arithmeticExpression
+      comparison
+  |   valueExpression comparisonOperator rangePredicate
   |   valueExpression IS [ NOT ] { NULL | TRUE | FALSE | UNKNOWN }
-  |   valueExpression IS [ NOT ] DISTINCT FROM arithmeticExpression
-  |   valueExpression [ NOT ] IN '(' { query | valueExpression [, valueExpression ]* } ')'
-  |   valueExpression [ NOT ] LIKE arithmeticExpression [ ESCAPE valueExpression ]
-  |   valueExpression [ NOT ] RLIKE arithmeticExpression
-  |   valueExpression [ NOT ] BETWEEN arithmeticExpression AND arithmeticExpression
+  |   valueExpression IS [ NOT ] DISTINCT FROM comparison
+
+comparison:
+      rangePredicate [ comparisonOperator rangePredicate ]
+
+comparisonOperator:
+      '=' | '!=' | '<>' | '<' | '>' | '<=' | '>='
+
+rangePredicate:
+      arithmeticExpression
+  |   rangePredicate [ NOT ] IN '(' { query | valueExpression [, valueExpression ]* } ')'
+  |   rangePredicate [ NOT ] LIKE arithmeticExpression [ ESCAPE valueExpression ]
+  |   rangePredicate [ NOT ] RLIKE arithmeticExpression
+  |   rangePredicate [ NOT ] BETWEEN arithmeticExpression AND arithmeticExpression
 
 arithmeticExpression:
       arithmeticExpression { '+' | '-' } arithmeticExpression
@@ -410,7 +425,7 @@ primaryExpression:
   |   MAP '(' [ expression [, expression ]* ] ')'
   |   INTERVAL [ '+' | '-' ] literal [ intervalField [ TO intervalField ] ]
   |   { DATE | TIME | TIMESTAMP } stringLiteral
-  |   DECIMAL literal
+  |   DECIMAL literal             // a string or a number
   |   JSON stringLiteral
   |   typeName stringLiteral        // e.g., IPADDRESS '10.0.0.1'
 

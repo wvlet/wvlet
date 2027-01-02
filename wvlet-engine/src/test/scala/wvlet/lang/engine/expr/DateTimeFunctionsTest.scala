@@ -13,7 +13,6 @@
  */
 package wvlet.lang.engine.expr
 
-import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.vector.TimeZones
 import wvlet.lang.engine.vector.ValueOps
@@ -24,21 +23,15 @@ import wvlet.uni.test.UniTest
   * are checked in EngineStdlibDateTimeTest
   */
 class DateTimeFunctionsTest extends UniTest:
+  private def day(s: String): Int = Math.floorDiv(ts(s), ValueOps.MicrosPerDay).toInt
+
   private def ts(s: String): Long = ValueOps.parseTimestamp(s)
 
-  /** Run zone-dependent checks except on Scala Native, which supports only UTC */
-  private def withZones(body: => Unit): Unit =
-    try
-      body
-    catch
-      case e: WvletLangException if e.statusCode == StatusCode.NOT_IMPLEMENTED =>
-        debug(s"skipped: ${e.getMessage}")
-
   test("should name days and months and compute the ISO year") {
-    DateTimeFunctions.dayName(ts("2024-01-01")) shouldBe "Monday"
-    DateTimeFunctions.monthName(ts("1969-12-31 23:00:00")) shouldBe "December"
-    DateTimeFunctions.isoYear(ts("2024-12-30")) shouldBe 2025L
-    DateTimeFunctions.isoYear(ts("2021-01-03")) shouldBe 2020L
+    DateTimeFunctions.dayName(day("2024-01-01")) shouldBe "Monday"
+    DateTimeFunctions.monthName(day("1969-12-31 23:00:00")) shouldBe "December"
+    DateTimeFunctions.isoYear(day("2024-12-30")) shouldBe 2025L
+    DateTimeFunctions.isoYear(day("2021-01-03")) shouldBe 2020L
   }
 
   test("should parse strftime patterns and reject partial matches") {
@@ -49,8 +42,7 @@ class DateTimeFunctionsTest extends UniTest:
     DateTimeFunctions.strptime("2024-02-05 extra", "%Y-%m-%d") shouldBe None
     DateTimeFunctions.strptime("2024-02-30", "%Y-%m-%d") shouldBe None
     DateTimeFunctions.strptime("2024 000", "%Y %j") shouldBe None
-    DateTimeFunctions.strptime("10:00:00. 5", "%H:%M:%S.%f") shouldBe
-      Some(ts("1900-01-01 10:00:00.5"))
+    DateTimeFunctions.strptime("10:00:00. 5", "%H:%M:%S.%f") shouldBe None
     DateTimeFunctions.strptime("2024-02-05 +09:00", "%Y-%m-%d %z") shouldBe
       Some(ts("2024-02-04 15:00:00"))
   }
@@ -83,30 +75,45 @@ class DateTimeFunctionsTest extends UniTest:
     ValueOps.formatTimestampTz(ts("2024-01-01 01:00:00")) shouldBe "2024-01-01 01:00:00+00"
   }
 
+  test("should read infinity as a date or timestamp, but not where the micros are computed with") {
+    ValueOps.parseDate(" Infinity ") shouldBe Int.MaxValue
+    ValueOps.parseDate("-infinity") shouldBe -Int.MaxValue
+    ValueOps.parseTimestamp("INFINITY") shouldBe Long.MaxValue
+    ValueOps.parseTimestampTz("-infinity") shouldBe -Long.MaxValue
+    DateTimeFunctions.strptime("-infinity", "%Y") shouldBe Some(-Long.MaxValue)
+    DateTimeFunctions.strptime("Epoch", "%Y") shouldBe Some(0L)
+    intercept[WvletLangException](ValueOps.parseFiniteTimestamp("infinity"))
+    intercept[WvletLangException](ValueOps.parseTimeOfDay("infinity"))
+  }
+
   test("should convert between wall-clock times and instants") {
     TimeZones.toInstant(ts("2024-01-01 10:00:00"), "UTC") shouldBe ts("2024-01-01 10:00:00")
-    withZones {
-      TimeZones.toInstant(ts("2024-01-01 10:00:00"), "Asia/Tokyo") shouldBe
-        ts("2024-01-01 01:00:00")
-      TimeZones.toLocal(ts("2024-01-01 01:00:00"), "Asia/Tokyo") shouldBe ts("2024-01-01 10:00:00")
-      // A skipped time uses the offset before the transition, a repeated time the one after it
-      TimeZones.toInstant(ts("2024-03-10 02:30:00"), "America/New_York") shouldBe
-        ts("2024-03-10 07:30:00")
-      TimeZones.toInstant(ts("2024-11-03 01:30:00"), "America/New_York") shouldBe
-        ts("2024-11-03 06:30:00")
-      ValueOps.parseTimestampTz("2024-01-01 10:00:00 Asia/Tokyo") shouldBe ts("2024-01-01 01:00:00")
+    TimeZones.toInstant(ts("2024-01-01 10:00:00"), "Asia/Tokyo") shouldBe ts("2024-01-01 01:00:00")
+    TimeZones.toLocal(ts("2024-01-01 01:00:00"), "Asia/Tokyo") shouldBe ts("2024-01-01 10:00:00")
+    // A skipped time uses the offset before the transition, a repeated time the one after it
+    TimeZones.toInstant(ts("2024-03-10 02:30:00"), "America/New_York") shouldBe
+      ts("2024-03-10 07:30:00")
+    TimeZones.toInstant(ts("2024-11-03 01:30:00"), "America/New_York") shouldBe
+      ts("2024-11-03 06:30:00")
+    ValueOps.parseTimestampTz("2024-01-01 10:00:00 Asia/Tokyo") shouldBe ts("2024-01-01 01:00:00")
+  }
+
+  test("should read the names of time zones in any case") {
+    TimeZones.toLocal(0L, "utc") shouldBe 0L
+    Seq("asia/tokyo", "ASIA/TOKYO", "Asia/tokyo").foreach { zone =>
+      TimeZones.toLocal(0L, zone) shouldBe ts("1970-01-01 09:00:00")
     }
+    ValueOps.parseTimestampTz("2024-01-01 10:00:00 america/new_york") shouldBe
+      ts("2024-01-01 15:00:00")
   }
 
   test("should reject unknown time zones") {
-    withZones {
-      intercept[WvletLangException] {
-        ValueOps.parseTimestamp("2024-01-01 10:00:00 garbage")
-      }.getMessage shouldContain "garbage"
-      intercept[WvletLangException] {
-        TimeZones.toLocal(0L, "Bogus/Zone")
-      }.getMessage shouldContain "Bogus/Zone"
-    }
+    intercept[WvletLangException] {
+      ValueOps.parseTimestamp("2024-01-01 10:00:00 garbage")
+    }.getMessage shouldContain "garbage"
+    intercept[WvletLangException] {
+      TimeZones.toLocal(0L, "Bogus/Zone")
+    }.getMessage shouldContain "Bogus/Zone"
   }
 
 end DateTimeFunctionsTest

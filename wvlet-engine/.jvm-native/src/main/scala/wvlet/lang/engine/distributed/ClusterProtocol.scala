@@ -329,7 +329,12 @@ object PageTransport:
             FetchResult.Pages(IndexedSeq.empty, token, false)
 
       override def fetchStarts(buckets: IndexedSeq[Int], maxBytes: Long): IndexedSeq[FetchResult] =
-        output(id).fold(_ => IndexedSeq.empty, _.buffer.fetchStarts(consumer, buckets, maxBytes))
+        try
+          output(id).fold(_ => IndexedSeq.empty, _.buffer.fetchStarts(consumer, buckets, maxBytes))
+        catch
+          // The stream's own fetch finds out what happened
+          case e: Exception if !e.isInstanceOf[InterruptedException] =>
+            IndexedSeq.empty
 
       override def done(): Unit = output(id).foreach(_.buffer.finishReader(consumer))
 

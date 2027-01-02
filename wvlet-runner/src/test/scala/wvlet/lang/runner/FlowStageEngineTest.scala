@@ -201,6 +201,27 @@ class FlowStageEngineTest extends UniTest:
       }
     }
 
+    test(s"${name}: should put texts together as in a query") {
+      withEngine { engine =>
+        val ctx = runStages(
+          engine,
+          """  stage src = from [[5, 3, 'x', null], [9, 2, 'y', 'z']] as t(a, b, s1, s2)
+            |  stage texts = from src | select s"${a}-${b}" as ab, s1 + '_' + s2 as name
+            |  stage check = from src | route {
+            |    case _.s1 + _.s2 = 'yz' -> yz
+            |    else -> others
+            |  }
+            |  stage yz = from check
+            |  stage others = from check""".stripMargin
+        )
+        given Context = ctx
+        engine.rowValues(tableOf("texts"), List("ab", "name")).toSet shouldBe
+          Set(List(Some("5-3"), Some("x_")), List(Some("9-2"), Some("y_z")))
+        engine.rowValues(tableOf("yz"), List("a")) shouldBe List(List(Some("9")))
+        engine.rowValues(tableOf("others"), List("a")) shouldBe List(List(Some("5")))
+      }
+    }
+
     test(s"${name}: should save to a table and replace it") {
       withEngine { engine =>
         runStages(
@@ -302,6 +323,19 @@ class FlowStageEngineTest extends UniTest:
           |  stage b = from [[2]] as t(x) append to saved""".stripMargin
       )
       engine.savedRowCount("saved") shouldBe Some(2L)
+    }
+  }
+
+  test("wvlet: should call methods in the clauses of a merge") {
+    withWvlet { engine =>
+      runStages(
+        engine,
+        """  stage a = from [['a', 1]] as t(x, n) save to merged
+          |  stage b = from [['a', -5], ['b', -6]] as t(x, n) append to merged on x
+          |    when matched and new.x.upper = 'A' then delete
+          |    when unmatched then insert x = new.x.upper, n = new.n.abs""".stripMargin
+      )
+      engine.savedRowCount("merged") shouldBe Some(1L)
     }
   }
 

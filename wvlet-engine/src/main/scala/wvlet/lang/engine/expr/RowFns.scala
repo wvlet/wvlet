@@ -47,9 +47,6 @@ object RowFns:
       case None =>
         throw StatusCode.NOT_IMPLEMENTED.newException(s"Unknown row function entry: ${entry}")
 
-  /** The names of the entries */
-  def entryNames: Set[String] = entries.keySet
-
   private def str(p: Any): String        = p.asInstanceOf[String]
   private def bool(p: Any): Boolean      = p.asInstanceOf[Boolean]
   private def ptype(p: Any): PType       = p.asInstanceOf[PType]
@@ -60,9 +57,9 @@ object RowFns:
   private def timestampMicros(t: PType, v: Any): Long =
     t match
       case PType.Date =>
-        v.asInstanceOf[Int].toLong * ValueOps.MicrosPerDay
+        ValueOps.dateToTimestamp(v.asInstanceOf[Int])
       case PType.Str =>
-        ValueOps.parseTimestamp(v.asInstanceOf[String])
+        ValueOps.parseFiniteTimestamp(v.asInstanceOf[String])
       case _ =>
         ValueOps.toLong(v)
 
@@ -92,12 +89,9 @@ object RowFns:
                 else
                   from
               if from == PType.AnyT &&
-                (f == PType.Int32 || f == PType.Int64) && (
-                  to == PType.Str || to == PType.Date || to == PType.Timestamp ||
-                    to == PType.TimestampTz
-                )
+                (f == PType.Int32 || f == PType.Int64) && NestedCasts.readsTime(to)
               then
-                // A DATE or TIMESTAMP element is held as an Int or Long: don't guess which
+                // A DATE, TIME, or TIMESTAMP element is held as an Int or Long: don't guess which
                 throw StatusCode
                   .NOT_IMPLEMENTED
                   .newException(
@@ -105,7 +99,7 @@ object RowFns:
                         .name}[] is not supported by the wvlet engine yet"
                   )
               try
-                range.fold(ValueOps.cast(x, f, to))(_.cast(x, f, tryCast))
+                range.fold(NestedCasts.castScalar(x, f, to))(_.cast(x, f, tryCast))
               catch
                 case e: Exception if tryCast =>
                   null
@@ -140,16 +134,20 @@ object RowFns:
   private def toMicros(t: PType, v: Any): Long =
     t match
       case PType.Date =>
-        v.asInstanceOf[Int].toLong * ValueOps.MicrosPerDay
+        ValueOps.dateToTimestamp(v.asInstanceOf[Int])
       case _ =>
         v.asInstanceOf[Long]
 
-  /** Add an interval to a timestamp's microseconds */
-  private def addToTimestamp(micros: Long, iv: Interval): Long = ValueOps.addDaysAndMicros(
-    ValueOps.addMonthsToTimestamp(micros, iv.months),
-    iv.days,
-    iv.micros
-  )
+  /** Add an interval to a timestamp's microseconds. An infinite timestamp stays infinite */
+  private def addToTimestamp(micros: Long, iv: Interval): Long =
+    if ValueOps.isInfinite(micros) then
+      micros
+    else
+      ValueOps.addDaysAndMicros(
+        ValueOps.addMonthsToTimestamp(micros, iv.months),
+        iv.days,
+        iv.micros
+      )
 
   /** The concatenation of values of `types`, with NULL as an empty string */
   private def concatStrings(types: Array[PType]): Array[Any] => Any =
@@ -170,16 +168,30 @@ object RowFns:
       s"Unknown field or function '${name}' for a value of type ${typeName}. If it is a function, check its name, arguments, and the type of the value"
     )
 
-  private def tupleIn(key: String, negate: Boolean, rows: Seq[IndexedSeq[Any]]): Array[Any] => Any =
-    val exact = rows.filter(_.forall(_ != null)).toSet
+  private def tupleIn(
+      key: String,
+      negate: Boolean,
+      subqueryRows: Seq[IndexedSeq[Any]]
+  ): Array[Any] => Any =
+    // NaN equals NaN, as in joins and groups
+    val rows            = subqueryRows.map(_.map(Doubles.boxedKey))
+    val (full, partial) = rows.partition(_.forall(_ != null))
+    val exact           = full.toSet
+    val withNull        = partial.distinct
     KeyedFn.ofSubquery(key) { a =>
-      val t       = a.toIndexedSeq
+      val t       = a.iterator.map(Doubles.boxedKey).toIndexedSeq
+      val isFull  = t.forall(_ != null)
       val in: Any =
-        if t.forall(_ != null) && exact.contains(t) then
+        if isFull && exact.contains(t) then
           true
         else
           // NULL when some row could match except for NULLs
-          val unknown = rows.exists(r =>
+          val candidates =
+            if isFull then
+              withNull
+            else
+              rows
+          val unknown = candidates.exists(r =>
             r.indices.forall(i => r(i) == null || t(i) == null || r(i) == t(i))
           )
           if unknown then
@@ -193,6 +205,8 @@ object RowFns:
           other
     }
 
+  end tupleIn
+
   private def extract(field: String, t: PType, year: Boolean): Array[Any] => Any =
     val f: Array[Any] => Any =
       a =>
@@ -202,7 +216,7 @@ object RowFns:
           .eval(Batch.ofRows(1))
           .get(0)
     if year then
-      DateBucket("year")(f)
+      DateBucket.ofPart("year")(f)
     else
       f
 
@@ -310,28 +324,29 @@ object RowFns:
         else
           micros
     },
-    // A timestamp of micros: a double, or a decimal sum over a count, truncated as in DuckDB
-    "micros_timestamp" -> { _ => x =>
-      ValueOps
-        .toBigDecimal(x(0))
-        .divide(java.math.BigDecimal.valueOf(ValueOps.toLong(x(1))), java.math.RoundingMode.DOWN)
-        .longValueExact()
+    // The average of dates or timestamps of a sum, a count, a min, and a max. Each may have drawn
+    // other values of a volatile argument, so any of them may be NULL alone
+    "micros_timestamp" -> { p =>
+      val t = ptype(p(0))
+      x =>
+        val count    = ValueOps.toLong(x(1))
+        val least    = ValueOps.isInfiniteTime(t, x(2)) && ValueOps.toLong(x(2)) < 0
+        val greatest = ValueOps.isInfiniteTime(t, x(3)) && ValueOps.toLong(x(3)) > 0
+        if x(0) == null || count == 0 || least && greatest then
+          null
+        else if least then
+          -Long.MaxValue
+        else if greatest then
+          Long.MaxValue
+        else
+          ValueOps
+            .toBigDecimal(x(0))
+            .divide(java.math.BigDecimal.valueOf(count), java.math.RoundingMode.DOWN)
+            .longValueExact()
     },
     // The i-th code point of a text, from the end when negative; '' at 0 or past the ends
     "string_at" -> { _ => x =>
-      val s = x(0).asInstanceOf[String]
-      val n = s.codePointCount(0, s.length)
-      val i = x(1).asInstanceOf[Long]
-      val k =
-        if i > 0 then
-          i - 1
-        else
-          n + i
-      if i == 0 || k < 0 || k >= n then
-        ""
-      else
-        val from = s.offsetByCodePoints(0, k.toInt)
-        s.substring(from, s.offsetByCodePoints(from, 1))
+      CollectionArguments.charAt(x(0).asInstanceOf[String], x(1).asInstanceOf[Long])
     },
     "list_cast" -> { p =>
       val levels  = seq[Long](p(0)).map(_.toInt).toList
@@ -354,13 +369,9 @@ object RowFns:
     "element_at" -> { _ => x =>
       x(0) match
         case s: Seq[?] =>
-          val i = ValueOps.toLong(x(1)).toInt
-          if i >= 1 && i <= s.size then
-            s(i - 1)
-          else
-            null
+          CollectionArguments.at(s, ValueOps.toLong(x(1)))
         case m: Map[?, ?] =>
-          m.asInstanceOf[Map[Any, Any]].getOrElse(x(1), null)
+          CollectionArguments.entry(m.asInstanceOf[Map[Any, Any]], x(1)).orNull
         case _ =>
           null
     },
@@ -370,7 +381,9 @@ object RowFns:
     },
     "map" -> { p =>
       val n = p(0).asInstanceOf[Int]
-      x => ListMap.from((0 until n).map(i => x(i) -> x(n + i)))
+      x =>
+        CollectionArguments.checkKeys(x.take(n))
+        ListMap.from((0 until n).map(i => x(i) -> x(n + i)))
     },
     "extract"  -> (p => extract(str(p(0)), ptype(p(1)), bool(p(2)))),
     "to_local" -> (_ => a => TimeZones.toLocal(a(0).asInstanceOf[Long], a(1).asInstanceOf[String])),
@@ -402,7 +415,9 @@ object RowFns:
     },
     "date_add_days" -> { p =>
       val sign = p(0).asInstanceOf[Int]
-      KeyedFn(sign)(a => a(0).asInstanceOf[Int] + sign * ValueOps.toInt(a(1)))
+      KeyedFn(sign)(a =>
+        ValueOps.addDays(a(0).asInstanceOf[Int], Math.multiplyExact(sign, ValueOps.toLong(a(1))))
+      )
     },
     // DuckDB adds only an interval's time part to a TIME, wrapping around the day
     "time_add_interval" -> { p =>
@@ -423,16 +438,20 @@ object RowFns:
     "date_add_time" -> (
       _ =>
         a =>
-          Math.addExact(
-            Math.multiplyExact(a(0).asInstanceOf[Int].toLong, ValueOps.MicrosPerDay),
-            a(1).asInstanceOf[Long]
-          )
+          val midnight = ValueOps.dateToTimestamp(a(0).asInstanceOf[Int])
+          if ValueOps.isInfinite(midnight) then
+            midnight
+          else
+            ValueOps.addDaysAndMicros(midnight, 0L, a(1).asInstanceOf[Long])
     ),
-    "date_diff_days" -> (_ => a => (a(0).asInstanceOf[Int] - a(1).asInstanceOf[Int]).toLong),
+    "date_diff_days" -> (_ => a => a(0).asInstanceOf[Int].toLong - a(1).asInstanceOf[Int]),
     "timestamp_diff" -> { p =>
       val lt = ptype(p(0))
       val rt = ptype(p(1))
-      a => Interval.difference(Math.subtractExact(toMicros(lt, a(0)), toMicros(rt, a(1))))
+      a =>
+        if ValueOps.isInfiniteTime(lt, a(0)) || ValueOps.isInfiniteTime(rt, a(1)) then
+          throw StatusCode.INVALID_ARGUMENT.newException("Cannot subtract infinite timestamps")
+        Interval.difference(Math.subtractExact(toMicros(lt, a(0)), toMicros(rt, a(1))))
     },
     "interval_mul" ->
       (_ => a => Interval.times(a(0).asInstanceOf[Interval], a(1).asInstanceOf[Long])),
@@ -474,9 +493,11 @@ object RowFns:
       val part = str(p(0))
       val t1   = ptype(p(1))
       val t2   = ptype(p(2))
-      KeyedFn(part) { a =>
-        DateTimeFunctions.dateSub(part, timestampMicros(t1, a(0)), timestampMicros(t2, a(1)))
-      }
+      KeyedFn(part)(
+        ScalarFunctions.ofFinite(t1, t2)(a =>
+          DateTimeFunctions.dateSub(part, timestampMicros(t1, a(0)), timestampMicros(t2, a(1)))
+        )
+      )
     },
     "date_add_unit" -> { p =>
       val unit = str(p(0))

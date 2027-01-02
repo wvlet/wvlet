@@ -55,9 +55,6 @@ import wvlet.uni.cloud.iceberg.IcebergColumnMetrics
 import wvlet.uni.cloud.iceberg.IcebergDataFile
 import wvlet.uni.cloud.parquet.ParquetFilter
 
-import java.io.ByteArrayInputStream
-import java.io.DataInputStream
-
 /** Reads a plan fragment written by [[FragmentWriter]], see [[FragmentCodec]] */
 private[distributed] class FragmentReader(
     bytes: Array[Byte],

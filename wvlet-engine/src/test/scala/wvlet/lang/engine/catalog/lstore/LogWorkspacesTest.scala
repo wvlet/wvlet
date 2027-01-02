@@ -275,6 +275,10 @@ class LogWorkspacesTest extends UniTest:
     folder("runsx") shouldBe false
     LogWorkspaces.glob("a?.md")("ab.md") shouldBe true
     LogWorkspaces.glob("a.md")("aXmd") shouldBe false
+    val emoji = LogWorkspaces.glob("notes/😀*.md")
+    emoji("notes/😀a.md") shouldBe true
+    emoji("notes/😁a.md") shouldBe false
+    LogWorkspaces.glob("notes/?.md")("notes/😀.md") shouldBe true
   }
 
 end LogWorkspacesTest

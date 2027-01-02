@@ -380,6 +380,15 @@ case class InList(
       false
   }
 
+  // Equal intervals may have other fields: `1 month` and `30 days`
+  private val intervalKeys: Set[Interval.Key] =
+    if child.ptype == PType.IntervalT then
+      values.collect { case i: Interval =>
+        Interval.key(i)
+      }
+    else
+      Set.empty
+
   // The substring the values are compared against by region, when `substringRegions` applies
   private lazy val region: SubstringInList =
     if substringRegions then
@@ -434,6 +443,13 @@ case class InList(
                   d != d
                 case _ =>
                   false
+            ) ||
+            intervalKeys.nonEmpty && (
+              x match
+                case iv: Interval =>
+                  intervalKeys.contains(Interval.key(iv))
+                case _ =>
+                  false
             )
         if !found && hasNullValue then
           if nulls == null then
@@ -441,7 +457,9 @@ case class InList(
           nulls(i) = true
         else
           o(i) = found != negate
+      end if
       i += 1
+    end while
     BoolVec(o, nulls)
 
   end eachValue
@@ -693,47 +711,53 @@ object CaseWhen:
 
   end Lookup
 
+  /**
+    * The operand and the constants of the conditions `x = c1`, `x = c2`, ... when all are equality
+    * tests of one operand `x`, which isn't volatile, with constants of its type other than NULL.
+    * Only literal constants: evaluating a constant expression here could fail a CASE that its
+    * comparisons would never reach
+    */
+  private[expr] def constantTests(conds: Seq[VExpr]): Option[(VExpr, IndexedSeq[Any])] =
+    val tests = conds.collect {
+      case Compare(CmpOp.Eq, l, Const(c, t)) if t == l.ptype && !l.isInstanceOf[Const] =>
+        (l, c)
+      case Compare(CmpOp.Eq, Const(c, t), r) if t == r.ptype && !r.isInstanceOf[Const] =>
+        (r, c)
+    }
+    tests
+      .headOption
+      .map(_._1)
+      .filter(operand =>
+        tests.size == conds.size && tests.forall((x, c) => x == operand && c != null) &&
+          !RowFn.callsVolatile(operand)
+      )
+      .map(_ -> tests.map(_._2).toIndexedSeq)
+
+  /** The first WHEN that tests each constant, sorted by the constant */
+  private[expr] def firstWhens(consts: IndexedSeq[Any]): Array[(Long, Int)] = consts
+    .zipWithIndex
+    .map((c, k) => (ValueOps.toLong(c), k))
+    .groupBy(_._1)
+    .map((c, ks) => (c, ks.map(_._2).min))
+    .toArray
+    .sortBy(_._1)
+
   object Lookup:
     /** The table of `conds`, or null when they are not all equality tests of one operand */
     def of(conds: Seq[VExpr]): Lookup =
       if conds.size < MinLookupWhens then
         return null
-      // Only literal constants: evaluating a constant expression here could fail a CASE that the
-      // comparison passes would never reach
-      val tests = conds.collect {
-        case Compare(CmpOp.Eq, l, Const(c, t)) if t == l.ptype && !l.isInstanceOf[Const] =>
-          (l, c)
-        case Compare(CmpOp.Eq, Const(c, t), r) if t == r.ptype && !r.isInstanceOf[Const] =>
-          (r, c)
-      }
-      if tests.size < conds.size then
-        return null
-      val operand = tests.head._1
-      val t       = operand.ptype
-      if !tests.forall((x, c) => x == operand && c != null) || RowFn.callsVolatile(operand) then
-        null
-      else if t == PType.Str then
-        val strs = java.util.HashMap[String, Integer]()
-        tests
-          .zipWithIndex
-          .foreach { case ((_, c), k) =>
-            strs.putIfAbsent(c.toString, k)
-          }
-        Lookup(operand, strs, null, null, conds.size)
-      else if t == PType.Int32 || t == PType.Int64 then
-        // The first WHEN of each constant, sorted by the constant
-        val firsts = tests
-          .zipWithIndex
-          .map { case ((_, c), k) =>
-            (ValueOps.toLong(c), k)
-          }
-          .groupBy(_._1)
-          .map((c, ks) => (c, ks.map(_._2).min))
-          .toArray
-          .sortBy(_._1)
-        Lookup(operand, null, firsts.map(_._1), firsts.map(_._2), conds.size)
-      else
-        null
+      constantTests(conds) match
+        case Some((operand, consts)) if operand.ptype == PType.Str =>
+          val strs = java.util.HashMap[String, Integer]()
+          consts.zipWithIndex.foreach((c, k) => strs.putIfAbsent(c.toString, k))
+          Lookup(operand, strs, null, null, conds.size)
+        case Some((operand, consts))
+            if operand.ptype == PType.Int32 || operand.ptype == PType.Int64 =>
+          val firsts = firstWhens(consts)
+          Lookup(operand, null, firsts.map(_._1), firsts.map(_._2), conds.size)
+        case _ =>
+          null
 
     end of
 
@@ -1199,14 +1223,14 @@ object LikeMatcher:
     while i < pattern.length do
       val c = pattern.charAt(i)
       if hasEscape && c == escape.get && i + 1 < pattern.length then
-        sb.append(java.util.regex.Pattern.quote(pattern.charAt(i + 1).toString))
+        sb.append(RegexOptions.quote(pattern.charAt(i + 1).toString))
         i += 1
       else if c == '%' then
         sb.append(".*")
       else if c == '_' then
         sb.append(".")
       else
-        sb.append(java.util.regex.Pattern.quote(c.toString))
+        sb.append(RegexOptions.quote(c.toString))
       i += 1
     val re = java.util.regex.Pattern.compile(sb.toString)
     (s: String) => re.matcher(s).matches()
@@ -1518,6 +1542,12 @@ object Kernels:
   private[engine] def decimalOutOfRange(x: JBigDecimal, d: PType.Decimal): Boolean =
     x.precision() - x.scale() > d.precision - d.scale
 
+  private[engine] def decimalCastError(x: Any, d: PType.Decimal): Exception = StatusCode
+    .INVALID_ARGUMENT
+    .newException(
+      s"Could not cast value ${ValueOps.toStr(x)} to decimal(${d.precision},${d.scale})"
+    )
+
   private val Int128Max = java.math.BigInteger.ONE.shiftLeft(127)
 
   /**
@@ -1564,8 +1594,14 @@ object Kernels:
         k += 1
       o
 
-  // Powers of ten exactly representable as doubles (10^22 is the largest)
-  private val DoublePow10: Array[Double] = Array.tabulate(23)(i => s"1e${i}".toDouble)
+  /** The decimal `unscaled` / 10^`scale` as the double nearest to it */
+  def decimalToDouble(unscaled: Long, scale: Int): Double =
+    val limit = 1L << 53
+    // Powers of ten up to 10^22 are exact doubles
+    if scale <= 22 && unscaled <= limit && unscaled >= -limit then
+      unscaled / ValueOps.DoublePow10(scale)
+    else
+      java.math.BigDecimal.valueOf(unscaled, scale).doubleValue
 
   /**
     * Decimal values as doubles, or null when some |unscaled| exceeds 2^53. Below that bound both
@@ -1576,7 +1612,7 @@ object Kernels:
     if scale > 22 then
       null
     else
-      val p     = DoublePow10(scale)
+      val p     = ValueOps.DoublePow10(scale)
       val limit = 1L << 53
       val o     = new Array[Double](values.length)
       var k     = 0
@@ -1594,11 +1630,7 @@ object Kernels:
       val y = ValueOps.cast(x, v.ptype, to)
       to match
         case d: PType.Decimal if checked && decimalOutOfRange(y.asInstanceOf[JBigDecimal], d) =>
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(
-              s"Could not cast value ${ValueOps.toStr(x)} to decimal(${d.precision},${d.scale})"
-            )
+          throw decimalCastError(x, d)
         case _ =>
           y
     var i = 0
@@ -1820,7 +1852,7 @@ object Kernels:
             while i < n do
               if b(i) == 0.0 && (nulls == null || !nulls(i)) then
                 divisionByZero()
-              o(i) = math.floor(a(i) / b(i))
+              o(i) = a(i) / b(i)
               i += 1
         end match
         DoubleVec(o, resultNulls)

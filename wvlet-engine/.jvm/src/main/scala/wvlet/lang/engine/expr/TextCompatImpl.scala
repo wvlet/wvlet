@@ -16,6 +16,22 @@ package wvlet.lang.engine.expr
 import java.util.regex.Pattern
 
 trait TextCompatImpl extends TextCompat:
+  // Java maps some letters by their neighbors or to several letters. The latter make the text longer
+  // (`ß` to `SS`), and of the former only a sigma at the end of a word doesn't
+  def platformCase(s: String, upper: Boolean): String =
+    if !upper && s.indexOf('Σ') >= 0 then
+      null
+    else
+      val mapped =
+        if upper then
+          s.toUpperCase(java.util.Locale.ROOT)
+        else
+          s.toLowerCase(java.util.Locale.ROOT)
+      if mapped.length == s.length then
+        mapped
+      else
+        null
+
   def nfcNormalize(s: String): String = java
     .text
     .Normalizer
@@ -38,3 +54,5 @@ trait TextCompatImpl extends TextCompat:
   def regexLookaround: Boolean = true
 
   def regexCaseFolding: CaseFolding = CaseFolding.Corrected
+
+end TextCompatImpl

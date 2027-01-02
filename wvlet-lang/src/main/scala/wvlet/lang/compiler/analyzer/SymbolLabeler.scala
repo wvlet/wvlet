@@ -40,7 +40,6 @@ import wvlet.lang.compiler.typer.ModelDefCompleter
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.Type.FunctionType
-import wvlet.lang.model.Type.ImportType
 import wvlet.lang.model.Type.PackageType
 import wvlet.lang.model.expr.ArrayConstructor
 import wvlet.lang.model.expr.DotRef
@@ -50,7 +49,6 @@ import wvlet.lang.model.expr.NameExpr
 import wvlet.lang.model.expr.QualifiedName
 import wvlet.lang.model.plan.*
 import wvlet.lang.model.DataType
-import wvlet.lang.model.Type
 
 /**
   * Assign unique Symbol to PackageDef, Import, TypeDef, and ModelDef nodes, and assign a lazy
@@ -116,7 +114,7 @@ object SymbolLabeler extends Phase("symbol-labeler"):
         case v: ValDef =>
           val sym = Symbol(ctx.global.newSymbolId, v.span)
           // For table value constants (val t(id, name) = [[...]]), the declared schema has no
-          // column types, so refine them from the first row's values
+          // column types, so refine them from the values of the rows
           val declaredType =
             (v.dataType, v.expr) match
               case (s: SchemaType, arr: ArrayConstructor) if !s.isResolved =>
@@ -227,7 +225,7 @@ object SymbolLabeler extends Phase("symbol-labeler"):
 
   /**
     * Register a partial query definition symbol. Partial queries are reusable query fragments that
-    * can be applied to relations via pipe.
+    * can be applied to relations with `apply`.
     */
   private def registerPartialQueryDef(p: PartialQueryDef)(using ctx: Context): Symbol =
     val partialQueryName = p.name

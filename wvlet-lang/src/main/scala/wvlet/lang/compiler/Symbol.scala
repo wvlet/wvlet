@@ -94,8 +94,6 @@ class Symbol(val id: Int, val span: Span) extends LogSupport:
     else
       symbolInfo.dataType
 
-  private def isResolved: Boolean = dataType.isResolved
-
   def isTypeSymbol: Boolean =
     this match
       case t: TypeSymbol =>
@@ -141,7 +139,9 @@ class Symbol(val id: Int, val span: Span) extends LogSupport:
       case l: LogicalPlan =>
         trace(s"Set Symbol(${id}) to ${l.nodeName} at ${l.span}")
       case _ =>
-    _tree = t
+    // NoSymbol is shared by all compilations, so it must not hold the tree of one
+    if !isNoSymbol then
+      _tree = t
 
   /**
     * Returns true when this symbol already has a SymbolInfo or a completer that can produce one

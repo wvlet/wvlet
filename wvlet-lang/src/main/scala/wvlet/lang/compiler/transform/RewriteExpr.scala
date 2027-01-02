@@ -2,9 +2,7 @@ package wvlet.lang.compiler.transform
 
 import wvlet.lang.compiler.*
 import wvlet.lang.model.DataType
-import wvlet.lang.model.plan.LogicalPlan
-import wvlet.lang.model.plan.Query
-import wvlet.lang.model.plan.ValDef
+import wvlet.lang.model.plan.*
 import wvlet.lang.model.expr.*
 import wvlet.lang.api.Span
 
@@ -29,9 +27,7 @@ object RewriteExpr extends Phase("rewrite-expr"):
     RewriteStringInterpolation :: RewriteIfExpr :: Nil
 
   override def run(unit: CompilationUnit, context: Context): CompilationUnit =
-    val resolvedPlan = unit.resolvedPlan
-    val newPlan      = rewriteOnly(unit.resolvedPlan, context, unit.isSQL)
-    unit.resolvedPlan = newPlan
+    unit.resolvedPlan = rewriteOnly(unit.resolvedPlan, context, unit.isSQL)
     unit
 
   def rewriteOnly(
@@ -44,10 +40,27 @@ object RewriteExpr extends Phase("rewrite-expr"):
         sqlRewriteRules
       else
         rewriteRules
-    val newPlan: LogicalPlan = plan.transformUp { case p @ (_: Query | _: ValDef) =>
-      RewriteRule.rewriteExpr(p, rules, context)
+    def rewrite(e: Expression): Expression =
+      rules.foldLeft(e)((x, rule) => rule.transformExpression(x, context))
+    plan.transformUp {
+      // The runner reads these, not a SQL engine
+      case p @ (_: FlowActivate | _: FlowActivity | _: FlowWait | _: StageDef) =>
+        p
+      case r: FlowRoute =>
+        val cases = r.cases.map(c => c.copy(condition = c.condition.map(rewrite)))
+        val route = r.copy(byExpr = r.byExpr.map(rewrite), cases = cases)
+        if route == r then
+          r
+        else
+          route.copyMetadataFrom(r)
+          route
+      case p @ (_: Relation | _: ValDef | _: Save) =>
+        p.transformChildExpressions { case e =>
+          rewrite(e)
+        }
     }
-    newPlan
+
+  end rewriteOnly
 
   private def functionName(f: FunctionApply): Option[String] =
     f.base match
@@ -97,7 +110,7 @@ object RewriteExpr extends Phase("rewrite-expr"):
     * Cast a non-string expression to varchar
     */
   private def asVarchar(e: Expression): Expression =
-    if e.dataType == DataType.StringType then
+    if e.dataType == DataType.StringType || e.dataType.isInstanceOf[DataType.VarcharType] then
       e
     else
       val c = Cast(e, DataType.StringType, tryCast = false, e.span)
@@ -119,7 +132,7 @@ object RewriteExpr extends Phase("rewrite-expr"):
   object RewriteStringConcat extends ExpressionRewriteRule:
     override def apply(context: Context) =
       case a @ ArithmeticBinaryExpr(BinaryExprType.Add, left, right, _)
-          if left.dataType == DataType.StringType || right.dataType == DataType.StringType =>
+          if left.dataType.isText || right.dataType.isText =>
         call("concat", List(toText(left), toText(right)), a.span)
 
   /**

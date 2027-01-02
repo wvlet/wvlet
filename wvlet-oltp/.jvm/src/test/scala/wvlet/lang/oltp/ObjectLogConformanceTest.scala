@@ -16,13 +16,12 @@ package wvlet.lang.oltp
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.lang.lstore.ObjectLogStorage
-import wvlet.uni.json.JSON
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.*
 import wvlet.uni.test.UniTest
 
 import scala.collection.mutable
-import scala.io.Source
-import scala.util.Using
 
 /**
   * Replays the `objectLogs` runs of `oltp-traces.json` (`cd formal && lake exe oltp-traces`, from
@@ -30,43 +29,18 @@ import scala.util.Using
   * must commit exactly when the model's does, and leave the model's versions in the log.
   */
 class ObjectLogConformanceTest extends UniTest:
-  private def field(v: JSONValue, name: String): JSONValue =
-    v match
-      case JSONObject(entries) =>
-        entries
-          .collectFirst { case (`name`, x) =>
-            x
-          }
-          .getOrElse(fail(s"No ${name} in ${v.toJSON}"))
-      case other =>
-        fail(s"Expected a JSON object: ${other.toJSON}")
+  private def nums(v: JSONValue): Seq[Long] = arr(v).map(long)
 
-  private def arr(v: JSONValue): List[JSONValue] =
-    v match
-      case JSONArray(elems) =>
-        elems.toList
-      case other =>
-        fail(s"Expected a JSON array: ${other.toJSON}")
-
-  private def nums(v: JSONValue): Seq[Long] = arr(v).map(_.toJSON.toLong)
-
-  private val cases: List[JSONValue] = arr(
-    field(
-      JSON.parse(
-        Using.resource(
-          Source.fromInputStream(getClass.getResourceAsStream("/wvlet/lang/oltp/oltp-traces.json"))
-        )(_.mkString)
-      ),
-      "objectLogs"
-    )
-  )
+  private val cases: List[Map[String, JSONValue]] = LeanFixture
+    .load(getClass, "/wvlet/lang/oltp/oltp-traces.json")
+    .objects("objectLogs")
 
   test("should have the traces of the model") {
     cases.size shouldBe 25
   }
 
   for c <- cases do
-    val name = field(c, "name").toJSON
+    val name = c("name").toJSON
     test(s"should replay the object log trace ${name}") {
       val storage = ObjectLogStorage(MemoryObjectStore(), "s3://b/log/v1")
       val logs    = mutable.Map.empty[Long, ObjectCommitLog]
@@ -74,8 +48,8 @@ class ObjectLogConformanceTest extends UniTest:
       // The writer of the last step, which has caught up with the log
       var last         = 0L
       var checkpointed = false
-      arr(field(c, "steps"))
-        .zip(arr(field(c, "results")))
+      c.list("steps")
+        .zip(c.list("results"))
         .zipWithIndex
         .foreach { case ((step, want), k) =>
           val (applied, writer) =
@@ -110,9 +84,9 @@ class ObjectLogConformanceTest extends UniTest:
           last = writer
           val log      = logs(writer)
           val rows     = opened(writer).toSeq.flatMap(_.writes) ++ log.readFrom(1).flatMap(_.writes)
-          val expected = nums(field(want, "versions"))
+          val expected = nums(obj(want)("versions"))
           (k, applied, rows.map(_.key.utf8.toLong).toSet, log.lastVersion) shouldBe
-            (k, field(want, "applied").toJSON.toBoolean, expected.toSet, expected.size.toLong)
+            (k, obj(want).bool("applied"), expected.toSet, expected.size.toLong)
           if opened(writer).isEmpty then
             rows.map(_.key.utf8.toLong) shouldBe expected
         }

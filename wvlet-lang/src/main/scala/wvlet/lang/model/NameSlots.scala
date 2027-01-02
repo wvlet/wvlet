@@ -108,10 +108,6 @@ private[model] object NameSlots:
         List(a.nameExpr)
       case a: AllColumnsWithModifiers =>
         List(a.excludes)
-      case a: UnresolvedAttribute =>
-        List(a.nameExpr)
-      case m: MultiSourceColumn =>
-        List(m.nameExpr)
       case k: PivotKey =>
         List(k.name)
       case k: UnpivotKey =>
@@ -123,8 +119,6 @@ private[model] object NameSlots:
         List(a.alias)
       case t: TableFunctionCall =>
         List(t.name)
-      case n: NamedRelation =>
-        List(n.name)
       case i: InsertInto =>
         List(i.target, i.columns)
       case a: AppendTo =>

@@ -277,6 +277,9 @@ class ClusterWorker(
   /** Attempts running here or holding output, for tests that check a cancelled query left none */
   def liveAttempts: Int = running.size + outputs.size
 
+  /** Attempts whose threads may still write, also after [[kill]] (for tests) */
+  private[distributed] def runningTasks: Int = running.size
+
   @volatile
   private var registration = WorkerRegistration(
     info,
@@ -624,7 +627,7 @@ class ClusterWorker(
         .StatusCode
         .NOT_IMPLEMENTED
         .newException(s"Worker ${info.id} has no exchange store for durable task ${a}")
-      coordinator.fail(info.id, a, e, TaskFailure.Environment)
+      report(a, isDropped(a))(coordinator.fail(info.id, a, e, TaskFailure.Environment))
       return
     val objectTier = store.map(st =>
       SpoolTier("object", Long.MaxValue, () => st.spool(a.producer, a.attempt): ExchangeSpool)
@@ -724,8 +727,11 @@ class ClusterWorker(
           used.addMemory(Some(sp.bytesWritten), Some(0L))
         }
       used.addMemory(Some(0L), Some(held.peakBytes))
-      report(rt)(coordinator.complete(info.id, a, buckets, keyStats, files, EndedUsage.of(used)))
-      if spills && exchangeMemory.limitBytes < Long.MaxValue then
+      val reported =
+        report(a, rt.stopped)(
+          coordinator.complete(info.id, a, buckets, keyStats, files, EndedUsage.of(used))
+        )
+      if reported && spills && exchangeMemory.limitBytes < Long.MaxValue then
         finished.synchronized {
           // Attempts dropped or with every page released hold nothing to spill
           finished.removeIf(o => o.dropped || o.buffer.memoryBytes == 0L)
@@ -738,7 +744,7 @@ class ClusterWorker(
       case e: Throwable if rt.stopped || !alive =>
         debug(s"Task ${a} stopped: ${e}")
       case e: Throwable =>
-        report(rt)(coordinator.fail(info.id, a, e, TaskFailure.of(e)))
+        report(a, rt.stopped)(coordinator.fail(info.id, a, e, TaskFailure.of(e)))
         // Its query may go on with another attempt, which this one's readers have to find
         if durable then
           dropAttempt(a)
@@ -776,9 +782,11 @@ class ClusterWorker(
 
   /**
     * Send a task's outcome to the coordinator, trying again while the call fails (a timeout, a
-    * dropped connection) until the task is stopped: a lost report would leave its consumers waiting
+    * dropped connection) until the task is stopped: a lost report would leave its consumers
+    * waiting. False if the task was stopped first. Never throws then: another task may be waiting
+    * for this one on the same thread ([[helpLeaf]])
     */
-  private def report(rt: RunningTask)(call: => Unit): Unit =
+  private def report(a: AttemptId, stopped: => Boolean)(call: => Unit): Boolean =
     var sent = false
     while !sent do
       try
@@ -786,10 +794,11 @@ class ClusterWorker(
         sent = true
       catch
         case e: java.io.IOException =>
-          if rt.stopped || !alive then
-            throw TaskStopped()
-          warn(s"Worker ${info.id} failed to report task ${rt.lease.attempt}: ${e.getMessage}")
+          if stopped || !alive then
+            return false
+          warn(s"Worker ${info.id} failed to report task ${a}: ${e.getMessage}")
           Thread.sleep(options.heartbeatMillis)
+    true
 
   /** Task `rt`'s slice, reading its exchange inputs from the attempts the coordinator names */
   private def slice(rt: RunningTask): TaskSlice =

@@ -138,6 +138,16 @@ class LogWarehouseTest extends WarehouseCases("lstore"):
     run(w, "from untyped\ntest _.size should be 2")
   }
 
+  test("report a column of a keyed append that the table doesn't have") {
+    val w = newWarehouse()
+    run(w, "from [[1, 'a']] as t(id, v)\nsave to keyed")
+    intercept[WvletLangException](
+      run(w, "from [[1, 'b', 'x']] as r(id, v, note)\nappend to keyed on id")
+    ).getMessage shouldContain "Table keyed has no column note"
+    run(w, "from [[1, 'b', 'x']] as r(id, v, note)\nexclude note\nappend to keyed on id")
+    run(w, "from keyed\ntest _.rows should be [[1, 'b']]")
+  }
+
   test("save the arrays of a JSON file with their type") {
     val w    = newWarehouse()
     val file = s"${w}-files/arrays.json"

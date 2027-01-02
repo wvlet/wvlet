@@ -202,6 +202,20 @@ class RemoteDatasetScanTest extends UniTest:
   private val sumOfA    = (0L until 100000L).sum
   private val aggregate = "agg _.count as c, id.sum as t, s.max as m"
 
+  test("split an Iceberg table on local disk into the row groups of its files") {
+    val splits = ParquetSource("t", single.toString)
+      .scanSplits(ScanSpec(Some(Seq("id"))))
+      .getOrElse(fail("no splits"))
+    try
+      // More parts than data files, each with its row count
+      files(single).count(_._1.endsWith(".parquet")) shouldBe 1
+      (splits.rows.size > 1) shouldBe true
+      splits.rows.sum shouldBe 100000L
+      splits.parts.map(_().map(_.size.toLong).sum) shouldBe splits.rows
+    finally
+      splits.close()
+  }
+
   test("should read a glob on S3 by the row groups of its files") {
     fresh()
     val s = queryOf(glob).scanSplits(ScanSpec(Some(Seq("id"))))

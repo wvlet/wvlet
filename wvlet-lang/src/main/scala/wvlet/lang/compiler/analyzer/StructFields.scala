@@ -101,6 +101,12 @@ private[compiler] object StructFields:
         renamed.copyMetadataFrom(s)
         nodes.put(renamed.prefix, renamed.prefix)
         renamed
+      // A value isn't a function: year(ts) calls the function also where a val year is
+      case f: FunctionApply if isBoundToValue(f.base) =>
+        val renamed = f.copy(base = ownName(f.base.asInstanceOf[NameExpr]))
+        renamed.copyMetadataFrom(f)
+        nodes.put(renamed.base, renamed.base)
+        renamed
       // The parameter of a lambda hides what its name is bound to outside
       case l: LambdaExpr if l.args.exists(bound(_).isDefined) =>
         val params = l.args.map(_.leafName).toSet
@@ -112,10 +118,17 @@ private[compiler] object StructFields:
             renamed
         }
 
-    private def isBoundToValue(name: NameExpr): Boolean =
+    end rename
+
+    private def isBoundToValue(name: Expression): Boolean =
       name match
         case i: Identifier =>
-          bound(i).exists(!_.isInstanceOf[NameExpr])
+          bound(i).exists {
+            case _: NameExpr | _: LambdaExpr =>
+              false
+            case _ =>
+              true
+          }
         case _ =>
           false
 

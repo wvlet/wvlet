@@ -33,9 +33,7 @@ object HiveRewriteUnnest extends Phase("hive-rewrite-unnest"):
       if context.dbType != Hive then
         resolvedPlan
       else
-        resolvedPlan.transformUp { case q: Query =>
-          RewriteRule.rewrite(q, rewriteRules, context)
-        }
+        RewriteRule.rewriteQueries(resolvedPlan)(RewriteRule.rewrite(_, rewriteRules, context))
 
     unit.resolvedPlan = newPlan
     unit
@@ -77,8 +75,8 @@ object HiveRewriteUnnest extends Phase("hive-rewrite-unnest"):
             span
           ) if joinType == CrossJoin =>
         // Transform CROSS JOIN UNNEST to LATERAL VIEW
-        // For now, we support single column unnest
-        if u.columns.size == 1 && columnNamesOpt.exists(_.size == 1) then
+        // For now, we support single column unnest. Hive's explode has no positions
+        if u.columns.size == 1 && !u.withOrdinality && columnNamesOpt.exists(_.size == 1) then
           val expr          = u.columns.head
           val columnAliases = columnNamesOpt.get.map(nt => NameExpr.fromString(nt.name.toString))
           explode(left, expr, alias, columnAliases, span)
@@ -108,13 +106,13 @@ object HiveRewriteUnnest extends Phase("hive-rewrite-unnest"):
       // Handle non-aliased UNNEST (fallback for compatibility)
       case j @ Join(joinType, left, u: Unnest, cond, asof, span) if joinType == CrossJoin =>
         // Transform CROSS JOIN UNNEST to LATERAL VIEW with default aliases
-        if u.columns.size == 1 then
+        if u.columns.size == 1 && !u.withOrdinality then
           val expr        = u.columns.head
           val tableAlias  = NameExpr.fromString("unnest_table")
           val columnAlias = NameExpr.fromString("unnest_col")
           explode(left, expr, tableAlias, Seq(columnAlias), span)
         else
-          // Multi-column unnest not supported yet
+          // Multi-column unnest or positions not supported yet, so Hive refuses the query
           j
 
     end apply

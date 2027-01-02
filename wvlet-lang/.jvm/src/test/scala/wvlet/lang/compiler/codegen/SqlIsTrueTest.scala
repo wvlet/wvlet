@@ -13,58 +13,13 @@
  */
 package wvlet.lang.compiler.codegen
 
-import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.*
-import wvlet.uni.test.UniTest
-
-import java.io.File
-import java.nio.file.Files
-import java.sql.DriverManager
-import scala.util.Using
 
 /**
   * `x is true` is never NULL in SQL. The engine's conformance tests run the generated SQL as their
   * oracle, so the results are compared with SQL that DuckDB reads as written
   */
-class SqlIsTrueTest extends UniTest:
-  // The driver isn't registered by itself in sbt's JVM, where these tests run
-  Class.forName("org.duckdb.DuckDBDriver")
-  private val duckdb = DriverManager.getConnection("jdbc:duckdb:")
-
-  override def afterAll: Unit = duckdb.close()
-
-  private def rows(sql: String): List[List[Any]] =
-    Using.resource(duckdb.createStatement()) { st =>
-      Using.resource(st.executeQuery(sql)) { rs =>
-        val n = rs.getMetaData.getColumnCount
-        Iterator
-          .continually(rs.next())
-          .takeWhile(identity)
-          .map(_ => (1 to n).map(i => rs.getString(i)).toList)
-          .toList
-      }
-    }
-
-  private def compile(name: String, text: String, dbType: DBType): String =
-    val unit     = CompilationUnit(SourceFile.fromString(name, text))
-    val compiler = Compiler(
-      CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("target"), dbType = dbType)
-    )
-    val result = compiler.compileSingleUnit(unit)
-    result.reportAllErrors
-    GenSQL.generateSQL(unit)(using result.context)
-
-  private def fromSql(text: String, dbType: DBType = DBType.DuckDB): String = compile(
-    "q.sql",
-    text,
-    dbType
-  )
-
-  private def fromWv(text: String, dbType: DBType = DBType.DuckDB): String = compile(
-    "q.wv",
-    text,
-    dbType
-  )
+class SqlIsTrueTest extends DuckDBRows:
 
   private val data =
     "(values (1, true, 1), (2, false, 2), (3, cast(null as boolean), cast(null as int))) t(id, x, n)"

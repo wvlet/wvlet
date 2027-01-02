@@ -13,15 +13,8 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /** Casts to types the engine doesn't support fail, instead of keeping the value's own type */
-class EngineUnsupportedTypesTest extends UniTest:
-  private val runner          = DifferentialRunner()
-  override def afterAll: Unit = runner.close()
-
+class EngineUnsupportedTypesTest extends DuckDBComparison:
   test("should fail casts to BIGNUM, BIT, GEOMETRY, ENUM, UNION, TIMETZ, and TIME_NS") {
     Seq(
       "SELECT 12::BIGNUM"                         -> "BIGNUM",
@@ -37,9 +30,7 @@ class EngineUnsupportedTypesTest extends UniTest:
       "SELECT '02:30:00>04'::TIMETZ"              -> "TIMETZ",
       "SELECT TRY_CAST('12:00:00' AS TIME_NS)"    -> "TIME_NS"
     ).foreach { (q, name) =>
-      val (_, e) = runner.results(
-        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-      )
+      val (_, e) = results(q)
       e shouldContain s"does not support ${name}"
     }
   }

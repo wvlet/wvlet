@@ -17,6 +17,7 @@ import wvlet.lang.compiler.Context
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.model.plan.Relation
+import wvlet.lang.api.v1.frontend.ClusterWorkerStatus
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
@@ -30,6 +31,8 @@ import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.catalog.IcebergWarehouse
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 import java.io.File
@@ -37,6 +40,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+
+import scala.collection.mutable.ListBuffer
 
 /**
   * TPC-H and TPC-DS on 3 worker processes (child JVMs started by [[WorkerLauncher.LocalProcess]])
@@ -191,37 +196,41 @@ class MultiProcessClusterTest extends UniTest:
   ): Unit =
     val dir  = java.nio.file.Files.createTempDirectory("wvlet-multi-process-write").toRealPath()
     val rows = 12_000
-    val c    = java.sql.DriverManager.getConnection("jdbc:duckdb:")
-    try c
-        .createStatement()
-        .execute(s"""copy (select i::bigint as id, 'n' || i as name from range(${rows}) t(i))
-             |to '${dir}/source.parquet' (format parquet, row_group_size 2048)""".stripMargin)
-    finally c.close()
-    withCluster(
-      ClusterOptions()
-        .withWorkers(3)
-        .withSlots(1)
-        .withTasks(3)
-        .withChunkRows(500)
-        .withHeartbeatMillis(50)
-        .withLeaseMillis(1_000),
-      haltOnTask = Some("0.1")
-    ) { (cluster, workers) =>
-      val unit = CompilationUnit.fromWvletString(s"from '${dir}/source.parquet' select id, name")
-      val ctx  =
-        Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
-          .compileSingleUnit(unit)
-          .context
-      val e       = WvletEngine(accelerator = Some(ClusterAccelerator(cluster)))
-      val written = write(dir, e, EngineTPCHBench.queryOf(unit).get, ctx)
-      workers.count(!_.isAlive) shouldBe 1
-      cluster.stats.resultRows.get() shouldBe 0L
-      written
-        .scan(ScanSpec())
-        .flatMap(b => Iterator.range(0, b.size).map(i => (b.row(i)(0), b.row(i)(1).toString)))
-        .toSeq
-        .sortBy(_._1.asInstanceOf[Long]) shouldBe (0 until rows).map(i => (i.toLong, s"n${i}"))
-    }
+    try
+      val c = java.sql.DriverManager.getConnection("jdbc:duckdb:")
+      try c
+          .createStatement()
+          .execute(s"""copy (select i::bigint as id, 'n' || i as name from range(${rows}) t(i))
+               |to '${dir}/source.parquet' (format parquet, row_group_size 2048)""".stripMargin)
+      finally c.close()
+      withCluster(
+        ClusterOptions()
+          .withWorkers(3)
+          .withSlots(1)
+          .withTasks(3)
+          .withChunkRows(500)
+          .withHeartbeatMillis(50)
+          .withLeaseMillis(1_000),
+        haltOnTask = Some("0.1")
+      ) { (cluster, workers) =>
+        val unit = CompilationUnit.fromWvletString(s"from '${dir}/source.parquet' select id, name")
+        val ctx  =
+          Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
+            .compileSingleUnit(unit)
+            .context
+        val e       = WvletEngine(accelerator = Some(ClusterAccelerator(cluster)))
+        val written = write(dir, e, EngineTPCHBench.queryOf(unit).get, ctx)
+        workers.count(!_.isAlive) shouldBe 1
+        cluster.stats.resultRows.get() shouldBe 0L
+        written
+          .scan(ScanSpec())
+          .flatMap(b => Iterator.range(0, b.size).map(i => (b.row(i)(0), b.row(i)(1).toString)))
+          .toSeq
+          .sortBy(_._1.asInstanceOf[Long]) shouldBe (0 until rows).map(i => (i.toLong, s"n${i}"))
+      }
+    finally
+      FileSystem.deleteRecursively(IOPath.parse(dir.toString))
+    end try
   end writeWhileOneDies
 
   test("should retry no query while every worker process restarts under load") {
@@ -233,9 +242,10 @@ class MultiProcessClusterTest extends UniTest:
       .withPageRows(512)
       .withHeartbeatMillis(50)
     withCluster(options) { (cluster, workers) =>
-      val clients = Executors.newFixedThreadPool(3)
-      val stop    = AtomicBoolean()
-      val runs    = AtomicInteger()
+      val clients      = Executors.newFixedThreadPool(3)
+      val stop         = AtomicBoolean()
+      val runs         = AtomicInteger()
+      val replacements = ListBuffer[LaunchedWorker]()
       try
         val load = Seq("q1.wv", "q3.wv", "q9.wv").map { name =>
           clients.submit { () =>
@@ -263,12 +273,21 @@ class MultiProcessClusterTest extends UniTest:
         ranMore(3)
         workers.foreach { w =>
           val config = w.config.withId(s"${w.config.id.get}-new")
-          WorkerLauncher.startAll(
-            cluster,
-            Seq(WorkerLauncher.LocalProcess(jvmOptions = Seq("-Xmx1g")) -> config),
-            token,
-            logDir
-          )
+          // It doesn't wait for this worker, as the cluster has others
+          replacements ++=
+            WorkerLauncher.startAll(
+              cluster,
+              Seq(WorkerLauncher.LocalProcess(jvmOptions = Seq("-Xmx1g")) -> config),
+              token,
+              logDir
+            )
+          def status   = cluster.coordinator.members.get(config.id.get).map(_._1)
+          val deadline = System.currentTimeMillis() + 60_000
+          while !status.contains(ClusterWorkerStatus.ACTIVE) &&
+            System.currentTimeMillis() < deadline
+          do
+            Thread.sleep(10)
+          status shouldBe Some(ClusterWorkerStatus.ACTIVE)
           // SIGTERM alone: Process.destroy closes stdin too, which stops the worker at once
           w.process.toHandle.destroy()
           w.process.waitFor(60, TimeUnit.SECONDS) shouldBe true
@@ -277,13 +296,14 @@ class MultiProcessClusterTest extends UniTest:
         }
         stop.set(true)
         load.flatMap(_.get(60, TimeUnit.SECONDS)) shouldBe Nil
+        cluster.stats.lostWorkers.get() shouldBe 0L
+        cluster.stats.taskRetries.get() shouldBe 0L
+        cluster.stats.queryRetries.get() shouldBe 0L
       finally
         stop.set(true)
         clients.shutdownNow()
+        replacements.foreach(_.stop())
       end try
-      cluster.stats.lostWorkers.get() shouldBe 0L
-      cluster.stats.taskRetries.get() shouldBe 0L
-      cluster.stats.queryRetries.get() shouldBe 0L
     }
   }
 

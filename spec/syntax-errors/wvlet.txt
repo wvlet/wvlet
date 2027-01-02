@@ -1014,3 +1014,225 @@ from t select sum(a) over (partition by order by b) as s
    |
  1 | from t select sum(a) over (partition by order by b) as s
    |                                         ^^^^^ in 'select'
+
+=== no comma between pivot keys
+from sales pivot on country product
+=>
+[SYNTAX_ERROR] Expected ',' before 'product'
+  --> query.wv:1:29
+   |
+ 1 | from sales pivot on country product
+   |                             ^^^^^^^
+   = hint: add a comma between two keys, or 'apply' before a def
+
+=== case without a branch
+from t select case a else 1 as b
+=>
+[SYNTAX_ERROR] Expected 'when' after 'a', but found 'else'
+  --> query.wv:1:22
+   |
+ 1 | from t select case a else 1 as b
+   |                      ^^^^ in 'select'
+
+=== nulls without first or last
+from t order by a nulls
+=>
+[SYNTAX_ERROR] Expected 'first' or 'last' after 'nulls', but the query ends here
+  --> query.wv:1:24
+   |
+ 1 | from t order by a nulls
+   |                        ^ in 'order by'
+
+=== two equal signs
+from t where a = = b
+=>
+[SYNTAX_ERROR] '= =' is not an operator
+  --> query.wv:1:16
+   |
+ 1 | from t where a = = b
+   |                ^
+   = hint: write '='
+
+=== slice of an array
+from t select xs[1:2] as y
+=>
+[SYNTAX_ERROR] Expected the name of a type, but found '2'
+  --> query.wv:1:20
+   |
+ 1 | from t select xs[1:2] as y
+   |                    ^
+   = hint: call a function for a part of an array: list_slice(xs, 1, 2) instead of xs[1:2]
+
+=== no comma between contexts
+def f(x: int) in duckdb trino: int = x
+=>
+[SYNTAX_ERROR] Expected ',' before 'trino'
+  --> query.wv:1:25
+   |
+ 1 | def f(x: int) in duckdb trino: int = x
+   |                         ^^^^^
+
+=== statement inside of a model
+model m = {
+  from t
+  rename table a to b
+}
+=>
+[SYNTAX_ERROR] 'rename table' is a statement, and can't be inside of a query, a model, or a stage
+  --> query.wv:3:3
+   |
+ 3 |   rename table a to b
+   |   ^^^^^^
+   = hint: write it after the query
+
+=== save with a block inside of a model
+model m = {
+  from t
+  save to a { from b }
+}
+=>
+[SYNTAX_ERROR] 'save ... { }' is a statement, and can't be inside of a query, a model, or a stage
+  --> query.wv:3:3
+   |
+ 3 |   save to a { from b }
+   |   ^^^^
+   = hint: write 'save to <table>' without { } to write the rows of the query before it
+
+=== second name of a column
+from t select a = b as c
+=>
+[SYNTAX_ERROR] The column already has the name a
+  --> query.wv:1:21
+   |
+ 1 | from t select a = b as c
+   |                     ^^
+   = hint: write (a = b) as c to name a comparison
+
+=== jump to another flow without a pipe
+flow f = {
+  stage s = from users where active -> Onboarding
+}
+=>
+[SYNTAX_ERROR] A jump to another flow needs '|' before '->'
+  --> query.wv:2:37
+   |
+ 2 |   stage s = from users where active -> Onboarding
+   |                                     ^^
+   = hint: write '| -> Onboarding'
+
+=== interpolated name as a column
+from t select s`col_${i}`
+=>
+[SYNTAX_ERROR] An interpolated name can't be used as a column
+  --> query.wv:1:15
+   |
+ 1 | from t select s`col_${i}`
+   |               ^
+   = hint: write it after the name of its table, as in t.s`col_${i}`
+
+=== fragment without apply
+from t
+is_adult
+=>
+[SYNTAX_ERROR] Expected an operator after 't', but found 'is_adult'
+  --> query.wv:2:1
+   |
+ 2 | is_adult
+   | ^^^^^^^^
+   = hint: write 'apply is_adult' to apply a def
+
+=== fragment after a pipe
+from t | in_segment('a')
+=>
+[SYNTAX_ERROR] Expected an operator after '|', but found 'in_segment'
+  --> query.wv:1:10
+   |
+ 1 | from t | in_segment('a')
+   |          ^^^^^^^^^^
+   = hint: write 'apply in_segment(...)' to apply a def
+
+=== table alias without as
+from t x
+where x.a = 1
+=>
+[SYNTAX_ERROR] Expected an operator after 't', but found 'x'
+  --> query.wv:1:8
+   |
+ 1 | from t x
+   |        ^
+   = hint: write 'as x' to name the table, or 'apply x' to apply a def
+
+=== column alias without as
+from t select a total
+=>
+[SYNTAX_ERROR] Expected an operator after 'a', but found 'total'
+  --> query.wv:1:17
+   |
+ 1 | from t select a total
+   |                 ^^^^^
+   = hint: write 'as total' to name the column, add a comma before another column, or write 'apply total' to apply a def
+
+=== misspelled operator without an operand
+from t
+dedpu
+=>
+[SYNTAX_ERROR] Expected an operator after 't', but found 'dedpu'
+  --> query.wv:2:1
+   |
+ 2 | dedpu
+   | ^^^^^
+   = hint: did you mean 'dedup'? Or write 'apply dedpu' to apply a def
+
+=== misspelled operator with an operand
+from t
+wher a = 1
+=>
+[SYNTAX_ERROR] Unexpected 'wher'
+  --> query.wv:2:1
+   |
+ 2 | wher a = 1
+   | ^^^^
+   = hint: did you mean 'where'?
+
+=== sort instead of order by
+from t
+sort a
+=>
+[SYNTAX_ERROR] Wvlet has no 'sort'
+  --> query.wv:2:1
+   |
+ 2 | sort a
+   | ^^^^
+   = hint: use 'order by'
+
+=== union of two queries
+from t
+union { from u }
+=>
+[SYNTAX_ERROR] Wvlet has no 'union'
+  --> query.wv:2:1
+   |
+ 2 | union { from u }
+   | ^^^^^
+   = hint: use 'concat { ... }', and 'dedup' after it to remove duplicate rows
+
+=== apply without a name
+from t
+apply
+where a = 1
+=>
+[SYNTAX_ERROR] 'apply' needs the name of a def after it
+  --> query.wv:2:1
+   |
+ 2 | apply
+   | ^^^^^
+
+=== unknown operator with an operand
+from t
+foo a
+=>
+[SYNTAX_ERROR] Expected an operator after 't', but found 'foo'
+  --> query.wv:2:1
+   |
+ 2 | foo a
+   | ^^^

@@ -181,6 +181,7 @@ object WvletEngineFunctionNames:
     "list_distance",
     "list_distinct",
     "list_element",
+    "list_exclude",
     "list_extract",
     "list_filter",
     "list_has",

@@ -2,6 +2,8 @@ package wvlet.lang.compiler.transform
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -31,6 +33,8 @@ class ShellCommandTest extends UniTest:
     // Files that an unquoted * would match
     List("f1", "f2").foreach(f => Files.writeString(dir.resolve(f), ""))
     dir
+
+  override def afterAll: Unit = FileSystem.deleteRecursively(IOPath.parse(folder.toString))
 
   /** The exit code and the output */
   private def bash(script: String): (Int, String) =

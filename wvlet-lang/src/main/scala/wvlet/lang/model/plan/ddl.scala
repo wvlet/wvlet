@@ -13,10 +13,7 @@
  */
 package wvlet.lang.model.plan
 
-import wvlet.lang.compiler.TermName
-import wvlet.lang.api.LinePosition
 import wvlet.lang.api.Span
-import wvlet.lang.api.StatusCode
 import wvlet.lang.model.DataType.EmptyRelationType
 import wvlet.lang.model.DataType
 import wvlet.lang.model.RelationType
@@ -26,24 +23,11 @@ import wvlet.lang.model.expr.*
  * SQL statements for changing the table schema or catalog
  */
 trait DDL extends TopLevelStatement with LeafPlan:
-  override def relationType: RelationType  = EmptyRelationType
-  override def category: StatementCategory = StatementCategory.DDL
-
-case class TableDef(name: NameExpr, params: Seq[TableDefParam], span: Span) extends DDL:
-
-  def getParam(paramName: NameExpr): Option[NameExpr] = params
-    .find(_.name == paramName)
-    .map(_.paramValue)
-
-  def getType: Option[NameExpr] = params.find(_.name.fullName == "type").map(_.paramValue)
-
-case class TableDefParam(name: NameExpr, paramValue: NameExpr, span: Span) extends Expression:
-  override def children: Seq[Expression] = Nil
+  override def relationType: RelationType = EmptyRelationType
 
 case class CreateSchema(
     schema: NameExpr,
     ifNotExists: Boolean,
-    properties: Option[Seq[SchemaProperty]],
     span: Span,
     // `create schema s in '<uri>'` (#1995): a self-describing storage location, rendered as a
     // schema property (e.g. Trino's WITH (location = ...)) on engines that support one
@@ -59,9 +43,6 @@ case class DropSchema(
     // `drop schema s with cascade: true` (#1995): drop the contained objects as well
     cascade: Boolean = false
 ) extends DDL
-
-case class DropDatabase(database: NameExpr, ifExists: Boolean, cascade: Boolean, span: Span)
-    extends DDL
 
 case class RenameDatabase(database: NameExpr, renameTo: NameExpr, span: Span) extends DDL
 

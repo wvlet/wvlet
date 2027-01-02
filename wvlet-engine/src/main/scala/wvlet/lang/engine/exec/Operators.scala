@@ -120,6 +120,12 @@ trait Operator:
     */
   def sharedInputs: Seq[Operator] = Nil
 
+  /**
+    * Plans that may run instead of this operator ([[OffloadedOp]]). They read shared results only
+    * then, so a shared result must keep what they read, but must not be computed for them
+    */
+  def alternatives: Seq[Operator] = Nil
+
   protected def details: String = ""
 
   /** Drain every remaining batch, compacted (see [[Batch]]) */
@@ -506,9 +512,8 @@ class SetOpOp(
               inRight > 0 && already == 0
           else if all then
             // EXCEPT ALL: emit occurrences beyond the right count
-            val seenLeft = emitted.getOrElse(k, 0)
-            emitted(k) = seenLeft + 1
-            seenLeft + 1 > inRight
+            emitted(k) = already + 1
+            already + 1 > inRight
           else
             inRight == 0 && already == 0
         if emit then
@@ -519,8 +524,6 @@ class SetOpOp(
           while c < cols.length do
             out(c).add(cols(c).get(i))
             c += 1
-        else if isIntersect && !all then
-          ()
         i += 1
       reserveAdded(emitted.size - before, rows, cols, lb.size)
       lb = left.next()

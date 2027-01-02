@@ -251,6 +251,9 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   // with the unit that defines each, recorded by SymbolLabeler
   val typeClassMappings = scala.collection.mutable.Map.empty[(String, String), TypeClassMapping]
 
+  // The files that are being typed because one before them reads the next, innermost first
+  private[compiler] var readingQueryFiles: List[CompilationUnit] = Nil
+
   // Schemas inferred for `from '<file>'` references, validated by file mtime, so interactive
   // recompiles (LSP, REPL) do not re-open DuckDB or re-parse JSON for unchanged files
   val fileSchemaCache = FileSchemaCache()
@@ -262,6 +265,7 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   private var accessPrincipal: Principal  = Principal.admin
   private var accessPolicy: AccessControl = AccessControl.allowAll
   private var audit: AccessAudit          = AccessAudit.none
+  private var stagesOnly                  = false
 
   def principal: Principal         = accessPrincipal
   def accessControl: AccessControl = accessPolicy
@@ -271,11 +275,19 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   def isAccessControlled: Boolean = !accessPolicy.isAllowAll
   def isAdmin: Boolean            = accessPolicy.isAdmin(accessPrincipal)
 
+  /**
+    * Whether compiling checks no statement, since the process only runs flow stages, each of which
+    * `AccessCheck.checkStage` checks before it runs
+    */
+  def checksStagesOnly: Boolean = stagesOnly
+
   def setAccessControl(
       principal: Principal,
       accessControl: AccessControl,
-      accessAudit: AccessAudit = AccessAudit.none
+      accessAudit: AccessAudit = AccessAudit.none,
+      checksStagesOnly: Boolean = false
   ): Unit =
+    stagesOnly = checksStagesOnly
     accessPrincipal = principal
     accessPolicy = accessControl
     audit = accessAudit
@@ -538,10 +550,11 @@ case class Context(
     requiredPlacement: Option[QueryPlacement] = None,
     // Print the paths of data files relative to the work folder, in SQL that is compared, not run
     printsProjectPaths: Boolean = false,
-    pinnedModels: PinnedModels = PinnedModels.Inlined
+    pinnedModels: PinnedModels = PinnedModels.Inlined,
+    // The relation that a build reads in place of a model's query, other than builtModelOf of the
+    // statements that run after a build
+    persistedModelOf: ModelScan => Option[Relation] = _ => None
 ) extends LogSupport:
-  def isGlobalContext: Boolean = compilationUnit.isPreset || owner.isNoSymbol
-
   /**
     * Iterate this context and its enclosing (outer) contexts, innermost first
     */
@@ -618,6 +631,10 @@ case class Context(
     .map(_.connectionSchema)
     .orElse(global.connectionSchema)
     .getOrElse(global.defaultSchema)
+
+  /** False if no one told the compiler the connection's schema, as when it only prints SQL */
+  def isConnectionSchemaKnown: Boolean =
+    pinnedCatalog.isDefined || global.connectionSchema.isDefined
 
   def workEnv: WorkEnv = global.workEnv
 
@@ -724,7 +741,8 @@ case class Context(
     pinnedCatalog = pinnedCatalog,
     requiredPlacement = requiredPlacement,
     printsProjectPaths = printsProjectPaths,
-    pinnedModels = pinnedModels
+    pinnedModels = pinnedModels,
+    persistedModelOf = persistedModelOf
   )
 
   def findTermSymbolByName(name: String): Option[Symbol] = findSymbolByName(Name.termName(name))
@@ -811,8 +829,12 @@ case class Context(
       if foundSymbol.isDefined && global.needsDuplicateCheck(name) then
         // Preset (standard library) units define the same function name once per target
         // engine on purpose, so they never count as user-visible duplicates
+        val defining      = entries.filterNot(e => e.unit.isPreset || e.isOfSession)
         val definingFiles =
-          entries.filterNot(e => e.unit.isPreset || e.isOfSession).map(_.fileName).distinct
+          if defining.map(_.fileName).distinct.size == defining.size then
+            defining.map(_.fileName)
+          else
+            defining.distinctBy(e => projectPathOf(e.unit)).map(_.path)
         if definingFiles.size > 1 then
           global.addDuplicateDefinition(name, definingFiles)
           if global.compilerOptions.logDiagnostics then
@@ -856,9 +878,45 @@ case class Context(
     SourceIO.existsFile
   )
 
-  def findCompilationUnit(path: String): Option[CompilationUnit] = global
-    .getAllCompilationUnits
-    .find(_.sourceFile.fileName == path)
+  /** The path of a unit's file as the same text, however the file was given */
+  private def projectPathOf(u: CompilationUnit): String =
+    val file = u.sourceFile
+    // A file's path is relative to the current folder, not to the work folder
+    projectPath(
+      if file.isInMemory then
+        file.relativeFilePath
+      else
+        SourceIO.absolutePath(file.relativeFilePath)
+    )
+
+  /**
+    * The query file at `path` in the work folder, or, for a path without a folder, the one file of
+    * that name in any folder
+    */
+  def findCompilationUnit(path: String): Option[CompilationUnit] =
+    val leafName   = SourceIO.fileName(path)
+    val candidates = global
+      .getAllCompilationUnits
+      .filter(u => u.sourceFile.fileName == leafName && !u.isPreset)
+      .distinctBy(projectPathOf)
+    val written = projectPath(path)
+    candidates
+      .find(projectPathOf(_) == written)
+      .orElse {
+        if leafName != path then
+          None
+        else
+          if candidates.size > 1 then
+            val paths = candidates.map(projectPathOf).sorted
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                s"${path} is in several folders: ${paths.mkString(", ")}. Write its path"
+              )
+          candidates.headOption
+      }
+
+  end findCompilationUnit
 
   /**
     * Resolve a data file path against the work environment folder. Remote URLs (`s3://...`) and

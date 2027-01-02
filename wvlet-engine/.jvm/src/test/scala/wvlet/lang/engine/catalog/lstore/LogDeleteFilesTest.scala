@@ -49,8 +49,7 @@ class LogDeleteFilesTest extends UniTest:
   private def newRoot(): String =
     s"target/engine-lstore-deletes/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
 
-  private val schema    = Schema(IndexedSeq(Field("id", PType.Int64), Field("v", PType.Int64)))
-  private val keySchema = Schema(IndexedSeq(Field("id", PType.Int64)))
+  private val schema = Schema(IndexedSeq(Field("id", PType.Int64), Field("v", PType.Int64)))
 
   private def rows(rs: (Long, Long)*): Seq[Batch] = Seq(
     Batch(

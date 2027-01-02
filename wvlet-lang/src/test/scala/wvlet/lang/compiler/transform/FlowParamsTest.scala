@@ -4,8 +4,11 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.parser.ParserPhase
+import wvlet.lang.model.expr.Identifier
+import wvlet.lang.model.expr.LongLiteral
 import wvlet.lang.model.expr.SingleQuoteString
 import wvlet.lang.model.plan.FlowDef
+import wvlet.lang.model.plan.FlowRoute
 import wvlet.lang.model.plan.RunFlow
 import wvlet.lang.model.plan.TableRef
 import wvlet.uni.test.UniTest
@@ -105,6 +108,42 @@ class FlowParamsTest extends UniTest:
     }
     tableNames shouldBe List("users")
     substitutedLiteral shouldBe true
+  }
+
+  test("keep the names of lambda parameters, functions, and relations") {
+    def names(param: String, body: String): List[String] =
+      val f     = parseFlow(s"flow G(${param}: int) = {\n  stage src = ${body}\n}")
+      val bound = FlowParams(f, parseRunFlow("run flow G(5)").args)
+      val kept  = List.newBuilder[String]
+      bound
+        .stages
+        .head
+        .body
+        .get
+        .traverseExpressions {
+          case i: Identifier if i.leafName == param =>
+            kept += i.leafName
+          case l: LongLiteral =>
+            kept += l.value.toString
+        }
+      kept.result().sorted
+    names("x", "from t | select xs.transform(x -> x + 1) + x as ys") shouldBe List("1", "5", "x")
+    names("x", "from t | select xs.transform(y -> y + x) as ys") shouldBe List("5")
+    names("date", "from t | select date(ts) as d | where d > date") shouldBe List("5", "date")
+    names("segment", "from s as segment | where segment.id = segment") shouldBe
+      List("5", "segment", "segment")
+
+    val f     = parseFlow("flow G(a: int) = { stage s = from a | route { case a.id = a -> b } }")
+    val bound = FlowParams(f, parseRunFlow("run flow G(5)").args)
+    bound
+      .stages
+      .head
+      .body
+      .get
+      .traverse { case r: FlowRoute =>
+        r.cases.flatMap(_.condition).map(_.toString.contains("UnquotedIdentifier(a")) shouldBe
+          List(true)
+      }
   }
 
   test("preserve select aliases and qualified member names that match a parameter") {

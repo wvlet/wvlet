@@ -13,25 +13,15 @@
  */
 package wvlet.lang.compiler.analyzer
 
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.codegen.GenSQL
 
 /**
   * `s.format(args)` returns NULL for a NULL argument on every engine, so the variants for engines
   * that print NULL as 'null' check the arguments first
   */
-class StdlibFormatDialectTest extends UniTest:
-  private def generateSQL(wv: String, dbType: DBType): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    GenSQL.generateSQL(unit)(using result.context)
-
+class StdlibFormatDialectTest extends UniTest with SqlPrinting:
   private val query = "from [['a', 'b']] as t(x, y)\nselect '%s:%s'.format(x, y) as k\n"
 
   test("use the engine's printf where a NULL argument already gives NULL") {

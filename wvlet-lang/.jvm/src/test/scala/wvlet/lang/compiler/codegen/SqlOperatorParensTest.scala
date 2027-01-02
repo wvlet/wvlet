@@ -14,41 +14,12 @@
 package wvlet.lang.compiler.codegen
 
 import wvlet.lang.compiler.*
-import wvlet.uni.test.UniTest
-
-import java.sql.DriverManager
-import scala.util.Using
 
 /**
   * An expression substituted into another one keeps its own operands. The expected SQL is written
   * by hand and runs on DuckDB
   */
-class SqlOperatorParensTest extends UniTest:
-  // The driver isn't registered by itself in sbt's JVM, where these tests run
-  Class.forName("org.duckdb.DuckDBDriver")
-  private val duckdb = DriverManager.getConnection("jdbc:duckdb:")
-
-  override def afterAll: Unit = duckdb.close()
-
-  private def rows(sql: String): List[String] =
-    Using.resource(duckdb.createStatement()) { st =>
-      Using.resource(st.executeQuery(sql)) { rs =>
-        Iterator.continually(rs.next()).takeWhile(identity).map(_ => rs.getString(1)).toList
-      }
-    }
-
-  private def generate(name: String, text: String, dbType: DBType = DBType.DuckDB): String =
-    val unit   = CompilationUnit(SourceFile.fromString(name, text))
-    val result = Compiler(
-      CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("target"), dbType = dbType)
-    ).compileSingleUnit(unit)
-    result.reportAllErrors
-    GenSQL
-      .generateSQL(unit)(using result.context)
-      .linesIterator
-      .filterNot(_.startsWith("--"))
-      .mkString(" ")
-      .replaceAll("\\s+", " ")
+class SqlOperatorParensTest extends DuckDBRows:
 
   private val defs =
     """def t_add(x: long, y: long): long = x + y
@@ -140,15 +111,15 @@ class SqlOperatorParensTest extends UniTest:
       "t_eq(p, a = 1)"               -> "p = (a = 1)",
       "t_eq(p, a = 2)"               -> "p = (a = 2)",
       "t_eq(a < b, p)"               -> "(a < b) = p",
-      "t_eq(p and q, q)"             -> "(p and q) = q",
+      "t_eq(q and q, q)"             -> "(q and q) = q",
       "t_and(p or q, q)"             -> "(p or q) and q",
-      "t_and(q, p or q)"             -> "q and (p or q)",
+      "t_and(q, q or p)"             -> "q and (q or p)",
       "t_or(p and q, p)"             -> "(p and q) or p",
-      "t_not(p or q)"                -> "not (p or q)",
+      "t_not(q or p)"                -> "not (q or p)",
       "t_not(q and q)"               -> "not (q and q)",
       "t_not(p) = p"                 -> "(not p) = p",
       "t_isnull(a = n)"              -> "(a = n) is null",
-      "t_isnull(p and q)"            -> "(p and q) is null",
+      "t_isnull(n and p)"            -> "(n and p) is null",
       "t_btw(a + b, 1, c)"           -> "(a + b) between 1 and c",
       "t_in(a + b)"                  -> "(a + b) in (1, 3)",
       "s_mul(a + b, c)"              -> "(a + b) * c",
@@ -162,9 +133,9 @@ class SqlOperatorParensTest extends UniTest:
       "t_mul(s_add(a, b), c)"        -> "(a + b) * c",
       "s_mul(t_add(a, b), c)"        -> "(a + b) * c",
       "s_eq(p, a = 1)"               -> "p = (a = 1)",
-      "s_not(p or q)"                -> "not (p or q)",
+      "s_not(q or p)"                -> "not (q or p)",
       "s_or(p, q) and q"             -> "(p or q) and q",
-      "not s_or(p, q)"               -> "not (p or q)",
+      "not s_or(q, p)"               -> "not (q or p)",
       "s_cast(a + b)"                -> "(a + b)::varchar",
       "s_cast(-a)"                   -> "(-a)::varchar",
       "s_neg(-a)"                    -> "-(-a)",
@@ -173,7 +144,7 @@ class SqlOperatorParensTest extends UniTest:
       "s_id(a + b) * c"              -> "(a + b) * c",
       "s_id(s_id(a + b)) * c"        -> "(a + b) * c",
       "s_df(p, a = 1)"               -> "p is distinct from (a = 1)",
-      "(p) = s_df(a, b)"             -> "p = (a is distinct from b)",
+      "(q) = s_df(a, b)"             -> "q = (a is distinct from b)",
       "(p) = s_m(a)"                 -> "p = (a = -1)",
       "sql\"${s_add(a, b)} * ${c}\"" -> "(a + b) * c",
       "s_max(a + b) * c"             -> "greatest(a + b, 0) * c",
@@ -190,9 +161,9 @@ class SqlOperatorParensTest extends UniTest:
     )
   do
     test(s"keep the operands of ${call}") {
-      val sql = generate("q.wv", s"${defs}${wv}\nselect ${call} as r")
-      val exp = rows(s"select ${expected} as r from ${values}")
-      (sql, rows(sql)) shouldBe (sql, exp)
+      val sql = normalized(fromWv(s"${defs}${wv}\nselect ${call} as r"))
+      val exp = firstColumn(s"select ${expected} as r from ${values}")
+      (sql, firstColumn(sql)) shouldBe (sql, exp)
     }
 
   end for
@@ -203,15 +174,15 @@ class SqlOperatorParensTest extends UniTest:
     )
   do
     test(s"keep the operands of ${body} with m = ${arg} in a model, a partial query, and a val") {
-      val exp = rows(s"select ${expected} as r from (values (5)) t(k)")
+      val exp = firstColumn(s"select ${expected} as r from (values (5)) t(k)")
       for q <- List(
           s"model mm(m: int) = {\n  from [[5]] as t(k)\n  select ${body} as r\n}\nfrom mm(${arg})",
-          s"def pq(m: int) = select ${body} as r\nfrom [[5]] as t(k)\n| pq(${arg})",
+          s"def pq(m: int) = select ${body} as r\nfrom [[5]] as t(k)\napply pq(${arg})",
           s"val m = ${arg}\nfrom [[5]] as t(k)\nselect ${body} as r"
         )
       do
-        val sql = generate("q.wv", q)
-        (sql, rows(sql)) shouldBe (sql, exp)
+        val sql = normalized(fromWv(q))
+        (sql, firstColumn(sql)) shouldBe (sql, exp)
     }
 
   test("leave the fragments of a template as they are") {

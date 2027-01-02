@@ -13,12 +13,7 @@
  */
 package wvlet.lang.model.plan
 
-import wvlet.lang.api.LinePosition
-import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.Context
-import wvlet.lang.model.expr.Attribute
-import wvlet.lang.model.expr.NameExpr
-import wvlet.uni.util.ULID
 import wvlet.lang.model.TreeNode
 
 /**
@@ -61,52 +56,6 @@ sealed trait ExecutionPlan extends TreeNode with Product:
     iter(this, 0)
 
   end pp
-
-  def transformUp(p: PartialFunction[ExecutionPlan, ExecutionPlan]): ExecutionPlan =
-    val newPlan = mapChildren { x =>
-      if p.isDefinedAt(x) then
-        p(x)
-      else
-        x
-    }
-    p.applyOrElse(newPlan, identity)
-
-  def mapChildren(f: ExecutionPlan => ExecutionPlan): ExecutionPlan =
-    var changed = false
-
-    def iter(it: Any): AnyRef =
-      it match
-        case p: ExecutionPlan =>
-          val newP = f(p)
-          if !(newP eq p) then
-            changed = true
-          newP
-        case l: List[?] =>
-          l.map(iter)
-        case other =>
-          other.asInstanceOf[AnyRef]
-
-    val newArgs = productIterator.map(iter).toIndexedSeq
-    if changed then
-      copyInstance(newArgs)
-    else
-      this
-
-  protected def copyInstance(newArgs: Seq[AnyRef]): this.type =
-    // Using non-JVM reflection to support Scala.js/Scala Native
-    try
-      val newObj = newInstance(newArgs*)
-      newObj.asInstanceOf[this.type]
-    catch
-      case e: IllegalArgumentException =>
-        throw StatusCode
-          .INTERNAL_ERROR
-          .newException(
-            s"Failed to create ${this.getClass.getSimpleName} node with args: ${newArgs.mkString(
-                ", "
-              )}",
-            e
-          )
 
 end ExecutionPlan
 

@@ -211,6 +211,14 @@ object RowFn:
       case other =>
         other.children.exists(callsVolatile)
 
+  /** Whether `e` draws a value per row, as random() does; user-defined functions don't count */
+  def drawsPerRow(e: VExpr): Boolean =
+    e match
+      case r: RowFn if r.isVolatile =>
+        true
+      case other =>
+        other.children.exists(drawsPerRow)
+
   // The fields of a RowFn without its ref, hashed as the case class hashed them
   private case class Fields(
       name: String,

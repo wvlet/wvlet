@@ -60,6 +60,11 @@ class TrinoConnectorTest extends WvletDITest:
       trino.execute("drop schema if exists memory.main")
     }
 
+    test("list catalogs from the table that show catalogs reads") {
+      val r = trino.execute("select distinct catalog_name as name from system.metadata.catalogs")
+      r.rows.flatMap(_.values.flatten).toSet shouldContain "memory"
+    }
+
     test("list functions") {
       val functions = dep[TrinoConnector].listFunctions("memory")
       debug(functions.mkString("\n"))

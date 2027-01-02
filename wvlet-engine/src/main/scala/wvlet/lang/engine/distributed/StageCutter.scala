@@ -13,8 +13,6 @@
  */
 package wvlet.lang.engine.distributed
 
-import wvlet.lang.api.StatusCode
-
 import wvlet.lang.engine.catalog.BucketedSource
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.Aggregates
@@ -536,11 +534,12 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
       val right      = hash(r, rd, j.rightKeys, merge)
       // A shared stage read directly is no candidate: its other readers read it as written
       if verifyLeft >= 0 && before > beforeLeft then
-        stages(beforeLeft) = stages(beforeLeft).copy(
+        // The left's own stage comes last, after the copies of shared stages that it reads twice
+        stages(before - 1) = stages(before - 1).copy(
           broadcastCandidate = true,
           verifyBroadcast = true
         )
-        candidates(verifyLeft) = stages(beforeLeft).id
+        candidates(verifyLeft) = stages(before - 1).id
       else if verifyLeft >= 0 then
         stuck += verifyLeft
       if options.adaptiveBroadcast && verifyLeft < 0 && merge.isEmpty && stages.size > before &&
@@ -1324,11 +1323,12 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
 
   /**
     * Whether a shared CTE is one stage that its readers read: when several read it and its body
-    * does more than read scans, which costs less to repeat than to exchange
+    * does more than read scans, which costs less to repeat than to exchange, or calls a volatile
+    * function, whose values must be the same for each reader
     */
   private def computedOnce(cte: SharedCTE): Boolean =
     options.sharedStages && cteReads.getOrElse(cte, 0) > 1 &&
-      !StageCutter.onlyScans(cte.body, throughCTEs = false)
+      (!StageCutter.onlyScans(cte.body, throughCTEs = false) || callsVolatile(cte.body))
 
   // A read of `r.cte`'s stage, cut once: hashed reads spread over tasks, gathered ones in task 0
   private def readShared(r: CTERef): (RuntimePlan, Dist) =
@@ -1460,14 +1460,20 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
       case other =>
         close(Scan(ExchangeInput(id, ExchangeMode.Gather, types), cols), Dist.Task0, other).id
 
-  private def maxColumnId(p: RuntimePlan): Int =
-    val inBodies =
+  private def maxColumnId(plan: RuntimePlan): Int =
+    // Each body once, however often it is read
+    val seen                       = java.util.IdentityHashMap[SharedCTE, Unit]()
+    var max                        = 0
+    def walk(p: RuntimePlan): Unit =
+      p.output.foreach(c => max = math.max(max, c.id.value))
       p match
-        case CTERef(cte, _) =>
-          Seq(maxColumnId(cte.body))
+        case CTERef(cte, _) if !seen.containsKey(cte) =>
+          seen.put(cte, ())
+          walk(cte.body)
         case _ =>
-          Seq.empty
-    (p.output.map(_.id.value) ++ p.children.map(maxColumnId) ++ inBodies).maxOption.getOrElse(0)
+          p.children.foreach(walk)
+    walk(plan)
+    max
 
 end StageCutter
 
@@ -1531,5 +1537,19 @@ object StageCutter:
     nodeOk && p.children.forall(replayable)
 
   private def volatile(e: VExpr): Boolean = RowFn.callsVolatile(e)
+
+  // Of a body that only reads scans ([[StageCutter.onlyScans]])
+  private def callsVolatile(p: RuntimePlan): Boolean =
+    val exprs =
+      p match
+        case f: Filter =>
+          Seq(f.cond)
+        case x: Project =>
+          x.exprs
+        case u: Unnest =>
+          u.lists
+        case _ =>
+          Nil
+    exprs.exists(e => volatile(e.expr)) || p.children.exists(callsVolatile)
 
 end StageCutter

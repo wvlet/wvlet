@@ -22,6 +22,8 @@ import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.vector.*
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -43,7 +45,9 @@ class NestedParquetWriteTest extends UniTest:
   private val conn: Connection = DriverManager.getConnection("jdbc:duckdb:")
   Files.createDirectories(dir)
 
-  override def afterAll: Unit = conn.close()
+  override def afterAll: Unit =
+    conn.close()
+    FileSystem.deleteRecursively(IOPath.parse(dir.toString))
 
   // Whether DuckDB reads Iceberg tables here, whose extension it downloads
   private lazy val readsIceberg =
@@ -70,6 +74,11 @@ class NestedParquetWriteTest extends UniTest:
           .toIndexedSeq
       }
     }
+
+  /** The last step of a test with [[checkCopy]], which then left out the reads of Iceberg */
+  private def ignoreWithoutIceberg(): Unit =
+    if !readsIceberg then
+      ignore("DuckDB's iceberg extension is not available")
 
   /** Checks the engine's copy of the rows of `select` */
   private def checkCopy(name: String, select: String): Unit =
@@ -133,6 +142,7 @@ class NestedParquetWriteTest extends UniTest:
         |union all select 4, [NULL], {'a': 2, 'b': ''}, MAP {'z': NULL, 'a': 2}, [[NULL]], [{'d': [], 'c': NULL}], NULL"""
         .stripMargin
     )
+    ignoreWithoutIceberg()
   }
 
   test("copy more rows than a batch holds") {
@@ -142,6 +152,7 @@ class NestedParquetWriteTest extends UniTest:
         |  case when i % 7 > 0 then MAP {i: [i % 3 = 0]} end as m
         |from range(300000) t(i)""".stripMargin
     )
+    ignoreWithoutIceberg()
   }
 
   test("copy random nested values") {
@@ -217,6 +228,8 @@ class NestedParquetWriteTest extends UniTest:
             .mkString("select ", ", ", "")
         )
       checkCopy(s"random-${seed}", rows.mkString(" union all "))
+    end for
+    ignoreWithoutIceberg()
   }
 
   test("copy a JSON file with arrays as DuckDB does") {

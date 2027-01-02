@@ -21,26 +21,12 @@ import wvlet.lang.engine.exec.JoinKind
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.RuntimePlan
-import wvlet.uni.test.UniTest
 
 /** The stages [[StageCutter]] cuts TPC-H queries into, with and without each of its toggles */
-class StageCutterTest extends UniTest:
-  private val compiler = Compiler(
-    CompilerOptions(sourceFolders = List("spec/tpch"), workEnv = WorkEnv("spec/tpch"))
-  )
+class StageCutterTest extends TpchClusterSuite:
+  private val engine = tpchEngine()
 
-  private val engine =
-    val e = WvletEngine(baseDir = "spec/tpch")
-    EngineTPCHBench
-      .tables
-      .foreach(t => e.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
-    e
-
-  private def planOf(query: String): RuntimePlan =
-    val unit      = compiler.localCompilationUnits.find(_.sourceFile.fileName == s"${query}.wv").get
-    val ctx       = compiler.compileSingleUnit(unit).context
-    given Context = ctx
-    engine.runtimePlan(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, ctx))
+  private def planOf(query: String): RuntimePlan = withQuery(query)(engine.runtimePlan(_))
 
   // The stages of a TPC-H query cut with the choices of these toggles
   private def stagesOf(
@@ -272,13 +258,7 @@ class StageCutterTest extends UniTest:
   }
 
   private def sqlPlan(sql: String, engine: WvletEngine = engine): RuntimePlan =
-    val unit = CompilationUnit(SourceFile.fromString("q.sql", sql))
-    val c    = Compiler(
-      CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("spec/tpch"), dbType = DBType.Wvlet)
-    )
-    val ctx       = c.compileSingleUnit(unit).context
-    given Context = ctx
-    engine.runtimePlan(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, ctx))
+    withSql(sql)(engine.runtimePlan(_))
 
   test("should aggregate by the DISTINCT arguments in the tasks with distributed_distinct_aggs") {
     val off = OptimizerOptions().withDisabled(Optimization.DistributedDistinctAggs)
@@ -440,15 +420,16 @@ class StageCutterTest extends UniTest:
     val plan = sqlPlan("""with o as (
         |  select o_orderpriority as p, count(*) as c from orders group by o_orderpriority
         |)
-        |select a.c, b.c from o a join o b on a.p = b.p where a.c > 10
+        |select a.c, b.c from o a join o b on a.p = b.p where a.p = '1-URGENT'
         |union all select c, c from o""".stripMargin)
     val on = StageCutter(CutOptions.of(OptimizerOptions())).cut(plan)
     debug(on.explain)
     val shared = on.stages.filter(s => on.consumersOf(s.id).size > 1)
     shared.nonEmpty shouldBe true
-    on.stages
-      .filter(_.plan.explain.contains("orders"))
-      .foreach(s => s.plan.explain.contains("Filter") shouldBe false)
+    // A filter on the grouping column would move into the stage that scans the table
+    val scanning = on.stages.filter(_.plan.explain.contains("orders"))
+    scanning.size shouldBe 1
+    scanning.foreach(s => s.plan.explain.contains("Filter") shouldBe false)
   }
 
   test("should drop the duplicates of a shared stage whose readers read only its distinct rows") {
@@ -530,6 +511,29 @@ class StageCutterTest extends UniTest:
     on.stages.count(s => s.broadcastCandidate && s.verifyBroadcast) shouldBe 1
   }
 
+  test("should check the size of a left build that reads a shared stage twice") {
+    // A RIGHT join that builds on its left input: only the left may broadcast
+    def buildLeft(p: RuntimePlan): RuntimePlan =
+      p match
+        case j: RuntimePlan.Join =>
+          j.copy(kind = JoinKind.Right, buildLeft = true)
+        case other =>
+          other.withChildren(other.children.map(buildLeft))
+    val plan = buildLeft(sqlPlan("""with t as (
+        |  select o_custkey as k, max(o_orderkey) as o from orders group by o_custkey
+        |)
+        |select x.c, l_quantity from (select a.o as o, b.o as c from t a join t b on a.k = b.k) x
+        |join lineitem on x.o = l_orderkey""".stripMargin))
+    val on = StageCutter(
+      CutOptions.of(OptimizerOptions()).withBroadcastRows(0).withBroadcastBytes(1L << 30)
+    ).cut(plan)
+    debug(on.explain)
+    val verified = on.stages.filter(s => s.broadcastCandidate && s.verifyBroadcast)
+    verified.size shouldBe 1
+    // The stage that the join builds on, not the copy of the shared one
+    Replanner.probeStage(on, verified.head.id).nonEmpty shouldBe true
+  }
+
   test("should broadcast a build of the first few rows of a large shared CTE") {
     val plan = sqlPlan(s"""${totals} select a.k, b.v from t a join (
         |  select k, v from f order by v desc limit 100
@@ -550,6 +554,26 @@ class StageCutterTest extends UniTest:
     CutOptions
       .of(OptimizerOptions().withDisabled(Optimization.DistributedSharedStages))
       .sharedStages shouldBe false
+  }
+
+  test("should cut a chain of CTEs that each read the one before twice") {
+    val ctes = (1 to 25).map(i =>
+      s"c${i} as (select a.k from c${i - 1} a join c${i - 1} b on a.k = b.k)"
+    )
+    val sql =
+      s"with c0 as (select n_nationkey as k from nation), ${ctes.mkString(", ")} " +
+        "select count(*) as n from c25"
+    val unit     = CompilationUnit.fromSqlString(sql)
+    val compiled = compiler.compileSingleUnit(unit)
+    compiled.failureReport.map(_._2).mkString shouldBe ""
+    given Context = compiled.context
+    val plan = engine.runtimePlan(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, summon[Context]))
+    val stages = StageCutter(CutOptions.of(OptimizerOptions()).withBroadcastRows(0)).cut(plan)
+    // Each level would double the plans compared and the stages visited
+    JoinFilters
+      .candidates(stages, maxBuildRows = 1e9)
+      .foreach(fs => fs.foreach(f => JoinFilters.boundRows(stages, f.build) >= 0 shouldBe true))
+    stages.stages.size < 200 shouldBe true
   }
 
 end StageCutterTest

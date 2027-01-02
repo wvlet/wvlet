@@ -23,7 +23,6 @@ import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
-import java.nio.file.Path
 import java.sql.DriverManager
 import scala.util.Using
 

@@ -34,6 +34,7 @@ import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
 import wvlet.lang.model.DataType
 import wvlet.uni.cloud.parquet.*
+import wvlet.uni.cloud.parquet.format.ColumnChunkMeta
 import wvlet.uni.cloud.parquet.format.LogicalType
 import wvlet.uni.cloud.parquet.format.PhysicalType
 import wvlet.uni.cloud.parquet.format.RowGroupMeta
@@ -716,6 +717,14 @@ class ParquetSource(
   @volatile
   private var checkedFolder: (Long, Long, Option[FolderListing], Option[FolderFiles], Long) = null
 
+  /** How many selections of a folder's row groups its scans share (for tests) */
+  private[engine] def keptSelections: Int =
+    folder match
+      case Some(f: ParquetFolder) =>
+        f.keptSelections
+      case _ =>
+        0
+
   /**
     * The files of a folder of Parquet files (plain, or Hive partitions), read as single-file
     * sources ([[ParquetFolder]], `folder_file_scans`), or of an Iceberg table, read one by one
@@ -1392,22 +1401,8 @@ class ParquetSource(
         val ranges = rowGroupMeta.map { rg =>
           rg.columns
             .lift(p.columnIndex)
-            .flatMap { c =>
-              c.statistics
-                .flatMap { s =>
-                  if s.nullCount.contains(c.numValues) then
-                    Some(None)
-                  else if s.isMinExact.contains(false) || s.isMaxExact.contains(false) then
-                    None
-                  else
-                    for
-                      min <- s.min
-                      if min.length == n
-                      max <- s.max
-                      if max.length == n
-                    yield Some(ColumnPartRange(bound(min), bound(max), rg.numRows))
-                }
-            }
+            .flatMap(ParquetSource.exactBounds(_, n))
+            .map(_.map((min, max) => ColumnPartRange(bound(min), bound(max), rg.numRows)))
         }
         if ranges.exists(_.isEmpty) then
           None
@@ -2108,6 +2103,25 @@ object ParquetSource:
         false
 
   /**
+    * The smallest and largest values of a column chunk as `width` bytes each: Some(None) when it
+    * has only NULLs, and None when its statistics don't say. Inexact statistics are no bounds
+    */
+  private def exactBounds(
+      c: ColumnChunkMeta,
+      width: Int
+  ): Option[Option[(Array[Byte], Array[Byte])]] = c
+    .statistics
+    .flatMap { s =>
+      if s.nullCount.contains(c.numValues) then
+        Some(None)
+      else if s.isMinExact.contains(false) || s.isMaxExact.contains(false) then
+        None
+      else
+        val min = s.min.filter(_.length == width)
+        min.zip(s.max.filter(_.length == width)).map(Some(_))
+    }
+
+  /**
     * The smallest and largest values of a signed integer or date column, when every row group with
     * a non-null value has both statistics. Not for unsigned integers, whose order differs, nor
     * types that the engine reads as other values (decimals, times)
@@ -2129,9 +2143,7 @@ object ParquetSource:
         case _ =>
           None
     width.flatMap { (i, n) =>
-      def valueOf(b: Option[Array[Byte]]): Option[Long] = b
-        .filter(_.length == n)
-        .map(DecimalStats.littleEndian(_, n))
+      def valueOf(b: Array[Byte]): Long = DecimalStats.littleEndian(b, n)
       // None: unknown; Some(None): no value
       val groups = f
         .rowGroups
@@ -2139,17 +2151,8 @@ object ParquetSource:
         .map { g =>
           g.columns
             .lift(i)
-            .flatMap { c =>
-              c.statistics
-                .flatMap { s =>
-                  if s.nullCount.contains(c.numValues) then
-                    Some(None)
-                  else if s.isMinExact.contains(false) || s.isMaxExact.contains(false) then
-                    None
-                  else
-                    valueOf(s.min).zip(valueOf(s.max)).map(Some(_))
-                }
-            }
+            .flatMap(exactBounds(_, n))
+            .map(_.map((min, max) => (valueOf(min), valueOf(max))))
         }
       val known = groups.flatten.flatten
       Option.when(groups.forall(_.isDefined) && known.nonEmpty)(
@@ -2532,13 +2535,19 @@ object ParquetSource:
       case e: Exception =>
         throw RemoteFiles.datasetError(path, e)
 
-  private def unreadableTable(path: String, e: ParquetException) = StatusCode
-    .NOT_IMPLEMENTED
-    .newException(
-      s"The wvlet engine can't read the Iceberg table ${RemoteFiles.display(path)}: ${e
-          .getMessage}",
-      e
-    )
+  private def unreadableTable(path: String, e: Exception) =
+    val reason =
+      e match
+        case _: ClassCastException =>
+          "a value in its metadata isn't of the type that Iceberg defines"
+        case _ =>
+          e.getMessage
+    StatusCode
+      .NOT_IMPLEMENTED
+      .newException(
+        s"The wvlet engine can't read the Iceberg table ${RemoteFiles.display(path)}: ${reason}",
+        e
+      )
 
   private def openLocalDataset(path: String): ParquetDataset =
     cachedPartitionTypes(path) match
@@ -2548,7 +2557,7 @@ object ParquetSource:
         try
           typedPartitions(path, Parquet.dataset(path, partitionOptions(types)), types)
         catch
-          case _: ParquetException | _: IllegalArgumentException =>
+          case _: ParquetException | _: IllegalArgumentException | _: ClassCastException =>
             partitionTypeCache.synchronized(partitionTypeCache.remove(path))
             typedPartitions(path, openUntyped(path))
       case None =>
@@ -2616,7 +2625,10 @@ object ParquetSource:
     try
       FileErrors.naming(path)(open)
     catch
-      case e: ParquetException if isIcebergPath(path) =>
+      // Damaged metadata may also hold a type or a path that doesn't exist, or a value of another
+      // type than the reader casts it to
+      case e @ (_: ParquetException | _: IllegalArgumentException | _: ClassCastException)
+          if isIcebergPath(path) =>
         throw unreadableTable(path, e)
       case e: ParquetException
           if Option(e.getMessage).exists(_.startsWith("No Parquet files found")) =>
@@ -2839,9 +2851,9 @@ object ParquetSource:
           case TimeUnit.MICROS =>
             LongVec(t, x.values, nulls)
           case TimeUnit.MILLIS =>
-            LongVec(t, Vec.mapLong(x.values)(_ * 1000L), nulls)
+            LongVec(t, Vec.mapLong(x.values)(ValueOps.millisToMicros), nulls)
           case TimeUnit.NANOS =>
-            LongVec(t, Vec.mapLong(x.values)(Math.floorDiv(_, 1000L)), nulls)
+            LongVec(t, Vec.mapLong(x.values)(ValueOps.nanosToMicros), nulls)
       case (x: ColumnVector.FloatColumn, PType.Float64) =>
         DoubleVec(Vec.mapFloatToDouble(x.values), nulls)
       case (x: ColumnVector.DoubleColumn, PType.Float64) =>
@@ -2889,7 +2901,7 @@ object ParquetSource:
             case null =>
               b.addNull()
             case t: java.time.Instant =>
-              b.add(t.getEpochSecond * ValueOps.MicrosPerSecond + t.getNano / 1000)
+              b.add(ValueOps.instantToMicros(t))
             case other =>
               b.add(ValueOps.parseTimestamp(other.toString))
           i += 1
@@ -3116,7 +3128,7 @@ object ParquetSource:
       case (d: java.time.LocalDate, PType.Date) =>
         d.toEpochDay.toInt
       case (i: java.time.Instant, PType.Timestamp | PType.TimestampTz) =>
-        i.getEpochSecond * ValueOps.MicrosPerSecond + i.getNano / 1000
+        ValueOps.instantToMicros(i)
       case (x: Float, PType.Float64) =>
         x.toDouble
       case (x: Int, PType.Int64) =>
@@ -3148,7 +3160,7 @@ object ParquetSource:
       case d: java.time.LocalDate =>
         d.toString
       case t: java.time.Instant =>
-        ValueOps.formatTimestamp(t.getEpochSecond * ValueOps.MicrosPerSecond + t.getNano / 1000)
+        ValueOps.toStr(ValueOps.instantToMicros(t), PType.Timestamp)
       case b: Array[Byte] =>
         Blob.wrap(b)
       case u: java.util.UUID =>
@@ -3366,9 +3378,6 @@ class EngineCatalog private (
 
   /** The user-defined function `name`, if registered */
   def findFunction(name: String): Option[UserFunction] = functions.synchronized(functions.get(name))
-
-  /** The registered user-defined functions, in registration order */
-  def userFunctions: Seq[UserFunction] = functions.synchronized(functions.values.toSeq)
 
   /**
     * The script functions (`= native '<path>'`) of this session, whose processes the host stops

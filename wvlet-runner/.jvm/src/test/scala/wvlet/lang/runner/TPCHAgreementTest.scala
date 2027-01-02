@@ -15,7 +15,6 @@ package wvlet.lang.runner
 
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.runner.connector.trino.TestTrinoServer
-import wvlet.uni.test.TestTag.Integration
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files

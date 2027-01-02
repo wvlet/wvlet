@@ -82,7 +82,7 @@ class TrinoPivotTest extends UniTest:
 
   test("filter each aggregate call of a function") {
     val s = sql(s"${rows}\n${on}\ngroup by id\nagg k.string_agg(')')")
-    s shouldContain "array_join(array_agg(k) filter (where s = 'a'),')')"
+    s shouldContain "array_join(array_agg(k) filter (where (k is not null) and (s = 'a')),')')"
     sql(s"${rows}\n${on}\ngroup by id\nagg k.skewness")
       .split("filter \\(where s = 'a'\\)")
       .length shouldBe 7
@@ -95,7 +95,7 @@ class TrinoPivotTest extends UniTest:
 
   test("filter an aggregate passed to another one") {
     sql(s"${rows}\n${on}\ngroup by id\nagg k.string_agg(s.max)") shouldContain
-      "array_join(array_agg(k) filter (where s = 'a'),max(s) filter (where s = 'a'))"
+      "array_join(array_agg(k) filter (where (k is not null) and (s = 'a')),max(s) filter (where s = 'a'))"
   }
 
   test("extend the FILTER clause of a function") {
@@ -111,7 +111,7 @@ class TrinoPivotTest extends UniTest:
 
   test("find the rows whose pivot key is NULL") {
     sql(s"${rows}\npivot on s in ('a', null)\ngroup by id\nagg k.sum") shouldContain
-      "sum(k) filter (where s is null) as "
+      "sum(k) filter (where s is null) as \"null\""
   }
 
   test("filter the aggregates of an input whose columns are unknown") {
@@ -120,6 +120,13 @@ class TrinoPivotTest extends UniTest:
     )
     s shouldContain "sum(k) filter (where s = 'a')"
     s shouldContain "count(*) filter (where s = 'a')"
+  }
+
+  test("need a group by over an input whose columns are unknown") {
+    val input = "from sql\"select 1 as id, 'a' as s, 2 as k\""
+    Seq(input, s"${input}\nselect *", s"${input}\nselect *, 1 as x").foreach { q =>
+      failure(s"${q}\n${on}\nagg k.sum").getMessage shouldContain "needs a group by"
+    }
   }
 
   test("append the names of the aggregates") {

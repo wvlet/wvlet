@@ -22,13 +22,11 @@ import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.compiler.query.QueryAudit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.FlowSymbolInfo
 import wvlet.lang.compiler.PinnedModels
 import wvlet.lang.compiler.QueryCancel
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.compiler.transform.FlowCheck
 import wvlet.lang.compiler.transform.FlowParams
 import wvlet.lang.compiler.transform.ShellStage
 import wvlet.lang.engine.exec.Uninterruptible
@@ -812,7 +810,8 @@ class FlowExecutor(
               ls.stage,
               stageNames,
               engineFor(ls).targetExists(_),
-              hasSaved = committedBefore
+              hasSaved = committedBefore,
+              routes = lowered.routesTo(ls.name)
             )
             val needsAtStart = checkAccess()
             ls.activateTargets

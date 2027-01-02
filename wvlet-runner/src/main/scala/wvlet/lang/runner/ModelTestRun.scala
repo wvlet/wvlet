@@ -117,7 +117,7 @@ class ModelTestRun(plan: ModelBuildPlan, workEnv: WorkEnv):
 
   private def failureOf(t: TestRelation, result: QueryResult)(using Context): Option[String] =
     try
-      TestEvaluator.evaluate(t, result, workEnv, ShownRows) match
+      TestEvaluator.evaluate(t, result, ShownRows) match
         case f: TestFailure =>
           Some(s"${f.msg}${firstRow(t, result)}")
         case _ =>

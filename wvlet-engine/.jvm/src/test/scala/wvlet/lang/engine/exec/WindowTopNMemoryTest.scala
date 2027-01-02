@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.exec
 
+import wvlet.lang.engine.BenchmarkQueries
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
@@ -27,13 +28,11 @@ import wvlet.lang.engine.distributed.WorkerLauncher
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
-import wvlet.lang.model.plan.ExecuteQuery
-import wvlet.lang.model.plan.ExecuteTasks
-import wvlet.lang.model.plan.ExecutionPlan
-import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 
 /** A window top-N over partitions so small that it keeps most of its input, in a small heap */
 class WindowTopNMemoryTest extends UniTest:
@@ -45,16 +44,22 @@ class WindowTopNMemoryTest extends UniTest:
       WorkerLauncher.LocalProcess.currentClasspath,
       "wvlet.lang.engine.exec.WindowTopNMemoryProbe"
     ).redirectErrorStream(true).start()
-    val out = String(p.getInputStream.readAllBytes())
-    p.waitFor()
+    // Ends a child that hangs, which closes its output
+    val killer = CompletableFuture.runAsync(
+      () => p.destroyForcibly(),
+      CompletableFuture.delayedExecutor(5, TimeUnit.MINUTES)
+    )
+    val out  = String(p.getInputStream.readAllBytes())
+    val code = p.waitFor()
+    killer.cancel(false)
     out.linesIterator.filter(_.startsWith("probe ")).toList match
       case List(scan, spilled, limited)
-          if scan == s"probe scan: ${WindowTopNMemoryProbe.scanned}" &&
+          if code == 0 && scan == s"probe scan: ${WindowTopNMemoryProbe.scanned}" &&
             spilled == s"probe spill: ${WindowTopNMemoryProbe.ranked}" &&
             limited.contains("exceeded its memory limit") =>
         debug(out)
       case _ =>
-        fail(out)
+        fail(s"The child ended with ${code}:\n${out}")
   }
 
 /** Runs a top-N over 640 MB of rows and prints how it ended */
@@ -109,16 +114,8 @@ object WindowTopNMemoryProbe:
       CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = DBType.Wvlet)
     ).compileSingleUnit(unit)
     r.reportAllErrors
-    given Context                                = r.context
-    def find(e: ExecutionPlan): Option[Relation] =
-      e match
-        case ExecuteQuery(q: Relation) =>
-          Some(q)
-        case ExecuteTasks(ts) =>
-          ts.iterator.flatMap(find).nextOption()
-        case _ =>
-          None
-    engine.execute(find(unit.executionPlan).get)
+    given Context = r.context
+    engine.execute(BenchmarkQueries.queryOf(unit).get)
 
   def main(args: Array[String]): Unit =
     val dir = Files.createTempDirectory("top-n-probe")

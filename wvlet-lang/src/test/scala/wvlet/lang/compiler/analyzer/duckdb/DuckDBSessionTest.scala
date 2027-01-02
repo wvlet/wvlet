@@ -15,7 +15,7 @@ class DuckDBSessionTest extends UniTest:
 
   private def skipIfUnavailable(): Unit =
     if !DuckDB.canExecute then
-      ignore("DuckDB.execute not yet wired on this platform")
+      ignore("libduckdb can't be loaded")
 
   test("session preserves tables across execute calls") {
     skipIfUnavailable()

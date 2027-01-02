@@ -14,7 +14,6 @@
 package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.model.plan.Relation
@@ -87,6 +86,13 @@ class ImpliedJoinEqualitiesTest extends UniTest:
     test(s"return DuckDB's rows for ${label}") {
       compiled(query)(conformance.assertMatches(query, _, engine))
       compiled(query)(conformance.assertMatches(query, _, off))
+      // A class with two columns of one table gets no edges: their equality would be a filter
+      def fired(e: WvletEngine): Boolean =
+        val stages = compiled(query)(e.planStages(_))
+        stages.close()
+        stages.firedRules.contains(Optimization.ImpliedJoinEqualities.name)
+      fired(engine) shouldBe !label.startsWith("a class with two columns")
+      fired(off) shouldBe false
     }
   }
 

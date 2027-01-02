@@ -13,36 +13,19 @@
  */
 package wvlet.lang.engine.distributed
 
-import wvlet.lang.compiler.*
-import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.engine.EngineTPCHBench
-import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.RuntimePlan
-import wvlet.uni.test.UniTest
 
 /** The coordinator's rewrites at natural barriers ([[Replanner]], [[BucketAssignment]]) */
-class ReplannerTest extends UniTest:
-  private val compiler = Compiler(
-    CompilerOptions(sourceFolders = List("spec/tpch"), workEnv = WorkEnv("spec/tpch"))
-  )
-
-  private val engine =
-    val e = WvletEngine(baseDir = "spec/tpch")
-    EngineTPCHBench
-      .tables
-      .foreach(t => e.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
-    e
+class ReplannerTest extends TpchClusterSuite:
+  private val engine = tpchEngine()
 
   // q3 with every join partitioned and its builds marked as broadcast candidates
-  private def q3: StagePlan = cut("q3.wv")
+  private def q3: StagePlan = cut("q3")
 
-  private def cut(file: String): StagePlan =
-    val unit      = compiler.localCompilationUnits.find(_.sourceFile.fileName == file).get
-    val ctx       = compiler.compileSingleUnit(unit).context
-    given Context = ctx
-    val plan      = engine.runtimePlan(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, ctx))
+  private def cut(query: String): StagePlan =
+    val plan = withQuery(query)(engine.runtimePlan(_))
     StageCutter(
       CutOptions()
         .withTasks(4)
@@ -146,7 +129,7 @@ class ReplannerTest extends UniTest:
 
   test("should split a hot bucket on the right side of an inner join with distributed_skew_join") {
     // q8 joins part (left, the build) with lineitem (right) on the part key
-    val plan  = cut("q8.wv")
+    val plan  = cut("q8")
     val stage =
       plan
         .stages
@@ -244,9 +227,6 @@ class ReplannerTest extends UniTest:
   }
 
   test("should switch a join to broadcast its left build and merge its right probe stage") {
-    val unit      = compiler.localCompilationUnits.find(_.sourceFile.fileName == "q8.wv").get
-    val ctx       = compiler.compileSingleUnit(unit).context
-    given Context = ctx
     // q8's filtered part, the left build of its join with lineitem, is broadcastable only by the
     // byte limit, which lineitem is past
     val plan = StageCutter(
@@ -258,7 +238,7 @@ class ReplannerTest extends UniTest:
         .withAdaptiveBroadcastRows(0)
         .withVerifiedBroadcast(true)
         .withVerifiedBroadcastLeft(true)
-    ).cut(engine.runtimePlan(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, ctx)))
+    ).cut(withQuery("q8")(engine.runtimePlan(_)))
     debug(plan.explain)
     val (build, c) =
       plan

@@ -67,7 +67,7 @@ class EngineJoinOrderTest extends UniTest:
     // Scans appear probe side first: the old plan read store_sales, ..., customer_address, customer
     val (ss, ca, c) =
       (order.indexOf("store_sales"), order.indexOf("customer_address"), order.indexOf("customer"))
-    (ss < ca && ca < c) shouldBe false
+    (ss >= 0 && ss < c && c < ca) shouldBe true
   }
 
   test("join the input with a selective equality filter first") {

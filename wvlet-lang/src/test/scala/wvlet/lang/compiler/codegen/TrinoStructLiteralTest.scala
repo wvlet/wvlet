@@ -13,20 +13,11 @@
  */
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
 
-class TrinoStructLiteralTest extends UniTest:
-  private def generateSQL(wv: String, dbType: DBType): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    GenSQL.generateSQL(unit)(using result.context)
-
+class TrinoStructLiteralTest extends UniTest with SqlPrinting:
   test("should print a struct literal as a row cast for Trino") {
     val q =
       """from [['a']] as t(s)
@@ -44,3 +35,18 @@ class TrinoStructLiteralTest extends UniTest:
     generateSQL(q, DBType.Trino).replaceAll("\\s+", " ") shouldContain
       "cast(row(s, n) as row(id varchar, n bigint)) as r"
   }
+
+  test("should keep the type of a field whose name alone says too little for Trino") {
+    def structOf(value: String): String = generateSQL(
+      s"from [[1.55]] as t(d)\nselect r = {price: ${value}}",
+      DBType.Trino
+    ).replaceAll("\\s+", " ")
+    structOf("1.55") shouldContain "row(1.55 as \"price\")"
+    structOf("d * d") shouldContain "row(d * d as \"price\")"
+    structOf("current_timestamp") shouldContain "as timestamp(6)) as \"price\")"
+    structOf("[1, 2]") shouldContain "row(ARRAY[1, 2] as \"price\")"
+    structOf("{n: 1}") shouldContain "row(cast(row(1) as row(n bigint)) as \"price\")"
+    structOf("unknown_type(d)") shouldContain "row(unknown_type(d) as \"price\")"
+  }
+
+end TrinoStructLiteralTest

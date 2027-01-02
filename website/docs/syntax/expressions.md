@@ -37,7 +37,7 @@ SQL uses single quotes for strings and double quotes for names, so `"name"` mean
 | `` `back quote` `` | Column or table name, which requires quotations |
 | `s"... ${expr} ..."` | Interpolated string with expressions. Write `\${` for a literal `${` |
 | `s"""... ${expr} ..."""` | Interpolated string over several lines. `"` and `\` need no escape; only `\${` is one. `sql"""` and `json"""` interpolate the same way |
-| ``s`... ${expr} ...` `` | Interpolated backquote string: a name built from expressions, such as ``s`events_${d}` `` |
+| ``s`... ${expr} ...` `` | Interpolated backquote string: a table name built from expressions, such as ``from s`events_${d}` ``. A column needs its table in front: ``t.s`col_${i}` `` |
 | `sql"sql expr"` | SQL expression used for inline expansion |
 | `sql" ... ${expr} ..."` | Interpolated SQL expression with embedded expressions |
 
@@ -48,7 +48,9 @@ A backslash in a quoted string is a plain character, on every database: `'\n'` i
 A single colon gives a type to something you declare. A double colon converts a value at run time:
 
 - `:` is a **type annotation**, in declarations such as `param: int` and `val name: string`. After a string literal, it makes a typed literal: `'2025-01-01':date` is a date, and `'7 days':duration` is a duration.
-- `::` is a **type cast**. `expr::type` converts a value to the target type, the same as `cast(expr as type)` in SQL: `'2025-01-01'::date`, `price::int`. The SQL forms `cast(expr as type)` and `try_cast(expr as type)` also work; `try_cast` returns NULL when the value can't be converted.
+- `::` is a **type cast**. `expr::type` converts a value to the target type, the same as `cast(expr as type)` in SQL: `'2025-01-01'::date`, `price::int`. The SQL forms `cast(expr as type)` and `try_cast(expr as type)` also work; `try_cast` returns NULL when the value can't be converted. On DuckDB and the Wvlet engine, `'infinity'::date` and `'-infinity'::timestamp` are later and earlier than every other value. *Not released yet: newer than 2026.12.3 (on the Wvlet engine).*
+
+`hugeint` holds 64 bits in Wvlet, as `bigint` does, and a cast of a larger number to it fails. Use a decimal for whole numbers of up to 38 digits: `99999999999999999999::decimal[38,0]`.
 
 ```wvlet run
 select
@@ -192,9 +194,11 @@ select ['a', 'b', 'c'] as arr
 select arr[1] as first_element
 ```
 
+A negative index counts from the end, so `arr[-1]` is the last element. An index past the array gives null. *Not released yet: newer than 2026.12.3.*
+
 An array of arrays, `[[expr, ...], ...]`, represents table rows, as in `from [[1, 'a'], [2, 'b']] as t(id, name)`.
 
-Write a map with `map {k1: v1, k2: v2, ...}`. Unlike in a struct, all keys must have the same type, and all values must have the same type. Write string keys in double quotes:
+Write a map with `map {k1: v1, k2: v2, ...}`. Unlike in a struct, all keys must have the same type, and all values must have the same type. Write string keys in double quotes. A key can also be a whole number, `true`, or `false`, and a bare name is a column:
 
 ```wvlet run
 select map {"a": 1, "b": 2} as m
@@ -217,6 +221,8 @@ Plain key names in a struct don't need quotes:
 select {k1:1, k2:'v1'} as obj
 select obj.k1, obj.k2
 ```
+
+On Trino, structs need version 479 or later, unless all their fields are booleans, integers, floating-point numbers, strings, dates, or JSON.
 
 To turn an array into rows, use [Unnest](./unnest.md).
 
@@ -321,7 +327,7 @@ A duration literal (SQL's interval) supports these units: day, days, hour, hours
 - Hour units: `'1 hour'`, `'24 hours'`
 - Minute and second units: `'30 minutes'`, `'45 seconds'`
 - Month and year units: `'1 month'`, `'3 months'`, `'1 year'`, `'2 years'`
-- Several units: `'1 year 2 months'`, `'1 day 2 hours'`. Trino and Hive have no duration of both months and days, such as `'1 month 2 days'`; add two durations to the date instead.
+- Several units: `'1 year 2 months'`, `'1 day 2 hours'`. Trino and Hive have no duration of both months and days, such as `'1 month 2 days'`, and it is a compile error there; add two durations to the date instead. They also can't cast a text column to a duration.
 
 A date plus a duration is a timestamp on the Wvlet engine and DuckDB. Trino gives a date and accepts only day, month, and year durations there.
 

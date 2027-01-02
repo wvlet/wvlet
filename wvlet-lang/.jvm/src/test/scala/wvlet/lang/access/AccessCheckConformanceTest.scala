@@ -42,7 +42,9 @@ class AccessCheckConformanceTest extends UniTest:
 
   private def sqlOf(file: String, policy: Option[AccessControl]): String =
     // Compile each spec alone: spec/basic files compiled together can see each other's vals
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.DuckDB))
+    val compiler = Compiler(
+      CompilerOptions(workEnv = WorkEnv("spec/basic"), dbType = DBType.DuckDB)
+    )
     policy.foreach(compiler.setAccessControl(Principal.admin, _))
     val unit = CompilationUnit.fromFile(file)
     try
@@ -76,12 +78,22 @@ class AccessCheckConformanceTest extends UniTest:
       case n: Int if n > 100 =>
     }
     val policy = InMemoryAccessControl(AccessPolicy())
-    val diffs  = files.filter { f =>
-      val plain = sqlOf(f, None)
-      // Skip specs whose SQL changes between runs (ulid_string)
-      plain == sqlOf(f, None) && plain != sqlOf(f, Some(policy))
-    }
-    diffs shouldBe Nil
+    val plain  = files.map(f => f -> sqlOf(f, None))
+    // Specs whose SQL changes between runs (ulid_string), or that end in an error, compare nothing
+    val (compared, skipped) = plain.partition((f, sql) =>
+      !sql.startsWith("error:") && sql == sqlOf(f, None)
+    )
+    debug(skipped.map((f, sql) => s"${f}: ${sql.linesIterator.next()}").mkString("\n"))
+    skipped.map((f, _) => f.stripPrefix("spec/basic/")) shouldBe
+      List(
+        "ddl/update-and-upsert.wv",
+        "ddl/write-quoted-columns.wv",
+        "flow-params.wv",
+        "flow-run.wv",
+        "read-wv.wv",
+        "val.wv"
+      )
+    compared.filter((f, sql) => sql != sqlOf(f, Some(policy))).map(_._1) shouldBe Nil
   }
 
   // The in-process engine's catalog after `use database d2`. Each table has a column of its place

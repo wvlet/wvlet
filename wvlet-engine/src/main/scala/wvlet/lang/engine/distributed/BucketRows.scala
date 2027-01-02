@@ -287,7 +287,6 @@ private[distributed] object ColumnRows:
 
   // Copy rows with `put(k, p)` for non-NULL source rows p
   private inline def copyRows(
-      self: ColumnRows,
       srcNulls: Array[Boolean],
       sel: Array[Int],
       rows: Array[Int],
@@ -384,7 +383,7 @@ private[distributed] object ColumnRows:
       v match
         case l: LongVec if l.ptype == ptype =>
           val src = l.values
-          copyRows(this, l.nulls, sel, rows, from, until, at)((k, p) => values(k) = src(p))(setNull)
+          copyRows(l.nulls, sel, rows, from, until, at)((k, p) => values(k) = src(p))(setNull)
           true
         case _ =>
           false
@@ -436,7 +435,7 @@ private[distributed] object ColumnRows:
       v match
         case i: IntVec if i.ptype == ptype =>
           val src = i.values
-          copyRows(this, i.nulls, sel, rows, from, until, at)((k, p) => values(k) = src(p))(setNull)
+          copyRows(i.nulls, sel, rows, from, until, at)((k, p) => values(k) = src(p))(setNull)
           true
         case _ =>
           false
@@ -488,7 +487,7 @@ private[distributed] object ColumnRows:
       v match
         case d: DoubleVec =>
           val src = d.values
-          copyRows(this, d.nulls, sel, rows, from, until, at)((k, p) => values(k) = src(p))(setNull)
+          copyRows(d.nulls, sel, rows, from, until, at)((k, p) => values(k) = src(p))(setNull)
           true
         case _ =>
           false
@@ -540,7 +539,7 @@ private[distributed] object ColumnRows:
       v match
         case b: BoolVec =>
           val src = b.values
-          copyRows(this, b.nulls, sel, rows, from, until, at)((k, p) => values(k) = src(p))(setNull)
+          copyRows(b.nulls, sel, rows, from, until, at)((k, p) => values(k) = src(p))(setNull)
           true
         case _ =>
           false
@@ -597,7 +596,7 @@ private[distributed] object ColumnRows:
       v match
         case s: StrVec =>
           val src = s.values
-          copyRows(this, s.nulls, sel, rows, from, until, at)((k, p) => values(k) = src(p)) { k =>
+          copyRows(s.nulls, sel, rows, from, until, at)((k, p) => values(k) = src(p)) { k =>
             values(k) = null
             setNull(k)
           }
@@ -656,7 +655,7 @@ private[distributed] object ColumnRows:
       v match
         case o: ObjVec if o.ptype == ptype =>
           val src = o.values
-          copyRows(this, o.nulls, sel, rows, from, until, at)((k, p) => values(k) = src(p)) { k =>
+          copyRows(o.nulls, sel, rows, from, until, at)((k, p) => values(k) = src(p)) { k =>
             values(k) = null
             setNull(k)
           }

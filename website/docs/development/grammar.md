@@ -24,7 +24,7 @@ identifier  : IDENTIFIER
             | '*'
             | keyword                  # keywords can be used as identifiers where an identifier is expected
 IDENTIFIER  : (LETTER | '_' | '$') (LETTER | DIGIT | '_')*
-BACKQUOTED_IDENTIFIER: '`' (~'`' | '``')+ '`'
+BACKQUOTED_IDENTIFIER: '`' (~'`')+ '`'
 // All keywords (TokenType.Keyword in WvletToken.scala). Non-reserved keywords
 // (count, concat, flow, stage, route, fork, merge, depends, wait, activate, activity,
 // each, end, call) can also start an expression
@@ -199,7 +199,7 @@ traitDef   : 'trait' identifier typeParams? context? typeExtends? ('=' '{' funDe
 extendDef  : 'extend' qualifiedId 'as' identifier '[' dataType ']' '=' '{' funDef* '}'
 
 // Field constraints must be on the same line as the field
-fieldDef        : identifier ':' identifier typeParams? fieldConstraint*
+fieldDef        : identifier ':' dataType fieldConstraint*
 fieldConstraint : '=' expression
                 | 'not' 'null'
                 | 'primary' 'key'
@@ -218,7 +218,7 @@ defParam   : identifier ':' dataType '*'? ('=' expression)?   # '*' for variable
 
 // A top-level def whose body starts with a query operator
 // (where, select, group, order, limit, agg, add, exclude, shift, rename, pivot, unpivot, test)
-// defines a partial query, applied with `apply name` or `apply name(args)` (`apply` may be `|` or omitted)
+// defines a partial query, applied with `apply name` or `apply name(args)`
 // Only a top-level def has a script, run by `native '<path>'`, or returns rows, `: (name: type, ...)`
 defStatement: 'def' funName defParams? context? (':' (dataType | rowType))? ('=' defBody)?
             | 'def' funName defParams? context? '=' queryBlock+
@@ -342,7 +342,7 @@ queryBlock: '|' queryBlock  // pipe operator for explicit split
           | 'describe'
           | 'debug' '{' (queryBlock | update)* '}'                              # any update but 'update'
           | flowOp
-          | 'apply'? identifier ('(' (functionArg (',' functionArg)*)? ')')?   # partial query application
+          | 'apply' identifier ('(' (functionArg (',' functionArg)*)? ')')?   # partial query application
 
 selectExpr: 'select' 'distinct'? selectItems
           | 'select' 'as' identifier
@@ -438,7 +438,7 @@ primaryExpression : 'this'
 
 array             : '[' (expression (',' expression)* ','?)? ']'
 structField       : (stringLiteral | identifier) ':' expression
-mapEntry          : identifier ':' expression
+mapEntry          : (INTEGER_VALUE | 'true' | 'false' | 'null' | identifier) ':' expression
 functionArg       : 'distinct'? (identifier ('=>' | ':=') expression   # named argument
                                 | identifier ':' expression             # named argument of a table function or flow
                                 | 'since' ':' 'subscription' stringLiteral   # of changes(...)

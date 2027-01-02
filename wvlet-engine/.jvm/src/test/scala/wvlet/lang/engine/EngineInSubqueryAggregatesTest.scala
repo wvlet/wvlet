@@ -159,6 +159,12 @@ class EngineInSubqueryAggregatesTest extends UniTest:
          |group by o_orderpriority
          |select o_orderpriority, l_quantity.sum as q
          |order by o_orderpriority""".stripMargin,
+      // A condition drawn for each row of the table
+      s"""from orders, lineitem
+         |where o_orderkey in ${bigOrders} and o_orderkey = l_orderkey and random() < 2.0
+         |group by o_orderpriority
+         |select o_orderpriority, l_quantity.sum as q
+         |order by o_orderpriority""".stripMargin,
       // The IN target isn't the join key
       s"""from orders, lineitem
          |where o_custkey in ${bigOrders} and o_orderkey = l_orderkey

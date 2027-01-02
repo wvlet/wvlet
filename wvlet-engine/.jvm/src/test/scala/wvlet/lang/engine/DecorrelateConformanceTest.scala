@@ -24,18 +24,13 @@ import wvlet.lang.engine.plan.SourceResolver
 import wvlet.lang.engine.runtime.*
 import wvlet.lang.model.plan.RawSQL
 import wvlet.lang.model.plan.Relation
-import wvlet.uni.json.JSON
-import wvlet.uni.json.JSON.JSONArray
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONBoolean
 import wvlet.uni.json.JSON.JSONLong
 import wvlet.uni.json.JSON.JSONNull
-import wvlet.uni.json.JSON.JSONObject
-import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
-
-import scala.io.Source
-import scala.util.Using
 
 /**
   * Replays the traces of the Lean model of EXISTS / IN decorrelation (formal/, exported by
@@ -52,35 +47,10 @@ import scala.util.Using
 class DecorrelateConformanceTest extends UniTest:
   import RuntimePlan.*
 
-  private val fixture: Map[String, JSONValue] =
-    val text =
-      Using.resource(
-        Source.fromInputStream(
-          getClass.getResourceAsStream("/wvlet/lang/engine/runtime/decorrelate-traces.json")
-        )
-      )(_.mkString)
-    obj(JSON.parse(text))
-
-  private def obj(v: JSONValue): Map[String, JSONValue] =
-    v match
-      case JSONObject(entries) =>
-        entries.toMap
-      case other =>
-        fail(s"Expected a JSON object: ${other.toJSON}")
-
-  private def arr(v: JSONValue): List[JSONValue] =
-    v match
-      case JSONArray(elems) =>
-        elems.toList
-      case other =>
-        fail(s"Expected a JSON array: ${other.toJSON}")
-
-  private def str(v: JSONValue): String =
-    v match
-      case JSONString(s) =>
-        s
-      case other =>
-        fail(s"Expected a JSON string: ${other.toJSON}")
+  private val fixture: Map[String, JSONValue] = LeanFixture.load(
+    getClass,
+    "/wvlet/lang/engine/runtime/decorrelate-traces.json"
+  )
 
   /** A cell: an integer, a boolean, or NULL, as text */
   private def cell(v: JSONValue): String =
@@ -183,7 +153,7 @@ class DecorrelateConformanceTest extends UniTest:
   private val outer = s"from ${left} as l(a, b)"
 
   test("return the model's rows for EXISTS and NOT EXISTS conjuncts as semi and anti joins") {
-    val cases = arr(fixture("exists")).map(obj)
+    val cases = fixture.objects("exists")
     cases.size shouldBe 8
     for c <- cases do
       val w         = str(c("where"))
@@ -196,7 +166,7 @@ class DecorrelateConformanceTest extends UniTest:
   }
 
   test("return the model's rows for EXISTS over an aggregation without a join") {
-    val cases = arr(fixture("existsAggregate")).map(obj)
+    val cases = fixture.objects("existsAggregate")
     cases.size shouldBe 8
     for
       c    <- cases
@@ -215,7 +185,7 @@ class DecorrelateConformanceTest extends UniTest:
   }
 
   test("return the model's rows for IN conjuncts as semi joins") {
-    val cases = arr(fixture("in")).map(obj)
+    val cases = fixture.objects("in")
     cases.size shouldBe 5
     for c <- cases do
       val query =
@@ -228,7 +198,7 @@ class DecorrelateConformanceTest extends UniTest:
   }
 
   test("return the model's rows for EXISTS under OR and NOT as a mark over a left join") {
-    val cases = arr(fixture("marks")).map(obj)
+    val cases = fixture.objects("marks")
     cases.size shouldBe 4
     for c <- cases do
       val e = s"exists ${sub(str(c("where")))}"
@@ -240,7 +210,7 @@ class DecorrelateConformanceTest extends UniTest:
   }
 
   test("return the model's mark flags for EXISTS and NOT EXISTS select items") {
-    val cases = arr(fixture("marks")).map(obj)
+    val cases = fixture.objects("marks")
     cases.size shouldBe 4
     for c <- cases do
       val e     = s"exists ${sub(str(c("where")))}"
@@ -256,7 +226,7 @@ class DecorrelateConformanceTest extends UniTest:
   }
 
   test("return the model's rows and flags for a mark over other correlated conditions") {
-    val cases = arr(fixture("numberedMarks")).map(obj)
+    val cases = fixture.objects("numberedMarks")
     cases.size shouldBe 4
     for c <- cases do
       val e = s"exists ${sub(str(c("where")))}"
@@ -290,7 +260,7 @@ class DecorrelateConformanceTest extends UniTest:
   private def hasFilter(p: RuntimePlan): Boolean = nodes(p).exists(_.isInstanceOf[Filter])
 
   test("place each conjunct over a semi or anti join as the pushdown model does") {
-    val cases = arr(fixture("pushdown")).map(obj)
+    val cases = fixture.objects("pushdown")
     cases.size shouldBe 24
     for c <- cases do
       val kind               = str(c("kind"))

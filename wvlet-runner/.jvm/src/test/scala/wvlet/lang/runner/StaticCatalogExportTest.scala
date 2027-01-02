@@ -14,6 +14,9 @@
 package wvlet.lang.runner
 
 import wvlet.uni.test.UniTest
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.SQLFunction
 import wvlet.lang.catalog.StaticCatalogExporter
 import wvlet.lang.compiler.CompilationUnit
@@ -175,6 +178,41 @@ class StaticCatalogExportTest extends UniTest:
     finally
       duckdb.close()
     end try
+  }
+
+  test("skip schemas that the exported files can't hold") {
+    Files.createDirectories(Path.of("target"))
+    val dir    = Files.createTempDirectory(Path.of("target"), "static-catalog-names").toString
+    val orders = Catalog.TableDef(
+      Catalog.TableName(None, None, "orders"),
+      Seq(Catalog.TableColumn("id", DataType.LongType))
+    )
+    val written = StaticCatalogExporter.exportSchemas(
+      "memory",
+      List("a`b", "a\tb", "sales", "Sales"),
+      _ => Seq(orders),
+      dir
+    )
+    written.head shouldBe s"${dir}/memory/sales.wv"
+    // Both are kept where the file system tells them apart
+    written.foreach { path =>
+      val schema = SourceIO.fileName(path).stripSuffix(".wv")
+      SourceIO.readAsString(path) shouldContain s"table orders in memory.${schema} = {"
+    }
+    SourceIO.listFiles(s"${dir}/memory").size shouldBe written.size
+    // Also when the file of an earlier import has the other spelling
+    val again = Files.createTempDirectory(Path.of("target"), "static-catalog-again").toString
+    def exportTo(schemas: String*) = StaticCatalogExporter.exportSchemas(
+      "memory",
+      schemas.toList,
+      _ => Seq(orders),
+      again
+    )
+    exportTo("Sales")
+    exportTo("sales", "Sales").size shouldBe written.size
+    intercept[WvletLangException] {
+      StaticCatalogExporter.exportSchemas("a`b", List("sales"), _ => Seq(orders), dir)
+    }.statusCode shouldBe StatusCode.INVALID_ARGUMENT
   }
 
   test("export DuckDB functions as Wvlet defs and compile a call offline") {

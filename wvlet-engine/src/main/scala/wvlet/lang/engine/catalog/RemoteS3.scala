@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog
 import java.io.OutputStream
 import wvlet.lang.compiler.remote.RemoteLocation
 import wvlet.lang.engine.exec.RemoteCall
+import wvlet.lang.skill.SkillEnv
 import wvlet.uni.cloud.AwsCredentialsProvider
 import wvlet.uni.cloud.CloudException
 import wvlet.uni.log.LogSupport
@@ -42,21 +43,27 @@ private[engine] object RemoteS3 extends LogSupport:
   private val regions = scala.collection.mutable.HashMap.empty[String, String]
 
   /** The endpoint that the AWS environment names, which uni doesn't look for */
-  def environmentEndpoint: Option[String] = Seq("AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL")
-    .flatMap(sys.env.get)
-    .find(_.nonEmpty)
+  def environmentEndpoint: Option[String] =
+    Seq("AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL").flatMap(SkillEnv.get).headOption
+
+  /**
+    * The endpoint of `s`; once another process has resolved `s`, this one's environment is ignored
+    */
+  private[engine] def endpointOf(
+      s: S3Settings,
+      environment: => Option[String] = environmentEndpoint
+  ): Option[String] =
+    if s.resolved then
+      s.endpoint
+    else
+      s.endpoint.orElse(environment)
 
   /** uni's S3 config of `s`, with what is unset from the AWS environment and profile */
   def config(s: S3Settings): S3Config = configs.synchronized {
     configs.getOrElseUpdate(
       s, {
-        val base     = S3Config.default.withPathStyle(s.pathStyle)
-        val endpoint =
-          if s.resolved then
-            s.endpoint
-          else
-            s.endpoint.orElse(environmentEndpoint)
-        val withEndpoint = endpoint.fold(base)(base.withEndpoint)
+        val base         = S3Config.default.withPathStyle(s.pathStyle)
+        val withEndpoint = endpointOf(s).fold(base)(base.withEndpoint)
         // Resolved once: it reads ~/.aws/config
         val region = s.region.getOrElse(withEndpoint.resolvedRegion)
         val c      = withEndpoint.withRegion(region)

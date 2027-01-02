@@ -423,8 +423,6 @@ private[lang] object MissingColumnCheck:
           visitItems(a.newColumns, inputs)
         case p: PrependColumnsToRelation =>
           visitItems(p.newColumns, inputs)
-        case t: Transform =>
-          visitItems(t.transformItems, inputs)
         case g: GroupBy =>
           // A select that repeats the key's name isn't an alias for it
           g.groupingKeys
@@ -445,6 +443,18 @@ private[lang] object MissingColumnCheck:
           }
         case u: Unpivot =>
           u.unpivotKey.targetColumns.foreach(checkSharedKey(_, inputs, bound))
+        // These read only their own input, and `exclude` drops every column of a shared name
+        case e: ExcludeColumnsFromRelation =>
+          e.columnNames
+            .foreach {
+              case i: Identifier =>
+                missingIn(i, List(r.inputRelationType), bound).foreach(missing += _)
+              case _ =>
+            }
+        case c: RenameColumnsFromRelation =>
+          c.renames.foreach((from, _) => visitExpr(from, List(r.inputRelationType), bound))
+        case s: ShiftColumns =>
+          s.shiftItems.foreach(visitExpr(_, List(r.inputRelationType), bound))
         case s: FlowShell if s.forEachKey.isDefined =>
           visitItems(s.forEachKey.toList ++ ShellStage.holesOf(s), inputs)
         case s: Sort =>
@@ -476,8 +486,6 @@ private[lang] object MissingColumnCheck:
             Nil
         case s: Selection =>
           s.inputRelationType :: sortInputs(s.child, key)
-        case d: Distinct =>
-          sortInputs(d.child, key)
         case f: Filter =>
           sortInputs(f.child, key)
         case _ =>
@@ -493,12 +501,6 @@ private[lang] object MissingColumnCheck:
           visitPlan(i.in, scope, bound)
         case i: NotInRelation =>
           visit(i.a)
-          visitPlan(i.in, scope, bound)
-        case i: TupleInRelation =>
-          visit(i.tuple)
-          visitPlan(i.in, scope, bound)
-        case i: TupleNotInRelation =>
-          visit(i.tuple)
           visitPlan(i.in, scope, bound)
         case l: LambdaExpr =>
           visitExpr(l.body, scope, bound ++ l.args.map(_.leafName.toLowerCase))

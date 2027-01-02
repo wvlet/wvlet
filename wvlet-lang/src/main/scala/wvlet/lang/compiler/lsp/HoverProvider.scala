@@ -18,9 +18,9 @@ import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.MethodSymbolInfo
 import wvlet.lang.compiler.ModelSymbolInfo
 import wvlet.lang.compiler.Name
+import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.analyzer.FunctionInliner
 import wvlet.lang.model.DataType
-import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.SyntaxTreeNode
 import wvlet.lang.model.expr.NameExpr
@@ -353,7 +353,7 @@ object HoverProvider:
   private def markdownFor(node: SyntaxTreeNode): Option[String] =
     node match
       case m: ModelScan =>
-        Some(modelMarkdown(m.name.name, Nil, m.relationType))
+        Some(modelMarkdown(m.name.name, paramsOf(m.symbol), m.relationType))
       case m: ModelDef =>
         Some(modelMarkdown(m.name.name, m.params, m.relationType))
       case t: TypeDef =>
@@ -365,6 +365,13 @@ object HoverProvider:
       case _ =>
         None
 
+  private def paramsOf(model: Symbol): List[DefArg] =
+    model.tree match
+      case m: ModelDef =>
+        m.params
+      case _ =>
+        Nil
+
   /**
     * If the given name expression resolves to a model symbol, render the model signature. Otherwise
     * `None`.
@@ -375,7 +382,7 @@ object HoverProvider:
         case msi: ModelSymbolInfo =>
           msi.dataType match
             case rt: RelationType =>
-              Some(modelMarkdown(e.leafName, Nil, rt))
+              Some(modelMarkdown(e.leafName, paramsOf(e.symbol), rt))
             case _ =>
               None
         case _ =>

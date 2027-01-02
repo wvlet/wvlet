@@ -24,7 +24,9 @@ abstract class Type:
   def typeDescription: String
   def isFunctionType: Boolean = false
   def isResolved: Boolean
-  def isNotResolved: Boolean                          = !isResolved
+
+  /** Whether this is a type of texts, with or without a declared length */
+  def isText: Boolean                                 = false
   def isBound: Boolean                                = true
   def bind(typeArgMap: Map[TypeName, DataType]): Type =
     this match
@@ -47,21 +49,14 @@ object Type:
     * Represents a type error with an error message
     */
   case class ErrorType(msg: String) extends Type:
-    override def typeDescription: String = s"ErrorType($msg)"
+    override def typeDescription: String = s"ErrorType(${msg})"
     override def isResolved: Boolean     = false
-
-  /**
-    * Represents the unit type (no value produced)
-    */
-  case object UnitType extends Type:
-    override def typeDescription: String = "Unit"
-    override def isResolved: Boolean     = true
 
   /**
     * Type variable for type inference (future use)
     */
   case class TypeVar(id: Int) extends Type:
-    override def typeDescription: String = s"?T$id"
+    override def typeDescription: String = s"?T${id}"
     override def isResolved: Boolean     = false
 
   case class ImportType(i: Import) extends Type:

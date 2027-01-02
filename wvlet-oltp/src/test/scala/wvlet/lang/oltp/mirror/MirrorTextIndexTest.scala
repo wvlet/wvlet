@@ -16,7 +16,6 @@ package wvlet.lang.oltp.mirror
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.search.TextAnalyzer
-import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.lstore.CatalogCodec
 import wvlet.lang.engine.catalog.lstore.CatalogOp

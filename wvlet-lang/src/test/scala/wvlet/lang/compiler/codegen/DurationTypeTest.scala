@@ -13,13 +13,14 @@
  */
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.parser.DataTypeParser
 import wvlet.lang.compiler.parser.SqlParser
-import wvlet.lang.compiler.parser.WvletParser
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.ArrayType
 import wvlet.lang.model.DataType.DurationType
@@ -28,11 +29,12 @@ import wvlet.lang.model.DataType.DurationType
   * Wvlet's duration type is SQL's INTERVAL: Wvlet sources write `duration`, engine and SQL type
   * names say `interval`, and generated SQL keeps INTERVAL
   */
-class DurationTypeTest extends UniTest:
+class DurationTypeTest extends UniTest, SqlPrinting:
 
-  private def wvletToSQL(wv: String, dbType: DBType): String =
-    val plan = WvletParser(CompilationUnit.fromWvletString(wv)).parse()
-    SqlGenerator(CodeFormatterConfig(sqlDBType = dbType)).print(plan).replaceAll("\\s+", " ")
+  private def wvletToSQL(wv: String, dbType: DBType): String = printSQL(wv, dbType).replaceAll(
+    "\\s+",
+    " "
+  )
 
   private def sqlToWvlet(sql: String): String =
     val plan = SqlParser(CompilationUnit.fromSqlString(sql)).parse()
@@ -84,13 +86,23 @@ class DurationTypeTest extends UniTest:
         "1.5 hours"       -> "interval '90' minute",
         "1.5 seconds"     -> "interval '1.5' second",
         "0.5 years"       -> "interval '6' month",
-        // Trino has no interval of both months and days
-        "1 month 2 days"  -> "interval '1 month 2 days'",
-        "2 days 03:00:00" -> "interval '2 days 03:00:00'",
-        "0.5 months"      -> "interval '0.5 months'"
+        "1 day"           -> "interval '1' day"
       )
     do
       wvletToSQL(s"select '${text}':duration as d", DBType.Trino) shouldContain expected
+  }
+
+  test("should refuse a duration that no single INTERVAL of Trino or Hive holds") {
+    for
+      t    <- List(DBType.Trino, DBType.Hive)
+      text <- List("1 month 2 days", "2 days 03:00:00", "0.5 months")
+    do
+      val e = intercept[WvletLangException] {
+        wvletToSQL(s"select '${text}':duration as d", t)
+      }
+      e.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+      e.getMessage shouldContain "one by one"
+      wvletToSQL(s"select '${text}':duration as d", DBType.DuckDB) shouldContain text
   }
 
   test("should separate the units of an INTERVAL with commas for Snowflake") {
@@ -125,7 +137,7 @@ class DurationTypeTest extends UniTest:
           "'1 hour 30 minutes'",
           "'90' minute"
         ),
-        ("interval '1 month 2 days'", "'1 month 2 days'", "'1 month 2 days'", "'1 month 2 days'")
+        ("interval '1 week 2 days'", "'1 week 2 days'", "'1 week 2 days'", "'9' day")
       )
     do
       val wv = sqlToWvlet(s"select ${literal} as d")
@@ -153,6 +165,14 @@ class DurationTypeTest extends UniTest:
   test("should keep INTERVAL in casts to duration") {
     val sql = wvletToSQL("from [['1 day']] as t(x)\nselect x::duration as d", DBType.Trino)
     sql shouldContain "as interval)"
+  }
+
+  test("should cast only the text of a duration on Trino and Hive") {
+    for t <- List(DBType.Trino, DBType.Hive) do
+      generateSQL("select '2 days'::duration as d", t) shouldContain "interval '2' day"
+      intercept[WvletLangException](
+        generateSQL("from [['1 day']] as t(x)\nselect x::duration as d", t)
+      ).statusCode shouldBe StatusCode.NOT_IMPLEMENTED
   }
 
   test("should print a SQL interval literal as a Wvlet duration literal") {

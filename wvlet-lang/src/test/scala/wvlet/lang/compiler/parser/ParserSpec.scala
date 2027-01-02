@@ -4,7 +4,13 @@ import wvlet.uni.test.UniTest
 import wvlet.lang.compiler.CompilationUnit
 
 trait ParserSpec(specPath: String, ignoredSpec: Map[String, String] = Map.empty) extends UniTest:
-  for unit <- CompilationUnit.fromPath(specPath) do
+  private val specs = CompilationUnit.fromPath(specPath)
+
+  test(s"find the specs of ${specPath}") {
+    specs.nonEmpty shouldBe true
+  }
+
+  for unit <- specs do
     val specName = unit.sourceFile.relativeFilePath.replaceAll("/", ":")
     // Rename spec path's / (slash) to : to enable filtering by test names
     test(s"parse ${specName}") {
@@ -48,13 +54,8 @@ class ParserSpecSqlTrino extends ParserSpec("spec/sql/trino")
 class ParserSpecSqlHive
     extends ParserSpec(
       "spec/sql/hive",
-      Map(
-        "hive-data-types.sql" -> "Temporarily ignored - complex Hive data types not yet supported"
-      )
+      Map("stored-as-unsupported.sql" -> "STORED AS isn't parsed yet")
     )
 
 // Update SQL
 class ParserSpecSqlUpdate extends ParserSpec("spec/sql/update")
-
-// Markdown
-class ParserSpecMarkdown extends ParserSpec("spec/markdown")

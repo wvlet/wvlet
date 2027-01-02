@@ -6,7 +6,6 @@ import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.expr.DotRef
 import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.expr.InterpolatedString

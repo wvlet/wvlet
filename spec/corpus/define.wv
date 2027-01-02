@@ -63,7 +63,7 @@ select x.a, y.b
 -- sql: select id from t where v > 8 and p
 def adult = where v > 8 | where p
 from t
-| adult
+apply adult
 select id
 
 -- case: a model in exists

@@ -1,21 +1,13 @@
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
-import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.DBType
 
 /**
   * Raw SQL used as a relation inside generated SQL is a parenthesized subquery
   */
-class RawSqlRelationTest extends UniTest:
-
-  private def generateSQL(wv: String): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv(".")))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    GenSQL.generateSQL(unit)(using result.context)
+class RawSqlRelationTest extends UniTest with SqlPrinting:
 
   test("should emit top-level raw SQL as is") {
     val sql = generateSQL("""from sql"select 1 as x"""")
@@ -38,6 +30,35 @@ class RawSqlRelationTest extends UniTest:
     left shouldNotContain "from select"
     val unaliased = generateSQL("""from [[1]] as t(x) cross join sql"select 1 as y" select t.x""")
     unaliased shouldContain "cross join (\n"
+  }
+
+  private def flat(sql: String): String = sql.replaceAll("\\s+", " ")
+
+  test("should put raw SQL in parentheses as an input of a set operation") {
+    for t <- List(DBType.DuckDB, DBType.Trino, DBType.Hive) do
+      flat(generateSQL("""from a concat { from sql"select * from b limit 5" }""", t)) shouldContain
+        "union all select * from ( select * from b limit 5 ) as t"
+      flat(generateSQL("""from sql"select * from b limit 5" concat { from a }""", t)) shouldContain
+        "select * from ( select * from b limit 5 ) as t union all"
+    // The parenthesis isn't part of the comment
+    generateSQL("""from a except { from sql"select 1 as x -- one" }""") shouldContain "-- one\n"
+    generateSQL(
+      """from a concat { from sql"select 1 as x -- one" test _.size should be 1 }"""
+    ) shouldContain "-- one\n"
+  }
+
+  test("should put rows that Trino samples in parentheses as an input of a set operation") {
+    flat(generateSQL("from a concat { from b sample 5 }", DBType.Trino)) shouldContain
+      "union all (select * from b order by random() limit 5)"
+  }
+
+  test("should keep the name of a sampled table for the operators that read it") {
+    flat(
+      generateSQL(
+        "from edges as e sample 100 apply reachable(e.src, e.dst, max_depth = 3)",
+        DBType.Trino
+      )
+    ) shouldContain "limit 100 ) as e"
   }
 
 end RawSqlRelationTest

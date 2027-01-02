@@ -17,7 +17,6 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.lstore.CatalogOp
-import wvlet.lang.engine.catalog.lstore.CatalogOp.AddFiles
 import wvlet.lang.engine.catalog.lstore.CatalogSemantics
 import wvlet.lang.engine.catalog.lstore.CatalogView
 import wvlet.lang.engine.catalog.lstore.LogCatalog

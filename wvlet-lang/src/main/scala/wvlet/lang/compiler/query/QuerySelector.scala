@@ -4,7 +4,6 @@ import wvlet.lang.api.LinePosition
 import wvlet.lang.api.Span
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.model.expr.NameExpr
 import wvlet.lang.model.plan.*
 
 object QuerySelector:
@@ -129,10 +128,11 @@ object QuerySelector:
         unit.sourceFile.length - 1
       else
         val offset = unit.sourceFile.offsetAt(linePosition)
-        if selection == QuerySelection.Single then
-          statementNear(unit, offset).map(_.span.end).getOrElse(offset)
-        else
-          offset
+        selection match
+          case QuerySelection.Single =>
+            statementNear(unit, offset).map(_.span.end).getOrElse(offset)
+          case _ =>
+            offset
 
     selectQuery(unit.resolvedPlan, targetOffset, selection)
 
@@ -169,18 +169,6 @@ object QuerySelector:
             }
           }
           .getOrElse(inputPlan)
-      case QuerySelection.AllBefore =>
-        inputPlan.match
-          case p: PackageDef =>
-            val stmts = List.newBuilder[TopLevelStatement]
-            p.traverseChildren {
-              case t: TopLevelStatement
-                  if t.span.end <= targetOffset || t.span.containsInclusive(targetOffset) =>
-                stmts += t
-            }
-            p.copy(statements = stmts.result())
-          case _ =>
-            inputPlan
       case QuerySelection.All =>
         inputPlan
     end match

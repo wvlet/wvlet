@@ -84,6 +84,19 @@ class JoinEnumeratorTest extends UniTest:
           fail(s"No plan for ${g}")
   }
 
+  test("should place every input and condition once in the greedy search") {
+    val rnd = Random(42)
+    for
+      _ <- 0 until 100
+      g = randomGraph(rnd, 2 + rnd.nextInt(JoinEnumerator.MaxInputs + 2))
+      options <- Seq(options, options.withDisabled(Optimization.ReorderJoins))
+    do
+      val (tree, remaining) = JoinOrderOptimizer(options).greedyPlan(g, TreeSearch)
+      leaves(tree).sorted shouldBe g.inputs.indices.toList
+      (conds(tree) ++ remaining).sorted shouldBe g.edges.map(_.cond).sorted
+      validate(tree, g)
+  }
+
   test("should join the inputs of `together` with each other first, for no less cost") {
     val rnd                           = Random(7)
     def sets(t: Tree): List[Set[Int]] =

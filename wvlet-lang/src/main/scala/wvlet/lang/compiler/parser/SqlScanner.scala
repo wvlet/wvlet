@@ -1,15 +1,10 @@
 package wvlet.lang.compiler.parser
 
-import wvlet.lang.api.LinePosition
-import wvlet.lang.api.SourceLocation
-import wvlet.lang.api.Span
-import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.SourceFile
 import wvlet.lang.compiler.parser.Tokens.*
 
 import scala.annotation.switch
 import java.nio.charset.StandardCharsets
-import wvlet.lang.api.StatusCode
 
 class SqlScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig())
     extends ScannerBase[SqlToken](sourceFile, config):
@@ -82,9 +77,14 @@ class SqlScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig()
           'f' | 'g' | 'h' | 'i' | 'j' | 'k' | 'l' | 'm' | 'n' | 'o' | 'p' | 'q' | 'r' | 's' | 't' |
           'u' | 'v' | 'w' | 'x' | 'y' | 'z' =>
         getIdentifier()
-      case '~' | '!' | '@' | '#' | '$' | '%' | '^' | '*' | '+' | '<' | '>' | '?' | ':' | '=' | '&' |
-          '|' | '\\' =>
+      case '~' | '!' | '@' | '#' | '$' | '%' | '^' | '*' | '+' | '<' | '>' | ':' | '=' | '&' | '|' |
+          '\\' =>
         getOperator()
+      case '?' =>
+        // A parameter, which no operator starts with: `?::int`
+        putChar(ch)
+        nextChar()
+        finishNamedToken()
       case '-' =>
         scanHyphen()
       case '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' =>
@@ -106,6 +106,9 @@ class SqlScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig()
     end match
 
   end fetchToken
+
+  /** No operator of SQL has a sign or the start of a parameter after its first character */
+  override protected def signEndsOperator: Boolean = true
 
   /** SQL has no doc comments: `---` starts a line comment */
   override protected def getDocComment(): Unit = getLineComment()

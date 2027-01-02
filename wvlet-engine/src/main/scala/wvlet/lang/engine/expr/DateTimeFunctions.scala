@@ -72,27 +72,18 @@ object DateTimeFunctions:
 
   /** A part of a time of day; 24:00:00 is hour 24, as DuckDB extracts it */
   def timePart(part: String, micros: Long): Long =
-    val seconds = micros / ValueOps.MicrosPerSecond
-    part.toLowerCase match
-      case "hour" | "hours" | "h" =>
-        seconds / 3600L
-      case "minute" | "minutes" | "m" =>
-        Math.floorMod(seconds / 60L, 60L)
-      case "second" | "seconds" | "s" =>
-        Math.floorMod(seconds, 60L)
-      case "millisecond" | "milliseconds" | "ms" =>
-        Math.floorMod(micros / 1000L, 60000L)
-      case "microsecond" | "microseconds" | "us" =>
-        Math.floorMod(micros, 60L * ValueOps.MicrosPerSecond)
-      case other =>
-        val unit = other.toUpperCase
+    DateParts.partOf(part) match
+      case p if p >= DateParts.Hour && p <= DateParts.Microsecond =>
+        DateParts.valueOf(p, 0, micros)
+      case _ =>
+        val unit = part.toUpperCase
         throw StatusCode.INVALID_ARGUMENT.newException(s"time units ${unit} not recognized")
 
   /** The full English day name (Monday, ...) */
-  def dayName(micros: Long): String = dayNames(isoDow(dayOf(micros)) - 1)
+  def dayName(day: Int): String = dayNames(isoDow(day) - 1)
 
   /** The full English month name (January, ...) */
-  def monthName(micros: Long): String = monthNames(ValueOps.civilFromDays(dayOf(micros))._2 - 1)
+  def monthName(day: Int): String = monthNames(ValueOps.civilFromDays(day)._2 - 1)
 
   /** The ISO-8601 week, 1 to 53, of the year that [[isoYear]] gives */
   def isoWeek(day: Int): Long =
@@ -103,9 +94,7 @@ object DateTimeFunctions:
     ((thursday - jan1) / 7 + 1).toLong
 
   /** The ISO-8601 week-numbering year: the year of the Thursday in the same ISO week */
-  def isoYear(micros: Long): Long =
-    val day = dayOf(micros)
-    ValueOps.civilFromDays(day - isoDow(day) + 4)._1.toLong
+  def isoYear(day: Int): Long = ValueOps.civilFromDays(day - isoDow(day) + 4)._1.toLong
 
   /**
     * DuckDB's `date_sub(part, start, end)`: the number of complete parts from start to end
@@ -183,10 +172,6 @@ object DateTimeFunctions:
         i += 1
     found
 
-  private def parseError(s: String, format: String) = StatusCode
-    .INVALID_ARGUMENT
-    .newException(s"Could not parse string \"${s}\" according to format specifier \"${format}\"")
-
   /**
     * A timestamp in the codes that DuckDB's `strftime` knows, failing for others. `zoned` says that
     * it is an instant, whose zone %Z names
@@ -254,19 +239,19 @@ object DateTimeFunctions:
           else
             "PM"
         case 'B' =>
-          monthName(micros)
+          monthName(day)
         case 'b' =>
-          monthName(micros).take(3)
+          monthName(day).take(3)
         case 'A' =>
-          dayName(micros)
+          dayName(day)
         case 'a' =>
-          dayName(micros).take(3)
+          dayName(day).take(3)
         case 'u' =>
           monday.toString
         case 'w' =>
           (monday % 7).toString
         case 'G' =>
-          year(isoYear(micros).toInt)
+          year(isoYear(day).toInt)
         case 'V' =>
           two(isoWeek(day).toInt)
         case 'U' =>
@@ -326,9 +311,23 @@ object DateTimeFunctions:
   /**
     * Parse `s` with strftime codes, as DuckDB's `strptime`: the whole string must match. Returns
     * microseconds since the epoch: an instant when the format has `%z` or `%Z`, a wall-clock time
-    * otherwise. Returns None when the string does not match
+    * otherwise. Returns None when the string does not match. `infinity`, `-infinity`, and `epoch`
+    * match every format
     */
-  def strptime(s: String, format: String): Option[Long] =
+  def strptime(s: String, format: String): Option[Long] = specialTime(s.trim).orElse(
+    strptimeByFormat(s, format)
+  )
+
+  private def specialTime(t: String): Option[Long] =
+    val infinite = ValueOps.infinitySign(t)
+    if infinite != 0 then
+      Some(infinite * Long.MaxValue)
+    else if t.equalsIgnoreCase("epoch") then
+      Some(0L)
+    else
+      None
+
+  private def strptimeByFormat(s: String, format: String): Option[Long] =
     var pos                     = 0
     var year                    = 1900
     var month                   = 1
@@ -342,33 +341,21 @@ object DateTimeFunctions:
     var offsetSec: Option[Long] = None
     var zone: Option[String]    = None
     var ok                      = true
-    // Digits read by the last readInt (after any skipped spaces)
+    // Digits read by the last readInt
     var digitsRead = 0
 
-    def readInt(maxDigits: Int, signed: Boolean = false): Option[Int] =
-      // Spaces before a number are skipped, as in DuckDB
-      while pos < s.length && s.charAt(pos) == ' ' do
+    def digit(i: Int): Boolean = i < s.length && s.charAt(i) >= '0' && s.charAt(i) <= '9'
+
+    def skipSpaces(): Unit =
+      while pos < s.length && s.charAt(pos).isWhitespace do
         pos += 1
+
+    def readInt(maxDigits: Int): Option[Int] =
       val start = pos
-      var neg   = false
-      if signed && pos < s.length && (s.charAt(pos) == '-' || s.charAt(pos) == '+') then
-        neg = s.charAt(pos) == '-'
+      while pos - start < maxDigits && digit(pos) do
         pos += 1
-      val digitsStart = pos
-      while pos < s.length && pos - digitsStart < maxDigits && s.charAt(pos).isDigit do
-        pos += 1
-      digitsRead = pos - digitsStart
-      if pos == digitsStart then
-        pos = start
-        None
-      else
-        val v = s.substring(digitsStart, pos).toInt
-        Some(
-          if neg then
-            -v
-          else
-            v
-        )
+      digitsRead = pos - start
+      Option.when(digitsRead > 0)(s.substring(start, pos).toInt)
 
     def readName(names: IndexedSeq[String], abbreviated: Boolean): Option[Int] =
       val candidates = names
@@ -397,13 +384,15 @@ object DateTimeFunctions:
         case None =>
           ok = false
 
+    // DuckDB skips spaces around the text and where the format has one, and nowhere else
+    skipSpaces()
     var i = 0
     while ok && i < format.length do
       val c = format.charAt(i)
       if c == '%' && i + 1 < format.length then
         format.charAt(i + 1) match
           case 'Y' =>
-            set(readInt(4, signed = true))(year = _)
+            set(readInt(4))(year = _)
           case 'y' =>
             set(readInt(2)) { y =>
               year =
@@ -421,7 +410,10 @@ object DateTimeFunctions:
           case 'H' =>
             set(readInt(2))(hour = _)
           case 'I' =>
-            set(readInt(2))(hour = _)
+            set(readInt(2)) { h =>
+              hour = h
+              ok = h >= 1 && h <= 12
+            }
           case 'M' =>
             set(readInt(2))(minute = _)
           case 'S' =>
@@ -497,13 +489,20 @@ object DateTimeFunctions:
         end match
         i += 2
       else
-        if pos < s.length && s.charAt(pos) == c then
+        if c == ' ' then
+          // Spaces of the format match one or more of the text, also tabs and newlines
+          ok = pos < s.length && s.charAt(pos).isWhitespace
+          skipSpaces()
+          while i + 1 < format.length && format.charAt(i + 1) == ' ' do
+            i += 1
+        else if pos < s.length && s.charAt(pos) == c then
           pos += 1
         else
           ok = false
         i += 1
       end if
     end while
+    skipSpaces()
 
     if !ok || pos != s.length then
       None
@@ -553,6 +552,6 @@ object DateTimeFunctions:
         }
     end if
 
-  end strptime
+  end strptimeByFormat
 
 end DateTimeFunctions

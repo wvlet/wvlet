@@ -369,7 +369,11 @@ object Aggregates:
       case "avg" | "mean" if out == PType.IntervalT =>
         IntervalAvg()
       case "avg" | "mean" =>
-        Avg()
+        argTypes.headOption match
+          case Some(d: PType.Decimal) =>
+            AvgDecimal(d.scale)
+          case _ =>
+            Avg()
       case "min" =>
         MinMax(out, isMax = false, bytes = byteMinMax)
       case "max" =>
@@ -732,6 +736,13 @@ object Aggregates:
         g += 1
       b.result()
 
+    /** The sum of group g as a double, also past 38 digits. 0 without values */
+    private[exec] def double(g: Int): Double =
+      if big(g) == null then
+        Kernels.decimalToDouble(sums(g), ptype.scale)
+      else
+        big(g).add(JBigDecimal.valueOf(sums(g), ptype.scale)).doubleValue
+
   end SumDecimal
 
   final class SumIf(inner: Accumulator) extends Accumulator:
@@ -795,21 +806,6 @@ object Aggregates:
       val v = args(0)
       if v.ptype == PType.Null then
         return
-      v.ptype match
-        case d: PType.Decimal =>
-          // Sum decimals exactly per batch to avoid accumulating binary rounding errors
-          val u = Kernels.asUnscaled(v, d.scale)
-          if u != null then
-            val scale = math.pow(10, d.scale)
-            var i     = 0
-            while i < n do
-              if !v.isNull(i) then
-                val g = groups(i)
-                sums(g) += u(i) / scale
-                counts(g) += 1
-              i += 1
-            return
-        case _ =>
       val a = Kernels.asDoubles(v)
       var i = 0
       while i < n do
@@ -834,6 +830,46 @@ object Aggregates:
       DoubleVec(o, nulls)
 
   end Avg
+
+  /**
+    * avg of decimals: their exact sum, divided once, as `TwoPhaseAgg.finish` computes it, so that
+    * the last digits don't depend on the plan
+    */
+  final class AvgDecimal(scale: Int) extends Accumulator:
+    private val sum                       = SumDecimal(PType.decimal(38, scale))
+    private val count                     = CountNonNull()
+    def ptype: PType                      = PType.Float64
+    protected def grow(newCap: Int): Unit =
+      sum.ensureGroups(newCap)
+      count.ensureGroups(newCap)
+
+    def update(groups: Array[Int], n: Int, args: Array[Vec]): Unit =
+      if args(0).ptype != PType.Null then
+        sum.update(groups, n, args)
+        count.update(groups, n, args)
+
+    override def updateSelected(groups: Array[Int], n: Int, src: Vec, sel: Array[Int]): Boolean =
+      sum.updateSelected(groups, n, src, sel) && {
+        count.updateSelected(groups, n, src, sel)
+      }
+
+    def result(numGroups: Int): Vec =
+      // A running window asks for the result after every row, so nothing else is allocated
+      val o                     = new Array[Double](numGroups)
+      var nulls: Array[Boolean] = null
+      var g                     = 0
+      while g < numGroups do
+        val n = count.counts(g)
+        if n == 0 then
+          if nulls == null then
+            nulls = new Array[Boolean](numGroups)
+          nulls(g) = true
+        else
+          o(g) = sum.double(g) / n
+        g += 1
+      DoubleVec(o, nulls)
+
+  end AvgDecimal
 
   /**
     * The min or max of each group, or with `keepFirst` its first non-NULL value (any_value), held
@@ -938,7 +974,7 @@ object Aggregates:
             if !seen(g) then
               val x = v.get(i)
               if x != null then
-                objs(g) = x
+                objs(g) = FlatDoubles.detach(x)
                 seen(g) = true
             i += 1
         case _ =>
@@ -948,12 +984,12 @@ object Aggregates:
             if x != null then
               val g = groups(i)
               if !seen(g) then
-                objs(g) = x
+                objs(g) = FlatDoubles.detach(x)
                 seen(g) = true
               else
                 val c = ValueOps.compare(x, objs(g))
                 if (isMax && c > 0) || (!isMax && c < 0) then
-                  objs(g) = x
+                  objs(g) = FlatDoubles.detach(x)
             i += 1
       end match
 
@@ -1107,7 +1143,7 @@ object Aggregates:
                 ValueOps.compare(key, cur) < 0
             )
           then
-            keys(g) = key
+            keys(g) = FlatDoubles.detach(key)
             values(g) = FlatDoubles.detach(v.get(i))
         i += 1
 
@@ -1224,11 +1260,13 @@ object Aggregates:
         )
     )
 
-  // An entry of a map from values to counts: its node, slot, and boxed count
-  private val CountedEntryBytes = 80L
+  /** Counts each value of a group. Values are the same as in GROUP BY, also NaN and lists */
+  abstract class CountingAccumulator extends CollectingAccumulator:
+    import CountingAccumulator.*
 
-  /** The count of each value, as a map sorted by value as DuckDB's */
-  final class Histogram(val ptype: PType) extends CollectingAccumulator:
+    /** The result of a group with the values it has, in the order of their first rows */
+    protected def resultOf(counts: Iterable[Counted]): Any
+
     def update(groups: Array[Int], n: Int, args: Array[Vec]): Unit =
       val v     = args(0)
       var added = 0L
@@ -1237,63 +1275,57 @@ object Aggregates:
         val x = v.get(i)
         if x != null then
           val g = groups(i)
-          val m =
-            values(g) match
-              case null =>
-                val m = mutable.LinkedHashMap.empty[Any, Long]
-                values(g) = m
-                m
-              case m: mutable.LinkedHashMap[Any, Long] @unchecked =>
-                m
-              case _ =>
-                null
-          // Scala's == never matches NaN, which DuckDB counts as one value
-          val k =
-            x match
-              case d: Double if d.isNaN =>
-                Histogram.NaNKey
-              case _ =>
-                x
-          val before = m.size
-          m(k) = m.getOrElse(k, 0L) + 1
-          added += m.size - before
+          if values(g) == null then
+            values(g) = Counts()
+          val m = values(g).asInstanceOf[Counts]
+          val c = m.getOrElseUpdate(
+            Doubles.boxedKey(x), {
+              added += 1
+              Counted(FlatDoubles.detach(x))
+            }
+          )
+          c.count += 1
         i += 1
       held += added * (CountedEntryBytes + MemoryContext.boxedBytes(v) / math.max(1, n))
-
-    end update
 
     def result(numGroups: Int): Vec = Vec.fromValues(
       ptype,
       values
         .take(numGroups)
         .toSeq
-        .map(x =>
-          if x == null then
+        .map {
+          case null =>
             null
-          else
-            scala
-              .collection
-              .immutable
-              .ListMap
-              .from(
-                x.asInstanceOf[mutable.LinkedHashMap[Any, Long]]
-                  .toSeq
-                  .map((k, n) =>
-                    if k == Histogram.NaNKey then
-                      (Double.NaN, n)
-                    else
-                      (k, n)
-                  )
-                  .sortWith((a, b) => ValueOps.compare(a._1, b._1) < 0)
-              )
-        )
+          case m =>
+            resultOf(m.asInstanceOf[Counts].values)
+        }
     )
 
-  end Histogram
+  end CountingAccumulator
 
-  private object Histogram:
-    /** The key of NaN values */
-    object NaNKey
+  object CountingAccumulator:
+    /** A value of a group and the number of its rows */
+    final class Counted(val value: Any):
+      var count: Long = 0L
+
+    private type Counts = mutable.LinkedHashMap[AnyRef, Counted]
+    private def Counts(): Counts = mutable.LinkedHashMap.empty
+
+    // An entry of the map: its node, slot, and count
+    private val CountedEntryBytes = 80L
+
+  /** The count of each value, as a map sorted by value as DuckDB's */
+  final class Histogram(val ptype: PType) extends CountingAccumulator:
+    protected def resultOf(counts: Iterable[CountingAccumulator.Counted]): Any = scala
+      .collection
+      .immutable
+      .ListMap
+      .from(
+        counts
+          .toSeq
+          .sortWith((a, b) => ValueOps.compare(a.value, b.value) < 0)
+          .map(c => c.value -> c.count)
+      )
 
   object Moments:
     val VarSamp    = 0
@@ -1651,7 +1683,7 @@ object Aggregates:
       var kept = 0L
       var i    = 0
       while i < n do
-        val x = v.get(i)
+        val x = FlatDoubles.detach(v.get(i))
         if x != null then
           val g = groups(i)
           values(g) match
@@ -1702,13 +1734,20 @@ object Aggregates:
               val hi  = math.ceil(pos).toInt
               val lv  = ValueOps.toDouble(sorted(lo))
               val hv  = ValueOps.toDouble(sorted(hi))
-              b.add(lv + (hv - lv) * (pos - lo))
+              // The difference of two equal infinities is NaN
+              b.add(
+                if lv == hv then
+                  lv
+                else
+                  lv + (hv - lv) * (pos - lo)
+              )
             else if continuous && ptype.isInstanceOf[PType.Decimal] then
               val d = ptype.asInstanceOf[PType.Decimal]
               b.add(DecimalQuantile.at(sorted, q * (sorted.size - 1), d))
             else
               val idx = math.max(0, math.ceil(q * sorted.size).toInt - 1)
               b.add(sorted(math.min(idx, sorted.size - 1)))
+            end if
           case _ =>
             b.addNull()
         end match
@@ -1720,46 +1759,8 @@ object Aggregates:
 
   end Quantile
 
-  final class Mode(val ptype: PType) extends CollectingAccumulator:
-    def update(groups: Array[Int], n: Int, args: Array[Vec]): Unit =
-      val v     = args(0)
-      var added = 0L
-      var i     = 0
-      while i < n do
-        val x = v.get(i)
-        if x != null then
-          val g = groups(i)
-          val m =
-            values(g) match
-              case null =>
-                val m = mutable.LinkedHashMap.empty[Any, Long]
-                values(g) = m
-                m
-              case m: mutable.LinkedHashMap[Any, Long] @unchecked =>
-                m
-              case _ =>
-                null
-          val before = m.size
-          m(x) = m.getOrElse(x, 0L) + 1
-          added += m.size - before
-        i += 1
-      held += added * (CountedEntryBytes + MemoryContext.boxedBytes(v) / math.max(1, n))
-
-    def result(numGroups: Int): Vec = Vec.fromValues(
-      ptype,
-      values
-        .take(numGroups)
-        .toSeq
-        .map {
-          case null =>
-            null
-          case m: mutable.LinkedHashMap[Any, Long] @unchecked =>
-            m.maxBy(_._2)._1
-          case _ =>
-            null
-        }
-    )
-
-  end Mode
+  final class Mode(val ptype: PType) extends CountingAccumulator:
+    protected def resultOf(counts: Iterable[CountingAccumulator.Counted]): Any =
+      counts.maxBy(_.count).value
 
 end Aggregates

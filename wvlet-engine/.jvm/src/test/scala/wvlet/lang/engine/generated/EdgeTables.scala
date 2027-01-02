@@ -109,7 +109,9 @@ object EdgeTables:
     column("b", T.Bool, "true", "false")
   )
 
-  /** Every column takes each of its values, some twice, and NULL in a fifth of the rows */
+  /**
+    * Random values, which leave some out (EdgeValuesTest has all), and NULL in a fifth of the rows
+    */
   private def rows(seed: Int, n: Int): Vector[EdgeRow] =
     val r = scala.util.Random(seed)
     Vector.tabulate(n) { i =>

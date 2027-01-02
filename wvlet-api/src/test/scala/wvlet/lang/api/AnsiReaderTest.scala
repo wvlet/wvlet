@@ -140,7 +140,11 @@ class AnsiReaderTest extends UniTest:
     g.read("b") shouldBe "b"
     g.reset() shouldBe ""
     // A line of characters that each start a string without an end
-    plain("\u009d" * 100000 + "x") shouldBe "x"
+    val start = System.nanoTime()
+    plain("\u009d" * 400000 + "x") shouldBe "x"
+    val millis = (System.nanoTime() - start) / 1000000
+    if millis > 30000 then
+      fail(s"Reading the line took ${millis} ms")
   }
 
 end AnsiReaderTest

@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.engine.expr.TextFunctions
+
 import java.util.regex.Pattern
 import scala.util.matching.Regex
 
@@ -48,7 +50,7 @@ private[lstore] object GitPattern:
     * matches nothing, such as one without the end of its `[`
     */
   def toRegex(glob: String): Option[String] =
-    val p                               = codePointsOf(glob)
+    val p                               = TextFunctions.codePoints(glob)
     val re                              = StringBuilder()
     var i                               = 0
     var valid                           = true
@@ -164,14 +166,5 @@ private[lstore] object GitPattern:
       s"\\${textOf(c)}"
 
   private def textOf(c: Int): String = String(Character.toChars(c))
-
-  private def codePointsOf(s: String): Array[Int] =
-    val b = Array.newBuilder[Int]
-    var i = 0
-    while i < s.length do
-      val c = s.codePointAt(i)
-      b += c
-      i += Character.charCount(c)
-    b.result()
 
 end GitPattern

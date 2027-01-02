@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler.typer
 
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
@@ -20,7 +21,6 @@ import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.model.DataType
 import wvlet.lang.model.Type.FunctionType
 import wvlet.lang.model.expr.LambdaExpr
@@ -31,14 +31,11 @@ import scala.collection.mutable.ListBuffer
 /**
   * Tests for typing lambda parameters from the element type of the list they are applied to
   */
-class LambdaTypingTest extends UniTest:
+class LambdaTypingTest extends UniTest with SqlPrinting:
 
-  private def generateSQL(wv: String, dbType: DBType = DBType.DuckDB): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    result.reportAllErrors
-    GenSQL.generateSQL(unit)(using result.context).replaceAll("\\s+", " ")
+  override protected def generateSQL(wv: String, dbType: DBType): String = super
+    .generateSQL(wv, dbType)
+    .replaceAll("\\s+", " ")
 
   private def compileLambdas(wv: String, dbType: DBType = DBType.DuckDB): List[LambdaExpr] =
     val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
@@ -69,14 +66,14 @@ class LambdaTypingTest extends UniTest:
       compileLambdas("select ['a', 'b'].filter(x -> x > 'a').transform(y -> y) as a"): @unchecked
     afterFilter.args.head.dataType shouldBe DataType.StringType
 
-    for t <- List(DBType.DuckDB, DBType.Trino) do
+    for (t, trimmed) <- List(DBType.DuckDB -> "trim(z)", DBType.Trino -> "regexp_replace(z,") do
       val sql = generateSQL(
         "select ['a', 'b'].transform(x -> x.upper).filter(y -> y.lower > 'a').transform(z -> z.trim) as a",
         t
       )
       sql shouldContain "upper(x)"
       sql shouldContain "lower(y)"
-      sql shouldContain "trim(z)"
+      sql shouldContain trimmed
   }
 
   test("not take the type of a predicate, or of the inner arrays, for the elements") {

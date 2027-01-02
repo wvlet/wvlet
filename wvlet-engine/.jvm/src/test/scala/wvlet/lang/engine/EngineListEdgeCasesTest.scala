@@ -13,19 +13,8 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /** NULL and argument edge cases of list functions, compared with DuckDB */
-class EngineListEdgeCasesTest extends UniTest:
-  private val runner          = DifferentialRunner()
-  override def afterAll: Unit = runner.close()
-
-  private def results(q: String): (String, String) = runner.results(
-    KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-  )
-
+class EngineListEdgeCasesTest extends DuckDBComparison:
   test("should give DuckDB's rows") {
     Seq(
       "SELECT array_to_string([1, 2, 3], NULL)",
@@ -40,6 +29,9 @@ class EngineListEdgeCasesTest extends UniTest:
       "SELECT list_transform([[1], NULL], lambda x: list_concat(x, x))",
       "SELECT cardinality([1, 2])",
       "SELECT len('abc')",
+      "SELECT len('😀a')",
+      "SELECT len(s) FROM (VALUES ('😀a'), (''), (NULL)) t(s)",
+      "SELECT length([1, 2])",
       "SELECT list_value()"
     ).foreach { q =>
       val (d, e) = results(q)
@@ -50,9 +42,13 @@ class EngineListEdgeCasesTest extends UniTest:
 
   test("should fail as DuckDB does") {
     Seq(
-      "SELECT cardinality('abc')"  -> "cardinality takes a list or a map",
-      "SELECT array_length('abc')" -> "array_length takes a list or a map",
-      "SELECT array_value()"       -> "array_value"
+      "SELECT cardinality('abc')"          -> "cardinality takes a list or a map",
+      "SELECT array_length('abc')"         -> "array_length takes a list or a map",
+      "SELECT array_value()"               -> "array_value",
+      "SELECT len(MAP {'a': 1})"           -> "len takes a string or a list",
+      "SELECT len(struct_pack(a := 1))"    -> "len takes a string or a list",
+      "SELECT length(MAP {'a': 1})"        -> "length takes a string or a list",
+      "SELECT length(struct_pack(a := 1))" -> "length takes a string or a list"
     ).foreach { (q, message) =>
       val (_, e) = results(q)
       e shouldContain message

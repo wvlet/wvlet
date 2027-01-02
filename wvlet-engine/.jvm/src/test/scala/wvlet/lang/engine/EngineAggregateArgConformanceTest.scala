@@ -13,29 +13,10 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /** Aggregates over boolean and text arguments give DuckDB's rows, or fail where DuckDB does */
-class EngineAggregateArgConformanceTest extends UniTest:
-  private val runner = DifferentialRunner()
-
-  private def rowsOf(text: String): String =
-    if text.startsWith("error:") then
-      "error"
-    else
-      text.substring(text.indexOf(':') + 1)
-
-  private def check(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = runner.results(
-        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-      )
-      Option.when(rowsOf(d) != rowsOf(e))(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
+class EngineAggregateArgConformanceTest extends DuckDBComparison:
+  override protected def agrees(duckdb: String, engine: String): Boolean =
+    rowsOf(duckdb) == rowsOf(engine)
 
   test("median of booleans and text is the lower middle value") {
     check(
@@ -63,6 +44,26 @@ class EngineAggregateArgConformanceTest extends UniTest:
       "select bool_or(i) as x from (values (1), (0)) t(i)",
       "select bool_and(b) as a, bool_or(b) as b from (values (true), (false)) t(b)",
       "select bool_or(NULL) as x"
+    )
+  }
+
+  test("median and quantile_cont of infinities") {
+    check(
+      "select median(x) as m from (values ('inf'::double)) t(x)",
+      "select median(x) as m from (values ('-inf'::double), ('-inf'::double)) t(x)",
+      "select quantile_cont(x, 0.75) as m from (values (1.0::double), ('inf'::double), ('inf'::double)) t(x)",
+      "select median(x) as m from (values ('-inf'::double), ('inf'::double)) t(x)"
+    )
+  }
+
+  test("mode and histogram count equal values as one, also NaN, lists, and intervals") {
+    check(
+      "select mode(x) as m from (values (1.0::double), ('nan'::double), ('nan'::double)) t(x)",
+      "select mode(x) as m from (values ([1.0::double]), (['nan'::double]), (['nan'::double])) t(x)",
+      "select mode(x) as m from (values (interval 5 day), (interval 1 month), (interval 30 day)) t(x)",
+      "select histogram(x)::varchar as m from (values (1.0::double), ('nan'::double), ('nan'::double)) t(x)",
+      "select cardinality(histogram(x))::integer as n from (values (interval 1 month), (interval 30 day)) t(x)",
+      "select mode(x) as m from (values ('b'), ('a'), ('b'), (NULL)) t(x)"
     )
   }
 

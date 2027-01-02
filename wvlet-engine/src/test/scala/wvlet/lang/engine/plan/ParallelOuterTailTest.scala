@@ -25,20 +25,6 @@ import wvlet.uni.test.UniTest
   */
 class ParallelOuterTailTest extends UniTest:
 
-  /** Runs each task when it is submitted, but plans as if tasks ran four at a time */
-  private object FourAtATime extends TaskRunner:
-    def parallelism: Int                               = 4
-    def submit[A](task: () => A): TaskRunner.Handle[A] = TaskRunner.Sequential.submit(task)
-
-  /** A table whose batches are its parts */
-  private class Parts(val name: String, val schema: Schema, batches: Seq[Batch])
-      extends TableSource:
-    def scan(spec: ScanSpec): Iterator[Batch]                   = batches.iterator
-    override def canSplit: Boolean                              = true
-    override def scanSplits(spec: ScanSpec): Option[ScanSplits] = Some(
-      ScanSplits(batches.toIndexedSeq.map(b => () => Iterator.single(b)), () => ())
-    )
-
   private def longs(xs: Array[Long]): Vec = LongVec(PType.Int64, xs, null)
 
   private def schema(p: String) = Schema(
@@ -53,7 +39,7 @@ class ParallelOuterTailTest extends UniTest:
   private def probe(step: Int): ScanOp =
     def batch(keys: Array[Long]) = Batch(Array(longs(keys), longs(keys.map(_ * 10))), keys.length)
     val all                      = (0L until BuildRows.toLong + 100 by step).toArray
-    val t                        = Parts(
+    val t                        = PartsTable(
       "p",
       schema("p_"),
       Seq(batch(all.take(all.length / 2)), batch(all.drop(all.length / 2)))
@@ -88,7 +74,7 @@ class ParallelOuterTailTest extends UniTest:
   private def parallel(op: Operator, split: Boolean = true): Operator = Parallelizer(
     op,
     FourAtATime,
-    parallelOuterTail = split
+    withToggle(Optimization.ParallelOuterTail, split)
   )
 
   private def morsels(op: Operator): Seq[MorselOp] =
@@ -162,15 +148,19 @@ class ParallelOuterTailTest extends UniTest:
         Schema(IndexedSeq(Field("g", PType.Int64), Field("n", PType.Int64)))
       )
     def partialRows(keyAt: Int, adaptive: Boolean): Int =
-      val op = Parallelizer(plan(keyAt), FourAtATime, adaptivePartials = adaptive)
-      val m  = morsels(op).head
+      val op = Parallelizer(
+        plan(keyAt),
+        FourAtATime,
+        withToggle(Optimization.AdaptivePartialAggs, adaptive)
+      )
+      val m = morsels(op).head
       try m.drain().map(_.size).sum
       finally op.close()
-    rows(Parallelizer(plan(3), FourAtATime, adaptivePartials = true)) shouldBe rows(plan(3))
+    rows(Parallelizer(plan(3), FourAtATime)) shouldBe rows(plan(3))
     val grouped = partialRows(3, adaptive = false)
     (partialRows(3, adaptive = true) > grouped) shouldBe true
     // The probe's key is unique in the parts and NULL in the whole tail: one group per range
-    rows(Parallelizer(plan(0), FourAtATime, adaptivePartials = true)) shouldBe rows(plan(0))
+    rows(Parallelizer(plan(0), FourAtATime)) shouldBe rows(plan(0))
     (partialRows(0, adaptive = true) < BuildRows / 4) shouldBe true
   }
 

@@ -13,36 +13,10 @@
  */
 package wvlet.lang.engine
 
-import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.KnownDifferences
-import wvlet.uni.test.UniTest
-
 /** List values typed by their elements, compared with DuckDB */
-class EngineListTypeTest extends UniTest:
-  private val runner          = DifferentialRunner()
-  override def afterAll: Unit = runner.close()
-
-  private def run(q: String): (String, String) = runner.results(
-    KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-  )
-
-  private def check(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = run(q)
-      Option.when(d != e)(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
-
+class EngineListTypeTest extends DuckDBComparison:
   private def rejects(queries: String*): Unit =
-    val failures = queries.flatMap { q =>
-      val (d, e) = run(q)
-      Option.when(!d.startsWith("error:") || !e.startsWith("error:"))(
-        s"${q}\n  duckdb: ${d}\n  engine: ${e}"
-      )
-    }
-    if failures.nonEmpty then
-      fail(failures.mkString("\n"))
+    checkResults(queries)((d, e) => d.startsWith("error:") && e.startsWith("error:"))
 
   test("should keep the types of list elements") {
     check(
@@ -81,7 +55,7 @@ class EngineListTypeTest extends UniTest:
       "select l[1] from (select [1, 2] as l union all select [3::bigint]) t(l)",
       "select len(l) as x from (select [date '2020-01-01'] as l)",
       "select l = [1, 2] as x from (select [1, 2] as l)",
-      "select l from (select [2, 1] as l union all select [1, 3]) t(l) order by l",
+      "select l from (select [2, 1] as l union all select [1, 3]) t(l) order by l limit 1",
       "select count(distinct l) as x from (select [1] as l union all select [1])"
     )
   }

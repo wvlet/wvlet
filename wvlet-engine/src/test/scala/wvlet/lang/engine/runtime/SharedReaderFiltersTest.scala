@@ -16,7 +16,6 @@ package wvlet.lang.engine.runtime
 import wvlet.lang.engine.expr.AndExpr
 import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.InList
-import wvlet.lang.engine.expr.RowFn
 import wvlet.lang.engine.expr.TestRowFn
 import wvlet.lang.engine.vector.PType
 import wvlet.uni.test.UniTest

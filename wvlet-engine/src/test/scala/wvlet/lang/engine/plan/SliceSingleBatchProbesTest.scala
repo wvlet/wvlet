@@ -26,11 +26,6 @@ import wvlet.uni.test.UniTest
   */
 class SliceSingleBatchProbesTest extends UniTest:
 
-  /** Runs each task when it is submitted, but plans as if tasks ran four at a time */
-  private object FourAtATime extends TaskRunner:
-    def parallelism: Int                               = 4
-    def submit[A](task: () => A): TaskRunner.Handle[A] = TaskRunner.Sequential.submit(task)
-
   private def col(i: Int): VExpr = ColRef(i, PType.Int64, s"c${i}")
 
   private def longs(xs: Array[Long]): Vec = LongVec(PType.Int64, xs, null)
@@ -84,7 +79,11 @@ class SliceSingleBatchProbesTest extends UniTest:
 
   /** The rows of the plan parallelized with the toggle on or off, and the row ranges it ran as */
   private def run(buildRows: Int, slice: Boolean): (Seq[String], Int) =
-    val op  = Parallelizer(plan(buildRows), FourAtATime, sliceSingleBatches = slice)
+    val op = Parallelizer(
+      plan(buildRows),
+      FourAtATime,
+      withToggle(Optimization.SliceSingleBatchProbes, slice)
+    )
     val out = rows(op)
     (out, morsels(op).map(_.slicedParts).sum)
 

@@ -13,26 +13,19 @@
  */
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.codegen.SqlGenerator.FoldOp
 import wvlet.lang.compiler.codegen.SqlGenerator.SQLBlock
 import wvlet.lang.compiler.parser.SqlParser
-import wvlet.lang.compiler.parser.WvletParser
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.EmptyRelation
 import wvlet.lang.model.plan.Filter
-import wvlet.uni.json.JSON
-import wvlet.uni.json.JSON.JSONArray
-import wvlet.uni.json.JSON.JSONBoolean
-import wvlet.uni.json.JSON.JSONObject
-import wvlet.uni.json.JSON.JSONString
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
-
-import scala.io.Source
-import scala.util.Using
 
 /**
   * Replays the traces of the Lean model of SELECT-block folding (formal/, exported by
@@ -43,46 +36,14 @@ import scala.util.Using
   *   - every Wvlet pipeline of up to three operators compiles into as many SELECT blocks as the
   *     model builds.
   */
-class SqlFoldConformanceTest extends UniTest:
+class SqlFoldConformanceTest extends UniTest with SqlPrinting:
 
-  private val fixture: Map[String, JSONValue] =
-    val text =
-      Using.resource(
-        Source.fromInputStream(
-          getClass.getResourceAsStream("/wvlet/lang/compiler/codegen/sql-fold-traces.json")
-        )
-      )(_.mkString)
-    obj(JSON.parse(text))
+  private val fixture: Map[String, JSONValue] = LeanFixture.load(
+    getClass,
+    "/wvlet/lang/compiler/codegen/sql-fold-traces.json"
+  )
 
-  private def obj(v: JSONValue): Map[String, JSONValue] =
-    v match
-      case JSONObject(entries) =>
-        entries.toMap
-      case other =>
-        fail(s"Expected a JSON object: ${other.toJSON}")
-
-  private def arr(v: JSONValue): List[JSONValue] =
-    v match
-      case JSONArray(elems) =>
-        elems.toList
-      case other =>
-        fail(s"Expected a JSON array: ${other.toJSON}")
-
-  private def str(v: JSONValue): String =
-    v match
-      case JSONString(s) =>
-        s
-      case other =>
-        fail(s"Expected a string: ${other.toJSON}")
-
-  private def bool(v: JSONValue): Boolean =
-    v match
-      case JSONBoolean(b) =>
-        b
-      case other =>
-        fail(s"Expected a boolean: ${other.toJSON}")
-
-  private def cases(name: String): List[Map[String, JSONValue]] = arr(fixture(name)).map(obj)
+  private def cases(name: String): List[Map[String, JSONValue]] = fixture.objects(name)
 
   private val kinds = List(
     "filter",
@@ -308,11 +269,6 @@ class SqlFoldConformanceTest extends UniTest:
 
   private val selectKeyword = "(?i)\\bselect\\b".r
 
-  private def generateSQL(wv: String): String =
-    val unit = CompilationUnit.fromWvletString(wv)
-    val plan = WvletParser(unit).parse()
-    SqlGenerator(CodeFormatterConfig(sqlDBType = DBType.DuckDB)).print(plan)
-
   test("compile every pipeline into as many SELECT blocks as the model builds") {
     val pipelines = cases("pipelines")
     pipelines.size shouldBe 7278
@@ -322,7 +278,7 @@ class SqlFoldConformanceTest extends UniTest:
       if expressible(ops) then
         val prevs    = None :: ops.map(Some(_))
         val wv       = ("from t" :: ops.zip(prevs).map((k, p) => wvletOf(k, p))).mkString(" ")
-        val sql      = generateSQL(wv)
+        val sql      = printSQL(wv)
         val expected = arr(c("blocks")).size
         val actual   = selectKeyword.findAllIn(sql).size
         if actual != expected then

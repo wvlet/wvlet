@@ -28,7 +28,7 @@ case class LinePosition(
     if isEmpty then
       "?:?"
     else
-      s"$line:$column"
+      s"${line}:${column}"
 
   def isEmpty: Boolean  = line < 0
   def nonEmpty: Boolean = !isEmpty

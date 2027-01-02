@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.uni.test.UniTest
@@ -41,6 +42,13 @@ class SharedScanSplitsTest extends UniTest:
     try (splits.rows, splits.parts.map(p => p().map(_.size.toLong).sum).sum)
     finally splits.close()
 
+  private def keptSelections(sources: SharedSources): Int =
+    sources.open("q1", folder) match
+      case s: ParquetSource =>
+        s.keptSelections
+      case other =>
+        fail(s"Not a Parquet source: ${other}")
+
   test("should select the same row groups once for the tasks sharing a folder") {
     val (rows, read) = parts(shared = true)
     parts(shared = false) shouldBe (rows, read)
@@ -52,6 +60,10 @@ class SharedScanSplitsTest extends UniTest:
       SlicedSource(sources.open("q1", folder), i, 3, None).scanSplits(ScanSpec()).get.rows
     }
     all.flatten.sum shouldBe rows.sum[Long]
+    keptSelections(sources) shouldBe 1
+    val apart = SharedSources(sharedPlanning = false)
+    apart.open("q1", folder).scanSplits(ScanSpec()).get.close()
+    keptSelections(apart) shouldBe 0
   }
 
   test("should read the same parts and row count with a folder's footers read in parallel") {

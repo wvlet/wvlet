@@ -191,7 +191,11 @@ class LogicalPlanPrinter(using ctx: Context) extends LogSupport:
           }
         group(wl(b.result()))
       case d: DefArg =>
-        wl(text(d.name.name) + ":", d.dataType.typeDescription, d.defaultValue.map(v => wl("=", v)))
+        wl(
+          text(d.name.name) + ":",
+          d.dataType.typeDescription,
+          d.defaultValue.map(v => wl("=", expr(v)))
+        )
       case t: FieldDef =>
         group(
           wl(
@@ -338,7 +342,6 @@ class LogicalPlanPrinter(using ctx: Context) extends LogSupport:
           d = d + loc
     else
       d = d + group(text("(") + nest(maybeNewline + cl(attributes) + text(")")))
-      // d = d + paren(cl(attributes))
 
     childNodes match
       case Nil =>
@@ -352,7 +355,6 @@ class LogicalPlanPrinter(using ctx: Context) extends LogSupport:
 
   private def lineLocOf(n: SyntaxTreeNode): String =
     val sourceLoc = n.sourceLocation
-    // val sourceLoc = n.sourceLocation
     s"- (line:${sourceLoc.lineAndColString})"
 
 end LogicalPlanPrinter

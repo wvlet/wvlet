@@ -54,30 +54,42 @@ object GraphBuild:
   /**
     * The node ids of the endpoint `pairs`; with `parallel` and a `runner` of more than one thread,
     * computed as tasks over hash partitions of the keys ([[ParallelComponentIds]]) once there are
-    * at least `minParallelRows` edges
+    * at least `minParallelRows` edges. What the graph holds stays reserved in `memory`
     */
   def nodeIds(
       pairs: Iterator[(Vec, Vec, Int)],
       keyType: PType,
       parallel: Boolean,
       runner: TaskRunner,
-      minParallelRows: Int
+      minParallelRows: Int,
+      memory: MemoryContext
   ): Ids =
     if parallel && runner.parallelism > 1 then
       val buffered = scala.collection.mutable.ArrayBuffer.empty[ParallelComponentIds.Pairs]
       var edges    = 0
+      // Freed once the nodes have ids
+      val input = memory.child()
       pairs.foreach { (s, d, n) =>
+        input.reserve(MemoryContext.estimatedBytes(s) + MemoryContext.estimatedBytes(d))
         buffered += ParallelComponentIds.Pairs(s, d, n, edges)
         edges += n
       }
-      if edges < minParallelRows then
-        serialIds(buffered.iterator.map(p => (p.src, p.dst, p.size)), keyType)
-      else
-        val all = buffered.toArray
-        buffered.clear()
-        ParallelComponentIds.ids(all, edges, keyType, runner)
+      val ids =
+        if edges < minParallelRows then
+          serialIds(buffered.iterator.map(p => (p.src, p.dst, p.size)), keyType, memory)
+        else
+          val all = buffered.toArray
+          buffered.clear()
+          ParallelComponentIds.ids(all, edges, keyType, runner, memory)
+      input.release()
+      ids
     else
-      serialIds(pairs, keyType)
+      serialIds(pairs, keyType, memory)
+
+  /** Bytes that one distinct key of `v` takes in a dictionary, by the average of its rows */
+  private[exec] def nodeBytes(v: Vec, rows: Int): Long =
+    HashAggOp.GroupTableBytes +
+      math.max(MemoryContext.valueBytes(v.ptype), MemoryContext.estimatedBytes(v) / rows)
 
   /**
     * The keys of the nodes (`keys`), the key index of each node id (`order`), and the edges between
@@ -89,17 +101,25 @@ object GraphBuild:
     * Node ids on the calling thread: one [[GroupTable]] over the endpoints, then a sort of its
     * distinct keys
     */
-  def serialIds(pairs: Iterator[(Vec, Vec, Int)], keyType: PType): Ids =
-    val dict  = GroupTable(IndexedSeq(keyType))
-    val edges = Edges()
+  def serialIds(pairs: Iterator[(Vec, Vec, Int)], keyType: PType, memory: MemoryContext): Ids =
+    val dict                            = GroupTable(IndexedSeq(keyType))
+    val edges                           = Edges()
+    val edgeBytes                       = memory.growing(2L * Integer.BYTES)
+    var keyBytes: MemoryContext.Growing = null
     pairs.foreach { (s, d, n) =>
+      edgeBytes.ensure(edges.size.toLong + n)
+      if keyBytes == null then
+        keyBytes = memory.growing(nodeBytes(s, n))
       // Copy each call's ids before the next call, which may reuse the array
       edges.addFrom(dict.groupIds(Array(s), n), n)
       edges.addTo(dict.groupIds(Array(d), n), n)
+      keyBytes.ensure(dict.numGroups)
     }
     val nodes = dict.numGroups
     if nodes == 0 then
       return Ids(null, Array.emptyIntArray, edges, 0)
+    // The order and the rank of each node
+    memory.reserve(2L * Integer.BYTES * nodes)
     val keys  = dict.keyVectors()(0)
     val order = SortOp.sortRange(
       SortOp.comparator(Array(keys), Seq(SortKey(ColRef(0, keyType, "node"), true, false))),
@@ -116,6 +136,9 @@ object GraphBuild:
     Ids(keys, order, edges, nodes)
 
   end serialIds
+
+  /** A loop over all edges checks for cancellation once per so many of them */
+  private[exec] val CheckedEdges = 1 << 16
 
   /** Edges as two growing arrays of endpoint ids: `from(e)` - `to(e)` for e until `size` */
   final class Edges(
@@ -145,6 +168,8 @@ object GraphBuild:
     def remap(m: Array[Int]): Unit =
       var e = 0
       while e < size do
+        if e % CheckedEdges == 0 then
+          QueryToken.check()
         from(e) = m(from(e))
         to(e) = m(to(e))
         e += 1
@@ -157,11 +182,17 @@ object GraphBuild:
     */
   final class Adjacency(val offsets: Array[Int], val targets: Array[Int])
 
-  /** The adjacency of the directed `edges` (from - to) over `nodes` node ids */
-  def adjacency(edges: Edges, nodes: Int): Adjacency =
+  /**
+    * The adjacency of the directed `edges` (from - to) over `nodes` node ids, which stays reserved
+    * in `memory`
+    */
+  def adjacency(edges: Edges, nodes: Int, memory: MemoryContext): Adjacency =
+    memory.reserve((2L * nodes + edges.size) * Integer.BYTES)
     val offsets = new Array[Int](nodes + 1)
     var e       = 0
     while e < edges.size do
+      if e % CheckedEdges == 0 then
+        QueryToken.check()
       offsets(edges.from(e) + 1) += 1
       e += 1
     var i = 0
@@ -172,6 +203,8 @@ object GraphBuild:
     val targets = new Array[Int](edges.size)
     e = 0
     while e < edges.size do
+      if e % CheckedEdges == 0 then
+        QueryToken.check()
       val f = edges.from(e)
       targets(fill(f)) = edges.to(e)
       fill(f) += 1

@@ -26,13 +26,11 @@ import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.analyzer.QualifyTableNames
 import wvlet.lang.compiler.analyzer.EmptyTypeResolver
 import wvlet.lang.compiler.analyzer.EngineFunctionValidator
-import wvlet.lang.compiler.analyzer.ModelDependencyAnalyzer
 import wvlet.lang.compiler.analyzer.RemoveUnusedQueries
 import wvlet.lang.compiler.analyzer.SQLValidator
 import wvlet.lang.compiler.analyzer.SymbolLabeler
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.compiler.typer.Typer
-import wvlet.lang.compiler.parser.WvletParser
 import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.compiler.transform.ResolveVariables
 import wvlet.lang.compiler.transform.HiveRewriteFunctions
@@ -78,8 +76,7 @@ object Compiler extends LogSupport:
     QualifyTableNames,       // Write the schema that use schema chose into names without one
     AccessCheck,             // Check the principal's grants on what each statement touches
     EngineFunctionValidator, // Reject calls the target engine does not bind (wvlet engine only)
-    SQLValidator(),          // Validate SQL-specific patterns and emit warnings
-    ModelDependencyAnalyzer()
+    SQLValidator()           // Validate SQL-specific patterns and emit warnings
   )
 
   /**
@@ -224,13 +221,16 @@ class Compiler(
 
   /**
     * Run statements as `principal` under `accessControl`: objects it lacks `usage` on are not
-    * found, and statements touching objects it lacks a privilege on fail with PERMISSION_DENIED
+    * found, and statements touching objects it lacks a privilege on fail with PERMISSION_DENIED.
+    * Only for a process that runs nothing but flow stages, `checksStagesOnly` leaves the check to
+    * each stage as it runs
     */
   def setAccessControl(
       principal: Principal,
       accessControl: AccessControl,
-      accessAudit: AccessAudit = AccessAudit.none
-  ): Unit = globalContext.setAccessControl(principal, accessControl, accessAudit)
+      accessAudit: AccessAudit = AccessAudit.none,
+      checksStagesOnly: Boolean = false
+  ): Unit = globalContext.setAccessControl(principal, accessControl, accessAudit, checksStagesOnly)
 
   /** Who the statements run as ([[setAccessControl]]) */
   def principal: Principal = globalContext.principal
@@ -652,7 +652,11 @@ case class CompileResult(
           .withCompileTestQueries(false)
       )
       fresh.setDefaultCatalog(compiler.getDefaultCatalog)
-      fresh.setAccessControl(context.global.principal, context.global.accessControl)
+      fresh.setAccessControl(
+        context.global.principal,
+        context.global.accessControl,
+        checksStagesOnly = context.global.checksStagesOnly
+      )
       def copyOf(u: CompilationUnit): CompilationUnit =
         val text = u.sourceFile.getContentAsString
         val copy = CompilationUnit(SourceFile(LoadedFile(u.sourceFile.file, text)))

@@ -1,30 +1,11 @@
 package wvlet.lang.compiler.pipeline
 
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
-import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.model.plan.AliasedRelation
-import wvlet.lang.model.plan.Query
-import wvlet.lang.model.plan.Relation
 import wvlet.lang.model.plan.WithQuery
 import wvlet.uni.test.UniTest
 
 /** Inlining the CTEs of an incremental model, and the reasons that name them */
-class IncrementalQueryTest extends UniTest:
-
-  private def queryOf(wv: String): Relation =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv(".")))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    compiler.compileSingleUnit(unit)
-    var query: Option[Relation] = None
-    unit
-      .resolvedPlan
-      .traverse {
-        case q: Query if query.isEmpty =>
-          query = Some(q)
-      }
-    query.getOrElse(fail(s"No query in ${wv}"))
+class IncrementalQueryTest extends UniTest with QueryOfText:
 
   private def of(wv: String): IncrementalQuery = IncrementalQuery.of(queryOf(wv))
 
@@ -109,6 +90,21 @@ class IncrementalQueryTest extends UniTest:
       Left("calls current_timestamp in more than one filter, as the CTE a is read 2 times")
     of(s"${recent} from a join a as b on a.x = b.x select a.x, random() as r").sources shouldBe
       Left("calls random()")
+  }
+
+  test("rebuild a model whose time window filters other rows than those of a source") {
+    of("from t left join { from u where d > now() } as r on t.x = r.x")
+      .sources
+      .left
+      .toOption
+      .get
+      .shouldContain("filters the right side of a left join by")
+    of("from t group by x agg d.max as m | where m > now()")
+      .sources
+      .left
+      .toOption
+      .get
+      .shouldContain("filters an aggregation by")
   }
 
   test("rebuild a model whose CTE names could mean something else to the engine") {

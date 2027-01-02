@@ -17,8 +17,6 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.uni.test.UniTest
 
-import java.nio.file.Files
-
 /** `wvlet install gpu`: picking the cudf build, and where it goes */
 class GpuPluginTest extends UniTest:
 

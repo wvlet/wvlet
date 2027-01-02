@@ -78,6 +78,22 @@ class WvletEmbedUdfTest extends UniTest:
     }
   }
 
+  test("should call a function in a lambda over a constant list for each row") {
+    val calls = AtomicInteger()
+    val next  =
+      UserFunction.scalarRows("next_id", Seq("x" -> "long"), "long")(_ =>
+        calls.incrementAndGet().toLong
+      )
+    withEngine { engine =>
+      engine.registerFunction(next)
+      val r = engine.query(
+        "select list_transform([1, 1], x -> next_id(x)) from (values (1), (2), (3)) t(id)",
+        QueryLanguage.Sql
+      )
+      r.rows.flatMap(_(0).asInstanceOf[Seq[Long]]).toSet shouldBe (1L to 6L).toSet
+    }
+  }
+
   test("should name an unaliased call's column after the call") {
     withEngine { engine =>
       engine.registerFunction(plusOne)
@@ -106,6 +122,23 @@ class WvletEmbedUdfTest extends UniTest:
       val r = engine.query(s"${rows} select upper_text(text) as u")
       r.rows.map(_(0)) shouldBe IndexedSeq("A B", "C", null)
       calls.get() shouldBe 1
+    }
+  }
+
+  test("should call a function for each of two equal calls, unless it's declared deterministic") {
+    Seq(false -> 2, true -> 1).foreach { (deterministic, expected) =>
+      val calls   = AtomicInteger()
+      val counted =
+        UserFunction.scalar("counted", Seq("x" -> "long"), "long", deterministic) { (args, n) =>
+          calls.incrementAndGet()
+          args(0)
+        }
+      withEngine { engine =>
+        engine.registerFunction(counted)
+        engine.query(s"${rows} select counted(id) + 1 as a, counted(id) + 2 as b").rows shouldBe
+          IndexedSeq(IndexedSeq(2L, 3L), IndexedSeq(3L, 4L), IndexedSeq(4L, 5L))
+        calls.get() shouldBe expected
+      }
     }
   }
 

@@ -15,24 +15,15 @@ package wvlet.lang.compiler.codegen
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.compiler.CompilationUnit
-import wvlet.lang.compiler.Compiler
-import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.SqlPrinting
 import wvlet.uni.test.UniTest
 
 /**
   * Column operators over a table with no known schema keep the table's other columns through star
   * modifiers, or report that the columns are unknown when the SQL dialect has none
   */
-class UnknownColumnOperatorsTest extends UniTest:
-  private def generateSQL(wv: String, dbType: DBType = DBType.DuckDB): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
-    val unit     = CompilationUnit.fromWvletString(wv)
-    val result   = compiler.compileSingleUnit(unit)
-    GenSQL.generateSQL(unit)(using result.context)
-
+class UnknownColumnOperatorsTest extends UniTest, SqlPrinting:
   private def normalized(sql: String): String = sql
     .linesIterator
     .filterNot(_.startsWith("--"))
@@ -51,6 +42,39 @@ class UnknownColumnOperatorsTest extends UniTest:
       "select l_orderkey, * exclude (l_orderkey) from lineitem"
     sql("from lineitem shift to right l_orderkey") shouldBe
       "select * exclude (l_orderkey), l_orderkey from lineitem"
+  }
+
+  test("report a star of unknown columns below an operator without star modifiers") {
+    for
+      op     <- List("exclude y", "rename y as z", "shift y")
+      dbType <- List(DBType.Trino, DBType.Hive)
+    do
+      val e = intercept[WvletLangException](sql(s"from lineitem select *, x as y ${op}", dbType))
+      e.getMessage shouldContain "unknown"
+    val known = "from [[1, 10]] as t(id, k) select *, 1 as m"
+    sql(s"${known} exclude m", DBType.Trino) shouldContain "select id, k from"
+    sql(s"${known} rename m as n", DBType.Trino) shouldContain "select id, k, m as n from"
+    sql(s"${known} shift m", DBType.Trino) shouldContain "select m, id, k from"
+  }
+
+  test("edit the named columns of a query whose columns are unknown") {
+    for input <- List("from sql\"select 1, 2\" as t(a, b)", "from lineitem as t(a, b)") do
+      sql(s"${input} exclude a") shouldContain "select * exclude (a) from"
+      sql(s"${input} rename a as x") shouldContain "select * rename (a as x) from"
+      sql(s"${input} rename t.a as x") shouldContain "select * rename (t.a as x) from"
+      sql(s"${input} shift b") shouldContain "select b, * exclude (b) from"
+      sql(s"${input} add a + 1 as c exclude a") shouldContain "* exclude (a)"
+      sql(s"${input} exclude a", DBType.Trino) shouldContain "select b from"
+      sql(s"${input} rename a as x", DBType.Trino) shouldContain "select a as x, b from"
+      sql(s"${input} shift b", DBType.Trino) shouldContain "select b, a from"
+    val abc = "from sql\"select 1, 2, 3\" as t(a, b, c)"
+    sql(s"${abc} exclude a rename b as x", DBType.Trino) shouldContain "select b as x, c from"
+    sql(s"${abc} shift c exclude a", DBType.Trino) shouldContain "select c, b from"
+    val join = "from lineitem as l(id, x) join orders as o(id, y) on l.id = o.id"
+    sql(s"${join} exclude x", DBType.Trino) shouldContain "select l.id, o.id, y from"
+    sql(s"${join} rename o.id as oid", DBType.Trino) shouldContain
+      "select l.id, x, o.id as oid, y from"
+    sql("from lineitem unpivot v for m in (a, b) exclude m") shouldContain "select * exclude (m)"
   }
 
   test("use a star modifier for known columns that share a name") {

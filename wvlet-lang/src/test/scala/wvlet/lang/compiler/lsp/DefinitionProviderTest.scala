@@ -13,6 +13,9 @@
  */
 package wvlet.lang.compiler.lsp
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
@@ -67,15 +70,18 @@ class DefinitionProviderTest extends UniTest:
     result.map(_.startColumn) shouldBe Some(1)
 
   test("should resolve a model reference by name when later typing fails"):
-    // The second query references an unknown column, so full typing fails; the model reference must
-    // still resolve to its definition via the name fallback.
+    // A query fragment that doesn't exist stops the typing, so only the parsed plan is left, and the
+    // model reference must resolve to its definition by name
     val src =
       """model my_model = {
         |  from [[1, "alice", 10]] as person(id, name, age)
         |}
         |from my_model
         |from [[1]] as t(x)
-        |select does_not_exist""".stripMargin
+        |apply no_such_fragment""".stripMargin
+    intercept[WvletLangException](
+      newCompiler.compileSingleUnit(CompilationUnit.fromWvletString(src))
+    ).statusCode shouldBe StatusCode.PARTIAL_QUERY_NOT_FOUND
     val offset = src.indexOf("from my_model") + "from ".length + 1
     val result = definition(src, offset)
     result.map(_.startLine) shouldBe Some(1)

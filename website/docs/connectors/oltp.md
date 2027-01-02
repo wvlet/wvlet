@@ -314,6 +314,7 @@ Set it up:
 - **To replace a machine**, start a server with the same `logNode` address and an empty `path` folder. It gets the log from the server that writes.
 - **A planned restart** of the writing server takes as long as its loss, so restart the other two first.
 - **When the shared storage can't be reached**, commits go on, and the log on the servers grows. No server can take over until it is back.
+- **To change the schema file**, stop all servers, change it on each, and start them again. The same [column changes](#change-the-schema-file) are safe as for a single server. A server whose columns don't fit the rows doesn't write, and its error names the column. The store keeps the columns itself, so there is no file to delete.
 - **Never delete files in `sharedStorage`** by hand or with a lifecycle rule.
 - An existing store of a single server can't be changed into one of several: start with an empty folder, and copy the rows. `mirror` doesn't work with `logNodes` yet.
 

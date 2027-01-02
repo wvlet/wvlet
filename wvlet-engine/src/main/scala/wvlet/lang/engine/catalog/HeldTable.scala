@@ -258,7 +258,7 @@ object HeldTable:
   /** The files as an object store: uni reads a table through one */
   private class Store(read: ObjectUri => Array[Byte], readAsync: ObjectUri => Rx[Array[Byte]])
       extends ReadOnlyStore:
-    private def slice(uri: ObjectUri, b: Array[Byte], offset: Long, length: Long) =
+    private def slice(b: Array[Byte], offset: Long, length: Long) =
       val from = math.min(offset, b.length.toLong).toInt
       java.util.Arrays.copyOfRange(b, from, math.min(from + length, b.length.toLong).toInt)
 
@@ -267,7 +267,6 @@ object HeldTable:
     override def get(uri: ObjectUri): Array[Byte]         = read(uri)
     override def head(uri: ObjectUri): Option[ObjectInfo] = info(uri, read(uri))
     override def getRange(uri: ObjectUri, offset: Long, length: Long): Array[Byte] = slice(
-      uri,
       read(uri),
       offset,
       length
@@ -281,6 +280,6 @@ object HeldTable:
     )
 
     override def getRangeAsync(uri: ObjectUri, offset: Long, length: Long): Rx[Array[Byte]] =
-      readAsync(uri).map(slice(uri, _, offset, length))
+      readAsync(uri).map(slice(_, offset, length))
 
 end HeldTable

@@ -18,35 +18,9 @@ import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
 class KeyPackerTest extends UniTest:
-  private def nullsOf(xs: Seq[Any]): Array[Boolean] =
-    if xs.contains(null) then
-      xs.map(_ == null).toArray
-    else
-      null
+  private def ints(xs: Any*): Vec = Vec.fromValues(PType.Int32, xs)
 
-  private def ints(xs: Any*): Vec = IntVec(
-    PType.Int32,
-    xs.map {
-        case null =>
-          0
-        case i: Int =>
-          i
-      }
-      .toArray,
-    nullsOf(xs)
-  )
-
-  private def longs(xs: Any*): Vec = LongVec(
-    PType.Int64,
-    xs.map {
-        case null =>
-          0L
-        case l: Long =>
-          l
-      }
-      .toArray,
-    nullsOf(xs)
-  )
+  private def longs(xs: Any*): Vec = Vec.fromValues(PType.Int64, xs)
 
   private def all(n: Int): Array[Int] = Array.tabulate(n)(identity)
 
@@ -88,11 +62,6 @@ class KeyPackerTest extends UniTest:
       null
   }
 
-  /** Runs tasks on the calling thread but reports parallelism, so builds partition their rows */
-  private object PartitioningRunner extends TaskRunner:
-    def parallelism: Int                               = 4
-    def submit[A](task: () => A): TaskRunner.Handle[A] = TaskRunner.Sequential.submit(task)
-
   private def firstMatches(
       build: Array[Vec],
       probe: Array[Vec],
@@ -132,9 +101,9 @@ class KeyPackerTest extends UniTest:
       ints((0 until m).map(i => (i * 7) % 1200)*),
       longs((0 until m).map(i => (i % 80).toLong * 3 + (i % 2))*)
     )
-    val plain = firstMatches(build, probe, m, packKeys = false, PartitioningRunner)
+    val plain = firstMatches(build, probe, m, packKeys = false, FourAtATime)
     plain.count(_ >= 0) shouldNotBe 0
-    firstMatches(build, probe, m, packKeys = true, PartitioningRunner) shouldBe plain
+    firstMatches(build, probe, m, packKeys = true, FourAtATime) shouldBe plain
   }
 
 end KeyPackerTest

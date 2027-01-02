@@ -222,10 +222,10 @@ final class ExchangeBuffer(
         order -= ((bk.index, seq))
       case scala.None =>
 
-  /** The producer added its last page */
+  /** The producer added its last page. A dropped attempt, which lacks pages, stays unfinished */
   def finish(): Unit =
     synchronized {
-      finishedAll = true
+      finishedAll = !discarded
     }
     if writeBehind then
       spool.flush()
@@ -239,7 +239,7 @@ final class ExchangeBuffer(
 
   /**
     * Forget every page held in memory, and any page added later (the attempt was dropped),
-    * returning their bytes
+    * returning their bytes. Fetches answer *unknown attempt* from now on
     */
   def discard(): Unit = synchronized {
     discarded = true
@@ -333,6 +333,8 @@ final class ExchangeBuffer(
   def fetch(consumer: String, bucket: Int, token: Long, maxBytes: Long): FetchResult =
     val bk    = state(bucket)
     val found = synchronized {
+      if discarded then
+        return FetchResult.UnknownAttempt
       // A consumer that switched from another attempt may be ahead of this one: it waits
       if token > bk.produced && finishedAll then
         throw StatusCode

@@ -14,7 +14,6 @@
 package wvlet.lang.engine.runtime
 
 import wvlet.lang.engine.catalog.ColumnPartRange
-import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.ValueCounts
 import wvlet.lang.engine.exec.GroupTable
 import wvlet.lang.engine.exec.JoinKind
@@ -28,6 +27,7 @@ import wvlet.lang.engine.expr.InList
 import wvlet.lang.engine.expr.Kernels
 import wvlet.lang.engine.expr.LikeExpr
 import wvlet.lang.engine.expr.OrExpr
+import wvlet.lang.engine.expr.Selection
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.CardinalityEstimator
 import wvlet.lang.engine.plan.JoinOrderOptimizer
@@ -696,13 +696,7 @@ object Stats:
           Some(in.child -> in.values.size)
         case _ =>
           None
-    def disjuncts(e: VExpr): List[VExpr] =
-      e match
-        case OrExpr(l, r) =>
-          disjuncts(l) ++ disjuncts(r)
-        case other =>
-          List(other)
-    val parts = disjuncts(o).map(literals)
+    val parts = Selection.disjuncts(o).map(literals)
     if parts.exists(_.isEmpty) then
       None
     else

@@ -16,6 +16,7 @@ import wvlet.lang.model.plan.RawSQL
 import wvlet.lang.compiler.analyzer.duckdb.DuckDB
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.runner.BuiltModelState
+import wvlet.lang.runner.ColumnChanges.typeTextOf
 import wvlet.lang.runner.ModelBuildPlan
 import wvlet.lang.runner.ModelBuildPreview
 import wvlet.lang.runner.connector.SqlConnectorProvider
@@ -139,16 +140,16 @@ class BuildPreviewTest extends UniTest with IncrementalBuildSupport:
           val session = WvletEngineSession(profile.defaultEngine, dir)
           try session.tableSchema(table).get.columnTypes
           finally session.close()
-      columns.map(c => s"${c.name.name} ${c.dataType.typeDescription}")
+      columns.map(c => s"${c.name.name} ${typeTextOf(c.dataType)}")
 
   end Shop
 
   /** What the preview says of a model's columns */
   private def changesOf(p: ModelBuildPreview, model: String): List[String] =
     val c = p.get(model).flatMap(_.columns).getOrElse(fail(s"no columns of ${model}: ${p.toText}"))
-    c.added.map(a => s"+${a.name.name} ${a.dataType.typeDescription}") ++
-      c.removed.map(r => s"-${r.name.name} ${r.dataType.typeDescription}") ++
-      c.retyped.map((_, a) => s"~${a.name.name} ${a.dataType.typeDescription}") ++
+    c.added.map(a => s"+${a.name.name} ${typeTextOf(a.dataType)}") ++
+      c.removed.map(r => s"-${r.name.name} ${typeTextOf(r.dataType)}") ++
+      c.retyped.map((_, a) => s"~${a.name.name} ${typeTextOf(a.dataType)}") ++
       Option.when(c.reordered)("order")
 
   /**
@@ -302,6 +303,54 @@ class BuildPreviewTest extends UniTest with IncrementalBuildSupport:
       changesOf(dated, "done_orders") shouldBe List("~amount date")
       changesOf(dated, "customer_totals") shouldBe List("~total date")
     }
+  }
+
+  test("show a change of the time zone, also in a struct and in a snapshot") {
+    onEngines { shop =>
+      // Another time too, as a build on DuckDB compares the types of changed rows only
+      val zoned    = "cast('2026-01-03 03:04:05' as timestamptz)"
+      val unzoned  = "cast('2026-01-02 03:04:05' as timestamp)"
+      val timed    = staging.replace("\n}", s"\n  add ${unzoned} as at, {t: ${unzoned}} as s\n}")
+      val snapshot =
+        """type order_key = {
+          |  order_id: int primary key
+          |}
+          |
+          |model order_times extends order_key with { materialized: 'snapshot' } = {
+          |  from stg_orders
+          |  select order_id, at
+          |}
+          |""".stripMargin
+      shop.write(timed, marts + snapshot)
+      shop.build()
+      changesOf(shop.preview(), "stg_orders") shouldBe Nil
+      shop.write(timed.replace(unzoned, zoned), marts + snapshot)
+      shop.previewRows().toText shouldContain "not compared, as the type changed: at, s"
+      val p      = shop.preview()
+      val struct =
+        if shop.isDuckDB then
+          "struct"
+        else
+          "record"
+      changesOf(p, "stg_orders") shouldBe
+        List("~at timestamp with time zone", s"~s ${struct}(t:timestamp with time zone)")
+      p.toText shouldContain "~ at: timestamp -> timestamp with time zone"
+      p.get("order_times").map(_.errors) shouldBe
+        Some(
+          List(
+            "column at is now timestamp with time zone, but the history has timestamp. Cast it in the model"
+          )
+        )
+      // The engines write the types in their own words
+      intercept[Throwable](shop.build()).getMessage.toLowerCase shouldContain "is now timestamp"
+    }
+  }
+
+  test("tell types apart beside a field of a type that the parser doesn't know") {
+    def textOf(time: String) = typeTextOf(DataType.parse(s"struct(e enum('a', 'b'), t ${time})"))
+    textOf("timestamp with time zone") shouldContain "t:timestamp with time zone"
+    textOf("timestamp") shouldNotContain "time zone"
+    typeTextOf(DataType.parse("integer[3]")) shouldNotBe typeTextOf(DataType.parse("integer[]"))
   }
 
   test("show another order of columns only where a build gives the table that order") {

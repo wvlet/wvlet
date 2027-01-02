@@ -22,7 +22,6 @@ import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.runtime.RuntimePlan
-import wvlet.uni.test.UniTest
 
 import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -35,11 +34,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import scala.jdk.CollectionConverters.*
 
 /** A cluster whose workers a [[WorkerScaler]] starts and stops */
-class WorkerScalerTest extends UniTest:
-  private val token    = ClusterToken("scaler-token")
-  private val compiler = Compiler(
-    CompilerOptions(sourceFolders = List("spec/tpch"), workEnv = WorkEnv("spec/tpch"))
-  )
+class WorkerScalerTest extends TpchClusterSuite:
+  private val token = ClusterToken("scaler-token")
 
   private val engine: WvletEngine =
     val e = WvletEngine(baseDir = "spec/tpch")
@@ -75,16 +71,11 @@ class WorkerScalerTest extends UniTest:
 
     def start(id: String): StartedWorker =
       val alive = AtomicBoolean(true)
-      val w     = HttpClusterWorker(
+      val w     = localWorker(
         id,
-        WvletEngine(),
         s"http://127.0.0.1:${cluster.boundPort}",
-        "127.0.0.1",
-        0,
-        "127.0.0.1",
         token,
-        ClusterOptions().withSlots(slots),
-        None
+        ClusterOptions().withSlots(slots)
       )
       w.setOnTaskStart(_ => onTask())
       workers.add(w)
@@ -95,13 +86,6 @@ class WorkerScalerTest extends UniTest:
             w.close()
         def describe: String = "in process"
         w.setOnReleased(() => stop())
-
-  private def eventually(what: String, seconds: Int = 60)(cond: => Boolean): Unit =
-    val deadline = System.currentTimeMillis() + seconds * 1000L
-    while !cond && System.currentTimeMillis() < deadline do
-      Thread.sleep(10)
-    if !cond then
-      fail(s"Timed out waiting for ${what}")
 
   private final class Query(name: String):
     private val unit =
@@ -119,8 +103,6 @@ class WorkerScalerTest extends UniTest:
 
   end Query
 
-  private def rows(r: EngineResult): Seq[String] = r.toExternalRows().map(_.mkString("|")).sorted
-
   // Compiled once, as concurrent queries share them
   private lazy val queries = Seq("q1", "q3", "q5", "q6", "q12").map(Query(_))
 
@@ -129,6 +111,11 @@ class WorkerScalerTest extends UniTest:
     val p = q.planFor(cluster)
     rows(EngineResult(p.schema, cluster.execute(cluster.prepare(p)))) shouldBe q.expected
 
+  // A worker joins the cluster a moment before its starter adds it to the list
+  private def firstWorker(starter: InProcess): HttpClusterWorker =
+    eventually("the first worker in the list")(!starter.workers.isEmpty)
+    starter.workers.peek()
+
   private def shouldHaveRetriedNothing(cluster: HttpCluster): Unit =
     cluster.stats.lostWorkers.get() shouldBe 0L
     cluster.stats.taskRetries.get() shouldBe 0L
@@ -136,8 +123,7 @@ class WorkerScalerTest extends UniTest:
 
   test("should go from 0 to 4 worker processes and back under load, and rerun nothing") {
     queries.size shouldBe 5
-    val dir     = File(s"target/worker-scaler/${System.nanoTime()}")
-    var starter = Option.empty[LocalWorkerStarter]
+    val dir = File(s"target/worker-scaler/${System.nanoTime()}")
     withScaler(ScalingPolicy(maxWorkers = 4, idleMillis = 1_500)) { cluster =>
       val s = LocalWorkerStarter(
         ClusterWorkerConfig(s"http://127.0.0.1:${cluster.boundPort}")
@@ -148,7 +134,6 @@ class WorkerScalerTest extends UniTest:
         maxWorkers = 4,
         heapBytes = Some(512L << 20)
       )
-      starter = Some(s)
       s
     } { (cluster, scaler) =>
       def live = cluster.coordinator.liveWorkers
@@ -259,7 +244,7 @@ class WorkerScalerTest extends UniTest:
       val held = CompletableFuture.runAsync(() => shouldRun(cluster, 3))
       try
         started.await(30, TimeUnit.SECONDS) shouldBe true
-        val drained = CompletableFuture.supplyAsync(() => starter.get.workers.peek().drain(60_000))
+        val drained = CompletableFuture.supplyAsync(() => firstWorker(starter.get).drain(60_000))
         eventually("the drain")(c.members.values.exists(_._1 == ClusterWorkerStatus.DRAINING))
         CompletableFuture.runAsync(() => shouldRun(cluster, 3)).get(30, TimeUnit.SECONDS)
         held.isDone shouldBe false
@@ -380,7 +365,7 @@ class WorkerScalerTest extends UniTest:
     }
   }
 
-  test("should replace a worker that doesn't join or dies") {
+  test("should replace a worker that doesn't join") {
     val stopped = AtomicInteger()
     withScaler(ScalingPolicy(maxWorkers = 1, minWorkers = 1), times.withStartTimeoutMillis(2_000)) {
       cluster =>
@@ -402,6 +387,42 @@ class WorkerScalerTest extends UniTest:
       eventually("a worker that joins")(cluster.coordinator.liveWorkers == 1)
       stopped.get() shouldBe 1
       eventually("no failure")(scaler.failure.isEmpty)
+    }
+  }
+
+  test("should replace a worker that stopped answering, though its process lives") {
+    val stops   = AtomicInteger()
+    var starter = Option.empty[InProcess]
+    withScaler(ScalingPolicy(maxWorkers = 1, minWorkers = 1)) { cluster =>
+      val good = InProcess(cluster)
+      starter = Some(good)
+      new WorkerStarter:
+        val slots                            = good.slots
+        val threads                          = good.threads
+        private var n                        = 0
+        def start(id: String): StartedWorker =
+          val w = good.start(id)
+          n += 1
+          if n > 1 then
+            w
+          else
+            new StartedWorker:
+              def isAlive: Boolean = stops.get() == 0
+              def stop(): Unit     =
+                stops.incrementAndGet()
+                w.stop()
+              def describe: String = "hangs"
+    } { (cluster, _) =>
+      val c = cluster.coordinator
+      eventually("the first worker")(c.liveWorkers == 1)
+      // It closes its port and sends no more heartbeats
+      firstWorker(starter.get).kill()
+      eventually("another worker")(
+        c.members.values.map(_._1).toSet ==
+          Set(ClusterWorkerStatus.LOST, ClusterWorkerStatus.ACTIVE)
+      )
+      eventually("the stop of the first")(stops.get() == 1)
+      c.members.size shouldBe 2
     }
   }
 

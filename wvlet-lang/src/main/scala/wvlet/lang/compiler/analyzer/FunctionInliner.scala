@@ -14,7 +14,6 @@
 package wvlet.lang.compiler.analyzer
 
 import wvlet.lang.api.StatusCode
-import wvlet.lang.api.Span
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.search.SearchQuery
 import wvlet.lang.api.search.TextAnalyzer
@@ -32,14 +31,12 @@ import wvlet.lang.compiler.TermName
 import wvlet.lang.compiler.TypeName
 import wvlet.lang.compiler.TypeSymbolInfo
 import wvlet.lang.compiler.WvletEngineFunctionNames
-import wvlet.lang.compiler.ContextUtil.*
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.typer.ArgumentTypeCheck
 import wvlet.lang.compiler.typer.Typer
 import wvlet.lang.compiler.typer.TyperRules
 import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.ext.NativeFunction
-import wvlet.lang.compiler.parser.KnownMistakes
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.TypeParameter
 import wvlet.lang.model.DataType.UnknownType
@@ -66,41 +63,58 @@ object FunctionInliner extends ContextLogSupport:
   )
 
   /**
-    * Find a member of a type, walking its `extends` parents (#2012) when the member is not defined
-    * in the type's own scope. Own defs shadow mixed-in ones, and later parents take precedence
-    * (`extends a, b` means b refines a), so parents are consulted right-to-left, depth-first.
-    * Cycle-guarded by the visited set of type names.
+    * The definitions whose methods a value of the type has: the one that the name means, then the
+    * standard library's, as another definition of a standard type adds to it. One with columns is a
+    * type of its own
     */
-  private def findMemberInHierarchy(
-      sym: Symbol,
+  private[analyzer] def typeDefinitions(name: Name, context: Context): List[Symbol] =
+    def hasColumns(sym: Symbol): Boolean =
+      sym.tree match
+        case t: TypeDef =>
+          t.isTableDef || t.elems.exists(_.isInstanceOf[FieldDef])
+        case _ =>
+          false
+    lookupType(name, context) match
+      case None =>
+        Nil
+      case Some(sym) if hasColumns(sym) =>
+        List(sym)
+      case Some(sym) =>
+        val standard = context.visibleDefinitions(name).find(_.unit.isPreset).map(_.symbol)
+        sym :: standard.filter(_ ne sym).toList
+
+  /**
+    * Find the definitions of a member in those of a type, walking its `extends` parents (#2012)
+    * when the member is not defined in the type's own scope. Own defs shadow mixed-in ones, and
+    * later parents take precedence (`extends a, b` means b refines a), so parents are consulted
+    * right-to-left, depth-first. Cycle-guarded by the visited set of type names.
+    */
+  private def findMembersInHierarchy(
+      typeName: Name,
       methodName: TermName,
       visited: Set[Name],
       context: Context
-  ): Option[SymbolInfo] =
+  ): List[SymbolInfo] = typeDefinitions(typeName, context).flatMap { sym =>
     val ownMember = sym.symbolInfo.findMember(methodName)
     if ownMember != Symbol.NoSymbol then
-      Some(ownMember.symbolInfo)
+      List(ownMember.symbolInfo)
     else
       sym.tree match
         case td: TypeDef =>
           td.parents
             .reverseIterator
-            .flatMap { p =>
-              val parentName = Name.typeName(p.leafName)
-              if visited.contains(parentName) then
-                None
-              else
-                lookupType(parentName, context).flatMap { parentSym =>
-                  findMemberInHierarchy(parentSym, methodName, visited + parentName, context)
-                }
-            }
-            .nextOption()
+            .map(p => Name.typeName(p.leafName))
+            .filterNot(visited.contains)
+            .map(p => findMembersInHierarchy(p, methodName, visited + p, context))
+            .find(_.nonEmpty)
+            .getOrElse(Nil)
         case _ =>
-          None
+          Nil
+  }
 
   /**
     * Collect every method member callable on the type named `typeName`, for LSP member completion
-    * and hover (#2018). Mirrors the precedence of [[findMemberInHierarchy]]: the type's own defs
+    * and hover (#2018). Mirrors the precedence of [[findMembersInHierarchy]]: the type's own defs
     * come first and shadow mixed-in ones, then `extends` parents are consulted right-to-left,
     * depth-first, cycle-guarded. Among same-name variants of one scope, definitions scoped to an
     * engine other than the compile target are dropped when a variant matching the target (or a
@@ -141,12 +155,12 @@ object FunctionInliner extends ContextLogSupport:
               val parentName = Name.typeName(p.leafName)
               if !visited.contains(parentName) then
                 visited += parentName
-                lookupType(parentName, context).foreach(loop)
+                typeDefinitions(parentName, context).foreach(loop)
             }
         case _ =>
     end loop
 
-    lookupType(typeName, context).foreach(loop)
+    typeDefinitions(typeName, context).foreach(loop)
     buf.result()
 
   end memberMethodsInHierarchy
@@ -343,7 +357,9 @@ object FunctionInliner extends ContextLogSupport:
         m
       }
     val pool = dialectCompatible(candidates, context).filter(_.isCallableWithoutArgs)
-    pool.sortBy(m => (m.ft.args.nonEmpty, variantRank(m, context))).headOption
+    pool
+      .sortBy(m => (m.compilationUnit.isPreset, m.ft.args.nonEmpty, variantRank(m, context)))
+      .headOption
 
   /**
     * The maximum depth of nested function/partial-query inlining, used as a safety net against
@@ -408,42 +424,45 @@ object FunctionInliner extends ContextLogSupport:
               case _ =>
                 DataType.AnyType
 
-        def memberOf(baseType: DataType): Option[MethodSymbolInfo] = lookupType(
-          baseType.typeName,
-          context
-        ).flatMap { sym =>
-            findMemberInHierarchy(sym, methodName, Set(baseType.typeName), context)
-          }
-          .flatMap { si =>
+        def memberOf(baseType: DataType): Option[MethodSymbolInfo] =
+          val typeName = baseType.typeName
+          val members  = findMembersInHierarchy(typeName, methodName, Set(typeName), context)
+          val selected =
             if bareMember then
-              selectBareMethodVariant(List(si), context)
+              selectBareMethodVariant(members, context)
             else
-              selectMethodVariant(List(si), knownArgs, context)
-          }
-          .map { mi =>
-            // Find the owner type of the method to build generic type mappings
-            lookupType(mi.owner.dataType.typeName, context).map(_.symbolInfo) match
-              case Some(ownerType: TypeSymbolInfo) =>
-                val typeMap: Map[TypeName, DataType] = ownerType
-                  .typeParams
-                  .zipAll(baseType.typeParams, UnknownType, UnknownType)
-                  .collect { case (t1: TypeParameter, t2) =>
-                    t1.typeName -> t2
-                  }
-                  .toMap[TypeName, DataType]
-                if typeMap.isEmpty then
+              selectMethodVariant(members, knownArgs, context)
+          selected
+            .map { mi =>
+              // Find the owner type of the method to build generic type mappings
+              mi.owner.symbolInfo match
+                case ownerType: TypeSymbolInfo =>
+                  val typeMap: Map[TypeName, DataType] = ownerType
+                    .typeParams
+                    .zipAll(baseType.typeParams, UnknownType, UnknownType)
+                    .collect { case (t1: TypeParameter, t2) =>
+                      t1.typeName -> (
+                        if ownerType.name.name == "array" then
+                          AggregationFunctions.elementTypeFor(methodName.name, t2)
+                        else
+                          t2
+                      )
+                    }
+                    .toMap[TypeName, DataType]
+                  if typeMap.isEmpty then
+                    mi
+                  else
+                    val bounded = mi.bind(typeMap)
+                    context.logTrace(s"Bind ${mi} with typeMap: ${typeMap} => ${bounded}")
+                    bounded
+                case _ =>
                   mi
-                else
-                  val bounded = mi.bind(typeMap)
-                  context.logTrace(s"Bind ${mi} with typeMap: ${typeMap} => ${bounded}")
-                  bounded
-              case _ =>
-                mi
-          }
-          .map { m =>
-            context.logTrace(s"Resolved method ${baseType}.${methodName} => ${m}")
-            m
-          }
+            }
+            .map { m =>
+              context.logTrace(s"Resolved method ${baseType}.${methodName} => ${m}")
+              m
+            }
+        end memberOf
 
         // Fall back along the widening chain when the method is not a member of the qualifier's
         // own type: an int also has the methods of a long, and numeric values (int, long, float,
@@ -557,7 +576,7 @@ object FunctionInliner extends ContextLogSupport:
     * Check that a user-defined function may run here: on the Wvlet engine, in a process whose
     * [[UdfPolicy]] allows user code
     */
-  private def checkHostFunction(name: String, at: Expression)(using context: Context): Unit =
+  private def checkHostFunction(name: String): Unit =
     // A call compiled for another dialect stays a call: the runner places its statement on the
     // engine, and SqlGenerator refuses it for any other target
     UdfPolicy.checkEnabled(name)
@@ -609,7 +628,7 @@ object FunctionInliner extends ContextLogSupport:
       context: Context
   ): Expression =
     val name = m.name.name
-    checkHostFunction(name, f)
+    checkHostFunction(name)
     if tableColumns(m).isDefined then
       throw StatusCode
         .INVALID_ARGUMENT
@@ -725,7 +744,7 @@ object FunctionInliner extends ContextLogSupport:
     // sql"count(${this})", other than a definition that uses `this` in another way
     def countsThis(body: Expression): Boolean =
       body match
-        case InterpolatedString(_, StringPart("count(", _) :: (_: This) :: rest, _, _, _) =>
+        case InterpolatedString(_, StringPart("count(", _) :: (_: This) :: rest, _, _, _, _) =>
           rest.forall {
             case s: StringPart =>
               s.value == ")"
@@ -909,7 +928,7 @@ object FunctionInliner extends ContextLogSupport:
     // its base DotRef, which would inline the method's body without binding the arguments.
     // `lambdaParams` are the names that the enclosing lambdas bind
     val growth    = QueryLimits.growthByDefinitions
-    val receivers = Receivers()
+    val receivers = Receivers(AggregationResolver.isAggregationShorthand)
     def visit(e: Expression, lambdaParams: Set[String]): Expression =
       def visitChildren(x: Expression): Expression = x.mapChildExpressions(visit(_, lambdaParams))
 
@@ -1056,8 +1075,9 @@ object FunctionInliner extends ContextLogSupport:
     * `a.b.c` asks about all of the chain before it, so a pass that forgets the answers takes time
     * quadratic in the chain's length
     */
-  final class Receivers:
+  final class Receivers(isAggregation: Expression => Boolean):
     private val untypedLambdas = IdentityHashMap[Expression, Boolean]()
+    private val aggregations   = IdentityHashMap[Expression, Boolean]()
     private val typedNodes     = IdentityHashMap[Expression, Boolean]()
 
     private def remember(answers: IdentityHashMap[Expression, Boolean], e: Expression)(
@@ -1079,6 +1099,19 @@ object FunctionInliner extends ContextLogSupport:
             e.children.exists(hasUntypedLambda)
       }
 
+    private[FunctionInliner] def hasAggregation(e: Expression): Boolean =
+      remember(aggregations, e) {
+        e match
+          case _: LambdaExpr | _: SubQueryExpression =>
+            false
+          case _ if isAggregation(e) =>
+            true
+          case f @ FunctionApply(d: DotRef, _, _, _, _, _) =>
+            (d.qualifier :: f.args).exists(hasAggregation)
+          case _ =>
+            e.children.exists(hasAggregation)
+      }
+
     private[FunctionInliner] def typedOnce(e: Expression)(typed: => Boolean): Boolean =
       remember(typedNodes, e)(typed)
 
@@ -1090,8 +1123,8 @@ object FunctionInliner extends ContextLogSupport:
   /**
     * The def to inline for `call`, a [[FunctionApply]] or a member reference. A receiver inlined
     * from the body of a def has no types yet and is typed first, as the method of `any` would be
-    * taken otherwise. Only the Typer types a receiver with a lambda, so that call waits for its
-    * next round
+    * taken otherwise. Only the Typer types a receiver with a lambda or an aggregation such as
+    * `x.avg`, so that call waits for its next round
     */
   def findInlinableDef(
       call: Expression,
@@ -1108,7 +1141,9 @@ object FunctionInliner extends ContextLogSupport:
     base match
       case d: DotRef
           if !d.qualifier.dataType.isResolved || d.qualifier.dataType == DataType.AnyType =>
-        if receivers.hasUntypedLambda(d.qualifier) then
+        if receivers.hasUntypedLambda(d.qualifier) ||
+          lambdaParams.isEmpty && receivers.hasAggregation(d.qualifier)
+        then
           None
         else
           typeReceiver(d.qualifier, lambdaParams, receivers)
@@ -1414,6 +1449,33 @@ object FunctionInliner extends ContextLogSupport:
     best
 
   /**
+    * The definition of a partial query for the compile target. Files may each define the variants
+    * of some engines. In a session the last definition replaces the others
+    */
+  private def partialQueryOf(name: Name, context: Context): Option[Symbol] =
+    def bestScore(s: Symbol): Int =
+      s.symbolInfo match
+        case q: PartialQuerySymbolInfo =>
+          q.variants.map(v => contextScore(v.contextNames, context)).max
+        case _ =>
+          0
+    context.findAllSymbolsByName(name) match
+      case all @ (first :: _)
+          if first.tree.isInstanceOf[PartialQueryDef] &&
+            !context.visibleDefinitions(name).exists(_.isOfSession) =>
+        // By the tree, as the symbolInfo of a model would type its body here
+        val candidates  = all.filter(_.tree.isInstanceOf[PartialQueryDef])
+        val best        = candidates.maxBy(bestScore)
+        val isBestOfAll = candidates.count(bestScore(_) == bestScore(best)) == 1
+        if candidates.size > 1 && (isBestOfAll || (best ne first)) then
+          Some(best)
+        else
+          // Warns when the first of several definitions is used only for its place
+          lookupType(name, context)
+      case _ =>
+        lookupType(name, context)
+
+  /**
     * Inline the body of the partial query referenced by the given PartialQueryApply.
     * `activeQueries` tracks the partial-query symbols currently being inlined (innermost first) so
     * that recursive references are reported as user errors instead of looping forever.
@@ -1426,7 +1488,7 @@ object FunctionInliner extends ContextLogSupport:
     val partialQueryName = Name.termName(p.partialQueryRef.leafName)
     if applied.isTooMany() then
       throw tooLarge(s"Partial query ${partialQueryName}", p)
-    lookupType(partialQueryName, context) match
+    partialQueryOf(partialQueryName, context) match
       case Some(sym) =>
         sym.symbolInfo match
           case info: PartialQuerySymbolInfo =>
@@ -1498,7 +1560,7 @@ object FunctionInliner extends ContextLogSupport:
               throw StatusCode
                 .PARTIAL_QUERY_NOT_FOUND
                 .newException(
-                  s"'${partialQueryName}' is not a partial query definition${aliasHint(p)}",
+                  s"'${partialQueryName}' is not a partial query definition",
                   SourceLocator.locationOf(p)
                 )
             }
@@ -1543,20 +1605,10 @@ object FunctionInliner extends ContextLogSupport:
       case None if partialQueryName.name == Nearest.name =>
         nearest(p)
       case None =>
-        val hint =
-          // Wvlet has no union keyword, so `q1 union { q2 }` is parsed as a partial query
-          if partialQueryName.name.equalsIgnoreCase("union") then
-            ". Wvlet has no union operator: use concat { ... } (UNION ALL), and add dedup for UNION"
-          else
-            val similar = KnownMistakes
-              .wvletWordFor(partialQueryName.name, startsStatement = false)
-              .map(w => s". Did you mean '${w}'?")
-              .getOrElse("")
-            s"${aliasHint(p)}${similar}"
         throw StatusCode
           .PARTIAL_QUERY_NOT_FOUND
           .newException(
-            s"Partial query '${partialQueryName}' is not found${hint}",
+            s"Partial query '${partialQueryName}' is not found",
             SourceLocator.locationOf(p)
           )
     end match
@@ -1588,7 +1640,7 @@ object FunctionInliner extends ContextLogSupport:
                 s"script) can be applied: ${name}",
               SourceLocator.locationOf(p)
             )
-        checkHostFunction(name, p.partialQueryRef)
+        checkHostFunction(name)
         UserTableFunctionApply(
           p.child,
           name,
@@ -1837,26 +1889,6 @@ object FunctionInliner extends ContextLogSupport:
         throw e.statusCode.newException(e.message, SourceLocator.locationOf(p))
 
   /**
-    * A SQL-style implicit alias (`select c1 total`) is parsed as a partial query application, since
-    * Wvlet requires `as` to name a column. When the name follows an operator taking a column list
-    * (select, select distinct, add, add to left, agg), return a hint suggesting the alias forms.
-    */
-  private def aliasHint(p: PartialQueryApply): String =
-    val endsWithColumnList =
-      p.child match
-        case _: Project | _: Distinct | _: AddColumnsToRelation | _: PrependColumnsToRelation |
-            _: Agg =>
-          true
-        case _ =>
-          false
-    if p.args.isEmpty && endsWithColumnList then
-      val name = p.partialQueryRef.leafName
-      s". To name a column, write `<expr> as ${name}` or `${name} = <expr>` " +
-        "(Wvlet has no implicit column aliases), or add a comma if it is another column"
-    else
-      ""
-
-  /**
     * Replace EmptyRelation nodes in the partial query body with the input relation.
     */
   private def inlinePartialQueryBody(input: Relation, body: Relation): Relation = body
@@ -1907,7 +1939,9 @@ object FunctionInliner extends ContextLogSupport:
                   .find(p => !taken.contains(p) && !named.contains(p))
                   .getOrElse(fail("Too many arguments", arg))
           if varArgs.contains(param) then
-            ((param -> rest.map(_.withoutName)) :: bound).reverse
+            // The list ends at the next named argument
+            val (more, others) = tail.span(_.name.isEmpty)
+            loop(others, (param -> (arg :: more).map(_.withoutName)) :: bound, true)
           else
             loop(tail, (param -> List(arg.withoutName)) :: bound, afterNamed || arg.name.isDefined)
 

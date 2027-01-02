@@ -59,7 +59,6 @@ class ScanState[Token](var token: Token, startFrom: Int = 0):
     lastCharOffset - offset
   )
 
-  def isAfterLineEnd: Boolean = lineOffset >= 0
 end ScanState
 
 /**
@@ -190,12 +189,6 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
         current.str = ""
         tokenBuffer.clear()
         currentRegion = Indented(0, null)
-
-  /**
-    * Return the current token
-    * @return
-    */
-  def currentToken: TokenData[Token] = current.toTokenData(lastCharOffset)
 
   /**
     * Peek the next token without consuming it
@@ -483,9 +476,12 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
       case _ =>
         false
 
+  /** Whether an operator ends before a sign or parameter of the next value, as in `a=-1` */
+  protected def signEndsOperator: Boolean = false
+
   @tailrec
   final protected def getOperatorRest(): Unit =
-    (ch: @switch) match
+    ch match
       case '>' =>
         // Special handling for '>>' to emit two GT tokens instead of one identifier
         if tokenBuffer.last == '>' then
@@ -496,6 +492,8 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
           putChar(ch)
           nextChar()
           getOperatorRest()
+      case '+' | '-' | '?' | '$' if signEndsOperator =>
+        finishNamedToken()
       case '~' | '!' | '@' | '#' | '$' | '%' | '^' | '+' | '-' | '<' | '?' | ':' | '=' | '&' | '|' |
           '\\' =>
         putChar(ch)

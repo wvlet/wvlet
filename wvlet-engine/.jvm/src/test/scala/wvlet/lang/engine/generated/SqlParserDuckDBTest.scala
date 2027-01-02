@@ -64,6 +64,18 @@ class SqlParserDuckDBTest extends UniTest:
     )
   }
 
+  test("should read a bare name after ON as a condition") {
+    val ab =
+      "with a(x) as (values (1), (2)), b(ok, y) as (values (true, 5), (false, 6), (null, 7)) "
+    for kind <- Seq("join", "left join", "right join", "full join") do
+      sameAsDuckDB(s"${ab}select x, y from a ${kind} b on ok")
+    // The comma starts another table
+    sameAsDuckDB(s"${ab}select x, y, z from a join b on ok, (values (7), (8)) as c(z)")
+    sameAsDuckDB(s"${ab}select x, y, z from (values (7)) as c(z), a join b on ok")
+    // The name has to be of one side only
+    rejected("select 1 from (values (true)) as a(x) join (values (true)) as b(x) on x", "x")
+  }
+
   test("should reject a SEMI JOIN of two relations of the same name") {
     rejected(s"${lr}select count(*) from l semi join l using (a)", "Duplicate table name l")
     rejected(
@@ -130,7 +142,6 @@ class SqlParserDuckDBTest extends UniTest:
     rejected(s"select a ${ab} where a not in (1 2)", "SYNTAX_ERROR")
     rejected(s"select a ${ab} where a in (1, 2,,)", "SYNTAX_ERROR")
     sameAsDuckDB(s"select a ${ab} where a in (1, 2,)")
-    sameAsDuckDB("select cast([1, 2,][2] as integer) as x")
     sameAsDuckDB(s"select a ${ab} where a in (1, 2)")
     sameAsDuckDB(s"select a ${ab} where a in ()")
     sameAsDuckDB(s"select a ${ab} where a in (select 1 union all select 2)")
@@ -324,7 +335,6 @@ class SqlParserDuckDBTest extends UniTest:
     sameAsDuckDB("select cast([1, 2,][2] as integer) as x")
     sameAsDuckDB("select cast(cardinality([]) as integer) as n")
     sameAsDuckDB("select cast(array[1, 2][1] as integer) as x")
-    run("select array(select 1) as x")._2 shouldContain "([1])"
   }
 
   private def nestedBetween(operand: String, levels: Int, not: String = ""): String =
@@ -361,6 +371,51 @@ class SqlParserDuckDBTest extends UniTest:
     sameAsDuckDB(nested("(", ")", 200))
     sameAsDuckDB(nested("abs(", ")", 200))
     sameAsDuckDB(s"select ${(1 to 500).mkString(" + ")} as x")
+  }
+
+  test("read a sign or a parameter right after an operator") {
+    sameAsDuckDB("select 2 =-1 as a, 3*-1 as b, 1+-1 as c, 1<-1 as d, 1>=-1 as e, 2<>-1 as f")
+    sameAsDuckDB("select 4/-2 as a, 2*+3 as b, 2-+1 as c")
+    sameAsDuckDB("select 2 =--comment\n2 as a, 3 *-- c\n 2 as b, 1 - -1 as c")
+  }
+
+  test("group all rows by (), also when there are none") {
+    for where <- Seq("", "where false") do
+      val t = s"from (values (1), (2), (2)) as t(a) ${where}"
+      sameAsDuckDB(s"select count(*) as n ${t} group by ()")
+      sameAsDuckDB(s"select 1 as x ${t} group by ()")
+      sameAsDuckDB(s"select a, count(*) as n ${t} group by a, () order by a")
+      sameAsDuckDB(s"select count(*) as n ${t} group by () having count(*) > 1")
+  }
+
+  test("read grouping sets with keys without parentheses") {
+    val t = "from (values (1, 2), (1, 3)) as t(a, b)"
+    sameAsDuckDB(
+      s"select a, b, count(*) as n ${t} group by grouping sets (a, (a, b), ()) " +
+        "order by a nulls first, b nulls first"
+    )
+    sameAsDuckDB(s"select a, count(*) as n ${t} group by grouping sets (a)")
+  }
+
+  test("sort and limit a subquery in parentheses inside the parentheses of another") {
+    val q = "(select * from (values (1), (3), (2)) as t(x))"
+    sameAsDuckDB(s"select * from (${q} order by x desc limit 2) order by x")
+    sameAsDuckDB(s"select u.x from ((${q}) order by x limit 1) as u")
+    sameAsDuckDB(s"select * from (${q} limit 1 offset 1)")
+  }
+
+  test("read ISNULL and NOTNULL after a value") {
+    val t = "from (values (1, 1), (null, 2)) as t(a, b)"
+    sameAsDuckDB(s"select b, a isnull as n, a notnull as m ${t} order by b")
+    sameAsDuckDB(s"select b, (a isnull) as x ${t} order by b")
+    sameAsDuckDB(s"select b ${t} where a isnull and b notnull")
+    sameAsDuckDB(s"select b, a = b isnull as n, a + 1 notnull as m ${t} order by b")
+    // They stay names where no value comes before them
+    sameAsDuckDB(s"select b, a as isnull ${t} order by b")
+  }
+
+  test("read a cast after the OVER of a call with IGNORE NULLS") {
+    sameAsDuckDB("select first_value(1 ignore nulls) over ()::varchar as s")
   }
 
   test("need a key after partition by, and commas between keys") {

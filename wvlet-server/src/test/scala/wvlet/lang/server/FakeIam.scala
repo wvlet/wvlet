@@ -6,7 +6,6 @@ import wvlet.uni.json.JSON.*
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
-import scala.jdk.CollectionConverters.*
 
 /**
   * STS and the policies of IAM for [[FakeS3Server]]: the role `role` may read everything, and each

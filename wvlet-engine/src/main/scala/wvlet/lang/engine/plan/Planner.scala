@@ -155,10 +155,6 @@ class Planner(
           collectQualifiedNames(in.in)
         case in: NotInRelation =>
           collectQualifiedNames(in.in)
-        case in: TupleInRelation =>
-          collectQualifiedNames(in.in)
-        case in: TupleNotInRelation =>
-          collectQualifiedNames(in.in)
       }
 
   /** The name that `*`, or `q.*` with a qualifier, shows a field by. None for a hidden field */
@@ -240,8 +236,6 @@ class Planner(
           j.cond match
             case JoinOn(e, _) =>
               conjuncts(e)
-            case JoinOnEq(keys, _) =>
-              conjuncts(Expression.concatWithEq(keys))
             case _ =>
               Nil
         cond.foreach {
@@ -616,7 +610,7 @@ class Planner(
                   true
             case _ =>
               true
-        ok && (op.children ++ op.sharedInputs).forall(check)
+        ok && (op.children ++ op.sharedInputs ++ op.alternatives).forall(check)
       }
     check(root)
 
@@ -1293,8 +1287,16 @@ class Planner(
           if k.values.nonEmpty then
             k.values
               .map { v =>
-                val c = binder.bind(v)
-                ValueOps.cast(c.eval(Batch.ofRows(1)).get(0), c.ptype, col.ptype)
+                val c      = binder.bind(v)
+                val listed = c.eval(Batch.ofRows(1)).get(0)
+                val value  = ValueOps.cast(listed, c.ptype, col.ptype)
+                // `1.5` of an integer column isn't 2: its pivot column has no rows
+                if value != null && c.ptype.isNumeric && col.ptype.isNumeric &&
+                  ValueOps.compare(listed, ValueOps.cast(value, col.ptype, c.ptype)) != 0
+                then
+                  Planner.UnmatchedPivotValue(ValueOps.cast(listed, c.ptype, PType.Str))
+                else
+                  value
               }
           else
             val b   = batch.get
@@ -1302,7 +1304,7 @@ class Planner(
             (0 until b.size)
               .map(vec.get)
               .filter(_ != null)
-              .distinct
+              .distinctBy(Doubles.boxedKey)
               .sortWith((x, y) => ValueOps.compare(x, y) < 0)
         (col, values)
       }
@@ -1372,14 +1374,19 @@ class Planner(
           case ((col, _), null) =>
             // Wvlet's `k = null` is a null check
             IsNullExpr(col, negate = false)
+          case (_, _: Planner.UnmatchedPivotValue) =>
+            Const(false, PType.Bool)
           case ((col, _), v) =>
             Compare(CmpOp.Eq, col, Const(v, col.ptype))
         }
         .reduce[VExpr]((a, b) => AndExpr(a, b))
       val prefix = pivots
         .zip(combo)
-        .map { case ((col, _), v) =>
-          ValueOps.cast(v, col.ptype, PType.Str)
+        .map {
+          case (_, Planner.UnmatchedPivotValue(text)) =>
+            text
+          case ((col, _), v) =>
+            ValueOps.cast(v, col.ptype, PType.Str)
         }
         .mkString("_")
       aggs.foreach { (aggName, call) =>
@@ -1448,26 +1455,6 @@ class Planner(
     builder.union(parts.toIndexedSeq, outSchema)
 
   end unpivot
-
-  // --- SQL SELECT blocks ----------------------------------------------------------------
-
-  /** A SQL SELECT block as wvlet operators: filters, grouping, HAVING, projection, order, limit */
-  private[engine] def desugarSQLSelect(s: SQLSelect): Relation =
-    var r: Relation = s.child
-    s.filters.foreach(f => r = Filter(r, f.filterExpr, f.span))
-    if s.groupingKeys.nonEmpty then
-      r = GroupBy(r, s.groupingKeys, s.span)
-      s.having.foreach(h => r = Filter(r, h.filterExpr, h.span))
-    r = Project(r, s.selectItems, s.span)
-    if s.orderBy.nonEmpty then
-      r = Sort(r, s.orderBy.toList, s.span, readsInput = true)
-    s.limit
-      .foreach {
-        case l: LongLiteral =>
-          r = Limit(r, l, s.span)
-        case _ =>
-      }
-    r
 
   // --- projection -----------------------------------------------------------------------
 
@@ -2044,6 +2031,24 @@ private[engine] enum SubqueryConjunct:
   def sub: Relation
 
 object Planner extends PhysicalWalkers:
+  /** A listed value of a pivot that its column can't hold, as text */
+  private case class UnmatchedPivotValue(text: Any)
+
+  /** The number in `order by 1` and `group by 1`, also a negative one, which no column has */
+  private[plan] object Position:
+    def unapply(e: Expression): Option[Long] =
+      e match
+        case l: LongLiteral =>
+          Some(l.value)
+        case ArithmeticUnaryExpr(Sign.Negative, l: LongLiteral, _) =>
+          Some(-l.value)
+        // The typer casts a negated number to the type that the operator declares. A cast of a plain
+        // number is a constant, such as the key of flow's `group by 2 as x`
+        case Cast(n: ArithmeticUnaryExpr, _, _, span) if span == n.span =>
+          unapply(n)
+        case _ =>
+          None
+
   /** The name by which a table reference may mean a CTE ([[WithQuery.nameReadBy]]) */
   private[engine] def cteNameOf(r: Relation): Option[String] = WithQuery.nameReadBy(r)
 

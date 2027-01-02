@@ -244,4 +244,31 @@ class ListMemoryTest extends UniTest:
     (held(DistinctAccumulator(stringAgg)) >= plain + rows * length) shouldBe true
   }
 
+  test("should keep the lists of an aggregate without the rest of their row group") {
+    val v        = ColRef(1, vectors, "v")
+    val id       = ColRef(0, PType.Int64, "id")
+    val fraction = Const(0.5, PType.Float64)
+    for (name, args) <- Seq(
+        "max"           -> Seq(v),
+        "min"           -> Seq(v),
+        "any_value"     -> Seq(v),
+        "max_by"        -> Seq(v, id),
+        "quantile_disc" -> Seq(v, fraction)
+      )
+    do
+      val op = HashAggOp(
+        BatchesOp(schema, batches(2, 50)),
+        IndexedSeq.empty,
+        IndexedSeq(AggCall(name, args, false, None, vectors)),
+        Schema(IndexedSeq(Field("x", vectors)))
+      )
+      val kept =
+        op.drain().head.column(0).get(0) match
+          case f: FlatDoubles =>
+            f.heldLength
+          case other =>
+            fail(s"Unexpected value: ${other}")
+      (name, kept) shouldBe (name, dimension)
+  }
+
 end ListMemoryTest

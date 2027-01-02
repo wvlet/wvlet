@@ -14,6 +14,7 @@
 package wvlet.lang.engine.plan
 
 import wvlet.lang.api.Span.NoSpan
+import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.runtime.EqualKeys
 import wvlet.lang.engine.exec.Aggregates
 import wvlet.lang.engine.exec.MemoryContext
@@ -241,10 +242,9 @@ private[engine] object InSubqueryAggregates extends LogSupport:
     val matching = sources.filter(_._2.key == subSource.key)
     if leaves.size < 2 || matching.size != 1 then
       return None
-    val (leaf, source)                                                 = matching.head
-    def columns(s: wvlet.lang.engine.catalog.TableSource): Set[String] =
-      s.schema.fields.map(_.name.toLowerCase).toSet
-    val tableColumns = columns(source)
+    val (leaf, source)                       = matching.head
+    def columns(s: TableSource): Set[String] = s.schema.fields.map(_.name.toLowerCase).toSet
+    val tableColumns                         = columns(source)
     val otherColumns = sources.filterNot(_._1 eq leaf).flatMap(x => columns(x._2)).toSet
     val key          = sub.key.toLowerCase
     // Columns the aggregation reads outside aggregate calls, and its calls
@@ -270,7 +270,10 @@ private[engine] object InSubqueryAggregates extends LogSupport:
               f.window.foreach(visit)
               f.filter.foreach(visit)
         case _: WindowApply | _: SubQueryExpression | _: Exists | _: InRelation | _: NotInRelation |
-            _: AllColumns =>
+            _: AllColumns | _: Wildcard =>
+          unsafe = true
+        // `t.*` reads columns that the groups don't have
+        case d: DotRef if d.name.isInstanceOf[Wildcard] =>
           unsafe = true
         case d: DotRef =>
           plainRefs += d.name.leafName.toLowerCase
@@ -285,9 +288,11 @@ private[engine] object InSubqueryAggregates extends LogSupport:
         case other =>
           other.children.foreach(visit)
     // sql"..." templates (stdlib aggregates such as `sum`) as the calls they expand to
-    (groupBy.groupingKeys ++ items ++ having ++ others ++ onConds).foreach(e =>
-      visit(Binder.expandTemplates(e))
-    )
+    val outer = groupBy.groupingKeys ++ items ++ having ++ others ++ onConds
+    outer.foreach(e => visit(Binder.expandTemplates(e)))
+    // A volatile condition would be drawn once per group, not per row of the table
+    if outer.exists(Binder.callsVolatile) then
+      unsafe = true
     // The aggregated columns, each by one of sum, min, and max over the table's column alone
     val aggregated = mutable.LinkedHashMap.empty[String, FunctionApply]
     calls.foreach { (name, args, f) =>
@@ -358,10 +363,35 @@ private[engine] object InSubqueryAggregates extends LogSupport:
       case Eq(l, r, _) if isKey(r) && !isKey(l) && isColumn(l) =>
         l
     }
+    def types(s: TableSource, column: String): Seq[PType] = s
+      .schema
+      .fields
+      .collect {
+        case f if f.name.equalsIgnoreCase(column) =>
+          f.ptype
+      }
+    def isInteger(t: PType): Boolean = t == PType.Int32 || t == PType.Int64
+    // In another type, one value may equal several keys, such as a double that two integers round to
+    def hasKeyType(e: Expression): Boolean =
+      val name =
+        e match
+          case i: Identifier =>
+            i.leafName
+          case d: DotRef =>
+            d.name.leafName
+          case _ =>
+            ""
+      types(source, key).forall { k =>
+        sources
+          .filterNot(_._1 eq leaf)
+          .flatMap(x => types(x._2, name))
+          .forall(t => t == k || isInteger(t) && isInteger(k))
+      }
     // The IN target is the key, or a column equated with it
-    val targetIsKey = keyEqs.nonEmpty && (isKey(in.a) || keyEqs.exists(sameColumn(_, in.a)))
-    val names       = aggregated.keySet.toSet + key
-    val ok          =
+    val targetIsKey =
+      keyEqs.nonEmpty && (isKey(in.a) || keyEqs.exists(sameColumn(_, in.a)) && hasKeyType(in.a))
+    val names = aggregated.keySet.toSet + key
+    val ok    =
       !unsafe && aggregated.nonEmpty && targetIsKey && tableColumns.contains(key) &&
         // The groups hold one row per key, of which the query may read any expression
         source

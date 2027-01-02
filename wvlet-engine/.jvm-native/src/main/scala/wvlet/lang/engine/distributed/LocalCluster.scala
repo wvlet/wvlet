@@ -21,7 +21,6 @@ import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.RuntimePlan
-import wvlet.lang.engine.vector.*
 
 /**
   * An in-process cluster (milestone D3 of `design/distributed.md`): a [[ClusterCoordinator]] and
@@ -152,6 +151,9 @@ class LocalCluster(engine: WvletEngine, clusterOptions: ClusterOptions = Cluster
 
   /** Task attempts running or holding output on any worker (for tests) */
   def liveAttempts: Int = workers.map(_.liveAttempts).sum
+
+  /** Task attempts whose threads may still write, also after [[crash]] (for tests) */
+  private[distributed] def runningTasks: Int = workers.map(_.runningTasks).sum
 
   /** Files in the workers' spools (for tests) */
   def spoolFiles: Int =

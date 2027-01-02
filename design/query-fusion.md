@@ -11,7 +11,8 @@
   - Join conditions (and filter conjuncts over two tables) must be equal across the fused queries. Otherwise the model's `or` of them would compute a cross join.
 - `where W` drops rows where `W` is NULL, as the original filter did. Keep compensations as filters over flag or count columns, never as `W = true` or `coalesce`.
 - Only the outermost block of each query fuses; the nodes above it (`order by`, `limit`, `add`, ...) stay in the rewrite as they were, so a query whose tail reads anything but its output columns (SQL's `order by sum(x.b)`) is left out.
-- A rewrite reads the model only by names: grouping keys and every column are named in the model's `select`, and a query is left out when it reads a model or value its own file defines.
+- A rewrite reads the model only by names: grouping keys and every column are named in the model's `select`, and a query is left out when it reads a model, value, or function its own file defines, or when its file has another statement, such as `use schema`, that changes what its names mean.
+- Fusion has no catalog, so it leaves out what depends on the columns of a table: a SQL query that groups by the alias of another value, which some engines read as a column.
 - Masks print with existing functions, so the output is Wvlet any release parses. The formatter writes `count_if((c = 1))`: in a call, `c = 1` would otherwise name an argument.
 
 ## Engine rule

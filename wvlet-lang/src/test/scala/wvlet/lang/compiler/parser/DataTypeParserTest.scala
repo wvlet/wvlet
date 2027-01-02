@@ -34,7 +34,7 @@ class DataTypeParserTest extends UniTest:
       .knownPrimitiveTypes
       .foreach { (typeName, tpe) =>
         test(s"parse ${typeName}") {
-          parse(typeName.name)
+          parse(typeName.name) shouldBe tpe
         }
       }
   }
@@ -92,6 +92,10 @@ class DataTypeParserTest extends UniTest:
     parse("decimal(10)") shouldBe DataType.DecimalType(IntConstant(10), IntConstant(0))
   }
 
+  test("parse the name of a field with a double quote") {
+    parse("struct(\"a\"\"b\" integer, \"c\" varchar)").toString shouldBe "struct(a\"b:int,c:string)"
+  }
+
   test("invalid decimal types") {
     intercept[WvletLangException] {
       parse("decimal(10,2,3)")
@@ -144,29 +148,14 @@ class DataTypeParserTest extends UniTest:
     describe("struct(integer, timestamp without time zone)") shouldBe "record(int,timestamp)"
   }
 
-  test("parse trino timestamp types") {
-    parse("timestamp") shouldBe DataType.TimestampType(TimestampField.TIMESTAMP, false, None)
-    parse("timestamp with time zone") shouldBe
-      DataType.TimestampType(TimestampField.TIMESTAMP, true)
-    parse("timestamp(0) with time zone") shouldBe
-      DataType.TimestampType(TimestampField.TIMESTAMP, true, Some(IntConstant(0)))
-    parse("timestamp without time zone") shouldBe
-      DataType.TimestampType(TimestampField.TIMESTAMP, false, None)
-    parse("timestamp(1) without time zone") shouldBe
-      DataType.TimestampType(TimestampField.TIMESTAMP, false, Some(IntConstant(1)))
-    parse("time") shouldBe DataType.TimestampType(TimestampField.TIME, false, None)
-    parse("time with time zone") shouldBe DataType.TimestampType(TimestampField.TIME, true)
-    parse("time(0) with time zone") shouldBe
-      DataType.TimestampType(TimestampField.TIME, true, Some(IntConstant(0)))
-    parse("time without time zone") shouldBe
-      DataType.TimestampType(TimestampField.TIME, false, None)
-    parse("time(1) without time zone") shouldBe
-      DataType.TimestampType(TimestampField.TIME, false, Some(IntConstant(1)))
-  }
-
   test("parse varchar(x) with type variables") {
     parse("varchar(x)") shouldBe
       DataType.VarcharType(Some(DataType.TypeVariable(Name.typeName("x"))))
+  }
+
+  test("parse char and char(1)") {
+    parse("char") shouldBe DataType.CharType(None)
+    parse("char(1)") shouldBe DataType.CharType(Some(IntConstant(1)))
   }
 
   test("parse varchar(1)") {

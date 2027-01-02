@@ -58,7 +58,7 @@
 ## Docs
 
 - New features update `website/docs`, following [`website/AGENTS.md`](website/AGENTS.md): write for users, and keep internals in `design/` and `adr/`.
-- When syntax, operators, CLI commands, or options change, update `website/docs/for-ai-agents.md` and the bundled skill in `plugins/wvlet/skills/wvlet/` in the same PR. See [agent docs](design/agent-docs.md).
+- When syntax, operators, CLI commands, or options change, update the bundled skill in `plugins/wvlet/skills/wvlet/` in the same PR, and `website/docs/for-ai-agents.md` if the change makes it wrong or belongs in most queries. Details go on the reference pages, not there. See [agent docs](design/agent-docs.md).
 - Write markdown docs as one line per paragraph; prefer bullets and links over restating.
 
 ## Where the details live
@@ -82,10 +82,10 @@ Read the matching page before changing these areas.
 | Federation | [`design/federation.md`](design/federation.md) | Changing `FederationSplit`'s labeling or cut: update the `WvletFormal/Federation` model first and run `FederationPushdownConformanceTest`; push a construct to a dialect only with its `FragmentSqlTest` cases; keep `FederationConformanceTest` passing, with a suite subclass per toggle off |
 | L-Store format | [`design/lstore-format.md`](design/lstore-format.md) | Any change to an L-Store codec (the protocol, log batches, operations, roots, partition sets, statistics, branches, the state hash) updates the spec and adds a golden database under `spec/lstore/` in the same PR; never edit an existing one; a change older builds would misread needs a protocol feature |
 | OLTP | [`design/oltp.md`](design/oltp.md) | Change the commit, log, replica, index, or mirror protocol in `formal/WvletFormal/Oltp` first, regenerate `oltp-traces.json`, then run the conformance tests and `OltpSimulationTest` |
-| Incremental models | [`design/incremental.md`](design/incremental.md) | The `wvlet.incremental.*` table properties are a stored format; a new volatile function goes in `IncrementalSources.volatileFunctions`, one reading the build's time in `ContextWindow.isContext` |
+| Incremental models | [`design/incremental.md`](design/incremental.md) | The `wvlet.incremental.*` table properties are a stored format; a new volatile function goes in `IncrementalSources.perCallFunctions` (or `volatileFunctions`, when it reads the time), one reading the build's time in `ContextWindow.isContext` |
 | Releasing | [`design/releasing.md`](design/releasing.md) | A `vX.Y.Z` tag alone sets every artifact's version, the VS Code extension's too (no bump commit); bump `UNI_VERSION` and `SCALA_VERSION` together |
 | Jobs | [`design/jobs.md`](design/jobs.md) | A change to the job store's keys, row encoding, or mirrored schemas bumps `JobStore.FormatVersion`; every job state change is fenced by attempt id; admission rules change in `formal/WvletFormal/JobQueue` first |
 | Flow state | [`design/flow-state.md`](design/flow-state.md) | A rule every run store keeps goes in `FlowRunStoreSuite`; a change to the paths, operations, or root of `LogFlowRunStore` bumps its `FormatVersion` |
 | Access control | [`design/access-control.md`](design/access-control.md) | A new plan node that reads or writes a table, file, or connection needs a case in `AccessCheck`; with no policy the check must stay a no-op, and an admin's SQL must match (`AccessCheckConformanceTest`) |
 | SQL semantics | [`design/sql-semantics.md`](design/sql-semantics.md) | When engines disagree on a query's result, apply its rules in order: consensus, then DuckDB, fail closed; flow semantics and unsettled cases go to the maintainer |
-| Bundled skill | [`design/agent-docs.md`](design/agent-docs.md) | Syntax and CLI changes update `for-ai-agents.md` and the skill; `SkillSnippetTest` and `SkillFreshnessTest` gate them |
+| Bundled skill | [`design/agent-docs.md`](design/agent-docs.md) | Syntax and CLI changes update the skill, and `for-ai-agents.md` only for what most queries need; `SkillSnippetTest` and `SkillFreshnessTest` gate them |

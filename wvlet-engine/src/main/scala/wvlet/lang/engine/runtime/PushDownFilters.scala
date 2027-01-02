@@ -27,7 +27,6 @@ import wvlet.lang.engine.expr.Kernels
 import wvlet.lang.engine.expr.NotExpr
 import wvlet.lang.engine.expr.OrExpr
 import wvlet.lang.engine.expr.RowFn
-import wvlet.lang.engine.expr.ScalarFunctions
 import wvlet.lang.engine.expr.Selection
 import wvlet.lang.engine.expr.ExprId
 import wvlet.lang.engine.expr.ValueId
@@ -87,6 +86,37 @@ object PushDownFilters extends Pass:
     def substitute(f: ColRef => VExpr): Conjunct =
       val e = VExprs.mapRefs(expr, f)
       Conjunct(e, remapCounts(expr, e, counts))
+
+  /**
+    * The most nodes that an expression may gain by computing again what it read twice from a
+    * column. In `select if(x > 9, 9, x) as x | select if(x < 0, 0, x) as x | ...`, each step would
+    * multiply the size of a condition over `x`
+    */
+  private val MaxRepeatedNodes = 500
+
+  /** Whether replacing the columns of `e` by `f` repeats more than [[MaxRepeatedNodes]] nodes */
+  private[runtime] def repeatsTooMuch(e: VExpr, f: ColRef => VExpr): Boolean =
+    var left                  = MaxRepeatedNodes
+    val seen                  = scala.collection.mutable.Set.empty[Int]
+    def count(x: VExpr): Unit =
+      left -= 1
+      if left >= 0 then
+        x.children.foreach(count)
+    def visit(x: VExpr): Unit =
+      x match
+        case r: ColRef =>
+          if !seen.add(r.index) then
+            f(r).children.foreach(count)
+        case _ if left >= 0 =>
+          x.children.foreach(visit)
+        case _ =>
+    visit(e)
+    left < 0
+
+  /** Whether a conjunct may read what its columns compute instead of the columns */
+  private def canReplace(c: Conjunct, byId: Map[ColumnId, VExpr]): Boolean =
+    c.refs.forall(id => byId.get(id).exists(isDeterministic)) &&
+      !repeatsTooMuch(c.expr, r => byId(ColumnId(r.index)))
 
   override def run(p: RuntimePlan, ctx: OptimizerContext): RuntimePlan =
     val enabled = ctx.options.isEnabled(Optimization.PushDownFilters)
@@ -157,9 +187,7 @@ object PushDownFilters extends Pass:
             filter(f.copy(child = push(child, Nil)), conds)
         case pr @ Project(child, exprs, columns) =>
           val byId      = columns.indices.map(i => columns(i).id -> exprs(i).expr).toMap
-          val (in, out) = conds.partition(c =>
-            c.refs.forall(id => byId.get(id).exists(isDeterministic))
-          )
+          val (in, out) = conds.partition(c => canReplace(c, byId))
           moved(in)
           val pushed = in.map(_.substitute(r => byId(ColumnId(r.index))))
           filter(withChild(pr, push(child, pushed)), out)
@@ -169,9 +197,7 @@ object PushDownFilters extends Pass:
         case a @ Aggregate(child, keys, _, columns) if keys.nonEmpty =>
           // Group key columns come first. Every row of a group must give a conjunct the same value
           val byId      = keys.indices.map(i => columns(i).id -> keys(i).expr).toMap
-          val (in, out) = conds.partition(c =>
-            EqualKeys.sameValue(c.expr) && c.refs.forall(id => byId.get(id).exists(isDeterministic))
-          )
+          val (in, out) = conds.partition(c => EqualKeys.sameValue(c.expr) && canReplace(c, byId))
           moved(in)
           val pushed = in.map(_.substitute(r => byId(ColumnId(r.index))))
           filter(withChild(a, push(child, pushed)), out)
@@ -507,7 +533,7 @@ object PushDownFilters extends Pass:
             case _ =>
               None
         val conds       = conjuncts(j.residual.get.expr)
-        val (eqs, rest) = conds.partition(sides(_).isDefined)
+        val (eqs, rest) = conds.partition(e => !RowFn.drawsPerRow(e) && sides(e).isDefined)
         if eqs.isEmpty then
           j
         else
@@ -526,10 +552,11 @@ object PushDownFilters extends Pass:
 
   /**
     * Whether j is a LEFT join and one of the deterministic conditions over its output is never TRUE
-    * on a row whose right columns are NULL
+    * on a row whose right columns are NULL. A volatile ON condition keeps the join as it is, since
+    * an inner join tree would move it
     */
   private def rejected(j: Join, conds: Seq[VExpr]): Boolean =
-    j.kind == JoinKind.Left && {
+    j.kind == JoinKind.Left && !j.residual.exists(r => RowFn.drawsPerRow(r.expr)) && {
       val right = j.right.output.map(_.id).toSet
       conds.exists(c => isDeterministic(c) && rejectsNull(c, right))
     }
@@ -614,14 +641,8 @@ object PushDownFilters extends Pass:
       case _ =>
         false
 
-  /** Whether a join key of type t can carry conjuncts: equal keys are equal values under `=` */
-  private def carriesKey(t: PType): Boolean =
-    t match
-      case PType.Float64 | PType.AnyT | PType.Null | _: PType.ListT | _: PType.StructT |
-          _: PType.MapT =>
-        false
-      case _ =>
-        true
+  /** Whether a join key of type t can carry conjuncts: equal keys are the same value */
+  private def carriesKey(t: PType): Boolean = t != PType.Null && EqualKeys.isExact(t)
 
   private def castTo(e: VExpr, t: PType): VExpr =
     if e.ptype == t then
@@ -635,22 +656,14 @@ object PushDownFilters extends Pass:
     */
   private def inferred(conds: IndexedSeq[JoinCondition]): Seq[JoinCondition] =
     // Classes of columns equal to each other
-    val parent            = mutable.Map.empty[Int, Int]
-    def find(i: Int): Int =
-      val p = parent.getOrElse(i, i)
-      if p == i then
-        i
-      else
-        val root = find(p)
-        parent(i) = root
-        root
-    val refs = mutable.Map.empty[Int, ColRef]
+    val classes = UnionFind()
+    val refs    = mutable.Map.empty[Int, ColRef]
     conds.foreach { c =>
       c.cond.expr match
         case Compare(CmpOp.Eq, a: ColRef, b: ColRef) if a.ptype == b.ptype && a.index != b.index =>
           refs(a.index) = a
           refs(b.index) = b
-          parent(find(a.index)) = find(b.index)
+          classes.union(a.index, b.index)
         case _ =>
       end match
     }
@@ -676,7 +689,10 @@ object PushDownFilters extends Pass:
           .values
           .toSeq
           .sortBy(_.index)
-          .filter(b => b.index != a.index && find(b.index) == find(a.index) && b.ptype == a.ptype)
+          .filter(b =>
+            b.index != a.index && classes.find(b.index) == classes.find(a.index) &&
+              b.ptype == a.ptype
+          )
           .foreach { b =>
             val e   = Compare(CmpOp.Eq, b, k)
             val key = ValueId.key(e)
@@ -692,7 +708,7 @@ object PushDownFilters extends Pass:
   /**
     * For each deterministic `or` among the conditions of an inner join tree that reads more than
     * one of its `inputs`, and each input, the `or` over its branches of each branch's conjuncts
-    * that read only that input, when every branch has one:
+    * that read only that input and can't fail, when every branch has one:
     * `(p.brand = 'a' and l.qty < 10 and ...) or (p.brand = 'b' and l.qty < 20 and ...)` implies
     * `p.brand = 'a' or p.brand = 'b'` on the part input. Where the `or` is TRUE, some branch is,
     * and with it its conjuncts, so the implied condition is TRUE too; the `or` stays, so the join
@@ -711,13 +727,13 @@ object PushDownFilters extends Pass:
       c.cond.expr match
         case o: OrExpr if isDeterministic(o) =>
           val refs     = c.cond.refs
-          val branches = FactorOr.disjuncts(o).map(conjuncts(_).map(e => e -> BExpr(e).refs))
+          val branches = Selection.disjuncts(o).map(conjuncts(_).map(e => e -> BExpr(e).refs))
           inputIds
             .filter(ids => !refs.subsetOf(ids) && refs.exists(ids.contains))
             .foreach { ids =>
               val local = branches.map(
                 _.collect {
-                  case (e, r) if r.nonEmpty && r.subsetOf(ids) =>
+                  case (e, r) if r.nonEmpty && r.subsetOf(ids) && Selection.isSafe(e) =>
                     e
                 }
               )

@@ -17,7 +17,6 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.SourceFile
 import wvlet.uni.test.UniTest
-import wvlet.uni.io.IO
 
 class WvletScannerTest extends UniTest:
   test("scan text") {

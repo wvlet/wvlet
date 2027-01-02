@@ -13,48 +13,33 @@
  */
 package wvlet.lang.ui.server
 
-import org.scalajs.dom
 import wvlet.uni.dom.DomRenderer
 import wvlet.uni.test.UniTest
 
-import scala.concurrent.Promise
+import scala.concurrent.Future
 import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
-import scala.scalajs.js
 
 class LiveStripTest extends UniTest:
 
   test("should tell why an action failed, not that the server is offline") {
-    val window   = js.Dynamic.global.window
-    val original = window.fetch
-    val refuse: js.Function2[js.Any, dom.RequestInit, js.Promise[dom.Response]] =
-      (_, _) =>
-        js.Promise
-          .resolve[dom.Response](
-            dom.Response(
-              """{"message":"No usage on project a"}""",
-              new dom.ResponseInit:
-                status = 403
-                headers = js.Dictionary("Content-Type" -> "application/json")
-            )
-          )
-    window.fetch = refuse
-    val live            = LiveData(ServerConnection())
-    val (node, unmount) = DomRenderer.renderToNode("live-strip", LiveStrip(live))
-    live.resume("r1")
-    val answered = Promise[Unit]()
-    js.timers.setTimeout(200)(answered.success(()))
-    answered
-      .future
-      .map { _ =>
-        live.error.get shouldBe None
-        node.textContent shouldContain "No usage on project a"
-        node.textContent.contains("OFFLINE") shouldBe false
-      }
-      .andThen { case _ =>
-        window.fetch = original
-        unmount.cancel
-        node.parentNode.removeChild(node)
-      }
+    FakeServer.use { case _ =>
+      Future.successful((403, """{"message":"No usage on project a"}"""))
+    } {
+      val live            = LiveData(ServerConnection())
+      val (node, unmount) = DomRenderer.renderToNode("live-strip", LiveStrip(live))
+      live.resume("r1")
+      FakeServer
+        .afterMillis(200)
+        .map { _ =>
+          live.error.get shouldBe None
+          node.textContent shouldContain "No usage on project a"
+          node.textContent.contains("OFFLINE") shouldBe false
+        }
+        .andThen { case _ =>
+          unmount.cancel
+          node.parentNode.removeChild(node)
+        }
+    }
   }
 
 end LiveStripTest

@@ -1,0 +1,15 @@
+-- After the select, id is the column of b, which has no value in the row without a match
+from [[1, 'x'], [2, 'y']] as a(id, v)
+left join { from [[2, 'z']] as b0(id, w) } as b on id
+select b.*
+where id is not null
+test _.rows should be [[2, "z"]]
+;
+
+-- Both inputs have the column v
+from [[1, 10], [2, 20]] as a(id, v)
+join { from [[1, 5], [2, 50]] as b0(id, v) } as b on a.id = b.id
+select b.*
+where v > 10
+test _.rows should be [[2, 50]]
+;

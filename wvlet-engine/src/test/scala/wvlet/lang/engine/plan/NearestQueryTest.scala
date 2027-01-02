@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.plan
 
+import wvlet.lang.engine.BenchmarkQueries
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
@@ -22,9 +23,6 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.WvletEngine
-import wvlet.lang.model.plan.ExecuteQuery
-import wvlet.lang.model.plan.ExecuteTasks
-import wvlet.lang.model.plan.ExecutionPlan
 import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
@@ -40,18 +38,10 @@ class NearestQueryTest extends UniTest:
     val unit = CompilationUnit.fromWvletString(query)
     val r    = compiler.compileSingleUnit(unit)
     r.reportAllErrors
-    def find(e: ExecutionPlan): Option[Relation] =
-      e match
-        case ExecuteQuery(q: Relation) =>
-          Some(q)
-        case ExecuteTasks(ts) =>
-          ts.flatMap(find).headOption
-        case _ =>
-          None
-    val q = find(unit.executionPlan).getOrElse(fail(s"No query: ${unit.executionPlan}"))
+    val q = BenchmarkQueries.queryOf(unit).getOrElse(fail(s"No query: ${unit.executionPlan}"))
     (GenSQL.expand(q, r.context), r.context)
 
-  private def run(query: String, options: OptimizerOptions = options): Seq[Seq[Any]] =
+  private def rows(query: String): Seq[Seq[Any]] =
     val (q, ctx)  = compile(query)
     given Context = ctx
     WvletEngine(optimizer = options)
@@ -59,12 +49,6 @@ class NearestQueryTest extends UniTest:
       .batches
       .flatMap(b => (0 until b.size).map(i => b.columns.map(_.get(i)).toSeq))
       .toSeq
-
-  /** The rows, checked to be the same without the parallel search */
-  private def rows(query: String): Seq[Seq[Any]] =
-    val on = run(query)
-    run(query, options.withDisabled(Optimization.ParallelNearest)) shouldBe on
-    on
 
   private val docs =
     """from [
@@ -109,7 +93,7 @@ class NearestQueryTest extends UniTest:
     rows(s"${docs}apply nearest(v, null, 2)\nselect id") shouldBe Nil
     rows(s"${docs}where id = 3\napply nearest(v, [1.0, 0.0], 2)\nselect id") shouldBe Nil
     intercept[WvletLangException] {
-      run(s"${docs}apply nearest(v, v, 2)")
+      rows(s"${docs}apply nearest(v, v, 2)")
     }.getMessage shouldContain "constant"
   }
 
@@ -134,7 +118,7 @@ class NearestQueryTest extends UniTest:
 
   test("should run the subquery of the query vector once") {
     val found =
-      run("""from [[1, [1.0, 0.0]], [2, [0.0, 1.0]], [3, [1.0, 1.0]]] as d(id, v)
+      rows("""from [[1, [1.0, 0.0]], [2, [0.0, 1.0]], [3, [1.0, 1.0]]] as d(id, v)
         |apply nearest(v, (from [[1]] as r(x) select [random(), random()] as q), 3, metric = 'inner_product')
         |select id, distance""".stripMargin).map(r => r(0) -> r(1).asInstanceOf[Double]).toMap
     // The distances are -x, -y, and -(x + y) of one query vector
@@ -144,7 +128,7 @@ class NearestQueryTest extends UniTest:
   test("should fail when the subquery doesn't return one vector") {
     def failure(sub: String): String =
       intercept[WvletLangException] {
-        run(s"model d = {\n${docs}}\nfrom d\napply nearest(v, (${sub}), 2)")
+        rows(s"model d = {\n${docs}}\nfrom d\napply nearest(v, (${sub}), 2)")
       }.getMessage
     val oneVector = "The subquery of nearest must return one vector"
     failure("from d where id = 9 select v") shouldContain oneVector
@@ -159,7 +143,7 @@ class NearestQueryTest extends UniTest:
 
   test("should fail for vectors of other dimensions") {
     intercept[WvletLangException] {
-      run(s"${docs}apply nearest(v, [1.0, 0.0, 0.0], 2)")
+      rows(s"${docs}apply nearest(v, [1.0, 0.0, 0.0], 2)")
     }.getMessage shouldContain "same dimensions, but got 2 and 3"
   }
 

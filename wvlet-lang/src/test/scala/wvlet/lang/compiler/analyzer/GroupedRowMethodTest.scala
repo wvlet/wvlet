@@ -131,7 +131,7 @@ class GroupedRowMethodTest extends UniTest:
     grouped("s.length.max", DBType.Trino) shouldContain "max(length(s)) as a"
     grouped("s.reverse.max") shouldContain "max(reverse(s)) as a"
     grouped("s.concat('z').max") shouldContain "max(s || 'z') as a"
-    grouped("s.trim.length.max", DBType.Trino) shouldContain "max(length(trim(s))) as a"
+    grouped("s.trim.length.max", DBType.Trino) shouldContain "max(length(regexp_replace(s,"
   }
 
   test("keep the array method of a real array column") {
@@ -206,13 +206,48 @@ class GroupedRowMethodTest extends UniTest:
     grouped("ev.n.round.sum") shouldContain "sum(round(ev.n,0)) as a"
   }
 
-  test("keep the type of a bare grouped column") {
-    grouped("n.avg.from_unixtime") shouldContain "make_timestamp(cast(avg(n) as bigint) * 1000000)"
-  }
-
   private def unknown(query: String, dbType: DBType = DBType.DuckDB): String =
     val (unit, result) = compile(s"from no_such_table ${query}", dbType)
     GenSQL.generateSQL(unit)(using result.context)
+
+  test("keep the type of a bare grouped column") {
+    grouped("n.max.from_unixtime") shouldContain "make_timestamp(cast(max(n) as bigint) * 1000000)"
+  }
+
+  test("type an average of grouped integers as a double") {
+    grouped("n.avg.from_unixtime") shouldContain "make_timestamp(cast(avg(n) * 1000000 as bigint))"
+    Seq("avg", "median", "stddev", "stddev_pop", "stddev_samp", "variance", "var_pop", "var_samp")
+      .foreach { f =>
+        grouped(s"n.${f}.to_int") shouldContain "cast(trunc("
+        grouped(s"n.${f}.truncate") shouldContain "trunc("
+      }
+    for
+      c <- Seq("n", "n::tinyint", "n::smallint", "n::bigint", "(n + 1)", "n.abs")
+      g <- Seq("", "group by k\n")
+    do
+      sql(s"${g}agg ${c}.avg.to_int as a") shouldContain "cast(trunc(avg("
+      sql(s"${g}agg (${c}.avg + 0).to_int as a") shouldContain "cast(trunc(("
+    sql("group by k\nagg n.avg as a\nselect a.to_int as b") shouldContain "cast(trunc(a) as bigint)"
+    sql("select n.avg.or_else(0).to_int as a") shouldContain "cast(trunc(coalesce(avg(n),0))"
+    sql("group by k\nagg n.count.or_else(n.avg.to_int) as a") shouldContain
+      "cast(trunc(avg(n)) as bigint)"
+    val (unit, result) = compile(
+      s"def whole_avg(x: int): int = x.avg.to_int\n${rows}group by k\nagg whole_avg(n) as a",
+      DBType.DuckDB
+    )
+    GenSQL.generateSQL(unit)(using result.context) shouldContain "trunc(avg(n))"
+    val structs = "from [['a', {n: 4}]] as t(k, ev)\ngroup by k\nagg "
+    Seq("ev.n.avg.to_int", "(ev.n + 1).avg.to_int").foreach { e =>
+      val (unit, result) = compile(s"${structs}${e} as a", DBType.DuckDB)
+      GenSQL.generateSQL(unit)(using result.context) shouldContain "trunc(avg("
+    }
+    // An unknown type keeps the method of any
+    unknown("agg x.avg.to_int as y") shouldContain "cast(avg(x) as bigint)"
+    unknown("where p.first.to_int > 1") shouldContain "cast("
+    // Not rounded, so nothing to truncate
+    grouped("n.sum.to_int") shouldNotContain "trunc("
+    grouped("n.max.to_int") shouldNotContain "trunc("
+  }
 
   test("resolve concat of an aggregated column of unknown type to the string method") {
     Seq(DBType.DuckDB, DBType.Trino, DBType.Snowflake, DBType.Hive, DBType.BigQuery, DBType.Wvlet)
@@ -320,6 +355,15 @@ class GroupedRowMethodTest extends UniTest:
     val aggregations = AggregationFunctions.aggregates ++ AggregationFunctions.statistics
     (members -- aggregations -- otherMembers).toList shouldBe Nil
     (aggregations -- members).toList shouldBe Nil
+  }
+
+  test("take only an index itself as a grouping key, and report one without a key") {
+    sql("group by k\nselect _1, n.sum as _2") shouldContain "sum(n) as _2"
+    grouped("n.sum as _1, n.max") shouldContain "sum(n) as _1"
+    for index <- List("_0", "_2", "_99999999999") do
+      val e = intercept[WvletLangException](sql(s"group by k\nselect ${index}"))
+      e.statusCode shouldBe StatusCode.SYNTAX_ERROR
+      e.getMessage shouldContain s"Invalid grouping key index: ${index}"
   }
 
 end GroupedRowMethodTest

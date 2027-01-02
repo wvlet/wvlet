@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.exec
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
@@ -28,11 +30,6 @@ import scala.util.Random
 class ConnectedComponentsOpTest extends UniTest:
 
   import ConnectedComponentsOpTest.*
-
-  /** Runs each task when it is submitted, but partitions as if tasks ran four at a time */
-  private object FourAtATime extends TaskRunner:
-    def parallelism: Int                               = 4
-    def submit[A](task: () => A): TaskRunner.Handle[A] = TaskRunner.Sequential.submit(task)
 
   /** The smallest node reachable from each node, by a search from every node */
   private def closure[K](edges: Seq[(K, K)])(using ord: Ordering[K]): Map[K, K] =
@@ -135,6 +132,62 @@ class ConnectedComponentsOpTest extends UniTest:
     for parallel <- Seq(false, true) do
       run(Seq((5L, 5L), (3L, 4L)), PType.Int64, unionFind = true, 1, parallel) shouldBe
         Seq((3L, 3L), (4L, 3L), (5L, 5L))
+  }
+
+  test("should count the graph in the query's memory and return it after the last batch") {
+    val nodes  = 100000
+    val schema = Schema(IndexedSeq(Field("src", PType.Int64), Field("dst", PType.Int64)))
+    def chain(parallel: Boolean) = ConnectedComponentsOp(
+      BatchesOp(
+        schema,
+        Seq(
+          Batch(
+            Array(
+              LongVec(PType.Int64, Array.tabulate(nodes)(_.toLong), null),
+              LongVec(PType.Int64, Array.tabulate(nodes)(_ + 1L), null)
+            ),
+            nodes
+          )
+        )
+      ),
+      ColRef(0, PType.Int64, "src"),
+      ColRef(1, PType.Int64, "dst"),
+      unionFind = true,
+      Schema(IndexedSeq(Field("node", PType.Int64), Field("component", PType.Int64))),
+      parallel,
+      FourAtATime,
+      minParallelRows = 0
+    )
+    for parallel <- Seq(false, true) do
+      val memory = MemoryPool().newQuery()
+      MemoryContext.withCurrent(memory) {
+        val op = chain(parallel)
+        op.drain().map(_.size).sum shouldBe nodes + 1
+        // The edges, and the key, order, rank, and root of each node
+        memory.peakBytes > nodes * 28L shouldBe true
+        memory.reservedBytes shouldBe 0L
+        op.close()
+      }
+      val small = MemoryPool().newQuery(limitBytes = 1L << 20)
+      MemoryContext.withCurrent(small) {
+        val op = chain(parallel)
+        intercept[WvletLangException](op.drain()).statusCode shouldBe StatusCode.RESOURCE_EXHAUSTED
+        op.close()
+      }
+  }
+
+  test("should stop the union of a cancelled query") {
+    val edges     = GraphBuild.Edges(Array(0), Array(1), 1)
+    var completed = false
+    val e         = intercept[WvletLangException] {
+      QueryToken.asQuery { token =>
+        token.cancel()
+        ConnectedComponentsOp.unionFind(edges, 2)
+        completed = true
+      }
+    }
+    e.statusCode shouldBe StatusCode.QUERY_CANCELLED
+    completed shouldBe false
   }
 
 end ConnectedComponentsOpTest

@@ -82,15 +82,21 @@ class FileAccessControlTest extends UniTest:
     }
   }
 
-  test("should keep the last good policy when an edit is invalid") {
+  test("should apply an edit of the file, and keep the last good policy when it is invalid") {
     withPolicyFile(policyText) { file =>
-      val ac = FileAccessControl(file.toString)
-      Files.writeString(file, "{ not json")
-      Files.setLastModifiedTime(
-        file,
-        java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 5000)
-      )
-      ac.refresh()
+      val ac                                      = FileAccessControl(file.toString)
+      def edit(text: String, laterMs: Long): Unit =
+        Files.writeString(file, text)
+        Files.setLastModifiedTime(
+          file,
+          java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + laterMs)
+        )
+        ac.refresh()
+      edit("""{"grants": []}""", 5000)
+      ac.check(alice, sales, Privilege.read) shouldBe false
+      edit(policyText, 10000)
+      ac.check(alice, sales, Privilege.read) shouldBe true
+      edit("{ not json", 15000)
       ac.check(alice, sales, Privilege.read) shouldBe true
     }
   }
@@ -128,6 +134,19 @@ class FileAccessControlTest extends UniTest:
         e.getMessage shouldContain s"Can't store a grant on ${g.obj}"
       }
       Files.readString(file) shouldBe policyText
+    }
+  }
+
+  test("should apply an edit that follows a grant at once") {
+    withPolicyFile(policyText) { file =>
+      val ac =
+        new FileAccessControl(file.toString):
+          override private[access] def write(text: String): Unit =
+            super.write(text)
+            Files.writeString(file, "{}")
+      ac.grant(Grant(Privilege.write, sales, Grantee.parse("user alice")))
+      ac.refresh()
+      ac.listGrants(None) shouldBe Nil
     }
   }
 

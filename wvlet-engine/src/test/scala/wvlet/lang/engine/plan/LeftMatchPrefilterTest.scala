@@ -25,20 +25,6 @@ import wvlet.uni.test.UniTest
   */
 class LeftMatchPrefilterTest extends UniTest:
 
-  /** Runs each task when it is submitted, but plans as if tasks ran four at a time */
-  private object FourAtATime extends TaskRunner:
-    def parallelism: Int                               = 4
-    def submit[A](task: () => A): TaskRunner.Handle[A] = TaskRunner.Sequential.submit(task)
-
-  /** A table whose batches are its parts */
-  private class Parts(val name: String, val schema: Schema, batches: Seq[Batch])
-      extends TableSource:
-    def scan(spec: ScanSpec): Iterator[Batch]                   = batches.iterator
-    override def canSplit: Boolean                              = true
-    override def scanSplits(spec: ScanSpec): Option[ScanSplits] = Some(
-      ScanSplits(batches.toIndexedSeq.map(b => () => Iterator.single(b)), () => ())
-    )
-
   private def longs(xs: Seq[Option[Long]]): Vec = LongVec(
     PType.Int64,
     xs.map(_.getOrElse(0L)).toArray,
@@ -68,7 +54,7 @@ class LeftMatchPrefilterTest extends UniTest:
           )
         }
         .toSeq
-    val t = Parts(name, schema, batches)
+    val t = PartsTable(name, schema, batches)
     ScanOp(t, t.schema, None, None)
 
   // 600 probe rows over keys (a, b), a in 0..99 and b in 0..2, and a NULL a every 50 rows
@@ -181,6 +167,16 @@ class LeftMatchPrefilterTest extends UniTest:
 
   test("should leave the plan alone when the OR also reads probe columns") {
     val cond = OrExpr(positive(5), Compare(CmpOp.Gt, col(2), zero))
+    prefilters(LeftMatchPrefilter(plan(cond))) shouldBe Nil
+  }
+
+  test("should leave the plan alone for a condition that may differ per row without a match") {
+    // Never true without a match, as random() is below 1
+    val rate = Coalesce(
+      Seq(CastExpr(col(5), PType.Float64), Const(1.0, PType.Float64)),
+      PType.Float64
+    )
+    val cond = Compare(CmpOp.Gt, TestRowFn("random", Nil, PType.Float64, _ => 0.5), rate)
     prefilters(LeftMatchPrefilter(plan(cond))) shouldBe Nil
   }
 

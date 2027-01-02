@@ -126,8 +126,24 @@ object TextMutator:
     * with those of one Long, most changes would draw the same text again
     */
   def randomOf(p: Params): Random = Random(
-    (1 to 16).foldLeft(0L)((seed, _) => seed * 0x5851f42d4c957f2dL + p.rng.nextLong())
+    (1 to InputBytes / 8).foldLeft(0L) { (seed, _) =>
+      // Random takes only the lower 48 bits
+      val mixed = (seed ^ p.rng.nextLong()) * 0x5851f42d4c957f2dL
+      mixed ^ (mixed >>> 32)
+    }
   )
+
+  /** The bytes of an input that [[randomOf]] reads. Changes of later ones draw the same text */
+  val InputBytes: Int = 128
+
+  /** Inputs to start from. From an empty one, the fuzzer's default, many draw the same text */
+  def startInputs: Seq[Array[Byte]] =
+    val random = Random(1)
+    Seq.fill(16) {
+      val bytes = new Array[Byte](InputBytes)
+      random.nextBytes(bytes)
+      bytes
+    }
 
   case class Token(start: Int, end: Int, kind: String, text: String)
 

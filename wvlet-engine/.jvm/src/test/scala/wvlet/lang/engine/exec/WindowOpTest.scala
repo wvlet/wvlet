@@ -13,11 +13,14 @@
  */
 package wvlet.lang.engine.exec
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class WindowOpTest extends UniTest:
@@ -891,13 +894,16 @@ class WindowOpTest extends UniTest:
     }
     try
       reader.start()
-      inputEnded.await()
-      while reader.getState != Thread.State.WAITING do
+      inputEnded.await(20, TimeUnit.SECONDS) shouldBe true
+      val deadline = System.nanoTime() + 20_000_000_000L
+      while reader.getState != Thread.State.WAITING && System.nanoTime() < deadline do
         Thread.sleep(1)
+      reader.getState shouldBe Thread.State.WAITING
       reader.interrupt()
       reader.join(100)
       finish.countDown()
-      reader.join()
+      reader.join(20_000)
+      reader.isAlive shouldBe false
       runningAtClose shouldBe 0
     finally
       finish.countDown()
@@ -952,6 +958,68 @@ class WindowOpTest extends UniTest:
     finally
       busy.countDown()
       pool.shutdown()
+  }
+
+  /** The values of one call over rows 0 until n with `v` as the key */
+  private def valuesOf(c: WindowCall, n: Int, key: Int => Long)(atEnd: => Unit): Vec =
+    val rows  = Array.tabulate(n)(identity)
+    val batch = Batch(
+      Array(
+        LongVec(PType.Int64, rows.map(_.toLong), null),
+        StrVec(rows.map(i => s"s${i}"), null),
+        LongVec(PType.Int64, rows.map(key), null)
+      ),
+      n
+    )
+    val input =
+      new Operator:
+        private var left                 = Seq(batch)
+        def schema: Schema               = WindowOpTest.this.schema
+        protected def nextBatch(): Batch =
+          val b = left.headOption.orNull
+          left = left.drop(1)
+          if b == null then
+            atEnd
+          b
+    val op = WindowOp(
+      input,
+      IndexedSeq(c),
+      Schema(schema.fields :+ Field("w", c.ptype)),
+      runningFrames = false,
+      sortKernels = true
+    )
+    try Batch.concat(op.schema, op.drain()).column(3)
+    finally op.close()
+
+  test("stop computing frames when the query is cancelled") {
+    for name <- Seq("sum", "last_value") do
+      // Two peer groups for last_value, and a frame per row for sum
+      def key(i: Int): Long =
+        if name == "sum" then
+          i
+        else
+          i / 20000
+      val c         = call(name, Seq(g), Nil, order, None, PType.Int64)
+      var completed = false
+      val e         = intercept[WvletLangException] {
+        QueryToken.asQuery { token =>
+          valuesOf(c, 40000, key)(token.cancel())
+          completed = true
+        }
+      }
+      e.statusCode shouldBe StatusCode.QUERY_CANCELLED
+      completed shouldBe false
+  }
+
+  test("find the peers of a large group once") {
+    val n       = 300000
+    val c       = call("last_value", Seq(g), Nil, order, None, PType.Int64)
+    val last    = valuesOf(c, n, i => i / (n / 2))(())
+    val current = Some(FrameSpec(rows = false, Some(0), None))
+    val first   = valuesOf(c.copy(name = "first_value", frame = current), n, i => i / (n / 2))(())
+    Seq(0, n / 2 - 1, n / 2, n - 1).map(last.get) shouldBe
+      Seq(n / 2 - 1L, n / 2 - 1L, n - 1L, n - 1L)
+    Seq(0, n / 2 - 1, n / 2, n - 1).map(first.get) shouldBe Seq(0L, 0L, n / 2L, n / 2L)
   }
 
 end WindowOpTest

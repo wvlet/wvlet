@@ -370,9 +370,10 @@ class WindowOp(
         case "lag" | "lead" =>
           WindowArguments.shift(out, args, rows, backward = c.name == "lag")
         case "first_value" | "last_value" | "nth_value" =>
-          var k = 0
+          val frames = Frames(c, rows, peers, key)
+          var k      = 0
           while k < size do
-            val (s, e) = frameRange(c, rows, k, peers, key)
+            val (s, e) = frames.next()
             val nth    =
               if c.name == "nth_value" then
                 WindowArguments.integerAt(args(1), rows(k), 0)
@@ -387,6 +388,7 @@ class WindowOp(
                 if !c.ignoreNulls || !v.isNull(rows(x)) then
                   picked = x
                 x -= 1
+              frames.visited(e - x)
             else if nth >= 1 then
               var remaining = nth
               var x         = s
@@ -396,6 +398,7 @@ class WindowOp(
                   if remaining == 0 then
                     picked = x
                 x += 1
+              frames.visited(x - s)
             if picked >= 0 then
               out.copyFrom(rows(k), v, rows(picked))
             else
@@ -427,24 +430,20 @@ class WindowOp(
     val partKeys = c.partitionBy.map(_.eval(all)).toArray
 
     // Rows of distinct partitions write distinct slots of `out`, so parts can run concurrently
-    def evalPart(rows: Array[Int], hashes: Array[Int]): Unit = partitions(
-      c,
-      partKeys,
-      rows,
-      keyVecs,
-      cmp,
-      hashes
-    ).foreach { part =>
-      // A bound of 0 keeps no row of the partition
-      var e =
-        if part.isEmpty then
-          evals.length
-        else
-          0
-      while e < evals.length do
-        evals(e).evalRows(part)
-        e += 1
-    }
+    def evalPart(rows: Array[Int], hashes: Array[Int]): Unit =
+      val cancel = WindowOp.CancelCheck()
+      partitions(c, partKeys, rows, keyVecs, cmp, hashes).foreach { part =>
+        cancel.visited(part.length)
+        // A bound of 0 keeps no row of the partition
+        var e =
+          if part.isEmpty then
+            evals.length
+          else
+            0
+        while e < evals.length do
+          evals(e).evalRows(part)
+          e += 1
+      }
 
     if c.partitionBy.isEmpty || n < minParallelRows || runner.parallelism <= 1 then
       val rows = new Array[Int](n)
@@ -466,54 +465,59 @@ class WindowOp(
 
   end evaluateGroup
 
-  /** Inclusive positions of the frame of the k-th row of a partition */
-  private def frameRange(
+  /**
+    * The frames of a partition's rows, in order: [[next]] gives the inclusive positions of the next
+    * row's frame. The rows that are peers under the ORDER BY are found once per peer group
+    */
+  private final class Frames(
       c: WindowCall,
       rows: Array[Int],
-      k: Int,
       peers: (Int, Int) => Boolean,
       key: Vec
-  ): (Int, Int) =
-    val size = rows.length
-    c.frame match
-      case None =>
-        if c.orderBy.isEmpty then
-          (0, size - 1)
-        else
-          var e = k
-          while e + 1 < size && peers(rows(k), rows(e + 1)) do
-            e += 1
-          (0, e)
-      case Some(f) if f.rows =>
-        // An offset beyond the partition reaches as far as its size, so that k + x can't overflow
-        def at(x: Long): Long = k + math.max(-size.toLong, math.min(size.toLong, x))
-        val s = f.start.map(x => math.max(0L, math.min(size, at(x))).toInt).getOrElse(0)
-        val e = f.end.map(x => math.max(-1L, math.min(size - 1L, at(x))).toInt).getOrElse(size - 1)
-        (s, e)
-      case Some(f) if f.valueOffsets =>
-        WindowOp.valueFrame(f, c.orderBy.head, key, rows, k)
-      case Some(f) =>
-        // RANGE frames with UNBOUNDED / CURRENT ROW bounds: peer groups
-        var s = k
-        while s > 0 && peers(rows(k), rows(s - 1)) do
-          s -= 1
-        var e = k
-        while e + 1 < size && peers(rows(k), rows(e + 1)) do
-          e += 1
-        (
-          if f.start.isEmpty then
-            0
-          else
-            s
-          ,
-          if f.end.isEmpty then
-            size - 1
-          else
-            e
-        )
-    end match
+  ) extends WindowOp.CancelCheck:
+    private val size      = rows.length
+    private var k         = -1
+    private var firstPeer = 0
+    private var lastPeer  = -1
 
-  end frameRange
+    private def findPeers(): Unit =
+      if k > lastPeer then
+        firstPeer = k
+        lastPeer = k
+        while lastPeer + 1 < size && peers(rows(k), rows(lastPeer + 1)) do
+          lastPeer += 1
+        visited(lastPeer - firstPeer)
+
+    def next(): (Int, Int) =
+      k += 1
+      visited(1)
+      c.frame match
+        case None =>
+          if c.orderBy.isEmpty then
+            (0, size - 1)
+          else
+            findPeers()
+            (0, lastPeer)
+        case Some(f) if f.rows =>
+          // An offset beyond the partition reaches as far as its size, so that k + x can't overflow
+          def at(x: Long): Long = k + math.max(-size.toLong, math.min(size.toLong, x))
+          val s = f.start.map(x => math.max(0L, math.min(size, at(x))).toInt).getOrElse(0)
+          val e = f
+            .end
+            .map(x => math.max(-1L, math.min(size - 1L, at(x))).toInt)
+            .getOrElse(size - 1)
+          (s, e)
+        case Some(f) if f.valueOffsets =>
+          WindowOp.valueFrame(f, c.orderBy.head, key, rows, k)
+        case Some(f) =>
+          // RANGE frames with UNBOUNDED / CURRENT ROW bounds: peer groups
+          findPeers()
+          (f.start.fold(0)(_ => firstPeer), f.end.fold(size - 1)(_ => lastPeer))
+      end match
+
+    end next
+
+  end Frames
 
   private def aggregateOverFrames(
       c: WindowCall,
@@ -537,12 +541,22 @@ class WindowOp(
     else if runningFrames && WindowOp.isSlidingFrame(c) && aggregateSliding(c, rows, args, out) then
       ()
     else
-      var k = 0
+      val frames    = Frames(c, rows, peers, key)
+      var last: Vec = null
+      var lastFrame = (0, 0)
+      var k         = 0
       while k < size do
-        val (s, e) = frameRange(c, rows, k, peers, key)
-        // Peers share the same value under the default frame
-        out.copyFrom(rows(k), aggregate(c, rows, s, e, args), 0)
+        val frame = frames.next()
+        // Peers share their frame, and so its value
+        if last == null || frame != lastFrame then
+          val (s, e) = frame
+          last = aggregate(c, rows, s, e, args)
+          lastFrame = frame
+          frames.visited(math.max(0, e - s))
+        out.copyFrom(rows(k), last, 0)
         k += 1
+
+  end aggregateOverFrames
 
   /**
     * Frames that start at the partition start, whose end never moves backwards: one accumulator
@@ -563,7 +577,7 @@ class WindowOp(
     val size = rows.length
     val acc  = Aggregates.accumulator(c.name, c.args.map(_.ptype), c.ptype)
     acc.ensureGroups(1)
-    // Bounds as frameRange reads them: a RANGE end other than UNBOUNDED is the last peer
+    // Bounds as Frames reads them: a RANGE end other than UNBOUNDED is the last peer
     val toEnd   = c.frame.exists(_.end.isEmpty)
     val byPeers = !toEnd && c.frame.forall(!_.rows)
     val rowsEnd =
@@ -902,6 +916,15 @@ class WindowOp(
 end WindowOp
 
 object WindowOp:
+  /** Checks once per 64K visited rows whether the query was stopped. Used by one thread */
+  private class CancelCheck:
+    private var rows = 0L
+
+    final def visited(n: Int): Unit =
+      rows += n
+      if rows >= (1L << 16) then
+        rows = 0L
+        QueryToken.check()
 
   /**
     * The indexes of `calls`, grouped by equal PARTITION BY and ORDER BY in the order of each
@@ -1249,13 +1272,8 @@ object WindowOp:
           (c.name == "row_number" || c.name == "rank" || (prefix && WindowTopN.prefixCall(c))) &&
             sameWindow(c)
         ) && first.exists(_.orderBy.nonEmpty)
-    def conjuncts(e: VExpr): List[VExpr] =
-      e match
-        case AndExpr(l, r) =>
-          conjuncts(l) ++ conjuncts(r)
-        case other =>
-          List(other)
-    def bounds(names: String*): Seq[Long] = conjuncts(cond)
+    def bounds(names: String*): Seq[Long] = Selection
+      .conjuncts(cond)
       .flatMap(rankBound(_, i => i >= width && names.contains(calls(i - width).name)))
       .map((_, k) => math.max(0L, k))
     // Streaming as before for windows of rankings only: their rows never took the spilling path

@@ -27,7 +27,10 @@ enum JobKind(val label: String):
   /** A query submitted over the RPC API (`submitQuery`) */
   case QUERY extends JobKind("query")
 
-  /** A statement of the native query protocol (`POST /v1/statement`) */
+  /**
+    * A statement of the native query protocol (`POST /v1/statement`) or a query of the HTTP query
+    * API (`POST /v1/queries`)
+    */
   case STATEMENT extends JobKind("statement")
 
   /** A run of a flow: started, resumed, or fired by a schedule */
@@ -208,8 +211,8 @@ case class JobSpec(
   * @param statusCode
   *   the error code of a FAILED or CANCELED job
   * @param waitingReason
-  *   why a queued job, or a stage of a running flow, doesn't run yet, such as `queue 'batch' is at
-  *   4/4 running`. Not stored
+  *   why a queued job, a stage of a running flow, or a running query without a cluster worker yet
+  *   has to wait, such as `queue 'batch' is at 4/4 running`. Not stored
   * @param exitCode
   *   the exit code of a task's command, if it ended by itself
   * @param cancelRequestedAt
@@ -323,7 +326,10 @@ case class JobList(jobs: Seq[JobInfo], nextPageToken: Option[String] = None)
   * `attributes` are filled by the server with the caller's identity; clients leave them out
   */
 trait JobApi:
-  /** One job. Fails with NOT_FOUND for an unknown, expired, or hidden job */
+  /**
+    * One job. Fails with NOT_FOUND for an unknown, expired, or hidden job, or with
+    * RESOURCE_EXHAUSTED if the server can't record jobs any more and so can't tell
+    */
   def getJob(request: JobRequest, attributes: RequestAttributes = RequestAttributes.empty): JobInfo
 
   /**

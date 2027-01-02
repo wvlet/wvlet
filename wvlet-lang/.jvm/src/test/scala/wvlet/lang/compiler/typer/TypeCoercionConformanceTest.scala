@@ -17,16 +17,10 @@ import wvlet.lang.model.DataType.*
 import wvlet.lang.model.Type
 import wvlet.lang.model.Type.ErrorType
 import wvlet.lang.model.Type.NoType
-import wvlet.uni.json.JSON
-import wvlet.uni.json.JSON.JSONArray
-import wvlet.uni.json.JSON.JSONBoolean
-import wvlet.uni.json.JSON.JSONObject
-import wvlet.uni.json.JSON.JSONString
+import wvlet.lang.test.LeanFixture
+import wvlet.lang.test.LeanFixture.*
 import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
-
-import scala.io.Source
-import scala.util.Using
 
 /**
   * Replays the traces of the Lean model of the common-type and coercion rules (formal/, exported by
@@ -36,47 +30,12 @@ import scala.util.Using
   */
 class TypeCoercionConformanceTest extends UniTest:
 
-  private val fixture: Map[String, JSONValue] =
-    val text =
-      Using.resource(
-        Source.fromInputStream(
-          getClass.getResourceAsStream("/wvlet/lang/compiler/typer/typer-traces.json")
-        )
-      )(_.mkString)
-    obj(JSON.parse(text))
+  private val fixture: Map[String, JSONValue] = LeanFixture.load(
+    getClass,
+    "/wvlet/lang/compiler/typer/typer-traces.json"
+  )
 
-  private def obj(v: JSONValue): Map[String, JSONValue] =
-    v match
-      case JSONObject(entries) =>
-        entries.toMap
-      case other =>
-        fail(s"Expected a JSON object: ${other.toJSON}")
-
-  private def arr(v: JSONValue): List[JSONValue] =
-    v match
-      case JSONArray(elems) =>
-        elems.toList
-      case other =>
-        fail(s"Expected a JSON array: ${other.toJSON}")
-
-  private def cases(name: String): List[Map[String, JSONValue]] = arr(fixture(name)).map(obj)
-
-  private def strOf(v: JSONValue): String =
-    v match
-      case JSONString(s) =>
-        s
-      case other =>
-        fail(s"Expected a string: ${other.toJSON}")
-
-  extension (m: Map[String, JSONValue])
-    private def str(key: String): String = strOf(m(key))
-
-    private def bool(key: String): Boolean =
-      m(key) match
-        case JSONBoolean(b) =>
-          b
-        case other =>
-          fail(s"Expected a boolean at ${key}: ${other.toJSON}")
+  private def cases(name: String): List[Map[String, JSONValue]] = fixture.objects(name)
 
   /**
     * Scala types for the model's types. `error` is one fixed instance: the model abstracts the
@@ -117,7 +76,7 @@ class TypeCoercionConformanceTest extends UniTest:
           .getOrElse(s"unmapped ${other}")
 
   test("the fixture covers every model type") {
-    arr(fixture("types")).map(strOf).toSet shouldBe types.keySet
+    arr(fixture("types")).map(str).toSet shouldBe types.keySet
   }
 
   test("unify follows the model") {
@@ -140,22 +99,12 @@ class TypeCoercionConformanceTest extends UniTest:
     }
   }
 
-  test("widen follows the model") {
-    val all = cases("widen")
-    all.size shouldBe types.size * types.size
-    all.foreach { c =>
-      val clue = s"widen(${c.str("from")}, ${c.str("to")})"
-      (clue, describe(TypeInference.widen(tpe(c.str("from")), tpe(c.str("to"))))) shouldBe
-        (clue, c.str("result"))
-    }
-  }
-
   test("findCommonType follows the model") {
     val all = cases("findCommonType")
     val n   = types.size
     all.size shouldBe 1 + n + n * n + n * n * n
     all.foreach { c =>
-      val names = arr(c("types")).map(strOf)
+      val names = arr(c("types")).map(str)
       val clue  = s"findCommonType(${names.mkString(", ")})"
       (clue, describe(TypeInference.findCommonType(names.map(tpe)))) shouldBe
         (clue, c.str("result"))
@@ -173,7 +122,7 @@ class TypeCoercionConformanceTest extends UniTest:
     val all = cases("decimals")
     all.size shouldBe 16 * 16 * 16 - 10 * 10 * 10 + 16 * 16 - 10 * 10
     all.foreach { c =>
-      val names  = arr(c("types")).map(strOf)
+      val names  = arr(c("types")).map(str)
       val clue   = s"findCommonType(${names.mkString(", ")})"
       val common =
         TypeInference.findCommonType(names.map(typeOf)) match

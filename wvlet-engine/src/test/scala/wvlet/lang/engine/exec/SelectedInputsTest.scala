@@ -205,26 +205,57 @@ class SelectedInputsTest extends UniTest:
   }
 
   test("should throw on an Int64 overflow in place as the gathered evaluation does") {
-    val src = Batch(
-      Array[Vec](
-        LongVec(PType.Int64, Array(1L, 2L), null),
-        LongVec(PType.Int64, Array(Long.MaxValue, 5L), null)
-      ),
-      2
-    ).take(Array(0, 1), 2)
-    val s2    = Schema(IndexedSeq(Field("k", PType.Int64), Field("v", PType.Int64)))
-    val v     = ColRef(1, PType.Int64, "v")
-    val calls = IndexedSeq(sum(Arith(ArithOp.Add, v, v, PType.Int64)))
-    val op    = HashAggOp(
-      BatchesOp(s2, Seq(src)),
-      IndexedSeq(ColRef(0, PType.Int64, "k")),
-      calls,
-      Schema(IndexedSeq(Field("k", PType.Int64), Field("s", PType.Int64)))
+    val s2 = Schema(
+      IndexedSeq(Field("k", PType.Int64), Field("v", PType.Int64), Field("w", PType.Int64))
     )
-    intercept[ArithmeticException] {
-      try op.drain()
-      finally op.close()
-    }
+    def failure(op: ArithOp, selected: Boolean): String =
+      val src = Batch(
+        Array[Vec](
+          LongVec(PType.Int64, Array(1L, 2L), null),
+          LongVec(PType.Int64, Array(Long.MaxValue, 5L), null),
+          LongVec(
+            PType.Int64,
+            Array(
+              if op == ArithOp.Add then
+                1L
+              else
+                -1L
+              ,
+              5L
+            ),
+            null
+          )
+        ),
+        2
+      ).take(Array(0, 1), 2)
+      val arith = Arith(op, ColRef(1, PType.Int64, "v"), ColRef(2, PType.Int64, "w"), PType.Int64)
+      val agg   = HashAggOp(
+        BatchesOp(s2, Seq(src)),
+        IndexedSeq(ColRef(0, PType.Int64, "k")),
+        IndexedSeq(sum(arith)),
+        Schema(IndexedSeq(Field("k", PType.Int64), Field("s", PType.Int64)))
+      ).withSelectedInputs(selected)
+      try intercept[ArithmeticException](agg.drain()).getMessage
+      finally agg.close()
+    for op <- Seq(ArithOp.Add, ArithOp.Sub) do
+      failure(op, selected = true) shouldBe failure(op, selected = false)
+  }
+
+  test("should ignore the unspecified values of NULL rows in place") {
+    // Values under a NULL that overflow together
+    def column = LongVec(PType.Int64, Array(Long.MaxValue, 5L), Array(true, false))
+    val v      = ColRef(0, PType.Int64, "v")
+    val m      = ColRef(1, PType.Int64, "m")
+    val src    = Batch(Array[Vec](column, LongVec(PType.Int64, Array(Long.MinValue, 2L), null)), 2)
+      .take(Array(0, 1), 2)
+    for (op, expected) <- Seq(
+        Arith(ArithOp.Add, v, v, PType.Int64) -> 10L,
+        Arith(ArithOp.Sub, v, m, PType.Int64) -> 3L
+      )
+    do
+      val r = SelectedInputs.eval(op, src)
+      r.isNull(0) shouldBe true
+      r.get(1) shouldBe expected
   }
 
 end SelectedInputsTest

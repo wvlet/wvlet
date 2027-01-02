@@ -86,6 +86,7 @@ class GpuTPCHTest extends UniTest:
   for unit <- conformance.units do
     test(s"${unit.sourceFile.fileName} with GPU offload") {
       requireGpu()
+      val before = GpuStats.fallbacks
       conformance
         .run(unit)
         .foreach { r =>
@@ -93,6 +94,8 @@ class GpuTPCHTest extends UniTest:
           if !r.matched then
             fail(s"${r.name}: ${r.message}")
         }
+      // The CPU gives the same rows when the device fails
+      GpuStats.fallbacks - before shouldBe 0L
     }
 
 end GpuTPCHTest

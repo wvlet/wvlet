@@ -149,10 +149,12 @@ class EditorFuzzTest extends UniTest:
 
   test("should answer an editor at any place of a changed .wv text") {
     val counts = Counts()
-    fuzzGen("editor-changed", Gen(p => next(TextMutator.randomOf(p)))).withShrink(shrink) {
-      (text, offset) =>
+    fuzzGen("editor-changed", Gen(p => next(TextMutator.randomOf(p))))
+      .withMaxLength(TextMutator.InputBytes)
+      .withSeedBytes(TextMutator.startInputs*)
+      .withShrink(shrink) { (text, offset) =>
         ask(text, offset, counts)
-    }
+      }
     info(s"editor-changed: ${counts}")
     // Fewer would mean that the answers are empty for the wrong reason
     counts.columns >= 50 shouldBe true

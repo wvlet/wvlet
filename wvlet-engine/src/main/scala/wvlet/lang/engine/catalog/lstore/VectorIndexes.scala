@@ -13,8 +13,6 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
-import wvlet.lang.api.StatusCode
-import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.vector.ValueOps
 import wvlet.lang.engine.plan.Optimization
@@ -72,50 +70,18 @@ object VectorIndexes extends TableIndex:
       SegmentSummary(s.settings.suffix, s.rowCount)
     }
 
-  def build(
+  protected def columnType: PType = PType.ListT(PType.Float64)
+
+  protected def writeSegment(
       storage: LogStorage,
-      file: DataFile,
-      location: String,
-      settings: VectorIndexSettings
-  ): Long =
-    val path = IndexFiles
-      .pathOf(file.path, settings)
-      .getOrElse(
-        throw StatusCode.NOT_IMPLEMENTED.newException(s"${file.path} can't have a vector index")
-      )
-    val column = LogColumn(
-      settings.columnId,
-      s"c${settings.columnId}",
-      PType.ListT(PType.Float64).name
-    )
-    val source = LogTableFiles.part(
-      "vector_index",
-      location.stripSuffix(file.path),
-      file.copy(path = location),
-      older = true,
-      Seq(column)
-    )
+      path: String,
+      settings: VectorIndexSettings,
+      batches: Iterator[Batch]
+  ): Unit =
     val runner  = TaskRunner.default
     val builder = VectorChunkBuilder(settings, (n, f) => TaskRunner.inParallel(runner, n)(f): Unit)
-    var rows    = 0L
-    val chunks  = source
-      .scan(ScanSpec(columns = Some(Seq(column.name))))
-      .flatMap { b =>
-        rows += b.size
-        val vectors = vectorsOf(b)
-        builder.add(b.size, vectors)
-      }
-    def last(): Iterator[VectorSegment.EncodedChunk] =
-      if rows != file.rows then
-        throw StatusCode
-          .CORRUPTED_DATA_FILE
-          .newException(s"${file.path} has ${rows} rows, but its entry records ${file.rows}")
-      builder.finish().iterator
-    // The rows are checked before the segment is complete, so that a wrong one never exists
-    VectorSegment.write(storage, path, settings)(chunks ++ last())
-    storage.info(path).map(_.size).getOrElse(0L)
-
-  end build
+    val chunks  = batches.flatMap(b => builder.add(b.size, vectorsOf(b)))
+    VectorSegment.write(storage, path, settings)(chunks ++ builder.finish().iterator)
 
   // The vectors of a batch as the builder takes them, to be read from several threads
   private def vectorsOf(b: Batch): Int => Array[Double] =

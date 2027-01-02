@@ -17,7 +17,7 @@ import wvlet.lang.compiler.Name
 import wvlet.uni.test.UniTest
 
 class DataTypeTest extends UniTest:
-  test("isNumeric") {
+  test("should tell numeric types from the others") {
     DataType.IntType.isNumeric shouldBe true
     DataType.LongType.isNumeric shouldBe true
     DataType.FloatType.isNumeric shouldBe true
