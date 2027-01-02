@@ -14,9 +14,7 @@
 package wvlet.lang.ui.server
 
 import org.scalajs.dom
-import wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest
 import wvlet.lang.api.v1.query.QueryDetailRequest
-import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.ui.component.editor.WvletSyntax
 import wvlet.uni.dom.RxElement
@@ -46,12 +44,17 @@ enum CellKind:
   * @param origin
   *   Where the cell came from, e.g. "from query 20261128_…" when it was opened from another view
   */
-class NotebookCell(val id: Int, val kind: CellKind, initial: String, val origin: String):
-  val text: RxVar[String]                                       = Rx.variable(initial)
-  val run: RxVar[Option[EditorRun]]                             = Rx.variable(None)
-  private[server] var poll: Option[js.timers.SetIntervalHandle] = None
-  // The latest run; responses of earlier runs are ignored
-  private[server] var runSeq: Long = 0L
+class NotebookCell(
+    val id: Int,
+    val kind: CellKind,
+    initial: String,
+    val origin: String,
+    private[server] val queryRun: QueryRun
+):
+  val text: RxVar[String] = Rx.variable(initial)
+
+  /** The latest run of the cell */
+  def run: RxVar[Option[EditorRun]] = queryRun.run
 
 /**
   * The Explore notebook, kept for the life of the page and saved in the browser so a reload keeps
@@ -61,12 +64,12 @@ class NotebookCell(val id: Int, val kind: CellKind, initial: String, val origin:
 class Notebook(conn: ServerConnection):
   import Notebook.*
 
-  val cells: RxVar[Seq[NotebookCell]] = Rx.variable(load())
   val sessionId: String               = EditorState.tabSessionId()
-  private var nextId: Int             = cells.get.map(_.id + 1).maxOption.getOrElse(0)
+  private var nextId: Int             = 0
+  val cells: RxVar[Seq[NotebookCell]] = Rx.variable(load().map(newCell))
 
   private def newCell(kind: CellKind, text: String, origin: String): NotebookCell =
-    val c = NotebookCell(nextId, kind, text, origin)
+    val c = NotebookCell(nextId, kind, text, origin, QueryRun(conn, sessionId))
     nextId += 1
     c
 
@@ -75,7 +78,7 @@ class Notebook(conn: ServerConnection):
     save()
 
   def remove(c: NotebookCell): Unit =
-    stopPolling(c)
+    c.queryRun.clear()
     cells := cells.get.filterNot(_.id == c.id)
     save()
 
@@ -103,61 +106,10 @@ class Notebook(conn: ServerConnection):
   def run(c: NotebookCell, query: String, selection: QuerySelection = QuerySelection.All): Unit =
     if query.trim.nonEmpty then
       save()
-      stopPolling(c)
-      c.runSeq += 1
-      val seq              = c.runSeq
-      def current: Boolean = c.runSeq == seq
-      c.run := Some(EditorRun("cell"))
-      conn
-        .rpc
-        .FrontendApi
-        .submitQuery(
-          QueryRequest(
-            query = query,
-            querySelection = selection,
-            isDebugRun = false,
-            sessionId = Some(sessionId),
-            source = Some("wvlet-ui"),
-            groupPreview = true
-          )
-        )
-        .map { r =>
-          if current then
-            c.run := Some(EditorRun("cell", queryId = Some(r.queryId)))
-            def check(): Unit = conn
-              .rpc
-              .FrontendApi
-              .getQueryInfo(QueryInfoRequest(r.queryId, "0"))
-              .map { info =>
-                if current then
-                  c.run := Some(EditorRun("cell", Some(r.queryId), Some(info)))
-                  if info.status.isFinished then
-                    stopPolling(c)
-              }
-              .recover { case e: Throwable =>
-                if current then
-                  stopPolling(c)
-                  c.run :=
-                    Some(EditorRun("cell", Some(r.queryId), error = Some(conn.errorMessage(e))))
-              }
-              .run()
-            check()
-            c.poll = Some(js.timers.setInterval(EditorState.PollMillis.toDouble)(check()))
-        }
-        .recover { case e: Throwable =>
-          if current then
-            c.run := Some(EditorRun("cell", error = Some(conn.errorMessage(e))))
-        }
-        .run()
+      c.queryRun.submit("cell", query, selection)(_ => ())
 
   /** Forget the runs of the cells and their results, keeping the text */
-  def clearRuns(): Unit = cells
-    .get
-    .foreach { c =>
-      stopPolling(c)
-      c.runSeq += 1
-      c.run := None
-    }
+  def clearRuns(): Unit = cells.get.foreach(_.queryRun.clear())
 
   /**
     * Take over the cells that another tab saved, so that this tab's next [[save]] doesn't drop
@@ -175,11 +127,7 @@ class Notebook(conn: ServerConnection):
             case None =>
               newCell(kind, text, origin)
         }
-      kept.foreach(stopPolling)
-
-  private def stopPolling(c: NotebookCell): Unit =
-    c.poll.foreach(js.timers.clearInterval)
-    c.poll = None
+      kept.foreach(_.queryRun.clear())
 
   /** Save the cells' text in this browser */
   def save(): Unit =
@@ -218,22 +166,16 @@ object Notebook:
       }
   }.getOrElse(Nil)
 
-  private def load(): Seq[NotebookCell] =
+  private def load(): Seq[(CellKind, String, String)] =
     val saved = Try(Option(dom.window.localStorage.getItem(StorageKey)))
       .toOption
       .flatten
       .toSeq
       .flatMap(parse)
-    val source =
-      if saved.isEmpty then
-        starter.map((k, t) => (k, t, ""))
-      else
-        saved
-    source
-      .zipWithIndex
-      .map { case ((k, t, o), i) =>
-        NotebookCell(i, k, t, o)
-      }
+    if saved.isEmpty then
+      starter.map((k, t) => (k, t, ""))
+    else
+      saved
 
 end Notebook
 
@@ -276,15 +218,6 @@ class QueryCellView(nb: Notebook, c: NotebookCell) extends RxElement:
       case None =>
         span(cls -> "wv-muted", "not run")
       case Some(r) =>
-        val st = r
-          .info
-          .map(_.status.toString.toLowerCase)
-          .getOrElse(
-            if r.error.nonEmpty then
-              "failed"
-            else
-              "queued"
-          )
         val elapsed = r
           .info
           .flatMap(i =>
@@ -295,8 +228,8 @@ class QueryCellView(nb: Notebook, c: NotebookCell) extends RxElement:
           )
         span(
           cls -> "wv-cell__status",
-          span(cls -> s"wv-dot wv-dot--${st}"),
-          span(st),
+          span(cls -> s"wv-dot wv-dot--${r.status}"),
+          span(r.status),
           elapsed.map(ms => span(cls -> "wv-tag", Fmt.duration(ms))).getOrElse(span()),
           r.info
             .flatMap(_.result)
@@ -316,36 +249,18 @@ class QueryCellView(nb: Notebook, c: NotebookCell) extends RxElement:
       case None =>
         span()
       case Some(r) =>
-        r.error match
-          case Some(e) =>
-            div(
-              cls -> "wv-cell__result",
-              div(cls -> "wv-error", role -> "alert", pre(cls -> "wv-pre", e))
-            )
-          case None =>
-            r.info match
-              case Some(info) if info.errors.nonEmpty =>
-                div(
-                  cls -> "wv-cell__result",
-                  info
-                    .errors
-                    .map(e =>
-                      div(
-                        cls  -> "wv-error-box",
-                        role -> "alert",
-                        div(cls -> "wv-error-box__code", e.statusCode.toString),
-                        pre(cls -> "wv-pre", e.message)
-                      )
-                    )
-                )
-              case Some(info) if info.status.isFinished =>
-                info.result match
-                  case Some(res) =>
-                    div(cls -> "wv-cell__result", EditorPanel.resultTable(res))
-                  case None =>
-                    span()
-              case _ =>
-                div(cls -> "wv-cell__result wv-muted", "Running…")
+        if r.problems.nonEmpty then
+          div(cls -> "wv-cell__result", r.problems)
+        else
+          r.info match
+            case Some(info) if info.status.isFinished =>
+              info.result match
+                case Some(res) =>
+                  div(cls -> "wv-cell__result", EditorPanel.resultTable(res))
+                case None =>
+                  span()
+            case _ =>
+              div(cls -> "wv-cell__result wv-muted", "Running…")
     }
 
   override def render: RxElement = div(

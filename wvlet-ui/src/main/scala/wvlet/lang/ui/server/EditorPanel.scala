@@ -15,10 +15,7 @@ package wvlet.lang.ui.server
 
 import org.scalajs.dom
 import wvlet.lang.api.LinePosition
-import wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest
 import wvlet.lang.api.v1.query.QueryDetailRequest
-import wvlet.lang.api.v1.query.QueryInfo
-import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QueryResult
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.ui.component.editor.WvletSyntax
@@ -33,15 +30,6 @@ import wvlet.uni.ui.DataTable
 import scala.scalajs.js
 import scala.util.Try
 
-/** A run from the editor: the submitted query, then its state until it finishes */
-case class EditorRun(
-    label: String,
-    queryId: Option[String] = None,
-    info: Option[QueryInfo] = None,
-    error: Option[String] = None
-):
-  def isDone: Boolean = error.nonEmpty || info.exists(_.status.isFinished)
-
 /** One result row with its position, the key of the result table */
 case class EditorResultRow(index: Int, values: IndexedSeq[Option[String]])
 
@@ -51,12 +39,13 @@ case class EditorResultRow(index: Int, values: IndexedSeq[Option[String]])
   * editor affect only its own later runs
   */
 class EditorState(val state: ConsoleState):
-  val open: RxVar[Boolean]                              = Rx.variable(false)
-  val text: RxVar[String]                               = Rx.variable(EditorState.Welcome)
-  val run: RxVar[Option[EditorRun]]                     = Rx.variable(None)
-  val sessionId: String                                 = EditorState.tabSessionId()
-  private var poll: Option[js.timers.SetIntervalHandle] = None
-  private var runSeq: Long                              = 0L
+  val open: RxVar[Boolean] = Rx.variable(false)
+  val text: RxVar[String]  = Rx.variable(EditorState.Welcome)
+  val sessionId: String    = EditorState.tabSessionId()
+  private val queryRun     = QueryRun(state.conn, sessionId)
+
+  /** The latest run from the editor */
+  def run: RxVar[Option[EditorRun]] = queryRun.run
 
   /** The editor panel's height in CSS pixels, changed by dragging its top edge */
   val height: RxVar[Int] = Rx.variable(EditorState.DefaultHeight)
@@ -95,78 +84,18 @@ class EditorState(val state: ConsoleState):
       position: LinePosition = LinePosition.NoPosition
   ): Unit =
     if query.trim.nonEmpty then
-      stopPolling()
-      runSeq += 1
-      val seq = runSeq
       saved = text.get
-      run := Some(EditorRun(label))
-      state
-        .conn
-        .rpc
-        .FrontendApi
-        .submitQuery(
-          QueryRequest(
-            query = query,
-            querySelection = selection,
-            linePosition = position,
-            isDebugRun = false,
-            sessionId = Some(sessionId),
-            source = Some("wvlet-ui"),
-            groupPreview = true
-          )
-        )
-        .map { r =>
-          // Only the latest run owns the result pane
-          if runSeq == seq then
-            run := Some(EditorRun(label, queryId = Some(r.queryId)))
-            state.select(Some(r.queryId))
-            state.reloadList()
-            startPolling(label, r.queryId)
-        }
-        .recover { case e: Throwable =>
-          if runSeq == seq then
-            run := Some(EditorRun(label, error = Some(state.conn.errorMessage(e))))
-        }
-        .run()
-
-  private def startPolling(label: String, id: String): Unit =
-    stopPolling()
-    def current: Boolean = run.get.flatMap(_.queryId).contains(id)
-    def check(): Unit    = state
-      .conn
-      .rpc
-      .FrontendApi
-      .getQueryInfo(QueryInfoRequest(id, "0"))
-      .map { info =>
-        if current then
-          run := Some(EditorRun(label, Some(id), Some(info)))
-          if info.status.isFinished then
-            stopPolling()
+      queryRun.submit(label, query, selection, position) { id =>
+        state.select(Some(id))
+        state.reloadList()
       }
-      .recover { case e: Throwable =>
-        if current then
-          stopPolling()
-          run := Some(EditorRun(label, Some(id), error = Some(state.conn.errorMessage(e))))
-      }
-      .run()
-    check()
-    poll = Some(js.timers.setInterval(EditorState.PollMillis.toDouble)(check()))
 
   /** Forget the last run and its result, keeping the text */
-  def clearRun(): Unit =
-    stopPolling()
-    runSeq += 1
-    run := None
-
-  private def stopPolling(): Unit =
-    poll.foreach(js.timers.clearInterval)
-    poll = None
+  def clearRun(): Unit = queryRun.clear()
 
 end EditorState
 
 object EditorState:
-  val PollMillis: Int = 500
-
   /** The first text of the editor; the toolbar explains the keys */
   val Welcome: String = "show tables\n"
 
@@ -224,20 +153,11 @@ class EditorPanel(editor: EditorState) extends RxElement:
       case None =>
         div(cls -> "wv-empty wv-empty--small", "Run a query to see its result here.")
       case Some(run) =>
-        val status = run
-          .info
-          .map(_.status.toString.toLowerCase)
-          .getOrElse(
-            if run.error.nonEmpty then
-              "failed"
-            else
-              "queued"
-          )
         div(
           cls -> "wv-result",
           div(
             cls -> "wv-result__head",
-            span(cls -> s"wv-dot wv-dot--${status}"),
+            span(cls -> s"wv-dot wv-dot--${run.status}"),
             span(s"Ran ${run.label}"),
             run
               .queryId
@@ -261,35 +181,21 @@ class EditorPanel(editor: EditorState) extends RxElement:
               )
               .getOrElse(span())
           ),
-          run.error match
-            case Some(e) =>
-              div(cls -> "wv-error", role -> "alert", pre(cls -> "wv-pre", e))
-            case None =>
-              run.info match
-                case Some(info) if info.errors.nonEmpty =>
-                  div(
+          if run.problems.nonEmpty then
+            div(run.problems)
+          else
+            run.info match
+              case Some(info) if info.status.isFinished =>
+                info.result match
+                  case Some(r) =>
+                    div(cls -> "wv-result__table", EditorPanel.resultTable(r))
+                  case None =>
                     info
-                      .errors
-                      .map { e =>
-                        div(
-                          cls  -> "wv-error-box",
-                          role -> "alert",
-                          div(cls -> "wv-error-box__code", e.statusCode.toString),
-                          pre(cls -> "wv-pre", e.message)
-                        )
-                      }
-                  )
-                case Some(info) if info.status.isFinished =>
-                  info.result match
-                    case Some(r) =>
-                      div(cls -> "wv-result__table", EditorPanel.resultTable(r))
-                    case None =>
-                      info
-                        .preview
-                        .map(p => pre(cls -> "wv-pre", p))
-                        .getOrElse(div(cls -> "wv-empty wv-empty--small", "Done."))
-                case _ =>
-                  div(cls -> "wv-empty wv-empty--small", "Running…")
+                      .preview
+                      .map(p => pre(cls -> "wv-pre", p))
+                      .getOrElse(div(cls -> "wv-empty wv-empty--small", "Done."))
+              case _ =>
+                div(cls -> "wv-empty wv-empty--small", "Running…")
         )
     }
 
