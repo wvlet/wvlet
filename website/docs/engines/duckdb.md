@@ -13,7 +13,7 @@ Run Wvlet queries on an in-process DuckDB. Wvlet compiles each query to DuckDB S
 
 ## Run a query on DuckDB {#usage-examples}
 
-Add `-t duckdb` to `wvlet run`, `wv`, `wvlet build`, or `wvlet flow run`. Without it, or a DuckDB profile, they use the Wvlet engine. `wvlet compile` is the exception: it generates DuckDB SQL by default.
+Add `-t duckdb` to `wvlet run`, `wv`, `wvlet build`, or `wvlet flow run`. Without it, or a DuckDB profile, they use the Wvlet engine. `wvlet compile` is the exception: it generates DuckDB SQL by default. *Not released yet: newer than 2027.1.0 (`wv` in the npm package; use `wvlet repl` there).*
 
 ```bash
 $ wv -t duckdb

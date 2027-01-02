@@ -141,7 +141,7 @@ from domestic_customer
 limit 5
 ```
 
-The name stands for the query, as the name of a [model](#define-a-model) does. The query runs again each time you read the name, so it returns the current rows of its tables, and `random()` returns a new number. Unlike SQL views, which are registered in the system catalog, the name is available only in the current scope, such as the current `wvlet` shell session. To keep the rows of a result, save it as a table; see [Managing Tables and Schemas](./table-management.md).
+The name stands for the query, as the name of a [model](#define-a-model) does. The query runs again each time you read the name, so it returns the current rows of its tables, and `random()` returns a new number. Unlike SQL views, which are registered in the system catalog, the name is available only in the current scope, such as the current session of the shell. To keep the rows of a result, save it as a table; see [Managing Tables and Schemas](./table-management.md).
 
 To correct a query or a model in a session, define its name again.
 
@@ -170,7 +170,7 @@ where c_mktsegment = 'BUILDING'
 
 Write the path of a file in a folder below the working folder, such as `from 'reports/my_query.wv'`. The name alone also works, unless several folders have a file of that name.
 
-The `wvlet` shell reads `.wv` files from the current folder. To read them from another folder, set the working folder with the `-w` option. To run a query file from the command line, use `wvlet run --file my_query.wv`.
+The interactive shell, `wv`, reads `.wv` files from the current folder. To read them from another folder, start it with `wv -w <folder>`. To run a query file from the command line, use `wvlet run --file my_query.wv`.
 
 ## Define a model
 

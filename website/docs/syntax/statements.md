@@ -5,7 +5,7 @@ sidebar_label: Statements and Scripts
 
 # Statements and scripts
 
-A `.wv` file, or a line typed in the `wvlet` shell, holds statements. A query is one kind of statement. Others define names (`val`, `model`, `def`), write tables (`save to`, `append to`), list the catalog (`show tables`), or repeat other statements (`for`). This page covers how statements fit together in a script, and the statements that help you explore and debug.
+A `.wv` file, or a line typed in the [interactive shell](../usage/repl.md), holds statements. A query is one kind of statement. Others define names (`val`, `model`, `def`), write tables (`save to`, `append to`), list the catalog (`show tables`), or repeat other statements (`for`). This page covers how statements fit together in a script, and the statements that help you explore and debug.
 
 ```wvlet run
 val region_id = 1;
@@ -20,7 +20,7 @@ where r_regionkey = region_id
 
 ## Separate statements with semicolons
 
-End a statement with `;` when another statement follows it. In the `wvlet` shell, `;` also runs what you typed. Statements run in order, and a statement sees the names defined before it, such as a `val` or a query named with `select as`.
+End a statement with `;` when another statement follows it. In the shell, `;` also runs what you typed. Statements run in order, and a statement sees the names defined before it, such as a `val` or a query named with `select as`.
 
 A file can mix definitions, queries, and writes:
 

@@ -17,7 +17,6 @@ import wvlet.lang.engine.distributed.ClusterWorkerConfig
 import wvlet.lang.engine.distributed.ClusterWorkerMain
 import wvlet.uni.cli.launcher.command
 import wvlet.uni.cli.launcher.option
-import wvlet.uni.log.LogSupport
 
 case class WvletClusterWorkerOption(
     @option(prefix = "--coordinator", description = "The coordinator's URL (http://host:port)")
@@ -62,7 +61,7 @@ case class WvletClusterWorkerOption(
   * `WVLET_CLUSTER_TOKEN` or the file `WVLET_CLUSTER_TOKEN_FILE` names, or from stdin with
   * `--token-from-stdin`
   */
-class WvletClusterCommand(opts: WvletCliGlobalOption) extends LogSupport:
+class WvletClusterCommand(opts: WvletCliGlobalOption):
 
   @command(description = "Join a distributed cluster as a worker process")
   def worker(o: WvletClusterWorkerOption): Unit =

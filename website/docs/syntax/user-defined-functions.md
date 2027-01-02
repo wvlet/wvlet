@@ -68,7 +68,7 @@ Make it executable (`chmod +x udf/score.py`), and allow its folder when you run 
 wvlet run -f reviews.wv --allow-udf-dir udf
 ```
 
-Without `--allow-udf-dir`, the query fails at compile time with `PERMISSION_DENIED`, naming the option. `wv` and `wvlet build` take the same options; [UDF security](udf-security.md) lists all of them.
+Without `--allow-udf-dir`, the query fails at compile time with `PERMISSION_DENIED`, naming the option. `wv` and `wvlet build` take the same options; [UDF security](udf-security.md) lists all of them. *Not released yet: newer than 2027.1.0 (`wv` in the npm package; use `wvlet repl` there).*
 
 - Values: NULL is `null`; NaN and infinities are the strings `"NaN"`, `"Infinity"`, and `"-Infinity"`; dates and timestamps are strings such as `"2026-12-12"`.
 - A script keeps running across the batches of a statement, so read stdin line by line and flush after each answer. It is stopped when the statement ends.

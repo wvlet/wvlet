@@ -39,6 +39,8 @@ wv -p trino
 wvlet run -p trino -f report.wv
 ```
 
+*Not released yet: newer than 2027.1.0 (`wv` in the npm package; use `wvlet repl` there).*
+
 `from orders` now reads the table `orders` in the profile's catalog and schema. To read another one, write `from <schema>.<table>` or `from <catalog>.<schema>.<table>`. `show tables` lists the tables.
 
 A profile can activate multiple connectors at once. Each entry in `connectors` is a named connection; the one marked `"default": true` (or the first one) is the engine your queries run on. The profile file is parsed as JSONC, so `// line comments`, `/* block comments */`, and trailing commas are allowed.

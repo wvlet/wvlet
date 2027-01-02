@@ -16,6 +16,8 @@ Start the shell:
 wv
 ```
 
+*Not released yet: newer than 2027.1.0 (`wv` in the npm package; use `wvlet repl` there).*
+
 The shell prints the prompt `wv>`. Type this query and end it with `;`. Then press Enter:
 
 ```wvlet run

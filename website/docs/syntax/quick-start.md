@@ -38,6 +38,8 @@ Start the shell:
 $ wv
 ```
 
+*Not released yet: newer than 2027.1.0 (`wv` in the npm package; use `wvlet repl` there).*
+
 Type each query below at the `wv>` prompt and end it with `;`. While you type a multi-line query, the shell starts each new line with `│`, which isn't part of the query. Each example shows its result, computed on the same engine; click **Run** to run it again in your browser, or click into the query to edit and run it in place.
 
 To list the tables, use `show tables in`:
