@@ -36,39 +36,53 @@ class ModelLineageTest extends UniTest:
     }
 
   test("should connect layered models from source tables to the query") {
-    val l = lineageOf(models, "model dim_customers")
-    l.edges shouldContain LineageEdge("table:customer", "model:stg_customers")
-    l.edges shouldContain LineageEdge("model:stg_orders", "model:int_customer_orders")
-    l.edges shouldContain LineageEdge("table:nation", "model:int_customer_orders")
-    val query = readers(l, "model:dim_customers")
+    val l = lineageOf(models, "model customer_value")
+    l.edges shouldContain LineageEdge("table:customer", "model:customers")
+    l.edges shouldContain LineageEdge("table:lineitem", "model:order_lines")
+    l.edges shouldContain LineageEdge("model:order_lines", "model:sales")
+    l.edges shouldContain LineageEdge("model:customers", "model:sales")
+    val query = readers(l, "model:customer_value")
     query.size shouldBe 1
     l.depth("table:customer") shouldBe 0
-    l.depth("model:stg_customers") shouldBe 1
-    l.depth("model:int_customer_orders") shouldBe 2
-    l.depth("model:dim_customers") shouldBe 3
+    l.depth("model:customers") shouldBe 1
+    l.depth("model:sales") shouldBe 2
+    l.depth("model:customer_value") shouldBe 3
     l.depth(query.head) shouldBe 4
-    l.related("model:stg_orders") shouldContain query.head
-    l.related("model:stg_orders").contains("model:stg_customers") shouldBe false
+    l.related("model:order_lines") shouldContain query.head
+    l.related("model:order_lines").contains("model:customers") shouldBe false
     // Nothing is materialized, so wvlet build has nothing to build
     l.buildOrder shouldBe Nil
   }
 
   test("should show materializations and the build order") {
-    val l   = lineageOf(models, "model fct_monthly_revenue")
-    val stg = l.nodes.find(_.id == "model:stg_lineitem").get
-    stg.materialized shouldBe true
-    stg.detail shouldBe "view"
-    l.nodes.find(_.id == "model:fct_monthly_revenue").get.detail shouldBe "table in marts"
-    l.nodes.find(_.id == "model:dim_customers").get.detail shouldBe "ephemeral"
-    l.buildOrder shouldBe Seq("stg_lineitem", "fct_monthly_revenue")
+    val l     = lineageOf(models, "model monthly_sales")
+    val daily = l.nodes.find(_.id == "model:daily_sales").get
+    daily.materialized shouldBe true
+    daily.detail shouldBe "table"
+    l.nodes.find(_.id == "model:monthly_sales").get.detail shouldBe "table in reports"
+    l.nodes.find(_.id == "model:sales").get.detail shouldBe "ephemeral"
+    l.buildOrder shouldBe Seq("daily_sales", "monthly_sales")
+  }
+
+  test("should show a materialized view") {
+    val out = engine.run("""model big_orders with { materialized: 'view' } = {
+        |  from orders
+        |  where o_totalprice > 100000
+        |}
+        |
+        |from big_orders
+        |limit 5
+        |""".stripMargin)
+    out.error shouldBe None
+    out.lineage.nodes.find(_.id == "model:big_orders").get.detail shouldBe "view"
   }
 
   test("should show seeds and parameterized models") {
     val l = lineageOf(models, "val region_owner")
     l.nodes.find(_.id == "seed:region_owner").get.kind shouldBe LineageKind.Seed
     readers(l, "seed:region_owner").size shouldBe 1
-    l.nodes.find(_.id == "model:revenue_by").get.label shouldBe "revenue_by(year)"
-    readers(l, "model:revenue_by").size shouldBe 1
+    l.nodes.find(_.id == "model:top_customers").get.label shouldBe "top_customers(region_name, n)"
+    readers(l, "model:top_customers").size shouldBe 1
   }
 
   test("should leave out with aliases and keep a node per query") {
@@ -107,8 +121,8 @@ class ModelLineageTest extends UniTest:
   }
 
   test("should mark the statement that ran") {
-    val out   = ExampleCell.find(models, "model dim_customers").run(engine)
-    val query = readers(out.lineage, "model:dim_customers").head
+    val out   = ExampleCell.find(models, "model customer_value").run(engine)
+    val query = readers(out.lineage, "model:customer_value").head
     out.statementLine shouldBe out.lineage.nodes.find(_.id == query).get.line
   }
 

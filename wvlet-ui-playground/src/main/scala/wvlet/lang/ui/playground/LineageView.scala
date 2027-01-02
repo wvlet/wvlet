@@ -133,7 +133,7 @@ class LineageView(state: PlaygroundState) extends RxElement:
         if l.isEmpty then
           div(
             cls -> "pg-plan__caption pg-lineage__empty",
-            "No lineage: define a model with model name = { from ... } and read it in a query. The dbt-style Models examples show a few."
+            "No lineage: define a model with model name = { from ... } and read it in a query. The Model your data example shows a few."
           )
         else
           div(cls -> "pg-lineage__canvas", graph(l, h, current))

@@ -28,7 +28,7 @@ enum LineageKind(val label: String):
   /** A table of the catalog (the generated TPC-H tables) */
   case Source extends LineageKind("table")
 
-  /** Inline rows defined with `val t(a, b) = [...]`, like a dbt seed */
+  /** Inline rows defined with `val t(a, b) = [...]` */
   case Seed extends LineageKind("seed")
 
   /** Rows written in the query itself (`from [[...]] as t(a, b)`, or `select` without `from`) */

@@ -99,6 +99,6 @@ from sales
 where revenue < 0
 test _.size should be 0
 -- %% [markdown]
--- Next, see how models build up a pipeline in [dbt-style models](#example=02_pipelines/01_models.wv), and how to [test and debug](#example=02_pipelines/02_testing.wv) them.
+-- Next, learn to design models like `sales` in [Model your data](#example=02_pipelines/01_models.wv), and how to [test and debug](#example=02_pipelines/02_testing.wv) them.
 -- %% [markdown]
 -- [Next: Files from URLs →](#example=01_tutorial/15_files.wv)

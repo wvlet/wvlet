@@ -81,7 +81,7 @@ class ExamplesTest extends UniTest:
   test("should start with the getting started page") {
     Examples.default.path shouldBe "01_tutorial/01_getting_started.wv"
     Examples.categories.map(_.label) shouldBe
-      Seq("Tutorial", "Pipelines & Testing", "Coming from SQL")
+      Seq("Tutorial", "Modeling & Testing", "Coming from SQL")
   }
 
 end ExamplesTest
