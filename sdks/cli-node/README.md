@@ -13,10 +13,10 @@ Requires Node.js 22+. Queries run on the built-in wvlet engine by default. DuckD
 ## Usage
 
 ```bash
-wvlet version
+wvlet --version
 wvlet compile -f query.wv > query.sql
 wvlet compile -t trino "from x select a, b"
-wvlet to_wvlet "select a, b from x where c > 10"
+wvlet convert "select a, b from x where c > 10"
 wvlet run "from 'data.parquet' limit 10"
 wvlet run -f query.wv --format csv
 ```

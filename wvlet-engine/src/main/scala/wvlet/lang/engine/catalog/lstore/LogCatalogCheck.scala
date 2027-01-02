@@ -94,7 +94,7 @@ case class CatalogCheck(
 
   end toJSON
 
-  /** The text report of `wvlet catalog check` */
+  /** The text report of `wvlet store check` */
   def report(path: String): String =
     val b = StringBuilder()
     b ++= s"Checked ${path}: log records ${logRecords}, data files ${dataFiles}, " +
@@ -122,13 +122,12 @@ case class CatalogCheck(
 end CatalogCheck
 
 /**
-  * Checks an L-Store database (`wvlet catalog check`, `call check()`), reading only: on every
-  * branch, the log's checksums and that its seqs are dense from 1; that every data file and
-  * partition set a log record names exists with the size and checksum of its entry; that each root
-  * is adopted and gives the reads of full replay at its seq, unless expiry deleted what they need,
-  * and the state hash it recorded; and the state hash at the latest version ([[CatalogStateHash]]).
-  * A missing file or partition set that no retained version reads was deleted by expiry and is not
-  * an issue
+  * Checks an L-Store database (`wvlet store check`, `call check()`), reading only: on every branch,
+  * the log's checksums and that its seqs are dense from 1; that every data file and partition set a
+  * log record names exists with the size and checksum of its entry; that each root is adopted and
+  * gives the reads of full replay at its seq, unless expiry deleted what they need, and the state
+  * hash it recorded; and the state hash at the latest version ([[CatalogStateHash]]). A missing
+  * file or partition set that no retained version reads was deleted by expiry and is not an issue
   */
 object LogCatalogCheck:
   // The data files that log records and partition sets name

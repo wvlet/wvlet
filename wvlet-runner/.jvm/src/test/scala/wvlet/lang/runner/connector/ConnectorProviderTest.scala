@@ -130,7 +130,7 @@ class ConnectorProviderTest extends UniTest:
         exception.statusCode shouldBe StatusCode.CONNECTOR_NOT_INSTALLED
         exception.message shouldContain
           s"The ${tpe} connector (for 'db') needs the ${driver} JDBC driver"
-        exception.message shouldContain s"Run `wvlet install ${installName}`"
+        exception.message shouldContain s"Run `wvlet plugin install ${installName}`"
     finally
       provider.close()
   }

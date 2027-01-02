@@ -38,6 +38,10 @@ test("a group without a command prints its help", { skip }, () => {
   assert.equal(run("wvlet", "server", "job"), run("wvlet", "server", "job", "-h"));
 });
 
+test("the help lists the command that only npm has", { skip }, () => {
+  assert.match(run("wvlet"), /\[Setup\][\s\S]*^ +upgrade +Upgrade wvlet/m);
+});
+
 test("wv is the interactive shell", { skip }, () => {
   assert.match(run("wv", "-c", "select 40 + 2 as answer"), /42/);
 });

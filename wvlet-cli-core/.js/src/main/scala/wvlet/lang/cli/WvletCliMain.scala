@@ -25,7 +25,12 @@ object WvletCliMain:
     try
       WvletCli.rejectJvmOnlyCommand(realArgs)
       Console.withOut(PrintStream(FileDescriptorOutputStream(1), true, "UTF-8")) {
-        WvletCli.execute(launcher, realArgs)
+        // bin/wvlet.js runs `upgrade`
+        WvletCli.execute(
+          launcher,
+          realArgs,
+          Seq("upgrade" -> "Upgrade wvlet to the latest npm release")
+        )
       }
     catch
       case e: Throwable if WvletCliCommands.isSuccessfulExit(e) =>

@@ -12,13 +12,13 @@ set -euo pipefail
 
 # JDK modules of the CLI. java.desktop is required only by the PostgreSQL driver
 # (java.beans); jdk.charsets and jdk.zipfs are loaded as services, which jdeps does not report.
-# java.rmi, jdk.httpserver, and jdk.jfr are for the JDBC drivers that `wvlet install` adds
+# java.rmi, jdk.httpserver, and jdk.jfr are for the JDBC drivers that `wvlet plugin install` adds
 # (snowflake-jdbc, duckdb_jdbc), which are not in lib/ for jdeps to see.
 MODULES="java.base,java.desktop,java.logging,java.management,java.naming,java.net.http"
 MODULES="${MODULES},java.security.jgss,java.sql,java.transaction.xa,java.xml"
 MODULES="${MODULES},jdk.unsupported,jdk.charsets,jdk.zipfs"
 MODULES="${MODULES},java.rmi,jdk.httpserver,jdk.jfr,jdk.management"
-# kafka-clients (wvlet-kafka, the `--sink kafka://` of wvlet changes) authenticates with SASL
+# kafka-clients (wvlet-kafka, the `--sink kafka://` of wvlet store changes) authenticates with SASL
 MODULES="${MODULES},java.security.sasl"
 
 if [ $# -lt 2 ] || [ $# -gt 3 ]; then
@@ -72,7 +72,7 @@ for jar in "${pack}"/lib/*.jar; do
     *) ln -s "${jar}" "${modules_dir}/" ;;
   esac
 done
-# The GPU plugin (plugins/gpu) loads in the same runtime. Its cudf jar, which `wvlet install gpu`
+# The GPU plugin (plugins/gpu) loads in the same runtime. Its cudf jar, which `wvlet plugin install gpu`
 # adds, needs java.base and jdk.unsupported only (jdeps on cudf 26.10.2)
 shopt -s nullglob
 plugin_jars=("${pack}"/plugins/*/*.jar)
@@ -185,8 +185,11 @@ if [ $# -eq 3 ]; then
     echo "error: the native binary and the JVM give different rows" >&2
     exit 1
   fi
-  if [ "$("${native}" version)" != "$("${pack}/bin/wvlet" version)" ]; then
-    echo "error: $("${native}" version) (native) is not $("${pack}/bin/wvlet" version)" >&2
+  # Without the build times, which differ
+  native_version=$("${native}" --version | cut -d' ' -f3)
+  pack_version=$("${pack}/bin/wvlet" --version | cut -d' ' -f3)
+  if [ "${native_version}" != "${pack_version}" ]; then
+    echo "error: ${native_version} (native) is not ${pack_version}" >&2
     exit 1
   fi
   echo "Native binary: $(du -h "${native}" | cut -f1)"

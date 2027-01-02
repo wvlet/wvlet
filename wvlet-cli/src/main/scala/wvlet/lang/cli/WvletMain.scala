@@ -22,15 +22,29 @@ import java.nio.file.Files
 object WvletMain:
   private[cli] def launcher: Launcher = CommandTree.launcher[WvletMain](
     Seq(
+      CommandTree.group[WvletFlowCommand](
+        "flow",
+        "Run flows, and manage their schedules and runs",
+        Seq(
+          CommandTree.group[WvletFlowSessionCommand](
+            "session",
+            "List, show, cancel, resume, or clean up flow runs"
+          )
+        )
+      ),
       CommandTree.group[WvletCatalogCommand](
         "catalog",
-        "Import database table schemas as Wvlet type definitions, or compact L-Store databases"
+        "Import the table schemas of a database as types, or compare them"
       ),
-      CommandTree.group[WvletFlowCommand]("flow", "Manage and run flows"),
+      CommandTree.group[WvletMainStoreCommand]("store", WvletCli.StoreDescription),
       CommandTree.group[WvletServerCommand](
         "server",
         "Start a wvlet server, or work with one: sign in, deploy projects, and manage jobs",
         WvletCli.serverGroups
+      ),
+      CommandTree.group[WvletPluginCommand](
+        "plugin",
+        "Install JDBC drivers and the GPU accelerator, or list them"
       )
     ) ++ WvletCli.sharedGroups
   )
@@ -103,47 +117,6 @@ end WvletMain
   * the GPU accelerator here
   */
 class WvletMain(opts: WvletCliGlobalOption) extends WvletCliCommands:
-
-  override protected def installComponent(name: Option[String], classifier: Option[String]): Unit =
-    if classifier.isDefined && !name.exists(_.equalsIgnoreCase(GpuPlugin.name)) then
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException("--classifier applies only to `wvlet install gpu`")
-    name.map(_.toLowerCase) match
-      case None =>
-        JdbcDriver
-          .all
-          .foreach { d =>
-            val jar    = d.installedJar()
-            val status =
-              if Files.isRegularFile(jar) then
-                s"installed: ${jar}"
-              else if d.isAvailable then
-                "on the classpath"
-              else
-                "not installed"
-            println(s"${d.name}\t${d.artifactId} ${d.version}\t${status}")
-          }
-        println(s"${GpuPlugin.name}\t${GpuPlugin.status}")
-      case Some(GpuPlugin.name) =>
-        val jar = GpuPlugin.install(classifier)
-        println(jar)
-      case Some(n) =>
-        val d = JdbcDriver
-          .find(n)
-          .getOrElse {
-            throw StatusCode
-              .INVALID_ARGUMENT
-              .newException(
-                s"Unknown install target: ${n}. Available: ${(
-                    JdbcDriver.all.map(_.name) :+ GpuPlugin.name
-                  ).mkString(", ")}"
-              )
-          }
-        println(JdbcDriver.install(d))
-    end match
-
-  end installComponent
 
   /** Run `f` with a compiler for the options and the effective profile */
   private def withCompiler[A](compilerOption: WvletCliCompileOption, profile: Profile)(

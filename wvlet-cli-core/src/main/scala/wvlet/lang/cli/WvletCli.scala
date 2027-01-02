@@ -160,17 +160,23 @@ end WvletCli
 
 object WvletCli:
 
+  private[cli] val StoreDescription =
+    "Look after a database of Wvlet's own storage, or read its changes"
+
   /** The launcher of the npm and Native CLIs */
   def launcher: Launcher = CommandTree.launcher[WvletCli](
     Seq(
-      CommandTree.group[WvletCatalogCoreCommand](
-        "catalog",
-        "Compact L-Store databases (import and diff are in the JVM CLI)"
-      ),
       CommandTree.group[WvletFlowCoreCommand](
         "flow",
-        "Run flows and show their runs (the scheduler, backfills, and changes of runs are in the JVM CLI)"
+        "Run flows and show their runs (the scheduler, backfills, and changes of runs are in the JVM CLI)",
+        Seq(
+          CommandTree.group[WvletFlowSessionCoreCommand](
+            "session",
+            "List flow runs, or show one (cancel, resume, and clean are in the JVM CLI)"
+          )
+        )
       ),
+      CommandTree.group[WvletStoreCommand]("store", StoreDescription),
       CommandTree.group[WvletServerCoreCommand](
         "server",
         "Work with a wvlet server: sign in, deploy projects, and manage jobs (start and worker are in the JVM CLI)",
@@ -183,7 +189,7 @@ object WvletCli:
   private[cli] def sharedGroups: Seq[CommandLauncher] = Seq(
     CommandTree.group[WvletWorkspaceCommand](
       "workspace",
-      "List, read, and change the files of an L-Store workspace"
+      "Keep files and notes in a database, with history, branches, and merges"
     ),
     CommandTree.group[WvletModelCommand](
       "model",
@@ -209,19 +215,30 @@ object WvletCli:
     * Run a command line. An unknown command or option is an error with the closest name. `wvlet`
     * and a group of commands without one of its commands print the same help as with `--help`
     */
-  def execute(launcher: Launcher, args: Array[String]): Unit =
+  def execute(
+      launcher: Launcher,
+      args: Array[String],
+      platformCommands: Seq[(String, String)] = Nil
+  ): Unit =
     val prepared = protectLeadingComment(args)
     UnknownCommand.report(launcher, prepared) {
       UnknownOption.reject(launcher, prepared.toSeq)
       val (path, _) = CommandTree.resolve(launcher, prepared.toSeq)
-      val named     = launcher.withHelpPrinter(CommandHelp(path))
+      val named     = launcher.withHelpPrinter(CommandHelp(path, platformCommands))
       val result    = named.execute(prepared)
       if result.executedMethod.isEmpty && !result.showedHelp then
         named.execute(path :+ "--help")
     }
 
-  /** The launcher's help, with the whole command in its usage line, such as `wvlet server job` */
-  private class CommandHelp(path: Seq[String]) extends HelpPrinter:
+  /**
+    * The launcher's help, with the whole command in its usage line, such as `wvlet server job`, and
+    * its commands under [[CommandHeadings]]
+    *
+    * @param platformCommands
+    *   commands that the distribution adds to `wvlet`, with their descriptions
+    */
+  private class CommandHelp(path: Seq[String], platformCommands: Seq[(String, String)])
+      extends HelpPrinter:
     override def render(
         commandName: String,
         description: String,
@@ -229,11 +246,32 @@ object WvletCli:
         options: Seq[CLOption],
         arguments: Seq[CLArgument],
         subCommands: Seq[(String, String)]
-    ): String = HelpPrinter
-      .default
-      .render(("wvlet" +: path).mkString(" "), description, usage, options, arguments, subCommands)
+    ): String =
+      val command  = ("wvlet" +: path).mkString(" ")
+      val commands =
+        if path.isEmpty then
+          subCommands ++ platformCommands
+        else
+          subCommands.filterNot((name, _) => CommandHeadings.hidden.contains(path :+ name))
+      CommandHeadings.of(path) match
+        case Nil =>
+          HelpPrinter.default.render(command, description, usage, options, arguments, commands)
+        case headings =>
+          val head = HelpPrinter
+            .default
+            .render(
+              command,
+              description,
+              Some(s"${command} [options] <command>"),
+              options,
+              arguments,
+              Nil
+            )
+          head + CommandHeadings.sections(headings, commands)
 
-  private val queryCommands = Set("run", "compile", "to_wvlet")
+  end CommandHelp
+
+  private val queryCommands = Set("run", "compile", "convert")
 
   /**
     * The option parser takes every argument that starts with `-` for an option. A query may start
@@ -254,10 +292,13 @@ object WvletCli:
   val jvmOnlyCommands: Set[Seq[String]] = Set(
     Seq("server", "start"),
     Seq("server", "worker"),
-    Seq("catalog", "import"),
-    Seq("catalog", "diff"),
+    Seq("catalog"),
+    Seq("plugin"),
     Seq("flow", "backfill"),
-    Seq("flow", "scheduler")
+    Seq("flow", "scheduler"),
+    Seq("flow", "session", "cancel"),
+    Seq("flow", "session", "resume"),
+    Seq("flow", "session", "clean")
   )
 
   /** The rows of the default box output, as the JVM CLI and the REPL show them */

@@ -17,9 +17,9 @@ import wvlet.lang.engine.runtime.PlanAccelerator
 import wvlet.lang.engine.runtime.PlanAcceleratorProvider
 
 /**
-  * Registers [[GpuAccelerator]] for the CLI's plugin loader (`wvlet install gpu`). It creates one
-  * only when cudf's native libraries load and a CUDA device is usable; the settings come from the
-  * `WVLET_GPU_*` environment variables ([[GpuConfig.fromEnv]]).
+  * Registers [[GpuAccelerator]] for the CLI's plugin loader (`wvlet plugin install gpu`). It
+  * creates one only when cudf's native libraries load and a CUDA device is usable; the settings
+  * come from the `WVLET_GPU_*` environment variables ([[GpuConfig.fromEnv]]).
   */
 class GpuAcceleratorProvider extends PlanAcceleratorProvider:
   override def name: String = "gpu"

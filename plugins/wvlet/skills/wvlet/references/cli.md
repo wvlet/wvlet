@@ -5,22 +5,21 @@
 - `wvlet` is the single command of every distribution, with the same options everywhere.
 - `brew install wvlet/wvlet/wvlet` (recommended; Homebrew sets up the Java runtime) or a release
   package: `wvlet` and `wv`, its interactive shell, with `run`, `build` (parallel, with run
-  records), `flow`, `catalog`, `server`, `install`, and the JDBC connectors. DuckDB
-  (`-t duckdb`), Snowflake, and Hive download their JDBC driver on first use; `wvlet install duckdb` (or
+  records), `flow`, `catalog`, `store`, `server`, `plugin`, and the JDBC connectors. DuckDB
+  (`-t duckdb`), Snowflake, and Hive download their JDBC driver on first use; `wvlet plugin install duckdb` (or
   `snowflake`, `hive`)
   installs it ahead of time, and `WVLET_NO_DRIVER_INSTALL=1` turns the download off.
-- GPU (JVM CLI, Linux with an NVIDIA GPU): `wvlet install gpu` downloads cudf for the machine
+- GPU (JVM CLI, Linux with an NVIDIA GPU): `wvlet plugin install gpu` downloads cudf for the machine
   (`--classifier cuda12|cuda13|cuda12-arm64|cuda13-arm64` to pick one); then `run` and `wv`
   offload wvlet-engine joins and aggregations. `use device cpu` / `use device gpu` (short: `use cpu` / `use gpu`) switch the following queries,
   a connector's `gpu: false|true` sets the default (`wvlet server start` needs `gpu: true`), and
   `WVLET_GPU=off` skips the plugin.
-- `npm install -g @wvlet/cli` (Node.js 22+): `wvlet version`, `compile`, `to_wvlet`, `run`, `repl`,
+- `npm install -g @wvlet/cli` (Node.js 22+): `wvlet --version`, `compile`, `convert`, `run`, `repl`,
   `build`, `skill`, `model extract`, with no JDK and no bundled DuckDB (`-t duckdb` there needs a
-  system libduckdb, e.g. `brew install duckdb`, or `WVLET_LIBDUCKDB`); its `install` says it needs
-  the JVM CLI. Its `build` runs one model at a time, doesn't enforce `timeout`, and records no runs.
-  It also has `flow run`, `list`, `show`, and `session list|show`, and the L-Store commands of `catalog`
-  and `workspace`. `server`, `flow scheduler|backfill`, `flow session cancel|resume|clean`, and
-  `catalog import|diff` there exit with a message naming the JVM CLI.
+  system libduckdb, e.g. `brew install duckdb`, or `WVLET_LIBDUCKDB`). Its `build` runs one model at a time, doesn't enforce `timeout`, and records no runs.
+  It also has `flow run`, `list`, `show`, and `session list|show`, `store`, `workspace`, and the
+  commands of `server` for a running one. `server start|worker`, `plugin`, `flow scheduler|backfill`, `flow session cancel|resume|clean`, and
+  `catalog` there exit with a message naming the JVM CLI.
 
 ## Commands
 
@@ -33,14 +32,14 @@
 | `wvlet run --inline "from m"` | Run every model from its definition; by default `run` and the REPL read the tables of `wvlet build` |
 | `wvlet run --timeout 30s "<query>"` | Stop a run that takes longer (`500ms`, `5m`, `1h`) with `OPERATION_TIMED_OUT` and exit 1. `wv --timeout 30s` applies it to each query |
 | `wvlet run -f q.wv --format csv` | Print every row of the last result as CSV. The default box shows 40 rows, and `10,000+ rows` means the total was not counted |
-| `wvlet to_wvlet "<sql>"` | Convert SQL to Wvlet |
+| `wvlet convert "<sql>"` | Convert SQL to Wvlet |
 | `wvlet model extract <files or folders> [-o <folder>] [--verify] [-p profile]` | Propose shared models for the scans, joins, and aggregations that several `.wv`/`.sql` queries repeat, with each query rewritten to read one; `--verify` compares each query's rows with its rewrite's (DuckDB or Trino profile) |
 | `wvlet init <folder>` | Create a small project in a new or empty folder: `wvlet.json`, a CSV file, two models with keys, a data test, and a README. `wvlet build` builds it with no profile |
 | `wvlet build [-s sel] [--dry-run [--sql] [--rows]] [--full-refresh] [--skip-tests] [--var name=value]` | Build materialized models in dependency order and run their data tests on the built rows; `--dry-run` shows what an edit changes instead, and `--rows` with it also compares rows (runs the queries); `--full-refresh` rebuilds `incremental` models instead of skipping them or applying only changed rows |
 | `wvlet catalog import` | Generate `table` declarations from a live database |
-| `wvlet catalog compact-catalog <database path>` | Compact an L-Store database's file statistics into a root and print it (same as `call compact_catalog()`) |
-| `wvlet catalog rewrite-files <database path> [table]` | Merge an L-Store table's small data files (every table without one) and print files and bytes before and after (same as `call rewrite_files()`) |
-| `wvlet catalog export-iceberg <database path> <table> [--at <version>]` | Write a read-only Iceberg view of an L-Store table under `iceberg/<table>/` (`iceberg/<schema>.<table>/` outside schema `main`) for DuckDB, Trino, Spark, or Snowflake (same as `call export_iceberg()`) |
+| `wvlet store compact <database path>` | Compact an L-Store database's file statistics into a root and print it (same as `call compact_catalog()`) |
+| `wvlet store rewrite-files <database path> [table]` | Merge an L-Store table's small data files (every table without one) and print files and bytes before and after (same as `call rewrite_files()`) |
+| `wvlet store export-iceberg <database path> <table> [--at <version>]` | Write a read-only Iceberg view of an L-Store table under `iceberg/<table>/` (`iceberg/<schema>.<table>/` outside schema `main`) for DuckDB, Trino, Spark, or Snowflake (same as `call export_iceberg()`) |
 | `wvlet workspace (ls\|get\|put\|rm\|log\|diff\|repack) <database path> <workspace> ...` | Files of an L-Store workspace: `put <local file, folder, or glob> [--to path] [-m msg]`, `ls [glob] [--at v]` and `log` (JSON lines), `get <path> [-o file] [--at v]` (bytes), `rm <paths...> [-m msg]`, `diff --from <v> [--to <v>]` (net path changes), `repack` (move the live files of mostly dead pack objects into new packs, as `call repack()`) |
 | `wvlet workspace merge <database path> <branch> [--into b] [-m msg]` | Merge a branch's workspace files into `main` (or `b`) as one commit; on conflicts it fails with MERGE_CONFLICT and stays staged: `merge-conflicts <database path>` (JSON lines), `merge-resolve <database path> <workspace> <path> --ours\|--theirs\|--base\|--file f` (the last one commits), `merge-abort <database path> [id]`; `--resolver <command>` (on `merge`, or `merge-resolve <database path> --resolver <command>`) settles conflicts with a command, JSON lines in and out |
 | `wvlet workspace revert <database path> <version>[.<tx>] [--into b]`, `wvlet workspace cherry-pick <database path> <version>[.<tx>] --from b [--into b]` | Undo a changeset of `main` (or `b`), or apply one of branch `--from`, as one commit; conflicts stage and settle as a merge's |
@@ -49,10 +48,10 @@
 | `git clone 'wvlet::<database path>#<workspace>'`, `git fetch`, `git push origin <branch>` | Work on a workspace (database: an absolute path or a URI) with git through `git-remote-wvlet` (next to the JVM `wvlet`): one git branch per L-Store branch, the same commit ids as `sync`; each pushed commit becomes a changeset (`Git-Commit` trailer); a branch that moved since the fetch rejects the push (`fetch first`), and merge commits, names outside `[a-z_][a-z0-9_]*`, and pushes to a merges-only `main` are refused; LFS pointers as with `sync`, configured by git config `lfs.url` (or `remote.<name>.lfsurl`) and `wvlet.lfsThreshold` (`git clone -c lfs.url=<url> -c wvlet.lfsThreshold=50MB ...`) |
 | `wvlet workspace clone <database path> <workspace> [folder] [--branch b] [--lazy]` | Copy a workspace branch into a local folder (`--lazy`: files of 256 KB or more stay out until `fetch [glob...]`); inside it, `status`, `diff`, `commit -m <msg>` (one commit on the branch; fails with COMMIT_CONFLICT when another writer changed the same files, so `pull` first), `pull` (line merges, git-style conflict markers), `resolve <path> [--theirs]`, `checkout <branch>`, `branch <name>` (start a branch at the folder's version and switch to it, keeping edits), `merge <branch>` (into the folder's branch, then pull), `log [path]` (outside a folder: `log <db path> <workspace> --path p`), `blame [glob]` (outside a folder: `blame <db path> <workspace> [glob]`); `--dir` names the folder; `.wvletignore` uses `.gitignore` syntax |
 | `wvlet workspace mount <database path> <workspace> <folder> [--fork b\|--branch b\|--at v\|--snapshot s] [--read-only] [--lazy] [--checkpoint 30s\|manual] [--resolver cmd]` | Mount a working copy that commits its edits as checkpoints after a quiet time, until `unmount [--dir]`; `checkpoint [-m msg] [--dir]` commits now; a checkpoint that conflicts parks the folder's versions on branch `<branch>_conflict_<n>` instead of merging (`status` shows them; `resolve` or merge that branch); `--fork` creates and follows a new branch; `--at`/`--snapshot` mount read-only; JVM and native CLIs only |
-| `wvlet changes <database path> <table> --from <v> [--to <v>]` | Print an L-Store table's row changes after version `v` as JSON lines: the row's columns plus `_change`, `_version`, `_tx_ordinal`, `_tx_id`, `_author`, `_time` (same rows as `from changes(t, from: v)`); `--subscription s [--follow]` instead reads after subscription `s` (on this table only), then advances it, and `--follow` keeps polling the log tail; `--format debezium` writes Debezium envelopes (`before`, `after`, `op` c/d/u, `source`, `ts_ms`); `--sink https://…` POSTs each transaction as NDJSON instead (advances only after a 2xx), `--sink kafka://host:9092/topic` (JVM CLI) sends one record per line keyed by table, Debezium by default |
-| `wvlet catalog check <database path>` | Check an L-Store database's log, data files, partition sets, and roots; fails on an issue (same as `call check()`) |
-| `wvlet catalog expire <database path>` | Delete the files of L-Store versions past the retention window and print what was deleted (same as `call expire()`) |
-| `wvlet catalog remove-orphans <database path>` | Delete L-Store garbage older than 3 days: files no version names, stale staged changes, dropped branches (same as `call remove_orphans()`) |
+| `wvlet store changes <database path> <table> --from <v> [--to <v>]` | Print an L-Store table's row changes after version `v` as JSON lines: the row's columns plus `_change`, `_version`, `_tx_ordinal`, `_tx_id`, `_author`, `_time` (same rows as `from changes(t, from: v)`); `--subscription s [--follow]` instead reads after subscription `s` (on this table only), then advances it, and `--follow` keeps polling the log tail; `--format debezium` writes Debezium envelopes (`before`, `after`, `op` c/d/u, `source`, `ts_ms`); `--sink https://…` POSTs each transaction as NDJSON instead (advances only after a 2xx), `--sink kafka://host:9092/topic` (JVM CLI) sends one record per line keyed by table, Debezium by default |
+| `wvlet store check <database path>` | Check an L-Store database's log, data files, partition sets, and roots; fails on an issue (same as `call check()`) |
+| `wvlet store expire <database path>` | Delete the files of L-Store versions past the retention window and print what was deleted (same as `call expire()`) |
+| `wvlet store remove-orphans <database path>` | Delete L-Store garbage older than 3 days: files no version names, stale staged changes, dropped branches (same as `call remove_orphans()`) |
 | `wvlet catalog <command> s3://… --aws-profile <name>` | Run an L-Store `catalog` command on an `s3://` database with an AWS profile, as `with profile:` does in a query |
 | `wvlet flow run <flow> [--run-store file\|sqlite\|postgres\|lstore]` | Run a `flow` pipeline. The npm and Native CLIs run one stage at a time, and only on the wvlet engine, DuckDB, and Trino; activities, `sh` stages, and `--run-store` other than `file` need the JVM CLI, as do `flow scheduler`, `flow backfill`, and `flow session cancel\|resume\|clean`. `lstore` keeps run records in the object-store prefix `WVLET_FLOW_STORE_URL` names, shared by every machine |
 | `wvlet server deploy [-m note] [--no-activate]` | Upload the project (`wvlet.json` with a `name`, plus `.wv`/`.sql` outside `spec/`, `target/`, hidden folders, `node_modules`, nested projects) to a wvlet server as the next revision and activate it; records `--commit` (default `GITHUB_SHA` / `git rev-parse HEAD`) and `--deployer` |
@@ -75,7 +74,7 @@ The Homebrew `wvlet` runs `run`, `build`, and `init` on a bundled native binary 
 
 `run`, `repl`, and `build` take `--allow-udf-dir <dir>` (repeatable) to run script functions (`def f(x: string): long = native 'udf/f.py'`) found there, `--udf-env <NAME>` to pass an environment variable to them, and `--udf-launcher "<command>"` to run them under a sandbox command.
 
-`compile`, `to_wvlet`, `run`, and `repl` share `-p, --profile <name>`, `-t <engine>`,
+`compile`, `convert`, `run`, and `repl` share `-p, --profile <name>`, `-t <engine>`,
 `-w <folder>` (working folder), `--catalog`, and `--schema`; `-l debug` gives debug logs. On a
 wvlet server (`run -t wvlet --host ...`), `--catalog`, `--schema`, and `--var` are errors. `build`
 and `flow` without `-w` use the nearest folder holding a `wvlet.json` (see models.md), whose

@@ -25,7 +25,7 @@ here matches the compiler version this skill ships with.
 5. Pin the result with `test` assertions after the query (see
    [references/testing.md](references/testing.md)).
 
-To convert SQL, run `wvlet to_wvlet "<sql>"` and edit the output.
+To convert SQL, run `wvlet convert "<sql>"` and edit the output.
 
 ## Query shape
 
@@ -142,7 +142,7 @@ follow [references/dbt-migration.md](references/dbt-migration.md).
 |---------|---------|
 | `wvlet compile -f q.wv [--target trino]` | Print the generated SQL; fastest syntax and type check |
 | `wvlet run -f q.wv` / `wvlet run "<query>"` | Run on the wvlet engine, or on `-t duckdb` / `-p <profile>`; `--format csv` |
-| `wvlet to_wvlet "<sql>"` | Convert SQL to Wvlet |
+| `wvlet convert "<sql>"` | Convert SQL to Wvlet |
 | `wvlet init <folder>` | Create a small project that `wvlet build` builds as is |
 | `wvlet build [-s m+] [--dry-run] [--full-refresh]` | Build materialized models in dependency order; `--dry-run` shows what an edit changes |
 | `wvlet skill [syntax\|models\|testing\|cli]` | Print this skill as shipped with the installed CLI |

@@ -20,8 +20,8 @@ import wvlet.uni.weaver.Weaver
 import scala.collection.immutable.ListMap
 
 /**
-  * The output formats of `wvlet changes`: flat JSON lines (`jsonl`), one object per changed row
-  * with the row's columns and the change columns, or Debezium-style envelopes (`debezium`)
+  * The output formats of `wvlet store changes`: flat JSON lines (`jsonl`), one object per changed
+  * row with the row's columns and the change columns, or Debezium-style envelopes (`debezium`)
   */
 enum WvletChangeFormat:
   case Jsonl
@@ -48,7 +48,7 @@ object WvletChangeFormat:
       case other =>
         throw StatusCode
           .INVALID_ARGUMENT
-          .newException(s"wvlet changes writes --format jsonl or debezium, not ${other}")
+          .newException(s"wvlet store changes writes --format jsonl or debezium, not ${other}")
 
   private val codec = summon[Weaver[ListMap[String, Any]]]
 

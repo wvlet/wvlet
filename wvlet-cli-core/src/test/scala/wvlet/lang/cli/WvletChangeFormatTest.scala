@@ -19,7 +19,7 @@ import wvlet.uni.test.UniTest
 
 import scala.collection.immutable.ListMap
 
-/** `wvlet changes --format`: flat JSON lines and Debezium-style envelopes */
+/** `wvlet store changes --format`: flat JSON lines and Debezium-style envelopes */
 class WvletChangeFormatTest extends UniTest:
   private def row(id: Long, v: String, change: String, version: Any = 7L) = ListMap[String, Any](
     "id"          -> id,

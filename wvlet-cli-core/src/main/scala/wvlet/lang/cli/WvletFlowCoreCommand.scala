@@ -13,7 +13,6 @@
  */
 package wvlet.lang.cli
 
-import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.FileFlowRunStore
 import wvlet.lang.runner.FlowLoader
@@ -38,7 +37,7 @@ class WvletFlowCoreCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands
       @argument(description = "Flow to run: a name or a flow call like \"F(segment = 'a')\"")
       name: String
   ): Unit =
-    checkRunStore(flowOption)
+    WvletFlowCoreCommand.checkRunStore(flowOption)
     val (flowName, args)  = FlowLoader.parseFlowCall(name)
     val profile           = flowOption.resolveProfile
     val (loaded, workEnv) = loadFlows(flowOption, toRun = true)
@@ -50,41 +49,18 @@ class WvletFlowCoreCommand(opts: WvletCliGlobalOption) extends WvletFlowCommands
     if result.hasError then
       throw WvletCliCommands.ReportedFailure(s"Flow ${flowName} failed")
 
-  @command(description = "List flow run sessions, or show one: session list | show <run_id>")
-  def session(
-      flowOption: WvletFlowOption,
-      @argument(description = "Sub command: list | show")
-      sub: String = "list",
-      @argument(description = "Run id (required for show)")
-      runId: Option[String] = None
-  ): Unit =
-    checkRunStore(flowOption)
-    val store = FileFlowRunStore.forWorkEnv(WorkEnv(flowOption.root, flowLogLevel))
-    sub match
-      case "list" =>
-        print(FlowRunReport.list(store.list(), System.currentTimeMillis()))
-      case "show" =>
-        val id = runId.getOrElse(
-          throw StatusCode.INVALID_ARGUMENT.newException("Usage: wvlet flow session show <run_id>")
-        )
-        val run = store
-          .get(id)
-          .getOrElse(
-            throw StatusCode.INVALID_ARGUMENT.newException(s"Flow run '${id}' is not found")
-          )
-        print(FlowRunReport.show(run, System.currentTimeMillis()))
-      case "cancel" | "resume" | "clean" =>
-        throw WvletCli.jvmOnly(s"wvlet flow session ${sub}")
-      case other =>
-        throw StatusCode
-          .INVALID_ARGUMENT
-          .newException(s"Unknown session sub command: ${other}. Use list or show")
+end WvletFlowCoreCommand
 
+private object WvletFlowCoreCommand:
   // A run recorded elsewhere than the user asked for would be missed by `session` and `depends on`
-  private def checkRunStore(flowOption: WvletFlowOption): Unit = flowOption
+  def checkRunStore(flowOption: WvletFlowOption): Unit = flowOption
     .runStore
     .orElse(SkillEnv.get(FlowRunStore.STORE_TYPE_ENV))
     .filter(_ != FlowRunStore.STORE_TYPE_FILE)
     .foreach(t => throw WvletCli.jvmOnly(s"The flow run store ${t}"))
 
-end WvletFlowCoreCommand
+/** `wvlet flow session` of the npm and Native CLIs */
+class WvletFlowSessionCoreCommand(opts: WvletCliGlobalOption) extends WvletFlowSessionCommands:
+  override protected def withRunStore[A](flowOption: WvletFlowOption)(body: FlowRunStore => A): A =
+    WvletFlowCoreCommand.checkRunStore(flowOption)
+    body(FileFlowRunStore.forWorkEnv(WorkEnv(flowOption.root, opts.consoleLogLevel)))

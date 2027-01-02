@@ -34,7 +34,7 @@ import scala.util.control.NonFatal
 
 /**
   * The GPU accelerator plugin of the JVM CLI. The CLI package ships the `wvlet-engine-gpu` jar in
-  * `plugins/gpu/` (outside `lib/`), and `wvlet install gpu` downloads the cudf build of this
+  * `plugins/gpu/` (outside `lib/`), and `wvlet plugin install gpu` downloads the cudf build of this
   * machine into [[dir]], checked against its pinned SHA-256. Both load in one class loader, so the
   * GPU classes see cudf's, and the provider registered in the jar ([[PlanAcceleratorProvider]])
   * makes the accelerator.
@@ -50,7 +50,7 @@ object GpuPlugin extends LogSupport:
     .map(Paths.get(_))
     .getOrElse(Paths.get(WvletHome.pathOf("plugins")))
 
-  /** Where `wvlet install gpu` puts the cudf jar */
+  /** Where `wvlet plugin install gpu` puts the cudf jar */
   def dir: Path = pluginRoot.resolve(name)
 
   def cudfJarName(classifier: String): String = s"cudf-${CudfVersions.version}-${classifier}.jar"
@@ -98,7 +98,7 @@ object GpuPlugin extends LogSupport:
   /** Whether the GPU plugin can be loaded: the package ships it, and cudf is installed */
   def isInstalled: Boolean = bundledJars.nonEmpty && installedCudf.isDefined
 
-  /** One line for `wvlet install` */
+  /** One line for `wvlet plugin install` */
   def status: String =
     val what = s"cudf ${CudfVersions.version}"
     (bundledJars.nonEmpty, installedCudf) match
@@ -107,7 +107,7 @@ object GpuPlugin extends LogSupport:
       case (true, Some((c, p))) =>
         s"${what}\tinstalled (${c}): ${p}"
       case (true, None) if staleCudfJars.nonEmpty =>
-        s"${what}\tinstalled for another cudf version: run `wvlet install gpu` again"
+        s"${what}\tinstalled for another cudf version: run `wvlet plugin install gpu` again"
       case _ =>
         s"${what}\tnot installed"
 
@@ -260,9 +260,9 @@ object GpuPlugin extends LogSupport:
                 staleCudfJars.headOption match
                   case Some(_) =>
                     s"the installed cudf is not version ${CudfVersions
-                        .version}: run `wvlet install gpu` again"
+                        .version}: run `wvlet plugin install gpu` again"
                   case None =>
-                    "cudf is not installed: run `wvlet install gpu`"
+                    "cudf is not installed: run `wvlet plugin install gpu`"
               )
             case Some((_, cudf)) =>
               val urls = (bundledJars :+ cudf).map(_.toUri.toURL).toArray

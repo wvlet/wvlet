@@ -27,12 +27,22 @@ object UnknownCommand:
     // The group whose subcommand is unknown, such as `flow` of `wvlet flow lst`
     val (group, _) = CommandTree.resolve(launcher, args.toSeq)
     val command    = ("wvlet" +: group).mkString(" ")
-    val hints      =
-      closest(name, CommandSpec.of(launcher, group).commands).map(group :+ _).toSeq match
+    val paths      = CommandTree.paths(launcher)
+    // An exact name elsewhere is a better hint than a similar name in this group
+    val hints =
+      paths.filter(_.last == name) match
+        case Nil if name == "version" && group.isEmpty =>
+          Seq(Seq("--version"))
         case Nil =>
-          elsewhere(launcher, name)
-        case near =>
-          near
+          closest(name, CommandSpec.of(launcher, group).commands).map(group :+ _).toSeq match
+            case Nil =>
+              closest(name, paths.map(_.last).distinct)
+                .toSeq
+                .flatMap(n => fewOf(paths.filter(_.last == n)))
+            case near =>
+              near
+        case same =>
+          fewOf(same)
     val hint =
       if hints.isEmpty then
         ""
@@ -40,17 +50,10 @@ object UnknownCommand:
         s" Did you mean ${hints.map(h => s"`wvlet ${h.mkString(" ")}`").mkString(" or ")}?"
     s"Unknown command: ${command} ${name}.${hint} `${command} --help` lists the commands"
 
-  /** The commands of other groups with this name, unless it is a common one such as `list` */
-  private def elsewhere(launcher: Launcher, name: String): Seq[Seq[String]] =
-    val all  = CommandTree.paths(launcher)
-    val same =
-      all.filter(_.last == name) match
-        case Nil =>
-          closest(name, all.map(_.last).distinct).toSeq.flatMap(n => all.filter(_.last == n))
-        case found =>
-          found
-    if same.size <= 2 then
-      same
+  /** Nothing for a common name such as `list`, which says little about the group */
+  private def fewOf(paths: Seq[Seq[String]]): Seq[Seq[String]] =
+    if paths.size <= 2 then
+      paths
     else
       Nil
 

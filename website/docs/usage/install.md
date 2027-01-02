@@ -14,7 +14,7 @@ Install `wvlet` to run queries from a terminal. Choose an option:
 
 To try Wvlet without installing anything, use the [playground](playground.md) in your browser.
 
-These docs describe the newest code, which can be ahead of the newest release. A note that starts with *Not released yet* names the release that doesn't have a feature. It covers the page or section that it opens, or else the sentence, list item, or table row that it ends. `wvlet version` shows which release you have.
+These docs describe the newest code, which can be ahead of the newest release. A note that starts with *Not released yet* names the release that doesn't have a feature. It covers the page or section that it opens, or else the sentence, list item, or table row that it ends. `wvlet --version` shows which release you have.
 
 The Homebrew `wvlet` is the full command-line tool: the [REPL](repl.md), `run`, `build`, [flows](../syntax/flow.md), the [Web UI](ui.md), and the JDBC connectors.
 
@@ -22,7 +22,7 @@ The Homebrew `wvlet` is the full command-line tool: the [REPL](repl.md), `run`, 
 
 ```bash
 brew install wvlet/wvlet/wvlet
-wvlet version
+wvlet --version
 ```
 
 This installs the `wvlet` command and `wv`, the [interactive shell](repl.md), on Apple silicon Macs and on Linux (x64 and arm64). Homebrew sets up the Java runtime it needs, so there is no JDK to install. To upgrade, run `brew upgrade wvlet` (run `brew update` first if the latest version is not picked up). The formula is at https://github.com/wvlet/homebrew-wvlet.
@@ -68,23 +68,23 @@ Installing the duckdb JDBC driver 2.0.1.0 (78 MB) into ~/.wvlet/drivers/duckdb_j
 To install a driver ahead of time, for example in a Docker image or on CI, or to see what is installed:
 
 ```bash
-wvlet install duckdb      # or snowflake, hive
-wvlet install             # list the drivers and where they are
+wvlet plugin install duckdb      # or snowflake, hive
+wvlet plugin list             # list the drivers and where they are
 ```
 
 Drivers are kept per version, so upgrading `wvlet` keeps the ones you have, and a new driver version is downloaded only when `wvlet` moves to it.
 
 | Environment variable | Effect |
 | --- | --- |
-| `WVLET_NO_DRIVER_INSTALL=1` | Don't download on first use: a query that needs a missing driver fails with how to install it. `wvlet install` still works |
+| `WVLET_NO_DRIVER_INSTALL=1` | Don't download on first use: a query that needs a missing driver fails with how to install it. `wvlet plugin install` still works |
 | `WVLET_DRIVER_DIR` | Where drivers are installed (default: `~/.wvlet/drivers`, or `drivers` in [`WVLET_HOME`](cli-reference.md#environment-variables)) |
 | `WVLET_MAVEN_REPO` | A Maven Central mirror to download from (default: `https://repo1.maven.org/maven2`) |
 
-Without network access, copy the driver jar of the pinned version (`wvlet install` lists it) into `~/.wvlet/drivers/<artifact>/<version>/`, or into the `lib` folder of the portable package. A wvlet server installs no driver on first use unless started with `--allow-driver-install`, since its queries come from others.
+Without network access, copy the driver jar of the pinned version (`wvlet plugin install` lists it) into `~/.wvlet/drivers/<artifact>/<version>/`, or into the `lib` folder of the portable package. A wvlet server installs no driver on first use unless started with `--allow-driver-install`, since its queries come from others.
 
 ### Adding the GPU accelerator
 
-On Linux with an NVIDIA GPU, the JVM `wvlet` can run the [Wvlet engine](../engines/wvlet-engine.md)'s joins and aggregations on the GPU. The CLI package carries the plugin, and `wvlet install gpu` downloads [cudf](https://github.com/rapidsai/cudf) (300–700 MB) for your CUDA version and CPU; see [GPU Executor](../engines/wvlet-engine-gpu.md#running-it).
+On Linux with an NVIDIA GPU, the JVM `wvlet` can run the [Wvlet engine](../engines/wvlet-engine.md)'s joins and aggregations on the GPU. The CLI package carries the plugin, and `wvlet plugin install gpu` downloads [cudf](https://github.com/rapidsai/cudf) (300–700 MB) for your CUDA version and CPU; see [GPU Executor](../engines/wvlet-engine-gpu.md#running-it).
 
 ## Language SDKs
 

@@ -32,7 +32,7 @@ The usage lines below name the options of each command. `[options]` stands for t
 
 ### Query options
 
-`compile`, `to_wvlet`, and `run` take the query as an argument or from a file, with these options:
+`compile`, `convert`, and `run` take the query as an argument or from a file, with these options:
 
 | Option | Description |
 |--------|-------------|
@@ -92,458 +92,7 @@ The results are the same either way. To see which one runs, set `WVLET_NATIVE=de
 WVLET_NATIVE=debug wvlet build
 ```
 
-## Commands
-
-### `wvlet compile`
-
-Compile Wvlet queries to SQL.
-
-```bash title="Usage"
-wvlet compile [query options] [<query>]
-```
-
-It takes the [query options](#query-options).
-
-**Examples:**
-
-```bash
-# Compile inline query
-wvlet compile "from users select * limit 10"
-
-# Compile from file
-wvlet compile -f queries/analysis.wv
-
-# Compile for specific target
-wvlet compile -f query.wv --target trino
-
-```
-
-#### Syntax errors
-
-A syntax error shows the line of the mistake and marks its place. A bracket that is never closed is marked where it opens. A `hint` says what to write. A file with mistakes in several statements shows up to five of them.
-
-```text
-[SYNTAX_ERROR] Missing ')' to close the arguments of count
-  --> query.wv:1:20
-   |
- 1 | from t select count(a
-   |                    ^ opened here
-   = hint: add ')' after a
-```
-
-### `wvlet to_wvlet`
-
-Convert a SQL query to Wvlet's flow style, and print it. See [Coming from SQL](../syntax/coming-from-sql.md).
-
-```bash title="Usage"
-wvlet to_wvlet [query options] [<sql>]
-```
-
-It takes the [query options](#query-options). `-f` reads a `.sql` file:
-
-```bash
-wvlet to_wvlet "select status, count(*) as n from orders group by status"
-wvlet to_wvlet -f regions.sql
-```
-
-### `wvlet version`
-
-Print the version, as `wvlet --version` does with the build time.
-
-```bash title="Usage"
-wvlet version
-```
-
-### `wvlet upgrade`
-
-*npm only.* Reinstall the latest `@wvlet/cli` with the package manager you used. See [Install](./install.md).
-
-```bash title="Usage"
-wvlet upgrade
-```
-
-### `wvlet catalog import`
-
-*JVM CLI.* Import database table schemas as Wvlet type definitions, and engine functions as Wvlet
-function definitions, for offline query validation.
-See [Importing Database Catalogs](./catalog-import.md).
-
-```bash title="Usage"
-wvlet catalog import [options]
-```
-
-**Options:**
-
-| Option | Description |
-|--------|-------------|
-| `-w <folder>` | Working folder, which `--path` is relative to (default: current folder) |
-| `-p, --profile <name>` | Profile to connect with |
-| `--catalog <name>` | Catalog to import (default: profile catalog) |
-| `--schema <name>` | Import only the specified schema |
-| `--path <folder>` | Output folder (default: `catalog`) |
-| `--no-functions` | Skip importing engine functions |
-
-**Examples:**
-
-```bash
-# Import all schemas of the profile's catalog
-wvlet catalog import --profile production
-
-# Import a single schema
-wvlet catalog import --profile production --schema sales
-```
-
-### `wvlet catalog diff`
-
-*JVM CLI.* Compare the `table` declarations of a project with the connected database, and print a `reshape` block for each table that differs. It exits with a non-zero status when tables differ or a `.wv` file has a syntax error, and with `--apply` when they still do after the changes. See [Detecting schema drift](./catalog-import.md#detecting-schema-drift).
-
-```bash title="Usage"
-wvlet catalog diff [options]
-```
-
-**Options:**
-
-| Option | Description |
-|--------|-------------|
-| `-w <folder>` | Folder with the declarations (default: current folder) |
-| `-p, --profile <name>` | Profile to connect with |
-| `--catalog <name>` | Catalog to check (default: profile catalog) |
-| `--schema <name>` | Schema of the declarations that name none (default: profile schema) |
-| `--apply` | [Run the printed `reshape` blocks](./catalog-import.md#applying-the-migrations) against the database. `exclude` drops columns with their data |
-
-### L-Store options {#lstore-commands}
-
-The `wvlet catalog` commands from `compact-catalog` on take an L-Store database folder, or its `s3://`, `gs://`, or `az://` URI. For an `s3://` database, `--aws-profile <name>` names an AWS profile: the one in `~/.aws/config` (SSO profiles too), as `with profile:` does in a query; without it, the AWS environment and default profile are used. `wvlet changes` and `wvlet workspace` take it too.
-
-| Option | Description |
-|--------|-------------|
-| `--aws-profile <name>` | The AWS profile of an `s3://` database |
-
-```bash
-wvlet catalog check s3://my-bucket/warehouse/prod --aws-profile analytics
-```
-
-### `wvlet catalog compact-catalog`
-
-Compact an L-Store database's catalog at its latest version: move the entries of the data files written since the last compaction into a root, and print the root's version, the tables it rewrote, and the rows of `system.roots`. It changes no query result and no data file, and it is the same as `call compact_catalog()` in a query. It works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#compaction).
-
-```bash title="Usage"
-wvlet catalog compact-catalog [L-Store options] <database>
-```
-
-```bash
-wvlet catalog compact-catalog data/prod
-```
-
-### `wvlet catalog rewrite-files`
-
-Merge the small data files (under 32 MB) of an L-Store table, or of every table when none is given, into larger ones, sorted by the table's `rewrite.sort_by` property when it has one, and print each table's files and bytes before and after. It commits a new version, and it is the same as `call rewrite_files()` in a query. It works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#rewrite-files).
-
-```bash title="Usage"
-wvlet catalog rewrite-files [L-Store options] <database> [<table>]
-```
-
-```bash
-wvlet catalog rewrite-files data/prod events
-```
-
-### `wvlet catalog export-iceberg`
-
-Write a read-only Iceberg view of an L-Store table, at `--at <version>` (default: the latest), under `iceberg/<table>/` in the database, pointing at the table's data files, and print where it is. DuckDB (`iceberg_scan`), Trino, Spark, and Snowflake can then read the table. It is the same as `call export_iceberg()` in a query. It works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#iceberg-export).
-
-```bash title="Usage"
-wvlet catalog export-iceberg [L-Store options] [--at <version>] <database> <table>
-```
-
-```bash
-wvlet catalog export-iceberg data/prod orders
-wvlet catalog export-iceberg data/prod orders --at 120
-```
-
-### `wvlet changes`
-
-Print an L-Store table's row changes after version `--from`, up to `--to` (default: the latest), as JSON lines: one line per changed row, with the table's columns and `_change`, `_version`, `_tx_ordinal`, `_tx_id`, `_author`, and `_time`. It runs `from changes(<table>, from: <v>)` on the database, so the rows are the ones that query returns. A table outside schema `main` is `sales.orders`. `--aws-profile` names the AWS profile of an `s3://` database. It works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#row-changes).
-
-```bash title="Usage"
-wvlet changes [L-Store options] <database> <table> --from <version> [--to <version>] \
-  [--format <format>] [--sink <uri>]
-wvlet changes [L-Store options] <database> <table> --subscription <name> [--follow] \
-  [--format <format>] [--sink <uri>]
-```
-
-```bash
-wvlet changes data/prod orders --from 120
-wvlet changes data/prod orders --from 120 --to 130 > changes.jsonl
-```
-
-A line looks like this:
-
-```json
-{"id":3,"v":"c","_change":"insert","_version":121,"_tx_ordinal":0,"_tx_id":"01m9w16hf5w9j6fw8g73pzvj61","_author":"wvlet","_time":"2026-12-15 05:00:58.755+00"}
-```
-
-With `--subscription <name>` instead of `--from`, it reads after the [subscription](../engines/wvlet-engine-lstore.md#subscriptions)'s version up to the latest one, then advances the subscription to that version. It advances only after it has written the lines, so a consumer that stops in between gets the same changes again on its next run (at least once). `--follow` keeps running: it checks the end of the log every second, without listing the database's files, and writes and advances again whenever a new version changes the table. The subscription must follow this table alone (`create subscription etl on orders`), since advancing it would skip the changes of its other tables.
-
-```bash
-wvlet changes data/prod orders --subscription etl --follow | my-sink
-```
-
-`--format debezium` writes [Debezium](https://debezium.io/)-style envelopes instead, which Kafka Connect sinks and other CDC consumers read: one line per change, with `op` `c` (insert), `d` (delete), or `u` (an update, when `changes` pairs a deleted and an inserted row by key), the row's columns in `before` and `after` (null on the side that has none), `source` naming the database, table, version, transaction, and author, and `ts_ms`, the commit time in milliseconds. `--format jsonl`, the flat lines above, is the default.
-
-`--sink <uri>` sends the changes somewhere other than standard output, one transaction at a time, and with `--subscription` advances it only after the sink accepted everything up to the version it read, so delivery is at least once:
-
-- `--sink https://example.com/hook` POSTs each transaction's lines as `application/x-ndjson`. The client retries connection failures and 5xx answers; another non-2xx answer fails the command and leaves the subscription where it was. It works on the JVM and native CLIs.
-
-- `--sink kafka://<host:port>[,<host:port>...]/<topic>` sends one record per line to a Kafka topic, keyed by the table name so that one partition keeps the table's changes in commit order. It writes Debezium envelopes unless `--format jsonl` is given. The producer is idempotent and waits for every replica's acknowledgement (`acks=all`) before the subscription moves. Query parameters set producer properties (`?client.id=etl&security.protocol=SSL`), and `config=<file>` reads more from a properties file, so credentials stay off the command line. Records are uncompressed or gzip-compressed. It needs the JVM CLI.
-
-```bash
-wvlet changes data/prod orders --subscription etl --follow --sink https://example.com/hook
-wvlet changes data/prod orders --subscription etl --follow --sink kafka://broker1:9092,broker2:9092/cdc.orders
-```
-
-```json
-{"before":{"id":1,"v":"a"},"after":{"id":1,"v":"z"},"op":"u","source":{"db":"data/prod","table":"orders","version":121,"tx_ordinal":0,"tx_id":"01m9w16hf5w9j6fw8g73pzvj61","author":"wvlet","ts_ms":1797310858755},"ts_ms":1797310858755}
-```
-
-### `wvlet workspace`
-
-Read and change the files of an L-Store [workspace](../engines/wvlet-engine-lstore.md#workspaces) from a shell. Each command takes the database folder (or its `s3://`, `gs://`, or `az://` URI) and the workspace's name (`sales.docs` outside schema `main`), and `--aws-profile` names the AWS profile of an `s3://` database. They work on every CLI (JVM, npm, and native).
-
-```bash title="Usage"
-wvlet workspace create [L-Store options] <database> <workspace> [--template <name>] [--if-not-exists]
-wvlet workspace put [L-Store options] <database> <workspace> <source> [--to <path>] [-m <message>]
-wvlet workspace ls [L-Store options] <database> <workspace> [<glob>] [--at <version>]
-wvlet workspace get [L-Store options] <database> <workspace> <path> [--at <version>] [-o <file>]
-wvlet workspace rm [L-Store options] <database> <workspace> <path>... [-m <message>]
-wvlet workspace log [L-Store options] <database> <workspace> [--path <path>]
-wvlet workspace blame [L-Store options] <database> <workspace> [<glob>]
-wvlet workspace diff [L-Store options] <database> <workspace> --from <version> [--to <version>]
-wvlet workspace repack [L-Store options] <database> <workspace>
-```
-
-```bash
-wvlet workspace put data/prod docs notes --to notes/ -m 'import notes'     # a local file, folder, or glob, as one commit
-wvlet workspace put data/prod docs out/r.md --to reports/latest.md
-wvlet workspace ls data/prod docs 'notes/'                     # files as JSON lines; --at <version> for an older one
-wvlet workspace get data/prod docs notes/a.md                  # the bytes to standard output; -o <file> writes a file
-wvlet workspace rm data/prod docs tmp/ old.md -m 'clean'       # files and folders (ending in /), as one commit
-wvlet workspace log data/prod docs                             # the commits that changed it, newest first
-wvlet workspace blame data/prod docs 'notes/*.md'              # each line with the commit that last changed it
-wvlet workspace diff data/prod docs --from 120 [--to 130]      # the net path changes as JSON lines
-wvlet workspace repack data/prod docs                          # move the live files of mostly dead packs into new ones
-```
-
-- `create` makes an empty workspace. `--template source` makes one whose `main` takes changes only by merges and keeps every version, and `--template cache` one that keeps only its latest version. With `--if-not-exists`, it does nothing when the workspace exists.
-- `--at <version>` reads that version (default: the latest), and `diff` compares `--from` with `--to` (default: the latest).
-- `-m, --message <text>` is the message of the commit, for the commands whose usage line has it.
-- `get` writes to the file that `-o, --output <file>` names, else to standard output. `log` with `--path <path>` shows only the commits that changed this file or folder.
-- `put` skips files whose content, mode, and metadata are unchanged and commits nothing when none changed. A folder's files and a glob's matches keep their paths below the folder (for a glob, the part before its first wildcard), under `--to` when it names a folder.
-- `ls`, `log`, and `diff` print the rows of `from docs`, `show log in docs`, and `show diff in docs from version a`, as JSON lines.
-- For the changes of each transaction, run `wvlet changes data/prod docs --from 120`.
-
-[Merge](../engines/wvlet-engine-lstore.md#merge) a branch's workspaces into `main`, or into the branch `--into` names:
-
-```bash title="Usage"
-wvlet workspace merge [L-Store options] <database> <branch> [--into <branch>] [-m <message>] [--resolver <command>]
-wvlet workspace merge-conflicts [L-Store options] <database> [--into <branch>]
-wvlet workspace merge-resolve [L-Store options] <database> <workspace> <path> \
-  (--ours|--theirs|--base|--file <file>) [--into <branch>] [--merge <id>]
-wvlet workspace merge-resolve [L-Store options] <database> --resolver <command> [--into <branch>]
-wvlet workspace merge-abort [L-Store options] <database> [<id>] [--into <branch>]
-```
-
-```bash
-wvlet workspace merge data/prod dev -m 'take dev'              # one commit; fails with MERGE_CONFLICT when files conflict
-wvlet workspace merge-conflicts data/prod                      # the conflicts of staged merges as JSON lines
-wvlet workspace merge-resolve data/prod docs a.md --theirs     # or --ours, --base, --file <file>; the last one commits
-wvlet workspace merge-abort data/prod                          # drop the staged merge
-wvlet workspace merge data/prod dev --resolver 'sh resolve.sh' # settle conflicts with a command (JSON lines in and out)
-wvlet workspace merge-resolve data/prod --resolver 'sh resolve.sh'  # run a resolver on a staged merge's open conflicts
-```
-
-`--into <branch>` is the branch the merge goes to (default: `main`). `merge-resolve` settles one path: `--ours` keeps the version of that branch, `--theirs` takes the one of the merged branch, `--base` goes back to the version both started from, and `--file <file>` takes a local file. `--merge <id>` picks a merge when several have the path. `--resolver <command>` settles conflicts with a [command](../engines/wvlet-engine-lstore.md#merge) instead.
-
-[Revert or cherry-pick](../engines/wvlet-engine-lstore.md#revert) a changeset, a version or `<version>.<tx_ordinal>`, as a new commit on `main` or on `--into`:
-
-```bash title="Usage"
-wvlet workspace revert [L-Store options] <database> <changeset> [--into <branch>] [-m <message>]
-wvlet workspace cherry-pick [L-Store options] <database> <changeset> [--from <branch>] [--into <branch>] [-m <message>]
-wvlet workspace rebase [L-Store options] <database> <branch> [--onto <branch>] [--as <branch>]
-```
-
-```bash
-wvlet workspace revert data/prod 12 -m 'undo 12'               # conflicts stage as in a merge
-wvlet workspace cherry-pick data/prod 30.1 --from dev          # transaction 1 of dev's version 30
-wvlet workspace rebase data/prod dev --as dev2                  # replay dev onto main (--onto) as dev2; without --as, re-create dev
-```
-
-`cherry-pick` reads the changeset from the branch `--from` names (default: the branch it goes to). `rebase` replays the branch onto `--onto <branch>` (default: `main`), and `--as <branch>` puts the result on a new branch.
-
-[Sync](../engines/wvlet-engine-lstore.md#git-sync) a workspace both ways with a branch of a git repository:
-
-```bash title="Usage"
-wvlet workspace sync [L-Store options] <database> <workspace> --remote <url> [--branch <branch>] \
-  [--allow-unrelated] [--every <time>] [--follow] [--via <git|api>] [--api-url <url>] \
-  [--lfs-threshold <size>] [--lfs-url <url>]
-```
-
-```bash
-wvlet workspace sync data/prod src --remote https://github.com/org/repo.git --every 5m
-```
-
-- `--remote <url>` is the git repository, and `--branch <branch>` its branch (default: `main`).
-- `--allow-unrelated` merges a workspace and a repository that both have history of their own. Without it, the first round stops.
-- `sync` runs one round and ends. `--every <time>` keeps running a round this often, such as `30s`, `5m`, or `1h`. `--follow` also runs one as soon as the workspace changes, and checks the repository every minute unless `--every` says otherwise.
-- `--via <git|api>` picks how it reaches the repository: `git` uses the `git` command (JVM and native CLIs), and `api` GitHub's Git Database API with the token in `GITHUB_TOKEN`. By default, it is `git` when that is installed. `--api-url <url>` is the API's address (default: `https://api.github.com` for github.com, `https://<host>/api/v3` for GitHub Enterprise).
-- `--lfs-threshold <size>` exports larger files as Git LFS pointers when `.gitattributes` tracks them (default: `50MB`), and `--lfs-url <url>` is the LFS server (default: `<remote>.git/info/lfs` on the host of an HTTPS or SSH remote).
-
-To edit a workspace with ordinary tools, clone it into a folder and sync the folder with its branch, as with git. A commit goes straight to the branch, like a git commit followed by a push:
-
-```bash title="Usage"
-wvlet workspace clone [L-Store options] <database> <workspace> [<folder>] [--branch <branch>] [--at <version>] [--lazy]
-wvlet workspace fetch [L-Store options] [<glob>...] [--dir <folder>]
-wvlet workspace status [L-Store options] [--dir <folder>]
-wvlet workspace diff [L-Store options] [--dir <folder>]
-wvlet workspace commit [L-Store options] -m <message> [--dir <folder>]
-wvlet workspace pull [L-Store options] [--dir <folder>]
-wvlet workspace resolve [L-Store options] <path>... [--theirs] [--dir <folder>]
-wvlet workspace checkout [L-Store options] <branch> [--dir <folder>]
-wvlet workspace branch [L-Store options] <name> [--dir <folder>]
-wvlet workspace merge [L-Store options] <branch> [-m <message>] [--dir <folder>]
-wvlet workspace log [L-Store options] [<path>] [--dir <folder>]
-wvlet workspace blame [L-Store options] [<path>] [--dir <folder>]
-```
-
-```bash
-wvlet workspace clone data/prod docs notes-wc [--branch exp]  # the files, plus metadata in notes-wc/.wvlet/
-                                          # --lazy: leave files of 256 KB or more out until fetched
-wvlet workspace fetch ['models/**']       # download the files a lazy clone left out
-cd notes-wc
-wvlet workspace status                    # M, A, D per changed path against the cloned version; C for conflicts
-wvlet workspace diff                      # a unified diff of the local changes
-wvlet workspace commit -m 'Fix typos'     # one commit of every change
-wvlet workspace pull                      # bring the branch's new commits in, merging text files by lines
-wvlet workspace resolve a.md [--theirs]   # mark a conflict resolved (--theirs: take the branch's version)
-wvlet workspace checkout exp              # switch the folder to another branch
-wvlet workspace branch fix                # start branch fix at the folder's version and switch to it, keeping edits
-wvlet workspace merge exp                 # merge branch exp into the folder's branch, then pull the result
-wvlet workspace log [notes/]              # the branch's commits as JSON lines, or those that changed a path
-                                          # (outside a folder: wvlet workspace log data/prod docs --path notes/)
-wvlet workspace blame a.md                # each line of the branch's a.md with the commit that last changed it
-```
-
-A mount is a working copy that commits its edits as checkpoints until unmounted (JVM and native CLIs). See [mounts](../engines/wvlet-engine-lstore.md#mounts):
-
-```bash title="Usage"
-wvlet workspace mount [L-Store options] <database> <workspace> <folder> \
-  [--branch <branch>] [--fork <branch>|--at <version>|--snapshot <name>] \
-  [--read-only] [--lazy] [--checkpoint <time>] [--resolver <command>]
-wvlet workspace checkpoint [L-Store options] [-m <message>] [--dir <folder>]
-wvlet workspace unmount [--dir <folder>]
-```
-
-```bash
-wvlet workspace mount data/prod docs /work/docs --fork agent_1
-wvlet workspace checkpoint -m 'Draft done' --dir /work/docs   # commit now (directly when no mount runs)
-wvlet workspace unmount --dir /work/docs                      # commit the last edits and stop the mount
-```
-
-- `clone` and `mount` follow `--branch <branch>` (default: `main`). `clone --at <version>` starts from an older version (default: the latest), and `--lazy` leaves files of 256 KB or more out until they are fetched.
-- `mount --fork <branch>` creates this branch from `--branch` and follows it. `--at <version>` and `--snapshot <name>` mount one version, read-only. `--read-only` follows the branch without committing.
-- `mount --checkpoint <time>` is how long the folder must be quiet before a checkpoint, such as `500ms`, `30s`, or `5m` (default: `30s`), or `manual`. `--resolver <command>` settles conflicting checkpoints with a merge resolver.
-
-- `commit` fails if another writer changed one of your changed files after your folder's version. Run `pull`, then `commit` again. If other writers changed only other files, the commit succeeds, and their changes are written into the folder.
-- `pull` takes each file that changed on one side only. If both sides changed a text file, `pull` merges it by lines. Where the changes overlap, it writes git-style conflict markers (`<<<<<<< ours`, `||||||| base`, `=======`, `>>>>>>> theirs`). If both sides changed a binary file, or one side deleted a file the other changed, `pull` keeps your version. Either way, the file is reported as a conflict. `commit` and `pull` refuse to run until you clear every conflict with `resolve`.
-- A `.wvletignore` file at the folder's root keeps local files out of the workspace. It uses `.gitignore` syntax. Files the workspace already holds are never ignored. `.wvlet/` and `.git/` are always ignored, in any folder, and so is a path that could lead out of the folder, such as one that starts with a drive name (`C:`). A workspace refuses to `put` such a path.
-- `merge` in a folder takes the folder's branch as the target. If files conflict, the merge stays staged on that branch, as `wvlet workspace merge` with `--into` does, and the folder is unchanged.
-- `checkout` needs a folder without local changes. Each command finds its folder from the current directory, or from `--dir`. Paths given to `resolve` are relative to the folder's root, as `status` prints them.
-
-### `wvlet catalog check`
-
-Check an L-Store database: the log's checksums and versions, every data file and partition set its versions name (each exists, with the size and checksum the catalog records), and each root, on every branch. It prints the latest version and state hash of each branch and any issues, and fails when it finds one. It only reads, and it is the same as `call check()` in a query. It works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#check).
-
-```bash title="Usage"
-wvlet catalog check [L-Store options] <database>
-```
-
-```bash
-wvlet catalog check data/prod
-```
-
-### `wvlet catalog expire`
-
-Expire the versions of an L-Store database that its retention policy no longer keeps (7 days by default, set with `call set_retention(...)`), delete the data files and partition sets that no retained version reads and the garbage older than 3 days, and print the oldest readable version and, per table, the versions expired and the files and bytes deleted. It is the same as `call expire()` in a query, and works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#retention-and-expiry).
-
-```bash title="Usage"
-wvlet catalog expire [L-Store options] <database>
-```
-
-```bash
-wvlet catalog expire data/prod
-```
-
-### `wvlet catalog remove-orphans`
-
-Remove the garbage of an L-Store database that is older than 3 days: data files and partition sets no version names (left by failed or discarded writes), temporary files of killed processes in a local database, stale staged changes of transaction blocks, the logs and roots of dropped branches, superseded roots, old retention records, and Iceberg export metadata that no current export names. It prints the files and bytes deleted, the staged changes discarded, and the dropped branches removed. `wvlet catalog expire` does this too; this command skips expiring versions. It is the same as `call remove_orphans()` in a query, and works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#garbage-collection).
-
-```bash title="Usage"
-wvlet catalog remove-orphans [L-Store options] <database>
-```
-
-```bash
-wvlet catalog remove-orphans data/prod
-```
-
-### `wvlet skill`
-
-Print or install the AI-agent skill embedded in this wvlet version, so coding agents read syntax that matches the installed compiler. See [Wvlet for AI Agents](../for-ai-agents.md).
-
-```bash title="Usage"
-wvlet skill [<file>|files]
-wvlet skill install|list|remove [options]
-```
-
-**Options:**
-
-| Option | Description |
-|--------|-------------|
-| `-a, --agent <name>` | Agent to install for: `claude`, `codex`, or `pi`. Repeatable (default: all) |
-| `-g, --global` | Install under the home folder instead of this project |
-| `--dir <folder>` | Install into `<folder>/wvlet` instead of the agents' folders |
-| `--force` | Replace folders that wvlet didn't write or that were edited |
-| `--json` | Print the result as JSON |
-| `--dry-run` | With `remove`, show what it would delete |
-| `-y, --yes` | With `remove`, confirm the deletion |
-
-```bash
-wvlet skill                          # SKILL.md
-wvlet skill syntax                   # references/syntax.md (also models, programs, testing, cli, dbt-migration)
-wvlet skill files                    # list the files
-wvlet skill install                  # install for Claude Code, Codex, and Pi in this project
-wvlet skill install -a claude -g     # install for Claude Code in ~/.claude/skills
-wvlet skill install --dir tools      # install into tools/wvlet/
-wvlet skill list                     # show installs and whether they are current
-wvlet skill remove -a codex --yes    # remove what wvlet installed (--dry-run to preview)
-```
-
-### `wvlet install`
-
-*JVM CLI.* Install the JDBC driver of the DuckDB, Snowflake, or Hive connector, which `wvlet` otherwise downloads the first time a query uses the connector, or the GPU accelerator's cudf (Linux with an NVIDIA GPU). With no name, list them and whether they are installed. The npm `wvlet` accepts the command and says it needs the JVM CLI. See [Adding DuckDB or Snowflake](./install.md#adding-duckdb-or-snowflake) and [GPU Executor](../engines/wvlet-engine-gpu.md#running-it).
-
-```bash title="Usage"
-wvlet install [duckdb|snowflake|hive|gpu] [--classifier <name>]
-```
-
-`--classifier <name>` picks the cudf build for `gpu`: `cuda12`, `cuda13`, `cuda12-arm64`, or `cuda13-arm64` (default: the one for this machine's CPU and CUDA version).
-
-```bash
-wvlet install duckdb
-wvlet install snowflake
-wvlet install hive
-wvlet install gpu                        # the cudf build for this machine's CPU and CUDA version
-wvlet install gpu --classifier cuda12    # or cuda13, cuda12-arm64, cuda13-arm64
-wvlet install
-```
+## Query commands
 
 ### `wvlet run`
 
@@ -590,6 +139,60 @@ wvlet run -f reviews.wv --allow-udf-dir udf --udf-env MODEL_DIR
 
 Scripts see only `PATH` and `LANG` unless `--udf-env` passes a variable, and run under `--udf-launcher` when given. See [UDF security](../syntax/udf-security.md) for the limits, the audit log, and sandboxing. `wvlet server start` runs none.
 
+### `wvlet compile`
+
+Compile Wvlet queries to SQL.
+
+```bash title="Usage"
+wvlet compile [query options] [<query>]
+```
+
+It takes the [query options](#query-options).
+
+**Examples:**
+
+```bash
+# Compile inline query
+wvlet compile "from users select * limit 10"
+
+# Compile from file
+wvlet compile -f queries/analysis.wv
+
+# Compile for specific target
+wvlet compile -f query.wv --target trino
+
+```
+
+#### Syntax errors
+
+A syntax error shows the line of the mistake and marks its place. A bracket that is never closed is marked where it opens. A `hint` says what to write. A file with mistakes in several statements shows up to five of them.
+
+```text
+[SYNTAX_ERROR] Missing ')' to close the arguments of count
+  --> query.wv:1:20
+   |
+ 1 | from t select count(a
+   |                    ^ opened here
+   = hint: add ')' after a
+```
+
+### `wvlet convert`
+
+*Not released yet: newer than 2027.1.0 (the name; 2027.1.0 has `to_wvlet`).*
+
+Convert a SQL query to Wvlet's flow style, and print it. See [Coming from SQL](../syntax/coming-from-sql.md).
+
+```bash title="Usage"
+wvlet convert [query options] [<sql>]
+```
+
+It takes the [query options](#query-options). `-f` reads a `.sql` file:
+
+```bash
+wvlet convert "select status, count(*) as n from orders group by status"
+wvlet convert -f regions.sql
+```
+
 ### `wvlet repl`
 
 Open the [interactive shell](repl.md). [`wv`](#wv) is the short form, with the same options.
@@ -614,6 +217,8 @@ wvlet repl [options] [script function options]
 With `-c` or `-f`, a failed statement, `test`, or shell command doesn't stop the commands after it, and the REPL then exits with status 1.
 
 It also takes the [script function options](#script-function-options).
+
+## Project commands
 
 ### `wvlet init`
 
@@ -666,6 +271,23 @@ wvlet build -s stg_orders+
 
 When it ends, it prints the table, rows, and time of each model, and a total. Under each [failed data test](../syntax/model-pipelines.md#data-tests) is a command that shows all its failing rows.
 
+### `wvlet model extract`
+
+Read query files and propose shared models for the scans, joins, and aggregations that several of them repeat, with each query rewritten to read its model. See [Extract models from your queries](../syntax/model-pipelines.md#extracting-models).
+
+```bash title="Usage"
+wvlet model extract [options] <file or folder>...
+```
+
+It reads `.wv` and `.sql` files.
+
+| Option | Description |
+|--------|-------------|
+| `-o, --output <folder>` | Write each model to `<model>.wv` and each rewritten query to `<query>.wv`. The folder must be empty or missing. Input files are never changed |
+| `--force` | Write into a non-empty folder, overwriting the files the command writes |
+| `--verify` | Run each original query and its rewrite and compare their rows; exits with an error when any differ |
+| `-p, --profile <name>`, `-t, --target <engine>` | Where `--verify` runs the queries: a DuckDB or Trino profile. DuckDB by default |
+
 ### `wvlet flow`
 
 Run and manage the [flows](../syntax/flow.md) defined in the working folder.
@@ -674,7 +296,11 @@ Run and manage the [flows](../syntax/flow.md) defined in the working folder.
 wvlet flow run [flow options] <flow>
 wvlet flow list [flow options]
 wvlet flow show [flow options] <flow>
-wvlet flow session [flow options] [list|show|cancel|resume|clean] [<run_id>] [--stale]
+wvlet flow session list [flow options]
+wvlet flow session show [flow options] <run_id>
+wvlet flow session cancel [flow options] <run_id>
+wvlet flow session resume [flow options] <run_id>
+wvlet flow session clean [flow options] [--stale]
 wvlet flow scheduler [flow options] [--once] [--catchup] [--reload-interval <seconds>] [--retention <time>]
 wvlet flow backfill [flow options] <flow> --from <date> [--to <date>]
 ```
@@ -700,28 +326,441 @@ wvlet flow backfill [flow options] <flow> --from <date> [--to <date>]
 
 See [Run a flow](../syntax/flow.md#wvlet-flow-cli) for examples, and [Flows on the npm wvlet](../syntax/flow.md#npm-and-native) for what the npm `wvlet` does differently.
 
-### `wvlet model extract`
+## Data commands
 
-Read query files and propose shared models for the scans, joins, and aggregations that several of them repeat, with each query rewritten to read its model. See [Extract models from your queries](../syntax/model-pipelines.md#extracting-models).
+### `wvlet catalog import`
+
+*JVM CLI.* Import database table schemas as Wvlet type definitions, and engine functions as Wvlet
+function definitions, for offline query validation.
+See [Importing Database Catalogs](./catalog-import.md).
 
 ```bash title="Usage"
-wvlet model extract [options] <file or folder>...
+wvlet catalog import [options]
 ```
 
-It reads `.wv` and `.sql` files.
+**Options:**
 
 | Option | Description |
 |--------|-------------|
-| `-o, --output <folder>` | Write each model to `<model>.wv` and each rewritten query to `<query>.wv`. The folder must be empty or missing. Input files are never changed |
-| `--force` | Write into a non-empty folder, overwriting the files the command writes |
-| `--verify` | Run each original query and its rewrite and compare their rows; exits with an error when any differ |
-| `-p, --profile <name>`, `-t, --target <engine>` | Where `--verify` runs the queries: a DuckDB or Trino profile. DuckDB by default |
+| `-w <folder>` | Working folder, which `--path` is relative to (default: current folder) |
+| `-p, --profile <name>` | Profile to connect with |
+| `--catalog <name>` | Catalog to import (default: profile catalog) |
+| `--schema <name>` | Import only the specified schema |
+| `--path <folder>` | Output folder (default: `catalog`) |
+| `--no-functions` | Skip importing engine functions |
+
+**Examples:**
+
+```bash
+# Import all schemas of the profile's catalog
+wvlet catalog import --profile production
+
+# Import a single schema
+wvlet catalog import --profile production --schema sales
+```
+
+### `wvlet catalog diff`
+
+*JVM CLI.* Compare the `table` declarations of a project with the connected database, and print a `reshape` block for each table that differs. It exits with a non-zero status when tables differ or a `.wv` file has a syntax error, and with `--apply` when they still do after the changes. See [Detecting schema drift](./catalog-import.md#detecting-schema-drift).
+
+```bash title="Usage"
+wvlet catalog diff [options]
+```
+
+**Options:**
+
+| Option | Description |
+|--------|-------------|
+| `-w <folder>` | Folder with the declarations (default: current folder) |
+| `-p, --profile <name>` | Profile to connect with |
+| `--catalog <name>` | Catalog to check (default: profile catalog) |
+| `--schema <name>` | Schema of the declarations that name none (default: profile schema) |
+| `--apply` | [Run the printed `reshape` blocks](./catalog-import.md#applying-the-migrations) against the database. `exclude` drops columns with their data |
+
+### `wvlet store`
+
+Look after a database of [Wvlet's own storage](../engines/wvlet-engine-lstore.md), or read its changes, in every CLI. `<database>` is its folder, or its `s3://`, `gs://`, or `az://` URI.
+
+*Not released yet: newer than 2027.1.0 (the group; in 2027.1.0, `changes` is a top-level command, `catalog compact-catalog` is `compact`, and the others are in `wvlet catalog`).*
+
+#### Store options {#store-options}
+
+For an `s3://` database, `--aws-profile <name>` names an AWS profile: the one in `~/.aws/config` (SSO profiles too), as `with profile:` does in a query. Without it, the AWS environment and default profile are used. `wvlet workspace` takes it too.
+
+| Option | Description |
+|--------|-------------|
+| `--aws-profile <name>` | The AWS profile of an `s3://` database |
+
+```bash
+wvlet store check s3://my-bucket/warehouse/prod --aws-profile analytics
+```
+
+### `wvlet store compact`
+
+Compact the log of a database at its latest version: move the entries of the data files written since the last compaction into a root, and print the root's version, the tables it rewrote, and the rows of `system.roots`. It changes no query result and no data file, and it is the same as `call compact_catalog()` in a query. See [L-Store](../engines/wvlet-engine-lstore.md#compaction).
+
+```bash title="Usage"
+wvlet store compact [store options] <database>
+```
+
+```bash
+wvlet store compact data/prod
+```
+
+### `wvlet store rewrite-files`
+
+Merge the small data files (under 32 MB) of a table, or of every table when none is given, into larger ones, sorted by the table's `rewrite.sort_by` property when it has one, and print each table's files and bytes before and after. It commits a new version, and it is the same as `call rewrite_files()` in a query. See [L-Store](../engines/wvlet-engine-lstore.md#rewrite-files).
+
+```bash title="Usage"
+wvlet store rewrite-files [store options] <database> [<table>]
+```
+
+```bash
+wvlet store rewrite-files data/prod events
+```
+
+### `wvlet store export-iceberg`
+
+Write a read-only Iceberg view of a table, at `--at <version>` (default: the latest), under `iceberg/<table>/` in the database, pointing at the table's data files, and print where it is. DuckDB (`iceberg_scan`), Trino, Spark, and Snowflake can then read the table. It is the same as `call export_iceberg()` in a query. See [L-Store](../engines/wvlet-engine-lstore.md#iceberg-export).
+
+```bash title="Usage"
+wvlet store export-iceberg [store options] [--at <version>] <database> <table>
+```
+
+```bash
+wvlet store export-iceberg data/prod orders
+wvlet store export-iceberg data/prod orders --at 120
+```
+
+### `wvlet store changes`
+
+Print a table's row changes after version `--from`, up to `--to` (default: the latest), as JSON lines: one line per changed row, with the table's columns and `_change`, `_version`, `_tx_ordinal`, `_tx_id`, `_author`, and `_time`. It runs `from changes(<table>, from: <v>)` on the database, so the rows are the ones that query returns. A table outside schema `main` is `sales.orders`. `--aws-profile` names the AWS profile of an `s3://` database. See [L-Store](../engines/wvlet-engine-lstore.md#row-changes).
+
+```bash title="Usage"
+wvlet store changes [store options] <database> <table> --from <version> [--to <version>] \
+  [--format <format>] [--sink <uri>]
+wvlet store changes [store options] <database> <table> --subscription <name> [--follow] \
+  [--format <format>] [--sink <uri>]
+```
+
+```bash
+wvlet store changes data/prod orders --from 120
+wvlet store changes data/prod orders --from 120 --to 130 > changes.jsonl
+```
+
+A line looks like this:
+
+```json
+{"id":3,"v":"c","_change":"insert","_version":121,"_tx_ordinal":0,"_tx_id":"01m9w16hf5w9j6fw8g73pzvj61","_author":"wvlet","_time":"2026-12-15 05:00:58.755+00"}
+```
+
+With `--subscription <name>` instead of `--from`, it reads after the [subscription](../engines/wvlet-engine-lstore.md#subscriptions)'s version up to the latest one, then advances the subscription to that version. It advances only after it has written the lines, so a consumer that stops in between gets the same changes again on its next run (at least once). `--follow` keeps running: it checks the end of the log every second, without listing the database's files, and writes and advances again whenever a new version changes the table. The subscription must follow this table alone (`create subscription etl on orders`), since advancing it would skip the changes of its other tables.
+
+```bash
+wvlet store changes data/prod orders --subscription etl --follow | my-sink
+```
+
+`--format debezium` writes [Debezium](https://debezium.io/)-style envelopes instead, which Kafka Connect sinks and other CDC consumers read: one line per change, with `op` `c` (insert), `d` (delete), or `u` (an update, when `changes` pairs a deleted and an inserted row by key), the row's columns in `before` and `after` (null on the side that has none), `source` naming the database, table, version, transaction, and author, and `ts_ms`, the commit time in milliseconds. `--format jsonl`, the flat lines above, is the default.
+
+`--sink <uri>` sends the changes somewhere other than standard output, one transaction at a time, and with `--subscription` advances it only after the sink accepted everything up to the version it read, so delivery is at least once:
+
+- `--sink https://example.com/hook` POSTs each transaction's lines as `application/x-ndjson`. The client retries connection failures and 5xx answers; another non-2xx answer fails the command and leaves the subscription where it was. It works on the JVM and native CLIs.
+
+- `--sink kafka://<host:port>[,<host:port>...]/<topic>` sends one record per line to a Kafka topic, keyed by the table name so that one partition keeps the table's changes in commit order. It writes Debezium envelopes unless `--format jsonl` is given. The producer is idempotent and waits for every replica's acknowledgement (`acks=all`) before the subscription moves. Query parameters set producer properties (`?client.id=etl&security.protocol=SSL`), and `config=<file>` reads more from a properties file, so credentials stay off the command line. Records are uncompressed or gzip-compressed. It needs the JVM CLI.
+
+```bash
+wvlet store changes data/prod orders --subscription etl --follow --sink https://example.com/hook
+wvlet store changes data/prod orders --subscription etl --follow --sink kafka://broker1:9092,broker2:9092/cdc.orders
+```
+
+```json
+{"before":{"id":1,"v":"a"},"after":{"id":1,"v":"z"},"op":"u","source":{"db":"data/prod","table":"orders","version":121,"tx_ordinal":0,"tx_id":"01m9w16hf5w9j6fw8g73pzvj61","author":"wvlet","ts_ms":1797310858755},"ts_ms":1797310858755}
+```
+
+### `wvlet store check`
+
+Check a database: the log's checksums and versions, every data file and partition set its versions name (each exists, with the size and checksum the catalog records), and each root, on every branch. It prints the latest version and state hash of each branch and any issues, and fails when it finds one. It only reads, and it is the same as `call check()` in a query. See [L-Store](../engines/wvlet-engine-lstore.md#check).
+
+```bash title="Usage"
+wvlet store check [store options] <database>
+```
+
+```bash
+wvlet store check data/prod
+```
+
+### `wvlet store expire`
+
+Expire the versions of a database that its retention policy no longer keeps (7 days by default, set with `call set_retention(...)`), delete the data files and partition sets that no retained version reads and the garbage older than 3 days, and print the oldest readable version and, per table, the versions expired and the files and bytes deleted. It is the same as `call expire()` in a query, and works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#retention-and-expiry).
+
+```bash title="Usage"
+wvlet store expire [store options] <database>
+```
+
+```bash
+wvlet store expire data/prod
+```
+
+### `wvlet store remove-orphans`
+
+Remove the garbage of a database that is older than 3 days: data files and partition sets no version names (left by failed or discarded writes), temporary files of killed processes in a local database, stale staged changes of transaction blocks, the logs and roots of dropped branches, superseded roots, old retention records, and Iceberg export metadata that no current export names. It prints the files and bytes deleted, the staged changes discarded, and the dropped branches removed. `wvlet store expire` does this too; this command skips expiring versions. It is the same as `call remove_orphans()` in a query, and works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#garbage-collection).
+
+```bash title="Usage"
+wvlet store remove-orphans [store options] <database>
+```
+
+```bash
+wvlet store remove-orphans data/prod
+```
+
+### `wvlet workspace`
+
+Read and change the files of a [workspace](../engines/wvlet-engine-lstore.md#workspaces) from a shell. Each command takes the database folder (or its `s3://`, `gs://`, or `az://` URI) and the workspace's name (`sales.docs` outside schema `main`), and `--aws-profile` names the AWS profile of an `s3://` database. They work on every CLI (JVM, npm, and native).
+
+```bash title="Usage"
+wvlet workspace create [store options] <database> <workspace> [--template <name>] [--if-not-exists]
+wvlet workspace put [store options] <database> <workspace> <source> [--to <path>] [-m <message>]
+wvlet workspace ls [store options] <database> <workspace> [<glob>] [--at <version>]
+wvlet workspace get [store options] <database> <workspace> <path> [--at <version>] [-o <file>]
+wvlet workspace rm [store options] <database> <workspace> <path>... [-m <message>]
+wvlet workspace log [store options] <database> <workspace> [--path <path>]
+wvlet workspace blame [store options] <database> <workspace> [<glob>]
+wvlet workspace diff [store options] <database> <workspace> --from <version> [--to <version>]
+wvlet workspace repack [store options] <database> <workspace>
+```
+
+```bash
+wvlet workspace put data/prod docs notes --to notes/ -m 'import notes'     # a local file, folder, or glob, as one commit
+wvlet workspace put data/prod docs out/r.md --to reports/latest.md
+wvlet workspace ls data/prod docs 'notes/'                     # files as JSON lines; --at <version> for an older one
+wvlet workspace get data/prod docs notes/a.md                  # the bytes to standard output; -o <file> writes a file
+wvlet workspace rm data/prod docs tmp/ old.md -m 'clean'       # files and folders (ending in /), as one commit
+wvlet workspace log data/prod docs                             # the commits that changed it, newest first
+wvlet workspace blame data/prod docs 'notes/*.md'              # each line with the commit that last changed it
+wvlet workspace diff data/prod docs --from 120 [--to 130]      # the net path changes as JSON lines
+wvlet workspace repack data/prod docs                          # move the live files of mostly dead packs into new ones
+```
+
+- `create` makes an empty workspace. `--template source` makes one whose `main` takes changes only by merges and keeps every version, and `--template cache` one that keeps only its latest version. With `--if-not-exists`, it does nothing when the workspace exists.
+- `--at <version>` reads that version (default: the latest), and `diff` compares `--from` with `--to` (default: the latest).
+- `-m, --message <text>` is the message of the commit, for the commands whose usage line has it.
+- `get` writes to the file that `-o, --output <file>` names, else to standard output. `log` with `--path <path>` shows only the commits that changed this file or folder.
+- `put` skips files whose content, mode, and metadata are unchanged and commits nothing when none changed. A folder's files and a glob's matches keep their paths below the folder (for a glob, the part before its first wildcard), under `--to` when it names a folder.
+- `ls`, `log`, and `diff` print the rows of `from docs`, `show log in docs`, and `show diff in docs from version a`, as JSON lines.
+- For the changes of each transaction, run `wvlet store changes data/prod docs --from 120`.
+
+[Merge](../engines/wvlet-engine-lstore.md#merge) a branch's workspaces into `main`, or into the branch `--into` names:
+
+```bash title="Usage"
+wvlet workspace merge [store options] <database> <branch> [--into <branch>] [-m <message>] [--resolver <command>]
+wvlet workspace merge-conflicts [store options] <database> [--into <branch>]
+wvlet workspace merge-resolve [store options] <database> <workspace> <path> \
+  (--ours|--theirs|--base|--file <file>) [--into <branch>] [--merge <id>]
+wvlet workspace merge-resolve [store options] <database> --resolver <command> [--into <branch>]
+wvlet workspace merge-abort [store options] <database> [<id>] [--into <branch>]
+```
+
+```bash
+wvlet workspace merge data/prod dev -m 'take dev'              # one commit; fails with MERGE_CONFLICT when files conflict
+wvlet workspace merge-conflicts data/prod                      # the conflicts of staged merges as JSON lines
+wvlet workspace merge-resolve data/prod docs a.md --theirs     # or --ours, --base, --file <file>; the last one commits
+wvlet workspace merge-abort data/prod                          # drop the staged merge
+wvlet workspace merge data/prod dev --resolver 'sh resolve.sh' # settle conflicts with a command (JSON lines in and out)
+wvlet workspace merge-resolve data/prod --resolver 'sh resolve.sh'  # run a resolver on a staged merge's open conflicts
+```
+
+`--into <branch>` is the branch the merge goes to (default: `main`). `merge-resolve` settles one path: `--ours` keeps the version of that branch, `--theirs` takes the one of the merged branch, `--base` goes back to the version both started from, and `--file <file>` takes a local file. `--merge <id>` picks a merge when several have the path. `--resolver <command>` settles conflicts with a [command](../engines/wvlet-engine-lstore.md#merge) instead.
+
+[Revert or cherry-pick](../engines/wvlet-engine-lstore.md#revert) a changeset, a version or `<version>.<tx_ordinal>`, as a new commit on `main` or on `--into`:
+
+```bash title="Usage"
+wvlet workspace revert [store options] <database> <changeset> [--into <branch>] [-m <message>]
+wvlet workspace cherry-pick [store options] <database> <changeset> [--from <branch>] [--into <branch>] [-m <message>]
+wvlet workspace rebase [store options] <database> <branch> [--onto <branch>] [--as <branch>]
+```
+
+```bash
+wvlet workspace revert data/prod 12 -m 'undo 12'               # conflicts stage as in a merge
+wvlet workspace cherry-pick data/prod 30.1 --from dev          # transaction 1 of dev's version 30
+wvlet workspace rebase data/prod dev --as dev2                  # replay dev onto main (--onto) as dev2; without --as, re-create dev
+```
+
+`cherry-pick` reads the changeset from the branch `--from` names (default: the branch it goes to). `rebase` replays the branch onto `--onto <branch>` (default: `main`), and `--as <branch>` puts the result on a new branch.
+
+[Sync](../engines/wvlet-engine-lstore.md#git-sync) a workspace both ways with a branch of a git repository:
+
+```bash title="Usage"
+wvlet workspace sync [store options] <database> <workspace> --remote <url> [--branch <branch>] \
+  [--allow-unrelated] [--every <time>] [--follow] [--via <git|api>] [--api-url <url>] \
+  [--lfs-threshold <size>] [--lfs-url <url>]
+```
+
+```bash
+wvlet workspace sync data/prod src --remote https://github.com/org/repo.git --every 5m
+```
+
+- `--remote <url>` is the git repository, and `--branch <branch>` its branch (default: `main`).
+- `--allow-unrelated` merges a workspace and a repository that both have history of their own. Without it, the first round stops.
+- `sync` runs one round and ends. `--every <time>` keeps running a round this often, such as `30s`, `5m`, or `1h`. `--follow` also runs one as soon as the workspace changes, and checks the repository every minute unless `--every` says otherwise.
+- `--via <git|api>` picks how it reaches the repository: `git` uses the `git` command (JVM and native CLIs), and `api` GitHub's Git Database API with the token in `GITHUB_TOKEN`. By default, it is `git` when that is installed. `--api-url <url>` is the API's address (default: `https://api.github.com` for github.com, `https://<host>/api/v3` for GitHub Enterprise).
+- `--lfs-threshold <size>` exports larger files as Git LFS pointers when `.gitattributes` tracks them (default: `50MB`), and `--lfs-url <url>` is the LFS server (default: `<remote>.git/info/lfs` on the host of an HTTPS or SSH remote).
+
+To edit a workspace with ordinary tools, clone it into a folder and sync the folder with its branch, as with git. A commit goes straight to the branch, like a git commit followed by a push:
+
+```bash title="Usage"
+wvlet workspace clone [store options] <database> <workspace> [<folder>] [--branch <branch>] [--at <version>] [--lazy]
+wvlet workspace fetch [store options] [<glob>...] [--dir <folder>]
+wvlet workspace status [store options] [--dir <folder>]
+wvlet workspace diff [store options] [--dir <folder>]
+wvlet workspace commit [store options] -m <message> [--dir <folder>]
+wvlet workspace pull [store options] [--dir <folder>]
+wvlet workspace resolve [store options] <path>... [--theirs] [--dir <folder>]
+wvlet workspace checkout [store options] <branch> [--dir <folder>]
+wvlet workspace branch [store options] <name> [--dir <folder>]
+wvlet workspace merge [store options] <branch> [-m <message>] [--dir <folder>]
+wvlet workspace log [store options] [<path>] [--dir <folder>]
+wvlet workspace blame [store options] [<path>] [--dir <folder>]
+```
+
+```bash
+wvlet workspace clone data/prod docs notes-wc [--branch exp]  # the files, plus metadata in notes-wc/.wvlet/
+                                          # --lazy: leave files of 256 KB or more out until fetched
+wvlet workspace fetch ['models/**']       # download the files a lazy clone left out
+cd notes-wc
+wvlet workspace status                    # M, A, D per changed path against the cloned version; C for conflicts
+wvlet workspace diff                      # a unified diff of the local changes
+wvlet workspace commit -m 'Fix typos'     # one commit of every change
+wvlet workspace pull                      # bring the branch's new commits in, merging text files by lines
+wvlet workspace resolve a.md [--theirs]   # mark a conflict resolved (--theirs: take the branch's version)
+wvlet workspace checkout exp              # switch the folder to another branch
+wvlet workspace branch fix                # start branch fix at the folder's version and switch to it, keeping edits
+wvlet workspace merge exp                 # merge branch exp into the folder's branch, then pull the result
+wvlet workspace log [notes/]              # the branch's commits as JSON lines, or those that changed a path
+                                          # (outside a folder: wvlet workspace log data/prod docs --path notes/)
+wvlet workspace blame a.md                # each line of the branch's a.md with the commit that last changed it
+```
+
+A mount is a working copy that commits its edits as checkpoints until unmounted (JVM and native CLIs). See [mounts](../engines/wvlet-engine-lstore.md#mounts):
+
+```bash title="Usage"
+wvlet workspace mount [store options] <database> <workspace> <folder> \
+  [--branch <branch>] [--fork <branch>|--at <version>|--snapshot <name>] \
+  [--read-only] [--lazy] [--checkpoint <time>] [--resolver <command>]
+wvlet workspace checkpoint [store options] [-m <message>] [--dir <folder>]
+wvlet workspace unmount [--dir <folder>]
+```
+
+```bash
+wvlet workspace mount data/prod docs /work/docs --fork agent_1
+wvlet workspace checkpoint -m 'Draft done' --dir /work/docs   # commit now (directly when no mount runs)
+wvlet workspace unmount --dir /work/docs                      # commit the last edits and stop the mount
+```
+
+- `clone` and `mount` follow `--branch <branch>` (default: `main`). `clone --at <version>` starts from an older version (default: the latest), and `--lazy` leaves files of 256 KB or more out until they are fetched.
+- `mount --fork <branch>` creates this branch from `--branch` and follows it. `--at <version>` and `--snapshot <name>` mount one version, read-only. `--read-only` follows the branch without committing.
+- `mount --checkpoint <time>` is how long the folder must be quiet before a checkpoint, such as `500ms`, `30s`, or `5m` (default: `30s`), or `manual`. `--resolver <command>` settles conflicting checkpoints with a merge resolver.
+
+- `commit` fails if another writer changed one of your changed files after your folder's version. Run `pull`, then `commit` again. If other writers changed only other files, the commit succeeds, and their changes are written into the folder.
+- `pull` takes each file that changed on one side only. If both sides changed a text file, `pull` merges it by lines. Where the changes overlap, it writes git-style conflict markers (`<<<<<<< ours`, `||||||| base`, `=======`, `>>>>>>> theirs`). If both sides changed a binary file, or one side deleted a file the other changed, `pull` keeps your version. Either way, the file is reported as a conflict. `commit` and `pull` refuse to run until you clear every conflict with `resolve`.
+- A `.wvletignore` file at the folder's root keeps local files out of the workspace. It uses `.gitignore` syntax. Files the workspace already holds are never ignored. `.wvlet/` and `.git/` are always ignored, in any folder, and so is a path that could lead out of the folder, such as one that starts with a drive name (`C:`). A workspace refuses to `put` such a path.
+- `merge` in a folder takes the folder's branch as the target. If files conflict, the merge stays staged on that branch, as `wvlet workspace merge` with `--into` does, and the folder is unchanged.
+- `checkout` needs a folder without local changes. Each command finds its folder from the current directory, or from `--dir`. Paths given to `resolve` are relative to the folder's root, as `status` prints them.
+
+## Server commands
 
 ### `wvlet server`
 
 The commands of a [wvlet server](./remote-server.md): `start` and `worker` run one, and the others work with one that runs, with the [server connection options](#server-connection-options).
 
 *Not released yet: newer than 2027.1.0 (the group; in 2027.1.0, `wvlet server` starts a server, `cluster worker` is the command for a worker, and the others are top-level commands, such as `deploy` and `job list`).*
+
+### `wvlet server start`
+
+*JVM CLI.* Start the wvlet server: it runs queries for remote clients and serves the [web UI](./ui.md). It needs JDK 25 or later, which Homebrew and the platform packages bundle.
+
+```bash title="Usage"
+wvlet server start [options]
+```
+
+**Options:**
+
+| Option | Description |
+|--------|-------------|
+| `--port <port>` | Server port (default: 9090) |
+| `-p, --profile <name>` | Profile whose connectors queries run on (default: the in-process Wvlet engine) |
+| `-w <folder>` | Working folder of the server (default: current folder) |
+| `--catalog <name>`, `--schema <name>` | Catalog and schema of queries that name none (default: those of the profile) |
+| `--open` | Open the web UI in a browser (macOS) |
+| `--tpch` | Load small demo TPC-H tables (scale factor 0.01, or the [`tpchScaleFactor`](../engines/wvlet-engine-sample-data.md#unqualified-table-names) of the profile's connector) |
+| `--auth-token <token>` | Require this bearer token on RPC requests (or set `WVLET_SERVER_TOKEN`) |
+| `--host <address>` | Address to listen on (default: `127.0.0.1`); other addresses need [users](./remote-server.md#users-and-sign-in) |
+| `--allowed-host <name>` | Also answer requests for this host name, such as `wvlet.example.com`, which a proxy in front of the server passes on. `*.example.com` allows every name under it. Repeatable. By default, a server on `127.0.0.1` answers only `localhost` and loopback addresses, and others get `403 Host not allowed`. With another `--host`, it answers every name unless you set this option. Needs `WVLET_SERVER_TOKEN` or [users](./remote-server.md#users-and-sign-in) |
+| `--max-running-queries <n>` | Queries running at once; others wait in the queue (default: half the CPUs) |
+| `--max-query-memory <size>` | Memory one wvlet-engine query may hold, e.g. `2GB`, before it fails with `RESOURCE_EXHAUSTED` (default: the size of the memory pool) |
+| `--memory-pool-size <size>` | Memory wvlet-engine queries may hold together before queued queries wait (default: 70% of the heap) |
+| `--allow-remote <prefix>` | Let queries read remote files under this prefix, e.g. `s3://bucket/sales/` or `https://data.example.com/`. Repeatable (default: none). See [Remote files](./remote-server.md#remote-files) |
+| `--duckdb-external-access` | Let queries on DuckDB connectors open local and remote files, attach databases, and load extensions, with the server's access (default: off). See [Remote files](./remote-server.md#remote-files) |
+| `--allow-driver-install` | Let queries install a missing JDBC driver (DuckDB, Snowflake, Hive) on first use (default: off). See [Adding DuckDB or Snowflake](./install.md#adding-duckdb-or-snowflake) |
+| `--cluster-port <port>` | Coordinate a cluster: [workers](../engines/wvlet-engine-cluster.md) join on this port with the token in `WVLET_CLUSTER_TOKEN` or in the file `WVLET_CLUSTER_TOKEN_FILE` names (default: no cluster) |
+| `--cluster-workers <min>-<max>` | [Start and stop workers](../engines/wvlet-engine-cluster.md#let-the-server-start-the-workers) as queries need them, e.g. `0-4`, on this machine or with [`workers.jsonc`](#server-files) elsewhere (default: none, workers are started by hand) |
+
+**Examples:**
+
+```bash
+# Start the server on the default port 9090
+wvlet server start
+
+# Start on a custom port and open the web UI
+wvlet server start --port 9000 --open
+```
+
+#### Server files {#server-files}
+
+The server reads its other settings from the folder `~/.wvlet/server/`, or `server/` in [`WVLET_HOME`](#environment-variables). The files have fixed names, and each is optional:
+
+| File | What it holds |
+|------|---------------|
+| `server.jsonc` | The settings below |
+| `api-keys.json` | The users' API keys, as SHA-256 hashes. See [Users and sign-in](./remote-server.md#users-and-sign-in) |
+| `access.json` | What users may do. See [Access control](./remote-server.md#access-control) |
+| `queues.jsonc` | Job queues with their limits, and the rules that choose one for each query. See [Queues](./remote-server.md#queues) |
+| `machines.jsonc` | The machines and pools that run commands. See [Commands on machines](./remote-server.md#commands-on-machines) |
+| `locations.jsonc` | Folders of remote files that users can be granted. See [Storage locations](./remote-server.md#storage-locations) |
+| `databases.json` | Databases that every user with a grant sees by name. `create database` adds to it. See [Shared databases](./remote-server.md#shared-databases) |
+| `workers.jsonc` | Where on [AWS ECS](../engines/wvlet-engine-cluster-deploy.md#aws-ecs) the workers of `clusterWorkers` start (default: as processes on the server's machine) |
+
+With the folder, the server needs users or a token, unless `server.jsonc` says otherwise. See [Server settings](./remote-server.md#server-settings) for that and for examples.
+
+These are the settings of `server.jsonc`. An option on the command line replaces its setting:
+
+| Setting | Description |
+|---------|-------------|
+| `port`, `host`, `profile`, `catalog`, `schema`, `maxRunningQueries`, `maxQueryMemory`, `memoryPoolSize`, `duckdbExternalAccess`, `allowDriverInstall`, `clusterPort`, `clusterWorkers` | As the options above, with the same defaults. `duckdbExternalAccess` and `allowDriverInstall` are `true` or `false` |
+| `allowedHosts`, `allowRemote` | Lists of what `--allowed-host` and `--allow-remote` take. With the option, the list doesn't apply (default: none) |
+| `allowWebhooks` | URLs that flows may post rows to with `activate('webhook', ...)` and hooks, e.g. `["https://hooks.example.com/wvlet/"]` (default: none). See [Webhooks](./remote-server.md#webhooks) |
+| `authentication` | `"none"` lets everyone who reaches the server use it as an admin. See [Without users](./remote-server.md#without-users) (default: users or a token are required) |
+| `oidcIssuer`, `oidcAudience` | Accept tokens of this OpenID Connect provider issued for this audience (default: none) |
+| `oidcClientId`, `oidcCliClientId` | Public clients for [signing in](./remote-server.md#signing-in) on the web UI and with `wvlet server login` (default: none) |
+| `oidcUserClaim`, `oidcGroupsClaim`, `oidcOrgClaim`, `oidcOrg` | Map token claims to the user (default `email`), groups (default `groups`), and org |
+| `maxQueuedQueries` | Queries waiting to run; submissions past it fail with `RESOURCE_EXHAUSTED` (default: 1000). See [Remote Wvlet Server](./remote-server.md#query-queue-and-logs) |
+| `lowMemoryKillerDelay` | How long wvlet-engine queries may stay over the memory pool size, with more than one running, before the one holding the most memory fails with `RESOURCE_EXHAUSTED`, e.g. `10s` or `off` (default: `5s`) |
+| `maxQueryInput` | What one query may read, such as `1TB` (default: no limit). See [Usage and limits](./remote-server.md#usage-and-limits), also for the engines it doesn't cover |
+| `maxOrgInputPerDay` | What all queries of an org may read on a day in UTC, such as `10TB` (default: no limit) |
+| `maxQueryRunTime` | How long a query may run, without its time in the queue, before it fails with `OPERATION_TIMED_OUT`, e.g. `12h` or `off` (default: `2d`). In a flow that the server starts, it limits [each statement of a stage](../syntax/flow.md#stage-configuration-keys) |
+| `projectsDir` | Folder of the project revisions that [`wvlet server deploy`](#wvlet-server-deploy) uploads, and of their run records and in-process tables (default: `projects` in the [server's state](./remote-server.md#server-state)). Back it up: it is server state, not build output |
+| `jobsDir` | Folder of the job store, its job history database, and the items of activities (default: `jobs` in the [server's state](./remote-server.md#server-state)). See [Job history](./remote-server.md#job-history) |
+| `stateStore` | Keep projects, tokens, granted privileges, jobs, and the audit log in this private folder of an object store, e.g. `s3://bucket/wvlet-state`, so that a server on another host goes on with them (default: none). One server at a time. See [Keep the state in a bucket](./remote-server.md#state-store) |
+| `jobLog` | Record jobs in a log under this object store folder, e.g. `s3://bucket/wvlet-jobs`, instead of `jobsDir` (default: none). One server at a time. See [Job log on an object store](./remote-server.md#job-log-on-an-object-store) |
+| `jobRetention` | How long finished jobs stay in the job history, e.g. `30d` or `12h` (default: `90d`) |
+| `maxTokenDays` | The longest that a new [API token](./remote-server.md#api-tokens) of a user may last, from 1 to 365 days (default: 365) |
+| `unrecordedUsers` | Keep the successful queries and statements of these users out of the job history and the query event log. Needs [users](./remote-server.md#users-and-sign-in) (default: none). See [Job history](./remote-server.md#job-history) |
+| `clusterHost` | Address the cluster port listens on, e.g. `0.0.0.0` for workers on other hosts (default: `127.0.0.1`) |
+| `clusterMode` | Where wvlet-engine queries run: `auto` (large ones on the cluster), `local`, or `cluster` (default: `auto`) |
+| `clusterLearning` | With `clusterMode` `auto`, whether past runs of a repeated query change where it runs: `on`, `trials` (also try the other place to compare), or `off` (default: `on`). See [Repeated queries](../engines/wvlet-engine-cluster.md#repeated-queries) |
+| `clusterWorkerIdle` | How long a worker of `clusterWorkers` may be unneeded before it stops, e.g. `30s` (default: `5m`) |
+| `clusterWorkerMemory` | Heap of each worker of `clusterWorkers`, e.g. `8GB` (default: half of the machine's memory, divided by the most workers) |
+| `clusterMaxQueryMemory` | Memory one query may hold on all workers together, e.g. `64GB`, before it fails with `RESOURCE_EXHAUSTED` (default: no limit over all workers; on each one, 70% of its heap) |
+| `clusterExchange` | Keep what the tasks of cluster queries expected to run 1 hour or longer exchange in this private object store folder, e.g. `s3://bucket/wvlet-exchange`, so that they [go on after a worker is lost](../engines/wvlet-engine-cluster.md#keep-long-queries-going-when-a-worker-is-lost) or the server restarts (default: none) |
 
 ### `wvlet server deploy`
 
@@ -866,94 +905,6 @@ wvlet server logout                                      # delete the saved toke
 
 After you sign in, other commands [use this server](#server-connection-options) without `--server`. The npm CLI can use a saved sign-in but can't run `wvlet server login`.
 
-### `wvlet server start`
-
-*JVM CLI.* Start the wvlet server: it runs queries for remote clients and serves the [web UI](./ui.md). It needs JDK 25 or later, which Homebrew and the platform packages bundle.
-
-```bash title="Usage"
-wvlet server start [options]
-```
-
-**Options:**
-
-| Option | Description |
-|--------|-------------|
-| `--port <port>` | Server port (default: 9090) |
-| `-p, --profile <name>` | Profile whose connectors queries run on (default: the in-process Wvlet engine) |
-| `-w <folder>` | Working folder of the server (default: current folder) |
-| `--catalog <name>`, `--schema <name>` | Catalog and schema of queries that name none (default: those of the profile) |
-| `--open` | Open the web UI in a browser (macOS) |
-| `--tpch` | Load small demo TPC-H tables (scale factor 0.01, or the [`tpchScaleFactor`](../engines/wvlet-engine-sample-data.md#unqualified-table-names) of the profile's connector) |
-| `--auth-token <token>` | Require this bearer token on RPC requests (or set `WVLET_SERVER_TOKEN`) |
-| `--host <address>` | Address to listen on (default: `127.0.0.1`); other addresses need [users](./remote-server.md#users-and-sign-in) |
-| `--allowed-host <name>` | Also answer requests for this host name, such as `wvlet.example.com`, which a proxy in front of the server passes on. `*.example.com` allows every name under it. Repeatable. By default, a server on `127.0.0.1` answers only `localhost` and loopback addresses, and others get `403 Host not allowed`. With another `--host`, it answers every name unless you set this option. Needs `WVLET_SERVER_TOKEN` or [users](./remote-server.md#users-and-sign-in) |
-| `--max-running-queries <n>` | Queries running at once; others wait in the queue (default: half the CPUs) |
-| `--max-query-memory <size>` | Memory one wvlet-engine query may hold, e.g. `2GB`, before it fails with `RESOURCE_EXHAUSTED` (default: the size of the memory pool) |
-| `--memory-pool-size <size>` | Memory wvlet-engine queries may hold together before queued queries wait (default: 70% of the heap) |
-| `--allow-remote <prefix>` | Let queries read remote files under this prefix, e.g. `s3://bucket/sales/` or `https://data.example.com/`. Repeatable (default: none). See [Remote files](./remote-server.md#remote-files) |
-| `--duckdb-external-access` | Let queries on DuckDB connectors open local and remote files, attach databases, and load extensions, with the server's access (default: off). See [Remote files](./remote-server.md#remote-files) |
-| `--allow-driver-install` | Let queries install a missing JDBC driver (DuckDB, Snowflake, Hive) on first use (default: off). See [Adding DuckDB or Snowflake](./install.md#adding-duckdb-or-snowflake) |
-| `--cluster-port <port>` | Coordinate a cluster: [workers](../engines/wvlet-engine-cluster.md) join on this port with the token in `WVLET_CLUSTER_TOKEN` or in the file `WVLET_CLUSTER_TOKEN_FILE` names (default: no cluster) |
-| `--cluster-workers <min>-<max>` | [Start and stop workers](../engines/wvlet-engine-cluster.md#let-the-server-start-the-workers) as queries need them, e.g. `0-4`, on this machine or with [`workers.jsonc`](#server-files) elsewhere (default: none, workers are started by hand) |
-
-**Examples:**
-
-```bash
-# Start the server on the default port 9090
-wvlet server start
-
-# Start on a custom port and open the web UI
-wvlet server start --port 9000 --open
-```
-
-#### Server files {#server-files}
-
-The server reads its other settings from the folder `~/.wvlet/server/`, or `server/` in [`WVLET_HOME`](#environment-variables). The files have fixed names, and each is optional:
-
-| File | What it holds |
-|------|---------------|
-| `server.jsonc` | The settings below |
-| `api-keys.json` | The users' API keys, as SHA-256 hashes. See [Users and sign-in](./remote-server.md#users-and-sign-in) |
-| `access.json` | What users may do. See [Access control](./remote-server.md#access-control) |
-| `queues.jsonc` | Job queues with their limits, and the rules that choose one for each query. See [Queues](./remote-server.md#queues) |
-| `machines.jsonc` | The machines and pools that run commands. See [Commands on machines](./remote-server.md#commands-on-machines) |
-| `locations.jsonc` | Folders of remote files that users can be granted. See [Storage locations](./remote-server.md#storage-locations) |
-| `databases.json` | Databases that every user with a grant sees by name. `create database` adds to it. See [Shared databases](./remote-server.md#shared-databases) |
-| `workers.jsonc` | Where on [AWS ECS](../engines/wvlet-engine-cluster-deploy.md#aws-ecs) the workers of `clusterWorkers` start (default: as processes on the server's machine) |
-
-With the folder, the server needs users or a token, unless `server.jsonc` says otherwise. See [Server settings](./remote-server.md#server-settings) for that and for examples.
-
-These are the settings of `server.jsonc`. An option on the command line replaces its setting:
-
-| Setting | Description |
-|---------|-------------|
-| `port`, `host`, `profile`, `catalog`, `schema`, `maxRunningQueries`, `maxQueryMemory`, `memoryPoolSize`, `duckdbExternalAccess`, `allowDriverInstall`, `clusterPort`, `clusterWorkers` | As the options above, with the same defaults. `duckdbExternalAccess` and `allowDriverInstall` are `true` or `false` |
-| `allowedHosts`, `allowRemote` | Lists of what `--allowed-host` and `--allow-remote` take. With the option, the list doesn't apply (default: none) |
-| `allowWebhooks` | URLs that flows may post rows to with `activate('webhook', ...)` and hooks, e.g. `["https://hooks.example.com/wvlet/"]` (default: none). See [Webhooks](./remote-server.md#webhooks) |
-| `authentication` | `"none"` lets everyone who reaches the server use it as an admin. See [Without users](./remote-server.md#without-users) (default: users or a token are required) |
-| `oidcIssuer`, `oidcAudience` | Accept tokens of this OpenID Connect provider issued for this audience (default: none) |
-| `oidcClientId`, `oidcCliClientId` | Public clients for [signing in](./remote-server.md#signing-in) on the web UI and with `wvlet server login` (default: none) |
-| `oidcUserClaim`, `oidcGroupsClaim`, `oidcOrgClaim`, `oidcOrg` | Map token claims to the user (default `email`), groups (default `groups`), and org |
-| `maxQueuedQueries` | Queries waiting to run; submissions past it fail with `RESOURCE_EXHAUSTED` (default: 1000). See [Remote Wvlet Server](./remote-server.md#query-queue-and-logs) |
-| `lowMemoryKillerDelay` | How long wvlet-engine queries may stay over the memory pool size, with more than one running, before the one holding the most memory fails with `RESOURCE_EXHAUSTED`, e.g. `10s` or `off` (default: `5s`) |
-| `maxQueryInput` | What one query may read, such as `1TB` (default: no limit). See [Usage and limits](./remote-server.md#usage-and-limits), also for the engines it doesn't cover |
-| `maxOrgInputPerDay` | What all queries of an org may read on a day in UTC, such as `10TB` (default: no limit) |
-| `maxQueryRunTime` | How long a query may run, without its time in the queue, before it fails with `OPERATION_TIMED_OUT`, e.g. `12h` or `off` (default: `2d`). In a flow that the server starts, it limits [each statement of a stage](../syntax/flow.md#stage-configuration-keys) |
-| `projectsDir` | Folder of the project revisions that [`wvlet server deploy`](#wvlet-server-deploy) uploads, and of their run records and in-process tables (default: `projects` in the [server's state](./remote-server.md#server-state)). Back it up: it is server state, not build output |
-| `jobsDir` | Folder of the job store, its job history database, and the items of activities (default: `jobs` in the [server's state](./remote-server.md#server-state)). See [Job history](./remote-server.md#job-history) |
-| `stateStore` | Keep projects, tokens, granted privileges, jobs, and the audit log in this private folder of an object store, e.g. `s3://bucket/wvlet-state`, so that a server on another host goes on with them (default: none). One server at a time. See [Keep the state in a bucket](./remote-server.md#state-store) |
-| `jobLog` | Record jobs in a log under this object store folder, e.g. `s3://bucket/wvlet-jobs`, instead of `jobsDir` (default: none). One server at a time. See [Job log on an object store](./remote-server.md#job-log-on-an-object-store) |
-| `jobRetention` | How long finished jobs stay in the job history, e.g. `30d` or `12h` (default: `90d`) |
-| `maxTokenDays` | The longest that a new [API token](./remote-server.md#api-tokens) of a user may last, from 1 to 365 days (default: 365) |
-| `unrecordedUsers` | Keep the successful queries and statements of these users out of the job history and the query event log. Needs [users](./remote-server.md#users-and-sign-in) (default: none). See [Job history](./remote-server.md#job-history) |
-| `clusterHost` | Address the cluster port listens on, e.g. `0.0.0.0` for workers on other hosts (default: `127.0.0.1`) |
-| `clusterMode` | Where wvlet-engine queries run: `auto` (large ones on the cluster), `local`, or `cluster` (default: `auto`) |
-| `clusterLearning` | With `clusterMode` `auto`, whether past runs of a repeated query change where it runs: `on`, `trials` (also try the other place to compare), or `off` (default: `on`). See [Repeated queries](../engines/wvlet-engine-cluster.md#repeated-queries) |
-| `clusterWorkerIdle` | How long a worker of `clusterWorkers` may be unneeded before it stops, e.g. `30s` (default: `5m`) |
-| `clusterWorkerMemory` | Heap of each worker of `clusterWorkers`, e.g. `8GB` (default: half of the machine's memory, divided by the most workers) |
-| `clusterMaxQueryMemory` | Memory one query may hold on all workers together, e.g. `64GB`, before it fails with `RESOURCE_EXHAUSTED` (default: no limit over all workers; on each one, 70% of its heap) |
-| `clusterExchange` | Keep what the tasks of cluster queries expected to run 1 hour or longer exchange in this private object store folder, e.g. `s3://bucket/wvlet-exchange`, so that they [go on after a worker is lost](../engines/wvlet-engine-cluster.md#keep-long-queries-going-when-a-worker-is-lost) or the server restarts (default: none) |
-
 ### `wvlet server worker`
 
 *JVM CLI.* Join the cluster of a server that runs with `wvlet server start --cluster-port`, with the cluster token in `WVLET_CLUSTER_TOKEN` or in the file `WVLET_CLUSTER_TOKEN_FILE` names. See [Running on a Cluster](../engines/wvlet-engine-cluster.md) for the setup.
@@ -979,6 +930,70 @@ wvlet server worker [options]
 
 ```bash
 wvlet server worker --coordinator http://<server>:9091
+```
+
+## Setup commands
+
+### `wvlet plugin`
+
+*Not released yet: newer than 2027.1.0 (the group; 2027.1.0 has `install [<name>]`).*
+
+*JVM CLI.* `wvlet plugin install` adds the JDBC driver of the DuckDB, Snowflake, or Hive connector, which `wvlet` otherwise downloads the first time a query uses the connector, or the GPU accelerator's cudf (Linux with an NVIDIA GPU). `wvlet plugin list` shows which are installed. See [Adding DuckDB or Snowflake](./install.md#adding-duckdb-or-snowflake) and [GPU Executor](../engines/wvlet-engine-gpu.md#running-it).
+
+```bash title="Usage"
+wvlet plugin list
+wvlet plugin install [--classifier <name>] duckdb|snowflake|hive|gpu
+```
+
+`--classifier <name>` picks the cudf build for `gpu`: `cuda12`, `cuda13`, `cuda12-arm64`, or `cuda13-arm64` (default: the one for this machine's CPU and CUDA version).
+
+```bash
+wvlet plugin install duckdb
+wvlet plugin install snowflake
+wvlet plugin install hive
+wvlet plugin install gpu                        # the cudf build for this machine's CPU and CUDA version
+wvlet plugin install gpu --classifier cuda12    # or cuda13, cuda12-arm64, cuda13-arm64
+wvlet plugin list
+```
+
+### `wvlet skill`
+
+Print or install the AI-agent skill embedded in this wvlet version, so coding agents read syntax that matches the installed compiler. See [Wvlet for AI Agents](../for-ai-agents.md).
+
+```bash title="Usage"
+wvlet skill [<file>|files]
+wvlet skill install|list|remove [options]
+```
+
+**Options:**
+
+| Option | Description |
+|--------|-------------|
+| `-a, --agent <name>` | Agent to install for: `claude`, `codex`, or `pi`. Repeatable (default: all) |
+| `-g, --global` | Install under the home folder instead of this project |
+| `--dir <folder>` | Install into `<folder>/wvlet` instead of the agents' folders |
+| `--force` | Replace folders that wvlet didn't write or that were edited |
+| `--json` | Print the result as JSON |
+| `--dry-run` | With `remove`, show what it would delete |
+| `-y, --yes` | With `remove`, confirm the deletion |
+
+```bash
+wvlet skill                          # SKILL.md
+wvlet skill syntax                   # references/syntax.md (also models, programs, testing, cli, dbt-migration)
+wvlet skill files                    # list the files
+wvlet skill install                  # install for Claude Code, Codex, and Pi in this project
+wvlet skill install -a claude -g     # install for Claude Code in ~/.claude/skills
+wvlet skill install --dir tools      # install into tools/wvlet/
+wvlet skill list                     # show installs and whether they are current
+wvlet skill remove -a codex --yes    # remove what wvlet installed (--dry-run to preview)
+```
+
+### `wvlet upgrade`
+
+*npm only.* Reinstall the latest `@wvlet/cli` with the package manager you used. See [Install](./install.md).
+
+```bash title="Usage"
+wvlet upgrade
 ```
 
 ## Configuration
@@ -1066,7 +1081,7 @@ wvlet run -f query.wv --profile production
 | `WVLET_LIBRARY_PATH` | *Python and Rust.* Path of the Wvlet library to load (default: the one of the Python package, and for Rust the one [beside the program or in `lib` of `WVLET_HOME`](../bindings/rust.md)) |
 | `WVLET_NO_DRIVER_INSTALL` | Set to `1` to stop downloading a missing JDBC driver on first use (default: unset) |
 | `WVLET_DRIVER_DIR` | Where JDBC drivers are installed (default: `drivers` in `WVLET_HOME`) |
-| `WVLET_PLUGIN_DIR` | Where `wvlet install gpu` puts the GPU plugin (default: `plugins` in `WVLET_HOME`) |
+| `WVLET_PLUGIN_DIR` | Where `wvlet plugin install gpu` puts the GPU plugin (default: `plugins` in `WVLET_HOME`) |
 | `WVLET_MAVEN_REPO` | Maven Central mirror for downloads of JDBC drivers and the GPU plugin (default: Maven Central) |
 | `WVLET_ENGINE_PARALLELISM` | Threads that the Wvlet engine runs a query on (default: the number of CPUs) |
 | `WVLET_FEDERATION_DISABLED` | Comma-separated steps of [federated queries](federated-queries-reference.md#turn-steps-off) to turn off, e.g. `federation_ship_small_side` (default: none) |

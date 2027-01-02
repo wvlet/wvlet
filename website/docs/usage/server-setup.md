@@ -25,7 +25,7 @@ sudo mkdir -p /opt/wvlet /etc/wvlet
 sudo tar -xzf wvlet-cli-<version>-linux-x64.tar.gz -C /opt/wvlet --strip-components 1 --no-same-owner
 sudo useradd --system --home-dir /var/lib/wvlet wvlet
 sudo install -d -m 700 -o wvlet -g wvlet /var/lib/wvlet /var/lib/wvlet/.wvlet /var/lib/wvlet/.wvlet/server
-/opt/wvlet/bin/wvlet version
+/opt/wvlet/bin/wvlet --version
 ```
 
 Only the service's user can read `/var/lib/wvlet`, which will hold credentials, everyone's queries, and results. The server looks for its profiles in `.wvlet/` there, and for its [settings](remote-server.md#server-settings) in `.wvlet/server/`.
@@ -56,7 +56,7 @@ The server's profile names the tables that people can query. This one serves a f
 The `wvlet` user must be able to read the folder.
 
 - **Snowflake or Trino:** see [Snowflake and Trino connections](remote-server.md#snowflake-and-trino-connections) for the profile, and for how to limit the credential the server uses.
-- **DuckDB or Snowflake:** install the driver once as the service's user, since a server doesn't download drivers: `sudo -u wvlet /opt/wvlet/bin/wvlet install snowflake`.
+- **DuckDB or Snowflake:** install the driver once as the service's user, since a server doesn't download drivers: `sudo -u wvlet /opt/wvlet/bin/wvlet plugin install snowflake`.
 - **Files on S3 or https:** allow their location with `"allowRemote": ["s3://my-bucket/data/"]` in the settings of [step 4](#4-run-it-as-a-service). See [Remote files](remote-server.md#remote-files).
 
 ## 3. Add users

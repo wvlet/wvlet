@@ -1254,7 +1254,7 @@ class WvletEngineSession private (
     val requested = property("gpu", "true or false")(_.toBooleanOption)
     if requested.contains(true) && !Accelerators.isGpuInstalled && !Accelerators.isGpuDisabled then
       warn(
-        "The connector sets gpu: true, but the GPU plugin is not installed: run `wvlet install gpu`"
+        "The connector sets gpu: true, but the GPU plugin is not installed: run `wvlet plugin install gpu`"
       )
     requested.getOrElse(Accelerators.enabledByDefault) && Accelerators.isGpuInstalled &&
     !Accelerators.isGpuDisabled

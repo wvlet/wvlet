@@ -161,8 +161,8 @@ jobs:
         if: github.event_name == 'push'
         working-directory: sdks/cli-node
         run: |
-          version=$(node bin/wvlet.js version)
-          if [ "$version" != "wvlet ${GITHUB_REF_NAME#v}" ]; then
+          version=$(node bin/wvlet.js --version | cut -d" " -f3)
+          if [ "$version" != "${GITHUB_REF_NAME#v}" ]; then
             echo "::error::The bundle says '$version', not ${GITHUB_REF_NAME#v}"
             exit 1
           fi

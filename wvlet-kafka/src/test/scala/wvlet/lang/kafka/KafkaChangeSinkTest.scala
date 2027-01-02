@@ -29,7 +29,7 @@ import java.time.Duration
 import java.util.Properties
 import scala.jdk.CollectionConverters.*
 
-/** `wvlet changes --sink kafka://`: one record per line, keyed by the table */
+/** `wvlet store changes --sink kafka://`: one record per line, keyed by the table */
 class KafkaChangeSinkTest extends UniTest:
   private def mock(autoComplete: Boolean = true) = MockProducer[String, String](
     autoComplete,

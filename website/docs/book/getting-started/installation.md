@@ -21,7 +21,7 @@ npm install -g @wvlet/cli
 [Installation](../../usage/install.md) lists the other packages. To check that the installation worked, ask for the version:
 
 ```bash
-wvlet version
+wvlet --version
 ```
 
 The command prints `wvlet` and a version number.

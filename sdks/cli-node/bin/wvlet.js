@@ -17,8 +17,6 @@ if (args[0] === "upgrade") {
   process.exit(runUpgrade());
 }
 
-const isHelp = args.length === 0 || (args.length === 1 && (args[0] === "-h" || args[0] === "--help"));
-
 let notice;
 try {
   notice = checkForUpdate();
@@ -36,7 +34,3 @@ process.on("beforeExit", () => {
 });
 
 await import("../lib/main.js");
-
-if (isHelp) {
-  process.stdout.write("\n[npm commands]\n  upgrade    Upgrade wvlet to the latest npm release\n");
-}

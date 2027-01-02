@@ -69,7 +69,7 @@ object BookPagesTest:
   /** Commands whose output differs in each run, and why */
   private val otherOutput: List[(String, String, String)] = List(
     ("book/naming-queries/models.md", "wvlet run -f dice.wv", "Prints random numbers"),
-    ("book/getting-started/installation.md", "wvlet version", "Prints the version")
+    ("book/getting-started/installation.md", "wvlet --version", "Prints the version")
   )
 
   /**

@@ -18,7 +18,6 @@ import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.StageResult
 import wvlet.lang.runner.TableRows
 import wvlet.lang.runner.ErrorResult
-import wvlet.lang.runner.compat.Sleep
 import wvlet.lang.runner.connector.WvletStatementClient
 import wvlet.lang.skill.SkillOption
 import wvlet.uni.cli.launcher.argument
@@ -29,11 +28,10 @@ import wvlet.uni.log.LogLevel
 import wvlet.uni.log.LogSupport
 
 /**
-  * The `wvlet` commands shared by every distribution: `version`, `compile`, `to_wvlet`, `skill`,
-  * `run`, `repl`, `build`, and `install`. Each distribution implements only the platform hooks: how
-  * to compile, how to run a query locally, which script runner the REPL uses, how to build models,
-  * and (JVM only) what `install` installs. The JVM CLI (`WvletMain`) adds its JVM-only commands on
-  * top.
+  * The `wvlet` commands shared by every distribution: `compile`, `convert`, `skill`, `run`, `repl`,
+  * `build`, and `install`. Each distribution implements only the platform hooks: how to compile,
+  * how to run a query locally, which script runner the REPL uses, how to build models, and (JVM
+  * only) what `install` installs. The JVM CLI (`WvletMain`) adds its JVM-only commands on top.
   */
 trait WvletCliCommands extends LogSupport:
 
@@ -80,46 +78,16 @@ trait WvletCliCommands extends LogSupport:
     */
   protected def handleCommand[U](body: => U): U = body
 
-  @command(description = "Show the version")
-  def version: Unit = println(s"wvlet ${wvlet.lang.BuildInfo.version}")
-
   @command(description = "Compile .wv files to SQL")
   def compile(opt: WvletCliCompileOption): Unit = handleCommand(println(generateSQL(opt)))
 
-  @command(description = "Convert SQL to Wvlet flow-style query")
-  def to_wvlet(opt: WvletCliCompileOption): Unit = handleCommand(println(generateWvlet(opt)))
+  @command(description = "Convert SQL to a flow-style Wvlet query")
+  def convert(opt: WvletCliCompileOption): Unit = handleCommand(println(generateWvlet(opt)))
 
   @command(description =
     "Print the AI-agent skill for this wvlet version (SKILL.md, or a reference file), or install it with --install <dir>"
   )
   def skill(opt: SkillOption): Unit = handleCommand(SkillOption.execute(opt))
-
-  /**
-    * Install an optional component of the JVM CLI: a JDBC driver, or the GPU accelerator. npm and
-    * Native have none, so they name the JVM CLI
-    */
-  protected def installComponent(name: Option[String], classifier: Option[String]): Unit =
-    throw StatusCode
-      .INVALID_ARGUMENT
-      .newException(
-        s"${("wvlet install" +: name.toSeq).mkString(" ")} needs the JVM CLI" +
-          ", which runs the JDBC drivers and the GPU accelerator. Install it with Homebrew or a " +
-          "release package: https://wvlet.org/wvlet/docs/usage/install#homebrew-recommended"
-      )
-
-  @command(description =
-    "Install a JDBC driver (duckdb, snowflake, hive) or the GPU accelerator (gpu), or list them"
-  )
-  def install(
-      @argument(description = "What to install: duckdb, snowflake, hive, or gpu")
-      name: Option[String] = None,
-      @option(
-        prefix = "--classifier",
-        description =
-          "gpu: the cudf build (cuda12, cuda13, cuda12-arm64, cuda13-arm64); detected by default"
-      )
-      classifier: Option[String] = None
-  ): Unit = handleCommand(installComponent(name, classifier))
 
   @command(description = "Open the interactive shell, as wv does")
   def repl(opt: WvletREPLOption, udf: WvletUdfOption = WvletUdfOption()): Unit = handleCommand {
@@ -243,105 +211,13 @@ trait WvletCliCommands extends LogSupport:
     runQuery(opt, runOpt)
   }
 
-  @command(description =
-    "Write an L-Store table's row changes after a version, or a subscription's, as JSON lines " +
-      "or Debezium envelopes, one transaction at a time"
+  /** The result of a query on the in-process wvlet engine, with all rows */
+  private[cli] def runOnWvletEngine(query: String): QueryResult = runLocally(
+    WvletCliCompileOption().withQuery(query),
+    Profile.defaultWvletProfile,
+    allRows = true,
+    readsBuiltModels = false
   )
-  def changes(
-      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
-      database: String,
-      @argument(description = "The table: orders, or sales.orders in schema sales")
-      table: String,
-      @option(prefix = "--from", description = "The last version you already have: read after it")
-      from: Option[Long] = None,
-      @option(prefix = "--to", description = "The last version to read (default: the latest)")
-      to: Option[Long] = None,
-      @option(
-        prefix = "--subscription",
-        description =
-          "Read after the version of this subscription, then advance it to the version read"
-      )
-      subscription: Option[String] = None,
-      @option(
-        prefix = "--follow",
-        description = "With --subscription, keep waiting for new versions and writing their changes"
-      )
-      follow: Boolean = false,
-      @option(
-        prefix = "--format",
-        description =
-          "jsonl (default): one flat object per changed row; debezium: Debezium-style envelopes"
-      )
-      format: Option[String] = None,
-      @option(
-        prefix = "--sink",
-        description =
-          "Send each transaction's changes to an http(s):// webhook or kafka://<servers>/<topic> " +
-            "instead of standard output"
-      )
-      sink: Option[String] = None,
-      @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
-      profile: Option[String] = None
-  ): Unit = handleCommand {
-    // Parse the format before opening a sink, which a failure would leave open
-    val chosen     = format.map(WvletChangeFormat.of)
-    val out        = sink.map(WvletChangeSink.open(_, table))
-    val lineFormat = chosen.getOrElse(out.fold(WvletChangeFormat.Jsonl)(_.defaultFormat))
-    def run(start: Long, end: Option[Long]): Unit =
-      val query  = WvletCliCommands.changesQuery(database, table, start, end, profile)
-      val result = runLocally(WvletCliCompileOption().withQuery(query), defaultRunProfile, true)
-      WvletCliCommands.throwFirstError(result)
-      result
-        .lastTableRows
-        .foreach { t =>
-          // One transaction at a time, so a sink acknowledges whole transactions
-          WvletChangeFormat
-            .transactions(t.rows)
-            .foreach { rows =>
-              val lines = WvletChangeFormat.lines(lineFormat, database, table, rows)
-              out.fold(println(lines.mkString("\n")))(_.send(lines))
-            }
-        }
-      Console.out.flush()
-    try changesLoop(run)
-    finally out.foreach(_.close())
-
-    def changesLoop(run: (Long, Option[Long]) => Unit): Unit =
-      (from, subscription) match
-        case (Some(start), None) if !follow =>
-          run(start, to)
-        case (None, Some(s)) if to.isEmpty =>
-          val feed = WvletChangesFeed(database, table, s, profile)
-          // At least once: the cursor moves only after the changes up to `head` are written
-          def poll(): Boolean =
-            feed
-              .pending()
-              .map { (cursor, head) =>
-                // The range pending() checked, so the advance covers exactly what was written
-                run(cursor, Some(head))
-                // A PrintStream keeps its errors, such as of a reader that ended
-                if out.isEmpty && Console.out.checkError() then
-                  throw StatusCode
-                    .TASK_FAILED
-                    .newException(
-                      s"Can't write the changes to standard output, so the subscription ${s} " +
-                        "stays where it was"
-                    )
-                feed.advance(head)
-              }
-              .isDefined
-          poll()
-          while follow do
-            if !poll() then
-              Sleep.sleepMillis(WvletChangesFeed.PollIntervalMillis)
-        case _ =>
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(
-              "wvlet changes needs --from <version> [--to <version>] or --subscription <name> " +
-                "[--follow]: find a version with show versions in <table>"
-            )
-  }
 
   private def runQuery(opt: WvletCliCompileOption, runOpt: WvletCliRunOption): Unit =
     // Before the query runs, as it may write
@@ -568,29 +444,6 @@ object WvletCliCommands:
       else
         "http"
     s"${scheme}://${host}:${port}"
-
-  /**
-    * The query `wvlet changes` runs: import the database at `database` (with the AWS `profile`) and
-    * read `changes(table, from: from[, to: to])`
-    */
-  def changesQuery(
-      database: String,
-      table: String,
-      from: Long,
-      to: Option[Long],
-      profile: Option[String]
-  ): String =
-    // A single-quoted string takes '' for a quote, and a backquoted name any name without `
-    def quoted(s: String) = s"'${s.replace("'", "''")}'"
-    if table.isEmpty || table.contains('`') || table.split("\\.", -1).exists(_.isEmpty) then
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(s"wvlet changes takes a table name such as orders or sales.orders: ${table}")
-    val name        = table.split("\\.").map(p => s"`${p}`").mkString(".")
-    val withProfile = profile.fold("")(p => s" with profile: ${quoted(p)}")
-    val range       = s"from: ${from}" + to.fold("")(t => s", to: ${t}")
-    s"import database ${quoted(database)} as changes_db${withProfile}\n" +
-      s"from changes(changes_db.${name}, ${range})"
 
   /** Throws the first error of a result, as a [[wvlet.lang.api.WvletLangException]] */
   def throwFirstError(r: QueryResult): Unit = r

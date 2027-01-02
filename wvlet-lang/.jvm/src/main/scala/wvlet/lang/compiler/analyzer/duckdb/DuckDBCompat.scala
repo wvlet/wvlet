@@ -19,7 +19,7 @@ import java.sql.ResultSet
 /**
   * JVM DuckDB backend over the DuckDB JDBC driver. The driver is optional: wvlet-lang does not
   * depend on it, and it is available only when added to the classpath (e.g., the CLI's lib folder,
-  * or in tests) or installed by `wvlet install duckdb`. Without it, [[isAvailable]] and
+  * or in tests) or installed by `wvlet plugin install duckdb`. Without it, [[isAvailable]] and
   * [[canExecute]] report `false`, like Native without libduckdb, and file references are left for
   * the wvlet engine to read. Typing files never installs the driver.
   */

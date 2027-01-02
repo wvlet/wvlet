@@ -22,8 +22,8 @@ import wvlet.uni.http.HttpMaxRetryException
 import wvlet.uni.http.Request
 
 /**
-  * Where `wvlet changes --sink <uri>` sends changes: each call of [[send]] carries the lines of one
-  * transaction and returns once the sink has acknowledged them, so the command advances a
+  * Where `wvlet store changes --sink <uri>` sends changes: each call of [[send]] carries the lines
+  * of one transaction and returns once the sink has acknowledged them, so the command advances a
   * subscription only past what the sink holds (at least once)
   */
 trait WvletChangeSink extends AutoCloseable:
@@ -51,14 +51,14 @@ object WvletChangeSink:
     if !uri.contains("://") then
       throw StatusCode
         .INVALID_ARGUMENT
-        .newException("wvlet changes --sink takes an http(s):// or kafka:// URI")
+        .newException("wvlet store changes --sink takes an http(s):// or kafka:// URI")
     scheme match
       case "http" | "https" if WvletChangeSinkCompat.canBlock =>
         WebhookChangeSink(uri)
       case "http" | "https" =>
         throw StatusCode
           .NOT_IMPLEMENTED
-          .newException("wvlet changes --sink http(s):// needs the JVM or native wvlet CLI")
+          .newException("wvlet store changes --sink http(s):// needs the JVM or native wvlet CLI")
       case other =>
         WvletChangeSinkCompat
           .providers

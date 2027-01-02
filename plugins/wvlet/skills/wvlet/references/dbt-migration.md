@@ -60,7 +60,7 @@ A model's config comes from these places. The first one that sets a key wins:
 
 ## Port a model
 
-- For SQL without Jinja, `wvlet to_wvlet "<sql>"` gives a first version. It refuses `a || b`: write that
+- For SQL without Jinja, `wvlet convert "<sql>"` gives a first version. It refuses `a || b`: write that
   part by hand (see [Mappings](#mappings)). For SQL with Jinja, take
   dbt's own rendering from `target/compiled/<project>/models/...` if the folder exists, and
   replace the full table names in it by model names. The compiled SQL of an incremental model may hold the

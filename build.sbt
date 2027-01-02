@@ -8,7 +8,7 @@ import scala.language.implicitConversions
 import WvletBuildKeys.*
 
 val UNI_VERSION = "2027.1.0"
-// The Kafka client of `wvlet changes --sink kafka://` (wvlet-kafka, JVM only)
+// The Kafka client of `wvlet store changes --sink kafka://` (wvlet-kafka, JVM only)
 val KAFKA_CLIENTS_VERSION = "4.4.0"
 
 val TRINO_VERSION          = "484"
@@ -17,7 +17,7 @@ val SCALAJS_DOM_VERSION    = "2.8.1"
 val DUCKDB_JDBC_VERSION    = "2.0.1.0"
 val SNOWFLAKE_JDBC_VERSION = "4.4.2"
 val HIVE_JDBC_VERSION      = "4.2.1"
-// SHA-256 of the driver jars on Maven Central, checked by `wvlet install`. Update with the
+// SHA-256 of the driver jars on Maven Central, checked by `wvlet plugin install`. Update with the
 // versions: JdbcDriverTest fails until they match
 val DUCKDB_JDBC_SHA256    = "3f55cea5cac918c8b4f0519be019f2323fffbdc482dfcd5f73f54189ba9ad5ce"
 val SNOWFLAKE_JDBC_SHA256 = "8dcc192a7d5452f29c49a21d2f4e347ec3591fb138345ce9a00f15cafb67d2f8"
@@ -30,7 +30,7 @@ val CUDF_VERSION     = "26.12.0"
 // without the native libraries (under 1 MB of 320; .github/scripts/cudf-classes.sh), as CI and the
 // release do. The CLI package includes the GPU plugin only when it is set
 val CUDF_JAR = sys.env.get("CUDF_JAR").filter(_.nonEmpty)
-// SHA-256 of each cudf build that `wvlet install gpu` downloads. Maven Central publishes only SHA-1
+// SHA-256 of each cudf build that `wvlet plugin install gpu` downloads. Maven Central publishes only SHA-1
 // for them: download each jar, check its .sha1, and record its SHA-256 when bumping CUDF_VERSION
 val CUDF_SHA256 = Seq(
   "cuda12"       -> "2e0cfd5bf57061c08f0b429e550a5d4a6e5149db25711860bd1d4027f94e3ed0",
@@ -424,11 +424,11 @@ lazy val lang = crossProject(JVMPlatform, JSPlatform, NativePlatform)
       Seq(
         "org.scala-lang" %% "scala3-compiler" % SCALA_3 % Test,
         // DuckDB is optional at runtime: when the driver is on the classpath or installed by
-        // `wvlet install`, DuckDBCompat uses it for file schema inference. Tests use it as the
+        // `wvlet plugin install`, DuckDBCompat uses it for file schema inference. Tests use it as the
         // conformance oracle
         "org.duckdb" % "duckdb_jdbc" % DUCKDB_JDBC_VERSION % Test
       ),
-    // The driver versions and checksums that `wvlet install` downloads
+    // The driver versions and checksums that `wvlet plugin install` downloads
     Compile / sourceGenerators +=
       Def
         .task {
@@ -561,7 +561,7 @@ lazy val cli = project
       // Package the web assets using Vite.js
       pnpm("run", "--silent", "build-ui")
     },
-    // The GPU accelerator plugin (plugins/gpu, outside lib/): `wvlet install gpu` adds the cudf jar.
+    // The GPU accelerator plugin (plugins/gpu, outside lib/): `wvlet plugin install gpu` adds the cudf jar.
     // Compiling it needs cudf's classes, so the package has it only when CUDF_JAR names a cudf jar
     // (.github/scripts/cudf-classes.sh makes one without the native libraries)
     packGpuPlugin :=
@@ -612,7 +612,7 @@ lazy val cli = project
     testUtil % Test
   )
 
-// The Kafka sink of `wvlet changes --sink kafka://`. Shared CLI code finds it through
+// The Kafka sink of `wvlet store changes --sink kafka://`. Shared CLI code finds it through
 // ServiceLoader (WvletChangeSinkProvider), so only the JVM CLI carries the Java client. The
 // producer writes uncompressed, so the compression codecs' jars stay out of the pack
 lazy val kafka = project
@@ -621,7 +621,7 @@ lazy val kafka = project
     buildSettings,
     noPublish,
     name        := "wvlet-kafka",
-    description := "Kafka sink of wvlet changes",
+    description := "Kafka sink of wvlet store changes",
     libraryDependencies ++=
       Seq(
         ("org.apache.kafka" % "kafka-clients" % KAFKA_CLIENTS_VERSION).excludeAll(
@@ -693,7 +693,7 @@ lazy val engine = crossProject(JVMPlatform, JSPlatform, NativePlatform)
 
 // GPU executor for the in-process engine: runs the plan subtrees it supports on an NVIDIA GPU
 // through cudf-java. JVM only. The CLI package ships its jar as a plugin (plugins/gpu, see
-// packGpuPlugin) without cudf, which `wvlet install gpu` downloads. cudf ships its native
+// packGpuPlugin) without cudf, which `wvlet plugin install gpu` downloads. cudf ships its native
 // libraries per CUDA version and CPU: set CUDF_CLASSIFIER (default cuda13-arm64, e.g. for a DGX
 // Spark; cuda12 for x86_64 with CUDA 12), or CUDF_JAR (see its definition)
 
@@ -777,7 +777,7 @@ lazy val runner = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .jvmSettings(
     jvmNativeSharedSources,
     specRunnerSettings,
-    // The cudf version and jar checksums that `wvlet install gpu` downloads
+    // The cudf version and jar checksums that `wvlet plugin install gpu` downloads
     Compile / sourceGenerators +=
       Def
         .task {
@@ -939,7 +939,7 @@ lazy val vscodeRunner = project
   )
   .dependsOn(runner.js)
 
-// Cross-platform wvlet CLI surface. Same `version` / `compile` / `to_wvlet` / `run` commands
+// Cross-platform wvlet CLI surface. Same `compile` / `convert` / `run` commands
 // across JVM, Node.js, and Scala Native. Depends on wvlet-runner's SHARED sources only
 // (SqlConnector-based execution) — the JVM-only runtime (wvlet-server, flows, JDBC connectors)
 // stays out of the JS/Native bundles. The full-featured `wvlet` JVM command (run / ui / REPL)

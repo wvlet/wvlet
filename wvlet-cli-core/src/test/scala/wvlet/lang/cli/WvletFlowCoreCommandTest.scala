@@ -55,13 +55,12 @@ class WvletFlowCoreCommandTest extends UniTest:
 
   test("name what only the JVM CLI has") {
     withFlows(flows) { dir =>
-      errorOf("session", "cancel", "x", "-w", dir).getMessage shouldContain
-        "wvlet flow session cancel is in the JVM CLI"
       errorOf("run", "Good", "-w", dir, "--run-store", "sqlite").getMessage shouldContain
         "The flow run store sqlite is in the JVM CLI"
-      List("scheduler", "backfill").foreach { sub =>
-        intercept[Throwable](WvletCli.rejectJvmOnlyCommand(Array("flow", sub)))
-          .getMessage shouldContain s"wvlet flow ${sub} is in the JVM CLI"
+      List("scheduler", "backfill", "session cancel", "session resume", "session clean").foreach {
+        sub =>
+          intercept[Throwable](WvletCli.rejectJvmOnlyCommand(("flow" +: sub.split(" "))))
+            .getMessage shouldContain s"wvlet flow ${sub} is in the JVM CLI"
       }
       WvletCli.rejectJvmOnlyCommand(Array("flow", "run", "Good"))
     }

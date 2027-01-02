@@ -22,37 +22,33 @@ import wvlet.uni.cli.launcher.command
 import wvlet.uni.cli.launcher.option
 
 /**
-  * `wvlet catalog expire <database path>` and `wvlet catalog remove-orphans <database path>`,
-  * shared by the JVM, npm, and Native CLIs like [[WvletCatalogCompactCommand]]
+  * `wvlet store expire <database path>` and `wvlet store remove-orphans <database path>`, shared by
+  * the JVM, npm, and Native CLIs like [[WvletStoreCommands]]
   */
-trait WvletCatalogExpireCommand:
+trait WvletStoreExpireCommand:
 
   @command(description =
-    "Expire old versions of an L-Store database: delete the files no retained version reads"
+    "Expire old versions of a database: delete the files that no retained version reads"
   )
   def expire(
-      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      @argument(description = "The database folder, or its s3://, gs://, or az:// URI")
       path: String,
       @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
-  ): Unit = print(
-    WvletCatalogExpireCommand.expire(path, WvletCatalogCompactCommand.options(profile))
-  )
+  ): Unit = print(WvletStoreExpireCommand.expire(path, WvletStoreCommands.options(profile)))
 
   @command(description =
-    "Remove the garbage of an L-Store database: files nothing names, stale staged changes, " +
+    "Remove the garbage of a database: files nothing names, stale staged changes, " +
       "and dropped branches, older than 3 days"
   )
   def `remove-orphans`(
-      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      @argument(description = "The database folder, or its s3://, gs://, or az:// URI")
       path: String,
       @option(prefix = "--aws-profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
-  ): Unit = print(
-    WvletCatalogExpireCommand.removeOrphans(path, WvletCatalogCompactCommand.options(profile))
-  )
+  ): Unit = print(WvletStoreExpireCommand.removeOrphans(path, WvletStoreCommands.options(profile)))
 
-object WvletCatalogExpireCommand:
+object WvletStoreExpireCommand:
   /**
     * Expires the versions of the L-Store database at `path` that its retention policy no longer
     * keeps, and returns the report: the new floor and, per table, the versions expired and the
@@ -77,7 +73,7 @@ object WvletCatalogExpireCommand:
         "bytes"    -> DataType.LongType
       )
       val rows = result.tables.map(t => List(t.table, t.versions.toLong, t.files.toLong, t.bytes))
-      header + WvletCatalogCompactCommand.reportTable(columns, rows)
+      header + WvletStoreCommands.reportTable(columns, rows)
 
   end expire
 
@@ -94,4 +90,4 @@ object WvletCatalogExpireCommand:
     s"deleted ${o.files} orphan files (${o.bytes} bytes), discarded ${o.staging} stale staged " +
       s"changesets, and removed ${o.branches} dropped branches\n"
 
-end WvletCatalogExpireCommand
+end WvletStoreExpireCommand

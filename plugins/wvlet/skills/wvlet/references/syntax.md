@@ -602,18 +602,18 @@ table names. SQL files read a version with `FOR VERSION AS OF 120`. `wvlet build
 models at one version, and a failed build publishes none. `from system.catalogs` lists imported
 databases and `from system.branches` the branches, with `last_commit_millis` and the
 `own_files` / `own_bytes` only each one holds (what `drop branch` frees). A database compacts its file statistics by
-itself after writes; `call compact_catalog()` (or `call prod.compact_catalog()`, or `wvlet catalog compact-catalog <path>`)
+itself after writes; `call compact_catalog()` (or `call prod.compact_catalog()`, or `wvlet store compact <path>`)
 does it now, returns one row whose `content` is `{"root":<version>,"tables":[...]}`, changes no
 query result, and can't run in a `transaction` block; `from system.roots` lists what the root
-holds. `call check()` (or `wvlet catalog check <path>`) checks every branch's log, every data
+holds. `call check()` (or `wvlet store check <path>`) checks every branch's log, every data
 file's size and CRC32, partition sets, and roots, and returns `status` `ok` or `failed` with a JSON
 report; a read of a truncated or missing data file fails with `CORRUPTED_DATA_FILE`. Versions older than the retention window (7 days, at least the latest version) expire:
-`call expire()` (or `wvlet catalog expire <path>`) deletes the files no retained version, snapshot,
+`call expire()` (or `wvlet store expire <path>`) deletes the files no retained version, snapshot,
 or branch reads, and reading an expired version fails with `VERSION_EXPIRED`; `show versions` marks
 them `expired`. Expiry also deletes the log entries of expired versions past 3 days (older wvlet
 releases then refuse the database), and removes garbage older than 3 days (files of failed or discarded writes,
 stale staged changes, dropped branches' logs, superseded roots); `call remove_orphans()` (or
-`wvlet catalog remove-orphans <path>`) does only that. `restore table t` restores the latest
+`wvlet store remove-orphans <path>`) does only that. `restore table t` restores the latest
 dropped `t`, a table or a workspace (or `at version n` the table named `t` then, live or dropped) as a new version that
 keeps its history; `from system.dropped_tables` lists what is restorable, and the latest drop of
 each name stays restorable for `dropped_days` (default 7) whatever the window. `restore` is not
