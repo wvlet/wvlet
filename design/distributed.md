@@ -1025,7 +1025,7 @@ Under `durable`, a query's coordinator state lives in the exchange's object stor
 - Stopping: a server that is stopped neither ends nor purges the durable queries it has records of (`QueryRun.isKept`) and records no end for them, so SIGTERM and SIGKILL behave the same. It ends its other durable queries, and the next server's sweep deletes their objects. A server that stops may still tell its workers that a query ended, so a worker forgets which queries did when it joins a coordinator that doesn't know it.
 - Clients: `WvletStatementClient` asks for a batch again for up to 60 seconds without an answer.
 - Not covered: the query of a `debug` block, which isn't its script's result; a query that had ended when the server died, whose rows were in its memory, and queries of `unrecordedUsers`, which the job store doesn't know.
-- Gate: `DurableRestartTest` kills a server process in the middle of a query (and stops one with SIGTERM) and starts it again.
+- Gate: `DurableRestartTest` kills a server process in the middle of a query (and stops one with SIGTERM) and starts it again, also on a new host with an empty disk, whose state comes from `stateStore`.
 
 ## Scope of v1
 
