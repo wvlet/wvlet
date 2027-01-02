@@ -19,6 +19,8 @@ import wvlet.uni.test.UniTest
 
 /** The change feed and the log's pins, which keep the records a subscriber still needs */
 class LogPinsTest extends UniTest:
+  import HeldLog.eventually
+
   private def put(store: OltpStore, k: Long): Long =
     val tx = store.begin()
     tx.put(Bytes.ofLong(k), Bytes.ofLong(k * 10))
@@ -31,14 +33,6 @@ class LogPinsTest extends UniTest:
     catch
       case e: WvletLangException if e.statusCode == StatusCode.VERSION_EXPIRED =>
         true
-
-  // Flushes and truncation run in the background
-  private def eventually(cond: => Boolean): Boolean =
-    var tries = 0
-    while !cond && tries < 200 do
-      Thread.sleep(20)
-      tries += 1
-    cond
 
   // One log segment per append and a sorted run per commit, so flushes truncate the log at once
   private def openSmall(dir: wvlet.uni.io.IOPath): OltpStore = OltpStore(
@@ -67,7 +61,8 @@ class LogPinsTest extends UniTest:
     store.pin("sub", 1)
     (1L to 30L).foreach(put(store, _))
     // Without the pin, the flushes would truncate the log
-    eventually(store.stats.runs > 0 || store.stats.lsm.flushedVersion > 1)
+    // Flushes and truncation run in the background
+    eventually("nothing is flushed", 4)(store.stats.runs > 0 || store.stats.lsm.flushedVersion > 1)
     store.changes(1, 30).size shouldBe 29
     store.close()
 
@@ -81,7 +76,7 @@ class LogPinsTest extends UniTest:
       reopened.dropPin("sub")
       reopened.pinned shouldBe Map.empty
       (41L to 60L).foreach(put(reopened, _))
-      eventually(expired(reopened, 35)) shouldBe true
+      eventually("version 35 is still in the log", 4)(expired(reopened, 35))
     finally
       reopened.close()
   }

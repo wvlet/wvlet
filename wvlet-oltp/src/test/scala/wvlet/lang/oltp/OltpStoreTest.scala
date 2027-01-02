@@ -396,11 +396,8 @@ class OltpStoreTest extends UniTest:
     write(None)
     write(None)
     write(None)
-    val deadline    = System.currentTimeMillis() + 10000
     def bytes: Long = store.stats.lsm.runs.map(_.bytes).sum
-    while bytes > 50000 && System.currentTimeMillis() < deadline do
-      Thread.sleep(20)
-    (bytes <= 50000) shouldBe true
+    HeldLog.eventually(s"the runs still have ${bytes} bytes", 10)(bytes <= 50000)
     store.close()
   }
 

@@ -28,6 +28,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class ReplicatedCommitLogTest extends UniTest:
+  import HeldLog.eventually
 
   /** A node that can be taken down: every request then fails as a lost connection would */
   private class Switchable(dir: IOPath, val id: Int) extends LogNodeClient:
@@ -177,10 +178,7 @@ class ReplicatedCommitLogTest extends UniTest:
     put(s, "k11", "v") shouldBe 11L
     // The returning node gets the versions it missed with the next delivery, which may finish
     // after the majority answered
-    val deadline = System.currentTimeMillis() + 5000
-    while log.writer.tookBy(2) < 11L && System.currentTimeMillis() < deadline do
-      Thread.sleep(10)
-    log.writer.tookBy(2) shouldBe 11L
+    eventually(s"node 2 took ${log.writer.tookBy(2)}", 5)(log.writer.tookBy(2) == 11L)
     c.nodes(2).node.get.length shouldBe 11L
     c.nodes(1).kill()
     c.nodes(2).kill()
@@ -200,10 +198,9 @@ class ReplicatedCommitLogTest extends UniTest:
     c.nodes(0).restart()
     put(b, "k11", "v") shouldBe 11L
     // The returning node's delivery may finish after the majority answered
-    val deadline = System.currentTimeMillis() + 5000
-    while c.nodes(0).node.get.epoch < 2L && System.currentTimeMillis() < deadline do
-      Thread.sleep(10)
-    c.nodes(0).node.get.epoch shouldBe 2L
+    eventually(s"node 0 is in epoch ${c.nodes(0).node.get.epoch}", 5)(
+      c.nodes(0).node.get.epoch == 2L
+    )
     b.close()
     c.close()
   }
@@ -380,9 +377,7 @@ class ReplicatedCommitLogTest extends UniTest:
     val b = c.openLog("b")
     b.append(records("b", 1 to 5))
     // Restart only after the append's delivery to node 2 failed, or node 2 could take it
-    val deadline = System.currentTimeMillis() + 5000
-    while c.nodes(2).offered < 5L && System.currentTimeMillis() < deadline do
-      Thread.sleep(10)
+    eventually(s"node 2 was offered ${c.nodes(2).offered}", 5)(c.nodes(2).offered >= 5L)
     c.nodes(2).refusesDeliveries = true
     c.nodes(2).restart()
     b.truncateBefore(4)
@@ -395,11 +390,7 @@ class ReplicatedCommitLogTest extends UniTest:
     c.close()
   }
 
-  private def waitUntil(cond: => Boolean): Unit =
-    val deadline = System.currentTimeMillis() + 10000
-    while !cond && System.currentTimeMillis() < deadline do
-      Thread.sleep(5)
-    cond shouldBe true
+  private def waitUntil(cond: => Boolean): Unit = eventually("the nodes don't get there", 10)(cond)
 
   private def records(vs: Range): IndexedSeq[TxnRecord] = vs.map(v =>
     TxnRecord(v.toLong, IndexedSeq(Write(Bytes(s"k${v}"), Some(Bytes("v")))))

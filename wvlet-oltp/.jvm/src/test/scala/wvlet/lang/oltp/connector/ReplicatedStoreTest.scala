@@ -94,11 +94,7 @@ class ReplicatedStoreTest extends UniTest:
     finally tx.rollback()
 
   private def writerOf(servers: Seq[ReplicatedStore]): ReplicatedStore =
-    val deadline = System.nanoTime() + 60.seconds.toNanos
-    while !servers.exists(_.isWriter) do
-      if System.nanoTime() > deadline then
-        fail("No server became the writer")
-      Thread.sleep(10)
+    HeldLog.eventually("No server became the writer", 60)(servers.exists(_.isWriter))
     servers.find(_.isWriter).get
 
   test("should go on with every commit on another server when the writer stops") {
@@ -219,10 +215,7 @@ class ReplicatedStoreTest extends UniTest:
       Thread.sleep(1500)
       put(first, 2L, "v2")
       d.close()
-      val deadline = System.nanoTime() + 20.seconds.toNanos
-      while c.epoch <= epoch && System.nanoTime() < deadline do
-        Thread.sleep(20)
-      c.epoch > epoch shouldBe true
+      HeldLog.eventually(s"The epoch is still ${c.epoch}")(c.epoch > epoch)
       rows(writerOf(Seq(first, b))) shouldBe Seq((1L, "v1"), (2L, "v2"))
     }
   }
@@ -234,10 +227,7 @@ class ReplicatedStoreTest extends UniTest:
       put(first, 1L, "v1")
       servers.filterNot(_ eq first).foreach(_.close())
       // It can't know whether the others follow a new writer
-      val deadline = System.nanoTime() + 20.seconds.toNanos
-      while first.isWriter && System.nanoTime() < deadline do
-        Thread.sleep(10)
-      first.isWriter shouldBe false
+      HeldLog.eventually("The only server left still writes")(!first.isWriter)
       intercept[WvletLangException](rows(first)).statusCode shouldBe StatusCode.UNEXPECTED_STATE
     }
   }
