@@ -76,18 +76,21 @@ class DurableRestartTest extends UniTest with Eventually:
 
   /**
     * A server and two workers as processes, over the exchange location `s3` serves. Tables are in a
-    * warehouse of the kind `storage` (a property of the connector)
+    * warehouse of the kind `storage` (a property of the connector). With `stateInBucket`, the
+    * server can [[moveToNewHost]]
     */
-  private class Site(storage: String) extends AutoCloseable:
-    val dir: Path        = Files.createTempDirectory("wvlet-restart").toRealPath()
-    val s3: FakeS3Server = FakeS3Server()
+  private class Site(storage: String, stateInBucket: Boolean) extends AutoCloseable:
+    val dir: Path = Files.createTempDirectory("wvlet-restart").toRealPath()
+    // The disk of the server's host
+    private var host: Path = dir.resolve("host-1")
+    val s3: FakeS3Server   = FakeS3Server()
     // After the store, which takes a free port too
     val Seq(port, clusterPort)  = freePorts(2)
     private var server: Process = null
     private var workers         = Seq.empty[LaunchedWorker]
 
     private def write(name: String, content: String): String =
-      val p = dir.resolve(name)
+      val p = host.resolve(name)
       Files.createDirectories(p.getParent)
       Files.writeString(p, content).toString
 
@@ -120,7 +123,12 @@ class DurableRestartTest extends UniTest with Eventually:
     grantAlice(Seq("items", "orders"))
     write(
       "home/.wvlet/server/server.jsonc",
-      """{"clusterMode": "cluster", "clusterExchange": "s3://restart-test/exchange"}"""
+      s"""{"clusterMode": "cluster", "clusterExchange": "s3://restart-test/exchange"${
+          if stateInBucket then
+            """, "stateStore": "s3://restart-test/state""""
+          else
+            ""
+        }}"""
     )
 
     write(
@@ -133,17 +141,30 @@ class DurableRestartTest extends UniTest with Eventually:
 
     private val serverLog = dir.resolve("server.log").toFile
 
+    /**
+      * Lose the stopped server's disk. The next one starts on another, with the operator's settings
+      */
+    def moveToNewHost(): Unit =
+      if server.isAlive then
+        fail("The server still runs")
+      val lost = host
+      host = dir.resolve("host-2")
+      Seq("server/api-keys.json", "server/access.json", "server/server.jsonc", "profiles.json")
+        .map(f => s"home/.wvlet/${f}")
+        .foreach(f => write(f, Files.readString(lost.resolve(f))))
+      IO.deleteRecursively(lost.toString)
+
     def startServer(): Unit =
       val jvm = ProcessHandle.current().info().command().get()
       val pb  = ProcessBuilder(
         jvm,
         "-Xmx1g",
-        s"-Duser.home=${dir}/home",
+        s"-Duser.home=${host}/home",
         "-cp",
         WorkerLauncher.LocalProcess.currentClasspath,
         "wvlet.lang.server.DurableServerMain",
         "-w",
-        dir.resolve("work").toString,
+        host.resolve("work").toString,
         "--profile",
         "local",
         "--port",
@@ -151,10 +172,10 @@ class DurableRestartTest extends UniTest with Eventually:
         "--cluster-port",
         clusterPort.toString
       ).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(serverLog))
-      Files.createDirectories(dir.resolve("work"))
+      Files.createDirectories(host.resolve("work"))
       environment.foreach((k, v) => pb.environment().put(k, v))
       pb.environment().put(ClusterToken.Env, token)
-      pb.environment().put(WvletHome.EnvName, s"${dir}/home/.wvlet")
+      pb.environment().put(WvletHome.EnvName, s"${host}/home/.wvlet")
       server = pb.start()
       eventually(s"the server; see ${serverLog}") {
         if !server.isAlive then
@@ -225,7 +246,8 @@ class DurableRestartTest extends UniTest with Eventually:
 
     private def logTail: String = Files.readString(serverLog.toPath).takeRight(6000)
 
-    def exchangeKeys: Seq[String] = s3.store.keys.toSeq
+    def exchangeKeys: Seq[String] =
+      s3.store.keys.filter(_.startsWith("s3://restart-test/exchange/")).toSeq
 
     override def close(): Unit =
       if server != null then
@@ -272,8 +294,12 @@ class DurableRestartTest extends UniTest with Eventually:
       |group by o.o_orderpriority agg l.l_quantity.sum as q, _.count as n
       |order by o_orderpriority""".stripMargin
 
-  private def withSite[A](f: Site => A, storage: String = "warehouse"): A =
-    val site = Site(storage)
+  private def withSite[A](
+      f: Site => A,
+      storage: String = "warehouse",
+      stateInBucket: Boolean = false
+  ): A =
+    val site = Site(storage, stateInBucket)
     try
       site.startServer()
       site.startWorkers()
@@ -339,6 +365,75 @@ class DurableRestartTest extends UniTest with Eventually:
       }
       client.close()
     }
+  }
+
+  test("should go on with a query and a write on a new host after the server's host was lost") {
+    // Holds `submit`'s query after a task, and starts a server with an empty disk in its place.
+    // Returns the query's id, after checking that the tasks that committed didn't run again
+    def loseHostIn(site: Site)(submit: => String)(result: String => Unit): String =
+      eventually("the exchange to go")(onlyEpochs(site.exchangeKeys))
+      val gate = CommitGate(site.s3, free = 1)
+      val id   = submit
+      gate.awaitHeld()
+      site.stopServer(kill = true)
+      val lostAt = System.nanoTime()
+      def since  = s"${(System.nanoTime() - lostAt) / 1000000} ms"
+      site.moveToNewHost()
+      val written = ConcurrentLinkedQueue[String]()
+      site.s3.store.afterWrite = (_, uri) => written.add(uri.key)
+      gate.open()
+      site.startServer()
+      info(s"A new host answered ${since} after the server was killed")
+      result(id)
+      info(s"The query on it ended ${since} after the server was killed")
+      val done = gate.committed.asScala.toSeq.map(_.stripSuffix("_commit"))
+      done.size shouldBe 1
+      written.asScala.filter(_.startsWith(done.head)).toSeq shouldBe Nil
+      // The workers that the lost server had joined the new one
+      written.asScala.exists(_.contains(s"/${QueryJournal.AttemptsPerEpoch + 1}/")) shouldBe true
+      id
+
+    withSite(
+      { site =>
+        val client   = site.client(alice)
+        val expected = client.execute(join).rows.toList
+        expected.size shouldBe 5
+        var rows: CompletableFuture[List[Any]] = null
+        val id                                 =
+          loseHostIn(site) {
+            val r = client.execute(join)
+            rows = CompletableFuture.supplyAsync(() => r.rows.toList)
+            r.queryId
+          } { _ =>
+            // The client that waited gets them
+            rows.get(90, TimeUnit.SECONDS) shouldBe expected
+          }
+        val d = site.detail(alice, id)
+        d.summary.status shouldBe QueryStatus.FINISHED
+        d.summary.user shouldBe Some("alice")
+        d.enginePlans.head shouldContain "Resumed["
+        eventually("the job history")(site.job(alice, id).state == JobState.FINISHED)
+        client.close()
+      },
+      stateInBucket = true
+    )
+
+    withSite(
+      { site =>
+        val rows = join.linesIterator.toSeq.init.mkString("\n")
+        val id   =
+          loseHostIn(site)(site.submit(root, s"${rows}\nsave to saved")) { id =>
+            eventually("the end of the write")(site.job(root, id).state.isFinished)
+          }
+        site.job(root, id).error shouldBe None
+        site.job(root, id).state shouldBe JobState.FINISHED
+        val client                         = site.client(root)
+        def read(query: String): List[Any] = client.execute(query).rows.toList
+        read("from saved order by o_orderpriority") shouldBe read(join)
+        client.close()
+      },
+      stateInBucket = true
+    )
   }
 
   test("should go on with a query on a warehouse table, at the snapshot it started with") {
