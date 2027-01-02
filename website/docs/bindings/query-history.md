@@ -5,8 +5,6 @@ description: "See which Wvlet queries your programs ran, how long they took, and
 
 # Query History
 
-*Not released yet: newer than 2026.12.3.*
-
 Wvlet records the queries that your programs run in-process, so that you can find a slow or failed query afterwards. It works from every language, needs no setup, and stays on your computer. List the latest queries:
 
 ```bash

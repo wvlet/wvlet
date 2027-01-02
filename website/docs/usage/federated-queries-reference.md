@@ -87,8 +87,8 @@ Set these in a connector's `properties` in `~/.wvlet/profiles.json`:
 | --- | --- | --- |
 | `maxRemoteRows` | 1,000,000 for Trino, Snowflake, and Hive, off for others | Rows a statement may read from this connector into the Wvlet engine; `0` turns the limit off |
 | `acceptLocalRows` | `false` | Let rows and join keys of engine tables, imported databases, and local files be sent into this connector's queries and copies |
-| `sharedTables` | none | Connectors with the same name here have the same tables, so [a query may move between them](../engines/which-engine.md#let-queries-move-between-warehouses) *Not released yet: newer than 2026.12.3.* |
-| `engineLearning` | `on` | Whether past runs on a server move the queries of this connector: `on`, `off`, or `trials` (also try other engines) *Not released yet: newer than 2026.12.3.* |
+| `sharedTables` | none | Connectors with the same name here have the same tables, so [a query may move between them](../engines/which-engine.md#let-queries-move-between-warehouses) |
+| `engineLearning` | `on` | Whether past runs on a server move the queries of this connector: `on`, `off`, or `trials` (also try other engines) |
 | `shipRows` | `false` | Let this connector's rows and join keys be sent into other connectors' queries and copies |
 | `shipMaxRows` | 1,000 | Rows of one input sent into this connector's query as `VALUES`, and of each `INSERT` batch of a copy |
 | `shipMaxBytes` | 262,144 | Bytes of SQL text for all inputs sent into this connector's queries of a statement, and of each `INSERT` batch of a copy |

@@ -80,8 +80,6 @@ Wvlet shell basically uses [GNU readline](https://readline.kablamo.org/emacs.htm
 
 ### Completion
 
-*Not released yet: newer than 2026.12.3 (names and keywords).*
-
 Press tab to complete the word before the cursor. When several names match, tab lists them, with the likeliest ones first. For example, after `from`, it lists only what a query can read, and after `where` or `select`, the columns of the query do:
 
 ```

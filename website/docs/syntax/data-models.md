@@ -143,7 +143,7 @@ limit 5
 
 The name stands for the query, as the name of a [model](#define-a-model) does. The query runs again each time you read the name, so it returns the current rows of its tables, and `random()` returns a new number. Unlike SQL views, which are registered in the system catalog, the name is available only in the current scope, such as the current `wvlet` shell session. To keep the rows of a result, save it as a table; see [Managing Tables and Schemas](./table-management.md).
 
-To correct a query or a model in a session, define its name again. *Not released yet: newer than 2026.12.3 (in 2026.12.3, later queries keep reading the first definition).*
+To correct a query or a model in a session, define its name again.
 
 Later queries read the newest definition:
 

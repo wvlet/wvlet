@@ -483,7 +483,7 @@ When the window moves, for example on the next day, the build deletes the rows t
 
 Right and full joins, window functions without `partition by` or over the result of another window function, nested aggregations, subqueries, `order by`, and `limit` rebuild the model when a source changes, with the reason shown, for example `full (orders changed, full join has no delta rule)`. To avoid a rebuild for nested aggregations, split them into one incremental model per aggregation.
 
-A model written with [`with` clauses](./data-models.md#name-a-subquery-with-with) refreshes as if each subquery were written where it is read. The last subquery can end in an aggregation, but an aggregation that another subquery or a join reads is a nested one. The reason names the subquery, for example `full (orders changed, aggregation in the CTE totals has no delta rule)`: make that one an incremental model of its own. *Not released yet: newer than 2026.12.3 (in 2026.12.3, every change rebuilds such a model).*
+A model written with [`with` clauses](./data-models.md#name-a-subquery-with-with) refreshes as if each subquery were written where it is read. The last subquery can end in an aggregation, but an aggregation that another subquery or a join reads is a nested one. The reason names the subquery, for example `full (orders changed, aggregation in the CTE totals has no delta rule)`: make that one an incremental model of its own.
 
 A model also rebuilds:
 

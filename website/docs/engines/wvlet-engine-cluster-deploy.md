@@ -89,7 +89,7 @@ docker run --rm ghcr.io/wvlet/wvlet:<version> version
 ```
 
 - A server reads its files from `~/.wvlet/server/`. To keep them on the host, mount a folder that has `server/` in it, and name it: `-v /srv/wvlet-config:/etc/wvlet -e WVLET_HOME=/etc/wvlet`. User 1000 must be able to read the files, and to write `access.json` for `grant` to work.
-- A server keeps deployed projects and its job history in the [`server-state` folder](../usage/remote-server.md#server-state) of the same place, `~/.wvlet` or `WVLET_HOME`. Mount a disk there to keep them when the container is replaced, or [keep them in a bucket](../usage/remote-server.md#state-store). If the server can't write to that folder, name others on a disk with `projectsDir` and `jobsDir` in `server.jsonc`: it doesn't start otherwise. *Not released yet: newer than 2026.12.3 (the `server-state` folder and the bucket).*
+- A server keeps deployed projects and its job history in the [`server-state` folder](../usage/remote-server.md#server-state) of the same place, `~/.wvlet` or `WVLET_HOME`. Mount a disk there to keep them when the container is replaced, or [keep them in a bucket](../usage/remote-server.md#state-store). If the server can't write to that folder, name others on a disk with `projectsDir` and `jobsDir` in `server.jsonc`: it doesn't start otherwise.
 - A process uses up to 75% of its container's memory limit as Java heap. If you set `JAVA_OPTS`, add `-XX:MaxRAMPercentage=75` or an `-Xmx` to it, since it replaces the image's own.
 - Mount a disk at `/tmp`, where operators and results that don't fit in memory go.
 - Give a stopped worker time to finish its tasks: `docker stop -t 330`.
@@ -136,7 +136,7 @@ docker run --rm ghcr.io/wvlet/wvlet:<version> version
 
 ## AWS ECS
 
-The server can start its workers as containers on [AWS ECS](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/Welcome.html) when queries need them, and stop them afterwards. Large queries then get many CPUs, and you pay for no worker while none runs. The server itself runs anywhere in the same private network, such as on an EC2 instance set up with [systemd](#systemd). A [template](../usage/aws.md) sets up both, with the steps below done. *Not released yet: newer than 2026.12.3.*
+The server can start its workers as containers on [AWS ECS](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/Welcome.html) when queries need them, and stop them afterwards. Large queries then get many CPUs, and you pay for no worker while none runs. The server itself runs anywhere in the same private network, such as on an EC2 instance set up with [systemd](#systemd). A [template](../usage/aws.md) sets up both, with the steps below done.
 
 1. Store the content of [`cluster-token`](#server-files) in AWS Secrets Manager:
 
