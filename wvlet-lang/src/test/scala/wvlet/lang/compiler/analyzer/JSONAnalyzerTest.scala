@@ -175,6 +175,11 @@ class JSONAnalyzerTest extends UniTest:
               JSONAnalyzer.analyzePrefix(gzipped.path, isJsonLines, sample, first, isGzip = true)
             )
             (i, sample, first, gunzipped) shouldBe (i, sample, first, whole)
+            // A path as written on Windows, which plain files accept on each platform
+            val windowsPath = gzipped.path.replace('/', '\\')
+            columnTypes(
+              JSONAnalyzer.analyzePrefix(windowsPath, isJsonLines, sample, first, isGzip = true)
+            ) shouldBe whole
         }
     finally FileSystem.deleteRecursively(dir)
   }
