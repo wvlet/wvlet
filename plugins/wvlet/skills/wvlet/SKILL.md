@@ -18,6 +18,8 @@ here matches the compiler version this skill ships with.
 1. Write the query one operator per line, starting with `from`.
 2. Check it without a database: `wvlet compile -f query.wv` (or `wvlet compile "<query>"`).
    Errors name the line and column. Add `--target trino` for another SQL dialect.
+   After editing a project, run `wvlet compile` without a query: it checks every `.wv` file in the
+   folder and below, lists all errors, and exits 1 if there are any.
 3. Run it: `wvlet run -f query.wv`, or `wvlet run "from 'data.parquet' limit 10"`.
    On the default wvlet engine, a function it does not bind fails at compile time with
    `FUNCTION_NOT_FOUND`: use the standard library function the message names, or `-t duckdb`.
@@ -140,7 +142,8 @@ follow [references/dbt-migration.md](references/dbt-migration.md).
 
 | Command | Purpose |
 |---------|---------|
-| `wvlet compile -f q.wv [--target trino]` | Print the generated SQL; fastest syntax and type check |
+| `wvlet compile` | Check every `.wv` file here and below; lists all errors, exits 1 on any |
+| `wvlet compile -f q.wv [--target trino]` | Print the generated SQL of one query |
 | `wvlet run -f q.wv` / `wvlet run "<query>"` | Run on the wvlet engine, or on `-t duckdb` / `-p <profile>`; `--format csv` |
 | `wvlet convert "<sql>"` | Convert SQL to Wvlet |
 | `wvlet init <folder>` | Create a small project that `wvlet build` builds as is |

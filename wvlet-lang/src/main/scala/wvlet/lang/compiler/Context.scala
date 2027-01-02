@@ -831,7 +831,9 @@ case class Context(
         // engine on purpose, so they never count as user-visible duplicates
         val defining      = entries.filterNot(e => e.unit.isPreset || e.isOfSession)
         val definingFiles =
-          if defining.map(_.fileName).distinct.size == defining.size then
+          if !global.compilerOptions.checksAllUnits &&
+            defining.map(_.fileName).distinct.size == defining.size
+          then
             defining.map(_.fileName)
           else
             defining.distinctBy(e => projectPathOf(e.unit)).map(_.path)
@@ -946,10 +948,10 @@ case class Context(
     * @param path
     * @return
     */
-  def getDataFile(path: String): String =
+  def getDataFile(path: String, at: SourceLocation): String =
     findDataFile(path) match
       case None =>
-        throw StatusCode.FILE_NOT_FOUND.newException(s"${path} is not found")
+        throw StatusCode.FILE_NOT_FOUND.newException(s"${path} is not found", at)
       case Some(f) =>
         f
 

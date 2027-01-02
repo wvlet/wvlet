@@ -28,6 +28,7 @@ import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.Phase
 import wvlet.lang.compiler.QueryLimits
 import wvlet.lang.compiler.TermName
+import wvlet.lang.compiler.SourceLocator
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.ValSymbolInfo
@@ -154,6 +155,7 @@ object Typer extends Phase("typer") with LogSupport:
       val strict = context.global.compilerOptions.failOnTypeErrors
       preScanCtx
         .typerErrors
+        .filterNot(_ => context.global.compilerOptions.checksAllUnits)
         .find(e => e.isFatal || (strict && e.severity == TyperError.Severity.Error))
         .foreach { first =>
           throw first.statusCode.newException(first.message, first.sourceLocation(using context))
@@ -1834,7 +1836,9 @@ object Typer extends Phase("typer") with LogSupport:
   private def resolveQueryFileRef(r: FileRef)(using ctx: Context): Relation =
     ctx.findCompilationUnit(r.filePath) match
       case None =>
-        throw StatusCode.FILE_NOT_FOUND.newException(s"${r.path} is not found")
+        throw StatusCode
+          .FILE_NOT_FOUND
+          .newException(s"${r.filePath} is not found", SourceLocator.locationOf(r))
       case Some(unit) =>
         val outer   = ctx.global.readingQueryFiles
         val readers =

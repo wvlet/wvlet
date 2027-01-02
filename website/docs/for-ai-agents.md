@@ -198,6 +198,7 @@ wvlet run "from 'data.parquet' limit 10"     # run a query
 
 | Command | What it does |
 |---------|--------------|
+| `wvlet compile` | Check every `.wv` file in this folder and below without running it, and exit with 1 on errors. *Not released yet: newer than 2027.1.0 (without a query).* |
 | `wvlet compile -f query.wv` | Print the generated SQL. `-t trino` picks another dialect than DuckDB |
 | `wvlet run -f query.wv` | Run a file or a query string |
 | `wvlet convert "<sql>"` | Convert SQL to Wvlet |

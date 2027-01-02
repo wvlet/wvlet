@@ -25,6 +25,7 @@
 
 | Command | Purpose |
 |---------|---------|
+| `wvlet compile`, `wvlet compile -w <folder>` | Check every `.wv` file of the folder and below: syntax, types, and columns. Lists all errors and exits 1 on any. Connects to no database: tables that no file defines are listed as not checked (`wvlet catalog import` declares them) |
 | `wvlet compile "<query>"`, `wvlet compile -f q.wv` | Print the SQL; checks syntax and types |
 | `wvlet compile -f q.wv --target trino` | SQL for another engine (`duckdb`, `trino`, `snowflake`, `hive`) |
 | `wvlet compile -f q.wv --strict` | Fail on typing errors too, and on columns the input is known not to have |
@@ -32,7 +33,7 @@
 | `wvlet run --inline "from m"` | Run every model from its definition; by default `run` and the REPL read the tables of `wvlet build` |
 | `wvlet run --timeout 30s "<query>"` | Stop a run that takes longer (`500ms`, `5m`, `1h`) with `OPERATION_TIMED_OUT` and exit 1. `wv --timeout 30s` applies it to each query |
 | `wvlet run -f q.wv --format csv` | Print every row of the last result as CSV. The default box shows 40 rows, and `10,000+ rows` means the total was not counted |
-| `wvlet convert "<sql>"` | Convert SQL to Wvlet |
+| `wvlet convert "<sql>"`, `wvlet convert -t trino -f q.sql` | Convert SQL to Wvlet; `-t` is the engine the SQL is written for |
 | `wvlet model extract <files or folders> [-o <folder>] [--verify] [-p profile]` | Propose shared models for the scans, joins, and aggregations that several `.wv`/`.sql` queries repeat, with each query rewritten to read one; `--verify` compares each query's rows with its rewrite's (DuckDB or Trino profile) |
 | `wvlet init <folder>` | Create a small project in a new or empty folder: `wvlet.json`, a CSV file, two models with keys, a data test, and a README. `wvlet build` builds it with no profile |
 | `wvlet build [-s sel] [--dry-run [--sql] [--rows]] [--full-refresh] [--skip-tests] [--var name=value]` | Build materialized models in dependency order and run their data tests on the built rows; `--dry-run` shows what an edit changes instead, and `--rows` with it also compares rows (runs the queries); `--full-refresh` rebuilds `incremental` models instead of skipping them or applying only changed rows |
@@ -74,7 +75,7 @@ The Homebrew `wvlet` runs `run`, `build`, and `init` on a bundled native binary 
 
 `run`, `repl`, and `build` take `--allow-udf-dir <dir>` (repeatable) to run script functions (`def f(x: string): long = native 'udf/f.py'`) found there, `--udf-env <NAME>` to pass an environment variable to them, and `--udf-launcher "<command>"` to run them under a sandbox command.
 
-`compile`, `convert`, `run`, and `repl` share `-p, --profile <name>`, `-t <engine>`,
+`compile`, `run`, and `repl` share `-p, --profile <name>`, `-t <engine>`,
 `-w <folder>` (working folder), `--catalog`, and `--schema`; `-l debug` gives debug logs. On a
 wvlet server (`run -t wvlet --host ...`), `--catalog`, `--schema`, and `--var` are errors. `build`
 and `flow` without `-w` use the nearest folder holding a `wvlet.json` (see models.md), whose

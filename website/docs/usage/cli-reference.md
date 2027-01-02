@@ -32,7 +32,7 @@ The usage lines below name the options of each command. `[options]` stands for t
 
 ### Query options
 
-`compile`, `convert`, and `run` take the query as an argument or from a file, with these options:
+`compile` and `run` take the query as an argument or from a file, with these options:
 
 | Option | Description |
 |--------|-------------|
@@ -141,7 +141,7 @@ Scripts see only `PATH` and `LANG` unless `--udf-env` passes a variable, and run
 
 ### `wvlet compile`
 
-Compile Wvlet queries to SQL.
+Check the `.wv` files of a folder, or print the SQL of a query. Neither runs a query.
 
 ```bash title="Usage"
 wvlet compile [query options] [<query>]
@@ -149,7 +149,37 @@ wvlet compile [query options] [<query>]
 
 It takes the [query options](#query-options).
 
-**Examples:**
+#### Check every query of a folder
+
+*Not released yet: newer than 2027.1.0 (`wvlet compile` without a query).*
+
+Without a query, `wvlet compile` checks every `.wv` file in the working folder and below. It lists the errors of all files, and exits with 1 if there are any:
+
+```bash
+wvlet compile              # the current folder
+wvlet compile -w queries   # another folder
+```
+
+```text
+[COLUMN_NOT_FOUND] Column not found: emial (available: id, email, age)
+  --> reports/emails.wv:2:8
+   |
+ 2 | select emial, id
+   |        ^
+
+Not checked: no file here defines these tables, which may exist in your database
+  orders (reports/orders.wv:1)
+
+Checked 3 .wv files: 1 error in 1 file
+```
+
+- It finds syntax errors, wrong types, and columns that a table, model, or data file doesn't have.
+- It connects to no database, so it doesn't know the columns of a table that only your database has, and lists it as not checked. To check queries on such tables, [import the catalog](catalog-import.md).
+- When an error may come from a mistake in another file, a `note` names that file.
+- The files are checked as one project for the DuckDB dialect, or for the engine of `-t` or `-p`. What only the SQL of an engine lacks shows up in `wvlet compile -f`.
+- It leaves out `.sql` files, folders named `spec` or `target`, hidden folders, `node_modules`, and folders with a `wvlet.json` of their own. To check one of those folders, name it with `-w`.
+
+#### Print the SQL of a query
 
 ```bash
 # Compile inline query
@@ -160,7 +190,6 @@ wvlet compile -f queries/analysis.wv
 
 # Compile for specific target
 wvlet compile -f query.wv --target trino
-
 ```
 
 #### Syntax errors
@@ -180,17 +209,24 @@ A syntax error shows the line of the mistake and marks its place. A bracket that
 
 *Not released yet: newer than 2027.1.0 (the name; 2027.1.0 has `to_wvlet`).*
 
-Convert a SQL query to Wvlet's flow style, and print it. See [Coming from SQL](../syntax/coming-from-sql.md).
+Rewrite a SQL query in Wvlet's flow style, and print it. It reads nothing but the SQL, so errors in the `.wv` files of the folder don't matter. See [Coming from SQL](../syntax/coming-from-sql.md).
 
 ```bash title="Usage"
-wvlet convert [query options] [<sql>]
+wvlet convert [options] [<sql>]
 ```
 
-It takes the [query options](#query-options). `-f` reads a `.sql` file:
+**Options:**
+
+| Option | Description |
+|--------|-------------|
+| `-f, --file <path>` | Read the SQL from a file |
+| `-w <folder>` | Folder of a relative `--file` (default: current folder) |
+| `-t, --target <engine>` | The engine that the SQL is written for: `duckdb` (default), `trino`, `snowflake`, `hive`, ... |
+| `-p, --profile <name>` | Without `-t`, take the engine of this profile in `~/.wvlet/profiles.json` |
 
 ```bash
 wvlet convert "select status, count(*) as n from orders group by status"
-wvlet convert -f regions.sql
+wvlet convert -t trino -f regions.sql
 ```
 
 ### `wvlet repl`
@@ -1118,8 +1154,8 @@ wv -c "from users select count(*)"
 ### Typical Development Workflow
 
 ```bash
-# 1. Write and test queries
-wvlet compile -f query.wv
+# 1. Write queries, and check all of them
+wvlet compile
 
 # 2. Run queries against database
 wvlet run -f query.wv
@@ -1134,11 +1170,8 @@ wvlet server start --open
 #!/bin/bash
 # ci-validate-queries.sh
 
-# Validate query syntax
-find queries -name "*.wv" | while read file; do
-  echo "Validating: $file"
-  wvlet compile -f "$file"
-done
+# List the errors of every .wv file in queries/, and fail if there are any
+wvlet compile -w queries
 ```
 
 ### Batch Processing Example

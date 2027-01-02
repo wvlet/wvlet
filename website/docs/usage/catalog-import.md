@@ -180,19 +180,15 @@ workflow gates CI with the plain check and runs `--apply` as an explicit deploy 
 
 ## Validating queries in CI
 
-Because the catalog is plain source, query compilation needs no database credentials. Compile
-each query to catch syntax errors and — with `--strict` — the typing errors the compiler
-detects, including columns that a table doesn't have and arguments of a wrong type (only warnings
-without `--strict`):
+Because the catalog is plain source, checking queries needs no database credentials. In the folder that holds `catalog/`, `wvlet compile` [checks every `.wv` file](cli-reference.md#check-every-query-of-a-folder) for syntax errors, columns that a table doesn't have, and arguments of a wrong type. *Not released yet: newer than 2027.1.0 (`wvlet compile` without a query).*
 
 ```yaml
 # GitHub Actions example
 - name: Validate queries
-  run: |
-    for query in queries/*.wv; do
-      wvlet compile --strict -f "$query"
-    done
+  run: wvlet compile
 ```
+
+A table that the catalog doesn't have isn't an error, as it may be newer than the import. The output lists it as not checked.
 
 ## Editor support
 

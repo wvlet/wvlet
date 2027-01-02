@@ -36,9 +36,6 @@ class WvletCli(opts: WvletCliGlobalOption) extends WvletCliCommands:
   override protected def generateSQL(opt: WvletCliCompileOption): String =
     WvletCliCompiler(opt).generateSQL
 
-  override protected def generateWvlet(opt: WvletCliCompileOption): String =
-    WvletCliCompiler(opt).generateWvlet
-
   override protected def runLocally(
       opt: WvletCliCompileOption,
       profile: Profile,

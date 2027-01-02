@@ -5,11 +5,17 @@ import wvlet.lang.BuildInfo
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.Compiler
+import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.QueryTimeout
 import wvlet.lang.compiler.ProjectVariables
 import wvlet.lang.compiler.SourceIO
+import wvlet.lang.compiler.Symbol
+import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.WvletProject
+import wvlet.lang.compiler.codegen.CodeFormatterConfig
+import wvlet.lang.compiler.codegen.WvletGenerator
 import wvlet.lang.runner.ModelBuildPlan
 import wvlet.lang.skill.SkillEnv
 import wvlet.uni.cli.launcher.argument
@@ -126,14 +132,14 @@ case class WvletUdfOption(
 end WvletUdfOption
 
 /**
-  * Input and profile options shared by `compile`, `convert`, and `run`.
+  * Input and profile options shared by `compile` and `run`.
   */
 case class WvletCliCompileOption(
     @option(prefix = "-w", description = "Working folder (default: the current one)")
     workFolder: String = ".",
     @option(prefix = "-f,--file", description = "Read the query from this .wv or .sql file")
     file: Option[String] = None,
-    @argument(description = "The query, in Wvlet (in SQL for convert)")
+    @argument(description = "The query, in Wvlet")
     query: Option[String] = None,
     @option(
       prefix = "-t,--target",
@@ -202,30 +208,107 @@ case class WvletCliCompileOption(
     base.withEngineOverrides(catalog, schema)
 
   /** The path of the query file. A relative one is in the work folder */
-  private[cli] def filePath: Option[String] = file.map(f =>
-    if SourceIO.isAbsolutePath(f) then
-      f
-    else
-      s"${workFolder}/${f}".stripPrefix("./")
-  )
+  private[cli] def filePath: Option[String] = file.map(QueryInput.pathIn(workFolder, _))
 
-  /** The query to compile: the file, or the query argument (as SQL with `forSQL`) */
-  def inputUnit(forSQL: Boolean = false): CompilationUnit =
+  /** The query to compile: the file, or the query argument */
+  def inputUnit: CompilationUnit =
     (filePath, query) match
       case (Some(path), None) =>
-        // Not isFile, which is false for a pipe such as /dev/stdin
-        if !FileSystem.exists(path) || FileSystem.isDirectory(path) then
-          throw StatusCode.FILE_NOT_FOUND.newException(s"No such file: ${path}")
+        QueryInput.checkFile(path)
         CompilationUnit.fromFile(path)
       case (None, Some(q)) =>
-        if forSQL then
-          CompilationUnit.fromSqlString(q)
-        else
-          CompilationUnit.fromWvletString(q)
+        CompilationUnit.fromWvletString(q)
       case _ =>
-        throw StatusCode.INVALID_ARGUMENT.newException("Specify either --file or a query argument")
+        throw QueryInput.notOneQuery
 
 end WvletCliCompileOption
+
+/** What the commands that take a query from `-f` or an argument share */
+private object QueryInput:
+  /** The path of a file given with `-f`. A relative one is in the work folder */
+  def pathIn(workFolder: String, file: String): String =
+    if SourceIO.isAbsolutePath(file) then
+      file
+    else
+      s"${workFolder}/${file}".stripPrefix("./")
+
+  def checkFile(path: String): Unit =
+    // Not isFile, which is false for a pipe such as /dev/stdin
+    if !FileSystem.exists(path) || FileSystem.isDirectory(path) then
+      throw StatusCode.FILE_NOT_FOUND.newException(s"No such file: ${path}")
+
+  def notOneQuery: Throwable = StatusCode
+    .INVALID_ARGUMENT
+    .newException("Specify either --file or a query argument")
+
+/**
+  * Options of `convert`, which reads nothing but the SQL: no other file of the folder, and no
+  * catalog
+  */
+case class WvletCliConvertOption(
+    @option(prefix = "-w", description = "Folder of a relative --file (default: the current one)")
+    workFolder: String = ".",
+    @option(prefix = "-f,--file", description = "Read the SQL from this file")
+    file: Option[String] = None,
+    @argument(description = "The query, in SQL")
+    query: Option[String] = None,
+    @option(
+      prefix = "-t,--target",
+      description = "Engine that the SQL is written for: duckdb (default), trino, snowflake, ..."
+    )
+    targetDBType: Option[String] = None,
+    @option(
+      prefix = "-p,--profile",
+      description = "Take the engine of this profile in profiles.json (without -t)"
+    )
+    profile: Option[String] = None
+):
+  def withWorkFolder(folder: String): WvletCliConvertOption   = copy(workFolder = folder)
+  def withFile(file: String): WvletCliConvertOption           = copy(file = Some(file))
+  def noFile(): WvletCliConvertOption                         = copy(file = None)
+  def withQuery(query: String): WvletCliConvertOption         = copy(query = Some(query))
+  def noQuery(): WvletCliConvertOption                        = copy(query = None)
+  def withTargetDBType(dbType: String): WvletCliConvertOption = copy(targetDBType = Some(dbType))
+  def noTargetDBType(): WvletCliConvertOption                 = copy(targetDBType = None)
+  def withProfile(profile: String): WvletCliConvertOption     = copy(profile = Some(profile))
+  def noProfile(): WvletCliConvertOption                      = copy(profile = None)
+
+  private def sqlUnit: CompilationUnit =
+    (file.map(QueryInput.pathIn(workFolder, _)), query) match
+      case (Some(path), None) =>
+        QueryInput.checkFile(path)
+        if path.endsWith(".wv") then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"${path} is already in Wvlet: convert rewrites SQL as Wvlet")
+        val unit = CompilationUnit.fromFile(path)
+        // A pipe has no extension
+        if unit.isSQL then
+          unit
+        else
+          CompilationUnit.fromSqlString(unit.sourceFile.getContentAsString)
+      case (None, Some(sql)) =>
+        CompilationUnit.fromSqlString(sql)
+      case _ =>
+        throw QueryInput.notOneQuery
+
+  /** The SQL, rewritten as a Wvlet query */
+  def toWvlet: String =
+    val dbType =
+      WvletCliCompileOption(targetDBType = targetDBType, profile = profile)
+        .resolveProfile(Profile.defaultDuckDBProfile)
+        .defaultEngine
+        .dbType
+    val unit     = sqlUnit
+    val compiler = Compiler.parseOnly(
+      CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(workFolder), dbType = dbType)
+    )
+    val result = compiler.compileSingleUnit(unit)
+    result.reportAllErrors
+    val ctx = result.context.withCompilationUnit(unit).newContext(Symbol.NoSymbol)
+    WvletGenerator(CodeFormatterConfig(sqlDBType = ctx.dbType))(using ctx).print(unit.resolvedPlan)
+
+end WvletCliConvertOption
 
 /**
   * Output and connection options of `run`. Credentials (passwords, server tokens) come from the
