@@ -397,7 +397,7 @@ class ClusterWarehouseTablesTest extends UniTest:
       case other =>
         other
 
-  private class OtherHosts(c: LocalCluster) extends DelegateCluster(c):
+  private class HiddenFolders(c: LocalCluster) extends DelegateCluster(c):
     override def prepare(plan: RuntimePlan): ClusterPlan =
       val p = c.prepare(unmounted(plan))
       // A plan bound to this process would find the table
@@ -409,7 +409,7 @@ class ClusterWarehouseTablesTest extends UniTest:
 
   test("should fail a query that it runs itself if the table has other columns by then") {
     val w = newWarehouse()
-    class Altering(c: LocalCluster) extends OtherHosts(c):
+    class Altering(c: LocalCluster) extends HiddenFolders(c):
       override def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult =
         alter(w, TableAlteration.AddColumn(Field("added", PType.Int64)))
         super.run(plan, cancel)
@@ -420,7 +420,7 @@ class ClusterWarehouseTablesTest extends UniTest:
   }
 
   test("should run a query itself when no worker sees the folder that its planning reads") {
-    withSession(newWarehouse(), on = OtherHosts(_)) { s =>
+    withSession(newWarehouse(), on = HiddenFolders(_)) { s =>
       s.run(
         "from t where id = (from t where id > 3 order by id limit 1 select id) select id"
       ) shouldBe Seq("4")
@@ -437,7 +437,7 @@ class ClusterWarehouseTablesTest extends UniTest:
         |from a join a as b on a.id = b.id join t as c on a.id = c.id
         |select a.id, b.v""".stripMargin -> "select id, v from t where id < 10"
     ).foreach { (query, check) =>
-      withSession(newWarehouse(), on = OtherHosts(_)) { s =>
+      withSession(newWarehouse(), on = HiddenFolders(_)) { s =>
         s.run(query) shouldBe duckdb(duckT, check)
         s.placed.head shouldContain "the cluster"
         s.moved shouldBe Seq(Hidden)
@@ -455,7 +455,7 @@ class ClusterWarehouseTablesTest extends UniTest:
   }
 
   test("should run a query itself when no worker sees the folder that a part of it reads") {
-    class Parts(c: LocalCluster) extends OtherHosts(c):
+    class Parts(c: LocalCluster) extends HiddenFolders(c):
       override def accepts(plan: ClusterPlan): Boolean = !plan.explain.contains("Join")
     withSession(newWarehouse(), on = Parts(_)) { s =>
       s.run("from t join t as u on t.id = u.v select t.id, u.id") shouldBe
@@ -570,7 +570,7 @@ class ClusterWarehouseTablesTest extends UniTest:
   test("should remember the table that no worker sees when a raced query's local side wins") {
     val asked = AtomicInteger()
     val ended = CountDownLatch(1)
-    class Counting(c: LocalCluster) extends OtherHosts(c):
+    class Counting(c: LocalCluster) extends HiddenFolders(c):
       override def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult =
         asked.incrementAndGet()
         try c.run(plan, cancel)
@@ -610,7 +610,7 @@ class ClusterWarehouseTablesTest extends UniTest:
 
   test("should write the rows of a query itself when no worker sees the folder it reads") {
     val w = newWarehouse()
-    withSession(w, on = OtherHosts(_)) { s =>
+    withSession(w, on = HiddenFolders(_)) { s =>
       s.save("from t where id < 10", "u")
       w.table("u").scan(ScanSpec()).map(_.size).sum shouldBe 10
       s.cluster.coordinator.stats.queryRetries.get() shouldBe 1

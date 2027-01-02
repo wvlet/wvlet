@@ -13,25 +13,19 @@
  */
 package wvlet.lang.runner
 
-import wvlet.lang.embedded.WvletEmbed
-import wvlet.uni.test.UniTest
-
 import java.nio.file.Files
 import java.nio.file.Paths
 import scala.jdk.CollectionConverters.*
 
 /** `reshape` of an L-Store table changes only its schema; queries read older files by column id */
-class LogColumnIdsQueryTest extends UniTest:
+class LogColumnIdsQueryTest extends LogDatabaseFixture:
   private def dataFiles(root: String): Int =
     val walk = Files.walk(Paths.get(root, "data"))
     try walk.iterator().asScala.count(_.toString.endsWith(".parquet"))
     finally walk.close()
 
   test("query, filter, and delete across a rename and an added column") {
-    val e    = WvletEmbed.open(".")
-    val root = s"target/engine-warehouse/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
-    try
-      e.query(s"create database '${root}' as prod")
+    withDatabase() { (e, root) =>
       e.query("from [[1, 10, 'x'], [2, 20, 'y']] as t(id, n, note)\nsave to prod.events")
       e.query("reshape prod.events {\n  rename note as memo\n  add rank: int\n}")
       e.query("from [[3, 30, 'z', 7]] as t(id, n, memo, rank)\nappend to prod.events")
@@ -45,8 +39,7 @@ class LogColumnIdsQueryTest extends UniTest:
       e.query("from prod.events where memo = 'x'\ndelete")
       e.query("from prod.events order by id select id, memo, rank").rows shouldBe
         Seq(Seq(2L, "y", null), Seq(3L, "z", 7))
-    finally
-      e.close()
+    }
   }
 
 end LogColumnIdsQueryTest

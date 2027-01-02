@@ -15,7 +15,10 @@ package wvlet.lang.engine.udf
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.query.QueryMetric
+import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.compiler.udf.UdfPolicy
+import wvlet.lang.engine.exec.QueryProgress
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.model.expr.UdfScript
 import wvlet.uni.test.UniTest
@@ -72,14 +75,7 @@ class ScriptProcessTest extends UniTest:
   }
 
   test("should tell the exit code of a script that ended before its first batch") {
-    val script = Files.createTempDirectory("wvlet-script-process").resolve("crash.sh")
-    Files.write(script, "#!/bin/sh\nexit 3\n".getBytes(StandardCharsets.UTF_8))
-    script.toFile.setExecutable(true)
-    val p = ScriptProcess.start(
-      ScriptProcess.Launch("crash", script.toString, script),
-      UdfPolicy.default
-    )
-    try
+    withScript("exit 3") { p =>
       while p.isAlive do
         Thread.sleep(10)
       // Its output is read to the end by then
@@ -87,8 +83,7 @@ class ScriptProcessTest extends UniTest:
       val e = intercept[WvletLangException](p.call(IndexedSeq("[1]")))
       e.statusCode shouldBe StatusCode.UDF_ERROR
       e.getMessage shouldContain "exited with code 3"
-    finally
-      p.kill()
+    }
   }
 
   test("should limit the bytes that a script writes for one batch") {
@@ -116,13 +111,20 @@ class ScriptProcessTest extends UniTest:
       Thread.sleep(20)
 
   test("should stop waiting for a script when the query is cancelled") {
-    // Answers its process id, then never again
-    withScript("read l; echo $$; read l; exec sleep 60") { p =>
+    // Answers once, then never again
+    withScript("read l; echo $l; read l; exec sleep 60") { p =>
       p.call(IndexedSeq("1"))
       val start = System.nanoTime()
       val e     = intercept[WvletLangException] {
         QueryToken.asQuery { t =>
-          t.cancel()
+          // Progress is reported by a check that passes, so the call waits once before it stops
+          t.progress = QueryProgress(
+            new QueryProgressMonitor:
+              override def reportProgress(metric: QueryMetric): Unit = t.cancel()
+              override def close(): Unit                             = {}
+            ,
+            0
+          )
           p.call(IndexedSeq("2"))
         }
       }

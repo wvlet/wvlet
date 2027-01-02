@@ -21,10 +21,10 @@ import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 /** Workspaces of an L-Store database through Wvlet statements: put, remove, reads, and history */
-class LogWorkspaceStatementsTest extends UniTest:
+class LogWorkspaceStatementsTest extends UniTest with NewWarehouses:
   private def withDocs[A](body: (WvletEmbed, String) => A): A =
     val e    = WvletEmbed.open(".")
-    val base = s"target/engine-warehouse/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
+    val base = newWarehouse()
     val src  = s"${base}-src"
     FileSystem.writeString(IOPath.parse(s"${src}/a.md"), "# A")
     FileSystem.writeString(IOPath.parse(s"${src}/notes/b.md"), "# B")
