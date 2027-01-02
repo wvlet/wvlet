@@ -18,6 +18,7 @@ import wvlet.uni.log.LogSupport
 import java.io.File
 import java.io.IOException
 import java.nio.channels.FileChannel
+import java.nio.file.DirectoryIteratorException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -65,8 +66,7 @@ private[distributed] object SpoolFolders extends LogSupport:
     try
       val dir      = spool.toPath.toRealPath()
       val user     = Files.getOwner(dir)
-      val siblings =
-        Using.resource(Files.newDirectoryStream(dir.getParent, s"${Prefix}*"))(_.asScala.toList)
+      val siblings = entriesOf(dir.getParent, s"${Prefix}*")
       siblings.filterNot(own.contains).foreach(deleteLeftOver(_, user))
     catch
       case e: IOException =>
@@ -96,10 +96,17 @@ private[distributed] object SpoolFolders extends LogSupport:
       case e: IOException =>
         warn(s"Failed to delete ${spool}: ${e}")
 
+  private def entriesOf(dir: Path, glob: String): List[Path] =
+    try
+      Using.resource(Files.newDirectoryStream(dir, glob))(_.asScala.toList)
+    catch
+      // Not an IOException, which the callers expect
+      case e: DirectoryIteratorException =>
+        throw e.getCause
+
   // The lock file goes last, so that the rest is still found if this process is killed meanwhile
   private def delete(dir: Path): Unit =
-    val files = Using.resource(Files.newDirectoryStream(dir))(_.asScala.toList)
-    files
+    entriesOf(dir, "*")
       .sortBy(_.getFileName.toString == LockFile)
       .foreach { f =>
         if Files.isDirectory(f, NOFOLLOW_LINKS) then
