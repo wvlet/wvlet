@@ -279,7 +279,7 @@ Where a test runs depends on what only it can find and on what it costs:
 - **Weekly on a Spark**: the cdp-bench tests that need `WVLET_CDP_BENCH_FULL=1`, which take too long for any CI job. They check correctness only, not speed. `WVLET_TEST_HOST=<ssh host> wvlet-bench/scripts/cdp-bench-weekly` runs each of them in its own [`remote-test`](#tests-on-another-machine), so none holds the host's lock for longer than 30 minutes. A test that fails, is skipped, or gives no result, for example because the host is down, opens the issue "Weekly cdp-bench tests failed" or comments on the open one. The machine that starts it needs a signed-in `gh`, and must be on; the test host needs no credentials. `--latest` is for a scheduled run in a clone of its own: it checks out `origin/develop` first, and also reports a run that couldn't start. A run ends after 24 hours at the latest. `--only <text> --dry-run` runs some of the tests without posting anything.
 - **Quarantined**: a test that fails on main by timing, not by a change, gets uni-test's `Flaky` tag (`test("name", Flaky)`), which reports its failure as skipped. The PR that tags it names a tracking item, and the PR that fixes the test removes the tag.
 
-A PR into `develop` runs none of these tiers, only [the short check](#develop-and-main). Where this page says what PRs run in `test.yml`, it means full CI.
+A PR into `develop` runs none of these tiers, only [the short check](#develop-and-main), which repeats the tests it changes. Where this page says what PRs run in `test.yml`, it means full CI.
 
 A failure of a lower tier is found after `main` moved. A failed scheduled daily run opens an issue ("Daily tests failed on main"), or comments on the open one; close it once the tests are fixed. `fuzz.yml` and `quint.yml` do the same. Nothing reports the other nightly and weekly runs in GitHub Actions. So run the `Integration` tests before merging a change of what they test (`logictest/`, `TpcdsGen`, `WvletGenerator`), and `engineJS/test` and `engineNative/test` for a change of the engine's `.js`, `.native`, or `.jvm-native` sources, or of numeric and text formatting. Or dispatch it: `gh workflow run daily-tests.yml --ref <branch>`. A test is tagged `Integration` with the reason in the PR, and never because it fails.
 
@@ -287,7 +287,7 @@ A failure of a lower tier is found after `main` moved. A failed scheduled daily 
 
 PRs go to `develop`, except docs-only ones, and `main` is always a commit that passed full CI.
 
-- A PR into `develop` or a series' `topic/<name>` branch runs one job, "Develop check" (`develop.yml`): the format, the JVM projects compiled with their tests, the tests of `scripts/`, and the format of the docs' "not released yet" marks, each only when its files change. Workflows with path filters of their own (`native.yml`, `formal.yml`, `quint.yml`, `cli-node.yml`, the SDKs) run too. It doesn't compile Scala.js or Scala Native or run any Scala test, so run those your change can affect first.
+- A PR into `develop` or a series' `topic/<name>` branch runs one job, "Develop check" (`develop.yml`): the format, the JVM projects compiled with their tests, [the JVM test classes that the PR adds or changes](#changed-tests), the tests of `scripts/`, and the format of the docs' "not released yet" marks, each only when its files change. Workflows with path filters of their own (`native.yml`, `formal.yml`, `quint.yml`, `cli-node.yml`, the SDKs) run too. It doesn't compile Scala.js or Scala Native, or run a Scala test that the PR doesn't change, so run those your change can affect first.
 - A push to `develop` runs full CI (`test.yml`), one run at a time. PRs merged during a run are tested together by the next one. A run that hangs holds back every later one, so each of its jobs has a time limit.
 - `promote-main.yml` moves `main` four times a day (05:17, 11:17, 17:17, and 23:17 UTC, often later since GitHub delays scheduled runs) to the newest `develop` commit whose push run of `test.yml` passed. The 17:17 run comes before the nightly runs on `main`. It runs from `main`, so a change of it takes effect once promoted.
   - It opens a PR from the branch `promote-main`, which points at that commit, then pushes the same commit to `main`, and GitHub marks the PR as merged. The push isn't forced: git refuses it when `main` has a commit that `develop` lacks, and the ruleset when "CI passed" isn't on the commit. It is a fast-forward, so `main` needs no second run.
@@ -308,6 +308,15 @@ git push origin "${sha:?no passing develop run}:refs/heads/main"
 - `merge-main.yml` fails when `main` and `develop` conflict, when the check fails, or when the merge changes a workflow file, which its app may not push. Then merge by hand: open the merge commit as a PR into `develop` for its check, then push that same commit to `develop`.
 - To move a PR from `main` to `develop`, change its base (`gh pr edit <n> --base develop`), then merge `origin/develop` into its branch and push. Without the push, GitHub keeps the merge with the old base, and the required "Develop check" doesn't start.
 - A failure on `develop` holds back every later PR. Fix it within about 30 minutes, or revert the PR that caused it.
+
+### Changed tests
+
+After the compile, "Develop check" runs the JVM test classes in the files that a PR adds or changes (`scripts/flaky/changed.py`), so that a broken or flaky test shows before it holds back `develop`.
+
+- One sbt session runs all of them up to 10 times in turn, and ends after 5 minutes. Any failure fails the check. Running out of time doesn't: the job's summary says how many rounds passed, or which classes didn't start, and full CI runs every test after the merge.
+- It leaves out tests tagged `Integration`, the tests of Scala.js, Native, the UI, and the GPU module, and the suites that inherit from a changed abstract class.
+- A changed `.wv` spec file or main source starts no test.
+- To run it locally on what you committed: `python3 scripts/flaky/changed.py --base "$(git merge-base origin/develop HEAD)"`.
 
 ## CI runner budget
 
