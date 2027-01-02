@@ -168,8 +168,12 @@ private class FolderChecker(files: List[(VirtualFile, String)], newCompiler: () 
         contextUnit = None
       )
       if round == 0 then
-        units.foreach(u => addBroken(u, intactText(u)))
-        units.filter(_.isWv).foreach(reportSyntaxErrors)
+        units
+          .filter(u => u.isWv && u.syntaxErrors.nonEmpty)
+          .foreach { u =>
+            addBroken(u, intactText(u))
+            reportSyntaxErrors(u)
+          }
         units.filter(u => u.isSQL && u.syntaxErrors.nonEmpty).foreach(brokenSqlFiles += pathOf(_))
       val open   = units.filter(u => u.isWv && isChecked(u.relativeFilePath))
       val models = ModelReads(units)
@@ -389,7 +393,7 @@ private class FolderChecker(files: List[(VirtualFile, String)], newCompiler: () 
   private def reportDuplicates(global: GlobalContext): Unit = global
     .duplicateDefinitions
     .foreach { (name, found) =>
-      val paths = found.map(_.stripPrefix("./"))
+      val paths = found.map(p => relativePaths.getOrElse(p, p))
       addProblem(
         StatusCode.INVALID_ARGUMENT,
         SyntaxError(
@@ -460,26 +464,21 @@ private class FolderChecker(files: List[(VirtualFile, String)], newCompiler: () 
 
   private def intactText(unit: CompilationUnit): String =
     val text = unit.sourceFile.getContentAsString
-    if unit.syntaxErrors.isEmpty then
-      text
-    else
-      statementsOf(unit)
-        .map(_.span)
-        .filter(_.exists)
-        .map(s => text.slice(s.start, s.end))
-        .mkString("\n")
+    statementsOf(unit)
+      .map(_.span)
+      .filter(_.exists)
+      .map(s => text.slice(s.start, s.end))
+      .mkString("\n")
 
   /**
     * Remember the names that the text of the unit defines, and `rest`, what is left of it, doesn't
     */
   private def addBroken(unit: CompilationUnit, rest: String): Unit =
-    val text = unit.sourceFile.getContentAsString
-    if !(rest eq text) then
-      val left = UnitNames.definitionsIn(rest).map(_.toLowerCase)
-      UnitNames
-        .definitionsIn(text)
-        .filterNot(name => left.contains(name.toLowerCase))
-        .foreach(name => broken += name.toLowerCase -> BrokenDefinition(name, pathOf(unit)))
+    val left = UnitNames.definitionsIn(rest).map(_.toLowerCase)
+    UnitNames
+      .definitionsIn(unit.sourceFile.getContentAsString)
+      .filterNot(name => left.contains(name.toLowerCase))
+      .foreach(name => broken += name.toLowerCase -> BrokenDefinition(name, pathOf(unit)))
 
   /** The text with spaces in place of the statements, so that the others keep their places */
   private def blank(text: String, statements: List[(Int, Int)]): String =

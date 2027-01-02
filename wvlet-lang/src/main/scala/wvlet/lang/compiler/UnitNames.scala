@@ -47,9 +47,14 @@ private[compiler] object UnitNames:
       start = end + 1
     words.result()
 
-  /** The names that the text seems to define, also in its comments */
+  private val LineComment = "--[^\n]*".r
+
+  /** The names that the text defines outside of its comments */
   def definitionsIn(text: String): Set[String] =
-    Definition.findAllMatchIn(text).map(_.group(1).stripPrefix("`").stripSuffix("`")).toSet
+    Definition
+      .findAllMatchIn(LineComment.replaceAllIn(text, ""))
+      .map(_.group(1).stripPrefix("`").stripSuffix("`"))
+      .toSet
 
   def of(fileName: String, text: String): UnitNames = UnitNames(
     (Definition.findAllMatchIn(text).map(m => wordsOf(m.group(1))) ++ Iterator(wordsOf(fileName)))

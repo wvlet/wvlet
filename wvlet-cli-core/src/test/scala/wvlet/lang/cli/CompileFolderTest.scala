@@ -1,6 +1,8 @@
 package wvlet.lang.cli
 
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.catalog.Profile
 import wvlet.lang.cli.CliRuns.*
 import wvlet.uni.test.UniTest
 
@@ -97,6 +99,32 @@ class CompileFolderTest extends UniTest:
     c.output shouldContain "= note: it uses f of f.wv, which has an error"
   }
 
+  test("not take the words of a comment or of a .sql file for broken definitions") {
+    val dir = newFolder(
+      "a.wv"  -> "-- Reads table orders by day\nfrom orders select count(id",
+      "b.wv"  -> "from orders\n\nfrom items",
+      "c.sql" -> "create table items (id int;"
+    )
+    val c = compile(dir)
+    c.output shouldNotContain "has an error"
+    c.output shouldContain "  items (b.wv:3)\n  orders (b.wv:1)"
+  }
+
+  test("ask no server for the tables of a profile's catalogs") {
+    val lake = ConnectorConfig(
+      name = "lake",
+      `type` = "iceberg_rest",
+      // Nothing listens there, so a request would fail the check
+      properties = Map("uri" -> "http://127.0.0.1:1")
+    )
+    val engine  = ConnectorConfig(name = "wvlet", `type` = "wvlet")
+    val profile = Profile(name = "p", connectors = List(engine, lake)).withHostedCatalogs()
+    val dir     = newFolder("a.wv" -> "from lake.sales.orders select id")
+    val check   = WvletCliCompiler(WvletCliCompileOption(workFolder = dir), profile).checkFolder
+    check.problems shouldBe Nil
+    check.unknownTables.map(_.name) shouldBe List("lake.sales.orders")
+  }
+
   test("find the errors behind one that stops the typer") {
     val dir = newFolder(
       users,
@@ -134,8 +162,9 @@ class CompileFolderTest extends UniTest:
     )
     val c = compile(dir)
     c.failed shouldBe false
-    c.output shouldContain "warning: 'users' is defined in "
-    c.output shouldContain "sub/users.wv"
+    c.output shouldContain
+      "warning: 'users' is defined in sub/users.wv, users.wv. The definition in sub/users.wv is used"
+    c.places shouldBe List("users.wv")
     c.lines.last shouldBe "Checked 3 .wv files: no errors, 1 warning"
   }
 

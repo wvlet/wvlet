@@ -7,7 +7,6 @@ import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.FolderCheck
-import wvlet.lang.compiler.Phase
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.engine.catalog.S3Settings
@@ -32,8 +31,7 @@ class WvletCliCompiler(opt: WvletCliCompileOption, profile: Profile) extends Log
   private def engine = profile.defaultEngine
 
   private def createCompiler(
-      configure: CompilerOptions => CompilerOptions = identity,
-      phases: List[List[Phase]] = Compiler.allPhases,
+      checksFolder: Boolean = false,
       engineSession: Option[WvletEngineSession] = None
   ): Compiler =
     val options = CompilerOptions(
@@ -46,7 +44,18 @@ class WvletCliCompiler(opt: WvletCliCompileOption, profile: Profile) extends Log
       schemaFiles = profile.schemaFiles,
       variableValues = opt.variableValues
     )
-    val compiler = Compiler(configure(options), phases)
+    val compiler =
+      if checksFolder then
+        Compiler(
+          options
+            .copy(sourceFolders = Nil, logDiagnostics = false)
+            .withProjectFolder(opt.workFolder)
+            .withFailOnTypeErrors(true)
+            .withChecksAllUnits(true),
+          List(Compiler.analysisPhases)
+        )
+      else
+        Compiler(options)
     engineSession match
       case Some(session) =>
         ModelBuildPlan.setSourceCatalog(compiler, session.catalog)
@@ -58,7 +67,9 @@ class WvletCliCompiler(opt: WvletCliCompileOption, profile: Profile) extends Log
           WvletEngineSession.readsBinaryAsString(engine),
           S3Settings.of(engine)
         )
-        WvletEngineSession.registerHostedCatalogs(compiler, engine)
+        // Their tables are on a server, which a check of a folder doesn't ask
+        if !checksFolder then
+          WvletEngineSession.registerHostedCatalogs(compiler, engine)
       case None =>
     compiler
 
@@ -99,20 +110,13 @@ class WvletCliCompiler(opt: WvletCliCompileOption, profile: Profile) extends Log
     (inputUnit, ctx)
 
   /**
-    * Check every `.wv` file of the working folder and below. It reads only files: the catalogs of
-    * the profile's connectors stay closed
+    * Check every `.wv` file of the working folder and below. It reads only files, and connects to
+    * none of the profile's connectors
     */
   def checkFolder: FolderCheck = FolderCheck.check(
     opt.workFolder,
     profile.schemaFiles,
-    () =>
-      createCompiler(
-        _.copy(sourceFolders = Nil, logDiagnostics = false)
-          .withProjectFolder(opt.workFolder)
-          .withFailOnTypeErrors(true)
-          .withChecksAllUnits(true),
-        List(Compiler.analysisPhases)
-      )
+    () => createCompiler(checksFolder = true)
   )
 
 end WvletCliCompiler
