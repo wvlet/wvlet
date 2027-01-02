@@ -49,10 +49,6 @@ class ReplicatedCommitLogTest extends UniTest:
     @volatile
     var beforeDelivery: Long => Unit = _ => ()
 
-    /** The last version offered to the node, whether it was up or not */
-    @volatile
-    var offered: Long = 0L
-
     def kill(): Unit =
       node.foreach(_.close())
       node = None
@@ -75,12 +71,9 @@ class ReplicatedCommitLogTest extends UniTest:
 
     override def deliver(to: LogEpoch, part: LogPart) =
       beforeDelivery(part.end)
-      try
-        if refusesDeliveries then
-          throw java.io.IOException(s"Node ${id} refuses")
-        up.deliver(to, part)
-      finally
-        offered = part.end
+      if refusesDeliveries then
+        throw java.io.IOException(s"Node ${id} refuses")
+      up.deliver(to, part)
 
     override def truncateBefore(to: LogEpoch, v: Long) = up.truncateBefore(to, v)
 
@@ -373,12 +366,10 @@ class ReplicatedCommitLogTest extends UniTest:
     c.nodes(0).restart()
     c.nodes(1).restart()
     c.nodes(2).kill()
-    c.nodes(2).offered = 0L
+    // Or node 2 could take the append once it is up again
+    c.nodes(2).refusesDeliveries = true
     val b = c.openLog("b")
     b.append(records("b", 1 to 5))
-    // Restart only after the append's delivery to node 2 failed, or node 2 could take it
-    eventually(s"node 2 was offered ${c.nodes(2).offered}", 5)(c.nodes(2).offered >= 5L)
-    c.nodes(2).refusesDeliveries = true
     c.nodes(2).restart()
     b.truncateBefore(4)
     b.close()
