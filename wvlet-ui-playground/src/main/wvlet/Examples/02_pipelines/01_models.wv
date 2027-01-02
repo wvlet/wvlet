@@ -1,135 +1,207 @@
 -- %% [markdown]
--- # dbt-style models
+-- # Model your data
 --
--- Like a dbt project, a Wvlet pipeline is layers of models, each reading the layer below by name. Wvlet works out the dependency graph from these references, so there's no `ref()` or DAG file. Open the **Lineage** panel on the right to see the graph grow as you move down the page.
+-- Raw tables are shaped by the system that stores them. A model describes the same data in the words of your business: its customers, its sales, and what revenue means. This page models a wholesale company step by step, then answers questions with the result. Open the **Lineage** panel on the right, and click a cell to see how its models connect.
 -- %% [markdown]
--- ## Staging: one model per source
+-- ## 1. Name the things you talk about
 --
--- Clean and rename the raw tables.
+-- Nobody asks about `c_mktsegment` or `n_nationkey`. Start with a model for a thing the business knows, a customer, and give its columns clear names. The joins that find a customer's region stay inside the model.
 -- %%
-model stg_customers = {
+model customers = {
   from customer
+  join nation on c_nationkey = n_nationkey
+  join region on n_regionkey = r_regionkey
   select
     c_custkey as customer_id,
     c_name as customer_name,
     c_mktsegment as segment,
-    c_nationkey as nation_id
+    n_name as nation,
+    r_name as region
 }
 
-model stg_orders = {
-  from orders
-  where o_orderstatus = 'F'
-  select
-    o_orderkey as order_id,
-    o_custkey as customer_id,
-    o_orderdate as order_date,
-    o_totalprice as amount
-}
-
-from stg_orders
+from customers
 limit 5
 -- %% [markdown]
--- ## Intermediate: join and enrich
--- %%
-model int_customer_orders = {
-  from stg_orders
-  join stg_customers on stg_orders.customer_id = stg_customers.customer_id
-  join nation on stg_customers.nation_id = n_nationkey
-  select order_id, stg_orders.customer_id, customer_name, segment, n_name as nation, order_date, amount
-}
-
-from int_customer_orders
-limit 5
--- %% [markdown]
--- ## Mart: a business-facing table
+-- ## 2. Say what one row means
 --
--- One row per customer, queried like a table.
--- %%
-model dim_customers = {
-  from int_customer_orders
-  group by customer_id, customer_name, segment, nation
-  agg
-    _.count as orders,
-    amount.sum as lifetime_value,
-    order_date.min as first_order,
-    order_date.max as last_order
-}
-
-from dim_customers
-order by lifetime_value desc
-limit 10
--- %% [markdown]
--- ## Materializations: view, table, or ephemeral
+-- Before you add up a column, you need to know what a row stands for. Here, a row is one line of an order, and `order_id` and `line_number` together identify it. Write that down as a type, and let the model extend it.
 --
--- A `with { materialized: ... }` config tells `wvlet build` how to persist a model; ephemeral, the default, inlines the model where it is read. `wvlet build` creates views and tables in dependency order, and `wvlet build -s +fct_monthly_revenue` builds a model with its upstream models. In the playground, every model is inlined, so the query runs without building anything first.
+-- Wvlet checks the declared columns when it compiles the model: rename `line_number` in the `select` to see the error. `wvlet build` also tests that the key is unique and that no `customer_id` is null.
 -- %%
-model stg_lineitem with { materialized: 'view' } = {
-  from lineitem
-  select
-    l_orderkey as order_id,
-    l_shipdate as ship_date,
-    l_returnflag as return_flag,
-    l_extendedprice * (1 - l_discount) as net_revenue
+type order_line = {
+  order_id: long primary key
+  line_number: long primary key
+  customer_id: long not null
 }
 
-model fct_monthly_revenue with { materialized: 'table', schema: 'marts' } = {
-  from stg_lineitem
-  where ship_date <= '1998-09-02'::date
-  group by ship_month = date_trunc('month', ship_date)
-  agg
-    net_revenue.sum as revenue,
-    (if return_flag = 'R' then net_revenue else 0).sum as returned_revenue
-}
-
-from fct_monthly_revenue
-order by ship_month
-limit 12
--- %% [markdown]
--- ## Reusable logic without Jinja
---
--- dbt macros become type-checked building blocks: query fragments with `def`, used with `apply`, scalar functions, and models with parameters.
--- %%
-def is_open_order = where o_orderstatus = 'O'
-
-def net_price(price: double, discount: double): double = price * (1 - discount)
-
-model revenue_by(year: int) = {
+model order_lines extends order_line = {
   from lineitem
   join orders on l_orderkey = o_orderkey
-  where o_orderdate.year = year
-  apply is_open_order
-  join customer on o_custkey = c_custkey
-  group by c_mktsegment
-  agg net_price(l_extendedprice, l_discount).sum as revenue
+  select
+    l_orderkey as order_id,
+    l_linenumber as line_number,
+    o_custkey as customer_id,
+    o_orderdate as order_date,
+    l_extendedprice as list_price,
+    l_extendedprice * (1 - l_discount) as net_price,
+    (l_returnflag = 'R') as returned
 }
 
-from revenue_by(1997)
+from order_lines
+limit 5
+-- %% [markdown]
+-- ## 3. Connect the models
+--
+-- A model reads another model by its name, like a table. `sales` puts the customer next to each order line. Each customer matches once, so a row is still one order line.
+-- %%
+model sales = {
+  from order_lines
+  join customers on order_lines.customer_id = customers.customer_id
+  select
+    order_id, line_number, order_date,
+    customers.customer_id, customer_name, segment, nation, region,
+    list_price, net_price, returned
+}
+
+from sales
+limit 5
+-- %% [markdown]
+-- ## 4. Define each measure once
+--
+-- Is revenue before or after the discount? The model settled that: `net_price` is after it, so revenue is its sum. Does an average order count lines or orders? Decide that once too, in a function, and every query that calls it gives the same answer.
+-- %%
+-- Average revenue per order, not per line
+def order_value(price: double, order_id: long): double =
+  (price.sum / order_id.count_distinct).round(2)
+
+-- Share of the list price given away, from 0 to 1
+def discount_rate(list: double, net: double): double =
+  (1 - net.sum / list.sum).round(4)
+
+from sales
+group by region
+agg
+  net_price.sum as revenue,
+  order_value(net_price, order_id) as order_value,
+  discount_rate(list_price, net_price) as discount_rate
 order by revenue desc
 -- %% [markdown]
--- ## Seeds: small reference tables
+-- ## 5. Ask new questions of the same model
 --
--- A dbt seed is a CSV checked into the project. In Wvlet, a small table can be inline values, or a file read with `from 'regions.csv'`.
+-- The joins and the definitions are done, so a new question is a few lines. Change `segment` to `nation`, or the year, and run it again.
 -- %%
-val region_owner(region, owner, office) = [
-  ['AFRICA', 'Alice', 'Nairobi'],
-  ['AMERICA', 'Bob', 'Toronto'],
-  ['ASIA', 'Carol', 'Tokyo'],
-  ['EUROPE', 'Dave', 'Berlin'],
-  ['MIDDLE EAST', 'Erin', 'Dubai'],
-]
+from sales
+where order_date.year = 1997
+group by segment
+agg
+  net_price.sum as revenue,
+  order_value(net_price, order_id) as order_value
+order by revenue desc
+-- %% [markdown]
+-- ## 6. Build a model on a model
+--
+-- `customer_value` changes what a row means, from an order line to a customer. The rule for a customer's tier is a function, so the thresholds are in one place.
+-- %%
+def tier_of(revenue: double): string =
+  if revenue >= 2000000 then 'gold'
+  else if revenue >= 1000000 then 'silver'
+  else 'bronze'
 
-model revenue_by_region = {
-  from orders
-  join customer on o_custkey = c_custkey
-  join nation on c_nationkey = n_nationkey
-  join region on n_regionkey = r_regionkey
-  group by r_name
-  agg o_totalprice.sum as revenue
+model customer_value = {
+  from sales
+  group by customer_id, customer_name, region
+  agg
+    order_id.count_distinct as orders,
+    net_price.sum as revenue,
+    order_date.max as last_order
+  add tier_of(revenue) as tier
 }
 
-from revenue_by_region
-join region_owner on r_name = region
-select region, owner, office, revenue
+from customer_value
+group by tier
+agg
+  _.count as customers,
+  revenue.sum as revenue
 order by revenue desc
+-- %% [markdown]
+-- ## 7. Turn a question into a model with parameters
+--
+-- When people ask the same question with other values, make the values parameters. A parameter with a default, like `n`, can be left out.
+-- %%
+model top_customers(region_name: string, n: int = 5) = {
+  from customer_value
+  where region = region_name
+  order by revenue desc
+  limit n
+}
+
+from top_customers('ASIA', n = 3)
+-- %% [markdown]
+-- ## 8. Add what the database doesn't know
+--
+-- Some facts live in no table, such as who looks after a region. Write a few rows as a `val`, and join them like any other table.
+-- %%
+val region_owner(region, owner) = [
+  ['AFRICA', 'Alice'],
+  ['AMERICA', 'Bob'],
+  ['ASIA', 'Carol'],
+  ['EUROPE', 'Dave'],
+  ['MIDDLE EAST', 'Erin'],
+]
+
+from customer_value
+where tier = 'gold'
+join region_owner on customer_value.region = region_owner.region
+group by owner
+agg
+  _.count as gold_customers,
+  revenue.sum as revenue
+order by revenue desc
+-- %% [markdown]
+-- ## 9. Check that the model is right
+--
+-- A join that matches a row twice, or not at all, changes the totals without an error. Two tests catch both: `sales` has one row per order line, and as many rows as the raw table.
+-- %%
+from sales
+group by order_id, line_number
+agg _.count as copies
+where copies > 1
+test _.size should be 0
+;
+
+from sales
+agg _.count as sales_lines
+join { from lineitem | agg _.count as raw_lines } on true
+where sales_lines != raw_lines
+test _.size should be 0
+-- %% [markdown]
+-- ## 10. Keep the results as tables
+--
+-- So far, each query runs its models from their definitions. When a dashboard reads a model all day, save it as a table: add `materialized: 'table'`, and `wvlet build` writes the tables in the order of the lineage. The query that reads the model doesn't change.
+--
+-- The playground builds nothing, so it runs these models like the others. Click the cell to see their build order in the **Lineage** panel.
+-- %%
+model daily_sales with { materialized: 'table' } = {
+  from sales
+  group by order_date, region
+  agg
+    order_id.count_distinct as orders,
+    net_price.sum as revenue
+}
+
+model monthly_sales with { materialized: 'table', schema: 'reports' } = {
+  from daily_sales
+  group by month = date_trunc('month', order_date), region
+  agg
+    orders.sum as orders,
+    revenue.sum as revenue
+}
+
+from monthly_sales
+where region = 'ASIA'
+order by month
+limit 12
+-- %% [markdown]
+-- To build models on your own data, see [Model Pipelines](https://wvlet.org/wvlet/docs/syntax/model-pipelines).
 -- %% [markdown]
 -- [Next: Test and debug →](#example=02_pipelines/02_testing.wv)

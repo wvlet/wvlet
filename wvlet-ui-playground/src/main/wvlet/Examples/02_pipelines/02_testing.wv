@@ -64,7 +64,7 @@ test _.size should not be 0
 -- %% [markdown]
 -- ## Data tests on a model
 --
--- dbt's `unique` and `not_null` tests become queries that should return no rows. End a query with `;` to start the next one in the same cell.
+-- To check a rule, such as a unique key or a column without nulls, query for the rows that break it, and test that there are none. End a query with `;` to start the next one in the same cell.
 -- %%
 model dim_suppliers = {
   from supplier
@@ -72,13 +72,13 @@ model dim_suppliers = {
   select s_suppkey as supplier_id, s_name as supplier_name, n_name as nation
 }
 
--- not_null: no supplier lacks a nation
+-- No supplier lacks a nation
 from dim_suppliers
 where nation is null
 test _.size should be 0
 ;
 
--- unique: one row per supplier_id
+-- One row per supplier_id
 from dim_suppliers
 group by supplier_id
 agg _.count as cnt

@@ -43,7 +43,7 @@ object Examples:
   // Folder name (without the order prefix) -> category label
   private val categoryLabels = Map(
     "tutorial"  -> "Tutorial",
-    "pipelines" -> "Pipelines & Testing",
+    "pipelines" -> "Modeling & Testing",
     "sql"       -> "Coming from SQL"
   )
 
