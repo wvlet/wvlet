@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.exec
 
+import wvlet.lang.test.Eventually
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.CountDownLatch
@@ -20,7 +21,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Tasks of a [[FairPool]] that wait for remote reads (`lend_remote_waits`) */
-class RemoteWaitTest extends UniTest:
+class RemoteWaitTest extends UniTest with Eventually:
   private def withPool[A](threads: Int, spares: Int)(f: FairPool => A): A =
     val pool = FairPool(
       threads,
@@ -105,9 +106,7 @@ class RemoteWaitTest extends UniTest:
       tasks.map(_.get(20, TimeUnit.SECONDS)) shouldBe (0 until 60)
       starting.peak <= 2 shouldBe true
       // Every slot was given back
-      val deadline = System.nanoTime() + 5000000000L
-      while pool.load.busy > 0 && System.nanoTime() < deadline do
-        Thread.sleep(5)
+      eventually("the slots to be free", seconds = 5)(pool.load.busy == 0)
       pool.load shouldBe TaskRunner.Load(threads = 2, busy = 0, waitingTasks = 0)
     }
   }
@@ -212,10 +211,7 @@ class RemoteWaitTest extends UniTest:
       )
       tasks.foreach(_.get(10, TimeUnit.SECONDS))
       pool.spareThreads > 0 shouldBe true
-      val deadline = System.nanoTime() + 20000000000L
-      while pool.spareThreads > 0 && System.nanoTime() < deadline do
-        Thread.sleep(50)
-      pool.spareThreads shouldBe 0
+      eventually("the spare threads to end", seconds = 20)(pool.spareThreads == 0)
     }
   }
 

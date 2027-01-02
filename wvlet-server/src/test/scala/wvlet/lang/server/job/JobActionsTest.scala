@@ -23,11 +23,11 @@ import wvlet.lang.api.v1.job.QueueLimitsRequest
 import wvlet.lang.api.v1.job.QueueRequest
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.runner.connector.WvletStatementClient
-import wvlet.lang.server.Eventually
 import wvlet.lang.server.ServerTestUsers
 import wvlet.lang.server.WvletServer
 import wvlet.lang.server.WvletServerConfig
 import wvlet.lang.server.WvletServerIdentityTest.*
+import wvlet.lang.test.Eventually
 import wvlet.lang.test.WvletDITest
 import wvlet.uni.http.HttpServer
 

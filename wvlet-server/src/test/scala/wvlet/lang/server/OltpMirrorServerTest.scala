@@ -19,6 +19,7 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.oltp.connector.OltpConnectorFactory
+import wvlet.lang.test.Eventually
 import wvlet.uni.http.HttpServer
 import wvlet.uni.test.UniTest
 
@@ -136,10 +137,7 @@ class OltpMirrorServerTest extends UniTest with Eventually:
       )
       .withSession { session =>
         session.build[HttpServer]
-        val deadline = System.currentTimeMillis() + 30000
-        while !isListening && System.currentTimeMillis() < deadline do
-          Thread.sleep(20)
-        isListening shouldBe true
+        eventually("the store to listen", seconds = 30)(isListening)
       }
     // The server closed it
     isListening shouldBe false

@@ -1,11 +1,12 @@
 package wvlet.lang.server.job
 
 import wvlet.lang.api.v1.job.TaskAttempt
+import wvlet.lang.test.Eventually
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
-class LocalQuerierLauncherTest extends UniTest:
+class LocalQuerierLauncherTest extends UniTest with Eventually:
   private val base = IOPath.of("target", "local-querier-launcher-test")
   FileSystem.createDirectoryIfNotExists(base)
 
@@ -17,10 +18,9 @@ class LocalQuerierLauncherTest extends UniTest:
     val attempts = Seq("a", "b").map(TaskAttempt(_, "1"))
     try
       attempts.foreach(a => pool.launch(QuerierLaunch(a, s"launch-${a.jobId}", "code", 60)))
-      val deadline = System.currentTimeMillis() + 30000
-      while pool.check(attempts).values.exists(_.alive > 0) && System.currentTimeMillis() < deadline
-      do
-        Thread.sleep(20)
+      eventually("the processes to end", seconds = 30) {
+        !pool.check(attempts).values.exists(_.alive > 0)
+      }
       val found = pool.check(attempts)
       attempts.foreach { a =>
         val reason = found(a).ended(s"launch-${a.jobId}")

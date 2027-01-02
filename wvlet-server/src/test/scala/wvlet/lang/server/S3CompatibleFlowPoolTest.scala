@@ -27,6 +27,7 @@ import wvlet.lang.runner.FlowStageTask
 import wvlet.lang.server.job.JobStore
 import wvlet.lang.server.job.MachineConfig
 import wvlet.lang.server.job.QuerierLaunchers
+import wvlet.lang.test.Eventually
 import wvlet.uni.http.HttpServer
 import wvlet.uni.test.UniTest
 import wvlet.uni.util.ULID

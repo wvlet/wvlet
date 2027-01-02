@@ -29,6 +29,7 @@ import wvlet.lang.api.v1.query.QueryListRequest
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.runner.connector.WvletStatementClient
+import wvlet.lang.test.Eventually
 import wvlet.uni.http.HttpServer
 import wvlet.uni.test.UniTest
 
@@ -39,7 +40,7 @@ import scala.jdk.CollectionConverters.*
 import scala.util.Try
 
 /** Statements that hold a secret, on a server that logs, answers, and records what they did */
-class StatementSecretsServerTest extends UniTest:
+class StatementSecretsServerTest extends UniTest with Eventually:
   private val secret = "Zq7-kept-Secret-93"
 
   private val duckdb = Profile(
@@ -185,16 +186,13 @@ class StatementSecretsServerTest extends UniTest:
             val uri = s"http://localhost:${session.build[HttpServer].localPort}"
             ServerTestUsers.withRpc(uri, None) { rpc =>
               def runFlow(flow: String): String =
-                val id      = rpc.FlowApi.startRun(FlowStartRequest(flow)).runId
-                def ended() = Try(rpc.FlowApi.getRun(FlowRunRequest(id)))
-                  .toOption
-                  .filter(_.run.state == "failed")
-                val deadline = System.currentTimeMillis() + 60000
-                var run      = ended()
-                while run.isEmpty && System.currentTimeMillis() < deadline do
-                  Thread.sleep(50)
-                  run = ended()
-                val stages = run.getOrElse(fail(s"${flow} didn't fail")).stages
+                val id     = rpc.FlowApi.startRun(FlowStartRequest(flow)).runId
+                val stages =
+                  eventuallyFound(s"the failure of ${flow}") {
+                    Try(rpc.FlowApi.getRun(FlowRunRequest(id)))
+                      .toOption
+                      .filter(_.run.state == "failed")
+                  }.stages
                 stages.map(_.state) shouldBe List("failed", "failed", "failed")
                 stages.map(s => s"${s.name}: ${s.error}").mkString("\n")
               val shown = runFlow("control")
@@ -263,10 +261,8 @@ class StatementSecretsServerTest extends UniTest:
               val uri = s"http://localhost:${session.build[HttpServer].localPort}"
               ServerTestUsers.withRpc(uri, None) { rpc =>
                 def awaitFailed(runId: String, jobId: String): Unit =
-                  val deadline     = System.currentTimeMillis() + 60000
                   def job: JobInfo = rpc.JobApi.getJob(JobRequest(jobId))
-                  while !job.state.isFinished && System.currentTimeMillis() < deadline do
-                    Thread.sleep(50)
+                  eventually(s"the end of job ${jobId}")(job.state.isFinished)
                   job.state shouldBe JobState.FAILED
                   job.toString shouldContain harmless
                   check("job", job)
@@ -341,17 +337,14 @@ class StatementSecretsServerTest extends UniTest:
         }
       finally client.close()
     checkHidden("result", result.fold(e => s"${e}", _.toString))
-    def find() = rpc
-      .JobApi
-      .listJobs(JobListRequest())
-      .jobs
-      .find(j => j.state.isFinished && !before.contains(j.jobId))
-    val deadline = System.currentTimeMillis() + 30000
-    var job      = find()
-    while job.isEmpty && System.currentTimeMillis() < deadline do
-      Thread.sleep(20)
-      job = find()
-    val done = job.getOrElse(fail(s"No finished job: ${statement}"))
+    val done =
+      eventuallyFound(s"the end of the job of ${statement}", seconds = 30) {
+        rpc
+          .JobApi
+          .listJobs(JobListRequest())
+          .jobs
+          .find(j => j.state.isFinished && !before.contains(j.jobId))
+      }
     checkHidden("job", rpc.JobApi.getJob(JobRequest(done.jobId)))
     checkHidden("details", rpc.FrontendApi.getQueryDetail(QueryDetailRequest(done.jobId)))
     checkHidden("answer", rpc.FrontendApi.getQueryInfo(QueryInfoRequest(done.jobId, "0")))

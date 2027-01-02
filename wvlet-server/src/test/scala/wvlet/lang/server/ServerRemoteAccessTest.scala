@@ -37,6 +37,7 @@ import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.server.job.JobStore
 import wvlet.lang.server.job.JobStoreConfig
+import wvlet.lang.test.Eventually
 import wvlet.uni.io.FileSystem
 import wvlet.uni.test.UniTest
 import wvlet.uni.cli.launcher.Launcher
@@ -47,7 +48,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 
 /** What a server's queries may read remotely (`wvlet server --allow-remote`) */
-class ServerRemoteAccessTest extends UniTest:
+class ServerRemoteAccessTest extends UniTest with Eventually:
   private val workDir = new java.io.File("target/server-remote-test")
   workDir.mkdirs()
   private val workEnv       = WorkEnv(path = workDir.getPath)
@@ -129,11 +130,9 @@ class ServerRemoteAccessTest extends UniTest:
     RemoteAccess.setProcessPolicy(policyBefore)
 
   private def run(service: QueryService, q: String): (String, QueryInfo) =
-    val id       = service.enqueue(QueryRequest(query = q)).queryId
-    def info     = service.fetchNext(QueryInfoRequest(id, "0"))
-    val deadline = System.currentTimeMillis() + 30000
-    while !info.status.isFinished && System.currentTimeMillis() < deadline do
-      Thread.sleep(20)
+    val id   = service.enqueue(QueryRequest(query = q)).queryId
+    def info = service.fetchNext(QueryInfoRequest(id, "0"))
+    eventually(s"the end of ${q}", seconds = 30)(info.status.isFinished)
     (id, info)
 
   private val remote = Seq(

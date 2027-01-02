@@ -51,6 +51,7 @@ import wvlet.lang.engine.distributed.WorkerStarter
 import wvlet.lang.server.auth.Authenticator
 import wvlet.lang.server.job.JobStore
 import wvlet.lang.server.job.JobWrite
+import wvlet.lang.test.Eventually
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.design.Session
 import wvlet.uni.http.RequestAttributes

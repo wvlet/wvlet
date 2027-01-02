@@ -22,6 +22,7 @@ import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.test.WvletDITest
 import wvlet.lang.server.auth.Authenticator
+import wvlet.lang.test.Eventually
 import wvlet.uni.http.Http
 import wvlet.uni.http.HttpMethod
 import wvlet.uni.http.HttpServer

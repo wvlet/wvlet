@@ -15,6 +15,7 @@ package wvlet.lang.cli
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.test.Eventually
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
@@ -22,7 +23,7 @@ import wvlet.uni.test.UniTest
 import java.io.ByteArrayOutputStream
 
 /** `wvlet workspace ls|get|put|rm|log|diff <db> <workspace>` */
-class WvletWorkspaceCommandTest extends UniTest:
+class WvletWorkspaceCommandTest extends UniTest with Eventually:
   private def output(args: String*): String =
     val out = ByteArrayOutputStream()
     Console.withOut(out) {
@@ -313,11 +314,8 @@ class WvletWorkspaceCommandTest extends UniTest:
     )
     mount.start()
     // Written after the mount's first checkpoint, which would commit an edit made before it
-    val mounted  = IOPath.parse(s"${dir}/.wvlet/mount.json")
-    val deadline = System.currentTimeMillis() + 30000
-    while !FileSystem.exists(mounted) && System.currentTimeMillis() < deadline do
-      Thread.sleep(50)
-    FileSystem.exists(mounted) shouldBe true
+    val mounted = IOPath.parse(s"${dir}/.wvlet/mount.json")
+    eventually("the mount", seconds = 30)(FileSystem.exists(mounted))
     FileSystem.writeString(IOPath.parse(s"${dir}/a.md"), "mounted")
     output("workspace", "checkpoint", "-m", "save", "--dir", dir) shouldContain "version 2"
     output("workspace", "get", mdb, "docs", "a.md") shouldBe "mounted"

@@ -4,6 +4,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.remote.LocationIdentity
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
+import wvlet.lang.test.Eventually
 import wvlet.uni.test.UniTest
 
 import java.net.ServerSocket
@@ -15,7 +16,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
 
-class ServerFilesTest extends UniTest:
+class ServerFilesTest extends UniTest with Eventually:
 
   /** A base folder, as `WVLET_HOME`, and a work folder */
   private class Env:
@@ -442,11 +443,9 @@ class ServerFilesTest extends UniTest:
         catch
           case _: java.io.IOException =>
             None
-      val deadline = System.currentTimeMillis() + 60_000
-      while server.process.isAlive && status("/ready", "GET").isEmpty &&
-        System.currentTimeMillis() < deadline
-      do
-        Thread.sleep(100)
+      eventually("the server to start", details = server.output) {
+        !server.process.isAlive || status("/ready", "GET").nonEmpty
+      }
       if !status("/ready", "GET").contains(200) then
         fail(s"The server didn't start:\n${server.output}")
       // The keys of the file are in force

@@ -38,8 +38,8 @@ import wvlet.lang.oltp.OltpStore
 import wvlet.lang.oltp.SegmentCommitLog
 import wvlet.lang.oltp.StoreLock
 import wvlet.lang.oltp.TxnRecord
-import wvlet.lang.server.Eventually
 import wvlet.lang.server.auth.Authenticator
+import wvlet.lang.test.Eventually
 import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.ServiceException
 import wvlet.uni.io.FileSystem

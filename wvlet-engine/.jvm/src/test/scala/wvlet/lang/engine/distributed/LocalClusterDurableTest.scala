@@ -741,10 +741,7 @@ class LocalClusterDurableTest extends TpchClusterSuite:
   // Tasks past their last check when the workers stopped may still commit: wait until none is left.
   // Closing the crashed cluster then deletes only its local files
   private def awaitStopped(crashed: LocalCluster): Unit =
-    val deadline = System.nanoTime() + 30_000_000_000L
-    while crashed.runningTasks > 0 && System.nanoTime() < deadline do
-      Thread.sleep(1)
-    crashed.runningTasks shouldBe 0
+    eventually("the tasks of the crashed cluster to end", seconds = 30)(crashed.runningTasks == 0)
     crashed.close()
 
   // Crash the coordinator of `run`'s query at the start of its `crashAt`th attempt, and resume it on another, which reads back the
@@ -1038,10 +1035,7 @@ class LocalClusterDurableTest extends TpchClusterSuite:
       cluster.coordinator.status("auto").workers.flatMap(_.statusReason) shouldBe Nil
       // The delete at the query's end misses what a task writes after it
       goOn.countDown()
-      val deadline = System.nanoTime() + 30_000_000_000L
-      while cluster.liveAttempts > 0 && System.nanoTime() < deadline do
-        Thread.sleep(10)
-      cluster.liveAttempts shouldBe 0
+      eventually("the attempts to end", seconds = 30)(cluster.liveAttempts == 0)
       objects(store) shouldContain writing.get()
       // So a server deletes again later
       cluster.coordinator.discard(attempts.iterator.next().query)

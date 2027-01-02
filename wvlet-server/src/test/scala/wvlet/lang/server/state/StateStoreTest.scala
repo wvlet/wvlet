@@ -17,6 +17,7 @@ import wvlet.lang.server.auth.TokenData
 import wvlet.lang.server.auth.TokenRecord
 import wvlet.lang.server.job.JobStore
 import wvlet.lang.server.job.JobStoreConfig
+import wvlet.lang.test.Eventually
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.test.UniTest
 import wvlet.uni.util.ULID
@@ -29,7 +30,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /** What a [[StateStore]] keeps, and when a server may not go on with it */
-class StateStoreTest extends UniTest:
+class StateStoreTest extends UniTest with Eventually:
 
   /** A bucket of its own, and the state's folder in it */
   private class Bucket:
@@ -422,9 +423,7 @@ class StateStoreTest extends UniTest:
     val soon = AuditArchive(b.storageOf("audit"), flushMillis = 20)
     soon.start(10)
     soon.add(event(1), isUrgent = false)
-    val deadline = System.nanoTime() + 30_000_000_000L
-    while b.paths.isEmpty && System.nanoTime() < deadline do
-      Thread.sleep(10)
+    eventually("the event to be written", seconds = 30)(b.paths.nonEmpty)
     b.paths.size shouldBe 1
     soon.close()
 

@@ -5,13 +5,14 @@ import wvlet.lang.api.v1.flow.FlowApi.FlowStartRequest
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.runner.FlowRunRecord
+import wvlet.lang.test.Eventually
 import wvlet.uni.http.HttpServer
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
 import scala.util.Try
 
-class FlowStatementLimitTest extends UniTest:
+class FlowStatementLimitTest extends UniTest with Eventually:
   private val duckdb = Profile(
     name = "test",
     connectors = Seq(
@@ -40,16 +41,14 @@ class FlowStatementLimitTest extends UniTest:
       .withSession { session =>
         ServerTestUsers.withRpc(s"http://localhost:${session.build[HttpServer].localPort}", None) {
           rpc =>
-            val id      = rpc.FlowApi.startRun(FlowStartRequest("long")).runId
-            def ended() = Try(rpc.FlowApi.getRun(FlowRunRequest(id)))
-              .toOption
-              .filter(_.run.state == FlowRunRecord.STATE_FAILED)
-            val until = System.currentTimeMillis() + 60000
-            var run   = ended()
-            while run.isEmpty && System.currentTimeMillis() < until do
-              Thread.sleep(50)
-              run = ended()
-            run.getOrElse(fail("The run didn't fail")).toString shouldContain "maxQueryRunTime"
+            val id  = rpc.FlowApi.startRun(FlowStartRequest("long")).runId
+            val run =
+              eventuallyFound("the failure of the run") {
+                Try(rpc.FlowApi.getRun(FlowRunRequest(id)))
+                  .toOption
+                  .filter(_.run.state == FlowRunRecord.STATE_FAILED)
+              }
+            run.toString shouldContain "maxQueryRunTime"
         }
       }
   }

@@ -29,6 +29,7 @@ import wvlet.lang.api.v1.job.QueueRequest
 import wvlet.lang.server.auth.Authenticator
 import wvlet.lang.server.job.QueueApiImpl
 import wvlet.lang.server.job.QueueConfig
+import wvlet.lang.test.Eventually
 import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.ServiceException
 import wvlet.uni.test.UniTest

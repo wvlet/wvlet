@@ -19,6 +19,7 @@ import wvlet.lang.server.job.FakeEcs
 import wvlet.lang.server.job.FakeLambda
 import wvlet.lang.server.job.MachineConfig
 import wvlet.lang.server.job.QuerierLaunchers
+import wvlet.lang.test.Eventually
 import wvlet.uni.cloud.AwsCredentials
 import wvlet.uni.cloud.AwsCredentialsProvider
 import wvlet.uni.http.HttpServer

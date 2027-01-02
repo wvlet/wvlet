@@ -14,23 +14,13 @@
 package wvlet.lang.engine.distributed
 
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.test.Eventually
 import wvlet.uni.test.UniTest
 
 import java.io.File
-import java.util.concurrent.TimeUnit
 
 /** What the tests of clusters share */
-trait ClusterSuite extends UniTest:
-
-  /** Waits until `cond` holds, and fails if it doesn't within a minute */
-  protected def eventually(what: String)(cond: => Boolean): Unit =
-    val deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(1)
-    var holds    = cond
-    while !holds && System.nanoTime() < deadline do
-      Thread.sleep(5)
-      holds = cond
-    if !holds then
-      fail(s"Timed out waiting for ${what}")
+trait ClusterSuite extends UniTest with Eventually:
 
   /** A worker in this process, of the coordinator at `uri` */
   protected def localWorker(

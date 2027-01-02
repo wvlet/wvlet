@@ -23,6 +23,7 @@ import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
+import wvlet.lang.test.Eventually
 import wvlet.uni.test.UniTest
 
 import com.sun.net.httpserver.HttpExchange
@@ -38,7 +39,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 /** The limits of the input of queries and orgs, on whole servers */
-class QueryInputLimitTest extends UniTest:
+class QueryInputLimitTest extends UniTest with Eventually:
   import QueryInputLimitTest.*
 
   private val lineitem = File("spec/tpch/data/lineitem.parquet").getAbsolutePath
@@ -70,12 +71,8 @@ class QueryInputLimitTest extends UniTest:
           as
         )
         .queryId
-    val deadline = System.currentTimeMillis() + 60000
     // The status changes before the usage is counted, and this number after it
-    while service.stats.finished == finished do
-      if System.currentTimeMillis() > deadline then
-        fail(s"Timed out: ${query}")
-      Thread.sleep(10)
+    eventually(s"the end of ${query}")(service.stats.finished != finished)
     service.detail(id)
 
   private def errorOf(d: QueryDetail): String =

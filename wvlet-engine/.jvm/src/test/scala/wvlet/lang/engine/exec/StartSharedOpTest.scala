@@ -14,6 +14,7 @@
 package wvlet.lang.engine.exec
 
 import wvlet.lang.engine.vector.*
+import wvlet.lang.test.Eventually
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.CountDownLatch
@@ -21,7 +22,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /** [[StartSharedOp]] with real coordinator threads */
-class StartSharedOpTest extends UniTest:
+class StartSharedOpTest extends UniTest with Eventually:
   private def child = IteratorOp(Schema(IndexedSeq.empty), () => Iterator.empty, "root")
 
   /** A shared result that blocks once it starts, until released */
@@ -74,10 +75,7 @@ class StartSharedOpTest extends UniTest:
       val closer = Thread(() => op.close())
       closer.start()
       // It has closed the operator once it waits for the first result
-      val deadline = System.nanoTime() + 20_000_000_000L
-      while closer.getState != Thread.State.WAITING && System.nanoTime() < deadline do
-        Thread.sleep(1)
-      closer.getState shouldBe Thread.State.WAITING
+      eventually("the closer to wait", seconds = 20)(closer.getState == Thread.State.WAITING)
       first.release.countDown()
       closer.join(20_000)
       closer.isAlive shouldBe false

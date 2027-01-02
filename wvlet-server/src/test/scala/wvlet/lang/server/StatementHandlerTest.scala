@@ -28,6 +28,7 @@ import wvlet.lang.runner.activity.InMemoryItemStore
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.server.auth.Authenticator
+import wvlet.lang.test.Eventually
 import wvlet.uni.http.Request
 import wvlet.uni.http.Response
 import wvlet.uni.io.FileSystem
@@ -43,7 +44,7 @@ import scala.concurrent.duration.*
   * The native query protocol over [[StatementHandler]], with small batches and a small memory
   * budget so results span many batches and spill files
   */
-class StatementHandlerTest extends UniTest:
+class StatementHandlerTest extends UniTest with Eventually:
 
   private val workDir = "target/statement-handler-test"
   FileSystem.createDirectoryIfNotExists(IOPath.parse(workDir))
@@ -218,9 +219,7 @@ class StatementHandlerTest extends UniTest:
       )
       engineService.statusOf(id).isFinished shouldBe false
       post(path(id, slug)).statusCode shouldBe 204
-      val deadline = System.currentTimeMillis() + 30000
-      while !engineService.statusOf(id).isFinished && System.currentTimeMillis() < deadline do
-        Thread.sleep(10)
+      eventually("the cancel", seconds = 30)(engineService.statusOf(id).isFinished)
       engineService.statusOf(id) shouldBe QueryStatus.CANCELED
   }
 
@@ -271,9 +270,7 @@ class StatementHandlerTest extends UniTest:
       )
       val (id, slug) = idAndSlug(first)
       val result     = service.nativeResult(id, slug, alice).get
-      val deadline   = System.currentTimeMillis() + 30000
-      while !result.isDropped && System.currentTimeMillis() < deadline do
-        Thread.sleep(10)
+      eventually("the result to be dropped", seconds = 30)(result.isDropped)
       ask(Request.post(P.batchPath(id, slug, 1))).statusCode shouldBe 410
     finally
       service.close()
@@ -302,10 +299,8 @@ class StatementHandlerTest extends UniTest:
       r.header(P.ErrorCodeHeader).isDefined shouldBe true
       r.contentAsString.get shouldContain "no driver"
       // The reader gets the error just before the status changes
-      val id       = r.header(P.QueryIdHeader).get
-      val deadline = System.currentTimeMillis() + 30000
-      while !service.statusOf(id).isFinished && System.currentTimeMillis() < deadline do
-        Thread.sleep(20)
+      val id = r.header(P.QueryIdHeader).get
+      eventually("the end of the query", seconds = 30)(service.statusOf(id).isFinished)
       service.statusOf(id) shouldBe QueryStatus.FAILED
     finally
       service.close()
@@ -321,9 +316,7 @@ class StatementHandlerTest extends UniTest:
     val (id, slug) = idAndSlug(submitWith(service, "from unnest(range(0, 20000)) as t(i)"))
     val spilled    = java.io.File((folder / id).path)
     try
-      val deadline = System.currentTimeMillis() + 30000
-      while !service.statusOf(id).isFinished && System.currentTimeMillis() < deadline do
-        Thread.sleep(20)
+      eventually("the end of the query", seconds = 30)(service.statusOf(id).isFinished)
       spilled.list().nonEmpty shouldBe true
       // No effect for root, for whom this test proves nothing
       spilled.setWritable(false)

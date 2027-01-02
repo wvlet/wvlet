@@ -32,8 +32,8 @@ import wvlet.lang.runner.ThreadManager
 import wvlet.lang.runner.activity.CommandOrigin
 import wvlet.lang.runner.activity.ItemStores
 import wvlet.lang.runner.activity.TaskQueue
-import wvlet.lang.server.Eventually
 import wvlet.lang.server.WorkFolderFlowRuns
+import wvlet.lang.test.Eventually
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
